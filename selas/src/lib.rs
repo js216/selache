@@ -24,6 +24,24 @@ pub fn find_toolchain_root(exe_path: &Path) -> Option<PathBuf> {
     None
 }
 
+/// True when `proc` names a part whose PM code uses the VISA variable-width
+/// instruction encoding.
+///
+/// VISA arrived with the SHARC+ core, so the ADSP-215xx and ADSP-SC5xx parts
+/// have it and the older ADSP-214xx SHARC XI parts do not.  This is the same
+/// split `Preprocessor::add_proc_defines` uses to pick `__ADSPSHARC__`.
+pub fn supports_visa(proc: Option<&str>) -> bool {
+    let Some(proc) = proc else {
+        return false;
+    };
+    let name = proc.to_uppercase();
+    let chip = name
+        .strip_prefix("ADSP-")
+        .or_else(|| name.strip_prefix("ADSP"))
+        .unwrap_or(&name);
+    chip.starts_with("215") || chip.starts_with("SC5")
+}
+
 /// Assemble in-memory source text and return the raw .doj ELF bytes.
 ///
 /// Runs the selas preprocessor with the given processor/defines/includes,
@@ -75,10 +93,7 @@ pub fn run(opts: &cli::Options) -> error::Result<()> {
         return Ok(());
     }
 
-    let is_visa = opts
-        .proc
-        .as_deref()
-        .is_some_and(|p| p.eq_ignore_ascii_case("ADSP-21569"));
+    let is_visa = supports_visa(opts.proc.as_deref());
     let bytes = assemble::assemble_source(&processed, is_visa)?;
     std::fs::write(&opts.output, bytes)?;
 
@@ -114,5 +129,28 @@ mod tests {
     fn test_find_toolchain_root_not_found() {
         let fake_exe = std::path::PathBuf::from("/tmp/no_such_root/bin/selas");
         assert_eq!(find_toolchain_root(&fake_exe), None);
+    }
+
+    #[test]
+    fn test_supports_visa_covers_the_whole_sharc_plus_family() {
+        for p in [
+            "ADSP-21562",
+            "ADSP-21565",
+            "ADSP-21569",
+            "ADSP-21593",
+            "ADSP-SC589",
+            "adsp-21565",
+            "ADSP21565",
+            "21565",
+        ] {
+            assert!(supports_visa(Some(p)), "{p} should use VISA");
+        }
+    }
+
+    #[test]
+    fn test_supports_visa_rejects_pre_sharc_plus_and_unset() {
+        assert!(!supports_visa(Some("ADSP-21469")));
+        assert!(!supports_visa(Some("ADSP-21489")));
+        assert!(!supports_visa(None));
     }
 }

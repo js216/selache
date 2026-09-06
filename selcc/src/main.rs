@@ -220,10 +220,7 @@ fn assemble_text(asm: &str, opts: &cli::Options) -> error::Result<Vec<u8>> {
             None => (d.clone(), "1".to_string()),
         })
         .collect();
-    let is_visa = opts
-        .processor
-        .as_deref()
-        .is_some_and(|p| p.eq_ignore_ascii_case("ADSP-21569"));
+    let is_visa = selas::supports_visa(opts.processor.as_deref());
     let bytes = selas::assemble_text(
         asm,
         opts.processor.as_deref(),
