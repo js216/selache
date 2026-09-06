@@ -52,11 +52,13 @@ impl SectionData {
 /// SHARC+ section directives can stack any number of slash-separated
 /// qualifiers between the keyword and the bare section name, e.g.
 ///
-///     .SECTION/PM seg_pmco;
-///     .SECTION/SW seg_swco;
-///     .SECTION/DOUBLE32 seg_dmda;
-///     .SECTION/CODE/DOUBLEANY seg_pmco;
-///     .SECTION/CODE/NW/DOUBLEANY iv_code;
+/// ```text
+/// .SECTION/PM seg_pmco;
+/// .SECTION/SW seg_swco;
+/// .SECTION/DOUBLE32 seg_dmda;
+/// .SECTION/CODE/DOUBLEANY seg_pmco;
+/// .SECTION/CODE/NW/DOUBLEANY iv_code;
+/// ```
 ///
 /// The parser hands us the substring after the keyword (still leading
 /// `/` and trailing `;`). Strip the qualifier chain and return the bare
