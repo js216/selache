@@ -37,9 +37,14 @@ LIBSEL_LDF := $(R)/libsel/link.ldf
 
 CFLAGS_TARGET := -proc ADSP-21569 -si-revision any -char-size-8 -swc \
                  -no-std-inc -DBOARD_BAUD_DIV=814U -I. -I$(LIBSEL_INC)
-SELCC_FLAGS   := -proc ADSP-21569 -char-size-8 \
-                 -DBOARD_BAUD_DIV=814U -I. -I$(LIBSEL_INC)
-SELAS_FLAGS   := -proc ADSP-21569
+# SEL_PROC picks the part our own toolchain targets; CCES is licensed for
+# ADSP-21569 only, so its flags above stay fixed.  BAUD_DIV is 814 on the eval
+# board and 928 on the SR835, whose SCLK0 is 106.875 MHz.
+SEL_PROC      ?= ADSP-21569
+BAUD_DIV      ?= 814
+SELCC_FLAGS   := -proc $(SEL_PROC) -char-size-8 \
+                 -DBOARD_BAUD_DIV=$(BAUD_DIV)U -I. -I$(LIBSEL_INC)
+SELAS_FLAGS   := -proc $(SEL_PROC)
 CFLAGS_HOST   := -m32 -funsigned-char -std=c99 -w -O0
 # Dense L1-data FILL streams can hang ADSP-21569 UARTHOST boot before
 # startup reaches main; -NoFillBlock emits explicit zero bytes.
@@ -184,9 +189,9 @@ $(BUILD)/cces/%.ldr: cases/%.c $(CCES_ARCHIVE) | $(BUILD)/cces
 $(BUILD)/sel/%.ldr: cases/%.c $(SEL_ARCHIVE) $(SELCC) $(SELAS) $(SELD) $(SELLOAD) $(MAKEFILE_DEPS) | $(BUILD)/sel
 	$(Q)$(SELCC) $(SELCC_FLAGS) -S -o $(BUILD)/sel/$*.s $< > /dev/null
 	$(Q)$(SELAS) $(SELAS_FLAGS) -o $(BUILD)/sel/$*.doj $(BUILD)/sel/$*.s > /dev/null
-	$(Q)$(SELD) -proc ADSP-21569 -T $(LIBSEL_LDF) -o $(BUILD)/sel/$*.dxe \
+	$(Q)$(SELD) -proc $(SEL_PROC) -T $(LIBSEL_LDF) -o $(BUILD)/sel/$*.dxe \
 	    $(BUILD)/sel/$*.doj $(SEL_ARCHIVE) > /dev/null
-	$(Q)$(SELLOAD) -proc ADSP-21569 -b UARTHOST -f ascii -Width 8 \
+	$(Q)$(SELLOAD) -proc $(SEL_PROC) -b UARTHOST -f ascii -Width 8 \
 	    -o $@ $(BUILD)/sel/$*.dxe > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
