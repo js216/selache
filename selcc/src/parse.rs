@@ -604,6 +604,27 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Turn a constant array dimension into an element count.
+    ///
+    /// C99 6.7.5.2p1 requires the size of an array with a constant dimension
+    /// to be greater than zero.  Without this check `int a[-1]` went through
+    /// `-1 as usize` and became SIZE_MAX, and the emitter then tried to
+    /// materialise that many elements until the process was killed.
+    fn array_dim_from_const(&self, v: i64) -> Result<usize, Error> {
+        const MAX_ELEMS: i64 = 1 << 24;
+
+        if v <= 0 {
+            return Err(self.err(format!("array size must be greater than zero, got {v}")));
+        }
+        if v > MAX_ELEMS {
+            return Err(self.err(format!(
+                "array of {v} elements exceeds the {MAX_ELEMS} element limit"
+            )));
+        }
+
+        Ok(v as usize)
+    }
+
     /// Constant-fold `expr` like the free `try_const_eval` but additionally
     /// resolve bare identifiers that name previously-declared enumerators
     /// (C99 6.7.2.2: enumeration constants are integer constant
@@ -1684,7 +1705,7 @@ impl<'a> Parser<'a> {
             } else {
                 let expr = self.parse_assign()?;
                 match self.try_const_eval_with_enums(&expr) {
-                    Some(v) => (Some(v as usize), None),
+                    Some(v) => (Some(self.array_dim_from_const(v)?), None),
                     None => (None, Some(expr)),
                 }
             };
@@ -1724,7 +1745,7 @@ impl<'a> Parser<'a> {
             } else {
                 let expr = self.parse_assign()?;
                 match self.try_const_eval_with_enums(&expr) {
-                    Some(v) => (Some(v as usize), None),
+                    Some(v) => (Some(self.array_dim_from_const(v)?), None),
                     None => (None, Some(expr)),
                 }
             };
@@ -3735,6 +3756,56 @@ mod tests {
             }
             other => panic!("expected if with else, got {other:?}"),
         }
+    }
+
+    // A constant array dimension has to be greater than zero (C99 6.7.5.2p1).
+    // `-1 as usize` used to make SIZE_MAX and the emitter then tried to
+    // materialise that many elements, taking 25 GB before the OOM killer
+    // stepped in.
+    #[test]
+    fn parse_error_negative_array_size() {
+        let err = parse("int a[-1];").unwrap_err().to_string();
+        assert!(
+            err.contains("array size must be greater than zero"),
+            "expected a size diagnostic, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_error_zero_array_size() {
+        let err = parse("int a[0];").unwrap_err().to_string();
+        assert!(
+            err.contains("array size must be greater than zero"),
+            "expected a size diagnostic, got: {err}"
+        );
+    }
+
+    // The same path reached through a constant expression, which is how a
+    // static assertion of the `char p[cond ? 1 : -1]` shape is written.
+    #[test]
+    fn parse_error_negative_array_size_from_const_expr() {
+        let err = parse("char p[sizeof(double) == 8 ? 1 : -1];")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("array size must be greater than zero"),
+            "expected a size diagnostic, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_error_absurd_array_size() {
+        let err = parse("int a[1 << 30];").unwrap_err().to_string();
+        assert!(
+            err.contains("exceeds the"),
+            "expected an element-limit diagnostic, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_positive_array_size_still_works() {
+        let unit = parse("int a[4];").unwrap();
+        assert_eq!(unit.globals.len(), 1);
     }
 
     #[test]
