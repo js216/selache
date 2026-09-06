@@ -1913,6 +1913,12 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     ctx.pending_gotos.push((goto_name, goto_depth));
                 }
             }
+            // A label is a join point: control can arrive from any `goto`,
+            // including a backward one, so nothing known about a local before
+            // it survives.  Without this a local's initializer was propagated
+            // past the label and the assignment that ran on the first pass was
+            // dropped, so the second pass read the initial value.
+            clear_all_const_locals(ctx);
             let lbl = ctx.goto_label(name);
             ctx.emit(IrOp::Label(lbl));
             lower_stmt(ctx, inner)?;

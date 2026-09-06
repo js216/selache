@@ -13267,6 +13267,11 @@ fn simplify_const_local_conditions_in_stmts(
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::Label(_, inner) => {
+                // Control can arrive here from any `goto`, including a
+                // backward one, so nothing recorded before the label still
+                // holds.  Propagating a local's initializer past the label
+                // made the second pass read the initial value.
+                env.clear();
                 simplify_const_local_conditions_in_stmts(
                     std::slice::from_mut(inner.as_mut()),
                     env,
@@ -14434,9 +14439,45 @@ fn mark_readonly_const_aggregates_static(
     }
 }
 
+/// True when any statement in `stmts` is a label or a `goto`.
+///
+/// Liveness here is a linear backward walk over the statement list, which a
+/// backward `goto` invalidates: a statement earlier in the list can run again
+/// after a later one, so a store that looks dead is still live.  Rather than
+/// model the control flow, leave such functions alone.
+fn stmts_contain_goto_or_label(stmts: &[ast::Stmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        ast::Stmt::Goto(_) | ast::Stmt::Label(_, _) => true,
+        ast::Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            stmts_contain_goto_or_label(then_body)
+                || else_body
+                    .as_ref()
+                    .is_some_and(|b| stmts_contain_goto_or_label(b))
+        }
+        ast::Stmt::While { body, .. }
+        | ast::Stmt::DoWhile { body, .. }
+        | ast::Stmt::Block(body)
+        | ast::Stmt::DeclGroup(body)
+        | ast::Stmt::Switch { body, .. } => stmts_contain_goto_or_label(body),
+        ast::Stmt::For { init, body, .. } => {
+            init.as_ref()
+                .is_some_and(|i| stmts_contain_goto_or_label(std::slice::from_ref(i)))
+                || stmts_contain_goto_or_label(body)
+        }
+        _ => false,
+    })
+}
+
 fn prune_dead_local_assignments(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     for f in &mut unit.functions {
+        if stmts_contain_goto_or_label(&f.body) {
+            continue;
+        }
         let mut locals: std::collections::HashSet<String> =
             f.params.iter().map(|(name, _)| name.clone()).collect();
         let mut volatile_locals: std::collections::HashSet<String> = f
@@ -25802,6 +25843,36 @@ mod tests {
             asm.contains("R1 = 0x1234;") && !asm.contains("R1 = 0x1;"),
             "scoped const u64 modulo should use unsigned 64-bit local types:\n{}",
             asm
+        );
+    }
+
+    #[test]
+    fn backward_goto_invalidates_known_local_values() {
+        // A label is a join point.  Both the constant environment and the
+        // dead-store liveness walk are linear over the statement list, so a
+        // backward `goto` -- which makes an earlier statement run again after
+        // a later one -- invalidates them.  This used to propagate the
+        // initializer past the label and delete the assignment, so the second
+        // pass read the initial value and the loop never terminated.
+        let src = "static int sink = 0;
+                   int test_main(void) {
+                      int x = 0x1234;
+                      int n = 0;
+                   lbl:
+                      sink = x;
+                      x = 7;
+                      if (++n < 2) goto lbl;
+                      return sink;
+                   }";
+        let asm = crate::compile_to_asm(src, "backward-goto.c", &Default::default())
+            .expect("compile backward goto");
+        assert!(
+            asm.contains("R1 = 0x7;"),
+            "the assignment before the backward goto must survive:\n{asm}"
+        );
+        assert!(
+            !asm.contains("R1 = 0x1234;\n    DM (sink.)=R1;"),
+            "the local's initializer must not be propagated past the label:\n{asm}"
         );
     }
 
