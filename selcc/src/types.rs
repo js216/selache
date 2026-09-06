@@ -796,6 +796,22 @@ impl Type {
         matches!(self, Type::Volatile(_))
     }
 
+    /// Whether this type, or anything reachable through array element types,
+    /// carries `volatile`.
+    ///
+    /// `volatile int a[4]` parses as `Array(Volatile(Int), 4)`, so the plain
+    /// `is_volatile` check misses it; accessing `a[i]` is still a volatile
+    /// access and the optimizer must not fold it away.  Pointers are not
+    /// followed: a `volatile int *` is an ordinary pointer object.
+    pub fn has_volatile_object(&self) -> bool {
+        match self {
+            Type::Volatile(_) => true,
+            Type::Const(inner) => inner.has_volatile_object(),
+            Type::Array(elem, _) => elem.has_volatile_object(),
+            _ => false,
+        }
+    }
+
     /// Whether this type has the const qualifier.
     pub fn is_const(&self) -> bool {
         matches!(self, Type::Const(_))

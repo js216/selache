@@ -185,6 +185,13 @@ pub enum IrOp {
     StackAlloc(VReg, VReg),
     /// No operation (placeholder for asm stubs, etc.)
     Nop,
+    /// Keep `vreg`'s defining op alive through dead-code elimination.
+    ///
+    /// A `volatile` read whose result is discarded -- `(void)MMR(STAT);`, the
+    /// read-to-clear idiom every peripheral uses -- has no user, so DCE would
+    /// delete the load that C99 5.1.2.3 requires to happen.  Anchoring the
+    /// loaded vreg here keeps it.  Emits no machine code.
+    KeepAlive(VReg),
     /// dst = I6 + offset (compute absolute address of a frame slot).
     /// Used by address-of for local variables so that the resulting pointer
     /// is an absolute memory address usable for indirect load/store.
@@ -312,6 +319,9 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> Vec<IrOp> {
 
     for op in ir {
         match op {
+            IrOp::KeepAlive(v) => {
+                used.insert(*v);
+            }
             IrOp::LoadImm(d, _)
             | IrOp::LoadGlobal(d, _)
             | IrOp::ReadGlobal(d, _)
@@ -611,6 +621,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> Vec<IrOp> {
 
     ir.iter()
         .map(|op| match op {
+            IrOp::KeepAlive(v) => IrOp::KeepAlive(apply(*v)),
             IrOp::LoadImm(d, x) => IrOp::LoadImm(apply(*d), *x),
             IrOp::Copy(a, b) => IrOp::Copy(apply(*a), apply(*b)),
             IrOp::Add(a, b, c) => IrOp::Add(apply(*a), apply(*b), apply(*c)),

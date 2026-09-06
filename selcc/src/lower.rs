@@ -1785,7 +1785,9 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                             ctx.const_locals.remove(name);
                             ctx.const_bitfield_locals
                                 .retain(|(base, _), _| base != name);
-                        } else if let Some(value) = const_int_init {
+                        } else if let Some(value) =
+                            const_int_init.filter(|_| !ty.has_volatile_object())
+                        {
                             ctx.const_locals.insert(name.clone(), value);
                             ctx.const_float_locals.remove(name);
                             ctx.const_bitfield_locals
@@ -1942,12 +1944,48 @@ fn lower_return_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 }
 
 fn lower_discarded_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<()> {
+    // `(void)x` evaluates x and throws the value away, so lower x itself:
+    // otherwise the vreg handed back is the cast's placeholder and anchoring
+    // it would pin nothing.
+    let mut expr = expr;
+    while let Expr::Cast(ty, inner) = expr {
+        if !matches!(ty, Type::Void) {
+            break;
+        }
+        expr = inner;
+    }
     if expr_type(expr, ctx).is_some_and(|ty| is_struct_type(&ty, ctx)) {
         lower_struct_expr_addr(ctx, expr)?;
     } else {
-        lower_expr(ctx, expr)?;
+        let value = lower_expr(ctx, expr)?;
+        // `(void)MMR(STAT);` -- the read-to-clear idiom -- has no user, so
+        // dead-code elimination would drop the load that C99 5.1.2.3 requires
+        // to happen.  Anchor it.  A volatile read whose value *is* used needs
+        // no anchor: its user already keeps it alive.
+        if discarded_expr_reads_volatile(expr, ctx) {
+            ctx.emit(IrOp::KeepAlive(value));
+        }
     }
     Ok(())
+}
+
+/// True when evaluating `expr` performs a read of a volatile-qualified object.
+///
+/// Only the shapes that reach here as a discarded statement matter: a cast of
+/// one (`(void)x`), a parenthesised/comma chain, and the lvalue reads
+/// themselves.  Assignments are excluded -- the store is already a side effect
+/// that survives on its own.
+fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
+    match expr {
+        Expr::Cast(_, inner) => discarded_expr_reads_volatile(inner, ctx),
+        Expr::Comma(lhs, rhs) => {
+            discarded_expr_reads_volatile(lhs, ctx) || discarded_expr_reads_volatile(rhs, ctx)
+        }
+        Expr::Ident(_) | Expr::Deref(_) | Expr::Index(_, _) | Expr::Member(..) => {
+            expr_type(expr, ctx).is_some_and(|ty| ty.is_volatile())
+        }
+        _ => false,
+    }
 }
 
 /// Check whether a block of statements contains any VLA declarations.
@@ -6311,9 +6349,19 @@ fn const_local_i64_expr(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
         Expr::Member(..) => direct_local_member_key(expr)
             .and_then(|key| ctx.const_bitfield_locals.get(&key).copied()),
         Expr::Binary { op, lhs, rhs } => {
-            let lhs = const_local_i64_expr(ctx, lhs)?;
-            let rhs = const_local_i64_expr(ctx, rhs)?;
-            eval_integer_binary(*op, lhs, rhs, false)
+            let lv = const_local_i64_expr(ctx, lhs)?;
+            let rv = const_local_i64_expr(ctx, rhs)?;
+            let unsigned = binary_common_is_unsigned(ctx, lhs, rhs);
+            let val = eval_integer_binary(*op, lv, rv, unsigned)?;
+            // Narrow the folded value to the expression's own type.  C99
+            // 6.3.1.8 makes `int16 ^ uint32` a uint32, and carrying that as a
+            // sign-extended i64 put 0xFFFFFFFF in the high word once it was
+            // widened to uint64 -- the runtime path zero-extends it correctly,
+            // so only the folded path disagreed.
+            Some(match expr_type(expr, ctx) {
+                Some(ty) => const_int_to_type(ctx, val, &ty),
+                None => val,
+            })
         }
         Expr::Unary {
             op: UnaryOp::Neg,
@@ -12952,6 +13000,38 @@ mod tests {
         assert!(ops
             .iter()
             .any(|op| matches!(op, IrOp::Call(_, name, args) if name == "g" && args.len() == 5)));
+    }
+
+    // C99 6.3.1.8: int16 ^ uint32 has type uint32, so widening the result to
+    // uint64 must zero-extend.  Sign-extending put 0xFFFFFFFF in the high word.
+    #[test]
+    fn lower_int16_xor_uint32_to_ulonglong_zero_extends() {
+        let src = "typedef unsigned int uint32_t;
+                   typedef short int16_t;
+                   typedef unsigned long long uint64_t;
+                   uint64_t g;
+                   void f(void) { uint32_t n = 928482938u; int16_t neg = -27294;
+                                  g = (neg ^ n); }";
+        let unit = parse::parse(src).unwrap();
+        let func = unit.functions.iter().find(|f| f.name == "f").unwrap();
+        let globals: HashMap<String, Type> = unit
+            .globals
+            .iter()
+            .map(|g| (g.name.clone(), g.ty.clone()))
+            .collect();
+        let ops = lower_function(
+            func,
+            &globals,
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops;
+        assert!(
+            !ops.iter().any(|op| matches!(op, IrOp::SExtToLongLong(..))),
+            "int16 ^ uint32 is unsigned and must not sign-extend: {ops:?}"
+        );
     }
 
     #[test]

@@ -3884,7 +3884,7 @@ fn fold_expr_constants(expr: &mut ast::Expr) {
 
     if let Some(v) = eval_const_int_expr(expr) {
         let suffix = folded_int_suffix_for_expr(expr);
-        *expr = ast::Expr::IntLit(v, suffix);
+        *expr = ast::Expr::IntLit(normalized_folded_int(expr, v), suffix);
         return;
     }
 
@@ -6575,6 +6575,11 @@ fn const_scalar_static_global_scope(
         if !global.is_static || global.is_extern {
             continue;
         }
+        // Same rule as for locals: a volatile global may change underneath us,
+        // so its initializer is not a value we may propagate.
+        if resolve_const_scalar_typedefs(&global.ty, ctx).has_volatile_object() {
+            continue;
+        }
         if let Some((elem_ty, len)) = const_scalar_resolved_integer_array_type(&global.ty, ctx) {
             let mut values = vec![0; len];
             if let Some(ast::Expr::InitList(items)) = global.init.as_ref() {
@@ -7492,6 +7497,15 @@ fn eval_const_scalar_block_stmt(
     scopes: &mut Vec<HashMap<String, ConstScalarValue>>,
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<Option<i64>> {
+    // A volatile object's value is not the compiler's to predict: C99 6.7.3p6
+    // leaves accesses to it to the implementation's abstract machine, so every
+    // read has to reach memory.  Give up on the whole block rather than fold a
+    // `volatile int x = 5;` into its initializer.
+    if let ast::Stmt::VarDecl { ty, .. } = stmt {
+        if resolve_const_scalar_typedefs(ty, ctx).has_volatile_object() {
+            return None;
+        }
+    }
     match stmt {
         ast::Stmt::Typedef { name, ty, vla_dim } => {
             let mut resolved = resolve_scoped_const_type(ty, scopes, ctx);
@@ -8219,16 +8233,14 @@ fn eval_scoped_const_side_effect(
             let ast::Expr::Ident(name) = target.as_ref() else {
                 return None;
             };
-            let slot = scoped_const_slot_mut(name, scopes)?;
-            *slot = slot.wrapping_add(1);
+            scoped_const_step_int(name, 1, scopes, ctx)?;
             Some(())
         }
         ast::Expr::PreDec(target) | ast::Expr::PostDec(target) => {
             let ast::Expr::Ident(name) = target.as_ref() else {
                 return None;
             };
-            let slot = scoped_const_slot_mut(name, scopes)?;
-            *slot = slot.wrapping_sub(1);
+            scoped_const_step_int(name, -1, scopes, ctx)?;
             Some(())
         }
         _ => eval_scoped_const_int_expr_mut(expr, scopes, ctx).map(|_| ()),
@@ -9152,35 +9164,25 @@ fn eval_scoped_const_int_expr_mut(
             let Expr::Ident(name) = target.as_ref() else {
                 return None;
             };
-            let slot = scoped_const_slot_mut(name, scopes)?;
-            *slot = slot.wrapping_add(1);
-            Some(*slot)
+            scoped_const_step_int(name, 1, scopes, ctx).map(|(_, new)| new)
         }
         Expr::PostInc(target) => {
             let Expr::Ident(name) = target.as_ref() else {
                 return None;
             };
-            let slot = scoped_const_slot_mut(name, scopes)?;
-            let old = *slot;
-            *slot = slot.wrapping_add(1);
-            Some(old)
+            scoped_const_step_int(name, 1, scopes, ctx).map(|(old, _)| old)
         }
         Expr::PreDec(target) => {
             let Expr::Ident(name) = target.as_ref() else {
                 return None;
             };
-            let slot = scoped_const_slot_mut(name, scopes)?;
-            *slot = slot.wrapping_sub(1);
-            Some(*slot)
+            scoped_const_step_int(name, -1, scopes, ctx).map(|(_, new)| new)
         }
         Expr::PostDec(target) => {
             let Expr::Ident(name) = target.as_ref() else {
                 return None;
             };
-            let slot = scoped_const_slot_mut(name, scopes)?;
-            let old = *slot;
-            *slot = slot.wrapping_sub(1);
-            Some(old)
+            scoped_const_step_int(name, -1, scopes, ctx).map(|(old, _)| old)
         }
         _ => eval_scoped_const_int_expr(expr, scopes),
     }
@@ -11235,24 +11237,34 @@ fn eval_scoped_const_int_expr(
     }
 }
 
-fn scoped_const_slot_mut<'a>(
+/// Step the integer named `name` by `delta`, narrowing the result to the
+/// variable's declared type exactly as an assignment would.  Returns the
+/// values before and after the step.
+///
+/// `scoped_const_slot_mut` hands out a bare `&mut i64` and drops the type, so
+/// `++`/`--` written against it wrap at 64 bits instead of at the width of the
+/// variable: `unsigned short x = 65535; x++;` yielded 65536 rather than 0.
+fn scoped_const_step_int(
     name: &str,
-    scopes: &'a mut [HashMap<String, ConstScalarValue>],
-) -> Option<&'a mut i64> {
-    let value = scoped_const_value_mut(name, scopes)?;
-    match value {
-        ConstScalarValue::Int(value) => Some(value),
-        ConstScalarValue::TypedInt { value, .. } => Some(value),
-        ConstScalarValue::UninitInt(_)
-        | ConstScalarValue::Float(_)
-        | ConstScalarValue::Array { .. }
-        | ConstScalarValue::PointerArray { .. }
-        | ConstScalarValue::Pointer { .. }
-        | ConstScalarValue::StringPtr { .. }
-        | ConstScalarValue::FnArray { .. }
-        | ConstScalarValue::FnPtr(_)
-        | ConstScalarValue::VarArgs(_)
-        | ConstScalarValue::Typedef(_) => None,
+    delta: i64,
+    scopes: &mut [HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+) -> Option<(i64, i64)> {
+    let slot = scoped_const_value_mut(name, scopes)?;
+    match slot {
+        ConstScalarValue::Int(value) => {
+            let old = *value;
+            *value = old.wrapping_add(delta);
+            Some((old, *value))
+        }
+        ConstScalarValue::TypedInt { value, ty } => {
+            let resolved = resolve_const_scalar_typedefs(ty, ctx);
+            let old = *value;
+            let stepped = eval_integer_cast(&resolved, old.wrapping_add(delta));
+            *value = stepped;
+            Some((old, stepped))
+        }
+        _ => None,
     }
 }
 
@@ -14838,7 +14850,10 @@ fn single_use_pure_local_candidates(
         let resolved_ty = resolve_optimizer_typedefs(ty, typedefs);
         let const_int_init = resolved_ty.is_integer() && eval_const_int_expr(init).is_some();
         let use_count = uses.get(name).copied().unwrap_or(0);
-        if *is_static
+        // Substituting a volatile local's initializer into its use deletes the
+        // read, which C99 6.7.3p6 requires to happen.
+        if resolved_ty.has_volatile_object()
+            || *is_static
             || vla_dim.is_some()
             || !resolved_ty.is_scalar()
             || decl_counts.get(name).copied().unwrap_or(0) != 1
@@ -17197,6 +17212,29 @@ fn preserves_signed_long_long_negative_cast(expr: &ast::Expr) -> bool {
     };
     matches!(ty.unqualified(), types::Type::LongLong)
         && eval_const_int_expr(operand).is_some_and(|v| v < 0)
+}
+
+/// Store a folded constant in the representation its own type implies.
+///
+/// `eval_const_int_expr` works in `i64`, so a 32-bit unsigned result such as
+/// `(int16_t)-27294 ^ (uint32_t)n` comes back negative.  Left that way the
+/// value cannot be represented in `unsigned int`, `int_literal_type` promotes
+/// the literal to `unsigned long long`, and widening it to a 64-bit
+/// destination sign-extends -- putting 0xFFFFFFFF in the high word where C99
+/// 6.3.1.8 requires zero.  The un-folded path already zero-extends, so only
+/// the folded one disagreed.
+fn normalized_folded_int(expr: &ast::Expr, v: i64) -> i64 {
+    let Some(ty) = const_int_expr_type(expr) else {
+        return v;
+    };
+    let promoted = ty.integer_promoted();
+    if !promoted.is_unsigned() {
+        return v;
+    }
+    match promoted.size_bytes() {
+        4 => i64::from(v as u32),
+        _ => v,
+    }
 }
 
 fn folded_int_suffix_for_expr(expr: &ast::Expr) -> crate::token::IntSuffix {
@@ -22231,6 +22269,28 @@ fn collect_expr_refs(
 
 #[cfg(test)]
 mod tests {
+    // C99 6.3.1.8: `int16 ^ uint32` has type uint32, so widening the folded
+    // result to uint64 must zero-extend.  `eval_const_int_expr` works in i64
+    // and left the value negative, which promoted the folded literal to
+    // unsigned long long and put 0xFFFFFFFF in the high word.  Only the folded
+    // path was wrong -- the un-folded one already zero-extended -- so this has
+    // to go through compile_to_asm, which is what runs fold_constant_exprs.
+    #[test]
+    fn folded_unsigned_binary_widens_to_64_by_zero_extension() {
+        let src = "typedef unsigned int uint32_t;
+                   typedef short int16_t;
+                   typedef unsigned long long uint64_t;
+                   uint64_t g;
+                   void f(void) { uint32_t n = 928482938u; int16_t neg = -27294;
+                                  g = (neg ^ n); }";
+        let opts = crate::cli::Options::default();
+        let asm = crate::compile_to_asm(src, "test.c", &opts).unwrap();
+        assert!(
+            !asm.contains("-0x1;"),
+            "folded uint32 result must zero-extend into the high word:\n{asm}"
+        );
+    }
+
     /// Recursively search a statement slice for any read of identifier `name`
     /// (an `Expr::Ident(name)` appearing anywhere, including nested bodies).
     fn stmts_mention_ident(stmts: &[crate::ast::Stmt], name: &str) -> bool {
@@ -25743,6 +25803,78 @@ mod tests {
             "scoped const u64 modulo should use unsigned 64-bit local types:\n{}",
             asm
         );
+    }
+
+    #[test]
+    fn volatile_reads_are_performed_and_never_folded() {
+        // Read-to-clear peripheral registers depend on a discarded volatile
+        // read actually happening (C99 5.1.2.3).
+        for src in [
+            "void f(void){ (void)(*(volatile unsigned *)0x310C0008u); }",
+            "void f(void){ *(volatile unsigned *)0x310C0008u; }",
+            "static volatile unsigned g; void f(void){ (void)g; }",
+        ] {
+            let asm = crate::compile_to_asm(src, "volatile-dead-read.c", &Default::default())
+                .expect("compile discarded volatile read");
+            // `I12=DM (M7,I6)` is the return-address reload every function has,
+            // so look for a load of the operand itself.
+            assert!(
+                asm.contains("DM (I4,M5)") || asm.contains("DM (g.)"),
+                "discarded volatile read must still load:\n{src}\n{asm}"
+            );
+        }
+
+        // ... but a discarded non-volatile read is still dead.
+        let asm = crate::compile_to_asm(
+            "static unsigned g; void f(void){ (void)g; }",
+            "plain-dead-read.c",
+            &Default::default(),
+        )
+        .expect("compile discarded plain read");
+        assert!(
+            !asm.contains("DM (g.)"),
+            "discarded non-volatile read should be eliminated:\n{asm}"
+        );
+
+        // Not covered here: a `volatile` local on the stack is still
+        // store-forwarded, because IrOp::Load/Store carry no volatile flag for
+        // ir_opt to see. Nothing addresses hardware through a stack slot, so
+        // the MMIO cases above are the ones that matter.
+
+        // `volatile T a[]` puts the qualifier on the element type.
+        let asm = crate::compile_to_asm(
+            "static volatile unsigned a[4] = {1,2,3,4};
+             int f(void){ unsigned s = 0; int i; for (i = 0; i < 4; i++) s += a[i]; return (int)s; }",
+            "volatile-array.c",
+            &Default::default(),
+        )
+        .expect("compile volatile array");
+        assert!(
+            asm.contains("DM (I4,M5)"),
+            "volatile array reads must not be folded:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn increment_of_narrow_local_wraps_at_its_own_width() {
+        // `++`/`--` used to step the const-eval slot as a bare i64, so a
+        // 16-bit counter wrapped at 2**64: `unsigned short x = 65535; x++`
+        // folded to 65536 and never compared equal to 0.  csmith leans on
+        // exactly that idiom to bound its loops.
+        for (src, want) in [
+            ("int f(void){ unsigned short x = 65535; x++; return x == 0; }", "R1 = 0x1;"),
+            ("int f(void){ unsigned char x = 255; x++; return x == 0; }", "R1 = 0x1;"),
+            ("int f(void){ unsigned short x = 65535; x++; return (int)x; }", "R1 = 0x0;"),
+            ("int f(void){ short x = 32767; x++; return (int)x; }", "R1 = -0x8000;"),
+            ("int f(void){ unsigned short x = 0; x--; return (int)x; }", "R1 = 0xFFFF;"),
+        ] {
+            let asm = crate::compile_to_asm(src, "narrow-inc-wrap.c", &Default::default())
+                .expect("compile narrow increment");
+            assert!(
+                asm.contains(want),
+                "expected {want} from {src}:\n{asm}"
+            );
+        }
     }
 
     #[test]

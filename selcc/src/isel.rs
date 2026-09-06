@@ -108,6 +108,8 @@ pub fn select_with_name(
 
     for op in ir {
         match op {
+            // A DCE anchor only: the load it pins was already emitted.
+            IrOp::KeepAlive(_) => {}
             IrOp::LoadImm(dst, val) => {
                 // Store the raw vreg number in the `ureg` field. The
                 // register allocator's rewrite will translate it to
@@ -3895,6 +3897,9 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
     };
     for op in ir {
         match op {
+            IrOp::KeepAlive(a) => {
+                bump(*a);
+            }
             IrOp::LoadImm(a, _)
             | IrOp::LoadImm64(a, _)
             | IrOp::LoadGlobal(a, _)

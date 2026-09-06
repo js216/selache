@@ -3478,6 +3478,7 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
 /// Return the destination vregs of an op.
 fn dest_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
+        IrOp::KeepAlive(_) => Vec::new(),
         IrOp::LoadImm(d, _)
         | IrOp::Copy(d, _)
         | IrOp::CondMove(d, _, _)
@@ -3567,6 +3568,7 @@ fn dest_vregs(op: &IrOp) -> Vec<VReg> {
 /// Return all vregs used as source operands.
 fn source_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
+        IrOp::KeepAlive(v) => vec![*v],
         IrOp::LoadImm(..)
         | IrOp::Label(_)
         | IrOp::Branch(_)
@@ -3686,6 +3688,7 @@ fn has_side_effects(op: &IrOp) -> bool {
             | IrOp::StackSave(_)
             | IrOp::StackRestore(_)
             | IrOp::StackAlloc(..)
+            | IrOp::KeepAlive(_)
     )
 }
 
