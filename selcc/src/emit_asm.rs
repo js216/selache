@@ -492,15 +492,6 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
                 let _ = writeln!(out, "    NOP;");
             }
         }
-        // Emit stubs for functions that failed to compile (e.g. internal
-        // encoder errors).  Return 0xDEAD to make failures visible.
-        for name in &skipped_functions {
-            let sym = with_abi_suffix(name);
-            let _ = writeln!(out, ".GLOBAL {sym};");
-            let _ = writeln!(out, "{sym}:");
-            let _ = writeln!(out, "    R0 = 0xDEAD;");
-            let _ = writeln!(out, "    RTS;");
-        }
         out.push_str(".ENDSEG;\n\n");
     }
 
@@ -751,6 +742,18 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
             emit_var_bytes(&mut out, &name, &words, &[]);
         }
         out.push_str(".ENDSEG;\n");
+    }
+
+    // A function we could not compile used to be replaced by a stub that
+    // returned 0xDEAD and used RTS instead of the frame-based return, while
+    // the compile still reported success: the build linked and produced wrong
+    // answers, or hung, with nothing but a line on stderr to say so.  Refuse
+    // to emit a module that is missing a function.
+    if !skipped_functions.is_empty() {
+        return Err(Error::NotImplemented(format!(
+            "could not compile: {}",
+            skipped_functions.join(", ")
+        )));
     }
 
     Ok(AsmModule { text: out })
