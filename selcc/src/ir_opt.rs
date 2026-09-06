@@ -29,6 +29,12 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
     // constant folder; it is only used to recognize expressions that collapse
     // back to constants.
     let mut affine: HashMap<VReg, AffineExpr> = HashMap::new();
+    // Map vreg -> a mask it is already known to have been reduced to. A value
+    // that has been ANDed with 0xFF only has bits from 0xFF, so a later AND
+    // with 0xFF (or any wider mask) cannot change it. Narrowing conversions
+    // stack these redundantly: the byte extract masks to 0xFF and the
+    // assignment to a `char` masks to 0xFF again.
+    let mut masked_with: HashMap<VReg, i64> = HashMap::new();
 
     // Count uses of each vreg so we can propagate single-use constants.
     let mut use_counts: HashMap<VReg, u32> = HashMap::new();
@@ -377,7 +383,32 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                         result.push(IrOp::Copy(*dst, *lhs));
                         mark_consumed(&use_counts, &mut consumed, *rhs);
                     }
-                    _ => result.push(op.clone()),
+                    _ => {
+                        // `(x & m1) & m2` is just `x & m1` when m1 selects no
+                        // bit that m2 drops.
+                        let redundant = match (lv, rv) {
+                            (None, Some(m2)) => masked_with
+                                .get(lhs)
+                                .is_some_and(|m1| m1 & m2 == *m1)
+                                .then_some(*lhs),
+                            (Some(m2), None) => masked_with
+                                .get(rhs)
+                                .is_some_and(|m1| m1 & m2 == *m1)
+                                .then_some(*rhs),
+                            _ => None,
+                        };
+                        if let Some(src) = redundant {
+                            result.push(IrOp::Copy(*dst, src));
+                            if let Some(m) = masked_with.get(&src).copied() {
+                                masked_with.insert(*dst, m);
+                            }
+                        } else {
+                            if let Some(m) = lv.or(rv) {
+                                masked_with.insert(*dst, m);
+                            }
+                            result.push(op.clone());
+                        }
+                    }
                 }
             }
 
