@@ -5137,6 +5137,40 @@ fn eliminate_dead_adjacent_load_imms(
     result
 }
 
+/// True when `reg` is provably not read again after `start` before being
+/// written, so a definition of it can be dropped.
+///
+/// Conservative: any branch, branch target, or call ends the scan with a
+/// "still live" answer rather than guessing at the flow.
+fn reg_dead_after(
+    instrs: &[MachInstr],
+    start: usize,
+    reg: u16,
+    branch_targets: &std::collections::HashSet<usize>,
+) -> bool {
+    for (idx, mi) in instrs.iter().enumerate().skip(start) {
+        if branch_targets.contains(&idx) {
+            return false;
+        }
+        if source_regs(&mi.instr).contains(&reg) {
+            return false;
+        }
+        if matches!(
+            mi.instr,
+            Instruction::CJump { .. }
+                | Instruction::Branch { .. }
+                | Instruction::IndirectBranch { .. }
+                | Instruction::Return { .. }
+        ) {
+            return false;
+        }
+        if dest_regs(&mi.instr).contains(&reg) {
+            return true;
+        }
+    }
+    true
+}
+
 fn forward_frameaddr_spill_to_hidden_arg(
     instrs: &[MachInstr],
     label_map: &mut HashMap<Label, usize>,
@@ -5224,7 +5258,12 @@ fn forward_frameaddr_spill_to_hidden_arg(
                     && *pass_dst == 1
                     && *pass_src == *load_reg
                     && !source_regs(middle).contains(&1)
-                    && !dest_regs(middle).contains(&1) =>
+                    && !dest_regs(middle).contains(&1)
+                    // Dropping the reload is only sound when nothing else
+                    // reads it: the hidden-arg Pass is rewritten to use the
+                    // pre-spill register, but a second consumer would be left
+                    // reading whatever that register happened to hold.
+                    && reg_dead_after(instrs, i + 7, *load_reg, &branch_targets) =>
                 {
                     Some(*dst_ureg & 0xF)
                 }

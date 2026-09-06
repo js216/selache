@@ -25806,6 +25806,48 @@ mod tests {
     }
 
     #[test]
+    fn struct_return_slot_survives_a_second_consumer() {
+        // `forward_frameaddr_spill_to_hidden_arg` folds the spill/reload of a
+        // struct-return slot address into a direct move.  It used to drop the
+        // reload while rewriting only the hidden-arg use, so the copy-out that
+        // also read the reloaded register was left with whatever that register
+        // happened to hold -- the by-value argument -- and the returned struct
+        // was read from near address 0.
+        let src = "struct S0 { unsigned long long f0; unsigned short f1; signed char f2;
+                                unsigned char f3; long long f4; unsigned int f5; };
+                   union U2 { const unsigned char f0; };
+                   static union U2 g_4 = {1};
+                   static struct S0 g_8 = {9,9,9,9,9,9};
+                   static struct S0 pick(union U2 p) {
+                      struct S0 a = {1,2,3,4,5,6};
+                      struct S0 b = {0xFFFFFFFFFFFFFFFFULL,0x6F38,-3,0x5B,3,0x8FC8FA0D};
+                      return p.f0 ? b : a;
+                   }
+                   int test_main(void){ g_8 = pick(g_4); return (int)g_8.f1; }";
+        let asm = crate::compile_to_asm(src, "struct-return-slot.c", &Default::default())
+            .expect("compile struct return");
+        let call = asm
+            .split_once("test_main.:")
+            .and_then(|(_, t)| t.split_once("CJUMP"))
+            .map(|(head, _)| head.to_string())
+            .expect("test_main calls pick");
+        // Both the hidden-arg register and the copy-out base must be handed the
+        // same value: the return slot's address.
+        let src_of = |dst: &str| -> Option<String> {
+            call.lines()
+                .filter_map(|l| l.trim().strip_prefix(dst)?.strip_prefix(" = PASS "))
+                .last()
+                .map(|r| r.trim_end_matches(';').to_string())
+        };
+        let arg = src_of("R1").expect("hidden arg set up");
+        let base = src_of("R8").expect("copy-out base set up");
+        assert_eq!(
+            arg, base,
+            "hidden arg and copy-out base must share the return slot:\n{call}"
+        );
+    }
+
+    #[test]
     fn volatile_reads_are_performed_and_never_folded() {
         // Read-to-clear peripheral registers depend on a discarded volatile
         // read actually happening (C99 5.1.2.3).
