@@ -17446,10 +17446,23 @@ fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
         Expr::IntLit(v, _) | Expr::CharLit(v) => Some(*v),
         Expr::Unary { op, operand } => {
             let v = eval_const_int_expr(operand)?;
-            Some(match op {
+            if *op == UnaryOp::LogNot {
+                return Some(i64::from(v == 0));
+            }
+            let raw = match op {
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
-                UnaryOp::LogNot => i64::from(v == 0),
+                UnaryOp::LogNot => unreachable!(),
+            };
+            // C99 6.5.3.3: `-` and `~` produce a value of the promoted
+            // operand's type, so an unsigned operand wraps instead of going
+            // negative.  Carrying the raw i64 made `-(1UL)` and `~(0U)` look
+            // like -1, and everything that later widened them to `long long`
+            // -- a division, a comparison -- read a negative value where the
+            // constant is 4294967295.
+            Some(match const_int_expr_type(operand) {
+                Some(ty) => eval_integer_cast(&ty.integer_promoted(), raw),
+                None => raw,
             })
         }
         Expr::Cast(ty, operand) if *ty == types::Type::Bool => {
@@ -23000,6 +23013,26 @@ mod tests {
              the conditional; it comes out false if the `1U` arm's type \
              survives the fold:\n{asm}"
         );
+    }
+
+    #[test]
+    fn unary_minus_and_complement_wrap_in_the_operands_type() {
+        // C99 6.5.3.3: `-` and `~` produce a value of the promoted operand's
+        // type.  Carrying the raw i64 made `-(1UL)` and `~(0U)` look like -1,
+        // so widening either to `long long` for a division or a comparison
+        // read a negative value instead of 4294967295.
+        for (src, want) in [
+            ("int f(void) { return (-(1UL)) % (3LL); }", "R1 = 0x0;"),
+            ("int f(void) { return (-(1UL)) < (0LL); }", "R1 = 0x0;"),
+            ("int f(void) { return (~(0U)) < (0LL); }", "R1 = 0x0;"),
+            // A signed operand must still go negative.
+            ("int f(void) { return -(1); }", "R1 = -0x1;"),
+            ("int f(void) { return ~0; }", "R1 = -0x1;"),
+        ] {
+            let asm = crate::compile_to_asm(src, "unary-wrap.c", &Default::default())
+                .expect("compile unary-wrap");
+            assert!(asm.contains(want), "{src} should fold to {want}:\n{asm}");
+        }
     }
 
     #[test]
