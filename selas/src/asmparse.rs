@@ -1994,6 +1994,11 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
     // then dropped assembles the wrong program with no diagnostic.  The
     // modifier trails the whole statement on a load and sits before the `=`
     // on a store, so look for it anywhere rather than only at the end.
+    //
+    // Supporting them means a new instruction type, not a field on the
+    // existing one: assembled by easm21k, `r1=dm(0x100)` is 10 01 00 00 01 00
+    // while `r2=dm(0x100) (bw)` is 1a 02 00 00 01 00 and the `(sw)` form sets
+    // 0x40 in the second byte.
     for m in ["(BW)", "(BWSE)", "(SW)", "(SWSE)"] {
         if text.to_uppercase().contains(m) {
             return Err(Error::Parse {

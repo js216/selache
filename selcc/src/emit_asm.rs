@@ -3197,9 +3197,34 @@ fn emit_function_instrs(
         ir = ir_opt::canonicalize_frame_indirect_accesses(&ir);
         ir = ir_opt::strength_reduce_nonnegative_divisions(&ir);
         ir = ir_opt::constant_fold(&ir);
-        ir = ir_opt::cse_constant_loads(&ir);
-        ir = ir_opt::propagate_copies(&ir);
-        ir = ir_opt::dead_code_eliminate(&ir);
+        // Each CSE leaves `Copy`s behind, and the next one keys on register
+        // numbers, so the copies have to be folded away before the following
+        // pass can see two computations as the same.  A byte gather nests
+        // several layers deep -- address, mask, load, extract -- and each
+        // round exposes the next, so repeat until nothing more collapses.
+        for _ in 0..8 {
+            let before = ir.len();
+            ir = ir_opt::cse_constant_loads(&ir);
+            ir = ir_opt::propagate_copies(&ir);
+            ir = ir_opt::cse_pure_computations(&ir);
+            ir = ir_opt::propagate_copies(&ir);
+            ir = ir_opt::dead_code_eliminate(&ir);
+            if ir.len() == before {
+                break;
+            }
+        }
+    }
+
+    // SELCC_DUMP_IR names a function whose optimized IR is printed on
+    // stderr.  Reading the IR is the only way to tell whether a sequence in
+    // the assembly came from the frontend or from instruction selection --
+    // guessing from the assembly sent an earlier CSE attempt after a pattern
+    // the IR never contained.
+    if std::env::var("SELCC_DUMP_IR").as_deref() == Ok(func.name.as_str()) {
+        eprintln!("--- IR for {} ---", func.name);
+        for (i, op) in ir.iter().enumerate() {
+            eprintln!("{i:5}  {op:?}");
+        }
     }
 
     // Decide up-front whether this function participates in an ABI

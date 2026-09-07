@@ -1966,6 +1966,162 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
     remove_dead_frame_addr_calcs(&filtered)
 }
 
+/// True while a comparison's flags are still needed.
+///
+/// `IrOp::Copy` selects to `PASS Rx`, an ALU operation that writes ASTAT,
+/// while a `Load` or a `LoadGlobal` leaves the flags alone.  Rewriting one of
+/// those into a `Copy` between a comparison and the branch or conditional
+/// move that reads it would answer the wrong question, so a CSE holds off
+/// until the flags have been consumed or overwritten.
+fn flags_live_after(op: &IrOp, live: bool) -> bool {
+    match op {
+        IrOp::Cmp(_, _) | IrOp::UCmp(_, _) | IrOp::FCmp(_, _) => true,
+        IrOp::Cmp64(_, _) | IrOp::UCmp64(_, _) => true,
+        // The consumer takes the flags with it; anything that writes ASTAT
+        // ends their life too, and every ALU result does that.
+        IrOp::BranchCond(_, _) | IrOp::CondMove(_, _, _) => false,
+        _ if live => !op_writes_flags(op),
+        _ => false,
+    }
+}
+
+/// True for the operations that select to an ALU compute and so overwrite
+/// ASTAT.  A memory access, an immediate load or a label does not.
+fn op_writes_flags(op: &IrOp) -> bool {
+    !matches!(
+        op,
+        IrOp::Load(_, _, _)
+            | IrOp::Load64(_, _, _)
+            | IrOp::Store(_, _, _)
+            | IrOp::Store64(_, _, _)
+            | IrOp::LoadImm(_, _)
+            | IrOp::LoadImm64(_, _)
+            | IrOp::LoadGlobal(_, _)
+            | IrOp::LoadString(_, _)
+            | IrOp::LoadWideString(_, _)
+            | IrOp::FrameAddr(_, _)
+            | IrOp::LoadStackArg(_, _)
+            | IrOp::StackArgAddr(_, _)
+            | IrOp::Label(_)
+            | IrOp::Nop
+            | IrOp::KeepAlive(_)
+    )
+}
+
+/// Within a basic block, compute a pure expression once.
+///
+/// Reading a byte out of a global recomputes the whole
+/// `address = symbol + offset` chain for every byte, so a four-byte gather
+/// takes the address of the same global four times over.  Numbering the pure
+/// computations collapses those into one.
+///
+/// The record dies on anything not on the pure allow-list, and on a live
+/// comparison for the operations that would otherwise gain an ALU flag write
+/// they did not have, so no alias or control-flow reasoning is needed.
+///
+/// Only the address arithmetic is numbered, never the loads behind it.
+/// Removing a redundant load is worth a further 0.3% but `IrOp::Load` carries
+/// no volatile flag, so the second read of
+/// `volatile int a[4]; x = a[i]; y = a[i];` disappeared.  That wants the
+/// qualifier represented in the IR first.
+pub fn cse_pure_computations(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut out = Vec::with_capacity(ops.len());
+    let mut seen: HashMap<PureKey, VReg> = HashMap::new();
+    let mut flags_live = false;
+
+    for op in ops {
+        let was_live = flags_live;
+        flags_live = flags_live_after(op, flags_live);
+        // A pure result lives in a register, so nothing that touches memory
+        // can disturb it: only leaving the block, or redefining a register
+        // the key names, ends its validity.  (`is_block_boundary` counts a
+        // call as a boundary, which keeps this honest across the call's own
+        // effect on the numbering.)
+        if is_block_boundary(op) {
+            seen.clear();
+            out.push(op.clone());
+            continue;
+        }
+        match (pure_key(op), dest_vregs(op).as_slice()) {
+            // Only single-destination ops are numbered: a multi-word result
+            // cannot be reproduced by one `Copy`.
+            (Some(key), [dst]) => {
+                let dst = *dst;
+                // Replacing an ALU result with a `Copy` keeps the same effect
+                // on the flags, but replacing a `LoadGlobal` -- which leaves
+                // them alone -- does not, so that one waits for the flags to
+                // be spent.
+                let may_replace = op_writes_flags(op) || !was_live;
+                match seen.get(&key).copied().filter(|_| may_replace) {
+                    Some(src) if src != dst => out.push(IrOp::Copy(dst, src)),
+                    _ => out.push(op.clone()),
+                }
+                seen.retain(|k, v| *v != dst && !k.reads(dst));
+                seen.entry(key).or_insert(dst);
+            }
+            _ => {
+                for d in dest_vregs(op) {
+                    seen.retain(|k, v| *v != d && !k.reads(d));
+                }
+                out.push(op.clone());
+            }
+        }
+    }
+
+    out
+}
+
+/// The identity of a pure computation: what it does and what it reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum PureKey {
+    /// An ALU result decided entirely by its two register operands.
+    Bin(u8, VReg, VReg),
+    /// The address of a global.  A byte read of `g[i]` recomputes it for
+    /// every byte, and until these collapse the address arithmetic behind
+    /// them keeps landing on different registers and never pairs up.
+    GlobalAddr(String),
+    /// The address of a string literal, by table index.
+    StringAddr(usize),
+    /// The address of a wide string literal, by table index.
+    WideStringAddr(usize),
+    /// The address of a frame slot.
+    FrameAddr(i32),
+}
+
+impl PureKey {
+    fn reads(&self, vreg: VReg) -> bool {
+        match self {
+            PureKey::Bin(_, a, b) => *a == vreg || *b == vreg,
+            _ => false,
+        }
+    }
+}
+
+fn pure_key(op: &IrOp) -> Option<PureKey> {
+    // `LoadImm` is left to `cse_constant_loads`, which already numbers both
+    // the 32- and the 64-bit forms.
+    let key = match op {
+        IrOp::Add(_, a, b) => PureKey::Bin(0, *a, *b),
+        IrOp::Sub(_, a, b) => PureKey::Bin(1, *a, *b),
+        IrOp::Mul(_, a, b) => PureKey::Bin(2, *a, *b),
+        IrOp::MulUH(_, a, b) => PureKey::Bin(3, *a, *b),
+        IrOp::BitAnd(_, a, b) => PureKey::Bin(4, *a, *b),
+        IrOp::BitOr(_, a, b) => PureKey::Bin(5, *a, *b),
+        IrOp::BitXor(_, a, b) => PureKey::Bin(6, *a, *b),
+        IrOp::Shl(_, a, b) => PureKey::Bin(7, *a, *b),
+        IrOp::Shr(_, a, b) => PureKey::Bin(8, *a, *b),
+        IrOp::Lshr(_, a, b) => PureKey::Bin(9, *a, *b),
+        IrOp::Neg(_, a) => PureKey::Bin(10, *a, *a),
+        IrOp::BitNot(_, a) => PureKey::Bin(11, *a, *a),
+        IrOp::LoadGlobal(_, name) => PureKey::GlobalAddr(name.clone()),
+        IrOp::LoadString(_, idx) => PureKey::StringAddr(*idx),
+        IrOp::LoadWideString(_, idx) => PureKey::WideStringAddr(*idx),
+        IrOp::FrameAddr(_, slot) => PureKey::FrameAddr(*slot),
+        _ => return None,
+    };
+    Some(key)
+}
+
 /// Propagate simple 32-bit copies within a basic block.
 pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
     let mut aliases: HashMap<VReg, VReg> = HashMap::new();
@@ -5181,5 +5337,39 @@ mod tests {
         ];
         let out = hoist_loop_invariant_frame_addr(&ops);
         assert_eq!(out, ops, "non-loop code must be untouched: {out:?}");
+    }
+}
+
+#[cfg(test)]
+mod cse_pure_tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_pure_computation_is_computed_once() {
+        let ops = vec![
+            IrOp::LoadImm(1, 20),
+            IrOp::Add(2, 0, 1),
+            IrOp::Add(3, 0, 1),
+            IrOp::Ret(Some(3)),
+        ];
+        let out = cse_pure_computations(&ops);
+        assert!(
+            matches!(out[2], IrOp::Copy(3, 2)),
+            "second Add should reuse the first: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_repeated_global_address_is_taken_once() {
+        let ops = vec![
+            IrOp::LoadGlobal(1, "g".into()),
+            IrOp::LoadGlobal(2, "g".into()),
+            IrOp::Ret(Some(2)),
+        ];
+        let out = cse_pure_computations(&ops);
+        assert!(
+            matches!(out[1], IrOp::Copy(2, 1)),
+            "second LoadGlobal should reuse the first: {out:?}"
+        );
     }
 }
