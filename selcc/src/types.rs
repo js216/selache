@@ -135,24 +135,28 @@ pub fn size_bytes_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
             }
         }
         Type::Union { name, fields, .. } => {
-            if fields.is_empty() {
-                if let Some(uname) = name {
-                    if let Some(def) = ctx.resolve_tag(uname) {
-                        return def
-                            .iter()
-                            .map(|(_, t)| size_bytes_ctx(t, ctx))
-                            .max()
-                            .unwrap_or(0);
-                    }
+            // The widest member decides the size, and like a struct the whole
+            // object is then rounded up to its own alignment so an array of
+            // them keeps every element aligned.  Leaving that out made
+            // `union { struct packed_9_bytes a; unsigned short b; }` nine
+            // bytes where it is ten.
+            let widest = if fields.is_empty() {
+                match name.as_ref().and_then(|n| ctx.resolve_tag(n)) {
+                    Some(def) => def
+                        .iter()
+                        .map(|(_, t)| size_bytes_ctx(t, ctx))
+                        .max()
+                        .unwrap_or(0),
+                    None => 0,
                 }
-                0
             } else {
                 fields
                     .iter()
                     .map(|(_, t)| size_bytes_ctx(t, ctx))
                     .max()
                     .unwrap_or(0)
-            }
+            };
+            align_up(widest, alignment_ctx(ty, ctx))
         }
         Type::Enum { .. } => 4,
         Type::Typedef(name) => {
@@ -304,13 +308,33 @@ pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
                     .unwrap_or(1)
             }
         }
-        Type::Union { name, fields, .. } => {
+        Type::Union {
+            name,
+            fields,
+            packed,
+        } => {
+            // A union aligns like a struct: each member's effective alignment
+            // is capped by `#pragma pack`, and the union takes the largest.
+            let pack = if *packed != 0 {
+                *packed
+            } else if let Some(n) = name {
+                ctx.resolve_tag_pack(n)
+            } else {
+                0
+            };
+            let cap = |a: u32| -> u32 {
+                if pack > 0 {
+                    a.min(pack as u32)
+                } else {
+                    a
+                }
+            };
             if fields.is_empty() {
                 if let Some(uname) = name {
                     if let Some(def) = ctx.resolve_tag(uname) {
                         return def
                             .iter()
-                            .map(|(_, t)| alignment_ctx(t, ctx))
+                            .map(|(_, t)| cap(alignment_ctx(t, ctx)))
                             .max()
                             .unwrap_or(1);
                     }
@@ -319,7 +343,7 @@ pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
             } else {
                 fields
                     .iter()
-                    .map(|(_, t)| alignment_ctx(t, ctx))
+                    .map(|(_, t)| cap(alignment_ctx(t, ctx)))
                     .max()
                     .unwrap_or(1)
             }

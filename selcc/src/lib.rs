@@ -23380,6 +23380,27 @@ mod tests {
     }
 
     #[test]
+    fn a_unions_size_is_rounded_up_to_its_alignment() {
+        // The widest member decides the size, and the object is then rounded
+        // up to its own alignment so an array of them stays aligned -- the
+        // same rule a struct already followed.  A packed nine-byte struct
+        // beside an `unsigned short` makes a union of alignment 2, so its
+        // size is 10, not the 9 selcc reported.
+        let src = "#pragma pack(push)
+                   #pragma pack(1)
+                   struct S0 { signed char m0; long long m1[1]; };
+                   #pragma pack(pop)
+                   union U { struct S0 m0; unsigned short m1; };
+                   int f(void) { return (int)sizeof(union U); }";
+        let asm = crate::compile_to_asm(src, "union-size-rounding.c", &Default::default())
+            .expect("compile union-size-rounding");
+        assert!(
+            asm.contains("R1 = 0xA;"),
+            "sizeof(union U) is 10:\n{asm}"
+        );
+    }
+
+    #[test]
     fn inline_simple_static_void_loop_helper() {
         let src = "static void byte_copy(char *dst, const char *src, int n) {
                        for (int i = 0; i < n; i++)
