@@ -47,11 +47,26 @@ RANGES = {
     "ULL": (0, 2**64 - 1),
 }
 
+# The boundaries where a constant changes type: one past the largest value
+# each width can hold, signed and unsigned.
+EDGES = [0, 1, 2**15, 2**16, 2**31 - 1, 2**31, 2**32 - 1, 2**32,
+         2**63 - 1, 2**63, 2**64 - 1]
+
+
 def lit(r):
     suf = r.choice(["", "", "U", "L", "UL", "LL", "ULL"])
+    if r.random() < 0.35:
+        # A hexadecimal or octal constant's candidate list holds the unsigned
+        # types even without a `U`, so it takes a different type from the
+        # decimal constant of the same value -- `0x80000000L` is `unsigned
+        # long` where `2147483648L` is `long long`.  Any magnitude is in
+        # range for some type on that list, so no clamping is needed.
+        v = r.choice(EDGES + [r.getrandbits(32), r.getrandbits(64)])
+        v = max(0, min(2**64 - 1, v))
+        return f"(0{v:o}{suf})" if r.random() < 0.25 else f"(0x{v:X}{suf})"
     lo, hi = RANGES[suf]
     v = r.choice([r.randint(-300, 300), r.randint(0, 0xFFFF),
-                  r.getrandbits(32), r.getrandbits(64), 0, 1, -1, lo, hi])
+                  r.getrandbits(32), r.getrandbits(64), 0, 1, -1] + EDGES)
     v = max(lo, min(hi, v))
     return f"({v}{suf})"
 
@@ -135,6 +150,13 @@ PROBES = {
     "value": "int f(void) {{ return (int)({e}); }}\n",
     "type": "int f(void) {{ return (int)(sizeof({e}) * 2"
             " + ((({e}) - ({e}) - 1) > 0)); }}\n",
+    # A static initializer is folded by a different path from an expression
+    # in a return, and it has to store the whole 64-bit value rather than
+    # just the low word the caller sees.
+    "static_init": "static long long g = ({e});\n"
+                   "int f(void) {{ return (int)(g ^ (g >> 32)); }}\n",
+    "local_init": "int f(void) {{ static long long g = ({e});\n"
+                  "return (int)(g ^ (g >> 32)); }}\n",
 }
 
 rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
