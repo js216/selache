@@ -89,8 +89,28 @@ def body(r, names, depth, out):
             body(r, names, depth + 1, out)
             out.append(f"{pad}   break;")
             out.append(f"{pad}}}")
+        elif k < 0.78 and names and depth < 3:
+            # A short-circuit operator whose guarded side assigns: the store
+            # is branched around, and what it recorded has to be forgotten
+            # too.  This is the shape that made `if (a || (b = -22)) out = b`
+            # write -22 with `a` true.
+            v = r.choice(names)
+            lhs = r.choice([str(r.choice([0, 1])), f"({r.choice(names)} & 1)"])
+            op = r.choice(["||", "&&"])
+            out.append(f"{pad}if ({lhs} {op} (({v} = {r.randint(-99, 99)}) > 0)) {{")
+            body(r, names, depth + 1, out)
+            out.append(f"{pad}}} else {{")
+            body(r, names, depth + 1, out)
+            out.append(f"{pad}}}")
         elif k < 0.85 and names:
             out.append(f"{pad}{r.choice(names)} += {rvalue(r, names)} & 0xFF;")
+        elif k < 0.93 and names and depth < 2:
+            # A forward `goto` past code a fold may prove unreachable.  Only
+            # forward, so the program always terminates.
+            lab = f"L{depth}_{r.randint(0, 999)}"
+            out.append(f"{pad}if ({r.choice([0, 1])}) goto {lab};")
+            body(r, names, depth + 1, out)
+            out.append(f"{pad}{lab}: ;")
         else:
             out.append(f"{pad}{{ int t = {rvalue(r, names)}; "
                        f"{r.choice(names) if names else 'acc'} ^= t & 0xFF; }}")
@@ -138,7 +158,7 @@ def selcc_fold(path):
                        capture_output=True)
     if r.returncode != 0:
         return None
-    seen, reg, val = False, None, None
+    body, seen = [], False
     for line in open(s):
         t = line.strip()
         if t.startswith("f.:"):
@@ -148,6 +168,16 @@ def selcc_fold(path):
             continue
         if "RFRAME" in t:
             break
+        if t.endswith(";"):
+            body.append(t)
+    # The function counts as folded only when its whole body is the immediate
+    # and the return.  Scanning a longer body for `Rn = imm` then
+    # `R0 = PASS Rn` picks up an unrelated immediate from real code and
+    # reports a mismatch that is not one.
+    if len(body) > 6:
+        return None
+    reg, val = None, None
+    for t in body:
         m = re.match(r"^(R\d+) = (-?0x[0-9A-Fa-f]+);$", t)
         if m:
             reg, val = m.group(1), int(m.group(2), 16)
