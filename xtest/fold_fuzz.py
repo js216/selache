@@ -122,11 +122,18 @@ def selcc_fold(path):
     ins = [b for b in body if b.endswith(";")]
     if len(ins) > 6:
         return None                      # not folded to a literal
-    m = [re.match(r"^R1 = (-?0x[0-9A-Fa-f]+);$", b) for b in ins]
-    m = [x for x in m if x]
-    if not m:
-        return None
-    return int(m[0].group(1), 16) & 0xFFFFFFFF
+    # Only count it as folded when the immediate is what the function
+    # returns.  Reading the first `R1 = ...` instead once reported the bit
+    # pattern of a float that the next instruction was about to convert.
+    imm = None
+    for b in ins:
+        m = re.match(r"^(R\d+) = (-?0x[0-9A-Fa-f]+);$", b)
+        if m:
+            imm = (m.group(1), int(m.group(2), 16))
+            continue
+        if re.match(r"^R0 = PASS " + re.escape(imm[0]) + r";$", b) if imm else False:
+            return imm[1] & 0xFFFFFFFF
+    return None
 
 def host_value(path):
     """Value the host compilers agree on, or None if they do not."""
