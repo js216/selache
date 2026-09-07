@@ -3428,6 +3428,15 @@ fn expr_mentions_lvalue(expr: &ast::Expr, target: &ast::Expr) -> bool {
     }
 }
 
+/// True when any function in the unit mentions `name`, which for a function
+/// name means it is called (or its address taken, which is just as good a
+/// reason not to assume it never runs).
+fn unit_calls_function(unit: &ast::TranslationUnit, name: &str) -> bool {
+    unit.functions
+        .iter()
+        .any(|f| f.name != name && stmts_mention_name(&f.body, name))
+}
+
 /// True when `crc32_byte` is the csmith CRC step the CRC passes assume:
 ///
 /// ```c
@@ -3509,7 +3518,12 @@ fn strip_casts_and_parens(expr: &ast::Expr) -> &ast::Expr {
 }
 
 fn precompute_csmith_crc32_table(unit: &mut ast::TranslationUnit) {
+    // Filling the table and emptying the generator is only invisible if the
+    // program actually generates it.  A program that never calls
+    // `crc32_gentab` leaves the table zeroed, and pre-filling it changed the
+    // checksum it computes.
     let has_csmith_crc_helpers = unit.functions.iter().any(|f| f.name == "crc32_gentab")
+        && unit_calls_function(unit, "crc32_gentab")
         && unit.globals.iter().any(|g| g.name == "crc32_context")
         && csmith_crc32_byte_is_standard(unit);
     if !has_csmith_crc_helpers {
@@ -23332,6 +23346,36 @@ mod tests {
         assert!(
             !body.contains("crc32_tab."),
             "nothing here computes a CRC, so the table must not be read:\n{body}"
+        );
+    }
+
+    #[test]
+    fn the_crc_table_is_only_prefilled_when_the_generator_runs() {
+        // Filling `crc32_tab` and emptying `crc32_gentab` is invisible only
+        // when the program calls the generator.  This one never does, so the
+        // table stays zeroed and the eight shifts leave `crc32_context` at 0;
+        // pre-filling it computed a real CRC instead.
+        let src = "static unsigned int crc32_tab[256];
+                   static unsigned int crc32_context = 0xFFFFFFFFUL;
+                   static void crc32_gentab(void) {
+                       int i, j; unsigned int crc;
+                       for (i = 0; i < 256; i++) {
+                           crc = (unsigned int)i;
+                           for (j = 0; j < 8; j++)
+                               crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320UL) : (crc >> 1);
+                           crc32_tab[i] = crc;
+                       }
+                   }
+                   static void crc32_byte(unsigned char b) {
+                       crc32_context = ((crc32_context >> 8) & 0x00FFFFFFUL) ^
+                                       crc32_tab[(crc32_context ^ (unsigned int)b) & 0xFFU];
+                   }
+                   int f(void) { crc32_byte(3); return (int)crc32_context; }";
+        let asm = crate::compile_to_asm(src, "crc-table-ungenerated.c", &Default::default())
+            .expect("compile crc-table-ungenerated");
+        assert!(
+            !asm.contains("0x77073096"),
+            "nothing calls the generator, so the table must stay zeroed:\n{asm}"
         );
     }
 
