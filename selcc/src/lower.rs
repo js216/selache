@@ -107,6 +107,10 @@ struct LowerCtx {
     /// Forward gotos whose targets have not been seen yet: (name, vla_depth).
     /// Checked when the label is defined.
     pending_gotos: Vec<(String, u32)>,
+    /// How many times each label name is the target of a `goto` in the whole
+    /// function body.  Lets a fold decide whether the code it is about to
+    /// discard holds a label anything outside it still branches to.
+    func_goto_counts: HashMap<String, usize>,
     /// VLA dimension vregs: map from VLA variable name to the vreg that
     /// holds its runtime element count (needed for runtime sizeof).
     vla_dims: HashMap<String, VReg>,
@@ -220,6 +224,7 @@ impl LowerCtx {
             vla_depth: 0,
             label_vla_depth: HashMap::new(),
             pending_gotos: Vec::new(),
+            func_goto_counts: HashMap::new(),
             vla_dims: HashMap::new(),
             known_functions: HashSet::new(),
             return_type: Type::Void,
@@ -699,6 +704,59 @@ fn collect_assigned_expr(expr: &Expr, set: &mut HashSet<String>) {
             collect_assigned_expr(value, set);
         }
     }
+}
+
+/// Collect every named label defined in `stmts`, and how many times each
+/// label name is the target of a `goto` there.  A fold that discards
+/// statements must keep any label something outside them still branches to
+/// (C99 6.8.6.1 allows a `goto` to jump into a block).
+fn collect_labels_and_gotos(
+    stmts: &[Stmt],
+    labels: &mut HashSet<String>,
+    gotos: &mut HashMap<String, usize>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Label(name, inner) => {
+                labels.insert(name.clone());
+                collect_labels_and_gotos(std::slice::from_ref(inner), labels, gotos);
+            }
+            Stmt::Goto(name) => {
+                *gotos.entry(name.clone()).or_insert(0) += 1;
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_labels_and_gotos(then_body, labels, gotos);
+                if let Some(body) = else_body {
+                    collect_labels_and_gotos(body, labels, gotos);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => {
+                collect_labels_and_gotos(body, labels, gotos);
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(init) = init {
+                    collect_labels_and_gotos(std::slice::from_ref(init), labels, gotos);
+                }
+                collect_labels_and_gotos(body, labels, gotos);
+            }
+            Stmt::Block(body) | Stmt::DeclGroup(body) | Stmt::Switch { body, .. } => {
+                collect_labels_and_gotos(body, labels, gotos);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// True when any statement in `stmts` defines a named label.
+pub(crate) fn stmts_define_label(stmts: &[Stmt]) -> bool {
+    let mut labels = HashSet::new();
+    let mut gotos = HashMap::new();
+    collect_labels_and_gotos(stmts, &mut labels, &mut gotos);
+    !labels.is_empty()
 }
 
 fn assigned_in_stmts(stmts: &[Stmt]) -> HashSet<String> {
@@ -1340,6 +1398,9 @@ pub fn lower_function_with_known(
     }
 
     // Lower the function body.
+    let mut body_labels = HashSet::new();
+    collect_labels_and_gotos(&func.body, &mut body_labels, &mut ctx.func_goto_counts);
+
     for stmt in &func.body {
         lower_stmt(&mut ctx, stmt)?;
     }
@@ -1406,6 +1467,26 @@ pub fn lower_function_with_known(
     } else {
         total_slots
     };
+    // Every `goto` allocated a label id; if the matching `Stmt::Label` was
+    // never lowered the branch would silently resolve to id 0, the function
+    // entry.  Refuse to emit rather than produce an infinite loop.
+    let defined: HashSet<Label> = ctx
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::Label(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    for (name, lbl) in &ctx.goto_labels {
+        if !defined.contains(lbl) {
+            return Err(Error::NotImplemented(format!(
+                "goto '{}' in '{}' has no reachable label definition",
+                name, func.name
+            )));
+        }
+    }
+
     Ok(LowerResult {
         ops: ctx.ops,
         strings: ctx.strings,
@@ -7124,16 +7205,40 @@ fn lower_if(
     add_address_taken_roots_expr(cond, &mut assigned);
     add_address_taken_roots_in_stmts(then_body, &mut assigned);
     if let Expr::IntLit(v, _) | Expr::CharLit(v) = cond {
-        let selected = if *v != 0 { Some(then_body) } else { else_body };
-        if let Some(body) = selected {
-            let snap = ctx.snapshot_scope();
-            for s in body {
-                lower_stmt(ctx, s)?;
+        let taken = *v != 0;
+        let (selected, discarded) = if taken {
+            (Some(then_body), else_body)
+        } else {
+            (else_body, Some(then_body))
+        };
+        // Dropping the untaken arm also drops any label it defines, and a
+        // `goto` elsewhere in the function is still allowed to target one
+        // (C99 6.8.6.1).  Without this the branch resolved to label id 0 --
+        // the function entry -- and the function restarted itself forever.
+        // A label the arm reaches only from inside itself goes away with it,
+        // so only an outside `goto` forces both arms through the general
+        // path; the arm's own gotos are subtracted from the function total.
+        let entered_by_goto = discarded.is_some_and(|body| {
+            let mut labels = HashSet::new();
+            let mut inner_gotos = HashMap::new();
+            collect_labels_and_gotos(body, &mut labels, &mut inner_gotos);
+            labels.iter().any(|l| {
+                let total = ctx.func_goto_counts.get(l).copied().unwrap_or(0);
+                let inner = inner_gotos.get(l).copied().unwrap_or(0);
+                total > inner
+            })
+        });
+        if !entered_by_goto {
+            if let Some(body) = selected {
+                let snap = ctx.snapshot_scope();
+                for s in body {
+                    lower_stmt(ctx, s)?;
+                }
+                ctx.restore_scope(snap);
             }
-            ctx.restore_scope(snap);
+            invalidate_const_locals(ctx, &assigned);
+            return Ok(());
         }
-        invalidate_const_locals(ctx, &assigned);
-        return Ok(());
     }
 
     if else_body.is_none() {

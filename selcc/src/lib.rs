@@ -2306,12 +2306,18 @@ fn initially_false_for_init(
     let ast::Stmt::For {
         init: Some(init),
         cond: Some(cond),
+        body,
         ..
     } = stmt
     else {
         return None;
     };
     if !expr_side_effect_free(cond) {
+        return None;
+    }
+    // Dropping the body drops any label it defines, and a `goto` elsewhere
+    // in the function may still target one (C99 6.8.6.1).
+    if lower::stmts_define_label(body) {
         return None;
     }
     let ast::Stmt::Expr(ast::Expr::Assign { target, value }) = init.as_ref() else {
@@ -6152,6 +6158,12 @@ fn const_switch_return_stmt(
     enum_env: &HashMap<&str, i64>,
 ) -> Option<ast::Stmt> {
     let value = eval_const_int_expr_with_env(expr, enum_env)?;
+    // Replacing the switch with one case's return drops every other case,
+    // and a `goto` elsewhere in the function may target a label defined in
+    // one of them (C99 6.8.6.1).
+    if lower::stmts_define_label(body) {
+        return None;
+    }
     let mut default_idx = None;
     for (idx, stmt) in body.iter().enumerate() {
         match stmt {
@@ -22782,6 +22794,106 @@ mod tests {
             !asm.contains("mix.:"),
             "unused inlined static helper should be pruned:\n{}",
             asm
+        );
+    }
+
+    #[test]
+    fn goto_into_the_untaken_arm_of_a_constant_if_keeps_its_label() {
+        // `l` is a constant so `if (l)` is always true, but C99 6.8.6.1
+        // still lets a `goto` elsewhere in the function jump into the else
+        // arm.  Folding that arm away deleted `lbl:` along with it; the
+        // surviving branch then resolved to label id 0 -- emitted at the
+        // function entry -- so the function restarted itself forever.
+        let src = "int f(void) {
+                       unsigned int l = 0x19E95D1CU;
+                       int n = 0;
+                       if (l) {
+                           n = 1;
+                       } else {
+                           n = 2;
+                       lbl:
+                           n += 10;
+                           goto out;
+                       }
+                       if (n == 1) {
+                           n = 3;
+                           goto lbl;
+                       }
+                   out:
+                       return n;
+                   }";
+        let asm = crate::compile_to_asm(src, "goto-into-const-if-arm.c", &Default::default())
+            .expect("compile goto-into-const-if-arm");
+        let body: Vec<&str> = asm
+            .lines()
+            .map(str::trim)
+            .skip_while(|l| !l.starts_with("f.:"))
+            .collect();
+        let else_arm = body.iter().position(|l| l.contains("0x2;"));
+        let first_label = body.iter().position(|l| l.starts_with(".L"));
+        let else_arm = else_arm.unwrap_or_else(|| {
+            panic!("else arm holding `lbl:` was dropped:\n{asm}");
+        });
+        let first_label = first_label.unwrap_or_else(|| {
+            panic!("no branch label emitted:\n{asm}");
+        });
+        assert!(
+            else_arm < first_label,
+            "goto target label precedes the arm that defines it, \
+             so it aliases the function entry:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn initially_false_loop_holding_a_goto_target_is_not_pruned() {
+        // `for (i = 5; i < 3; i++)` never runs, but its body defines a label
+        // a later `goto` jumps to.  Replacing the loop with its init deleted
+        // that label; the branch then had nothing to resolve to.
+        let src = "int f(void) {
+                       int n = 0;
+                       int i;
+                       for (i = 5; i < 3; i++) {
+                       lbl:
+                           n += 10;
+                           goto out;
+                       }
+                       n = 3;
+                       goto lbl;
+                   out:
+                       return n;
+                   }";
+        let asm = crate::compile_to_asm(src, "goto-into-dead-loop.c", &Default::default())
+            .expect("compile goto-into-dead-loop");
+        assert!(
+            asm.contains("0xA;"),
+            "loop body holding `lbl:` was dropped:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn const_switch_holding_a_goto_target_is_not_folded_to_one_return() {
+        // `switch (1)` always takes `case 1`, but `lbl:` under `case 2` is
+        // still a legal `goto` target.  Folding the switch down to the
+        // matching case's return deleted the label with the rest of the body.
+        let src = "int f(void) {
+                       int n = 0;
+                       if (n == 0)
+                           goto lbl;
+                       switch (1) {
+                       case 1:
+                           return 5;
+                       case 2:
+                       lbl:
+                           n += 10;
+                           return n;
+                       }
+                       return -1;
+                   }";
+        let asm = crate::compile_to_asm(src, "goto-into-const-switch.c", &Default::default())
+            .expect("compile goto-into-const-switch");
+        assert!(
+            asm.contains("0xA;"),
+            "case holding `lbl:` was dropped:\n{asm}"
         );
     }
 

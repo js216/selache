@@ -14,11 +14,12 @@
 # transfer, not by the case.  Set NO_COLOR to drop the escape codes.
 
 dir=${1:-/tmp/sweep}
-loader=${DSP_LOAD:-/tmp/dsp_load}
+loader=${DSP_LOAD:-/mnt/bin/dsp_load}
 wait_ms=${DSP_WAIT_MS:-2000}
-# `run` boots over UART, `spirun` over SPI2 through the FPGA -- an order of
-# magnitude quicker, and the boot is what a sweep spends its time on.
-cmd=${DSP_CMD:-run}
+# `spirun` boots over SPI2 through the FPGA, `run` over UART.  SPI2 is an
+# order of magnitude quicker and the boot is what a sweep spends its time on,
+# so a sweep of thousands of cases only finishes over SPI2.
+cmd=${DSP_CMD:-spirun}
 
 # SCLK0 is SYS_CLKIN0 * 60 / 16 = 106.875 MHz, i.e. 106875 ticks per
 # millisecond, which is also how ticks are turned into microseconds below.
