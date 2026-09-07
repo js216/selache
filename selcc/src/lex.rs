@@ -104,23 +104,27 @@ impl<'a> Lexer<'a> {
             if let Some(b'b' | b'B') = self.peek() {
                 self.advance();
                 let mut val: i64 = 0;
+                let mut mag: u128 = 0;
                 while let Some(ch) = self.peek() {
                     if matches!(ch, b'0' | b'1') {
                         val = val.wrapping_mul(2).wrapping_add((ch - b'0') as i64);
+                        mag = mag.saturating_mul(2).saturating_add((ch - b'0') as u128);
                         self.advance();
                     } else {
                         break;
                     }
                 }
                 let suffix = parse_int_suffix(self);
-                return Token::IntLit(val, suffix);
+                return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             if let Some(b'x' | b'X') = self.peek() {
                 self.advance();
                 let mut val: i64 = 0;
+                let mut mag: u128 = 0;
                 while let Some(ch) = self.peek() {
                     if let Some(d) = hex_digit(ch) {
                         val = val.wrapping_mul(16).wrapping_add(d as i64);
+                        mag = mag.saturating_mul(16).saturating_add(d as u128);
                         self.advance();
                     } else {
                         break;
@@ -131,7 +135,7 @@ impl<'a> Lexer<'a> {
                     return self.read_hex_float(val as f64);
                 }
                 let suffix = parse_int_suffix(self);
-                return Token::IntLit(val, suffix);
+                return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             // Check for float starting with "0."
             if self.peek() == Some(b'.') {
@@ -140,28 +144,32 @@ impl<'a> Lexer<'a> {
             // Octal: 0...
             if matches!(self.peek(), Some(b'0'..=b'7')) {
                 let mut val: i64 = 0;
+                let mut mag: u128 = 0;
                 while let Some(ch) = self.peek() {
                     if (b'0'..=b'7').contains(&ch) {
                         val = val.wrapping_mul(8).wrapping_add((ch - b'0') as i64);
+                        mag = mag.saturating_mul(8).saturating_add((ch - b'0') as u128);
                         self.advance();
                     } else {
                         break;
                     }
                 }
                 let suffix = parse_int_suffix(self);
-                return Token::IntLit(val, suffix);
+                return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             // Just 0
             if !matches!(self.peek(), Some(b'0'..=b'9')) {
                 let suffix = parse_int_suffix(self);
-                return Token::IntLit(0, suffix);
+                return Token::IntLit(0, widen_suffix_for_value(0, suffix, false));
             }
         }
 
         let mut val: i64 = (first - b'0') as i64;
+        let mut mag: u128 = (first - b'0') as u128;
         while let Some(ch) = self.peek() {
             if ch.is_ascii_digit() {
                 val = val.wrapping_mul(10).wrapping_add((ch - b'0') as i64);
+                mag = mag.saturating_mul(10).saturating_add((ch - b'0') as u128);
                 self.advance();
             } else {
                 break;
@@ -200,7 +208,7 @@ impl<'a> Lexer<'a> {
         }
 
         let suffix = parse_int_suffix(self);
-        Token::IntLit(val, suffix)
+        Token::IntLit(val, widen_suffix_for_value(mag, suffix, true))
     }
 
     /// Read the fractional part of a float literal after the '.'.
@@ -967,6 +975,90 @@ fn parse_int_suffix(lexer: &mut Lexer<'_>) -> IntSuffix {
     }
 }
 
+/// C99 6.4.4.1: an integer constant has the first type in its candidate list
+/// that can represent it.  A decimal constant's list holds no unsigned type
+/// unless the suffix asks for one, while a hexadecimal or octal constant's
+/// does -- so `2147483648L` is `long long` but `0x80000000L` is `unsigned
+/// long`.  Rewrite the suffix to name the type the constant actually has, so
+/// later stages do not need to know the base it was written in.
+///
+/// `long` is 32 bits on this target, so `long` and `int` name the same type
+/// here and `L` is only distinguishable from no suffix by its candidate list.
+fn widen_suffix_for_value(mag: u128, suffix: IntSuffix, decimal: bool) -> IntSuffix {
+    // `mag` is the constant's own magnitude, not the wrapped i64 the token
+    // carries: `0xFFFFFFFFFFFFFFFF` and `-1` share that wrapped value but not
+    // their types.  A sign is never part of a constant -- `-1` is unary minus
+    // applied to `1` -- so the whole range is non-negative here.
+    let fits_i32 = mag <= i32::MAX as u128;
+    let fits_u32 = mag <= u32::MAX as u128;
+    let fits_i64 = mag <= i64::MAX as u128;
+
+    match suffix {
+        IntSuffix::None if decimal => {
+            if fits_i32 {
+                IntSuffix::None
+            } else if fits_i64 {
+                IntSuffix::LL
+            } else {
+                IntSuffix::Ull
+            }
+        }
+        IntSuffix::None => {
+            if fits_i32 {
+                IntSuffix::None
+            } else if fits_u32 {
+                IntSuffix::U
+            } else if fits_i64 {
+                IntSuffix::LL
+            } else {
+                IntSuffix::Ull
+            }
+        }
+        IntSuffix::U => {
+            if fits_u32 {
+                IntSuffix::U
+            } else {
+                IntSuffix::Ull
+            }
+        }
+        IntSuffix::L if decimal => {
+            if fits_i32 {
+                IntSuffix::L
+            } else if fits_i64 {
+                IntSuffix::LL
+            } else {
+                IntSuffix::Ull
+            }
+        }
+        IntSuffix::L => {
+            if fits_i32 {
+                IntSuffix::L
+            } else if fits_u32 {
+                IntSuffix::UL
+            } else if fits_i64 {
+                IntSuffix::LL
+            } else {
+                IntSuffix::Ull
+            }
+        }
+        IntSuffix::UL => {
+            if fits_u32 {
+                IntSuffix::UL
+            } else {
+                IntSuffix::Ull
+            }
+        }
+        IntSuffix::LL => {
+            if fits_i64 {
+                IntSuffix::LL
+            } else {
+                IntSuffix::Ull
+            }
+        }
+        IntSuffix::Ull => IntSuffix::Ull,
+    }
+}
+
 fn hex_digit(ch: u8) -> Option<u8> {
     match ch {
         b'0'..=b'9' => Some(ch - b'0'),
@@ -1594,4 +1686,33 @@ mod tests {
             panic!("expected StringLit");
         }
     }
+    #[test]
+    fn decimal_and_hex_constants_take_their_own_candidate_lists() {
+        // C99 6.4.4.1: a decimal constant's candidate list holds no unsigned
+        // type unless the suffix asks for one, a hexadecimal one's does.
+        // `2147483648L` is therefore `long long` while `0x80000000L` is
+        // `unsigned long` -- both were `unsigned long` before, so
+        // `(-2147483648L) > 1698286396U` compared unsigned and came out true.
+        assert_eq!(
+            tokenize("2147483648L").unwrap()[0],
+            Token::IntLit(2147483648, IntSuffix::LL)
+        );
+        assert_eq!(
+            tokenize("0x80000000L").unwrap()[0],
+            Token::IntLit(0x80000000, IntSuffix::UL)
+        );
+        // A hexadecimal constant too large for `long long` is unsigned, and
+        // the wrapped i64 it is carried in must not be read as a small
+        // negative value: only the magnitude decides the type.
+        assert_eq!(
+            tokenize("0xFFFFFFFFFFFFFFFF").unwrap()[0],
+            Token::IntLit(-1, IntSuffix::Ull)
+        );
+        assert_eq!(
+            tokenize("0x80000000").unwrap()[0],
+            Token::IntLit(0x80000000, IntSuffix::U)
+        );
+        assert_eq!(tokenize("42L").unwrap()[0], Token::IntLit(42, IntSuffix::L));
+    }
+
 }

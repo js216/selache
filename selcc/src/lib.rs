@@ -67,74 +67,93 @@ pub fn preprocess_only(src: &str, filename: &str, opts: &cli::Options) -> Result
 pub fn compile_to_asm(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
     let processed = preprocess_only(src, filename, opts)?;
     let mut unit = parse::parse(&processed)?;
-    precompute_csmith_crc32_table(&mut unit);
-    fold_constant_exprs(&mut unit);
-    fold_const_div_family_inits(&mut unit);
-    fold_const_qsort_int_self_tests(&mut unit);
-    fold_const_memcpy_literal_self_tests(&mut unit);
-    fold_const_strchr_literal_self_tests(&mut unit);
-    fold_const_strtok_literal_self_tests(&mut unit);
-    fold_const_strtok_count_loops(&mut unit);
-    fold_const_strtok_state_loops(&mut unit);
-    fold_const_vsnprintf_char_self_tests(&mut unit);
-    fold_const_scalar_block_returns(&mut unit);
-    simplify_const_local_conditions(&mut unit);
-    fold_constant_exprs(&mut unit);
-    fold_simple_inc_dec_counted_loops(&mut unit);
-    fold_const_empty_while_comma_sum_loops(&mut unit);
-    fold_const_empty_for_comma_counter_loops(&mut unit);
-    fold_const_small_for_int_loops(&mut unit);
-    fold_const_local_struct_list_count_loops(&mut unit);
-    fold_const_string_pointer_array_loops(&mut unit);
-    fold_const_int_pointer_alias_returns(&mut unit);
-    fold_const_switch_returns(&mut unit);
-    fold_const_clz_loops(&mut unit);
-    fold_const_scalar_block_returns(&mut unit);
-    substitute_const_global_aggregate_reads(&mut unit);
-    substitute_const_global_fnptr_array_calls(&mut unit);
-    fold_const_scalar_block_returns(&mut unit);
-    fold_const_complex_conj_self_tests(&mut unit);
-    substitute_const_string_array_indices(&mut unit);
-    substitute_const_char_pointer_aliases(&mut unit);
-    simplify_const_local_conditions(&mut unit);
-    fold_constant_exprs(&mut unit);
-    simplify_loop_body_known_conditions(&mut unit);
-    fold_constant_exprs(&mut unit);
-    fold_simple_inc_dec_counted_loops(&mut unit);
-    substitute_bool_locals(&mut unit);
-    fold_direct_byte_copy_loops(&mut unit);
-    prune_unused_byte_pointer_alias_inits(&mut unit);
-    substitute_single_use_pure_locals(&mut unit);
-    simplify_signed_char_unsigned_range_compares(&mut unit);
-    fold_constant_exprs(&mut unit);
-    prune_unused_side_effect_free_local_inits(&mut unit);
-    fold_const_static_switch_calls(&mut unit);
-    fold_constant_exprs(&mut unit);
-    precompute_csmith_crc32_table(&mut unit);
-    unroll_transparent_crc_byte_loop(&mut unit);
-    strip_transparent_crc_unused_args(&mut unit);
-    inline_guarded_safe_calls(&mut unit);
-    inline_simple_static_fns(&mut unit);
-    fold_const_scalar_block_returns(&mut unit);
-    prune_calloc_zero_check_loops(&mut unit);
-    prune_redundant_malloc_after_free_checks(&mut unit);
-    prune_malloc_byte_roundtrip_checks(&mut unit);
-    fold_const_realloc_byte_self_tests(&mut unit);
-    prune_dead_local_assignments(&mut unit);
-    fold_constant_exprs(&mut unit);
-    fold_const_div_family_inits(&mut unit);
-    fold_const_qsort_int_self_tests(&mut unit);
-    fold_const_memcpy_literal_self_tests(&mut unit);
-    fold_const_strchr_literal_self_tests(&mut unit);
-    fold_const_strtok_literal_self_tests(&mut unit);
-    fold_const_strtok_count_loops(&mut unit);
-    fold_const_strtok_state_loops(&mut unit);
-    fold_const_vsnprintf_char_self_tests(&mut unit);
-    prune_initially_false_counted_loops(&mut unit);
-    demote_unused_wide_member_loop_counters(&mut unit);
-    eliminate_self_assignments(&mut unit);
-    promote_readonly_const_aggregate_locals(&mut unit);
-    prune_unused_static_fns(&mut unit);
+    // The AST optimizer, as an ordered table rather than a call list.  A
+    // pass named in SELCC_SKIP_PASSES is not run, which is how a miscompile
+    // gets bisected to the pass that causes it in a few builds instead of an
+    // afternoon of source reduction.  The table runs whatever `-O` says, as
+    // it always has; the variable only exists for that triage.
+    let passes: &[(&str, fn(&mut ast::TranslationUnit))] = &[
+        ("precompute_csmith_crc32_table", precompute_csmith_crc32_table),
+        ("fold_constant_exprs", fold_constant_exprs),
+        ("fold_const_div_family_inits", fold_const_div_family_inits),
+        ("fold_const_qsort_int_self_tests", fold_const_qsort_int_self_tests),
+        ("fold_const_memcpy_literal_self_tests", fold_const_memcpy_literal_self_tests),
+        ("fold_const_strchr_literal_self_tests", fold_const_strchr_literal_self_tests),
+        ("fold_const_strtok_literal_self_tests", fold_const_strtok_literal_self_tests),
+        ("fold_const_strtok_count_loops", fold_const_strtok_count_loops),
+        ("fold_const_strtok_state_loops", fold_const_strtok_state_loops),
+        ("fold_const_vsnprintf_char_self_tests", fold_const_vsnprintf_char_self_tests),
+        ("fold_const_scalar_block_returns", fold_const_scalar_block_returns),
+        ("simplify_const_local_conditions", simplify_const_local_conditions),
+        ("fold_constant_exprs", fold_constant_exprs),
+        ("fold_simple_inc_dec_counted_loops", fold_simple_inc_dec_counted_loops),
+        ("fold_const_empty_while_comma_sum_loops", fold_const_empty_while_comma_sum_loops),
+        ("fold_const_empty_for_comma_counter_loops", fold_const_empty_for_comma_counter_loops),
+        ("fold_const_small_for_int_loops", fold_const_small_for_int_loops),
+        ("fold_const_local_struct_list_count_loops", fold_const_local_struct_list_count_loops),
+        ("fold_const_string_pointer_array_loops", fold_const_string_pointer_array_loops),
+        ("fold_const_int_pointer_alias_returns", fold_const_int_pointer_alias_returns),
+        ("fold_const_switch_returns", fold_const_switch_returns),
+        ("fold_const_clz_loops", fold_const_clz_loops),
+        ("fold_const_scalar_block_returns", fold_const_scalar_block_returns),
+        ("substitute_const_global_aggregate_reads", substitute_const_global_aggregate_reads),
+        ("substitute_const_global_fnptr_array_calls", substitute_const_global_fnptr_array_calls),
+        ("fold_const_scalar_block_returns", fold_const_scalar_block_returns),
+        ("fold_const_complex_conj_self_tests", fold_const_complex_conj_self_tests),
+        ("substitute_const_string_array_indices", substitute_const_string_array_indices),
+        ("substitute_const_char_pointer_aliases", substitute_const_char_pointer_aliases),
+        ("simplify_const_local_conditions", simplify_const_local_conditions),
+        ("fold_constant_exprs", fold_constant_exprs),
+        ("simplify_loop_body_known_conditions", simplify_loop_body_known_conditions),
+        ("fold_constant_exprs", fold_constant_exprs),
+        ("fold_simple_inc_dec_counted_loops", fold_simple_inc_dec_counted_loops),
+        ("substitute_bool_locals", substitute_bool_locals),
+        ("fold_direct_byte_copy_loops", fold_direct_byte_copy_loops),
+        ("prune_unused_byte_pointer_alias_inits", prune_unused_byte_pointer_alias_inits),
+        ("substitute_single_use_pure_locals", substitute_single_use_pure_locals),
+        ("simplify_signed_char_unsigned_range_compares", simplify_signed_char_unsigned_range_compares),
+        ("fold_constant_exprs", fold_constant_exprs),
+        ("prune_unused_side_effect_free_local_inits", prune_unused_side_effect_free_local_inits),
+        ("fold_const_static_switch_calls", fold_const_static_switch_calls),
+        ("fold_constant_exprs", fold_constant_exprs),
+        ("precompute_csmith_crc32_table", precompute_csmith_crc32_table),
+        ("unroll_transparent_crc_byte_loop", unroll_transparent_crc_byte_loop),
+        ("strip_transparent_crc_unused_args", strip_transparent_crc_unused_args),
+        ("inline_guarded_safe_calls", inline_guarded_safe_calls),
+        ("inline_simple_static_fns", inline_simple_static_fns),
+        ("fold_const_scalar_block_returns", fold_const_scalar_block_returns),
+        ("prune_calloc_zero_check_loops", prune_calloc_zero_check_loops),
+        ("prune_redundant_malloc_after_free_checks", prune_redundant_malloc_after_free_checks),
+        ("prune_malloc_byte_roundtrip_checks", prune_malloc_byte_roundtrip_checks),
+        ("fold_const_realloc_byte_self_tests", fold_const_realloc_byte_self_tests),
+        ("prune_dead_local_assignments", prune_dead_local_assignments),
+        ("fold_constant_exprs", fold_constant_exprs),
+        ("fold_const_div_family_inits", fold_const_div_family_inits),
+        ("fold_const_qsort_int_self_tests", fold_const_qsort_int_self_tests),
+        ("fold_const_memcpy_literal_self_tests", fold_const_memcpy_literal_self_tests),
+        ("fold_const_strchr_literal_self_tests", fold_const_strchr_literal_self_tests),
+        ("fold_const_strtok_literal_self_tests", fold_const_strtok_literal_self_tests),
+        ("fold_const_strtok_count_loops", fold_const_strtok_count_loops),
+        ("fold_const_strtok_state_loops", fold_const_strtok_state_loops),
+        ("fold_const_vsnprintf_char_self_tests", fold_const_vsnprintf_char_self_tests),
+        ("prune_initially_false_counted_loops", prune_initially_false_counted_loops),
+        ("demote_unused_wide_member_loop_counters", demote_unused_wide_member_loop_counters),
+        ("eliminate_self_assignments", eliminate_self_assignments),
+        ("promote_readonly_const_aggregate_locals", promote_readonly_const_aggregate_locals),
+        ("prune_unused_static_fns", prune_unused_static_fns),
+    ];
+    let skip = std::env::var("SELCC_SKIP_PASSES").unwrap_or_default();
+    let skip: Vec<&str> = skip
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (name, run) in passes {
+        if skip.contains(name) {
+            continue;
+        }
+        run(&mut unit);
+    }
     let module = emit_asm::emit_module(&unit, opts.char_size)?;
     Ok(module.text)
 }
@@ -9427,6 +9446,12 @@ fn scoped_const_int_expr_type(
             ) {
                 return Some(types::Type::Int);
             }
+            // C99 6.5.7p3: a shift's result has the type of its promoted
+            // left operand, not the usual arithmetic conversion of both.
+            if matches!(op, ast::BinaryOp::Shl | ast::BinaryOp::Shr) {
+                return scoped_const_int_expr_type(lhs, scopes, ctx)
+                    .map(|ty| ty.integer_promoted());
+            }
             let lty = scoped_const_int_expr_type(lhs, scopes, ctx)?;
             let rty = scoped_const_int_expr_type(rhs, scopes, ctx)?;
             Some(types::Type::usual_arithmetic_conversion(&lty, &rty))
@@ -17736,6 +17761,13 @@ fn const_int_expr_type(expr: &ast::Expr) -> Option<types::Type> {
             ) {
                 return Some(types::Type::Int);
             }
+            // C99 6.5.7p3: a shift promotes each operand on its own and the
+            // result has the type of the promoted *left* operand.  Running
+            // the usual arithmetic conversions here instead let the count's
+            // type reach the result, so `(-4 >> 0U) / -1` divided unsigned.
+            if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                return const_int_expr_type(lhs).map(|t| t.integer_promoted());
+            }
             let l = const_int_expr_type(lhs)?;
             let r = const_int_expr_type(rhs)?;
             Some(types::Type::usual_arithmetic_conversion(&l, &r))
@@ -17778,13 +17810,10 @@ fn int_literal_type_for_fold(val: i64, suffix: crate::token::IntSuffix) -> types
                 Type::ULongLong
             }
         }
-        IntSuffix::LL => {
-            if val < 0 {
-                Type::ULongLong
-            } else {
-                Type::LongLong
-            }
-        }
+        // See the note in lower.rs: the lexer has already resolved the
+        // constant's type, so an `LL` suffix means `long long` even when the
+        // folded value is negative.
+        IntSuffix::LL => Type::LongLong,
         IntSuffix::Ull => Type::ULongLong,
     }
 }
@@ -22894,6 +22923,45 @@ mod tests {
         assert!(
             asm.contains("0xA;"),
             "case holding `lbl:` was dropped:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn a_negative_folded_long_long_constant_stays_signed() {
+        // `0LL - 1LL` folds to -1 with an `LL` suffix.  Reading the sign to
+        // decide signedness -- a rule meant for a hexadecimal literal too
+        // large for `long long` -- made every negative folded constant
+        // unsigned, so `0 < (0LL - 1LL)` came out true.
+        let src = "int f(void) { return 0 < (0LL - 1LL); }";
+        let asm = crate::compile_to_asm(src, "negative-ll-fold.c", &Default::default())
+            .expect("compile negative-ll-fold");
+        assert!(
+            asm.contains("R1 = 0x0;"),
+            "0 < (0LL - 1LL) must fold to 0:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn a_shifts_result_takes_the_left_operands_type() {
+        // C99 6.5.7p3: each operand is promoted on its own and the result
+        // has the type of the promoted left operand.  Running the usual
+        // arithmetic conversions instead let the count's unsignedness reach
+        // the result, so `(-4 >> 0U) / -1` divided unsigned and gave 0.
+        let src = "int f(void) { return (-4 >> 0U) / -1; }";
+        let asm = crate::compile_to_asm(src, "shift-result-type.c", &Default::default())
+            .expect("compile shift-result-type");
+        assert!(
+            asm.contains("R1 = 0x4;"),
+            "(-4 >> 0U) / -1 must fold to 4:\n{asm}"
+        );
+
+        // The count's width must not reach the result either.
+        let src = "int f(void) { return (int)sizeof(1 >> 0LL); }";
+        let asm = crate::compile_to_asm(src, "shift-result-width.c", &Default::default())
+            .expect("compile shift-result-width");
+        assert!(
+            asm.contains("R1 = 0x4;"),
+            "sizeof(1 >> 0LL) must be 4:\n{asm}"
         );
     }
 

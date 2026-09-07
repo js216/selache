@@ -3584,18 +3584,13 @@ fn int_literal_type(val: i64, suffix: IntSuffix) -> Type {
                 Type::ULongLong
             }
         }
-        IntSuffix::LL => {
-            // C99 6.4.4.1 gives hexadecimal `LL` literals the candidate
-            // sequence long long -> unsigned long long. The lexer stores the
-            // raw token value in an i64, so a high-bit-set hex literal such as
-            // `0xEFA42B4837182ABBLL` arrives here as a negative bit pattern;
-            // that means it did not fit signed long long and must be unsigned.
-            if val < 0 {
-                Type::ULongLong
-            } else {
-                Type::LongLong
-            }
-        }
+        // The lexer resolves each constant's C99 6.4.4.1 candidate list and
+        // hands on the suffix that names the resulting type, so an `LL` here
+        // really is `long long`.  Reading the sign instead -- as this did
+        // while the lexer could not tell `0xFFFFFFFFFFFFFFFFLL` from a folded
+        // `0LL - 1LL` -- made every negative folded constant unsigned, and
+        // `0 < (0LL - 1LL)` came out true.
+        IntSuffix::LL => Type::LongLong,
         IntSuffix::Ull => Type::ULongLong,
     }
 }
@@ -3698,6 +3693,12 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                     | BinaryOp::LogOr
             ) {
                 return Some(Type::Int);
+            }
+            // C99 6.5.7p3: a shift's result has the type of its promoted left
+            // operand.  The count's type is not part of the result, so
+            // `sizeof(1 >> 0LL)` is 4, not 8.
+            if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                return lt;
             }
             // Complex operations: if either operand is complex, result is complex.
             match (&lt, &rt) {

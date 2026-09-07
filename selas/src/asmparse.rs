@@ -1989,6 +1989,20 @@ fn parse_modify_assign_inner(text: &str, line: u32) -> Result<Instruction> {
 // ---------------------------------------------------------------------------
 
 fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String>)> {
+    // A byte- or short-word access reads something different from the
+    // full-word access this encoder builds, so one that is accepted and
+    // then dropped assembles the wrong program with no diagnostic.  The
+    // modifier trails the whole statement on a load and sits before the `=`
+    // on a store, so look for it anywhere rather than only at the end.
+    for m in ["(BW)", "(BWSE)", "(SW)", "(SWSE)"] {
+        if text.to_uppercase().contains(m) {
+            return Err(Error::Parse {
+                line,
+                msg: format!("memory access width modifier {m} is not supported"),
+            });
+        }
+    }
+
     // Extract memory width modifier before stripping
     let (text, width_mod) = extract_width_modifier(text);
     let is_lw = width_mod == Some("(LW)");
@@ -2021,7 +2035,14 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
         let (pm, inner) = extract_mem_inner(lhs, line)?;
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 1 {
-            // Single operand: absolute address (Type 14)
+            // Single operand: absolute address (Type 14), which carries no
+            // width field -- (LW) here would be dropped, not encoded.
+            if is_lw {
+                return Err(Error::Parse {
+                    line,
+                    msg: "(LW) is not available on an absolute-address access".into(),
+                });
+            }
             let (addr, sym) = resolve_abs_addr(parts[0], line);
             let ureg = parse_ureg_or_dreg(rhs, line)?;
             return Ok((
@@ -2046,7 +2067,14 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
         let (pm, inner) = extract_mem_inner(rhs, line)?;
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 1 {
-            // Single operand: absolute address (Type 14)
+            // Single operand: absolute address (Type 14), which carries no
+            // width field -- (LW) here would be dropped, not encoded.
+            if is_lw {
+                return Err(Error::Parse {
+                    line,
+                    msg: "(LW) is not available on an absolute-address access".into(),
+                });
+            }
             let (addr, sym) = resolve_abs_addr(parts[0], line);
             let ureg = parse_ureg_or_dreg(lhs, line)?;
             return Ok((
@@ -6331,6 +6359,33 @@ mod tests {
         let plus = parse_instruction("M6 = +1").unwrap();
         let bare = parse_instruction("M6 = 1").unwrap();
         assert_eq!(plus, bare);
+    }
+
+    #[test]
+    fn byte_and_short_word_accesses_are_refused_not_widened() {
+        // `(BW)` and friends select a narrower access than the encoder can
+        // build.  They used to be stripped and the instruction assembled as
+        // a full-word access -- the same encoding as no modifier at all, so
+        // the program silently read four bytes where it asked for one.
+        let plain = parse_instruction("R1=DM (0x100)").unwrap();
+        for m in ["(BW)", "(BWSE)", "(SW)", "(SWSE)"] {
+            // A load carries the modifier at the end, a store before the `=`.
+            for src in [format!("R1=DM (0x100) {m}"), format!("DM (0x100) {m}=R1")] {
+                match parse_instruction(&src) {
+                    Err(_) => {}
+                    Ok(got) => panic!("`{src}` assembled as {got:?}, plain is {plain:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lw_is_refused_on_an_absolute_address_access() {
+        // Type 14 has no width field, so `(LW)` there was dropped and the
+        // instruction assembled as an ordinary full-word access.
+        assert!(parse_instruction("R1=DM (0x100) (LW)").is_err());
+        // The Ii,Mm forms carry it and must still assemble.
+        assert!(parse_instruction("R1=DM (I4,M5) (LW)").is_ok());
     }
 
     #[test]
