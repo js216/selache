@@ -6027,6 +6027,21 @@ fn lower_log_or(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
     Ok(dst)
 }
 
+/// Forget what the guarded side of a `&&` or `||` established about a local.
+///
+/// Both operands are lowered in sequence with a branch skipping the second,
+/// so anything it assigns has only happened on one of the two paths that
+/// meet at the join.  The store is correctly branched around, but the
+/// constant it recorded was not, and a later read folded to it:
+/// `if (a || (b = -22)) out = b;` stored -22 into `out` even when `a` was
+/// true and the assignment never ran.
+fn invalidate_const_locals_assigned_in(ctx: &mut LowerCtx, expr: &Expr) {
+    let mut assigned = HashSet::new();
+    collect_assigned_expr(expr, &mut assigned);
+    add_address_taken_roots_expr(expr, &mut assigned);
+    invalidate_const_locals(ctx, &assigned);
+}
+
 fn lower_branch_if_false(ctx: &mut LowerCtx, expr: &Expr, false_label: Label) -> Result<()> {
     match expr {
         Expr::IntLit(v, _) | Expr::CharLit(v) => {
@@ -6058,7 +6073,9 @@ fn lower_branch_if_false(ctx: &mut LowerCtx, expr: &Expr, false_label: Label) ->
             rhs,
         } => {
             lower_branch_if_false(ctx, lhs, false_label)?;
-            lower_branch_if_false(ctx, rhs, false_label)
+            lower_branch_if_false(ctx, rhs, false_label)?;
+            invalidate_const_locals_assigned_in(ctx, rhs);
+            Ok(())
         }
         Expr::Binary {
             op: BinaryOp::LogOr,
@@ -6069,6 +6086,7 @@ fn lower_branch_if_false(ctx: &mut LowerCtx, expr: &Expr, false_label: Label) ->
             lower_branch_if_true(ctx, lhs, true_label)?;
             lower_branch_if_false(ctx, rhs, false_label)?;
             ctx.emit(IrOp::Label(true_label));
+            invalidate_const_locals_assigned_in(ctx, rhs);
             Ok(())
         }
         _ => {
@@ -6114,6 +6132,7 @@ fn lower_branch_if_true(ctx: &mut LowerCtx, expr: &Expr, true_label: Label) -> R
             lower_branch_if_false(ctx, lhs, false_label)?;
             lower_branch_if_true(ctx, rhs, true_label)?;
             ctx.emit(IrOp::Label(false_label));
+            invalidate_const_locals_assigned_in(ctx, rhs);
             Ok(())
         }
         Expr::Binary {
@@ -6122,7 +6141,9 @@ fn lower_branch_if_true(ctx: &mut LowerCtx, expr: &Expr, true_label: Label) -> R
             rhs,
         } => {
             lower_branch_if_true(ctx, lhs, true_label)?;
-            lower_branch_if_true(ctx, rhs, true_label)
+            lower_branch_if_true(ctx, rhs, true_label)?;
+            invalidate_const_locals_assigned_in(ctx, rhs);
+            Ok(())
         }
         _ => {
             let val = lower_expr(ctx, expr)?;

@@ -23497,6 +23497,32 @@ mod tests {
     }
 
     #[test]
+    fn an_assignment_in_a_short_circuited_operand_is_not_believed_after() {
+        // `a || (b = -22)` lowers both operands in sequence with a branch
+        // skipping the second.  The store was correctly branched around, but
+        // the constant it recorded in the const-local map was not, so the
+        // read after the join folded to it: with `a` true and the assignment
+        // never run, `out = b` still stored -22 instead of 147.
+        let src = "static int out;
+                   static int f(int a, int b) { if (a || (b = -22)) out = b; return 0; }
+                   int g(void) { return f(1, 147); }";
+        let asm = crate::compile_to_asm(src, "short-circuit-const.c", &Default::default())
+            .expect("compile short-circuit-const");
+        let body: String = asm
+            .lines()
+            .skip_while(|l| !l.trim_start().starts_with("f.:"))
+            .take_while(|l| !l.contains("RFRAME"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !body.contains("R1 = -0x16;\n    DM (out.)")
+                && body.matches("-0x16").count() <= 1,
+            "the value stored into `out` has to be read back, not the folded \
+             -22 from the operand that may never run:\n{body}"
+        );
+    }
+
+    #[test]
     fn inline_simple_static_void_loop_helper() {
         let src = "static void byte_copy(char *dst, const char *src, int n) {
                        for (int i = 0; i < n; i++)
