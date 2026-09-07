@@ -863,10 +863,20 @@ fn eval_const_int_expr_with_named_values(
         Expr::IntLit(v, _) | Expr::CharLit(v) => Some(*v),
         Expr::Unary { op, operand } => {
             let value = eval_const_int_expr_with_named_values(operand, values)?;
-            Some(match op {
+            if *op == UnaryOp::LogNot {
+                return Some(i64::from(value == 0));
+            }
+            let raw = match op {
                 UnaryOp::Neg => value.wrapping_neg(),
                 UnaryOp::BitNot => !value,
-                UnaryOp::LogNot => i64::from(value == 0),
+                UnaryOp::LogNot => unreachable!(),
+            };
+            // C99 6.5.3.3: the result has the promoted operand's
+            // type, so an unsigned operand wraps rather than going
+            // negative.  See the note in eval_const_int_expr.
+            Some(match const_int_expr_type(operand) {
+                Some(ty) => eval_integer_cast(&ty.integer_promoted(), raw),
+                None => raw,
             })
         }
         Expr::Cast(ty, operand) if *ty == types::Type::Bool => {
@@ -2389,10 +2399,20 @@ fn eval_const_int_expr_with_lvalue(
         Expr::IntLit(v, _) | Expr::CharLit(v) => Some(*v),
         Expr::Unary { op, operand } => {
             let v = eval_const_int_expr_with_lvalue(operand, target, value)?;
-            Some(match op {
+            if *op == UnaryOp::LogNot {
+                return Some(i64::from(v == 0));
+            }
+            let raw = match op {
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
-                UnaryOp::LogNot => i64::from(v == 0),
+                UnaryOp::LogNot => unreachable!(),
+            };
+            // C99 6.5.3.3: the result has the promoted operand's
+            // type, so an unsigned operand wraps rather than going
+            // negative.  See the note in eval_const_int_expr.
+            Some(match const_int_expr_type(operand) {
+                Some(ty) => eval_integer_cast(&ty.integer_promoted(), raw),
+                None => raw,
             })
         }
         Expr::Cast(ty, operand) if *ty == types::Type::Bool => {
@@ -9089,10 +9109,21 @@ fn eval_scoped_const_int_expr_mut(
         }
         Expr::Unary { op, operand } => {
             let v = eval_scoped_const_int_expr_mut(operand, scopes, ctx)?;
-            Some(match op {
+            if *op == UnaryOp::LogNot {
+                return Some(i64::from(v == 0));
+            }
+            let raw = match op {
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
-                UnaryOp::LogNot => i64::from(v == 0),
+                UnaryOp::LogNot => unreachable!(),
+            };
+            // C99 6.5.3.3: the result has the promoted operand's type, so an
+            // unsigned operand wraps instead of going negative.  Carrying the
+            // raw i64 made `~(0xFFFFFFFF)` -4294967296 rather than 0, and the
+            // `!` in front of it then folded to false.
+            Some(match scoped_const_int_expr_type(operand, scopes, ctx) {
+                Some(ty) => eval_integer_cast(&ty.integer_promoted(), raw),
+                None => raw,
             })
         }
         Expr::Cast(ty, operand) if *ty == types::Type::Bool => {
@@ -11244,10 +11275,20 @@ fn eval_scoped_const_int_expr(
         }
         Expr::Unary { op, operand } => {
             let v = eval_scoped_const_int_expr(operand, scopes)?;
-            Some(match op {
+            if *op == UnaryOp::LogNot {
+                return Some(i64::from(v == 0));
+            }
+            let raw = match op {
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
-                UnaryOp::LogNot => i64::from(v == 0),
+                UnaryOp::LogNot => unreachable!(),
+            };
+            // C99 6.5.3.3: the result has the promoted operand's
+            // type, so an unsigned operand wraps rather than going
+            // negative.  See the note in eval_const_int_expr.
+            Some(match const_int_expr_type(operand) {
+                Some(ty) => eval_integer_cast(&ty.integer_promoted(), raw),
+                None => raw,
             })
         }
         Expr::Cast(ty, operand) if *ty == types::Type::Bool => {
@@ -17564,10 +17605,20 @@ fn eval_const_int_expr_with_env(
         Expr::Ident(name) => env.get(name.as_str()).copied(),
         Expr::Unary { op, operand } => {
             let v = eval_const_int_expr_with_env(operand, env)?;
-            Some(match op {
+            if *op == UnaryOp::LogNot {
+                return Some(i64::from(v == 0));
+            }
+            let raw = match op {
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
-                UnaryOp::LogNot => i64::from(v == 0),
+                UnaryOp::LogNot => unreachable!(),
+            };
+            // C99 6.5.3.3: the result has the promoted operand's
+            // type, so an unsigned operand wraps rather than going
+            // negative.  See the note in eval_const_int_expr.
+            Some(match const_int_expr_type(operand) {
+                Some(ty) => eval_integer_cast(&ty.integer_promoted(), raw),
+                None => raw,
             })
         }
         Expr::Cast(ty, operand) if *ty == types::Type::Bool => {
@@ -23120,6 +23171,23 @@ mod tests {
         assert!(
             asm.contains("R1 = 0x0;"),
             "the comparison converts both sides to unsigned:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn a_whole_function_fold_wraps_a_complement_in_its_own_type() {
+        // The same C99 6.5.3.3 rule as
+        // `unary_minus_and_complement_wrap_in_the_operands_type`, but reached
+        // through `fold_const_scalar_block_returns`, which evaluates a whole
+        // function body with its own copy of the unary evaluator.  `~` of the
+        // `unsigned int` 0xFFFFFFFF is 0, so `!` of it is 1; carrying the raw
+        // i64 made it -4294967296 and the `!` folded to 0.
+        let src = "int f(void) { return !(~(0xFFFFFFFF)); }";
+        let asm = crate::compile_to_asm(src, "fold-complement-wrap.c", &Default::default())
+            .expect("compile fold-complement-wrap");
+        assert!(
+            asm.contains("R1 = 0x1;"),
+            "!(~0xFFFFFFFF) must fold to 1:\n{asm}"
         );
     }
 

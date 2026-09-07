@@ -6482,14 +6482,25 @@ fn const_local_i64_expr(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
                 None => val,
             })
         }
+        // `-` and `~` yield a value of the promoted operand's type (C99
+        // 6.5.3.3), so the result needs the same narrowing the binary case
+        // above gets.  Without it `~(0xFFFFFFFF)` was carried as
+        // -4294967296 rather than 0, and the `!` in front of it saw a
+        // non-zero value: `!(~0xFFFFFFFF)` folded to false.
         Expr::Unary {
-            op: UnaryOp::Neg,
+            op: op @ (UnaryOp::Neg | UnaryOp::BitNot),
             operand,
-        } => const_local_i64_expr(ctx, operand).map(|v| v.wrapping_neg()),
-        Expr::Unary {
-            op: UnaryOp::BitNot,
-            operand,
-        } => const_local_i64_expr(ctx, operand).map(|v| !v),
+        } => const_local_i64_expr(ctx, operand).map(|v| {
+            let raw = match op {
+                UnaryOp::Neg => v.wrapping_neg(),
+                _ => !v,
+            };
+            match expr_type(expr, ctx) {
+                Some(ty) => const_int_to_type(ctx, raw, &ty),
+                None => raw,
+            }
+        }),
+        // `!` is already an `int` 0 or 1; nothing to narrow.
         Expr::Unary {
             op: UnaryOp::LogNot,
             operand,

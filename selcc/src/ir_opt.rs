@@ -20,6 +20,18 @@ use crate::ir::{Cond, IrOp, Label, VReg};
 /// - `Add(dst, src, 0)` becomes `Copy(dst, src)`
 /// - `Mul(dst, src, 1)` becomes `Copy(dst, src)`
 /// - Single-use immediates are propagated into the consuming instruction.
+/// Narrow a folded value to what a 32-bit register actually holds.
+///
+/// The `known` map carries register contents as `i64`, but every op folded
+/// here writes a 32-bit register, so a result that does not fit has to be
+/// wrapped and sign-extended the way the hardware does.  Without that,
+/// `LoadImm(v, 0xFFFFFFFF)` recorded 4294967295 where the register holds -1,
+/// and `~v` folded to -4294967296 instead of 0 -- so `!(~0xFFFFFFFF)` came
+/// out false.  (`Shr` and `Lshr` already did this for the shift results.)
+fn w32(v: i64) -> i64 {
+    v as i32 as i64
+}
+
 pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
     let mut next_vreg = fresh_vreg(ops);
     // Map vreg -> known immediate value.
@@ -74,7 +86,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
     for op in ops {
         if let IrOp::LoadImm(dst, val) = op {
             if def_counts.get(dst).copied().unwrap_or(0) == 1 {
-                known.insert(*dst, *val);
+                known.insert(*dst, w32(*val));
             }
         }
     }
@@ -92,7 +104,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 let rv = known.get(rhs).copied();
                 match (lv, rv) {
                     (Some(a), Some(b)) => {
-                        let folded = a.wrapping_add(b);
+                        let folded = w32(a.wrapping_add(b));
                         result.push(IrOp::LoadImm(*dst, folded));
                         known.insert(*dst, folded);
                         affine.remove(dst);
@@ -136,7 +148,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 let rv = known.get(rhs).copied();
                 match (lv, rv) {
                     (Some(a), Some(b)) => {
-                        let folded = a.wrapping_sub(b);
+                        let folded = w32(a.wrapping_sub(b));
                         result.push(IrOp::LoadImm(*dst, folded));
                         known.insert(*dst, folded);
                         affine.remove(dst);
@@ -284,7 +296,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 let rv = known.get(rhs).copied();
                 match (lv, rv) {
                     (Some(a), Some(b)) => {
-                        let folded = a.wrapping_mul(b);
+                        let folded = w32(a.wrapping_mul(b));
                         result.push(IrOp::LoadImm(*dst, folded));
                         known.insert(*dst, folded);
                         affine.remove(dst);
@@ -365,7 +377,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
 
             IrOp::Neg(dst, src) => {
                 if let Some(v) = known.get(src).copied() {
-                    let folded = v.wrapping_neg();
+                    let folded = w32(v.wrapping_neg());
                     result.push(IrOp::LoadImm(*dst, folded));
                     known.insert(*dst, folded);
                     mark_consumed(&use_counts, &mut consumed, *src);
@@ -379,7 +391,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 let rv = known.get(rhs).copied();
                 match (lv, rv) {
                     (Some(a), Some(b)) => {
-                        let folded = a & b;
+                        let folded = w32(a & b);
                         result.push(IrOp::LoadImm(*dst, folded));
                         known.insert(*dst, folded);
                         mark_consumed(&use_counts, &mut consumed, *lhs);
@@ -461,7 +473,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 let rv = known.get(rhs).copied();
                 match (lv, rv) {
                     (Some(a), Some(b)) => {
-                        let folded = a | b;
+                        let folded = w32(a | b);
                         result.push(IrOp::LoadImm(*dst, folded));
                         known.insert(*dst, folded);
                         mark_consumed(&use_counts, &mut consumed, *lhs);
@@ -484,7 +496,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 let rv = known.get(rhs).copied();
                 match (lv, rv) {
                     (Some(a), Some(b)) => {
-                        let folded = a ^ b;
+                        let folded = w32(a ^ b);
                         result.push(IrOp::LoadImm(*dst, folded));
                         known.insert(*dst, folded);
                         mark_consumed(&use_counts, &mut consumed, *lhs);
@@ -506,7 +518,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 let lv = known.get(lhs).copied();
                 let rv = known.get(rhs).copied();
                 if let (Some(a), Some(b)) = (lv, rv) {
-                    let folded = a.wrapping_shl(b as u32);
+                    let folded = w32(a.wrapping_shl(b as u32));
                     result.push(IrOp::LoadImm(*dst, folded));
                     known.insert(*dst, folded);
                     affine.remove(dst);
@@ -570,7 +582,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
 
             IrOp::BitNot(dst, src) => {
                 if let Some(v) = known.get(src).copied() {
-                    let folded = !v;
+                    let folded = w32(!v);
                     result.push(IrOp::LoadImm(*dst, folded));
                     known.insert(*dst, folded);
                     mark_consumed(&use_counts, &mut consumed, *src);

@@ -92,11 +92,15 @@ def expr(r, d=0):
     if op in ("<<", ">>"):
         a = f"({a} & 0xFFFF)"     # a signed shift that overflows is undefined
         b = f"({b} & 7)"          # always a defined shift count
-    if op in ("+", "-", "*"):
+    if op in ("+", "-"):
         # Signed overflow is undefined, and the host compilers are free to
         # give it any answer they like -- keep both operands small so the
         # comparison stays a statement about the folder.
         a, b = f"({a} & 0xFFFF)", f"({b} & 0xFFFF)"
+    if op == "*":
+        # Two 16-bit operands still overflow a multiply, which reported
+        # differences that were only the host's licence to do anything.
+        a, b = f"({a} & 0xFF)", f"({b} & 0xFF)"
     return f"({a} {op} {b})"
 
 def selcc_fold(path):
