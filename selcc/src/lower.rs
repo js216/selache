@@ -1668,6 +1668,18 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Stack(storage_slot));
                 ctx.local_types.insert(name.clone(), ty.clone());
+                // A volatile local's accesses have to reach memory, but
+                // IrOp::Load/Store carry no volatile flag for ir_opt to see, so
+                // the stack-slot forwarding and dead-store passes would treat
+                // it like any other slot.  Those passes already leave a slot
+                // alone once its address escapes, so escape it deliberately:
+                // KeepAlive is not an internal frame-address use, which is
+                // exactly what marks the slot.
+                if ty.has_volatile_object() {
+                    let a = ctx.alloc_vreg_ptr();
+                    ctx.emit(IrOp::FrameAddr(a, storage_slot as i32));
+                    ctx.emit(IrOp::KeepAlive(a));
+                }
                 let const_fn_ptr_array = const_fn_ptr_array_init(ctx, ty, init.as_ref());
                 let const_fn_ptr_alias = const_fn_ptr_alias_init(ctx, init.as_ref());
                 let const_scalar_ptr = const_scalar_compound_ptr_init(ctx, init.as_ref());
