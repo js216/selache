@@ -18074,6 +18074,30 @@ fn const_int_expr_type(expr: &ast::Expr) -> Option<types::Type> {
             let r = const_int_expr_type(rhs)?;
             Some(types::Type::usual_arithmetic_conversion(&l, &r))
         }
+        // C99 6.5.17: a comma expression has the type of its right operand,
+        // with no conversion against the left.
+        Expr::Comma(_, rhs) => const_int_expr_type(rhs),
+        // C99 6.5.15p5: two arithmetic arms give the conditional the type
+        // the usual arithmetic conversions give them, whichever arm is
+        // evaluated. Returning None here instead let the ternary fold above
+        // drop the conversion and keep the taken arm's own type, so
+        // `0 ? 1ULL : ((0U), (174))` came out signed.
+        Expr::Ternary {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            let t = const_int_expr_type(then_expr)?;
+            let e = const_int_expr_type(else_expr)?;
+            if t.is_integer() && e.is_integer() {
+                Some(types::Type::usual_arithmetic_conversion(
+                    &t.integer_promoted(),
+                    &e.integer_promoted(),
+                ))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -23283,6 +23307,33 @@ mod tests {
              the conditional; it comes out false if the `1U` arm's type \
              survives the fold:\n{asm}"
         );
+    }
+
+    #[test]
+    fn a_conditional_arm_the_folder_cannot_type_does_not_drop_the_conversion() {
+        // The conditional's common type is only reached when *both* arms
+        // can be typed. A comma arm and a nested conditional arm could not
+        // be, so the fold kept the taken arm's own type and
+        // `0 ? 1ULL : ((0U), (174))` came out signed. Both probes below are
+        // true only for the unsigned type C99 6.5.15p5 gives them.
+        for (src, what) in [
+            (
+                "int f(void) { return ((0 ? 1ULL : ((0U), (174))) - 175) > 0; }",
+                "comma arm",
+            ),
+            (
+                "int f(void) { return ((1 ? 1LL : (0 ? 1ULL : 2)) - 2) > 0; }",
+                "conditional arm",
+            ),
+        ] {
+            let asm = crate::compile_to_asm(src, "ternary-arm-type.c", &Default::default())
+                .expect("compile ternary-arm-type");
+            assert!(
+                asm.contains("R1 = 0x1;"),
+                "the conditional with a {what} must keep the unsigned type \
+                 both arms give it:\n{asm}"
+            );
+        }
     }
 
     #[test]
