@@ -149,6 +149,12 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
     }
     let mut compiled: Vec<CompiledFunction> = Vec::new();
     let mut skipped_functions: Vec<String> = Vec::new();
+    // A global whose initializer cannot be built falls back to zero below so
+    // the symbol is still defined and the rest of the module can be emitted
+    // and reported on; the names are collected so the run still fails.  It
+    // used to print the error and exit 0, and a build that checks the exit
+    // code would then link a program with a silently zeroed global.
+    let mut failed_globals: Vec<String> = Vec::new();
 
     let unit_ctx = UnitCtx {
         struct_defs: &unit.struct_defs,
@@ -536,6 +542,7 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
                 }),
                 Err(e) => {
                     eprintln!("selcc: {}: {e}", global.name);
+                    failed_globals.push(global.name.clone());
                     // Fall back to zero-init so the symbol is still defined.
                     let words = crate::types::size_bytes_ctx(&global.ty, &unit_tctx)
                         .div_ceil(4)
@@ -753,6 +760,12 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
         return Err(Error::NotImplemented(format!(
             "could not compile: {}",
             skipped_functions.join(", ")
+        )));
+    }
+    if !failed_globals.is_empty() {
+        return Err(Error::NotImplemented(format!(
+            "could not build the initializer of: {}",
+            failed_globals.join(", ")
         )));
     }
 

@@ -23192,6 +23192,24 @@ mod tests {
     }
 
     #[test]
+    fn a_global_whose_initializer_fails_fails_the_compile() {
+        // The initializer error was printed and the global was zero-filled so
+        // the rest of the module could still be emitted, but the run exited 0
+        // and wrote an object -- a build that checks the exit code linked a
+        // program with a silently zeroed global.
+        let src = "struct S { int a; };
+                   static struct S g = {1, 2, 3};
+                   int f(void) { return g.a; }";
+        let err = crate::compile_to_asm(src, "bad-global-init.c", &Default::default())
+            .expect_err("a rejected initializer must fail the compile");
+        let text = format!("{err}");
+        assert!(
+            text.contains('g'),
+            "the error should name the global it could not build: {text}"
+        );
+    }
+
+    #[test]
     fn inline_simple_static_void_loop_helper() {
         let src = "static void byte_copy(char *dst, const char *src, int n) {
                        for (int i = 0; i < n; i++)
