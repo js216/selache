@@ -2,7 +2,7 @@
 // cctest_static_init_conversion.c --- cctest case static_init_conversion
 // Copyright (c) 2026 Jakob Kastelic
 
-/* @expect 0x1ff */
+/* @expect 0xfff */
 
 /* Static initializers are folded by their own evaluator, which carried a
  * float as the i32 of its bit pattern and then did integer arithmetic on
@@ -22,6 +22,12 @@ static int trunc_neg = (int)(-2.75f);
 static int trunc_fold = (int)(1.5 * 3.0);
 static float widen_cast = (float)3;
 
+/* A 64-bit object takes the whole converted value, not just its low
+ * word: the high word stayed zero and -2 read back as 4294967294. */
+static long long wide_cast = (long long)(-2.25f);
+static long long wide_arr[2] = {-2.25f, 3.75};
+static unsigned long long wide_unsigned = (unsigned long long)2.75f;
+
 int test_main(void)
 {
    int n = 0;
@@ -35,6 +41,9 @@ int test_main(void)
    n |= (trunc_neg == -2) ? 64 : 0;
    n |= (trunc_fold == 4) ? 128 : 0;
    n |= (widen_cast == 3.0f) ? 256 : 0;
+   n |= (wide_cast == -2LL) ? 512 : 0;
+   n |= (wide_arr[0] == -2LL && wide_arr[1] == 3LL) ? 1024 : 0;
+   n |= (wide_unsigned == 2ULL) ? 2048 : 0;
 
    return n;
 }

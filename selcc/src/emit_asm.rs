@@ -2653,6 +2653,34 @@ fn build_init_words(
                     v[1] = InitWord::Num(hi);
                     return Ok(v);
                 }
+                // A floating constant initializing a 64-bit integer
+                // converts to the whole object, not just its low word:
+                // `long long a = (long long)(-2.25f);` left the high word
+                // zero, so -2 read back as 4294967294.
+                let floating = if !ty.is_some_and(|t| t.is_integer()) {
+                    None
+                } else if is_floating_const_expr(other) {
+                    eval_const_float(other)
+                } else {
+                    // The cast spelling reaches here with its own target
+                    // type, which `is_floating_const_expr` reports as
+                    // integer -- correctly, but the value still has to be
+                    // converted from floating point.
+                    match other {
+                        Expr::Cast(cty, inner)
+                            if cty.is_integer() && is_floating_const_expr(inner) =>
+                        {
+                            eval_const_float(inner)
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(f) = floating {
+                    let n = f.trunc() as i64;
+                    v[0] = InitWord::Num(n as u32);
+                    v[1] = InitWord::Num((n >> 32) as u32);
+                    return Ok(v);
+                }
             }
             v[0] = convert_init_word_to(eval_init_word(other, tctx, ictx)?, other, ty, tctx);
             Ok(v)
@@ -7388,7 +7416,8 @@ mod tests {
                    float sum = 1.5f + 2.0f;\n\
                    float from_int = 1;\n\
                    int trunc_neg = (int)(-2.75f);\n\
-                   float widen = (float)3;\n";
+                   float widen = (float)3;\n\
+                   long long wide = (long long)(-2.25f);\n";
         let m = crate::compile_to_asm(src, "float-init.c", &Default::default())
             .expect("compile float-init");
         for (sym, want) in [
@@ -7397,6 +7426,9 @@ mod tests {
             ("from_int.", "0x3F800000"),
             ("trunc_neg.", "0xFFFFFFFE"),
             ("widen.", "0x40400000"),
+            // A 64-bit object takes the whole converted value: the high
+            // word stayed zero and -2 read back as 4294967294.
+            ("wide.", "0xFFFFFFFE"),
         ] {
             let line = format!(".VAR {sym} = {want};");
             assert!(
@@ -7404,6 +7436,10 @@ mod tests {
                 "expected `{line}` in the data section:\n{m}"
             );
         }
+        assert!(
+            m.contains(".VAR wide. = 0xFFFFFFFE;\n.VAR = 0xFFFFFFFF;"),
+            "the high word of a 64-bit float conversion has to be the sign:\n{m}"
+        );
     }
 
     #[test]
