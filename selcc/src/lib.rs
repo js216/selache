@@ -25847,6 +25847,33 @@ mod tests {
     }
 
     #[test]
+    fn pragma_pack_does_not_relayout_an_unpacked_nested_struct() {
+        // `#pragma pack` at the point a struct is *used* caps the alignment of
+        // that member inside the enclosing struct.  It does not change the
+        // layout the member's own type was defined with.  The parser stamped
+        // current_pack onto tag-only references, so `struct S0` had one layout
+        // standalone and another inside a packed struct: a copy out of the
+        // packed container read 8 bytes from a 6-byte source and picked up the
+        // following fields.
+        let src = "struct S0 { unsigned char f0; unsigned char f1; unsigned int f2; };
+                   #pragma pack(push)
+                   #pragma pack(1)
+                   struct S1 { int f0; signed char f1; struct S0 f2;
+                               unsigned char f3; unsigned int f4; unsigned int f5; };
+                   #pragma pack(pop)
+                   int test_main(void) {
+                      return (int)((sizeof(struct S0) << 8) | sizeof(struct S1));
+                   }";
+        let asm = crate::compile_to_asm(src, "nested-pack.c", &Default::default())
+            .expect("compile nested pack");
+        // sizeof(S0) stays 8; S1 packs to 4+1+8+1+4+4 = 22 (0x16), not 20.
+        assert!(
+            asm.contains("R1 = 0x816;"),
+            "expected sizeof(S0)=8 and sizeof(S1)=22:\n{asm}"
+        );
+    }
+
+    #[test]
     fn backward_goto_invalidates_known_local_values() {
         // A label is a join point.  Both the constant environment and the
         // dead-store liveness walk are linear over the statement list, so a

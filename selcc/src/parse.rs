@@ -1405,6 +1405,16 @@ impl<'a> Parser<'a> {
             || after_body_packed_attr
         {
             1
+        } else if fields.is_empty() {
+            // A tag-only reference, e.g. `struct S0 f2;` inside another
+            // struct.  `#pragma pack` at the point of *use* does not change
+            // the layout S0 was defined with; it only caps the alignment of
+            // the member within the enclosing struct.  Stamping current_pack
+            // here gave the same type two layouts, so a copy out of a packed
+            // container read the wrong bytes.
+            name.as_ref()
+                .and_then(|n| self.known_struct_packs.get(n).copied())
+                .unwrap_or(0)
         } else {
             self.current_pack
         };
