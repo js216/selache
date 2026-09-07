@@ -3428,10 +3428,90 @@ fn expr_mentions_lvalue(expr: &ast::Expr, target: &ast::Expr) -> bool {
     }
 }
 
+/// True when `crc32_byte` is the csmith CRC step the CRC passes assume:
+///
+/// ```c
+/// crc32_context = ((crc32_context >> 8) & 0x00FFFFFFUL) ^
+///                 crc32_tab[(crc32_context ^ (unsigned int)b) & 0xFFU];
+/// ```
+///
+/// The passes used to recognise the helpers by name alone.  A program that
+/// defines `crc32_byte` to do something else -- an empty body, say -- still
+/// had its `transparent_crc` loop replaced by a real CRC update, and
+/// answered 0xebadd88a where the program computes 0.
+fn csmith_crc32_byte_is_standard(unit: &ast::TranslationUnit) -> bool {
+    use ast::{BinaryOp, Expr, Stmt};
+    let Some(f) = unit.functions.iter().find(|f| f.name == "crc32_byte") else {
+        return false;
+    };
+    let [param] = f.params.as_slice() else {
+        return false;
+    };
+    let [Stmt::Expr(Expr::Assign { target, value })] = f.body.as_slice() else {
+        return false;
+    };
+    if !matches!(target.as_ref(), Expr::Ident(n) if n == "crc32_context") {
+        return false;
+    }
+    // ... ^ crc32_tab[...]
+    let Expr::Binary {
+        op: BinaryOp::BitXor,
+        lhs,
+        rhs,
+    } = strip_casts_and_parens(value)
+    else {
+        return false;
+    };
+    let shifted_ok = matches!(strip_casts_and_parens(lhs), Expr::Binary {
+        op: BinaryOp::BitAnd, lhs: sl, rhs: sr, ..
+    } if matches!(strip_casts_and_parens(sl), Expr::Binary { op: BinaryOp::Shr, lhs: cl, rhs: cr, .. }
+             if matches!(strip_casts_and_parens(cl), Expr::Ident(n) if n == "crc32_context")
+                && eval_const_int_expr(cr) == Some(8))
+         && eval_const_int_expr(sr) == Some(0x00FF_FFFF));
+    if !shifted_ok {
+        return false;
+    }
+    let Expr::Index(base, index) = strip_casts_and_parens(rhs) else {
+        return false;
+    };
+    if !matches!(strip_casts_and_parens(base), Expr::Ident(n) if n == "crc32_tab") {
+        return false;
+    }
+    let Expr::Binary {
+        op: BinaryOp::BitAnd,
+        lhs: il,
+        rhs: ir,
+    } = strip_casts_and_parens(index)
+    else {
+        return false;
+    };
+    if eval_const_int_expr(ir) != Some(0xFF) {
+        return false;
+    }
+    let Expr::Binary {
+        op: BinaryOp::BitXor,
+        lhs: xl,
+        rhs: xr,
+    } = strip_casts_and_parens(il)
+    else {
+        return false;
+    };
+    matches!(strip_casts_and_parens(xl), Expr::Ident(n) if n == "crc32_context")
+        && matches!(strip_casts_and_parens(xr), Expr::Ident(n) if *n == param.0)
+}
+
+/// Look through casts and no-op parentheses to the expression underneath.
+fn strip_casts_and_parens(expr: &ast::Expr) -> &ast::Expr {
+    match expr {
+        ast::Expr::Cast(_, inner) => strip_casts_and_parens(inner),
+        other => other,
+    }
+}
+
 fn precompute_csmith_crc32_table(unit: &mut ast::TranslationUnit) {
     let has_csmith_crc_helpers = unit.functions.iter().any(|f| f.name == "crc32_gentab")
-        && unit.functions.iter().any(|f| f.name == "crc32_byte")
-        && unit.globals.iter().any(|g| g.name == "crc32_context");
+        && unit.globals.iter().any(|g| g.name == "crc32_context")
+        && csmith_crc32_byte_is_standard(unit);
     if !has_csmith_crc_helpers {
         return;
     }
@@ -3483,6 +3563,11 @@ fn csmith_crc32_table() -> Vec<u32> {
 }
 
 fn unroll_transparent_crc_byte_loop(unit: &mut ast::TranslationUnit) {
+    // The replacement block below *is* the CRC update, so it may only stand
+    // in for a loop that would have computed the same thing.
+    if !csmith_crc32_byte_is_standard(unit) {
+        return;
+    }
     for f in &mut unit.functions {
         if f.name != "transparent_crc" {
             continue;
@@ -23206,6 +23291,47 @@ mod tests {
         assert!(
             text.contains('g'),
             "the error should name the global it could not build: {text}"
+        );
+    }
+
+    #[test]
+    fn the_crc_helpers_are_recognised_by_body_not_by_name() {
+        // selcc precomputes `crc32_tab` and writes the CRC update out in
+        // place of the byte loop in `transparent_crc`.  Recognising the
+        // helpers by name alone meant a program whose `crc32_byte` does
+        // nothing still got a real CRC computed for it.
+        let src = "static unsigned int crc32_tab[256];
+                   static unsigned int crc32_context = 0xFFFFFFFFUL;
+                   static void crc32_gentab(void) { }
+                   static void crc32_byte(unsigned char b) { (void)b; }
+                   static void transparent_crc(unsigned long long val) {
+                       int i;
+                       for (i = 0; i < 8; i++)
+                           crc32_byte((unsigned char)((val >> (i * 8)) & 0xFFULL));
+                   }
+                   int f(void) {
+                       crc32_gentab();
+                       transparent_crc(3);
+                       return (int)(crc32_context ^ 0xFFFFFFFFUL);
+                   }";
+        let asm = crate::compile_to_asm(src, "crc-helper-body.c", &Default::default())
+            .expect("compile crc-helper-body");
+        // The table symbol is always defined; what matters is that the loop
+        // this program actually wrote -- eight calls to a `crc32_byte` that
+        // does nothing -- was not replaced by a CRC update reading it.
+        let body: String = asm
+            .lines()
+            .skip_while(|l| !l.trim_start().starts_with("transparent_crc.:"))
+            .take_while(|l| !l.contains("RFRAME"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !body.is_empty(),
+            "transparent_crc should still be emitted:\n{asm}"
+        );
+        assert!(
+            !body.contains("crc32_tab."),
+            "nothing here computes a CRC, so the table must not be read:\n{body}"
         );
     }
 
