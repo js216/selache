@@ -13378,6 +13378,11 @@ fn const_local_replacement_expr(
     typedefs: &HashMap<String, types::Type>,
 ) -> Option<ast::Expr> {
     let resolved_ty = resolve_optimizer_typedefs(ty, typedefs);
+    // A volatile object's value is not the compiler's to predict: every read
+    // has to reach memory, so its initializer must not stand in for it.
+    if resolved_ty.has_volatile_object() {
+        return None;
+    }
     if resolved_ty.is_integer() {
         let typed = ast::Expr::Cast(resolved_ty.clone(), Box::new(init.clone()));
         let value = eval_const_int_expr(&typed)?;
@@ -25969,6 +25974,43 @@ mod tests {
         assert_eq!(
             arg, base,
             "hidden arg and copy-out base must share the return slot:\n{call}"
+        );
+    }
+
+    #[test]
+    fn file_scope_declaration_may_declare_several_names() {
+        // A global initializer was parsed with parse_expr, which builds comma
+        // expressions, so `static int a = 1, b = 2;` swallowed `, b = 2` into
+        // a's initializer and never declared b.  C99 6.7.8: an initializer is
+        // an assignment-expression.  The same declaration inside a function
+        // already worked, so this was file scope only.
+        let asm = crate::compile_to_asm(
+            "static int a = 1, b = 2;\nint test_main(void){ return a + b; }",
+            "multi-declarator.c",
+            &Default::default(),
+        )
+        .expect("compile file-scope multi-declarator");
+        assert!(
+            asm.contains(".VAR a. = 0x00000001;") && asm.contains(".VAR b. = 0x00000002;"),
+            "both names must be declared and initialized:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn volatile_local_is_not_store_forwarded() {
+        // IrOp::Load/Store carry no volatile flag, so ir_opt's stack-slot
+        // forwarding used to propagate a volatile local's initializer into its
+        // uses and fold the arithmetic away.  Escaping the slot is what stops
+        // it: those passes already leave an escaped slot alone.
+        let asm = crate::compile_to_asm(
+            "int f(void){ volatile unsigned x = 5; return (int)(x * 3); }",
+            "volatile-local-forward.c",
+            &Default::default(),
+        )
+        .expect("compile volatile local");
+        assert!(
+            !asm.contains("R1 = 0xF;"),
+            "a volatile local must be read from its slot, not folded to 15:\n{asm}"
         );
     }
 

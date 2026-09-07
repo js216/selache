@@ -1204,7 +1204,11 @@ impl<'a> Parser<'a> {
                     if self.current == Token::LBrace {
                         Some(self.parse_init_list()?)
                     } else {
-                        Some(self.parse_expr()?)
+                        Some(self.parse_assign()?)
+                            // C99 6.7.8: an initializer is an
+                            // assignment-expression, not a comma expression --
+                            // parse_expr would swallow the `, b = 2` of
+                            // `static int a = 1, b = 2;` and lose b.
                     }
                 } else {
                     None
@@ -1238,7 +1242,7 @@ impl<'a> Parser<'a> {
                         if self.current == Token::LBrace {
                             Some(self.parse_init_list()?)
                         } else {
-                            Some(self.parse_expr()?)
+                            Some(self.parse_assign()?)
                         }
                     } else {
                         None
