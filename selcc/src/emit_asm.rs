@@ -2654,7 +2654,7 @@ fn build_init_words(
                     return Ok(v);
                 }
             }
-            v[0] = convert_init_word_to(eval_init_word(other, tctx, ictx)?, other, ty);
+            v[0] = convert_init_word_to(eval_init_word(other, tctx, ictx)?, other, ty, tctx);
             Ok(v)
         }
     }
@@ -2668,19 +2668,32 @@ fn convert_init_word_to(
     word: InitWord,
     expr: &Expr,
     ty: Option<&crate::types::Type>,
+    tctx: &dyn crate::types::TypeCtx,
 ) -> InitWord {
     let (InitWord::Num(raw), Some(ty)) = (&word, ty) else {
         return word;
     };
+    let mut raw = *raw;
     if ty.is_float() && !is_floating_const_expr(expr) {
-        return InitWord::Num((*raw as i32 as f32).to_bits());
-    }
-    if ty.is_integer() && is_floating_const_expr(expr) {
-        if let Some(v) = eval_const_float(expr) {
-            return InitWord::Num(v.trunc() as i32 as u32);
+        raw = (raw as i32 as f32).to_bits();
+    } else if ty.is_integer() && is_floating_const_expr(expr) {
+        match eval_const_float(expr) {
+            Some(v) => raw = v.trunc() as i32 as u32,
+            None => return word,
         }
     }
-    word
+    // C99 6.3.1.3: the conversion keeps only the value the object can
+    // hold.  Without the truncation the whole constant went into the
+    // word, which for a union overwrites the members that share it:
+    // `union { unsigned short f0; unsigned long long f1; } u = {0x12345678}`
+    // left 0x12345678 where the first member holds 0x5678 and the rest of
+    // the union has to read as zero.
+    match crate::types::size_bytes_ctx(ty, tctx) {
+        1 => raw &= 0xFF,
+        2 => raw &= 0xFFFF,
+        _ => {}
+    }
+    InitWord::Num(raw)
 }
 
 /// A request to plant a synthetic label on an interior offset of a
@@ -7159,6 +7172,10 @@ mod tests {
 
     #[test]
     fn global_union_initializer_overlays_first_member() {
+        // The initializer converts to the member's type, so only that
+        // member's bytes are written and C99 6.7.9p21 zeroes the rest of
+        // the union.  `{ .f1 = -1 }` on a `signed char` member is one
+        // 0xFF byte, not a word of them -- both hosts store ff 00 00 00.
         let m = compile(
             "union U { int f0; signed char f1; short f2; };
              static union U g = { 0xD48D0EE8L };
@@ -7166,7 +7183,7 @@ mod tests {
              int main(void) { return g.f1 + h.f1; }",
         );
         assert!(m.text.contains(".VAR g. = 0xD48D0EE8;"), "asm:\n{}", m.text);
-        assert!(m.text.contains(".VAR h. = 0xFFFFFFFF;"), "asm:\n{}", m.text);
+        assert!(m.text.contains(".VAR h. = 0x000000FF;"), "asm:\n{}", m.text);
     }
 
     #[test]

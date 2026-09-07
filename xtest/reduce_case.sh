@@ -28,6 +28,16 @@
 # Each candidate boots on the DSP over SPI2, so nothing else may touch the
 # board while this runs.
 set -u
+
+# The board serialises on GPIO claims, so two loads at once give false
+# results: it has made passing cases report a wrong answer and has
+# corrupted a reduction mid-run.  Take an exclusive lock for the whole
+# run rather than relying on whoever starts the next job to remember.
+BOARD_LOCK=${BOARD_LOCK:-/tmp/claude-1000/board.lock}
+if [ -z "${BOARD_LOCK_HELD:-}" ]; then
+   export BOARD_LOCK_HELD=1
+   exec flock "$BOARD_LOCK" "$0" "$@"
+fi
 SRC=$1
 W=$2
 B=${3:-192.168.0.104}
