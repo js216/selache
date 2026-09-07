@@ -25847,6 +25847,33 @@ mod tests {
     }
 
     #[test]
+    fn struct_return_copies_the_objects_size_not_whole_words() {
+        // Returning a 17-byte packed struct through the hidden pointer used to
+        // copy ceil(17/4) = 5 whole words, writing 3 bytes past the caller's
+        // object and corrupting whatever followed it.  Every field here is
+        // word-aligned, so the only read-modify-write in the function is the
+        // copy's tail byte -- the thing that keeps those 3 bytes intact.
+        let src = "#pragma pack(push)
+                   #pragma pack(1)
+                   struct S0 { unsigned int a, b, c, d; unsigned char e; };
+                   #pragma pack(pop)
+                   struct S0 mk(void) { struct S0 r = {1,2,3,4,5}; return r; }
+                   int test_main(void) { return (int)sizeof(struct S0); }";
+        let asm = crate::compile_to_asm(src, "struct-return-width.c", &Default::default())
+            .expect("compile packed struct return");
+        let mk = asm
+            .split_once("mk.:")
+            .and_then(|(_, t)| t.split_once("RFRAME"))
+            .map(|(b, _)| b.to_string())
+            .expect("mk is emitted");
+        assert!(
+            mk.contains("NOT R"),
+            "the 17th byte must be stored read-modify-write so the copy does not \
+             write past the object:\n{mk}"
+        );
+    }
+
+    #[test]
     fn pragma_pack_does_not_relayout_an_unpacked_nested_struct() {
         // `#pragma pack` at the point a struct is *used* caps the alignment of
         // that member inside the enclosing struct.  It does not change the

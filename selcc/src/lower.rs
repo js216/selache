@@ -1445,7 +1445,26 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         None
                     };
                     if let Some(dst_addr) = dst_addr {
-                        emit_struct_copy(ctx, dst_addr, src_addr, num_words);
+                        // Copy the object's real size, not its size rounded up
+                        // to whole words: a 17-byte packed struct returned
+                        // through the hidden pointer used to write 20 bytes
+                        // and clobber whatever followed the caller's object.
+                        // The destination is the caller's hidden-pointer
+                        // buffer, which is always a word-aligned frame slot, so
+                        // the whole-word part of the copy can use plain stores
+                        // even for a packed type; only the byte count has to be
+                        // exact.
+                        let byte_size = crate::types::size_bytes_ctx(&ctx.return_type, ctx);
+                        let src_aligned = !lvalue_needs_unaligned_word_access(e, ctx);
+                        let dst_aligned = true;
+                        emit_struct_copy_exact_aligned(
+                            ctx,
+                            dst_addr,
+                            src_addr,
+                            byte_size,
+                            src_aligned,
+                            dst_aligned,
+                        );
                         ctx.emit(IrOp::Ret(Some(dst_addr)));
                         return Ok(());
                     }
