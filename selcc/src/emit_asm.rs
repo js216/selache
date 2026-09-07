@@ -2630,6 +2630,8 @@ fn build_init_words(
                             v[field_cursor] = eval_init_word(other, tctx, ictx)?;
                             field_cursor += 1;
                         }
+                        // (scalar member without a declared type: no
+                        // conversion is possible, the word stands as read)
                     }
                 }
             }
@@ -2652,10 +2654,33 @@ fn build_init_words(
                     return Ok(v);
                 }
             }
-            v[0] = eval_init_word(other, tctx, ictx)?;
+            v[0] = convert_init_word_to(eval_init_word(other, tctx, ictx)?, other, ty);
             Ok(v)
         }
     }
+}
+
+/// C99 6.7.8p11: a scalar initializer is converted to the object's type.
+/// `eval_init_word` answers with the constant's own representation, which
+/// for a mismatch is the wrong bits entirely -- `float f = 1;` stored the
+/// integer 1 and `int n = (int)1.5f;` stored the bit pattern of 1.5f.
+fn convert_init_word_to(
+    word: InitWord,
+    expr: &Expr,
+    ty: Option<&crate::types::Type>,
+) -> InitWord {
+    let (InitWord::Num(raw), Some(ty)) = (&word, ty) else {
+        return word;
+    };
+    if ty.is_float() && !is_floating_const_expr(expr) {
+        return InitWord::Num((*raw as i32 as f32).to_bits());
+    }
+    if ty.is_integer() && is_floating_const_expr(expr) {
+        if let Some(v) = eval_const_float(expr) {
+            return InitWord::Num(v.trunc() as i32 as u32);
+        }
+    }
+    word
 }
 
 /// A request to plant a synthetic label on an interior offset of a
@@ -2847,6 +2872,20 @@ fn eval_init_word(
             }
             _ => Ok(InitWord::Num(eval_const_expr(expr, tctx)? as u32)),
         },
+        // A cast converts the value, so the constant has to be
+        // re-represented rather than passed through: dropping the target
+        // type stored `(int)(-2.75f)` as the bit pattern of -2.75f and
+        // `(float)3` as the integer 3.
+        Expr::Cast(ty, inner) if ty.is_integer() && is_floating_const_expr(inner) => {
+            match eval_const_float(inner) {
+                Some(v) => Ok(InitWord::Num(v.trunc() as i32 as u32)),
+                None => eval_init_word(inner, tctx, ictx),
+            }
+        }
+        Expr::Cast(ty, inner) if ty.is_float() => match eval_const_float(inner) {
+            Some(v) => Ok(InitWord::Num((v as f32).to_bits())),
+            None => eval_init_word(inner, tctx, ictx),
+        },
         Expr::Cast(_, inner) => eval_init_word(inner, tctx, ictx),
         _ => Ok(InitWord::Num(eval_const_expr(expr, tctx)? as u32)),
     }
@@ -2927,8 +2966,87 @@ fn eval_const_expr_i64(expr: &Expr) -> Option<i64> {
     }
 }
 
+/// True when the value of `expr` is floating: a float literal reaches the
+/// result without an intervening cast to an integer type.
+fn is_floating_const_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::FloatLit(_) => true,
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => is_floating_const_expr(operand),
+        Expr::Binary {
+            op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
+            lhs,
+            rhs,
+        } => is_floating_const_expr(lhs) || is_floating_const_expr(rhs),
+        Expr::Cast(ty, inner) => {
+            if ty.is_float() {
+                true
+            } else if ty.is_integer() {
+                false
+            } else {
+                is_floating_const_expr(inner)
+            }
+        }
+        Expr::Comma(_, rhs) => is_floating_const_expr(rhs),
+        Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => {
+            is_floating_const_expr(value)
+        }
+        _ => false,
+    }
+}
+
+/// Evaluate a constant expression whose value is floating.  The arithmetic
+/// has to happen in floating point: `eval_const_expr` carries a float as
+/// the `i32` of its bit pattern, and negating or adding those bits is not
+/// the same operation.  `float a = -0.5f;` used to two's-complement the
+/// bits of `0.5f` and store -8.0f.
+fn eval_const_float(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::FloatLit(f) => Some(*f),
+        Expr::IntLit(n, _) => Some(*n as f64),
+        Expr::CharLit(n) => Some(*n as f64),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => Some(-eval_const_float(operand)?),
+        Expr::Binary { op, lhs, rhs } => {
+            let l = eval_const_float(lhs)?;
+            let r = eval_const_float(rhs)?;
+            match op {
+                BinaryOp::Add => Some(l + r),
+                BinaryOp::Sub => Some(l - r),
+                BinaryOp::Mul => Some(l * r),
+                BinaryOp::Div if r != 0.0 => Some(l / r),
+                _ => None,
+            }
+        }
+        Expr::Cast(ty, inner) => {
+            let v = eval_const_float(inner)?;
+            if ty.is_integer() {
+                Some(v.trunc())
+            } else if matches!(ty.unqualified(), crate::types::Type::Float) {
+                Some((v as f32) as f64)
+            } else {
+                Some(v)
+            }
+        }
+        Expr::Comma(_, rhs) => eval_const_float(rhs),
+        Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => {
+            eval_const_float(value)
+        }
+        _ => None,
+    }
+}
+
 /// Evaluate a constant expression at compile time (for initializers).
 fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32> {
+    if is_floating_const_expr(expr) {
+        if let Some(v) = eval_const_float(expr) {
+            return Ok((v as f32).to_bits() as i32);
+        }
+    }
     match expr {
         Expr::IntLit(n, _) => Ok(*n as i32),
         Expr::FloatLit(f) => Ok((*f as f32).to_bits() as i32),
@@ -2999,6 +3117,15 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         Expr::Comma(_l, r) => eval_const_expr(r, tctx),
         Expr::DesignatedInit { value, .. } => eval_const_expr(value, tctx),
         Expr::ArrayDesignator { value, .. } => eval_const_expr(value, tctx),
+        // A cast to an integer type converts the *value*, so a floating
+        // operand has to be truncated rather than reinterpreted: ignoring
+        // the target type made `(int)1.5f` the bit pattern of 1.5f.
+        Expr::Cast(ty, inner) if ty.is_integer() && is_floating_const_expr(inner) => {
+            match eval_const_float(inner) {
+                Some(v) => Ok(v.trunc() as i32),
+                None => eval_const_expr(inner, tctx),
+            }
+        }
         Expr::Cast(_, inner) => eval_const_expr(inner, tctx),
         Expr::Sizeof(arg) => {
             let size = match arg.as_ref() {
@@ -7230,6 +7357,36 @@ mod tests {
         // `udivmod32` is not "large csmith generated", so the cap
         // never applies; it stays where the prior decision put it.
         assert_eq!(s4, "seg_l1_block0_swco");
+    }
+
+    #[test]
+    fn a_float_initializer_is_folded_in_floating_point() {
+        // The initializer evaluator carries a float as the `i32` of its
+        // bit pattern, so negating or adding those bits is not the
+        // operation C asks for: `-0.5f` two's-complemented the bits of
+        // `0.5f` and stored -8.0f. A cast has to convert the value too --
+        // `(int)(-2.75f)` stored the bit pattern of -2.75f, and
+        // `float f = 1;` stored the integer 1.
+        let src = "float neg = -0.5f;\n\
+                   float sum = 1.5f + 2.0f;\n\
+                   float from_int = 1;\n\
+                   int trunc_neg = (int)(-2.75f);\n\
+                   float widen = (float)3;\n";
+        let m = crate::compile_to_asm(src, "float-init.c", &Default::default())
+            .expect("compile float-init");
+        for (sym, want) in [
+            ("neg.", "0xBF000000"),
+            ("sum.", "0x40600000"),
+            ("from_int.", "0x3F800000"),
+            ("trunc_neg.", "0xFFFFFFFE"),
+            ("widen.", "0x40400000"),
+        ] {
+            let line = format!(".VAR {sym} = {want};");
+            assert!(
+                m.contains(&line),
+                "expected `{line}` in the data section:\n{m}"
+            );
+        }
     }
 
     #[test]
