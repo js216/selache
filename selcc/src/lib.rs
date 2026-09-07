@@ -9451,6 +9451,8 @@ fn scoped_const_int_expr_type(
         ast::Expr::Cast(ty, _) if resolve_const_scalar_typedefs(ty, ctx).is_integer() => {
             Some(resolve_const_scalar_typedefs(ty, ctx))
         }
+        // C99 6.5.17: a comma expression has the type of its right operand.
+        ast::Expr::Comma(_, rhs) => scoped_const_int_expr_type(rhs, scopes, ctx),
         ast::Expr::Binary { op, lhs, rhs } => {
             if matches!(
                 op,
@@ -23103,6 +23105,21 @@ mod tests {
         assert!(
             loads >= 2,
             "both volatile reads must reach memory, found {loads}:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn a_comma_expression_has_its_right_operands_type() {
+        // C99 6.5.17.  With no type reported for the comma, the comparison
+        // had no common type to convert through and ran signed, so an
+        // unsigned 913718486 came out greater than -2147483647 instead of
+        // less than the 2147483649 it converts to.
+        let src = "int f(void) { return (913718486U) > (((1), (-(2147483647L)))); }";
+        let asm = crate::compile_to_asm(src, "comma-type.c", &Default::default())
+            .expect("compile comma-type");
+        assert!(
+            asm.contains("R1 = 0x0;"),
+            "the comparison converts both sides to unsigned:\n{asm}"
         );
     }
 
