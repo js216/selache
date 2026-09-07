@@ -11622,6 +11622,43 @@ struct ConstGlobalStructArray<'a> {
     field_types: Vec<types::Type>,
 }
 
+/// True when reading this object could read a volatile-qualified one: the
+/// type itself, an element of it, or any member reachable by value.
+///
+/// A pointer member stops the walk -- a `volatile int *` inside a struct
+/// says nothing about the struct's own storage.
+fn aggregate_reads_volatile(
+    ty: &types::Type,
+    typedefs: &HashMap<String, types::Type>,
+    struct_defs: &HashMap<String, Vec<(String, types::Type)>>,
+    depth: u32,
+) -> bool {
+    use types::Type;
+    if depth > 8 {
+        return true; // too deep to be sure; refuse rather than guess
+    }
+    match ty {
+        Type::Volatile(_) => true,
+        Type::Const(inner) | Type::Array(inner, _) => {
+            aggregate_reads_volatile(inner, typedefs, struct_defs, depth + 1)
+        }
+        Type::Typedef(name) => typedefs.get(name).is_some_and(|target| {
+            aggregate_reads_volatile(target, typedefs, struct_defs, depth + 1)
+        }),
+        Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
+            // A tag-only reference carries no fields of its own; look the
+            // definition up so `struct S2 g;` is checked as thoroughly as an
+            // inline definition would be.
+            let declared = name.as_ref().and_then(|n| struct_defs.get(n));
+            fields
+                .iter()
+                .chain(declared.into_iter().flatten())
+                .any(|(_, fty)| aggregate_reads_volatile(fty, typedefs, struct_defs, depth + 1))
+        }
+        _ => false,
+    }
+}
+
 fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     let struct_defs: HashMap<String, Vec<(String, types::Type)>> =
@@ -11638,6 +11675,11 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
             || (has_designator && !has_const_qualifier)
             || (!has_const_qualifier
                 && !global.init.as_ref().is_some_and(global_init_is_const_expr))
+            // A volatile member has to be read from memory every time, so its
+            // aggregate cannot be replaced by its initializer.  With a
+            // `volatile int` field the reads simply vanished and the whole
+            // function folded to a constant.
+            || aggregate_reads_volatile(&global.ty, &typedefs, &struct_defs, 0)
         {
             continue;
         }
@@ -23033,6 +23075,35 @@ mod tests {
                 .expect("compile unary-wrap");
             assert!(asm.contains(want), "{src} should fold to {want}:\n{asm}");
         }
+    }
+
+    #[test]
+    fn a_static_aggregate_with_a_volatile_member_is_not_substituted() {
+        // `substitute_const_global_aggregate_reads` replaces a read of a
+        // never-written static aggregate with its initializer.  A volatile
+        // member has to be read from memory every time, so an aggregate
+        // holding one is off limits -- both reads below vanished and the
+        // function folded to the constant 14.
+        let src = "struct S { int f0; volatile int f1; };
+                   static struct S g[1] = {{3, 7}};
+                   int f(void) {
+                       int a = g[0].f1;
+                       int b = g[0].f1;
+                       return a + b;
+                   }";
+        let asm = crate::compile_to_asm(src, "volatile-member-aggregate.c", &Default::default())
+            .expect("compile volatile-member-aggregate");
+        let body: Vec<&str> = asm
+            .lines()
+            .map(str::trim)
+            .skip_while(|l| !l.starts_with("f.:"))
+            .take_while(|l| !l.contains("RFRAME"))
+            .collect();
+        let loads = body.iter().filter(|l| l.contains("=DM")).count();
+        assert!(
+            loads >= 2,
+            "both volatile reads must reach memory, found {loads}:\n{asm}"
+        );
     }
 
     #[test]
