@@ -3,7 +3,14 @@
 # reduce_case.sh -- shrink a case that selcc gets wrong, checking on the DSP
 # Copyright (c) 2026 Jakob Kastelic
 #
-# usage: reduce_case.sh <case.c> <workdir> [board_ip]
+# usage: reduce_case.sh <case.c> <workdir> [board_ip] [must_contain_regex]
+#
+# `must_contain_regex` keeps the reduction on the bug you started with.  The
+# oracle is only "the host and selcc disagree", so a reduction is free to
+# wander off to whatever difference is easiest to reach -- three separate
+# CRC-shortcut bugs turned up that way while the bug being chased stayed
+# untouched.  Naming something the failing case depends on, say the global
+# whose checksum diverges, holds it in place.
 #
 # Delta reduction over lines: cut a run of lines, keep the cut when the
 # smaller program still shows the bug.  A candidate is only believed when it
@@ -24,6 +31,7 @@ set -u
 SRC=$1
 W=$2
 B=${3:-192.168.0.104}
+KEEP=${4:-}
 SEL=$(cd "$(dirname "$0")/.." && pwd)
 T=$SEL/target/release
 export SSHPASS=root
@@ -34,6 +42,7 @@ HOST_FLAGS="-m32 -funsigned-char -std=c99 -Werror=return-type -Werror=uninitiali
 
 interesting()
 {
+   [ -z "$KEEP" ] || grep -qE "$KEEP" "$1" || return 1
    gcc $HOST_FLAGS -O0 -o "$W/h0" "$1" "$W/w.c" -lm 2>/dev/null || return 1
    clang $HOST_FLAGS -O0 -o "$W/h1" "$1" "$W/w.c" -lm 2>/dev/null || return 1
    gcc $HOST_FLAGS -O2 -o "$W/h2" "$1" "$W/w.c" -lm 2>/dev/null || return 1
