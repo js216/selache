@@ -60,7 +60,8 @@ class Member:
     def decl(self):
         if self.nested is not None:
             inner = " ".join(f"{t} {n};" for n, t in self.nested)
-            return f"   {self.kind} {{ {inner} }} {self.name};"
+            dim = f"[{self.count}]" if self.count else ""
+            return f"   {self.kind} {{ {inner} }} {self.name}{dim};"
         if self.count:
             return f"   {self.ty} {self.name}[{self.count}];"
         return f"   {self.ty} {self.name};"
@@ -68,7 +69,8 @@ class Member:
     def leaf_count(self):
         """Scalars this member takes from a flat initializer list."""
         if self.nested is not None:
-            return 1 if self.kind == "union" else len(self.nested)
+            each = 1 if self.kind == "union" else len(self.nested)
+            return each * (self.count or 1)
         return self.count or 1
 
 
@@ -76,11 +78,12 @@ def gen_struct(r):
     members = []
     for i in range(r.randint(1, 5)):
         shape = r.random()
-        if shape < 0.15:
-            kind = "union" if r.random() < 0.4 else "struct"
+        if shape < 0.25:
+            kind = "union" if r.random() < 0.35 else "struct"
             fields = [(f"f{j}", r.choice(SCALARS)[0])
                       for j in range(r.randint(1, 3))]
-            members.append(Member(f"m{i}", None, 0, fields, kind))
+            count = r.choice([0, 0, r.randint(1, 3)])
+            members.append(Member(f"m{i}", None, count, fields, kind))
             continue
         ty, _ = r.choice(SCALARS)
         count = r.choice([0, 0, 0, r.randint(1, 4)])
@@ -88,11 +91,37 @@ def gen_struct(r):
     return members
 
 
+def leaf_types(members):
+    """The scalar type of every leaf, in the order a flat initializer
+    list fills them."""
+    out = []
+    for m in members:
+        if m.nested is not None:
+            each = [t for _, t in (m.nested[:1] if m.kind == "union"
+                                   else m.nested)]
+            out += each * (m.count or 1)
+        elif m.count:
+            out += [m.ty] * m.count
+        else:
+            out.append(m.ty)
+    return out
+
+
 def gen_init(r, members):
     """Return the initializer text for `members`, exercising one of the
     shapes the standard defines: a full list, a short one whose tail is
     zeroed, designators, or a string for a char array."""
     style = r.choice(["full", "partial", "designated", "flat"])
+    if style == "flat":
+        # Brace elision is worth exercising, but a flat list slides each
+        # value onto whatever leaf it reaches, so generate them against
+        # the leaves rather than the members: a `-2.25f` written for a
+        # `float` member landing on an `unsigned long` one is undefined
+        # (C99 6.3.1.4) and the hosts' answer for it says nothing about
+        # selcc.
+        types = leaf_types(members)
+        n = r.randint(1, len(types))
+        return "{" + ", ".join(scalar_value(r, t) for t in types[:n]) + "}"
     if style == "partial":
         members = members[: r.randint(1, len(members))]
     parts = []
@@ -104,9 +133,15 @@ def gen_init(r, members):
         m = members[idx]
         prefix = f".{m.name} = " if style == "designated" else ""
         if m.nested is not None:
-            n = 1 if m.kind == "union" else r.randint(1, len(m.nested))
-            vals = ", ".join(scalar_value(r, m.nested[k][1]) for k in range(n))
-            parts.append(f"{prefix}{{{vals}}}" if style != "flat" else vals)
+            def one():
+                n = 1 if m.kind == "union" else r.randint(1, len(m.nested))
+                return "{" + ", ".join(scalar_value(r, m.nested[k][1])
+                                       for k in range(n)) + "}"
+            if m.count:
+                inner = ", ".join(one() for _ in range(r.randint(1, m.count)))
+                parts.append(f"{prefix}{{{inner}}}")
+            else:
+                parts.append(f"{prefix}{one()}")
         elif m.count and m.ty in ("char", "signed char", "unsigned char") \
                 and r.random() < 0.4:
             # A string initializer drops the terminator when the array is
@@ -118,6 +153,7 @@ def gen_init(r, members):
         elif m.count:
             vals = [scalar_value(r, m.ty)
                     for _ in range(r.randint(1, m.count))]
+            # every value is generated for the type it lands on
             inner = ", ".join(vals)
             parts.append(f"{prefix}{{{inner}}}" if style != "flat"
                          else inner)
@@ -182,7 +218,12 @@ def leaf_exprs(members):
     out = []
     for m in members:
         if m.nested is not None:
-            out += [f"g.{m.name}.{n}" for n, _ in m.nested]
+            names = [n for n, _ in m.nested]
+            if m.count:
+                out += [f"g.{m.name}[{i}].{n}"
+                        for i in range(m.count) for n in names]
+            else:
+                out += [f"g.{m.name}.{n}" for n in names]
         elif m.count:
             out += [f"g.{m.name}[{i}]" for i in range(m.count)]
         else:
