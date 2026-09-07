@@ -73,6 +73,7 @@ pub fn compile_to_asm(src: &str, filename: &str, opts: &cli::Options) -> Result<
     // afternoon of source reduction.  The table runs whatever `-O` says, as
     // it always has; the variable only exists for that triage.
     let passes: &[(&str, fn(&mut ast::TranslationUnit))] = &[
+        ("normalize_elided_initializers", normalize_elided_initializers),
         ("precompute_csmith_crc32_table", precompute_csmith_crc32_table),
         ("fold_constant_exprs", fold_constant_exprs),
         ("fold_const_div_family_inits", fold_const_div_family_inits),
@@ -4187,6 +4188,201 @@ fn fold_expr_constants(expr: &mut ast::Expr) {
         }
     }
     simplify_absorbed_boolean(expr);
+}
+
+/// Environment for walking a declared type down to its members.
+struct InitTypeEnv {
+    typedefs: HashMap<String, types::Type>,
+    tags: HashMap<String, Vec<(String, types::Type)>>,
+}
+
+impl InitTypeEnv {
+    fn resolve<'a>(&'a self, ty: &'a types::Type) -> &'a types::Type {
+        match ty {
+            types::Type::Const(inner) | types::Type::Volatile(inner) => self.resolve(inner),
+            types::Type::Typedef(name) => match self.typedefs.get(name) {
+                Some(target) => self.resolve(target),
+                None => ty,
+            },
+            _ => ty,
+        }
+    }
+
+    /// The member list of a struct or union, following a tag-only
+    /// reference into the unit's definitions.
+    fn fields<'a>(&'a self, ty: &'a types::Type) -> Option<&'a [(String, types::Type)]> {
+        match self.resolve(ty) {
+            types::Type::Struct { name, fields, .. } | types::Type::Union { name, fields, .. } => {
+                if fields.is_empty() {
+                    let tag = name.as_deref()?;
+                    Some(self.tags.get(tag)?.as_slice())
+                } else {
+                    Some(fields.as_slice())
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Number of scalar initializers `ty` takes from a flat list, or None
+    /// when that cannot be answered: a bitfield, an array of unknown
+    /// length, or a tag this unit does not define.
+    fn scalar_leaves(&self, ty: &types::Type) -> Option<usize> {
+        match self.resolve(ty) {
+            types::Type::Array(elem, Some(n)) => {
+                self.scalar_leaves(elem)?.checked_mul(*n)
+            }
+            types::Type::Array(_, None) => None,
+            types::Type::Struct { .. } => {
+                let fields = self.fields(ty)?;
+                let mut total = 0usize;
+                for (_, fty) in fields {
+                    if matches!(fty, types::Type::Bitfield(..)) {
+                        return None;
+                    }
+                    total = total.checked_add(self.scalar_leaves(fty)?)?;
+                }
+                Some(total)
+            }
+            // A union takes only its first member's initializer.
+            types::Type::Union { .. } => {
+                let fields = self.fields(ty)?;
+                self.scalar_leaves(&fields.first()?.1)
+            }
+            types::Type::Bitfield(..) => None,
+            _ => Some(1),
+        }
+    }
+
+    fn is_aggregate(&self, ty: &types::Type) -> bool {
+        matches!(
+            self.resolve(ty),
+            types::Type::Array(..) | types::Type::Struct { .. } | types::Type::Union { .. }
+        )
+    }
+}
+
+/// C99 6.7.9p17: an aggregate member or element that is not itself given
+/// a brace list takes as many of the following initializers as it needs.
+///
+/// selcc read one initializer per member instead, so
+/// `struct { unsigned a; unsigned b[2]; unsigned c; } g = {1, 2, 3, 4}`
+/// was rejected as "too many positional initializers" and a shorter list
+/// silently lost its tail.  Rewriting the list here rather than in the
+/// data emitter keeps the AST the one thing every later pass agrees on:
+/// the folders that answer `g.c` from its initializer index the list
+/// positionally, and would otherwise read the member one slot off.
+fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) {
+    let env = InitTypeEnv {
+        typedefs: unit.typedefs.iter().cloned().collect(),
+        tags: unit.struct_defs.iter().cloned().collect(),
+    };
+    for global in &mut unit.globals {
+        if let Some(init) = &mut global.init {
+            normalize_elided_init_expr(init, &global.ty, &env);
+        }
+    }
+    for f in &mut unit.functions {
+        normalize_elided_initializers_in_stmts(&mut f.body, &env);
+    }
+}
+
+fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &InitTypeEnv) {
+    use ast::Stmt;
+    for stmt in stmts {
+        match stmt {
+            Stmt::VarDecl { ty, init, .. } => {
+                if let Some(init) = init {
+                    normalize_elided_init_expr(init, ty, env);
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                normalize_elided_initializers_in_stmts(then_body, env);
+                if let Some(body) = else_body {
+                    normalize_elided_initializers_in_stmts(body, env);
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::Switch { body, .. }
+            | Stmt::Block(body) => {
+                normalize_elided_initializers_in_stmts(body, env);
+            }
+            Stmt::Label(_, inner) => {
+                normalize_elided_initializers_in_stmts(std::slice::from_mut(inner), env);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Rewrite one initializer in place so every aggregate slot holds its own
+/// brace list.
+fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
+    let ast::Expr::InitList(items) = init else {
+        return;
+    };
+    // A designator moves the positional cursor in ways this pass does not
+    // model, so a list holding one is left exactly as it was.
+    if items.iter().any(|item| {
+        matches!(
+            item,
+            ast::Expr::DesignatedInit { .. } | ast::Expr::ArrayDesignator { .. }
+        )
+    }) {
+        return;
+    }
+    let slot_types: Vec<types::Type> = match env.resolve(ty) {
+        types::Type::Array(elem, _) => vec![(**elem).clone(); items.len().max(1)],
+        types::Type::Struct { .. } | types::Type::Union { .. } => match env.fields(ty) {
+            Some(fields) => fields.iter().map(|(_, fty)| fty.clone()).collect(),
+            None => return,
+        },
+        _ => return,
+    };
+    let mut out: Vec<ast::Expr> = Vec::with_capacity(items.len());
+    let mut i = 0usize;
+    let mut slot = 0usize;
+    let mut regrouped = false;
+    while i < items.len() {
+        let Some(slot_ty) = slot_types.get(slot) else {
+            return;
+        };
+        // A brace list, a string for a char array, or a scalar slot is
+        // already in the shape the emitter expects; recurse into the
+        // brace list so nested elision is handled too.
+        if !env.is_aggregate(slot_ty)
+            || matches!(items[i], ast::Expr::InitList(_) | ast::Expr::StringLit(_))
+        {
+            let mut item = items[i].clone();
+            normalize_elided_init_expr(&mut item, slot_ty, env);
+            out.push(item);
+            i += 1;
+            slot += 1;
+            continue;
+        }
+        let Some(want) = env.scalar_leaves(slot_ty) else {
+            return;
+        };
+        if want == 0 {
+            return;
+        }
+        let take = want.min(items.len() - i);
+        let mut grouped = ast::Expr::InitList(items[i..i + take].to_vec());
+        normalize_elided_init_expr(&mut grouped, slot_ty, env);
+        out.push(grouped);
+        regrouped = true;
+        i += take;
+        slot += 1;
+    }
+    if regrouped {
+        *init = ast::Expr::InitList(out);
+    }
 }
 
 fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
@@ -23307,6 +23503,37 @@ mod tests {
              the conditional; it comes out false if the `1U` arm's type \
              survives the fold:\n{asm}"
         );
+    }
+
+    #[test]
+    fn an_aggregate_member_takes_as_many_initializers_as_it_needs() {
+        // C99 6.7.9p17. selcc gave the member one initializer and moved
+        // on, so this was rejected as "too many positional initializers"
+        // and a shorter list lost its tail. The rewrite has to happen on
+        // the AST: the folders that answer `g.c` from its initializer
+        // index the list positionally, so a fix in the data emitter alone
+        // left them reading one slot off.
+        let src = "struct pair { unsigned a; unsigned b[2]; unsigned c; };\n\
+                   struct pair g = {1, 2, 3, 4};\n\
+                   unsigned grid[2][2] = {5, 6, 7, 8};\n";
+        let m = crate::compile_to_asm(src, "elided-braces.c", &Default::default())
+            .expect("compile elided-braces");
+        for want in [
+            ".VAR g. = 0x00000001;",
+            ".VAR = 0x00000002;",
+            ".VAR = 0x00000003;",
+            ".VAR = 0x00000004;",
+            ".VAR grid. = 0x00000005;",
+        ] {
+            assert!(m.contains(want), "expected `{want}`:\n{m}");
+        }
+        // The braced spelling has to compile to exactly the same thing.
+        let braced = "struct pair { unsigned a; unsigned b[2]; unsigned c; };\n\
+                      struct pair g = {1, {2, 3}, 4};\n\
+                      unsigned grid[2][2] = {{5, 6}, {7, 8}};\n";
+        let b = crate::compile_to_asm(braced, "elided-braces.c", &Default::default())
+            .expect("compile braced");
+        assert_eq!(m, b, "the elided and braced spellings must agree");
     }
 
     #[test]
