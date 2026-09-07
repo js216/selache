@@ -353,6 +353,11 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
     // push the larger helper/non-root bodies into block0. Ordinary code stays
     // in block2. Large draft cases can otherwise exhaust one L1 block before
     // the runtime/archive code is placed.
+    // Encoded bytes of everything routed to `seg_l1_block1_swco`.
+    // `mem_l1_block1` holds block1's code and its data, so what the code
+    // takes decides what is left for `seg_dmda`; the data pass below reads
+    // this after the routing loop has filled it in.
+    let mut block1_bytes_used: usize = 0;
     if !compiled.is_empty() {
         let root_instrs = compiled
             .iter()
@@ -371,23 +376,41 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
             .or_else(|| nonroot_funcs.first().copied())
             .map(|cf| cf.name.as_str());
         let spill_small_helpers_to_block0 = root_is_small && spill_nonroot_func.is_none();
-        let block0_entry_instrs_reserved: usize = compiled
+        let root_bytes = compiled
+            .iter()
+            .find(|cf| cf.is_static && cf.name == "func_1")
+            .map(|cf| estimated_sw_bytes(&cf.instrs, &cf.label_insertions))
+            .unwrap_or(0);
+        let entry_bytes: usize = compiled
             .iter()
             .filter(|cf| matches!(cf.name.as_str(), "main" | "test_main"))
-            .map(|cf| cf.instrs.len())
+            .map(|cf| estimated_sw_bytes(&cf.instrs, &cf.label_insertions))
             .sum();
+        // csmith's `test_main` ends by checksumming every global, so with
+        // enough globals the entry alone outgrows block0 -- moving the
+        // helpers out cannot save a link that the entry overflows on its
+        // own. Let it take the L2 thunk path instead: the public symbol
+        // stays in block0 within reach of startup's `JUMP main.`, and only
+        // the body moves.
+        let entry_too_large_for_block0 = entry_bytes > BLOCK0_BYTE_BUDGET;
+        let block0_entry_bytes_reserved: usize = if entry_too_large_for_block0 {
+            0
+        } else {
+            entry_bytes
+        };
         let root_too_large_for_block0 = root_instrs > 24_000
             || root_and_entry_exceed_block0_budget(
-                root_instrs,
-                block0_entry_instrs_reserved,
-                BLOCK0_INSTR_BUDGET,
+                root_bytes,
+                block0_entry_bytes_reserved,
+                BLOCK0_BYTE_BUDGET,
             );
-        let mut block0_instrs_used: usize = block0_entry_instrs_reserved;
+        let mut block0_bytes_used: usize = block0_entry_bytes_reserved;
         let mut block1_instrs_used: usize = if root_too_large_for_block0 {
             root_instrs
         } else {
             0
         };
+        block1_bytes_used = if root_too_large_for_block0 { root_bytes } else { 0 };
         let mut block2_bytes_used: usize = 0;
         let mut current_code_section: Option<&'static str> = None;
         for cf in &compiled {
@@ -399,6 +422,7 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
                 root_is_small,
                 spill_nonroot_func,
                 spill_small_helpers_to_block0,
+                entry_too_large_for_block0,
             ) {
                 "seg_l1_block0_swco"
             } else if should_emit_in_block1_code(
@@ -408,6 +432,7 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
                 root_is_small,
                 spill_nonroot_func,
                 spill_small_helpers_to_block0,
+                entry_too_large_for_block0,
             ) {
                 "seg_l1_block1_swco"
             } else {
@@ -417,10 +442,10 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
                 initial_section,
                 cf.is_static,
                 &cf.name,
-                cf.instrs.len(),
+                sw_bytes,
                 root_too_large_for_block0,
-                block0_instrs_used,
-                BLOCK0_INSTR_BUDGET,
+                block0_bytes_used,
+                BLOCK0_BYTE_BUDGET,
             );
             let code_section = apply_block1_budget_cap(
                 code_section,
@@ -440,12 +465,13 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
                 BLOCK2_BYTE_BUDGET,
             );
             if code_section == "seg_l1_block0_swco" {
-                block0_instrs_used = block0_instrs_used.saturating_add(cf.instrs.len());
+                block0_bytes_used = block0_bytes_used.saturating_add(sw_bytes);
             }
             if code_section == "seg_l1_block1_swco"
                 && !(root_too_large_for_block0 && cf.name == "func_1")
             {
                 block1_instrs_used = block1_instrs_used.saturating_add(cf.instrs.len());
+                block1_bytes_used = block1_bytes_used.saturating_add(sw_bytes);
             }
             if code_section == "seg_swco" {
                 block2_bytes_used = block2_bytes_used.saturating_add(sw_bytes);
@@ -639,10 +665,28 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
             }
         }
     }
+    // Initialised data and the zero-filled bss below share `mem_l1_block1`
+    // with block1's code, so they are placed against one running budget:
+    // whatever no longer fits goes to L2 rather than overflowing the link.
+    let mut dmda_budget = block1_data_budget(block1_bytes_used);
+    let data_preferred: Vec<&'static str> =
+        data_entries.iter().map(data_section_for_entry).collect();
+    let data_words_each: Vec<usize> = data_entries.iter().map(|e| e.values.len()).collect();
+    let data_sections = assign_data_sections(&data_preferred, &data_words_each, dmda_budget);
+    dmda_budget = dmda_budget.saturating_sub(
+        data_sections
+            .iter()
+            .zip(&data_words_each)
+            .filter(|(section, _)| **section == "seg_dmda")
+            .map(|(_, words)| words.saturating_mul(4))
+            .sum::<usize>(),
+    );
     for section in ["seg_dmda", "seg_l2"] {
         let section_entries: Vec<&DataEntry> = data_entries
             .iter()
-            .filter(|e| data_section_for_entry(e) == section)
+            .zip(&data_sections)
+            .filter(|(_, assigned)| **assigned == section)
+            .map(|(e, _)| e)
             .collect();
         if section_entries.is_empty() {
             continue;
@@ -687,12 +731,18 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
             ));
         }
     }
+    let bss_preferred: Vec<&'static str> = bss_entries
+        .iter()
+        .map(|(_, sz, is_static)| data_section_for_static_words(*is_static, data_words(*sz)))
+        .collect();
+    let bss_words_each: Vec<usize> = bss_entries.iter().map(|(_, sz, _)| data_words(*sz)).collect();
+    let bss_sections = assign_data_sections(&bss_preferred, &bss_words_each, dmda_budget);
     for section in ["seg_dmda", "seg_l2"] {
         let section_entries: Vec<&(String, u32, bool)> = bss_entries
             .iter()
-            .filter(|(_, sz, is_static)| {
-                data_section_for_static_words(*is_static, data_words(*sz)) == section
-            })
+            .zip(&bss_sections)
+            .filter(|(_, assigned)| **assigned == section)
+            .map(|(e, _)| e)
             .collect();
         if section_entries.is_empty() {
             continue;
@@ -772,21 +822,16 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
     Ok(AsmModule { text: out })
 }
 
-/// Cap on cumulative `cf.instrs.len()` routed to `seg_l1_block0_swco`
-/// during a single `emit_module` run, used to avoid the seld layout
-/// overflow seen on large csmith roots (e.g. `cctest_csmith_9405adb0`
-/// hit 132064 bytes against the 130064-byte `block0_sw_code` budget
-/// in `mem_l1_block0`). The seld budget is in bytes (block0 spans
-/// 0x002403f0..=0x0026ffff = 195600 B; minus the 64 KB stack
-/// reserve = 130064 B). Each IR-level `MachInstr` averages ~5 bytes
-/// after selas encoding (a mix of 48-bit instructions, 24-bit short
-/// forms, and selas-inserted alignment fill), so 130064 B / 5 ≈ 26000
-/// IR instrs. We cap at 18_000 after pre-reserving `main` / `test_main`
-/// because dense packed-field code can encode well above the historical
-/// average. This leaves room for encoding expansion and for the alignment
-/// fill seld places at section boundaries. Could be derived from LDF parsing
-/// in a future iteration.
-const BLOCK0_INSTR_BUDGET: usize = 18_000;
+/// Cap on cumulative estimated encoded bytes routed to
+/// `seg_l1_block0_swco` during a single `emit_module` run, used to avoid
+/// the seld layout overflow that dense csmith roots produce. seld budgets
+/// `block0_sw_code` in bytes, so budget in bytes here too: counting IR
+/// instructions and assuming an average encoded width understates dense
+/// packed-field code badly enough to turn a slower program into a fatal
+/// link error (`cctest_csmith_fd91e6f6` asked for 112644 bytes where
+/// 97296 remained). Keep this below what seld reports as available so
+/// the alignment fill it places at section boundaries still fits.
+const BLOCK0_BYTE_BUDGET: usize = 88 * 1024;
 
 /// Cap on cumulative `cf.instrs.len()` routed to `seg_l1_block1_swco`.
 /// `func_1` is reserved up front when it is the large root that forced
@@ -802,6 +847,19 @@ const BLOCK1_INSTR_BUDGET: usize = 33_400;
 /// encoded SW bytes for dense generated expressions.
 const BLOCK1_ROOT_HEADROOM: usize = 2_000;
 
+/// Byte span of `mem_l1_block1` in `libsel/link.ldf`
+/// (0x002c0000..=0x002ebfff). `block1_sw_code` and `block1_data` share it,
+/// so the room left for data depends on how much code was routed there.
+const MEM_L1_BLOCK1_BYTES: usize = 0x2_c000;
+
+/// Held back from the `seg_dmda` budget for what this module cannot
+/// measure: archive and runtime objects that also land in `block1_sw_code`,
+/// the zero-filled bss this module appends to `seg_dmda`, and the
+/// section alignment seld inserts. A csmith case with many globals
+/// otherwise overflows `block1_data` (`cctest_csmith_0688671b` needed
+/// 27644 bytes where 26328 remained), which is a fatal link error.
+const BLOCK1_DATA_MARGIN: usize = 8 * 1024;
+
 /// Cap on cumulative estimated encoded bytes routed to the default
 /// `seg_swco` block2 code section. Archive/runtime inputs also land in
 /// `block2_sw_code`, so generated csmith bodies need a byte budget below
@@ -811,11 +869,11 @@ const BLOCK1_ROOT_HEADROOM: usize = 2_000;
 const BLOCK2_BYTE_BUDGET: usize = 96 * 1024;
 
 fn root_and_entry_exceed_block0_budget(
-    root_instrs: usize,
-    entry_instrs: usize,
+    root_bytes: usize,
+    entry_bytes: usize,
     budget: usize,
 ) -> bool {
-    root_instrs.saturating_add(entry_instrs) > budget
+    root_bytes.saturating_add(entry_bytes) > budget
 }
 
 /// Apply the block0 cumulative-size cap to a routing decision. When
@@ -832,9 +890,9 @@ fn apply_block0_budget_cap(
     initial_section: &'static str,
     is_static: bool,
     name: &str,
-    instrs: usize,
+    sw_bytes: usize,
     _root_too_large_for_block0: bool,
-    block0_instrs_used: usize,
+    block0_bytes_used: usize,
     budget: usize,
 ) -> &'static str {
     if initial_section != "seg_l1_block0_swco"
@@ -846,7 +904,7 @@ fn apply_block0_budget_cap(
     {
         return initial_section;
     }
-    if block0_instrs_used.saturating_add(instrs) > budget {
+    if block0_bytes_used.saturating_add(sw_bytes) > budget {
         split_runtime_code_section(name).unwrap_or("seg_l1_block1_swco")
     } else {
         initial_section
@@ -888,7 +946,7 @@ fn apply_block2_budget_cap(
     block2_bytes_used: usize,
     budget: usize,
 ) -> &'static str {
-    if initial_section != "seg_swco" || !is_static || !is_block2_l2_spillable(name) {
+    if initial_section != "seg_swco" || !is_block2_l2_spillable(is_static, name) {
         return initial_section;
     }
     if block2_bytes_used.saturating_add(sw_bytes) > budget {
@@ -905,9 +963,9 @@ fn should_emit_in_block0_code(
     root_is_small: bool,
     spill_nonroot_func: Option<&str>,
     spill_small_helpers_to_block0: bool,
+    entry_too_large_for_block0: bool,
 ) -> bool {
-    name == "main"
-        || name == "test_main"
+    (!entry_too_large_for_block0 && (name == "main" || name == "test_main"))
         || (is_static
             && if root_too_large_for_block0 {
                 name != "func_1" && is_large_csmith_generated_body(name)
@@ -932,6 +990,7 @@ fn should_emit_in_block1_code(
     root_is_small: bool,
     spill_nonroot_func: Option<&str>,
     spill_small_helpers_to_block0: bool,
+    entry_too_large_for_block0: bool,
 ) -> bool {
     is_static
         && is_csmith_generated_body(name)
@@ -942,6 +1001,7 @@ fn should_emit_in_block1_code(
             root_is_small,
             spill_nonroot_func,
             spill_small_helpers_to_block0,
+            entry_too_large_for_block0,
         )
 }
 
@@ -953,8 +1013,14 @@ fn is_block1_budget_spillable(name: &str) -> bool {
     is_csmith_generated_body(name) && name != "platform_main_begin"
 }
 
-fn is_block2_l2_spillable(name: &str) -> bool {
-    name.starts_with("func_") || name.starts_with("safe_")
+fn is_block2_l2_spillable(is_static: bool, name: &str) -> bool {
+    match name {
+        // The entry has external linkage but still runs from L2 behind
+        // the block0 thunk that keeps its symbol within reach of
+        // startup's `JUMP main.`, so the `static` test does not apply.
+        "main" | "test_main" => true,
+        _ => is_static && (name.starts_with("func_") || name.starts_with("safe_")),
+    }
 }
 
 fn is_csmith_generated_body(name: &str) -> bool {
@@ -1429,6 +1495,42 @@ fn data_section_for_static_words(is_static: bool, words: usize) -> &'static str 
     } else {
         "seg_dmda"
     }
+}
+
+/// Room left in `mem_l1_block1` for `seg_dmda` once `block1_sw_code` has
+/// taken its share.
+fn block1_data_budget(block1_code_bytes: usize) -> usize {
+    MEM_L1_BLOCK1_BYTES
+        .saturating_sub(block1_code_bytes)
+        .saturating_sub(BLOCK1_DATA_MARGIN)
+}
+
+/// Assign each entry a data section, spilling to `seg_l2` once the
+/// `seg_dmda` budget is spent. `sections[i]` is the section for
+/// `words[i]`; the caller passes the words each entry occupies in the
+/// order they are emitted.
+fn assign_data_sections(
+    preferred: &[&'static str],
+    words: &[usize],
+    budget: usize,
+) -> Vec<&'static str> {
+    let mut used = 0usize;
+    preferred
+        .iter()
+        .zip(words)
+        .map(|(section, words)| {
+            if *section != "seg_dmda" {
+                return *section;
+            }
+            let bytes = words.saturating_mul(4);
+            if used.saturating_add(bytes) > budget {
+                "seg_l2"
+            } else {
+                used = used.saturating_add(bytes);
+                "seg_dmda"
+            }
+        })
+        .collect()
 }
 
 /// Walk a global initializer expression, recording every function-name
@@ -7045,8 +7147,8 @@ mod tests {
             "func_2",
             5_000,
             true,
-            BLOCK0_INSTR_BUDGET / 2,
-            BLOCK0_INSTR_BUDGET,
+            BLOCK0_BYTE_BUDGET / 2,
+            BLOCK0_BYTE_BUDGET,
         );
         assert_eq!(
             s1, "seg_l1_block0_swco",
@@ -7059,8 +7161,8 @@ mod tests {
             "func_2",
             5_000,
             true,
-            BLOCK0_INSTR_BUDGET - 100,
-            BLOCK0_INSTR_BUDGET,
+            BLOCK0_BYTE_BUDGET - 100,
+            BLOCK0_BYTE_BUDGET,
         );
         assert_eq!(
             s2, "seg_l1_block1_swco",
@@ -7076,8 +7178,8 @@ mod tests {
                 entry,
                 10_000,
                 true,
-                BLOCK0_INSTR_BUDGET * 10,
-                BLOCK0_INSTR_BUDGET,
+                BLOCK0_BYTE_BUDGET * 10,
+                BLOCK0_BYTE_BUDGET,
             );
             assert_eq!(
                 s, "seg_l1_block0_swco",
@@ -7093,8 +7195,8 @@ mod tests {
             "func_2",
             10_000,
             false,
-            BLOCK0_INSTR_BUDGET * 10,
-            BLOCK0_INSTR_BUDGET,
+            BLOCK0_BYTE_BUDGET * 10,
+            BLOCK0_BYTE_BUDGET,
         );
         assert_eq!(
             s3, "seg_l1_block1_swco",
@@ -7106,8 +7208,8 @@ mod tests {
             "func_2",
             1_000,
             false,
-            BLOCK0_INSTR_BUDGET - 2_000,
-            BLOCK0_INSTR_BUDGET,
+            BLOCK0_BYTE_BUDGET - 2_000,
+            BLOCK0_BYTE_BUDGET,
         );
         assert_eq!(
             s3_fit, "seg_l1_block0_swco",
@@ -7122,8 +7224,8 @@ mod tests {
             "udivmod32",
             10_000,
             true,
-            BLOCK0_INSTR_BUDGET,
-            BLOCK0_INSTR_BUDGET,
+            BLOCK0_BYTE_BUDGET,
+            BLOCK0_BYTE_BUDGET,
         );
         // `udivmod32` is not "large csmith generated", so the cap
         // never applies; it stays where the prior decision put it.
@@ -7131,17 +7233,96 @@ mod tests {
     }
 
     #[test]
+    fn block1_data_spills_to_l2_once_block1_code_fills_the_block() {
+        // `mem_l1_block1` holds block1's code and its data. Routing data
+        // without accounting for the code overflowed `block1_data`
+        // (`cctest_csmith_0688671b` needed 27644 bytes where 26328
+        // remained), which seld reports as a fatal error.
+        let roomy = block1_data_budget(0);
+        let cramped = block1_data_budget(150 * 1024);
+        assert!(cramped < roomy, "block1 code has to shrink the data budget");
+
+        let preferred = ["seg_dmda", "seg_dmda", "seg_l2", "seg_dmda"];
+        let words = [1_000usize, 1_000, 1_000, 1_000];
+        // Three 4000-byte `seg_dmda` entries against a 6000-byte budget:
+        // the first fits, the rest go to L2, and an entry already bound
+        // for L2 is left alone.
+        assert_eq!(
+            assign_data_sections(&preferred, &words, 6_000),
+            vec!["seg_dmda", "seg_l2", "seg_l2", "seg_l2"]
+        );
+        // With room for everything nothing is moved.
+        assert_eq!(
+            assign_data_sections(&preferred, &words, 64_000),
+            vec!["seg_dmda", "seg_dmda", "seg_l2", "seg_dmda"]
+        );
+    }
+
+    #[test]
     fn block0_root_moves_when_entry_code_fills_budget() {
         assert!(!root_and_entry_exceed_block0_budget(
-            8_000,
-            8_000,
-            BLOCK0_INSTR_BUDGET
+            40_000,
+            40_000,
+            BLOCK0_BYTE_BUDGET
         ));
         assert!(root_and_entry_exceed_block0_budget(
-            12_000,
-            12_000,
-            BLOCK0_INSTR_BUDGET
+            60_000,
+            40_000,
+            BLOCK0_BYTE_BUDGET
         ));
+    }
+
+    #[test]
+    fn oversized_entry_leaves_block0_for_the_l2_thunk() {
+        // csmith's `test_main` checksums every global, so with enough of
+        // them the entry alone outgrows `block0_sw_code`
+        // (`cctest_csmith_c8c6a361` needed 121488 bytes where 97296
+        // remained). Moving helpers out cannot save that link; the entry
+        // itself has to go, and `is_block2_l2_spillable` then lets it
+        // reach L2 behind the thunk that keeps the symbol in block0.
+        for entry in ["main", "test_main"] {
+            assert!(
+                should_emit_in_block0_code(false, entry, false, true, None, false, false),
+                "{entry} belongs in block0 while it fits"
+            );
+            assert!(
+                !should_emit_in_block0_code(false, entry, false, true, None, false, true),
+                "{entry} must leave block0 once it alone overfills it"
+            );
+            assert!(
+                is_block2_l2_spillable(false, entry),
+                "{entry} must reach L2 even though it is not static"
+            );
+        }
+    }
+
+    #[test]
+    fn block0_budget_counts_encoded_bytes_not_instructions() {
+        // `cctest_csmith_fd91e6f6` fits the old 18000-instruction
+        // budget while its encoded form asks seld for 112644 bytes of
+        // `block0_sw_code` against 97296 available, so the routing
+        // decision has to be made on bytes.
+        let dense_root_instrs = 17_000;
+        let dense_root_bytes = 112_644;
+        assert!(dense_root_instrs < 18_000);
+        assert!(root_and_entry_exceed_block0_budget(
+            dense_root_bytes,
+            0,
+            BLOCK0_BYTE_BUDGET
+        ));
+        assert_eq!(
+            apply_block0_budget_cap(
+                "seg_l1_block0_swco",
+                true,
+                "func_2",
+                dense_root_bytes,
+                true,
+                0,
+                BLOCK0_BYTE_BUDGET,
+            ),
+            "seg_l1_block1_swco",
+            "a body whose encoded size alone overfills block0 must spill"
+        );
     }
 
     #[test]
