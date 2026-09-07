@@ -3428,6 +3428,81 @@ fn expr_mentions_lvalue(expr: &ast::Expr, target: &ast::Expr) -> bool {
     }
 }
 
+/// True when `crc32_gentab`'s body really builds the csmith table: it has to
+/// assign to `crc32_tab` and use the CRC-32 polynomial.  Checking only that
+/// the function is called was not enough -- a `crc32_gentab` with an empty
+/// body still left the table zeroed while selcc pre-filled it.
+fn csmith_crc32_gentab_is_standard(unit: &ast::TranslationUnit) -> bool {
+    let Some(f) = unit.functions.iter().find(|f| f.name == "crc32_gentab") else {
+        return false;
+    };
+    stmts_mention_name(&f.body, "crc32_tab") && stmts_use_crc32_polynomial(&f.body)
+}
+
+/// True when any expression in `stmts` names the CRC-32 polynomial constant.
+fn stmts_use_crc32_polynomial(stmts: &[ast::Stmt]) -> bool {
+    fn expr_has(expr: &ast::Expr) -> bool {
+        use ast::Expr;
+        match expr {
+            Expr::IntLit(v, _) => *v == 0xEDB8_8320,
+            Expr::Unary { operand, .. }
+            | Expr::Cast(_, operand)
+            | Expr::Deref(operand)
+            | Expr::AddrOf(operand)
+            | Expr::Member(operand, _)
+            | Expr::Arrow(operand, _) => expr_has(operand),
+            Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
+                expr_has(lhs) || expr_has(rhs)
+            }
+            Expr::Assign { target, value } => expr_has(target) || expr_has(value),
+            Expr::CompoundAssign { target, value, .. } => expr_has(target) || expr_has(value),
+            Expr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => expr_has(cond) || expr_has(then_expr) || expr_has(else_expr),
+            Expr::Call { args, .. } => args.iter().any(expr_has),
+            _ => false,
+        }
+    }
+    fn stmt_has(stmt: &ast::Stmt) -> bool {
+        use ast::Stmt;
+        match stmt {
+            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => expr_has(e),
+            Stmt::VarDecl { init: Some(e), .. } => expr_has(e),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                expr_has(cond)
+                    || then_body.iter().any(stmt_has)
+                    || else_body.as_ref().is_some_and(|b| b.iter().any(stmt_has))
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
+                expr_has(cond) || body.iter().any(stmt_has)
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                init.as_ref().is_some_and(|s| stmt_has(s))
+                    || cond.as_ref().is_some_and(expr_has)
+                    || step.as_ref().is_some_and(expr_has)
+                    || body.iter().any(stmt_has)
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) | Stmt::Switch { body: b, .. } => {
+                b.iter().any(stmt_has)
+            }
+            Stmt::Label(_, inner) => stmt_has(inner),
+            _ => false,
+        }
+    }
+    stmts.iter().any(stmt_has)
+}
+
 /// True when any function in the unit mentions `name`, which for a function
 /// name means it is called (or its address taken, which is just as good a
 /// reason not to assume it never runs).
@@ -3524,6 +3599,7 @@ fn precompute_csmith_crc32_table(unit: &mut ast::TranslationUnit) {
     // checksum it computes.
     let has_csmith_crc_helpers = unit.functions.iter().any(|f| f.name == "crc32_gentab")
         && unit_calls_function(unit, "crc32_gentab")
+        && csmith_crc32_gentab_is_standard(unit)
         && unit.globals.iter().any(|g| g.name == "crc32_context")
         && csmith_crc32_byte_is_standard(unit);
     if !has_csmith_crc_helpers {
@@ -23397,6 +23473,26 @@ mod tests {
         assert!(
             asm.contains("R1 = 0xA;"),
             "sizeof(union U) is 10:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn the_crc_table_needs_a_generator_that_builds_it() {
+        // The generator is called, but its body builds nothing, so the table
+        // stays zeroed.  Checking only for the call still pre-filled it.
+        let src = "static unsigned int crc32_tab[256];
+                   static unsigned int crc32_context = 0xFFFFFFFFUL;
+                   static void crc32_gentab(void) { }
+                   static void crc32_byte(unsigned char b) {
+                       crc32_context = ((crc32_context >> 8) & 0x00FFFFFFUL) ^
+                                       crc32_tab[(crc32_context ^ (unsigned int)b) & 0xFFU];
+                   }
+                   int f(void) { crc32_gentab(); crc32_byte(3); return (int)crc32_context; }";
+        let asm = crate::compile_to_asm(src, "crc-gentab-empty.c", &Default::default())
+            .expect("compile crc-gentab-empty");
+        assert!(
+            !asm.contains("0x77073096"),
+            "the generator builds nothing, so the table must stay zeroed:\n{asm}"
         );
     }
 
