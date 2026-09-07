@@ -303,24 +303,36 @@ def host_eval(case_text):
     return results["gcc"]
 
 
-def has_c99_aggregate_stress(src):
-    """Return True when a csmith source actually hits this lane's focus.
+def accepts(src, profile):
+    """Return (ok, reason) for a csmith source under `profile`.
 
-    Csmith flags make aggregate generation likely, not guaranteed.  The
-    draft corpus should not merely allow structs/unions; each accepted
-    case should contain them so the mission keeps pressure on the C99
-    aggregate implementation paths. Bitfields are excluded from the
-    lane (--no-bitfields above) because their packing is
-    implementation-defined and selcc/host divergence is not a bug we
-    can fix.
+    Bitfields are refused in both lanes: their packing is
+    implementation-defined, so a selcc/host divergence there is not a bug
+    we can fix.
+
+    The aggregate lane additionally insists the case really contains the
+    structs, unions, nested initializers and member accesses it exists to
+    stress -- csmith's flags make those likely, not certain.  The hard lane
+    deliberately does not: it is generated with pointers enabled and larger
+    functions, blocks and expressions, so requiring aggregate shape there
+    just filtered it back into a second aggregate lane and threw away the
+    pointer and control-flow coverage it is meant to add.
     """
+    if re.search(r":\s*\d+\s*;", src) is not None:
+        return False, "contains bitfields"
+
+    if profile != "aggregate":
+        return True, None
+
     has_struct = re.search(r"\bstruct\s+S\d+\s*\{", src) is not None
     has_union = re.search(r"\bunion\s+U\d+\s*\{", src) is not None
-    has_bitfield = re.search(r":\s*\d+\s*;", src) is not None
     has_nested_init = re.search(r"=\s*\{\s*\{", src) is not None
     has_aggregate_access = re.search(r"\.(?:f\d+)\b", src) is not None
-    return (has_struct and has_union and not has_bitfield and
-            has_nested_init and has_aggregate_access)
+
+    if has_struct and has_union and has_nested_init and has_aggregate_access:
+        return True, None
+
+    return False, "missing required C99 aggregate stress"
 
 
 def insert_expect(case_text, expect):
@@ -373,13 +385,17 @@ def main():
             raw_path = pathlib.Path(tmp) / "csmith.c"
             flags = CSMITH_HARD_FLAGS if args.profile == "hard" else \
                 CSMITH_FLAGS
-            run(["csmith", "-s", str(seed), "-o", str(raw_path), *flags])
+            # csmith drops a platform.info in its working directory and
+            # honours -o only for the program, so run it inside the temp
+            # directory that is about to be thrown away.
+            run(["csmith", "-s", str(seed), "-o", str(raw_path), *flags],
+                cwd=tmp)
             raw = raw_path.read_text()
             if args.keep_csmith:
                 (DRAFT_DIR / f"cctest_csmith_{stem}.csmith.c").write_text(raw)
-        if not has_c99_aggregate_stress(raw):
-            last_reason = (
-                f"seed {seed:#x}: missing required C99 aggregate stress")
+        ok, why = accepts(raw, args.profile)
+        if not ok:
+            last_reason = f"seed {seed:#x}: {why}"
             print(f"reject {last_reason}", file=sys.stderr)
             continue
         transformed = transform_csmith(raw)

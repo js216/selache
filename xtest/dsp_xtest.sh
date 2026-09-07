@@ -31,6 +31,22 @@ else
    dim=$(printf '\033[2m');  off=$(printf '\033[0m')
 fi
 
+# ~SYS_FAULT must be clear before and after every case.  A faulted DSP poisons
+# every case that follows, so the sweep stops at the first one rather than
+# reporting thousands of meaningless failures: the fault is the bug to debug.
+fault_clear()
+{
+   "$loader" status 2>&1 | grep -q 'no fault is asserted'
+}
+
+abort_on_fault()
+{
+   printf '[%4d/%4d] %-44s %sFAULT%s -- ~SYS_FAULT asserted %s the case\n' \
+      "$i" "$total" "$1" "$red" "$off" "$2"
+   echo "dsp_xtest: stopping at the first fault; $pass passed before it"
+   exit 2
+}
+
 # Centiseconds since boot, for per-case wall time.
 now_cs()
 {
@@ -52,9 +68,13 @@ for f do
    exp=$(echo "$name" | sed 's/.*\.\(0x[0-9a-fA-F]*\)$/\1/')
    case_name=$(echo "$name" | sed 's/\.0x[0-9a-fA-F]*$//')
 
+   fault_clear || abort_on_fault "$case_name" "before"
+
    t0=$(now_cs)
    out=$("$loader" "$cmd" "$f" "$wait_ms" 2>/dev/null)
    t1=$(now_cs)
+
+   fault_clear || abort_on_fault "$case_name" "after"
 
    got=$(echo "$out" | awk '/^got /{print $2; exit}')
    ticks=$(echo "$out" | awk '/^got /{print $4; exit}')
