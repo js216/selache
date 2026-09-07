@@ -42,20 +42,18 @@ DRAFT_DIR = SCRIPT_DIR / "draft_cases"
 # defined fallbacks before the raw operator runs. We paste the
 # expanded wrapper bodies (csmith_safe_math.h.inc) into each case so
 # the generated source is self-contained -- no -I/usr/include/csmith
-# at compile time.  --no-volatiles drops the volatile-load /
-# volatile-store paths the embedded driver model has not been
-# verified against. Pointers stay off so failures in this lane point at
-# C99 aggregate support rather than pointer aliasing.
-# --no-bitfields: packed-bitfield allocation-unit choice is
+# at compile time.  Pointers stay off in this lane so its failures point at
+# C99 aggregate support rather than pointer aliasing; the hard lane enables
+# them.  --no-bitfields: packed-bitfield allocation-unit choice is
 # implementation-defined in C, and selcc (SHARC) and host gcc/clang
 # (x86 SysV) resolve it differently -- the cross-toolchain CRC
 # comparison treats those legitimate differences as failures, so we
 # stay out of that subset entirely.
+# Aggregate lane: structs and unions are the focus, but volatile is left on
+# so the accesses inside them still have to reach memory.
 CSMITH_FLAGS = [
     "--concise",
     "--no-pointers",
-    "--no-volatiles",
-    "--no-volatile-pointers",
     "--no-bitfields",
     "--max-funcs", "4",
     "--max-block-size", "3",
@@ -67,13 +65,17 @@ CSMITH_FLAGS = [
     "--max-union-fields", "4",
 ]
 
-# Harder profile for the next draft lane. This keeps volatile accesses
-# disabled, but lets csmith use pointers and expands the generated
-# control-flow, expression, array, and aggregate sizes.
+# Harder profile for the next draft lane: pointers and volatile accesses
+# both on, with larger control flow, expressions, arrays and aggregates.
+#
+# volatile is where the interesting bugs have been -- the optimizer had three
+# separate ways of folding an access that C99 6.7.3p6 says must reach memory --
+# and pointers reach the aliasing and address arithmetic that a pure
+# value-computation case never touches.  Bitfields stay off: their packing is
+# implementation-defined, so a selcc/host difference there is not a bug we can
+# act on.
 CSMITH_HARD_FLAGS = [
     "--concise",
-    "--no-volatiles",
-    "--no-volatile-pointers",
     "--no-bitfields",
     "--max-funcs", "8",
     "--max-block-size", "5",
