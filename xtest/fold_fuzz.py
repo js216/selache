@@ -15,8 +15,9 @@ usage: fold_fuzz.py <workdir> [count] [seed]
 
 This needs no board: it reads the immediate straight out of the emitted
 assembly.  It found selcc typing `2147483648L` as `unsigned long`, giving
-a negative folded `long long` an unsigned type, and running the usual
-arithmetic conversions on a shift.
+a negative folded `long long` an unsigned type, running the usual
+arithmetic conversions on a shift, and dropping the conversion a folded
+`1 ? 1U : 1LL` owes both its arms.
 """
 import os
 import random
@@ -62,6 +63,13 @@ def expr(r, d=0):
         return f"(({r.choice(TYPES)})" + expr(r, d + 1) + ")"
     if k < 0.35:
         return "(" + r.choice(["-", "~", "!"]) + expr(r, d + 1) + ")"
+    if k < 0.42:
+        # A conditional and a comma both carry a value whose type comes from
+        # a different rule than the arithmetic ones, so they are worth mixing
+        # in: the conditional converts its two arms, the comma does not
+        # convert at all.
+        c, a, b = expr(r, d + 1), expr(r, d + 1), expr(r, d + 1)
+        return f"(({c}) ? ({a}) : ({b}))" if r.random() < 0.5 else f"(({c}), ({b}))"
     op = r.choice(BIN)
     a, b = expr(r, d + 1), expr(r, d + 1)
     if op in ("/", "%"):
@@ -119,22 +127,33 @@ def host_value(path):
         vals.append(int(p.stdout.split()[0]) & 0xFFFFFFFF)
     return vals[0] if len(set(vals)) == 1 else None
 
+# Two probes per expression.  The value probe catches a wrong result; the
+# type probe catches a wrong *type*, which is where every folder bug found so
+# far actually lived -- `x - x - 1 > 0` is true exactly when the expression's
+# type is unsigned, and the size pins its width.
+PROBES = {
+    "value": "int f(void) {{ return (int)({e}); }}\n",
+    "type": "int f(void) {{ return (int)(sizeof({e}) * 2"
+            " + ((({e}) - ({e}) - 1) > 0)); }}\n",
+}
+
 rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
 src = os.path.join(W, "f.c")
 checked = bad = 0
 for i in range(N):
     e = expr(rnd)
-    open(src, "w").write(f"int f(void) {{ return (int)({e}); }}\n")
-    g = host_value(src)
-    if g is None:
-        continue
-    s = selcc_fold(src)
-    if s is None:
-        continue
-    checked += 1
-    if s != g:
-        bad += 1
-        print(f"MISMATCH selcc=0x{s:08x} gcc=0x{g:08x}\n  {e}")
-        if bad >= 5:
-            break
+    for what, shape in PROBES.items():
+        open(src, "w").write(shape.format(e=e))
+        g = host_value(src)
+        if g is None:
+            continue
+        s = selcc_fold(src)
+        if s is None:
+            continue
+        checked += 1
+        if s != g:
+            bad += 1
+            print(f"MISMATCH ({what}) selcc=0x{s:08x} host=0x{g:08x}\n  {e}")
+    if bad >= 5:
+        break
 print(f"checked {checked} folded expressions, {bad} wrong")

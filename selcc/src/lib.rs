@@ -3965,10 +3965,29 @@ fn fold_expr_constants(expr: &mut ast::Expr) {
     } = expr
     {
         if let Some(v) = eval_const_int_expr(cond) {
-            *expr = if v != 0 {
-                (**then_expr).clone()
-            } else {
-                (**else_expr).clone()
+            // C99 6.5.15p5: a conditional with two arithmetic arms has the
+            // type the usual arithmetic conversions give them, whichever arm
+            // is evaluated.  Dropping the untaken arm loses that conversion:
+            // `1 ? 1U : 1LL` is a signed `long long`, and keeping the bare
+            // `1U` made everything downstream treat it as unsigned.
+            let chosen: &ast::Expr = if v != 0 { then_expr } else { else_expr };
+            let common = match (
+                const_int_expr_type(then_expr),
+                const_int_expr_type(else_expr),
+            ) {
+                (Some(t), Some(e)) if t.is_integer() && e.is_integer() => Some(
+                    types::Type::usual_arithmetic_conversion(
+                        &t.integer_promoted(),
+                        &e.integer_promoted(),
+                    ),
+                ),
+                _ => None,
+            };
+            *expr = match (common, const_int_expr_type(chosen)) {
+                (Some(common), Some(chosen_ty)) if common != chosen_ty => {
+                    ast::Expr::Cast(common, Box::new(chosen.clone()))
+                }
+                _ => chosen.clone(),
             };
         }
     }
@@ -22962,6 +22981,24 @@ mod tests {
         assert!(
             asm.contains("R1 = 0x4;"),
             "sizeof(1 >> 0LL) must be 4:\n{asm}"
+        );
+    }
+
+    #[test]
+    fn a_folded_conditional_keeps_the_type_both_arms_give_it() {
+        // C99 6.5.15p5: the result type comes from the usual arithmetic
+        // conversions of both arms, whichever arm is evaluated.  Replacing
+        // `1 ? 1U : 1LL` with a bare `1U` lost the conversion to `long long`,
+        // so everything downstream read the value as unsigned -- the probe
+        // below is negative exactly when the type is signed.
+        let src = "int f(void) { return ((1 ? 1U : 1LL) - 2) < 0; }";
+        let asm = crate::compile_to_asm(src, "ternary-result-type.c", &Default::default())
+            .expect("compile ternary-result-type");
+        assert!(
+            asm.contains("R1 = 0x1;"),
+            "((1 ? 1U : 1LL) - 2) < 0 is true for the signed type C99 gives \
+             the conditional; it comes out false if the `1U` arm's type \
+             survives the fold:\n{asm}"
         );
     }
 
