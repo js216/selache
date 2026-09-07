@@ -33,7 +33,15 @@ W=$2
 B=${3:-192.168.0.104}
 KEEP=${4:-}
 SEL=$(cd "$(dirname "$0")/.." && pwd)
-T=$SEL/target/release
+# A reduction runs for hours and rebuilding the toolchain under it makes
+# every answer after that point untrustworthy -- it has cost two long
+# reductions here.  Snapshot the binaries into the work directory and use
+# those, so the tree stays free for other work.
+T=$W/tools
+mkdir -p "$T"
+for tool in selcc selas seld selload; do
+   cp "$SEL/target/release/$tool" "$T/$tool"
+done
 export SSHPASS=root
 mkdir -p "$W"
 printf '#include <stdio.h>\nextern int test_main(void);\nint main(void){ printf("got %%x\\n", test_main()); return 0; }\n' > "$W/w.c"

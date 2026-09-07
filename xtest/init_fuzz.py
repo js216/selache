@@ -47,31 +47,41 @@ def scalar_value(r, ty):
 
 
 class Member:
-    """One member of the generated struct: a scalar, or an array of them."""
+    """One member of the generated struct: a scalar, an array of them, or
+    a nested struct/union of scalars."""
 
-    def __init__(self, name, ty, count):
+    def __init__(self, name, ty, count, nested=None, kind="struct"):
         self.name = name          # member name
-        self.ty = ty              # scalar type name
-        self.count = count        # 0 = plain scalar, >0 = array length
+        self.ty = ty              # scalar type name (None when nested)
+        self.count = count        # 0 = plain, >0 = array length
+        self.nested = nested      # [(name, scalar type)] for a nested aggregate
+        self.kind = kind          # "struct" or "union" for a nested aggregate
 
     def decl(self):
+        if self.nested is not None:
+            inner = " ".join(f"{t} {n};" for n, t in self.nested)
+            return f"   {self.kind} {{ {inner} }} {self.name};"
         if self.count:
             return f"   {self.ty} {self.name}[{self.count}];"
         return f"   {self.ty} {self.name};"
 
-    def leaves(self):
-        """(expression, size) for each scalar this member holds."""
-        if self.count:
-            return [(f"g.{self.name}[{i}]", self.size()) for i in range(self.count)]
-        return [(f"g.{self.name}", self.size())]
-
-    def size(self):
-        return dict(SCALARS)[self.ty]
+    def leaf_count(self):
+        """Scalars this member takes from a flat initializer list."""
+        if self.nested is not None:
+            return 1 if self.kind == "union" else len(self.nested)
+        return self.count or 1
 
 
 def gen_struct(r):
     members = []
     for i in range(r.randint(1, 5)):
+        shape = r.random()
+        if shape < 0.15:
+            kind = "union" if r.random() < 0.4 else "struct"
+            fields = [(f"f{j}", r.choice(SCALARS)[0])
+                      for j in range(r.randint(1, 3))]
+            members.append(Member(f"m{i}", None, 0, fields, kind))
+            continue
         ty, _ = r.choice(SCALARS)
         count = r.choice([0, 0, 0, r.randint(1, 4)])
         members.append(Member(f"m{i}", ty, count))
@@ -93,7 +103,11 @@ def gen_init(r, members):
     for idx in chosen:
         m = members[idx]
         prefix = f".{m.name} = " if style == "designated" else ""
-        if m.count and m.ty in ("char", "signed char", "unsigned char") \
+        if m.nested is not None:
+            n = 1 if m.kind == "union" else r.randint(1, len(m.nested))
+            vals = ", ".join(scalar_value(r, m.nested[k][1]) for k in range(n))
+            parts.append(f"{prefix}{{{vals}}}" if style != "flat" else vals)
+        elif m.count and m.ty in ("char", "signed char", "unsigned char") \
                 and r.random() < 0.4:
             # A string initializer drops the terminator when the array is
             # exactly as long as the text (C99 6.7.8p14).
@@ -162,13 +176,27 @@ def host_layout(decl, init):
     return size, data
 
 
+def leaf_exprs(members):
+    """Every scalar leaf of `g`, as a C expression.  Padding between and
+    inside members is unspecified in C, so only these are compared."""
+    out = []
+    for m in members:
+        if m.nested is not None:
+            out += [f"g.{m.name}.{n}" for n, _ in m.nested]
+        elif m.count:
+            out += [f"g.{m.name}[{i}]" for i in range(m.count)]
+        else:
+            out.append(f"g.{m.name}")
+    return out
+
+
 def leaf_ranges(W, decl, members):
     """[(offset, size)] for every scalar leaf, from the host."""
     src = os.path.join(W, "o.c")
-    body = "".join(
-        f'   printf("%d %d\\n", (int)((char *)&g.{m.name}{"[0]" if m.count else ""} - (char *)&g),'
-        f' (int)sizeof(g.{m.name}));\n'
-        for m in members)
+    body = ""
+    for leaf in leaf_exprs(members):
+        body += (f'   printf("%d %d\\n", (int)((char *)&{leaf} - (char *)&g),'
+                 f' (int)sizeof({leaf}));\n')
     open(src, "w").write(decl + "\nstruct S g;\n#include <stdio.h>\n"
                          "int main(void){\n" + body + "   return 0; }\n")
     exe = os.path.join(W, "o.exe")
