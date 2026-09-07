@@ -56,6 +56,20 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
 
+    // Vregs holding the address of a whole global.  Every global gets its own
+    // `.VAR` and so starts on a word boundary, and the sub-word interior
+    // labels that `emit_asm` synthesises for data initializers never reach a
+    // LoadGlobal, so these addresses are 4-aligned.  That makes the alignment
+    // arithmetic of a constant-offset byte access foldable.
+    let mut aligned4: HashSet<VReg> = HashSet::new();
+    for op in ops {
+        if let IrOp::LoadGlobal(dst, _) = op {
+            if def_counts.get(dst).copied().unwrap_or(0) == 1 {
+                aligned4.insert(*dst);
+            }
+        }
+    }
+
     // First pass: collect known immediates, but only for single-definition vregs.
     for op in ops {
         if let IrOp::LoadImm(dst, val) = op {
@@ -382,6 +396,36 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                     (None, Some(-1)) | (None, Some(0xffff_ffff)) => {
                         result.push(IrOp::Copy(*dst, *lhs));
                         mark_consumed(&use_counts, &mut consumed, *rhs);
+                    }
+                    // The low bits of a word-aligned base are known, so the
+                    // intra-word position of a constant byte offset is a
+                    // constant and the word address is just a smaller offset.
+                    (None, Some(m)) | (Some(m), None)
+                        if matches!(m as u32, 3 | 0xFFFF_FFFC)
+                            && aligned_offset(
+                                if lv.is_none() { *lhs } else { *rhs },
+                                &known,
+                                &affine,
+                                &aligned4,
+                            )
+                            .is_some() =>
+                    {
+                        let other = if lv.is_none() { *lhs } else { *rhs };
+                        let (base, off) =
+                            aligned_offset(other, &known, &affine, &aligned4).unwrap();
+                        if m as u32 == 3 {
+                            let folded = (off & 3) as i64;
+                            result.push(IrOp::LoadImm(*dst, folded));
+                            known.insert(*dst, folded);
+                        } else {
+                            let imm = ctx_fresh(&mut next_vreg);
+                            result.push(IrOp::LoadImm(imm, (off & !3) as i64));
+                            result.push(IrOp::Add(*dst, base, imm));
+                            affine.insert(
+                                *dst,
+                                AffineExpr { var: base, coeff: 1, offset: off & !3 },
+                            );
+                        }
                     }
                     _ => {
                         // `(x & m1) & m2` is just `x & m1` when m1 selects no
@@ -747,6 +791,28 @@ pub fn strength_reduce_nonnegative_divisions(ops: &[IrOp]) -> Vec<IrOp> {
             _ => op,
         })
         .collect()
+}
+
+/// When `vreg` is a word-aligned global address plus a constant, return the
+/// base and that offset.
+fn aligned_offset(
+    vreg: VReg,
+    known: &HashMap<VReg, i64>,
+    affine: &HashMap<VReg, AffineExpr>,
+    aligned4: &HashSet<VReg>,
+) -> Option<(VReg, u32)> {
+    if known.contains_key(&vreg) {
+        return None;
+    }
+    if aligned4.contains(&vreg) {
+        return Some((vreg, 0));
+    }
+    let e = affine.get(&vreg)?;
+    (e.coeff == 1 && aligned4.contains(&e.var)).then_some((e.var, e.offset))
+}
+
+fn ctx_fresh(next: &mut VReg) -> VReg {
+    bump_fresh_vreg(next)
 }
 
 fn unsigned_power_of_two_shift(v: i64) -> Option<u32> {
