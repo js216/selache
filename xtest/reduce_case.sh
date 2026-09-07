@@ -39,6 +39,13 @@ mkdir -p "$W"
 printf '#include <stdio.h>\nextern int test_main(void);\nint main(void){ printf("got %%x\\n", test_main()); return 0; }\n' > "$W/w.c"
 
 HOST_FLAGS="-m32 -funsigned-char -std=c99 -Werror=return-type -Werror=uninitialized -Werror=maybe-uninitialized"
+# Deleting a line can turn a well-defined program into an undefined one in
+# ways no warning catches: cutting `for (i = 0; i < 3; i++)` above an
+# initialiser leaves the inner loop indexing with whatever `i` a previous
+# loop left behind, and the three host builds then happily agree on an
+# answer for a program that is out of bounds.  A sanitizer run rejects
+# those, so every candidate has to survive it clean.
+SAN_FLAGS="$HOST_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all"
 
 interesting()
 {
@@ -51,6 +58,9 @@ interesting()
    h1=$(timeout 10 "$W/h1" 2>/dev/null | awk '/^got/{print $2}')
    h2=$(timeout 10 "$W/h2" 2>/dev/null | awk '/^got/{print $2}')
    [ -n "$host" ] && [ "$host" = "$h1" ] && [ "$host" = "$h2" ] || return 1
+   gcc $SAN_FLAGS -O0 -o "$W/hs" "$1" "$W/w.c" -lm 2>/dev/null || return 1
+   timeout 60 "$W/hs" >/dev/null 2>"$W/san.err" || return 1
+   [ -s "$W/san.err" ] && return 1
 
    $T/selcc -proc ADSP-21565 -char-size-8 -DBOARD_BAUD_DIV=928U \
       -I "$SEL/xtest" -I "$SEL/libsel/include" -S -o "$W/c.s" "$1" 2>/dev/null || return 1
