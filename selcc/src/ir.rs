@@ -298,7 +298,7 @@ pub enum IrOp {
 /// allocated *first*, two contiguous slots at a time, so `map[lo] + 1
 /// == map[lo + 1]` after renumbering. Single-use vregs (32-bit
 /// scalars, pointers, addresses) consume one slot each afterward.
-pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> Vec<IrOp> {
+pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<IrOp>> {
     use std::collections::{BTreeMap, BTreeSet};
 
     // Pair anchors: lo-half vregs of any 64-bit op. The hi half is
@@ -606,12 +606,15 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> Vec<IrOp> {
     // Hard cap: 0x8000 keeps every renumbered id below the
     // UREG_FIXED_TAG bit (now widened to u16's bit 15), so no `as u16`
     // cast collides with the tagged-fixed-encoding range that the
-    // regalloc rewrite uses.
-    assert!(
-        next <= 0x8000,
-        "renumber_vregs: function uses {next} vregs after compression, \
-         exceeds the 0x8000 tag-bit-safe cap"
-    );
+    // regalloc rewrite uses. A function past the cap is one selcc
+    // cannot compile, which is a diagnostic rather than a panic.
+    if next > 0x8000 {
+        return Err(crate::error::Error::NotImplemented(format!(
+            "function needs {next} virtual registers, past the {} \
+             this target can encode",
+            0x8000
+        )));
+    }
 
     // Apply mapping. `apply` is a single-vreg lookup; vregs missing
     // from the map (only possible if the analysis above missed a
@@ -619,7 +622,8 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> Vec<IrOp> {
     // catches any such omission early.
     let apply = |v: VReg| -> VReg { *map.get(&v).unwrap_or(&v) };
 
-    ir.iter()
+    Ok(ir
+        .iter()
         .map(|op| match op {
             IrOp::KeepAlive(v) => IrOp::KeepAlive(apply(*v)),
             IrOp::LoadImm(d, x) => IrOp::LoadImm(apply(*d), *x),
@@ -747,7 +751,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> Vec<IrOp> {
             IrOp::SExtToLongLong(d, s) => IrOp::SExtToLongLong(apply(*d), apply(*s)),
             IrOp::LongLongToInt(d, s) => IrOp::LongLongToInt(apply(*d), apply(*s)),
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -785,7 +789,7 @@ mod tests {
         for i in 100..400u32 {
             ir.push(IrOp::LoadImm(i, i as i64));
         }
-        let out = renumber_vregs(&ir, 1);
+        let out = renumber_vregs(&ir, 1).unwrap();
 
         // Walk the renumbered ops; collect every vreg id that appears as
         // a writer. None of them should equal 0xFE or 0xFF: the dense
@@ -854,7 +858,7 @@ mod tests {
         // RETURN_REG_HI_VREG). With the check, `next` bumps to 256
         // first so the pair lands at lo=256, hi=257.
         ir.push(IrOp::LoadImm64(9999, 0));
-        let out = renumber_vregs(&ir, 1);
+        let out = renumber_vregs(&ir, 1).unwrap();
 
         let mut saw_test_anchor = false;
         for op in &out {
@@ -899,9 +903,23 @@ mod tests {
     }
 
     #[test]
+    fn renumber_vregs_reports_past_the_tag_bit_cap() {
+        // A function with more live vregs than the tag-bit-safe range
+        // used to abort the process with a Rust panic. selcc cannot
+        // compile it either way, but it has to say so as a diagnostic:
+        // a 12358-line csmith root reached 169207 vregs.
+        let ir: Vec<IrOp> = (0..0x9000u32).map(|v| IrOp::LoadImm(v, 1)).collect();
+        let err = renumber_vregs(&ir, 0).unwrap_err();
+        assert!(
+            format!("{err}").contains("virtual registers"),
+            "expected a vreg-count diagnostic, got {err}"
+        );
+    }
+
+    #[test]
     fn renumber_vregs_keeps_pointer_base_nonzero() {
         let ir = vec![IrOp::LoadImm(1, 0x31018064), IrOp::Load(2, 1, 0)];
-        let out = renumber_vregs(&ir, 0);
+        let out = renumber_vregs(&ir, 0).unwrap();
         assert!(
             matches!(out[1], IrOp::Load(2, base, 0) if base != 0),
             "pointer base must not collide with frame sentinel: {out:?}"

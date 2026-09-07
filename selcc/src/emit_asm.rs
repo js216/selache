@@ -3289,7 +3289,7 @@ fn emit_function_instrs(
     let ir = ir_opt::strength_reduce_constant_udivmod(&ir);
     let ir = ir_opt::dead_code_eliminate(&ir);
 
-    let ir = crate::ir::renumber_vregs(&ir, num_params as u32);
+    let ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
 
     let isel_result = isel::select_with_name(
         &ir,
