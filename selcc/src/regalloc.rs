@@ -1546,6 +1546,7 @@ impl Allocator {
                 write,
                 ureg,
                 addr,
+                lw,
             } => {
                 let is_fixed = |u: u16| {
                     u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
@@ -1556,6 +1557,7 @@ impl Allocator {
                         write,
                         ureg: ureg & !target::UREG_FIXED_TAG,
                         addr,
+                        lw,
                     }
                 } else {
                     let phys = self.get_phys(ureg, &mut spill_pre);
@@ -1564,6 +1566,7 @@ impl Allocator {
                         write,
                         ureg: target::ureg_r(phys),
                         addr,
+                        lw,
                     }
                 }
             }

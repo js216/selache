@@ -1362,6 +1362,7 @@ pub fn select_with_name(
                         write: true,
                         ureg: *val as u16,
                         addr: 0,
+                        lw: false,
                     },
                     reloc: Some(Reloc {
                         symbol: name.clone(),
@@ -1378,6 +1379,7 @@ pub fn select_with_name(
                         write: false,
                         ureg: *dst as u16,
                         addr: 0,
+                        lw: false,
                     },
                     reloc: Some(Reloc {
                         symbol: name.clone(),

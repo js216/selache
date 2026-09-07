@@ -2040,14 +2040,7 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
         let (pm, inner) = extract_mem_inner(lhs, line)?;
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 1 {
-            // Single operand: absolute address (Type 14), which carries no
-            // width field -- (LW) here would be dropped, not encoded.
-            if is_lw {
-                return Err(Error::Parse {
-                    line,
-                    msg: "(LW) is not available on an absolute-address access".into(),
-                });
-            }
+            // Single operand: absolute address (Type 14).
             let (addr, sym) = resolve_abs_addr(parts[0], line);
             let ureg = parse_ureg_or_dreg(rhs, line)?;
             return Ok((
@@ -2056,6 +2049,7 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
                     write: true,
                     ureg,
                     addr,
+                    lw: is_lw,
                 },
                 sym,
             ));
@@ -2072,14 +2066,7 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
         let (pm, inner) = extract_mem_inner(rhs, line)?;
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 1 {
-            // Single operand: absolute address (Type 14), which carries no
-            // width field -- (LW) here would be dropped, not encoded.
-            if is_lw {
-                return Err(Error::Parse {
-                    line,
-                    msg: "(LW) is not available on an absolute-address access".into(),
-                });
-            }
+            // Single operand: absolute address (Type 14).
             let (addr, sym) = resolve_abs_addr(parts[0], line);
             let ureg = parse_ureg_or_dreg(lhs, line)?;
             return Ok((
@@ -2088,6 +2075,7 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
                     write: false,
                     ureg,
                     addr,
+                    lw: is_lw,
                 },
                 sym,
             ));
@@ -6385,11 +6373,14 @@ mod tests {
     }
 
     #[test]
-    fn lw_is_refused_on_an_absolute_address_access() {
-        // Type 14 has no width field, so `(LW)` there was dropped and the
-        // instruction assembled as an ordinary full-word access.
-        assert!(parse_instruction("R1=DM (0x100) (LW)").is_err());
-        // The Ii,Mm forms carry it and must still assemble.
+    fn lw_on_an_absolute_address_access_sets_its_own_bit() {
+        // easm21k encodes `r1=dm(0x100)` as 10 01 00 00 01 00 and the `(LW)`
+        // form as 10 81 00 00 01 00, so the selector is the top bit of the
+        // ureg field.  This used to be dropped, which assembled a long-word
+        // access as an ordinary one.
+        let plain = parse_instruction("R1=DM (0x100)").unwrap();
+        let long = parse_instruction("R1=DM (0x100) (LW)").unwrap();
+        assert_ne!(plain, long, "(LW) must reach the encoding");
         assert!(parse_instruction("R1=DM (I4,M5) (LW)").is_ok());
     }
 

@@ -558,6 +558,10 @@ pub enum Instruction {
         ureg: u16,
         /// 32-bit absolute address
         addr: u32,
+        /// `(LW)`: a long-word (64-bit) access.  The register codes for
+        /// R0..R15 leave the top bit of the ureg field free, and that is
+        /// where the width selector lives.
+        lw: bool,
     },
 }
 
@@ -792,7 +796,8 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             write,
             ureg,
             addr,
-        } => encode_type14(pm, write, ureg, addr),
+            lw,
+        } => encode_type14(pm, write, ureg, addr, lw),
     }
 }
 
@@ -1571,10 +1576,26 @@ fn encode_type16(pm: bool, i_reg: u8, m_reg: u8, value: u32) -> Result<u64, Enco
 // bits[31:0]  = addr32
 // ---------------------------------------------------------------------------
 
-fn encode_type14(pm: bool, write: bool, ureg: u16, addr: u32) -> Result<u64, EncodeError> {
+fn encode_type14(
+    pm: bool,
+    write: bool,
+    ureg: u16,
+    addr: u32,
+    lw: bool,
+) -> Result<u64, EncodeError> {
     let g = if pm { 1u64 } else { 0 };
     let d = if write { 1u64 } else { 0 };
-    let word = (0b000_100u64 << 42) | (g << 41) | (d << 40) | ((ureg as u64) << 32) | (addr as u64);
+    // easm21k encodes `r1=dm(0x100)` as 10 01 00 00 01 00 and the same
+    // instruction with `(LW)` as 10 81 00 00 01 00, so the long-word
+    // selector is bit 39 -- the top bit of the ureg field, which the
+    // R0..R15 codes (0x00..0x0F) never use.
+    let l = if lw { 1u64 } else { 0 };
+    let word = (0b000_100u64 << 42)
+        | (g << 41)
+        | (d << 40)
+        | (l << 39)
+        | ((ureg as u64) << 32)
+        | (addr as u64);
     Ok(word)
 }
 
