@@ -36,7 +36,11 @@ set -u
 BOARD_LOCK=${BOARD_LOCK:-/tmp/claude-1000/board.lock}
 if [ -z "${BOARD_LOCK_HELD:-}" ]; then
    export BOARD_LOCK_HELD=1
-   exec flock "$BOARD_LOCK" "$0" "$@"
+   # flock execs the command itself, with no shell and no PATH search, so
+   # re-enter through bash with an absolute path: `bash script.sh` leaves
+   # `$0` relative and bare.
+   self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+   exec flock "$BOARD_LOCK" bash "$self" "$@"
 fi
 SRC=$1
 W=$2
