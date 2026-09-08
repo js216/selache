@@ -1284,14 +1284,19 @@ pub fn lower_function_with_known(
                 if needs_stack_snapshot {
                     let slot_offset = ctx.frame_size;
                     ctx.frame_size += 2;
+                    // The pair is recorded by its deepest slot, as a
+                    // struct parameter is: `Store64`/`Load64` put the hi
+                    // half one slot shallower, so a shallow base would
+                    // write it outside the two words reserved here.
+                    let storage_slot = slot_offset + 1;
                     let param_pair = ctx.alloc_vreg_pair();
                     let lo = load_word(&mut ctx, slot_idx);
                     let hi = load_word(&mut ctx, slot_idx + 1);
                     ctx.emit(IrOp::Copy(param_pair, lo));
                     ctx.emit(IrOp::Copy(param_pair + 1, hi));
-                    ctx.emit(IrOp::Store64(param_pair, 0, slot_offset as i32));
+                    ctx.emit(IrOp::Store64(param_pair, 0, storage_slot as i32));
                     ctx.locals
-                        .insert(name.clone(), LocalStorage::Stack(slot_offset));
+                        .insert(name.clone(), LocalStorage::Stack(storage_slot));
                 } else if slot_idx + 1 < target::ARG_REGS.len() {
                     let arg_vreg = slot_idx as VReg;
                     ctx.vreg_is_64bit.insert(arg_vreg);
@@ -1741,7 +1746,16 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // half lives one slot shallower (one word higher in
                 // memory).
                 let is_complex_local = resolve_type_chain(ty, ctx).is_complex();
-                let storage_slot = if is_aggregate || is_complex_local {
+                // Any multi-word local is addressed from its deepest word,
+                // the lowest memory address, so `&x` walks upward through
+                // it.  A `long long` is two words and needs the same base
+                // as an aggregate or a `_Complex`: with the shallow slot
+                // its pair sat high word first, which every other place
+                // that lays out a 64-bit value -- a global's `.VAR` pair,
+                // an indirect `Load64`, `RetStruct` -- disagrees with, so
+                // an address-taken `long long` read through a pointer
+                // returned the wrong high word.
+                let storage_slot = if is_aggregate || is_complex_local || num_words > 1 {
                     slot_offset + num_words - 1
                 } else {
                     slot_offset
@@ -4044,7 +4058,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if let Expr::InitList(items) = inner.as_ref() {
                 lower_aggregate_init(ctx, items, &resolved_ty, slot, num_words, is_aggregate)?;
             }
-            let base_slot = if is_aggregate {
+            let base_slot = if is_aggregate || num_words > 1 {
                 slot + num_words - 1
             } else {
                 slot
