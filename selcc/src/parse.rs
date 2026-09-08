@@ -1220,6 +1220,11 @@ impl<'a> Parser<'a> {
                     (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
                         Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
                     }
+                    // A wide literal sizes its array the same way, in
+                    // wide characters (C99 6.7.8p14).
+                    (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
+                        Type::Array(elem.clone(), Some(w.len() + 1))
+                    }
                     _ => decl_ty,
                 };
                 globals.push(GlobalDecl {
@@ -1253,6 +1258,9 @@ impl<'a> Parser<'a> {
                         }
                         (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
                             Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
+                        }
+                        (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
+                            Type::Array(elem.clone(), Some(w.len() + 1))
                         }
                         _ => extra_ty,
                     };
@@ -2216,6 +2224,9 @@ impl<'a> Parser<'a> {
             (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
                 (Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1)), None)
             }
+            (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
+                (Type::Array(elem.clone(), Some(w.len() + 1)), None)
+            }
             _ => (ty, vla_dim),
         };
         stmts.push(Stmt::VarDecl {
@@ -2270,6 +2281,9 @@ impl<'a> Parser<'a> {
                 }
                 (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
                     (Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1)), None)
+                }
+                (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
+                    (Type::Array(elem.clone(), Some(w.len() + 1)), None)
                 }
                 _ => (decl_ty, decl_vla_dim),
             };

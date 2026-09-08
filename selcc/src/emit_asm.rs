@@ -2159,6 +2159,32 @@ fn build_init_words(
 ) -> Result<Vec<InitWord>> {
     use crate::types::Type;
     match init {
+        // A wide literal is a sequence of wide characters, one word each
+        // on this target. Without an arm here it fell through to the
+        // scalar path and a file-scope `const int s[] = L"abz";` came out
+        // a single zero word; a local already gets this right through the
+        // wide rodata table in `lower`.
+        Expr::WideStringLit(chars) => {
+            if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Pointer(_))) {
+                let name = format!(".wstrinit{}", *ictx.complit_counter);
+                *ictx.complit_counter += 1;
+                let mut values: Vec<InitWord> =
+                    chars.iter().map(|c| InitWord::Num(*c)).collect();
+                values.push(InitWord::Num(0));
+                ictx.extra_data.push(DataEntry {
+                    name: name.clone(),
+                    values,
+                    interior: Vec::new(),
+                    is_static: true,
+                });
+                return Ok(vec![InitWord::Sym(name)]);
+            }
+            let mut words: Vec<InitWord> = chars.iter().map(|c| InitWord::Num(*c)).collect();
+            words.push(InitWord::Num(0));
+            let declared = (size_bytes / 4).max(words.len() as u32) as usize;
+            words.resize(declared, InitWord::Num(0));
+            Ok(words)
+        }
         Expr::StringLit(s) => {
             // A pointer initialized with a literal holds the string's
             // *address*, not its bytes.  Packing them into the pointer
