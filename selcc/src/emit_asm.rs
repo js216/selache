@@ -3484,9 +3484,15 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         // named global.
         Expr::AddrOf(inner) => match resolve_const_lvalue(inner, tctx) {
             Some((addr, off, _)) => Ok((addr + i64::from(off)) as i32),
-            None => Ok(0),
+            None => Err(Error::NotImplemented(
+                "address in a constant initializer that selcc cannot resolve".to_string(),
+            )),
         },
-        Expr::Ident(_) | Expr::StringLit(_) | Expr::WideStringLit(_) | Expr::Deref(_) => Ok(0),
+        Expr::Ident(_) | Expr::StringLit(_) | Expr::WideStringLit(_) | Expr::Deref(_) => {
+            Err(Error::NotImplemented(
+                "address in a constant initializer that selcc cannot resolve".to_string(),
+            ))
+        }
         Expr::InitList(items) => {
             if let Some(first) = items.first() {
                 eval_const_expr(first, tctx)
@@ -7615,6 +7621,39 @@ mod tests {
         // `udivmod32` is not "large csmith generated", so the cap
         // never applies; it stays where the prior decision put it.
         assert_eq!(s4, "seg_l1_block0_swco");
+    }
+
+    #[test]
+    fn an_unresolvable_address_initializer_is_refused_not_zeroed() {
+        // Every address the initializer evaluator could not resolve used
+        // to answer 0, which is how `offsetof` in a static initializer
+        // came out zero.  What is left is genuinely not a constant
+        // expression -- gcc says "initializer element is not constant"
+        // for each of these -- and saying so is better than a silent
+        // wrong answer.
+        for src in [
+            "static int g; static int y = *&g;",
+            "static int g; static int y = (int)&g + *(int *)0;",
+        ] {
+            let err = crate::compile_to_asm(src, "bad-init.c", &Default::default())
+                .expect_err("expected a diagnostic, not a zero");
+            assert!(
+                format!("{err}").contains("could not build the initializer of: y"),
+                "expected the initializer to be refused, got {err}"
+            );
+        }
+        // The resolvable ones still answer, symbolically or numerically.
+        let m = crate::compile_to_asm(
+            "static int g; static int *p = &g;\n\
+             struct s { int a; int b; };\n\
+             #include <stddef.h>\n\
+             static const unsigned off = offsetof(struct s, b);\n",
+            "good-init.c",
+            &Default::default(),
+        )
+        .expect("compile good-init");
+        assert!(m.contains(".VAR p. = g.;"), "asm:\n{m}");
+        assert!(m.contains(".VAR off. = 0x00000004;"), "asm:\n{m}");
     }
 
     #[test]
