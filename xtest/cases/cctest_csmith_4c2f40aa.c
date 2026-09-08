@@ -1,3 +1,14 @@
+// SPDX-License-Identifier: MIT
+// cctest_csmith_4c2f40aa.c --- cctest case csmith_4c2f40aa
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @expect 0x0 */
+
+/* Reduced from a csmith case that hung on the DSP: the loop-invariant
+ * frame-address hoist turned three addresses into a dozen copies of one
+ * address, all live across the loop and all spilled.  Answers 0 on both
+ * hosts, under CCES, and now under selcc. */
+
 #include <float.h>
 #include <math.h>
 #include <stdint.h>

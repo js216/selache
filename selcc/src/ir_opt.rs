@@ -2767,12 +2767,19 @@ fn hoist_one_loop_frame_addr(ops: &[IrOp]) -> Option<Vec<IrOp>> {
 
         // Collect hoistable FrameAddr ops: dst defined exactly once in the
         // body (so removing this def cannot strand another definition).
-        // First occurrence of each offset becomes the canonical address;
-        // later duplicates are replaced by a cheap `Copy(dup, canon)` in
-        // the hoisted prologue so every original dst stays defined and no
-        // in-body source rewriting (which would have to enumerate every
-        // op that can read a FrameAddr result) is needed. `propagate_copies`
-        // + `dead_code_eliminate` collapse the copies afterwards.
+        // Only the first occurrence of each offset is hoisted.
+        //
+        // Later duplicates used to be hoisted too, as a `Copy(dup, canon)`
+        // in the pre-header, on the understanding that `propagate_copies`
+        // and `dead_code_eliminate` would collapse them.  They cannot:
+        // copy propagation drops its aliases at a block boundary, and the
+        // copies sit in the pre-header while every use is inside the loop.
+        // So each duplicate became one more address live across the whole
+        // loop -- one case turned three loop-invariant addresses into a
+        // dozen copies of one address, all spilled, and hung on the DSP
+        // (known_bugs/cctest_csmith_4c2f40aa.c).  A duplicate left in the
+        // body just recomputes the address, which is what happened before
+        // this pass existed.
         let mut canonical: HashMap<i32, VReg> = HashMap::new();
         let mut hoisted: Vec<IrOp> = Vec::new();
         let mut drop_at: HashSet<usize> = HashSet::new();
@@ -2782,12 +2789,11 @@ fn hoist_one_loop_frame_addr(ops: &[IrOp]) -> Option<Vec<IrOp>> {
                     continue;
                 }
                 let idx = top_idx + 1 + off_in_body;
-                if let Some(&canon) = canonical.get(off) {
-                    hoisted.push(IrOp::Copy(*dst, canon));
-                } else {
-                    canonical.insert(*off, *dst);
-                    hoisted.push(o.clone());
+                if canonical.contains_key(off) {
+                    continue;
                 }
+                canonical.insert(*off, *dst);
+                hoisted.push(o.clone());
                 drop_at.insert(idx);
             }
         }
@@ -5290,10 +5296,12 @@ mod tests {
     }
 
     #[test]
-    fn hoist_frame_addr_dedups_same_offset_via_copy() {
-        // Two FrameAddr ops for the same slot in one loop collapse to a
-        // single canonical address plus a copy; both destinations stay
-        // defined so later uses remain sound.
+    fn hoist_frame_addr_does_not_invent_a_pre_header_copy() {
+        // A duplicate offset is no longer hoisted as a `Copy` from the
+        // canonical address on the understanding that copy propagation
+        // would collapse it.  It cannot: propagation drops its aliases at
+        // a block boundary and every use is inside the loop, so each
+        // duplicate only added another address live across the loop.
         let ops = vec![
             IrOp::Label(0),
             IrOp::FrameAddr(5, -3),
@@ -5305,40 +5313,30 @@ mod tests {
             IrOp::Ret(None),
         ];
         let out = hoist_loop_invariant_frame_addr(&ops);
-        // Only one real FrameAddr survives; the duplicate becomes a Copy.
-        assert_eq!(
-            out.iter()
-                .filter(|op| matches!(op, IrOp::FrameAddr(_, -3)))
-                .count(),
-            1,
-            "duplicate same-offset FrameAddr must be deduplicated: {out:?}"
-        );
-        let canon = match out
-            .iter()
-            .find(|op| matches!(op, IrOp::FrameAddr(_, -3)))
-            .unwrap()
-        {
-            IrOp::FrameAddr(d, _) => *d,
-            _ => unreachable!(),
-        };
-        // Both original destinations (5 and 7) must still be defined: the
-        // non-canonical one via a copy from the canonical address.
-        let dup = if canon == 5 { 7 } else { 5 };
-        assert!(
-            out.iter()
-                .any(|op| matches!(op, IrOp::Copy(d, s) if *d == dup && *s == canon)),
-            "duplicate dst must be defined by a copy of the canonical addr: {out:?}"
-        );
-        // Both addresses are produced before the loop top.
         let top = pos_of(&out, |op| matches!(op, IrOp::Label(0)), "loop top label");
-        assert!(
+        // The pass runs to a fixpoint, so the duplicate is hoisted on the
+        // next round -- as its own address computation, not as a copy.
+        assert_eq!(
             out[..top]
                 .iter()
-                .any(|op| matches!(op, IrOp::Copy(d, _) if *d == dup)),
-            "dedup copy must be hoisted above the loop: {out:?}"
+                .filter(|op| matches!(op, IrOp::FrameAddr(_, -3)))
+                .count(),
+            2,
+            "each address is hoisted in its own right: {out:?}"
         );
+        assert!(
+            !out.iter().any(|op| matches!(op, IrOp::Copy(..))),
+            "no pre-header copy is invented: {out:?}"
+        );
+        // Both destinations are still defined.
+        for d in [5, 7] {
+            assert!(
+                out.iter()
+                    .any(|op| matches!(op, IrOp::FrameAddr(x, -3) if *x == d)),
+                "vreg {d} must still be defined: {out:?}"
+            );
+        }
     }
-
     #[test]
     fn hoist_frame_addr_leaves_loopless_code_unchanged() {
         // No back-edge -> nothing to hoist; the pass must be a no-op.
