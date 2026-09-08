@@ -27,6 +27,12 @@ still hangs.  What is left is the long live range the hoist creates
 meeting the register pressure a hardware loop imposes, which points at
 `regalloc` rather than at either pass.
 
+Tried and did not fix it: giving a hardware loop its back edge in the
+allocator's CFG (commit "give a hardware loop its back edge"), which was
+a real missing edge -- liveness treated a hardware loop body as
+straight-line code run once -- but the edges are added for this case and
+the hang survives.
+
 The hardware loops the two configurations produce are otherwise
 identical, same trip counts, except that hoisting stops one loop
 (`count: 6`) from being converted at all.

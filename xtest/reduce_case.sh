@@ -95,10 +95,17 @@ interesting()
       "root@$B:/tmp/reduce_case.ldr" >/dev/null 2>&1 || return 1
    sel=$(sshpass -e ssh -o StrictHostKeyChecking=no "root@$B" \
       '/mnt/bin/dsp_load spirun /tmp/reduce_case.ldr 15000 2>/dev/null | awk "/^got/{print \$2}"' 2>/dev/null)
-   # A hang is a different bug and needs its own oracle; here the case has to
-   # answer, and answer differently from the host.
-   [ -n "$sel" ] || return 1
-   [ "$host" != "$sel" ]
+   # Two oracles.  By default the case has to answer, and answer
+   # differently from the host.  With HANG=1 the case is interesting when
+   # selcc's output never comes back at all -- the shape
+   # known_bugs/cctest_csmith_4c2f40aa.c has -- which the default oracle
+   # rejects, so a hang could not be reduced.
+   if [ -n "${HANG:-}" ]; then
+      [ -z "$sel" ]
+   else
+      [ -n "$sel" ] || return 1
+      [ "$host" != "$sel" ]
+   fi
 }
 
 cp "$SRC" "$W/cur.c"
