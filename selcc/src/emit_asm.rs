@@ -3541,17 +3541,39 @@ fn emit_function_instrs(
     let wide_strings = lower_result.wide_strings;
     let static_locals = lower_result.static_locals;
 
-    let mut ir = ir_opt::canonicalize_frame_indirect_accesses(&lower_result.ops);
-    ir = ir_opt::strength_reduce_nonnegative_divisions(&ir);
-    ir = ir_opt::constant_fold(&ir);
-    if !func.is_variadic {
-        ir = ir_opt::forward_stack_loads(&ir);
-        ir = ir_opt::propagate_copies(&ir);
-        ir = ir_opt::canonicalize_frame_indirect_accesses(&ir);
-        ir = ir_opt::strength_reduce_nonnegative_divisions(&ir);
-        ir = ir_opt::constant_fold(&ir);
+    // SELCC_SKIP_IR_PASSES withholds named IR passes, the way
+    // SELCC_SKIP_PASSES does for the AST optimizer.  A miscompile that
+    // survives skipping every AST pass is below that layer, and without
+    // this the only way to attribute it further is to reduce the source
+    // by hand.
+    let skip_ir = std::env::var("SELCC_SKIP_IR_PASSES").unwrap_or_default();
+    let skip_ir: Vec<&str> = skip_ir
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let run = |name: &str| !skip_ir.contains(&name);
+    macro_rules! ir_pass {
+        ($ir:expr, $name:literal, $f:path) => {
+            if run($name) { $f(&$ir) } else { $ir }
+        };
     }
-    let ir = ir_opt::dead_code_eliminate(&ir);
+
+    let mut ir = ir_pass!(
+        lower_result.ops,
+        "canonicalize_frame_indirect_accesses",
+        ir_opt::canonicalize_frame_indirect_accesses
+    );
+    ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
+    ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+    if !func.is_variadic {
+        ir = ir_pass!(ir, "forward_stack_loads", ir_opt::forward_stack_loads);
+        ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+        ir = ir_pass!(ir, "canonicalize_frame_indirect_accesses", ir_opt::canonicalize_frame_indirect_accesses);
+        ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
+        ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+    }
+    let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     // Hoist loop-invariant frame-slot address computations (the
     // `I6=MODIFY/dst=I6/I6=MODIFY` triples) out of software loops before
     // hardware-loop detection, then collapse the dedup copies and dead
@@ -3560,19 +3582,20 @@ fn emit_function_instrs(
     let ir = if func.is_variadic {
         ir
     } else {
-        let ir = ir_opt::hoist_loop_invariant_frame_addr(&ir);
-        let ir = ir_opt::propagate_copies(&ir);
-        ir_opt::dead_code_eliminate(&ir)
+        let ir = ir_pass!(ir, "hoist_loop_invariant_frame_addr", ir_opt::hoist_loop_invariant_frame_addr);
+        let ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+        ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate)
     };
-    let mut ir = ir_opt::detect_hardware_loops(&ir);
-    ir = ir_opt::dead_code_eliminate(&ir_opt::elide_noop_hardware_loops(&ir));
+    let mut ir = ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops);
+    ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
+    ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     if !func.is_variadic {
-        ir = ir_opt::remove_unreferenced_labels(&ir);
-        ir = ir_opt::forward_stack_loads(&ir);
-        ir = ir_opt::propagate_copies(&ir);
-        ir = ir_opt::canonicalize_frame_indirect_accesses(&ir);
-        ir = ir_opt::strength_reduce_nonnegative_divisions(&ir);
-        ir = ir_opt::constant_fold(&ir);
+        ir = ir_pass!(ir, "remove_unreferenced_labels", ir_opt::remove_unreferenced_labels);
+        ir = ir_pass!(ir, "forward_stack_loads", ir_opt::forward_stack_loads);
+        ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+        ir = ir_pass!(ir, "canonicalize_frame_indirect_accesses", ir_opt::canonicalize_frame_indirect_accesses);
+        ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
+        ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
         // Each CSE leaves `Copy`s behind, and the next one keys on register
         // numbers, so the copies have to be folded away before the following
         // pass can see two computations as the same.  A byte gather nests
@@ -3580,11 +3603,11 @@ fn emit_function_instrs(
         // round exposes the next, so repeat until nothing more collapses.
         for _ in 0..8 {
             let before = ir.len();
-            ir = ir_opt::cse_constant_loads(&ir);
-            ir = ir_opt::propagate_copies(&ir);
-            ir = ir_opt::cse_pure_computations(&ir);
-            ir = ir_opt::propagate_copies(&ir);
-            ir = ir_opt::dead_code_eliminate(&ir);
+            ir = ir_pass!(ir, "cse_constant_loads", ir_opt::cse_constant_loads);
+            ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+            ir = ir_pass!(ir, "cse_pure_computations", ir_opt::cse_pure_computations);
+            ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+            ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
             if ir.len() == before {
                 break;
             }
@@ -3649,8 +3672,8 @@ fn emit_function_instrs(
     // the live vreg set into 0..0x80, eliminating the collision.
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
-    let ir = ir_opt::strength_reduce_constant_udivmod(&ir);
-    let ir = ir_opt::dead_code_eliminate(&ir);
+    let ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
+    let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
 
     let ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
 

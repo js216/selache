@@ -15,6 +15,15 @@
 # Each probe boots the case on the DSP over SPI2, so nothing else may be using
 # the board while this runs.
 set -u
+
+# The board serialises on GPIO claims, so two loads at once give false
+# results.  Take an exclusive lock for the whole run.
+BOARD_LOCK=${BOARD_LOCK:-/tmp/sr835-board.lock}
+if [ -z "${BOARD_LOCK_HELD:-}" ]; then
+   export BOARD_LOCK_HELD=1
+   self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+   exec flock "$BOARD_LOCK" bash "$self" "$@"
+fi
 SRC=$1
 W=$2
 B=${3:-192.168.0.104}
