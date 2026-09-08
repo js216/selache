@@ -3682,13 +3682,13 @@ fn emit_function_instrs(
     // hardware-loop detection, then collapse the dedup copies and dead
     // defs the hoist leaves behind. Runs while loops are still in
     // software form so the `Label(top) ... Branch(top)` shape is intact.
-    let ir = if func.is_variadic {
-        ir
-    } else {
-        let ir = ir_pass!(ir, "hoist_loop_invariant_frame_addr", ir_opt::hoist_loop_invariant_frame_addr);
-        let ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
-        ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate)
-    };
+    // `hoist_loop_invariant_frame_addr` used to run here, lifting a loop's
+    // invariant frame-address computations into its pre-header.  Measured
+    // on the DSP it cost 3.16% more cycles across the whole corpus and
+    // about 3% more instructions -- the live ranges it lengthened spilled
+    // for more than the address computations it saved -- and it caused
+    // three miscompiles: an `&local != NULL` fold, a hang, and a wrong
+    // checksum.  Removed rather than guarded a third time.
     let mut ir = ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops);
     ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
