@@ -700,6 +700,27 @@ fn compute_successors(instrs: &[MachInstr], label_positions: &[(u32, usize)]) ->
             }
         }
     }
+    // A hardware loop repeats its body with no branch instruction, so the
+    // edge from the end of the body back to its start does not appear in
+    // the instruction stream.  Without it liveness treats the body as
+    // straight-line code run once: a value the body still needs on the
+    // next iteration looks dead after its last use, and the allocator
+    // reuses its register inside the loop.  Adding the edge only ever
+    // lengthens a live range, so it can make the allocator more
+    // conservative but never less.
+    for (i, mi) in instrs.iter().enumerate() {
+        let end_label = match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => end_pc,
+            Instruction::DoUntil { addr, .. } => addr,
+            _ => continue,
+        };
+        let Some(&end_idx) = label_to_index.get(&end_label) else {
+            continue;
+        };
+        if end_idx > i + 1 && end_idx <= instrs.len() {
+            successors[end_idx - 1].push(i + 1);
+        }
+    }
     successors
 }
 
