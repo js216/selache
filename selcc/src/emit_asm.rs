@@ -2160,6 +2160,26 @@ fn build_init_words(
     use crate::types::Type;
     match init {
         Expr::StringLit(s) => {
+            // A pointer initialized with a literal holds the string's
+            // *address*, not its bytes.  Packing them into the pointer
+            // slot put 0x00006968 in `const char *p = "hi";` at file
+            // scope, and every `p[i]` then read from that address.  A
+            // local gets this right already, through the rodata table in
+            // `lower`; give a file-scope one its own TU-private object
+            // the same way a compound literal gets one.
+            if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Pointer(_))) {
+                let name = format!(".strinit{}", *ictx.complit_counter);
+                *ictx.complit_counter += 1;
+                let mut bytes: Vec<u8> = crate::lex::literal_bytes(s);
+                bytes.push(0);
+                ictx.extra_data.push(DataEntry {
+                    name: name.clone(),
+                    values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
+                    interior: Vec::new(),
+                    is_static: true,
+                });
+                return Ok(vec![InitWord::Sym(name)]);
+            }
             // Pack four bytes per word, little-endian, to match the
             // byte-addressed access pattern used for all `char *`
             // dereferences (see `emit_module` rodata comment).
@@ -2890,6 +2910,53 @@ fn eval_init_word(
             // the linker sees a single `R_SHARC_ADDR32` against the
             // synthetic label and patches the byte address into the
             // pointer slot.
+            // `&"hello"[2]` is an address constant (C99 6.6p9): a string
+            // literal has static storage duration.  `resolve_static_lvalue`
+            // walks to a *named* global and a literal is not one, so this
+            // fell through to the numeric path and emitted a null pointer.
+            // Materialise the string, then take the interior label the
+            // named-global case already uses.
+            Expr::Index(base, idx)
+                if matches!(base.as_ref(), Expr::StringLit(_))
+                    && eval_const_expr(idx, tctx).is_ok() =>
+            {
+                let Expr::StringLit(text) = base.as_ref() else {
+                    unreachable!("guarded by the match arm above");
+                };
+                let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
+                bytes.push(0);
+                let byte_off = eval_const_expr(idx, tctx)?;
+                if byte_off < 0 || byte_off as usize >= bytes.len() {
+                    return Err(Error::Compile {
+                        msg: format!(
+                            "&\"...\"[{byte_off}] is outside the string literal"
+                        ),
+                    });
+                }
+                let byte_off = byte_off as u32;
+                let root = format!(".strinit{}", *ictx.complit_counter);
+                *ictx.complit_counter += 1;
+                ictx.extra_data.push(DataEntry {
+                    name: root.clone(),
+                    values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
+                    interior: Vec::new(),
+                    is_static: true,
+                });
+                let word_offset = (byte_off / 4) as usize;
+                let byte_in_word = byte_off % 4;
+                let label = if byte_in_word == 0 {
+                    format!(".addrof_{root}_{word_offset}")
+                } else {
+                    format!(".addrof_{root}_b{byte_off}")
+                };
+                ictx.interior_reqs.push(InteriorReq {
+                    target_global: root,
+                    word_offset,
+                    byte_in_word,
+                    label: label.clone(),
+                });
+                Ok(InitWord::Sym(label))
+            }
             Expr::Index(_, _) | Expr::Member(_, _) => {
                 if let Some((root, byte_off, _leaf_ty)) =
                     resolve_static_lvalue(inner, tctx, ictx.global_types)

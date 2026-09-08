@@ -4017,9 +4017,22 @@ fn fold_stmt_constants(stmt: &mut ast::Stmt) {
 fn fold_expr_constants(expr: &mut ast::Expr) {
     use ast::Expr::*;
     match expr {
+        // `&E` needs E's address, so E must not be replaced by its
+        // value: folding `"hello"[2]` to `'l'` turned `&"hello"[2]` into
+        // `&'l'`, and `const char *off = &"hello"[2];` came out a null
+        // pointer.  The subscript is a value and is still worth folding;
+        // the lvalue it indexes is not.
+        AddrOf(operand) => {
+            if let Index(base, idx) = operand.as_mut() {
+                fold_expr_constants(base);
+                fold_expr_constants(idx);
+            } else {
+                fold_expr_constants(operand);
+            }
+            return;
+        }
         Unary { operand, .. }
         | Deref(operand)
-        | AddrOf(operand)
         | Cast(_, operand)
         | PreInc(operand)
         | PreDec(operand)
