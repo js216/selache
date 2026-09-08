@@ -783,7 +783,7 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
         // within the same .s file resolve fine without `.GLOBAL`.
         for (i, s) in all_strings.iter().enumerate() {
             let name = with_abi_suffix(&format!(".str{i}"));
-            let mut bytes: Vec<u8> = s.as_bytes().to_vec();
+            let mut bytes: Vec<u8> = crate::lex::literal_bytes(s);
             bytes.push(0);
             let words: Vec<InitWord> = pack_bytes_le(&bytes)
                 .into_iter()
@@ -2163,7 +2163,7 @@ fn build_init_words(
             // Pack four bytes per word, little-endian, to match the
             // byte-addressed access pattern used for all `char *`
             // dereferences (see `emit_module` rodata comment).
-            let mut bytes: Vec<u8> = s.as_bytes().to_vec();
+            let mut bytes: Vec<u8> = crate::lex::literal_bytes(s);
             bytes.push(0);
             // Pad to the declared array size so that sizeof() and
             // zero-fill tail elements match the declaration.

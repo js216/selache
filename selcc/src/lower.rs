@@ -3650,7 +3650,10 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // `sizeof("hello")` evaluate to the array byte size (6), not
         // the pointer size that would result from array-to-pointer
         // decay.
-        Expr::StringLit(s) => Some(Type::Array(Box::new(Type::Char), Some(s.len() + 1))),
+        Expr::StringLit(s) => Some(Type::Array(
+            Box::new(Type::Char),
+            Some(crate::lex::literal_len(s) + 1),
+        )),
         // Wide string literal: `wchar_t[N+1]`. wchar_t is 32-bit on
         // SHARC and we model it as `Int` here (matches the wide-string
         // lowering elsewhere in this file).

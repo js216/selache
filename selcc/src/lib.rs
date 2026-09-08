@@ -1421,7 +1421,7 @@ enum ConstPrintfArg {
 
 fn const_vsnprintf_arg(expr: &ast::Expr) -> Option<ConstPrintfArg> {
     match expr {
-        ast::Expr::StringLit(s) => Some(ConstPrintfArg::String(s.as_bytes().to_vec())),
+        ast::Expr::StringLit(s) => Some(ConstPrintfArg::String(crate::lex::literal_bytes(s))),
         ast::Expr::Cast(ty, inner) if matches!(ty.unqualified(), types::Type::Pointer(_)) => {
             if eval_const_int_expr(inner) == Some(0) {
                 Some(ConstPrintfArg::NullString)
@@ -1439,7 +1439,7 @@ fn eval_scoped_const_printf_arg(
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<ConstPrintfArg> {
     match expr {
-        ast::Expr::StringLit(s) => Some(ConstPrintfArg::String(s.as_bytes().to_vec())),
+        ast::Expr::StringLit(s) => Some(ConstPrintfArg::String(crate::lex::literal_bytes(s))),
         ast::Expr::Cast(ty, inner) if matches!(ty.unqualified(), types::Type::Pointer(_)) => {
             if eval_scoped_const_int_expr_mut(inner, scopes, ctx) == Some(0) {
                 Some(ConstPrintfArg::NullString)
@@ -1714,10 +1714,10 @@ fn const_local_char_buffer_decl(stmt: &ast::Stmt) -> Option<(String, Vec<u8>)> {
     let mut bytes = vec![0; *len];
     match init {
         Some(ast::Expr::StringLit(s)) => {
-            if s.len() + 1 > bytes.len() {
+            if crate::lex::literal_len(s) + 1 > bytes.len() {
                 return None;
             }
-            for (idx, byte) in s.as_bytes().iter().copied().enumerate() {
+            for (idx, byte) in crate::lex::literal_bytes(s).into_iter().enumerate() {
                 bytes[idx] = byte;
             }
         }
@@ -1821,11 +1821,11 @@ fn literal_copy_pointer_eq_sides(
     }
     let src_bytes = match src {
         ast::Expr::StringLit(s) => {
-            if len > s.len() + 1 {
+            if len > crate::lex::literal_len(s) + 1 {
                 return None;
             }
             (0..len)
-                .map(|idx| s.as_bytes().get(idx).copied().unwrap_or(0))
+                .map(|idx| crate::lex::literal_bytes(s).get(idx).copied().unwrap_or(0))
                 .collect::<Vec<_>>()
         }
         _ => {
@@ -5543,8 +5543,8 @@ fn eval_const_string_ptr_expr(
 ) -> Option<ConstStringPtr> {
     match expr {
         ast::Expr::StringLit(s) => Some(ConstStringPtr {
-            bytes: s
-                .bytes()
+            bytes: crate::lex::literal_bytes(s)
+                .into_iter()
                 .map(|b| sign_extend(i64::from(b), 8))
                 .chain(std::iter::once(0))
                 .collect(),
@@ -9711,7 +9711,7 @@ fn scoped_const_sizeof_expr(
             (types::Type::Array(elem, None), ast::Expr::StringLit(bytes))
                 if matches!(elem.unqualified(), types::Type::Char) =>
             {
-                i64::try_from(bytes.len().checked_add(1)?).ok()
+                i64::try_from(crate::lex::literal_len(bytes).checked_add(1)?).ok()
             }
             _ => Some(i64::from(types::size_bytes_ctx(ty, ctx))),
         },

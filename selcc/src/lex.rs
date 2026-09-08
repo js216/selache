@@ -466,7 +466,18 @@ impl<'a> Lexer<'a> {
                 Some(b'\\') => {
                     self.advance();
                     let ch = self.read_escape_char(line, col)?;
-                    s.push(ch);
+                    if (ch as u32) > 0xFF {
+                        // A universal character name stands for the
+                        // multibyte encoding of that character (C99
+                        // 5.2.1.2). Push its bytes one per `char` so the
+                        // payload stays one byte per `char`.
+                        let mut buf = [0u8; 4];
+                        for b in ch.encode_utf8(&mut buf).as_bytes() {
+                            s.push(*b as char);
+                        }
+                    } else {
+                        s.push(ch);
+                    }
                 }
                 Some(ch) => {
                     self.advance();
@@ -1068,6 +1079,37 @@ fn hex_digit(ch: u8) -> Option<u8> {
     }
 }
 
+/// The bytes a narrow string literal denotes.
+///
+/// The lexer stores one source byte per `char`, so a literal's payload is
+/// Latin-1 and not UTF-8: `"\377"` is the single `char` U+00FF standing for
+/// the byte 0xFF. Reading it back with `as_bytes()` re-encodes that as the
+/// two UTF-8 bytes 0xC3 0xBF, which is how `"\377"` reached the data
+/// section as two bytes and `sizeof` counted it as two.
+pub fn literal_bytes(s: &str) -> Vec<u8> {
+    s.chars().map(|c| c as u8).collect()
+}
+
+/// Number of bytes a narrow string literal denotes, not counting the
+/// terminator. See `literal_bytes` for why this is not `str::len`.
+pub fn literal_len(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// The wide characters a narrow string literal denotes when it is
+/// concatenated with a wide one (C99 6.4.5p4): its multibyte characters
+/// are converted to wide characters, so a universal character name that
+/// `literal_bytes` holds as several bytes is one wide character again.
+/// A payload that is not a valid multibyte sequence -- `"\377"` is not --
+/// widens byte by byte.
+pub fn literal_wide_chars(s: &str) -> Vec<u32> {
+    let bytes = literal_bytes(s);
+    match std::str::from_utf8(&bytes) {
+        Ok(decoded) => decoded.chars().map(|c| c as u32).collect(),
+        Err(_) => bytes.into_iter().map(u32::from).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1617,9 +1659,43 @@ mod tests {
 
     #[test]
     fn lex_ucn_uppercase_in_string() {
-        // \U0001F600 is grinning face emoji
+        // \U0001F600 is grinning face emoji. A narrow string's payload
+        // holds one byte per `char`, so the name is stored as the four
+        // bytes of its multibyte encoding -- which is what the data
+        // section and `sizeof` saw before too, when the payload was read
+        // back with `as_bytes()`.
         let tokens = tokenize(r#""\U0001F600""#).unwrap();
-        assert_eq!(tokens, vec![Token::StringLit("\u{1F600}".into())]);
+        let Token::StringLit(s) = &tokens[0] else {
+            panic!("expected a string literal, got {:?}", tokens[0]);
+        };
+        assert_eq!(literal_bytes(s), vec![0xF0, 0x9F, 0x98, 0x80]);
+        assert_eq!(literal_len(s), 4);
+    }
+
+    #[test]
+    fn narrow_literal_bytes_and_wide_chars_agree_with_c() {
+        // A narrow literal's payload is one byte per `char`, so an octal
+        // or hex escape above 0x7F is one byte -- reading it back with
+        // `as_bytes()` made `"\377"` two.  Concatenated into a wide
+        // literal (C99 6.4.5p4) the multibyte characters become wide
+        // characters again, so a universal character name is one of them
+        // and an escape that is not valid multibyte widens byte by byte.
+        let one = |src: &str| match &tokenize(src).unwrap()[0] {
+            Token::StringLit(s) => s.clone(),
+            other => panic!("expected a string literal, got {other:?}"),
+        };
+        let high = one(r#""\377""#);
+        assert_eq!(literal_bytes(&high), vec![0xFF]);
+        assert_eq!(literal_len(&high), 1);
+        assert_eq!(literal_wide_chars(&high), vec![0xFF]);
+
+        let hex = one(r#""A\xfez""#);
+        assert_eq!(literal_bytes(&hex), vec![0x41, 0xFE, 0x7A]);
+        assert_eq!(literal_wide_chars(&hex), vec![0x41, 0xFE, 0x7A]);
+
+        let ucn = one(r#""\U0001F600""#);
+        assert_eq!(literal_bytes(&ucn), vec![0xF0, 0x9F, 0x98, 0x80]);
+        assert_eq!(literal_wide_chars(&ucn), vec![0x1F600]);
     }
 
     #[test]

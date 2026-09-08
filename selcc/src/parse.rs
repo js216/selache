@@ -1218,7 +1218,7 @@ impl<'a> Parser<'a> {
                         Type::Array(elem.clone(), Some(items.len()))
                     }
                     (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
-                        Type::Array(elem.clone(), Some(s.len() + 1))
+                        Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
                     }
                     _ => decl_ty,
                 };
@@ -1252,7 +1252,7 @@ impl<'a> Parser<'a> {
                             Type::Array(elem.clone(), Some(items.len()))
                         }
                         (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
-                            Type::Array(elem.clone(), Some(s.len() + 1))
+                            Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
                         }
                         _ => extra_ty,
                     };
@@ -2214,7 +2214,7 @@ impl<'a> Parser<'a> {
             }
             // `char s[] = "hello"`: array length = byte length + 1 (NUL).
             (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
-                (Type::Array(elem.clone(), Some(s.len() + 1)), None)
+                (Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1)), None)
             }
             _ => (ty, vla_dim),
         };
@@ -2269,7 +2269,7 @@ impl<'a> Parser<'a> {
                     (Type::Array(elem.clone(), Some(items.len())), None)
                 }
                 (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
-                    (Type::Array(elem.clone(), Some(s.len() + 1)), None)
+                    (Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1)), None)
                 }
                 _ => (decl_ty, decl_vla_dim),
             };
@@ -2384,7 +2384,7 @@ impl<'a> Parser<'a> {
                 wide.extend_from_slice(w);
                 self.advance()?;
             } else if let Token::StringLit(s) = &self.current {
-                wide.extend(s.chars().map(|c| c as u32));
+                wide.extend(crate::lex::literal_wide_chars(s));
                 self.advance()?;
             } else {
                 break;
@@ -2908,7 +2908,7 @@ impl<'a> Parser<'a> {
                         s.push_str(next);
                         self.advance()?;
                     } else if matches!(&self.current, Token::WideStringLit(_)) {
-                        let mut wide: Vec<u32> = s.chars().map(|c| c as u32).collect();
+                        let mut wide: Vec<u32> = crate::lex::literal_wide_chars(&s);
                         self.concat_wide_tail(&mut wide)?;
                         return Ok(Expr::WideStringLit(wide));
                     } else {
