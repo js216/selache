@@ -3875,7 +3875,7 @@ fn emit_function_instrs(
 
     let prologue_len = prologue.len();
     let (resolved, mut label_insertions) =
-        resolve_branches(&optimized, &label_map, prologue_len, &func.name);
+        resolve_branches(&optimized, &label_map, prologue_len, &func.name)?;
 
     let resolved = expand_large_frame_offsets(&resolved);
 
@@ -6487,7 +6487,8 @@ fn resolve_branches(
     label_map: &HashMap<Label, usize>,
     prologue_len: usize,
     func_name: &str,
-) -> (Vec<MachInstr>, HashMap<usize, Vec<String>>) {
+) -> Result<(Vec<MachInstr>, HashMap<usize, Vec<String>>)> {
+    let mut unresolved: Vec<Label> = Vec::new();
     let mut out = Vec::with_capacity(instrs.len());
     // Map from function-absolute instruction index (prologue + body + epilogue)
     // to a locally-generated label name. The caller inserts each label in the
@@ -6515,7 +6516,18 @@ fn resolve_branches(
                 // dispatches to the wrong instruction, so any non-leaf
                 // function with a branch crashes the core.
                 let label = label_as_i32 as Label;
-                let target_body_idx = label_map.get(&label).copied().unwrap_or(0);
+                let Some(target_body_idx) = label_map.get(&label).copied() else {
+                    // A branch to a label this function never defined has
+                    // no correct target; defaulting to 0 aimed it at the
+                    // function's first instruction, which is a silent
+                    // mis-branch rather than a diagnosable one.  The
+                    // corpus never reaches this, and `lower` already
+                    // refuses a `goto` with no reachable label, so it
+                    // means the label map and the branch stream have gone
+                    // out of step.
+                    unresolved.push(label);
+                    continue;
+                };
                 let target_pc = target_body_idx + prologue_len;
                 let name = format!(".L_branch_{func_name}_{label}");
                 let slot = label_insertions.entry(target_pc).or_default();
@@ -6542,7 +6554,18 @@ fn resolve_branches(
                 // mode and treats everything up to that label as a
                 // compression-forbidden hardware-loop body.
                 let label = end_pc as Label;
-                let target_body_idx = label_map.get(&label).copied().unwrap_or(0);
+                let Some(target_body_idx) = label_map.get(&label).copied() else {
+                    // A branch to a label this function never defined has
+                    // no correct target; defaulting to 0 aimed it at the
+                    // function's first instruction, which is a silent
+                    // mis-branch rather than a diagnosable one.  The
+                    // corpus never reaches this, and `lower` already
+                    // refuses a `goto` with no reachable label, so it
+                    // means the label map and the branch stream have gone
+                    // out of step.
+                    unresolved.push(label);
+                    continue;
+                };
                 let target_pc = target_body_idx + prologue_len;
                 let last_body_pc = if target_pc > 0 { target_pc - 1 } else { 0 };
                 let name = format!(".L_doloop_end_{func_name}_{label}");
@@ -6565,7 +6588,14 @@ fn resolve_branches(
             reloc: new_reloc,
         });
     }
-    (out, label_insertions)
+    if !unresolved.is_empty() {
+        return Err(Error::Compile {
+            msg: format!(
+                "{func_name}: branch to label(s) {unresolved:?} that the function does not define"
+            ),
+        });
+    }
+    Ok((out, label_insertions))
 }
 
 #[cfg(test)]
