@@ -4453,8 +4453,19 @@ impl FuncAliasInfo {
 
 fn simplify_signed_char_unsigned_range_compares(unit: &mut ast::TranslationUnit) {
     for f in &mut unit.functions {
+        // A store through a pointer names the pointer, not what it points
+        // at, so `*p = v` never cleared the pointee's tracked range: after
+        // `long long l = 1; gp = &l; *gp = <other>;` the pass still
+        // believed `l` was 1 and folded `l == <other>` to false.  A local
+        // whose address is taken anywhere in the function is not tracked
+        // at all.
+        let address_taken = address_taken_local_object_names(f);
         let mut env = UnsignedRangeEnv::new();
-        simplify_signed_char_unsigned_range_compares_in_stmts(&mut f.body, &mut env);
+        simplify_signed_char_unsigned_range_compares_in_stmts(
+            &mut f.body,
+            &mut env,
+            &address_taken,
+        );
     }
 }
 
@@ -16481,6 +16492,7 @@ fn address_taken_base_ident(expr: &ast::Expr) -> Option<&String> {
 fn simplify_signed_char_unsigned_range_compares_in_stmts(
     stmts: &mut [ast::Stmt],
     env: &mut UnsignedRangeEnv,
+    address_taken: &HashSet<String>,
 ) {
     for stmt in stmts {
         let stmt_changed = stmt_assigned_names(stmt);
@@ -16496,7 +16508,7 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 if let Some(expr) = vla_dim {
                     simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
                 }
-                track_var_decl_unsigned_range(stmt, env);
+                track_var_decl_unsigned_range(stmt, env, address_taken);
             }
             ast::Stmt::If {
                 cond,
@@ -16506,10 +16518,10 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 simplify_signed_char_unsigned_range_compares_in_expr(cond, env);
                 clear_changed_unsigned_range_env(env, expr_assigned_names(cond));
                 let mut then_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(then_body, &mut then_env);
+                simplify_signed_char_unsigned_range_compares_in_stmts(then_body, &mut then_env, address_taken);
                 if let Some(body) = else_body {
                     let mut else_env = env.clone();
-                    simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut else_env);
+                    simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut else_env, address_taken);
                 }
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
@@ -16517,7 +16529,7 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 simplify_signed_char_unsigned_range_compares_in_expr(cond, env);
                 clear_changed_unsigned_range_env(env, expr_assigned_names(cond));
                 let mut body_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env);
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken);
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
             ast::Stmt::For {
@@ -16530,6 +16542,7 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                     simplify_signed_char_unsigned_range_compares_in_stmts(
                         std::slice::from_mut(init.as_mut()),
                         env,
+                        address_taken,
                     );
                 }
                 clear_changed_unsigned_range_env(env, stmt_changed.clone());
@@ -16541,24 +16554,25 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 if let Some(expr) = step {
                     simplify_signed_char_unsigned_range_compares_in_expr(expr, &body_env);
                 }
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env);
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken);
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
             ast::Stmt::Block(body) | ast::Stmt::DeclGroup(body) => {
                 let mut block_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut block_env);
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut block_env, address_taken);
             }
             ast::Stmt::Switch { expr, body } => {
                 simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
                 clear_changed_unsigned_range_env(env, expr_assigned_names(expr));
                 let mut body_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env);
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken);
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
             ast::Stmt::Label(_, inner) => {
                 simplify_signed_char_unsigned_range_compares_in_stmts(
                     std::slice::from_mut(inner.as_mut()),
                     env,
+                    address_taken,
                 );
             }
             ast::Stmt::Return(None)
@@ -16710,7 +16724,11 @@ fn signed_char_cast_operand(expr: &ast::Expr) -> Option<&ast::Expr> {
     matches!(ty.unqualified(), crate::types::Type::Char).then_some(operand.as_ref())
 }
 
-fn track_var_decl_unsigned_range(stmt: &ast::Stmt, env: &mut UnsignedRangeEnv) {
+fn track_var_decl_unsigned_range(
+    stmt: &ast::Stmt,
+    env: &mut UnsignedRangeEnv,
+    address_taken: &HashSet<String>,
+) {
     let ast::Stmt::VarDecl {
         name,
         init: Some(init),
@@ -16720,7 +16738,9 @@ fn track_var_decl_unsigned_range(stmt: &ast::Stmt, env: &mut UnsignedRangeEnv) {
     else {
         return;
     };
-    if *is_static {
+    // A store through a pointer names the pointer, not its pointee, so
+    // nothing here would clear this range once the address escapes.
+    if *is_static || address_taken.contains(name) {
         env.remove(name);
         return;
     }
