@@ -16,7 +16,18 @@ whose values are the layout constants, and both are read out of the
 emitted assembly -- selcc's `.VAR` words, cc21k's `.byte` list.  No board
 is involved.
 
-usage: abi_fuzz.py <workdir> [count] [seed]
+Bitfield allocation is the one place the two disagree: over 150 random
+structs, every mismatch had a bitfield in it and no bitfield-free struct
+differed at all.  selcc gives a bitfield a 32-bit allocation unit where
+cc21k uses the declared type's width and packs into the next byte that
+fits, so `struct { unsigned char c; unsigned short b : 8; }` is 4 bytes
+to selcc and 2 to cc21k.  Both are allowed -- C99 6.7.2.1p10 leaves the
+unit implementation-defined -- and nothing currently crosses the
+boundary, so this is recorded rather than acted on.  Pass --no-bitfields
+to fuzz only the subset the two agree on, which is then a gate: any
+mismatch there is a bug.
+
+usage: abi_fuzz.py [--no-bitfields] <workdir> [count] [seed]
 """
 import os
 import random
@@ -27,8 +38,10 @@ import sys
 SEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CC = os.path.join(SEL, "target", "release", "selcc")
 CC21K = os.environ.get("CC21K", "/opt/analog/cces/3.1.0/cc21k")
-W = sys.argv[1]
-N = int(sys.argv[2]) if len(sys.argv) > 2 else 100
+argv = [a for a in sys.argv[1:] if a != "--no-bitfields"]
+NO_BITFIELDS = "--no-bitfields" in sys.argv
+W = argv[0]
+N = int(argv[1]) if len(argv) > 1 else 100
 os.makedirs(W, exist_ok=True)
 
 SCALARS = ["char", "signed char", "unsigned char", "short", "unsigned short",
@@ -41,7 +54,7 @@ def gen_struct(r):
     """(declaration text, [member names to probe])."""
     members, names = [], []
     for i in range(r.randint(1, 6)):
-        kind = r.random()
+        kind = 1.0 if NO_BITFIELDS else r.random()
         if kind < 0.35:
             base = r.choice(BITFIELD_BASES)
             width = r.randint(1, 8)
@@ -116,7 +129,7 @@ def cc21k_values(path, count):
             for i in range(count)]
 
 
-rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+rnd = random.Random(int(argv[2]) if len(argv) > 2 else 1)
 checked = bad = 0
 for _ in range(N):
     decl, names = gen_struct(rnd)
