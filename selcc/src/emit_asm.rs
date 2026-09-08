@@ -2861,6 +2861,100 @@ fn resolve_static_lvalue(
     }
 }
 
+
+/// Byte offset and type of `field` within the struct or union `stripped`.
+fn const_field_offset(
+    stripped: &crate::types::Type,
+    field: &str,
+    tctx: &dyn crate::types::TypeCtx,
+) -> Option<(u32, crate::types::Type)> {
+    use crate::types::Type;
+    let fields = resolve_struct_fields(stripped, tctx)?;
+    let fty = fields.iter().find(|(n, _)| n == field)?.1.clone();
+    if matches!(stripped, Type::Union { .. }) {
+        return Some((0, fty));
+    }
+    let (foff, _, _) = crate::types::struct_field_layout_ctx(
+        fields,
+        field,
+        aggregate_pack(stripped, tctx),
+        tctx,
+    )?;
+    Some((foff, fty))
+}
+
+/// A pointer *value* that is a constant address, as `(struct S *)0` is.
+fn const_pointer_value(
+    expr: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+) -> Option<(i64, crate::types::Type)> {
+    use crate::types::Type;
+    match expr {
+        Expr::Cast(ty, inner) => match strip_type(ty, tctx) {
+            Type::Pointer(pointee) => {
+                let addr = eval_const_expr_i64(inner)?;
+                Some((addr, (**pointee).clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Resolve an lvalue chain rooted at a constant address into
+/// `(base address, byte offset, type)`.  This is the shape `offsetof`
+/// expands to -- `&((struct S *)0)->member` -- which
+/// `resolve_static_lvalue` cannot walk because its root is not a named
+/// global.  Without it the address fell through to the `Ok(0)` arm and
+/// every `offsetof` in a static initializer came out zero, while the
+/// same expression in a return statement folded correctly.
+fn resolve_const_lvalue(
+    expr: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+) -> Option<(i64, u32, crate::types::Type)> {
+    use crate::types::Type;
+    match expr {
+        Expr::Arrow(base, field) => {
+            let (addr, pointee) = const_pointer_value(base, tctx)?;
+            let stripped = strip_type(&pointee, tctx).clone();
+            let (foff, fty) = const_field_offset(&stripped, field, tctx)?;
+            Some((addr, foff, fty))
+        }
+        Expr::Deref(inner) => {
+            let (addr, pointee) = const_pointer_value(inner, tctx)?;
+            Some((addr, 0, pointee))
+        }
+        Expr::Member(base, field) => {
+            let (addr, off, base_ty) = resolve_const_lvalue(base, tctx)?;
+            let stripped = strip_type(&base_ty, tctx).clone();
+            let (foff, fty) = const_field_offset(&stripped, field, tctx)?;
+            Some((addr, off + foff, fty))
+        }
+        Expr::Index(base, idx) => {
+            let i = eval_const_expr_i64(idx)?;
+            if i < 0 {
+                return None;
+            }
+            // `p[i]` on a constant pointer is a chain root of its own.
+            let (addr, off, base_ty) = match resolve_const_lvalue(base, tctx) {
+                Some(found) => found,
+                None => {
+                    let (addr, pointee) = const_pointer_value(base, tctx)?;
+                    (addr, 0, pointee)
+                }
+            };
+            let elem_ty = match strip_type(&base_ty, tctx) {
+                Type::Array(elem, _) => (**elem).clone(),
+                Type::Pointer(elem) => (**elem).clone(),
+                _ => return None,
+            };
+            let elem_size = crate::types::size_bytes_ctx(&elem_ty, tctx);
+            Some((addr, off + (i as u32) * elem_size, elem_ty))
+        }
+        _ => None,
+    }
+}
+
 /// Evaluate a single initializer slot. If the expression is the
 /// address of (or bare reference to) a named function or global, emit
 /// a symbolic init word so the linker patches in the symbol's runtime
@@ -3385,11 +3479,14 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         } else {
             0
         }),
-        Expr::AddrOf(_)
-        | Expr::Ident(_)
-        | Expr::StringLit(_)
-        | Expr::WideStringLit(_)
-        | Expr::Deref(_) => Ok(0),
+        // `&((struct S *)0)->member`, which is what `offsetof` expands
+        // to: an address chain rooted at a constant rather than at a
+        // named global.
+        Expr::AddrOf(inner) => match resolve_const_lvalue(inner, tctx) {
+            Some((addr, off, _)) => Ok((addr + i64::from(off)) as i32),
+            None => Ok(0),
+        },
+        Expr::Ident(_) | Expr::StringLit(_) | Expr::WideStringLit(_) | Expr::Deref(_) => Ok(0),
         Expr::InitList(items) => {
             if let Some(first) = items.first() {
                 eval_const_expr(first, tctx)
