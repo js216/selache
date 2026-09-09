@@ -33,6 +33,17 @@ pub struct Options {
     pub ldf_file: Option<String>,
     pub lib_paths: Vec<String>,
     pub no_std_inc: bool,
+    /// Write a make dependency file naming every header opened (-MMD).
+    pub dep_file: bool,
+    /// Give each header a target of its own, so a deleted header does not
+    /// stop the build (-MP).
+    pub dep_phony: bool,
+    /// Where the dependency file goes (-MF); default is the output with a
+    /// .d extension.
+    pub dep_output: Option<String>,
+    /// What the dependency file names as the target (-MT); default is the
+    /// object being produced.
+    pub dep_target: Option<String>,
 }
 
 impl Default for Options {
@@ -57,6 +68,10 @@ impl Default for Options {
             ldf_file: None,
             lib_paths: Vec::new(),
             no_std_inc: false,
+            dep_file: false,
+            dep_phony: false,
+            dep_output: None,
+            dep_target: None,
         }
     }
 }
@@ -143,6 +158,30 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "-char-size-32" => opts.char_size = 32,
             "-double-size-32" => opts.double_size = 32,
             "-double-size-64" => opts.double_size = 64,
+            "-MMD" | "-MD" => {
+                opts.dep_file = true;
+            }
+            "-MP" => {
+                opts.dep_phony = true;
+            }
+            "-MF" => {
+                i += 1;
+                opts.dep_output = Some(
+                    args
+                        .get(i)
+                        .ok_or_else(|| Error::MissingArgument("-MF".into()))?
+                        .clone(),
+                );
+            }
+            "-MT" => {
+                i += 1;
+                opts.dep_target = Some(
+                    args
+                        .get(i)
+                        .ok_or_else(|| Error::MissingArgument("-MT".into()))?
+                        .clone(),
+                );
+            }
             s if s.starts_with("-D") => {
                 opts.defines.push(s[2..].to_string());
             }
@@ -225,8 +264,16 @@ mod tests {
     }
 
     #[test]
+    fn dependency_switches() {
+        let opts = parse_args(&args("-MMD -MP -MF b/x.d -MT b/x.doj test.c")).unwrap();
+        assert!(opts.dep_file);
+        assert!(opts.dep_phony);
+        assert_eq!(opts.dep_output.as_deref(), Some("b/x.d"));
+        assert_eq!(opts.dep_target.as_deref(), Some("b/x.doj"));
+    }
+
+    #[test]
     fn unknown_option_is_rejected() {
-        assert!(parse_args(&args("-MMD test.c")).is_err());
         assert!(parse_args(&args("-fno-such-thing test.c")).is_err());
     }
 

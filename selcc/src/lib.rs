@@ -65,12 +65,25 @@ pub fn preprocess_only(src: &str, filename: &str, opts: &cli::Options) -> Result
 
 /// Preprocess, parse, and lower the given C source to SHARC+ assembly text.
 pub fn compile_to_asm(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
-    compile_to_asm_in(src, filename, opts).map_err(|e| e.in_file(filename))
+    compile_to_asm_deps(src, filename, opts).map(|(asm, _)| asm)
 }
 
-fn compile_to_asm_in(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
-    let processed = preprocess_only(src, filename, opts)?;
-    let mut unit = parse::parse(&processed)?;
+/// The same, also reporting every header opened, for a make dependency file.
+pub fn compile_to_asm_deps(
+    src: &str,
+    filename: &str,
+    opts: &cli::Options,
+) -> Result<(String, Vec<String>)> {
+    let mut pp = make_preprocessor(opts);
+    let processed = pp.process(src, filename).map_err(|e| e.in_file(filename))?;
+    let asm = compile_to_asm_in(&processed, filename, opts).map_err(|e| e.in_file(filename))?;
+
+    Ok((asm, pp.deps().to_vec()))
+}
+
+fn compile_to_asm_in(processed: &str, filename: &str, opts: &cli::Options) -> Result<String> {
+    let _ = filename;
+    let mut unit = parse::parse(processed)?;
     // The AST optimizer, as an ordered table rather than a call list.  A
     // pass named in SELCC_SKIP_PASSES is not run, which is how a miscompile
     // gets bisected to the pass that causes it in a few builds instead of an

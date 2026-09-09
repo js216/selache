@@ -36,6 +36,10 @@ fn print_usage() {
     eprintln!("    -g            Generate debug information");
     eprintln!("    -I dir        Add include search path");
     eprintln!("    -D name=val   Define preprocessor macro");
+    eprintln!("    -MMD          Write a make dependency file for the headers");
+    eprintln!("    -MP           Give each header a target of its own");
+    eprintln!("    -MF file      Where to write the dependency file");
+    eprintln!("    -MT target    Target name to use in the dependency file");
     eprintln!("    -version      Display version information");
     eprintln!("    -help         Display this help");
 }
@@ -127,10 +131,11 @@ fn drive_assemble(opts: &cli::Options) -> error::Result<()> {
         match kind {
             InputKind::C => {
                 let src = std::fs::read_to_string(input)?;
-                let asm = selcc::compile_to_asm(&src, input, opts)?;
+                let (asm, deps) = selcc::compile_to_asm_deps(&src, input, opts)?;
                 let bytes = assemble_text(&asm, opts)?;
                 let out = pick_output(opts, input, "doj", opts.inputs.len() == 1);
                 std::fs::write(&out, bytes)?;
+                write_depfile(opts, input, &out, &deps)?;
             }
             InputKind::Asm => {
                 let asm = std::fs::read_to_string(input)?;
@@ -207,6 +212,48 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
         let _ = std::fs::remove_file(p);
     }
     let _ = std::fs::remove_dir(&tmp_dir);
+
+    Ok(())
+}
+
+/// Write a make dependency file for -MMD: the object depends on the source
+/// and on every header that was opened.  With -MP each header also gets an
+/// empty target of its own, so deleting a header does not wedge the build
+/// with "no rule to make target".
+fn write_depfile(
+    opts: &cli::Options,
+    input: &str,
+    object: &str,
+    deps: &[String],
+) -> error::Result<()> {
+    if !opts.dep_file {
+        return Ok(());
+    }
+
+    let path = opts
+        .dep_output
+        .clone()
+        .unwrap_or_else(|| replace_ext(object, "d"));
+    let target = opts.dep_target.clone().unwrap_or_else(|| object.to_string());
+
+    let mut text = format!("{target}: {input}");
+
+    for d in deps {
+        text.push_str(" \\\n  ");
+        text.push_str(d);
+    }
+
+    text.push('\n');
+
+    if opts.dep_phony {
+        for d in deps {
+            text.push('\n');
+            text.push_str(d);
+            text.push_str(":\n");
+        }
+    }
+
+    std::fs::write(path, text)?;
 
     Ok(())
 }

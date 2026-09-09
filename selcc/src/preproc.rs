@@ -38,6 +38,10 @@ pub struct Preprocessor {
     date: String,
     time: String,
     no_std_inc: bool,
+    /// Every header actually opened from disk, in the order first seen.  The
+    /// built-in headers are not files, so they never appear here, which is
+    /// what -MMD asks for.
+    deps: Vec<String>,
 }
 
 impl Default for Preprocessor {
@@ -58,6 +62,7 @@ impl Preprocessor {
         let mut pp = Preprocessor {
             defines: HashMap::new(),
             include_dirs: Vec::new(),
+            deps: Vec::new(),
             date,
             time,
             no_std_inc: false,
@@ -113,6 +118,12 @@ impl Preprocessor {
     }
 
     /// Add an include search path (-I flag).
+    /// The headers opened while preprocessing, for a make dependency file.
+    #[must_use]
+    pub fn deps(&self) -> &[String] {
+        &self.deps
+    }
+
     pub fn add_include_dir(&mut self, dir: &str) {
         self.include_dirs.push(dir.to_string());
     }
@@ -675,6 +686,11 @@ impl Preprocessor {
                 })?;
                 let content = String::from_utf8_lossy(&raw).into_owned();
                 let path_str = path.to_string_lossy().into_owned();
+
+                if !self.deps.iter().any(|d| *d == path_str) {
+                    self.deps.push(path_str.clone());
+                }
+
                 return self.process_inner(&content, &path_str, depth + 1);
             }
         }
