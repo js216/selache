@@ -76,6 +76,17 @@ impl<'a> crate::types::TypeCtx for UnitTypeCtx<'a> {
 }
 
 pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> {
+    emit_module_sections(unit, _char_size, &std::collections::HashMap::new())
+}
+
+/// The same, with the sections `#pragma section` asked for.  A name given
+/// there wins over the size-based choice below, which is the point: a buffer
+/// a DMA engine has to reach cannot be left to land wherever it fits.
+pub fn emit_module_sections(
+    unit: &TranslationUnit,
+    _char_size: u8,
+    pragma_sections: &std::collections::HashMap<String, String>,
+) -> Result<AsmModule> {
     let mut out = String::new();
     let unit_tctx = UnitTypeCtx {
         struct_defs: &unit.struct_defs,
@@ -672,20 +683,36 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
     let data_preferred: Vec<&'static str> =
         data_entries.iter().map(data_section_for_entry).collect();
     let data_words_each: Vec<usize> = data_entries.iter().map(|e| e.values.len()).collect();
-    let data_sections = assign_data_sections(&data_preferred, &data_words_each, dmda_budget);
+    let mut data_sections: Vec<String> =
+        assign_data_sections(&data_preferred, &data_words_each, dmda_budget)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+    for (i, e) in data_entries.iter().enumerate() {
+        if let Some(want) = pragma_sections.get(&e.name) {
+            data_sections[i] = want.clone();
+        }
+    }
+
     dmda_budget = dmda_budget.saturating_sub(
         data_sections
             .iter()
             .zip(&data_words_each)
-            .filter(|(section, _)| **section == "seg_dmda")
+            .filter(|(section, _)| *section == "seg_dmda")
             .map(|(_, words)| words.saturating_mul(4))
             .sum::<usize>(),
     );
-    for section in ["seg_dmda", "seg_l2"] {
+
+    let mut data_used: Vec<String> = data_sections.clone();
+    data_used.sort();
+    data_used.dedup();
+
+    for section in &data_used {
         let section_entries: Vec<&DataEntry> = data_entries
             .iter()
             .zip(&data_sections)
-            .filter(|(_, assigned)| **assigned == section)
+            .filter(|(_, assigned)| *assigned == section)
             .map(|(e, _)| e)
             .collect();
         if section_entries.is_empty() {
@@ -736,12 +763,26 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
         .map(|(_, sz, is_static)| data_section_for_static_words(*is_static, data_words(*sz)))
         .collect();
     let bss_words_each: Vec<usize> = bss_entries.iter().map(|(_, sz, _)| data_words(*sz)).collect();
-    let bss_sections = assign_data_sections(&bss_preferred, &bss_words_each, dmda_budget);
-    for section in ["seg_dmda", "seg_l2"] {
+    let mut bss_sections: Vec<String> = assign_data_sections(&bss_preferred, &bss_words_each, dmda_budget)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+    for (i, (name, _, _)) in bss_entries.iter().enumerate() {
+        if let Some(want) = pragma_sections.get(name) {
+            bss_sections[i] = want.clone();
+        }
+    }
+
+    let mut bss_used: Vec<String> = bss_sections.clone();
+    bss_used.sort();
+    bss_used.dedup();
+
+    for section in &bss_used {
         let section_entries: Vec<&(String, u32, bool)> = bss_entries
             .iter()
             .zip(&bss_sections)
-            .filter(|(_, assigned)| **assigned == section)
+            .filter(|(_, assigned)| *assigned == section)
             .map(|(e, _)| e)
             .collect();
         if section_entries.is_empty() {

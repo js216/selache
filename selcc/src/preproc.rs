@@ -42,6 +42,8 @@ pub struct Preprocessor {
     /// built-in headers are not files, so they never appear here, which is
     /// what -MMD asks for.
     deps: Vec<String>,
+    /// Objects named by `#pragma section`, and the section each asked for.
+    sections: HashMap<String, String>,
 }
 
 impl Default for Preprocessor {
@@ -63,6 +65,7 @@ impl Preprocessor {
             defines: HashMap::new(),
             include_dirs: Vec::new(),
             deps: Vec::new(),
+            sections: HashMap::new(),
             date,
             time,
             no_std_inc: false,
@@ -118,6 +121,12 @@ impl Preprocessor {
     }
 
     /// Add an include search path (-I flag).
+    /// The section each `#pragma section` asked for, by object name.
+    #[must_use]
+    pub fn sections(&self) -> &HashMap<String, String> {
+        &self.sections
+    }
+
     /// The headers opened while preprocessing, for a make dependency file.
     #[must_use]
     pub fn deps(&self) -> &[String] {
@@ -200,6 +209,8 @@ impl Preprocessor {
         // next non-blank text line for an identifier immediately
         // followed by `(` and replace it with NAME.
         let mut pending_function_name: Option<String> = None;
+        // Set by `#pragma section`, consumed by the next object definition.
+        let mut pending_section: Option<String> = None;
 
         let raw_lines: Vec<&str> = source.split('\n').collect();
         let mut idx = 0usize;
@@ -386,6 +397,36 @@ impl Preprocessor {
                     });
                 }
                 if let Some(rest) = strip_directive(directive, "pragma") {
+                    // `#pragma section("name" [, ...])` puts the next object
+                    // definition in that section.  The extra words ADI's
+                    // compiler takes, NO_INIT among them, are accepted and
+                    // ignored: whether an object needs initialising is
+                    // already known from whether it has an initialiser.
+                    if active {
+                        if let Some(args) = rest
+                            .trim()
+                            .strip_prefix("section")
+                            .map(str::trim_start)
+                            .and_then(|r| r.strip_prefix('('))
+                        {
+                            let name = args
+                                .split(',')
+                                .next()
+                                .unwrap_or("")
+                                .trim()
+                                .trim_end_matches(')')
+                                .trim()
+                                .trim_matches('"')
+                                .to_string();
+
+                            if !name.is_empty() {
+                                pending_section = Some(name);
+                            }
+
+                            continue;
+                        }
+                    }
+
                     // Recognize `#pragma function_name NAME`: the next
                     // function declaration in scope is renamed to NAME
                     // at the linker-symbol level.  Recognize
@@ -499,6 +540,14 @@ impl Preprocessor {
             // to the chosen link-time name. Blank lines and lines
             // without a candidate skip the scan so the pragma rides
             // forward to the next candidate line.
+            if pending_section.is_some() && !line.trim().is_empty() {
+                if let Some(name) = scan_object_decl_ident(&line) {
+                    let section = pending_section.take().unwrap();
+
+                    self.sections.insert(name, section);
+                }
+            }
+
             if pending_function_name.is_some() && !line.trim().is_empty() {
                 if let Some(old_ident) = scan_function_decl_ident(&line) {
                     let new_name = pending_function_name.take().unwrap();
@@ -1284,6 +1333,46 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
 /// rather than `int` or `FILE`. Lines whose first `(` belongs to an
 /// expression, cast, or macro invocation return `None` so the caller
 /// can leave the pragma pending for the next candidate line.
+/// The object being defined on this line: the last identifier before the
+/// `[`, `=` or `;` that ends the declarator.  A line that declares a
+/// function instead yields nothing, since `#pragma section` names data.
+fn scan_object_decl_ident(line: &str) -> Option<String> {
+    let text = line.trim();
+
+    if text.is_empty() || text.starts_with('#') {
+        return None;
+    }
+
+    let head = text
+        .find(['[', '=', ';'])
+        .map_or(text, |i| &text[..i])
+        .trim_end();
+
+    if head.ends_with(')') || head.contains('(') {
+        return None;
+    }
+
+    let mut ident: Option<String> = None;
+    let b = head.as_bytes();
+    let mut i = 0usize;
+
+    while i < b.len() {
+        if (b[i] as char).is_ascii_alphabetic() || b[i] == b'_' {
+            let start = i;
+
+            while i < b.len() && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+
+            ident = Some(head[start..i].to_string());
+        } else {
+            i += 1;
+        }
+    }
+
+    ident
+}
+
 fn scan_function_decl_ident(line: &str) -> Option<String> {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -2181,6 +2270,37 @@ mod tests {
         let src = "#ifndef RELEASE\nint debug = 1;\n#endif\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int debug = 1;"));
+    }
+
+    #[test]
+    fn pragma_section_names_the_next_object() {
+        let mut pp = Preprocessor::new();
+        let src = "#pragma section(\"seg_l2_bss\")\nstatic float buf[512];\nstatic int other;\n";
+
+        pp.process(src, "t.c").unwrap();
+
+        assert_eq!(pp.sections().get("buf").map(String::as_str), Some("seg_l2_bss"));
+        assert!(!pp.sections().contains_key("other"));
+    }
+
+    #[test]
+    fn pragma_section_takes_the_adi_extra_words() {
+        let mut pp = Preprocessor::new();
+        let src = "#pragma section(\"seg_l2\", NO_INIT)\nint tab[4];\n";
+
+        pp.process(src, "t.c").unwrap();
+
+        assert_eq!(pp.sections().get("tab").map(String::as_str), Some("seg_l2"));
+    }
+
+    #[test]
+    fn pragma_section_does_not_take_a_function() {
+        let mut pp = Preprocessor::new();
+        let src = "#pragma section(\"seg_l2\")\nint f(void) { return 0; }\nint later;\n";
+
+        pp.process(src, "t.c").unwrap();
+
+        assert!(!pp.sections().contains_key("f"));
     }
 
     #[test]

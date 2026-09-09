@@ -76,12 +76,19 @@ pub fn compile_to_asm_deps(
 ) -> Result<(String, Vec<String>)> {
     let mut pp = make_preprocessor(opts);
     let processed = pp.process(src, filename).map_err(|e| e.in_file(filename))?;
-    let asm = compile_to_asm_in(&processed, filename, opts).map_err(|e| e.in_file(filename))?;
+    let sections = pp.sections().clone();
+    let asm = compile_to_asm_in(&processed, filename, opts, &sections)
+        .map_err(|e| e.in_file(filename))?;
 
     Ok((asm, pp.deps().to_vec()))
 }
 
-fn compile_to_asm_in(processed: &str, filename: &str, opts: &cli::Options) -> Result<String> {
+fn compile_to_asm_in(
+    processed: &str,
+    filename: &str,
+    opts: &cli::Options,
+    sections: &std::collections::HashMap<String, String>,
+) -> Result<String> {
     let _ = filename;
     let mut unit = parse::parse(processed)?;
     // The AST optimizer, as an ordered table rather than a call list.  A
@@ -172,7 +179,7 @@ fn compile_to_asm_in(processed: &str, filename: &str, opts: &cli::Options) -> Re
         }
         run(&mut unit);
     }
-    let module = emit_asm::emit_module(&unit, opts.char_size)?;
+    let module = emit_asm::emit_module_sections(&unit, opts.char_size, sections)?;
     Ok(module.text)
 }
 
