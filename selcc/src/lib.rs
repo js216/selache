@@ -65,6 +65,10 @@ pub fn preprocess_only(src: &str, filename: &str, opts: &cli::Options) -> Result
 
 /// Preprocess, parse, and lower the given C source to SHARC+ assembly text.
 pub fn compile_to_asm(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
+    compile_to_asm_in(src, filename, opts).map_err(|e| e.in_file(filename))
+}
+
+fn compile_to_asm_in(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
     let processed = preprocess_only(src, filename, opts)?;
     let mut unit = parse::parse(&processed)?;
     // The AST optimizer, as an ordered table rather than a call list.  A

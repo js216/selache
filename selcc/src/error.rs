@@ -31,6 +31,28 @@ pub enum Error {
     Compile {
         msg: String,
     },
+    UnknownOption(String),
+    /// A diagnostic that only knew a line, tagged with the file it came from.
+    /// Wrapping at the entry point keeps the file out of the eighty-odd
+    /// places a diagnostic is raised.
+    InFile {
+        file: String,
+        inner: Box<Error>,
+    },
+}
+
+impl Error {
+    /// Names the source file in a diagnostic that does not already carry one.
+    #[must_use]
+    pub fn in_file(self, file: &str) -> Error {
+        match self {
+            Error::InFile { .. } | Error::Preprocess { .. } | Error::Io(_) => self,
+            other => Error::InFile {
+                file: file.to_string(),
+                inner: Box::new(other),
+            },
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -39,15 +61,20 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "{e}"),
             Error::Assembler(e) => write!(f, "{e}"),
             Error::Linker(e) => write!(f, "{e}"),
-            Error::MissingInput => write!(f, "no input files"),
-            Error::MissingArgument(what) => write!(f, "missing argument for {what}"),
-            Error::NotImplemented(what) => write!(f, "{what}: not yet implemented"),
-            Error::Lex { line, col, msg } => write!(f, "{line}:{col}: {msg}"),
-            Error::Parse { line, col, msg } => write!(f, "{line}:{col}: {msg}"),
+            Error::MissingInput => write!(f, "error: no input files"),
+            Error::MissingArgument(what) => write!(f, "error: missing argument for {what}"),
+            Error::NotImplemented(what) => {
+                write!(f, "error: {what}: not yet implemented")
+            }
+            Error::Lex { line, col, msg } | Error::Parse { line, col, msg } => {
+                write!(f, "{line}:{col}: error: {msg}")
+            }
             Error::Preprocess { file, line, msg } => {
-                write!(f, "{file}:{line}: {msg}")
+                write!(f, "{file}:{line}: error: {msg}")
             }
             Error::Compile { msg } => write!(f, "error: {msg}"),
+            Error::UnknownOption(o) => write!(f, "error: unrecognised option {o}"),
+            Error::InFile { file, inner } => write!(f, "{file}:{inner}"),
         }
     }
 }
@@ -73,3 +100,45 @@ impl From<seld::error::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_names_the_file_and_a_severity() {
+        let e = Error::Parse {
+            line: 12,
+            col: 5,
+            msg: "expected expression".into(),
+        }
+        .in_file("main.c");
+
+        assert_eq!(e.to_string(), "main.c:12:5: error: expected expression");
+    }
+
+    #[test]
+    fn a_file_is_not_added_twice() {
+        let e = Error::Parse {
+            line: 1,
+            col: 1,
+            msg: "bad".into(),
+        }
+        .in_file("a.c")
+        .in_file("b.c");
+
+        assert_eq!(e.to_string(), "a.c:1:1: error: bad");
+    }
+
+    #[test]
+    fn preprocessor_diagnostics_keep_their_own_file() {
+        let e = Error::Preprocess {
+            file: "h.h".into(),
+            line: 3,
+            msg: "bad".into(),
+        }
+        .in_file("main.c");
+
+        assert_eq!(e.to_string(), "h.h:3: error: bad");
+    }
+}

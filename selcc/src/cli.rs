@@ -153,8 +153,10 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 opts.undefines.push(s[2..].to_string());
             }
             s if s.starts_with('-') => {
-                // Accept but ignore unrecognized switches for now,
-                // consuming an argument if the switch is known to take one.
+                // Switches other toolchains pass that mean nothing here are
+                // accepted and ignored, taking their argument with them.
+                // Anything else is rejected: a switch that is silently
+                // dropped is one whose absence is discovered much later.
                 if matches!(
                     s,
                     "-l" | "-R"
@@ -173,6 +175,19 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                         | "-misra-suppress-advisory"
                 ) {
                     i += 1;
+                } else if !matches!(
+                    s,
+                    "-Wall"
+                        | "-Wextra"
+                        | "-Wpedantic"
+                        | "-pedantic"
+                        | "-w"
+                        | "-fno-builtin"
+                        | "-ffreestanding"
+                        | "-nostdlib"
+                ) && !s.starts_with("-std=")
+                {
+                    return Err(Error::UnknownOption(s.to_string()));
                 }
             }
             _ => {
@@ -207,6 +222,18 @@ mod tests {
         let opts = parse_args(&args("-DCORE0 -I../include -Dfoo=bar test.c")).unwrap();
         assert_eq!(opts.defines, vec!["CORE0", "foo=bar"]);
         assert_eq!(opts.include_dirs, vec!["../include"]);
+    }
+
+    #[test]
+    fn unknown_option_is_rejected() {
+        assert!(parse_args(&args("-MMD test.c")).is_err());
+        assert!(parse_args(&args("-fno-such-thing test.c")).is_err());
+    }
+
+    #[test]
+    fn switches_other_toolchains_pass_are_ignored() {
+        let opts = parse_args(&args("-Wall -Wextra -std=c99 test.c")).unwrap();
+        assert_eq!(opts.inputs, vec!["test.c"]);
     }
 
     #[test]
