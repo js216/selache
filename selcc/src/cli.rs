@@ -25,6 +25,8 @@ pub struct Options {
     pub defines: Vec<String>,
     pub undefines: Vec<String>,
     pub show_version: bool,
+    /// List the features this build has, one per line, for a Makefile probe.
+    pub show_features: bool,
     pub verbose: bool,
     pub save_temps: bool,
     pub char_size: u8,
@@ -60,6 +62,7 @@ impl Default for Options {
             defines: Vec::new(),
             undefines: Vec::new(),
             show_version: false,
+            show_features: false,
             verbose: false,
             save_temps: false,
             char_size: 32,
@@ -158,6 +161,9 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "-char-size-32" => opts.char_size = 32,
             "-double-size-32" => opts.double_size = 32,
             "-double-size-64" => opts.double_size = 64,
+            "-features" | "-print-features" => {
+                opts.show_features = true;
+            }
             "-MMD" | "-MD" => {
                 opts.dep_file = true;
             }
@@ -261,6 +267,11 @@ mod tests {
         let opts = parse_args(&args("-DCORE0 -I../include -Dfoo=bar test.c")).unwrap();
         assert_eq!(opts.defines, vec!["CORE0", "foo=bar"]);
         assert_eq!(opts.include_dirs, vec!["../include"]);
+    }
+
+    #[test]
+    fn features_can_be_asked_for() {
+        assert!(parse_args(&args("-features")).unwrap().show_features);
     }
 
     #[test]

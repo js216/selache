@@ -41,6 +41,7 @@ fn print_usage() {
     eprintln!("    -MF file      Where to write the dependency file");
     eprintln!("    -MT target    Target name to use in the dependency file");
     eprintln!("    -version      Display version information");
+    eprintln!("    -features     List supported features, one per line");
     eprintln!("    -help         Display this help");
 }
 
@@ -63,6 +64,15 @@ fn classify(path: &str) -> Option<InputKind> {
 
 fn run(args: &[String]) -> error::Result<()> {
     let opts = cli::parse_args(args)?;
+
+    if opts.show_features {
+        // One name per line, so a Makefile can grep for what it needs
+        // instead of assuming.  A name appears once the feature works.
+        for f in selcc::FEATURES {
+            println!("{f}");
+        }
+        return Ok(());
+    }
 
     if opts.show_version {
         println!("Selache C Compiler for SHARC+");

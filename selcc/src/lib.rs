@@ -58,6 +58,21 @@ fn make_preprocessor(opts: &cli::Options) -> preproc::Preprocessor {
 }
 
 /// Run only the C preprocessor and return the expanded source.
+/// What this build supports, for a Makefile that would rather ask than
+/// assume.  A name is added here only once the feature is complete.
+pub const FEATURES: &[&str] = &[
+    // -MMD/-MP write a make dependency file naming the headers opened.
+    "depfiles",
+    // #pragma section("name") places the object that follows.
+    "pragma-section",
+    // A function-like macro's arguments may span lines.
+    "multiline-macro-args",
+    // An unrecognised command-line option is an error, not a shrug.
+    "strict-options",
+    // Diagnostics carry the file and a severity.
+    "located-diagnostics",
+];
+
 pub fn preprocess_only(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
     let mut pp = make_preprocessor(opts);
     pp.process(src, filename)
