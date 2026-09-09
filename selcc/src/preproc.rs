@@ -201,12 +201,36 @@ impl Preprocessor {
         // followed by `(` and replace it with NAME.
         let mut pending_function_name: Option<String> = None;
 
-        for raw_line in source.split('\n') {
+        let raw_lines: Vec<&str> = source.split('\n').collect();
+        let mut idx = 0usize;
+
+        while idx < raw_lines.len() {
+            let raw_line = raw_lines[idx];
             let current_line = line_num;
+            idx += 1;
             line_num += 1;
 
             // Strip comments from the line for directive processing.
-            let line = strip_comments(raw_line, &mut in_block_comment);
+            let mut line = strip_comments(raw_line, &mut in_block_comment);
+
+            // C99 6.10.3: a function-like macro's arguments may span lines.
+            // The expander works a line at a time, so the continuation lines
+            // are pulled in here.  Each one swallowed is replaced by a blank
+            // line at the end, which keeps every later line at the number it
+            // has in the source.
+            let mut joined = 0usize;
+
+            if !line.trim_start().starts_with('#') {
+                while self.call_left_open(&line) && idx < raw_lines.len() {
+                    let more = strip_comments(raw_lines[idx], &mut in_block_comment);
+
+                    line.push(' ');
+                    line.push_str(&more);
+                    idx += 1;
+                    line_num += 1;
+                    joined += 1;
+                }
+            }
             let trimmed = line.trim();
 
             // Check if we are in an active section.
@@ -492,6 +516,10 @@ impl Preprocessor {
             let expanded = self.expand_macros(&line, &current_filename, current_line)?;
             output.push_str(&expanded);
             output.push('\n');
+
+            for _ in 0..joined {
+                output.push('\n');
+            }
         }
 
         if !cond_stack.is_empty() {
@@ -707,6 +735,93 @@ impl Preprocessor {
             line,
             msg: format!("cannot find include file: {inc_file}"),
         })
+    }
+
+    /// True when the line opens a function-like macro's argument list and
+    /// does not close it.  Only a macro this preprocessor knows counts, so an
+    /// ordinary call written across lines is left alone.
+    fn call_left_open(&self, line: &str) -> bool {
+        let b = line.as_bytes();
+        let mut i = 0usize;
+
+        while i < b.len() {
+            let c = b[i] as char;
+
+            if c == '"' || c == '\'' {
+                let quote = b[i];
+
+                i += 1;
+
+                while i < b.len() && b[i] != quote {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+
+                i += 1;
+                continue;
+            }
+
+            if !(c.is_ascii_alphabetic() || c == '_') {
+                i += 1;
+                continue;
+            }
+
+            let start = i;
+
+            while i < b.len() && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+
+            let name = &line[start..i];
+            let mut j = i;
+
+            while j < b.len() && (b[j] as char).is_whitespace() {
+                j += 1;
+            }
+
+            if j >= b.len() || b[j] != b'(' {
+                continue;
+            }
+
+            if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
+                continue;
+            }
+
+            // Count from the opening parenthesis; if it never closes on this
+            // line the argument list runs on.
+            let mut depth = 0i32;
+            let mut k = j;
+
+            while k < b.len() {
+                match b[k] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    q @ (b'"' | b'\'') => {
+                        k += 1;
+
+                        while k < b.len() && b[k] != q {
+                            k += if b[k] == b'\\' { 2 } else { 1 };
+                        }
+                    }
+                    _ => {}
+                }
+
+                k += 1;
+            }
+
+            if depth > 0 {
+                return true;
+            }
+
+            i = k;
+        }
+
+        false
     }
 
     fn expand_macros(&self, line: &str, filename: &str, line_num: u32) -> Result<String> {
@@ -2066,6 +2181,31 @@ mod tests {
         let src = "#ifndef RELEASE\nint debug = 1;\n#endif\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int debug = 1;"));
+    }
+
+    #[test]
+    fn macro_argument_spanning_lines() {
+        let mut pp = Preprocessor::new();
+        let src = "#define W(a) ((a) >> 2)\nint x = W(1 +\n          2);\nint y = 3;\n";
+        let out = pp.process(src, "t.c").unwrap();
+
+        let flat: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        assert!(flat.contains("int x = ((1 + 2) >> 2);"), "got: {out}");
+        // The swallowed line is given back as a blank one, so anything after
+        // it keeps the line number it has in the source.
+        assert_eq!(out.lines().nth(3).unwrap().trim(), "int y = 3;");
+    }
+
+    #[test]
+    fn a_plain_call_across_lines_is_left_alone() {
+        let mut pp = Preprocessor::new();
+        let src = "int x = f(1 +\n          2);\nint y = 3;\n";
+        let out = pp.process(src, "t.c").unwrap();
+
+        // f is not a macro, so the two lines stay two lines.
+        assert_eq!(out.lines().nth(1).unwrap().trim(), "2);");
+        assert_eq!(out.lines().nth(2).unwrap().trim(), "int y = 3;");
     }
 
     #[test]
