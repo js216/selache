@@ -2390,25 +2390,17 @@ fn strip_to_pointer(ty: &Type) -> Option<&Type> {
     }
 }
 
-/// Return the pointee type of a pointer or array type, or `None` for any
-/// other type. Used by C99 6.5.6/6.5.2.1 scaling: in `ptr + int` and
-/// `arr[int]`, the integer operand is multiplied by `sizeof(*ptr)` bytes
-/// before being added to the address. Without this scaling every access
-/// past element zero lands on a byte-offset inside the first element, so
-/// `arr[1]` writes into `arr[0]` (corrupting it) and `arr[3]` reads from
-/// the tail of `arr[0]` (returning whatever was last stored there).
-fn pointee_type(ty: &Type) -> Option<&Type> {
-    match ty.unqualified() {
-        Type::Pointer(inner) | Type::Array(inner, _) => Some(inner),
-        _ => None,
-    }
-}
-
-/// Resolve typedefs against `ctx` and then ask for the pointee. Pointer
-/// arithmetic (`p + n`, `p++`, etc.) on a typedef-named pointer type
-/// (e.g. `va_list` -> `int *`) needs the unwrapped form to compute the
-/// correct stride; the bare `pointee_type` cannot see through a
-/// `Type::Typedef` because it has no resolution context.
+/// Return the pointee type of a pointer or array type, resolving typedefs
+/// first, or `None` for any other type. Used by C99 6.5.6/6.5.2.1 scaling:
+/// in `ptr + int` and `arr[int]`, the integer operand is multiplied by
+/// `sizeof(*ptr)` bytes before being added to the address. Without this
+/// scaling every access past element zero lands on a byte offset inside the
+/// first element, so `arr[1]` writes into `arr[0]` (corrupting it) and
+/// `arr[3]` reads from the tail of `arr[0]`.
+///
+/// The typedef resolution is not optional: `typedef int *va_list; ap += 2`
+/// advanced by two bytes rather than two ints while this walked the named
+/// type instead of the type it names.
 fn pointee_type_resolved<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a Type> {
     let mut cur = ty.unqualified();
     while let Type::Typedef(name) = cur {
@@ -3736,6 +3728,17 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                 return lt;
             }
+            // C99 6.3.2.1p3: an array operand decays to a pointer to its
+            // first element, so `arr + n` has pointer type.  Reported as a
+            // plain array the arms below fall through to the integer case,
+            // and `(arr + n) - arr` then skips the 6.5.6p9 division by the
+            // element size and answers in bytes.
+            let decay = |t: Type| match t.unqualified() {
+                Type::Array(elem, _) => Type::Pointer(elem.clone()),
+                _ => t,
+            };
+            let lt = lt.map(decay);
+            let rt = rt.map(decay);
             // Complex operations: if either operand is complex, result is complex.
             match (&lt, &rt) {
                 (Some(Type::Complex(e)), _) | (_, Some(Type::Complex(e))) => {
@@ -4754,7 +4757,11 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     // Byte-granularity store for char / bool pointee:
                     // load-modify-store the containing word so the
                     // other three bytes survive.
-                    if let Some(pt) = ptr_ty.as_ref().and_then(pointee_type) {
+                    let pt = ptr_ty
+                        .as_ref()
+                        .and_then(|t| pointee_type_resolved(t, ctx))
+                        .cloned();
+                    if let Some(ref pt) = pt {
                         if is_byte_scalar(pt, ctx) {
                             emit_byte_store(ctx, ptr, val);
                             return Ok(val);
@@ -4775,7 +4782,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     // operand as the base so `2[arr] = v` works.
                     let (base, idx) = canonical_index_operands(a, b, ctx);
                     let base_ty = expr_type(base, ctx);
-                    let elem_ty_opt = base_ty.as_ref().and_then(pointee_type).cloned();
+                    let elem_ty_opt = base_ty.as_ref().and_then(|t| pointee_type_resolved(t, ctx)).cloned();
                     let base_addr = lower_expr(ctx, base)?;
                     let index = lower_expr(ctx, idx)?;
                     let scaled = match elem_ty_opt.as_ref() {
@@ -5758,8 +5765,8 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
     // of the pointee; handled below when both operands are pointers.)
     let (l, r) = match op {
         BinaryOp::Add | BinaryOp::Sub => {
-            let l_pt = lhs_ty.as_ref().and_then(pointee_type).cloned();
-            let r_pt = rhs_ty.as_ref().and_then(pointee_type).cloned();
+            let l_pt = lhs_ty.as_ref().and_then(|t| pointee_type_resolved(t, ctx)).cloned();
+            let r_pt = rhs_ty.as_ref().and_then(|t| pointee_type_resolved(t, ctx)).cloned();
             match (l_pt, r_pt, op) {
                 // ptr + int  /  ptr - int: scale the right operand.
                 (Some(elem), None, _) => (l, scale_index_by_elem(ctx, r, &elem)),
@@ -5780,8 +5787,8 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
             // divided by `sizeof(*ptr)` to produce the number of
             // elements. The pre-scaled add path above leaves both
             // operands as byte addresses for this case.
-            let l_pt = lhs_ty.as_ref().and_then(pointee_type).cloned();
-            let r_pt = rhs_ty.as_ref().and_then(pointee_type).cloned();
+            let l_pt = lhs_ty.as_ref().and_then(|t| pointee_type_resolved(t, ctx)).cloned();
+            let r_pt = rhs_ty.as_ref().and_then(|t| pointee_type_resolved(t, ctx)).cloned();
             if let (Some(elem), Some(_)) = (l_pt, r_pt) {
                 let raw = ctx.alloc_vreg();
                 ctx.emit(IrOp::Sub(raw, l, r));
@@ -7824,7 +7831,7 @@ fn maybe_scale_ptr_rhs(ctx: &mut LowerCtx, op: BinaryOp, target: &Expr, rhs: VRe
     let Some(ty) = expr_type(target, ctx) else {
         return rhs;
     };
-    let Some(pt) = pointee_type(&ty).cloned() else {
+    let Some(pt) = pointee_type_resolved(&ty, ctx).cloned() else {
         return rhs;
     };
     scale_index_by_elem(ctx, rhs, &pt)
@@ -12053,6 +12060,57 @@ mod tests {
             ops.iter().any(|op| matches!(op, IrOp::Store64(..))),
             "expected the braced scalar to take the 64-bit store path; \
              got ops: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn lower_typedef_pointer_add_scales_by_pointee() {
+        // `typedef int *ip; ip p; p += 2;` advances eight bytes.  Asking
+        // the named type for its pointee instead of the type it names
+        // returned None, and the index went in unscaled.
+        let src = "typedef int *ip; int *f(ip p) { p += 2; return p; }";
+        let unit = parse::parse(src).unwrap();
+        let ops = lower_function(
+            &unit.functions[0],
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops;
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, IrOp::LoadImm(_, 4) | IrOp::LoadImm(_, 8))),
+            "expected a 4-byte element stride to reach the add; got ops: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn lower_array_decay_pointer_difference_divides_by_element() {
+        // `(a + 2) - a` counts elements, not bytes.  Left as an array the
+        // operand is not reported as a pointer, and the C99 6.5.6p9
+        // division by the element size never runs.
+        let src = "static int a[4]; int f(void) { return (a + 2) - a; }";
+        let unit = parse::parse(src).unwrap();
+        let globals: HashMap<String, Type> = unit
+            .globals
+            .iter()
+            .map(|g| (g.name.clone(), g.ty.clone()))
+            .collect();
+        let ops = lower_function(
+            &unit.functions[0],
+            &globals,
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops;
+        assert!(
+            ops.iter().any(|op| matches!(op, IrOp::Div(..))),
+            "expected the pointer difference to divide by the element \
+             size; got ops: {ops:?}"
         );
     }
 
