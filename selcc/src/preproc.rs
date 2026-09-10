@@ -943,6 +943,15 @@ impl Preprocessor {
                 continue;
             }
 
+            // A preprocessing number is one token: the `f` of `0.5f` is
+            // part of the number, not an identifier a macro named `f`
+            // may replace.
+            if let Some(len) = pp_number_len(bytes, i) {
+                result.push_str(&text[i..i + len]);
+                i += len;
+                continue;
+            }
+
             // Identifier?
             if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
                 let start = i;
@@ -1158,6 +1167,12 @@ impl Preprocessor {
                         continue;
                     }
                 }
+            }
+
+            if let Some(len) = pp_number_len(bytes, i) {
+                result.push_str(&expr[i..i + len]);
+                i += len;
+                continue;
             }
 
             if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
@@ -1602,6 +1617,35 @@ fn is_adjacent_to_paste(bytes: &[u8], start: usize, end: usize) -> bool {
     false
 }
 
+/// Length of the preprocessing number starting at `i`, or `None` when one
+/// does not start there.  C99 6.4.8: a pp-number begins with a digit or a
+/// `.` followed by a digit, and then takes digits, identifier characters,
+/// `.`, and a sign after `e`, `E`, `p` or `P`.  The letters inside it
+/// belong to the number -- the `f` of `0.5f`, the `u` of `1u` -- so no
+/// scanner may treat them as an identifier to replace.
+fn pp_number_len(bytes: &[u8], i: usize) -> Option<usize> {
+    if i >= bytes.len() {
+        return None;
+    }
+    let starts = bytes[i].is_ascii_digit()
+        || (bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit());
+    if !starts {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < bytes.len() {
+        let c = bytes[j];
+        if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' {
+            j += 1;
+        } else if (c == b'+' || c == b'-') && matches!(bytes[j - 1], b'e' | b'E' | b'p' | b'P') {
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    Some(j - i)
+}
+
 fn substitute_params(
     body: &str,
     params: &[String],
@@ -1669,6 +1713,13 @@ fn substitute_params(
             // Not followed by an identifier; emit # (or %:) literally.
             i = hash_pos + hash_len;
             result.push_str(&body[hash_pos..hash_pos + hash_len]);
+            continue;
+        }
+
+        // A parameter named `f` must not be substituted into `0.5f`.
+        if let Some(len) = pp_number_len(bytes, i) {
+            result.push_str(&body[i..i + len]);
+            i += len;
             continue;
         }
 
@@ -1792,6 +1843,9 @@ fn replace_remaining_idents(expr: &str) -> String {
                 result.push('\'');
                 i += 1;
             }
+        } else if let Some(len) = pp_number_len(bytes, i) {
+            result.push_str(&expr[i..i + len]);
+            i += len;
         } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
             let start = i;
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
