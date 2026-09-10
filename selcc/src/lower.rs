@@ -1786,6 +1786,25 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                             .insert(name.clone(), vec![None; len]);
                     }
                 }
+                // C99 6.7.8p11: a scalar's initializer may be enclosed in
+                // braces.  Peel that brace so the scalar stores below run.
+                // The aggregate helper writes a single 32-bit word at the
+                // non-aggregate slot, which for a wide scalar is the high
+                // half: `long long x = {-1L};` came out with an
+                // uninitialised low word.
+                let peeled_scalar: Option<Expr> = match init {
+                    Some(Expr::InitList(items))
+                        if !is_aggregate && num_words > 1 && items.len() == 1 =>
+                    {
+                        Some(strip_designator(&items[0]).clone())
+                    }
+                    _ => None,
+                };
+                let init = if peeled_scalar.is_some() {
+                    &peeled_scalar
+                } else {
+                    init
+                };
                 if let Some(Expr::InitList(items)) = init {
                     // Aggregates store element `i` at
                     // `slot_offset + num_words - 1 - i` so that walking
@@ -4055,14 +4074,29 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 resolved_ty,
                 Type::Array(..) | Type::Struct { .. } | Type::Union { .. }
             );
-            if let Expr::InitList(items) = inner.as_ref() {
-                lower_aggregate_init(ctx, items, &resolved_ty, slot, num_words, is_aggregate)?;
-            }
             let base_slot = if is_aggregate || num_words > 1 {
                 slot + num_words - 1
             } else {
                 slot
             };
+            if let Expr::InitList(items) = inner.as_ref() {
+                // `&(long long){v}` hands out the address of both words, so
+                // both have to be written -- and at `base_slot`, which is
+                // where that address points.  The degenerate scalar arm of
+                // `lower_aggregate_init` writes one word at `slot`, leaving
+                // the low half of the object holding stale frame data.
+                if !is_aggregate && num_words > 1 && ty_is_long_long(&resolved_ty, ctx) {
+                    let first = items.first().ok_or_else(|| Error::Compile {
+                        msg: "compound literal requires an initializer".to_string(),
+                    })?;
+                    let first = strip_designator(first);
+                    let val = lower_expr(ctx, first)?;
+                    let val = coerce_scalar_to_type(ctx, val, first, &resolved_ty);
+                    ctx.emit(IrOp::Store64(val, 0, base_slot as i32));
+                } else {
+                    lower_aggregate_init(ctx, items, &resolved_ty, slot, num_words, is_aggregate)?;
+                }
+            }
             let dst = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst, base_slot as i32));
             Ok(dst)
@@ -9953,6 +9987,24 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
     );
     let is_array = matches!(resolved_ty, Type::Array(..));
 
+    // A wide scalar literal -- `(long long){v}` -- needs both of its words.
+    // The degenerate scalar arm of `lower_aggregate_init` writes one 32-bit
+    // word and the scalar read-back below loads one, so the high half came
+    // from re-extending the low half rather than from the value itself.
+    if !is_aggregate && num_words > 1 && ty_is_long_long(&resolved_ty, ctx) {
+        let inner = items.first().ok_or_else(|| Error::Compile {
+            msg: "compound literal requires an initializer".to_string(),
+        })?;
+        let inner = strip_designator(inner);
+        let val = lower_expr(ctx, inner)?;
+        let val = coerce_scalar_to_type(ctx, val, inner, &resolved_ty);
+        let storage_slot = slot + num_words - 1;
+        ctx.emit(IrOp::Store64(val, 0, storage_slot as i32));
+        let dst = ctx.alloc_vreg_pair();
+        ctx.emit(IrOp::Load64(dst, 0, storage_slot as i32));
+        return Ok(dst);
+    }
+
     lower_aggregate_init(ctx, items, &resolved_ty, slot, num_words, is_aggregate)?;
 
     if is_array {
@@ -11977,6 +12029,30 @@ mod tests {
             widened,
             "expected the -1L element initializer to be sign-extended to \
              64 bits before it is stored; got ops: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn lower_braced_scalar_64bit_init_writes_both_words() {
+        // C99 6.7.8p11 allows braces around a scalar's initializer.  The
+        // aggregate helper's degenerate arm wrote one word at the
+        // non-aggregate slot, which for a wide scalar is the high half,
+        // leaving the low word holding whatever the frame had.
+        let src = "long long f(void) { long long x = {(-1L)}; return x; }";
+        let unit = parse::parse(src).unwrap();
+        let ops = lower_function(
+            &unit.functions[0],
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops;
+        assert!(
+            ops.iter().any(|op| matches!(op, IrOp::Store64(..))),
+            "expected the braced scalar to take the 64-bit store path; \
+             got ops: {ops:?}"
         );
     }
 
