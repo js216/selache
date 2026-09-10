@@ -36,6 +36,10 @@ DIR=${1:-build/sel}
 BATCH=${2:-120}
 LOG=${3:-sweep.log}
 BOARD=${BOARD:-192.168.0.104}
+# Where the board keeps dsp_xtest.sh and dsp_load.  A board booted from the
+# read-only rootfs has neither, and the firmware README deploys them to /tmp
+# instead; point BOARD_BIN there rather than editing this script.
+BOARD_BIN=${BOARD_BIN:-/mnt/bin}
 export SSHPASS=${BOARD_PW:-root}
 SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 SSH="sshpass -e ssh $SSHOPT root@$BOARD"
@@ -54,7 +58,7 @@ while [ $i -lt "$total" ]; do
    printf '%s\n' "${chunk[@]}" | tar czf - -T - |
       $SSH 'gzip -d | tar xf - -C /tmp/batch' ||
       { echo "transfer failed at $i" >> "$LOG"; exit 1; }
-   out=$($SSH 'NO_COLOR=1 /mnt/bin/dsp_xtest.sh /tmp/batch' 2>/dev/null)
+   out=$($SSH "NO_COLOR=1 DSP_LOAD=$BOARD_BIN/dsp_load $BOARD_BIN/dsp_xtest.sh /tmp/batch" 2>/dev/null)
    rc=$?
    printf '%s\n' "$out" >> "$LOG.raw"
    printf '%s\n' "$out" | grep ' FAIL ' >> "$LOG"
