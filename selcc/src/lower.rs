@@ -8965,6 +8965,20 @@ fn lower_aggregate_init(
         }
 
         let val = lower_expr(ctx, inner_expr)?;
+        // An element initializer converts as if by assignment (C99
+        // 6.7.8p11), so a narrower expression has to be widened to the
+        // element type before it is stored.  `const int64_t a[5] = {-1L}`
+        // lowers `-1L` to one 32-bit word; without the coercion only the
+        // low half is written and the zero-fill leaves the element at
+        // 0x00000000FFFFFFFF.  Csmith case 9821bcfe read such an element
+        // back and compared it against an int.
+        let val = match resolved_ty.unqualified() {
+            Type::Array(elem_ty, _) => {
+                let elem_ty = elem_ty.as_ref().clone();
+                coerce_scalar_to_type(ctx, val, inner_expr, &elem_ty)
+            }
+            _ => val,
+        };
         emit_frame_slot_store_indirect(ctx, elem_slot, val);
         // For a 64-bit scalar init landing in a slot that has room for
         // a second word (e.g. `union U { long long a; ... } v = {x};`
@@ -11933,6 +11947,36 @@ mod tests {
         assert!(
             ops.iter().any(|op| matches!(op, IrOp::BitOr(..))),
             "expected short member assignment to merge with neighbouring halfword: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn lower_array_element_init_widens_narrow_constant() {
+        // `const long long a[2] = {-1L, -1L};` -- `-1L` is a 32-bit long,
+        // and an element initializer converts as if by assignment, so each
+        // element takes two stores.  Writing only the low word left the
+        // element at 0x00000000FFFFFFFF, which csmith case 9821bcfe then
+        // compared against an int and got the opposite answer.
+        let src = "long long f(int i) { const long long a[2] = {(-1L), (-1L)}; return a[i]; }";
+        let unit = parse::parse(src).unwrap();
+        let ops = lower_function(
+            &unit.functions[0],
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops;
+        // Sign extension of the narrow constant is what the widening adds;
+        // without it the value reaches the slot as a single word.
+        let widened = ops
+            .iter()
+            .any(|op| matches!(op, IrOp::SExtToLongLong(..)));
+        assert!(
+            widened,
+            "expected the -1L element initializer to be sign-extended to \
+             64 bits before it is stored; got ops: {ops:?}"
         );
     }
 
