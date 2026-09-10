@@ -1918,7 +1918,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                             val
                         } else {
                             let val = lower_expr(ctx, init_expr)?;
-                            coerce_vreg(ctx, val, ty)
+                            coerce_scalar_to_type(ctx, val, init_expr, ty)
                         };
                         ctx.emit(IrOp::Store(val, 0, storage_slot as i32));
                         if ty.is_float() && !ty.is_volatile() {
@@ -4670,7 +4670,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // Insert implicit float<->int conversion for non-64-bit targets.
             let val = if !target_is_64 {
                 if let Some(ref tty) = target_ty {
-                    coerce_vreg(ctx, val, tty)
+                    coerce_scalar_to_type(ctx, val, value, tty)
                 } else {
                     val
                 }
@@ -5263,11 +5263,24 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 
             if src_is_float && !dst_is_float {
                 // Float -> int: TRUNC (truncate toward zero per C99).
+                // A 32-bit unsigned destination reaches past the signed
+                // range TRUNC stops at, so it takes the corrected path.
+                if ty_is_unsigned(ty, ctx) && crate::types::size_bytes_ctx(ty, ctx) == 4 {
+                    return Ok(emit_float_to_uint(ctx, val));
+                }
                 let dst = ctx.alloc_vreg();
                 ctx.emit(IrOp::FloatToInt(dst, val));
                 Ok(dst)
             } else if !src_is_float && dst_is_float {
-                // Int -> float: FLOAT
+                // Int -> float: FLOAT reads its operand as signed, so an
+                // unsigned source at or above 2^31 needs the corrected
+                // path.
+                if is_unsigned_expr(inner, ctx)
+                    && expr_type(inner, ctx)
+                        .is_some_and(|t| crate::types::size_bytes_ctx(&t, ctx) == 4)
+                {
+                    return Ok(emit_uint_to_float(ctx, val));
+                }
                 let dst = ctx.alloc_vreg_float();
                 ctx.emit(IrOp::IntToFloat(dst, val));
                 Ok(dst)
@@ -5651,18 +5664,16 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
     let r_64 = ctx.is_64bit_vreg(r);
     let is_64bit = l_64 || r_64;
 
-    // Insert int-to-float conversions if needed for mixed operands.
+    // Insert int-to-float conversions if needed for mixed operands.  An
+    // unsigned 32-bit operand takes the corrected path: the machine's
+    // FLOAT reads its operand as signed.
     let l = if is_float && !l_float {
-        let conv = ctx.alloc_vreg_float();
-        ctx.emit(IrOp::IntToFloat(conv, l));
-        conv
+        emit_int_to_float_for(ctx, l, lhs)
     } else {
         l
     };
     let r = if is_float && !r_float {
-        let conv = ctx.alloc_vreg_float();
-        ctx.emit(IrOp::IntToFloat(conv, r));
-        conv
+        emit_int_to_float_for(ctx, r, rhs)
     } else {
         r
     };
@@ -6295,16 +6306,12 @@ fn lower_comparison_branch(
         let l = if lhs_is_float {
             l
         } else {
-            let conv = ctx.alloc_vreg_float();
-            ctx.emit(IrOp::IntToFloat(conv, l));
-            conv
+            emit_int_to_float_for(ctx, l, lhs)
         };
         let r = if rhs_is_float {
             r
         } else {
-            let conv = ctx.alloc_vreg_float();
-            ctx.emit(IrOp::IntToFloat(conv, r));
-            conv
+            emit_int_to_float_for(ctx, r, rhs)
         };
         ctx.emit(IrOp::FCmp(l, r));
         ctx.emit(IrOp::BranchCond(
@@ -8234,6 +8241,7 @@ fn emit_compound_op(
     lhs: VReg,
     rhs: VReg,
     is_unsigned: bool,
+    rhs_expr: Option<&Expr>,
 ) -> Result<VReg> {
     let lhs_float = ctx.is_float_vreg(lhs);
     let rhs_float = ctx.is_float_vreg(rhs);
@@ -8247,6 +8255,8 @@ fn emit_compound_op(
         };
         let rhs = if rhs_float {
             rhs
+        } else if let Some(expr) = rhs_expr {
+            emit_int_to_float_for(ctx, rhs, expr)
         } else {
             let conv = ctx.alloc_vreg_float();
             ctx.emit(IrOp::IntToFloat(conv, rhs));
@@ -8422,7 +8432,7 @@ fn lower_compound_assign(
                 };
                 let rhs = lower_expr(ctx, value)?;
                 let rhs = maybe_scale_ptr_rhs(ctx, op, target, rhs);
-                let mut result = emit_compound_op(ctx, op, lhs, rhs, is_unsigned)?;
+                let mut result = emit_compound_op(ctx, op, lhs, rhs, is_unsigned, Some(value))?;
                 if let Some(ref ty) = target_ty {
                     result = coerce_vreg(ctx, result, ty);
                 }
@@ -8458,7 +8468,7 @@ fn lower_compound_assign(
                 };
                 let rhs = lower_expr(ctx, value)?;
                 let rhs = maybe_scale_ptr_rhs(ctx, op, target, rhs);
-                let mut result = emit_compound_op(ctx, op, lhs, rhs, is_unsigned)?;
+                let mut result = emit_compound_op(ctx, op, lhs, rhs, is_unsigned, Some(value))?;
                 if let Some(ref ty) = target_ty {
                     result = coerce_vreg(ctx, result, ty);
                 }
@@ -8526,7 +8536,7 @@ fn lower_compound_assign(
             };
             let rhs = lower_expr(ctx, value)?;
             let rhs = maybe_scale_ptr_rhs(ctx, op, target, rhs);
-            let mut result = emit_compound_op(ctx, op, lhs, rhs, is_unsigned)?;
+            let mut result = emit_compound_op(ctx, op, lhs, rhs, is_unsigned, Some(value))?;
             if let Some(ref ty) = target_ty {
                 result = coerce_vreg(ctx, result, ty);
             }
@@ -8567,7 +8577,7 @@ fn lower_compound_assign(
             ctx.emit(IrOp::Load(lhs, addr, 0));
             let rhs_val = lower_expr(ctx, value)?;
             let rhs_val = maybe_scale_ptr_rhs(ctx, op, target, rhs_val);
-            let mut result = emit_compound_op(ctx, op, lhs, rhs_val, is_unsigned)?;
+            let mut result = emit_compound_op(ctx, op, lhs, rhs_val, is_unsigned, Some(value))?;
             if let Some(ref ty) = target_ty {
                 result = coerce_vreg(ctx, result, ty);
             }
@@ -10906,7 +10916,99 @@ fn expr_function_ptr_ret_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
 /// Coerce a scalar initializer/assignment value to the destination scalar type.
 /// Handles 32<->64-bit widening/truncation before delegating narrower scalar
 /// conversions to `coerce_vreg`.
+/// Convert an integer operand to `float`, picking the signed or unsigned
+/// path from the expression it came from.
+fn emit_int_to_float_for(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
+    let unsigned_word = is_unsigned_expr(expr, ctx)
+        && expr_type(expr, ctx).is_some_and(|t| crate::types::size_bytes_ctx(&t, ctx) == 4);
+    if unsigned_word {
+        return emit_uint_to_float(ctx, val);
+    }
+    let conv = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::IntToFloat(conv, val));
+    conv
+}
+
+/// Convert a 32-bit integer to `float` reading it as unsigned.  The
+/// machine's FLOAT instruction reads its operand as signed, so anything
+/// from 2^31 up converts to a negative number.  Above that point the
+/// value is halved with its low bit made sticky, converted, and doubled:
+/// the sticky bit keeps the rounding the same as a full 32-bit
+/// conversion would give, and the doubling is exact.
+fn emit_uint_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let dst = ctx.alloc_vreg_float();
+    let big_label = ctx.alloc_label();
+    let end_label = ctx.alloc_label();
+
+    lower_compare_scalar_to_zero(ctx, val);
+    ctx.emit(IrOp::BranchCond(Cond::Lt, big_label));
+
+    let small = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::IntToFloat(small, val));
+    ctx.emit(IrOp::Copy(dst, small));
+    ctx.emit(IrOp::Branch(end_label));
+
+    ctx.emit(IrOp::Label(big_label));
+    let one = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(one, 1));
+    let neg_one = ctx.alloc_vreg();
+    ctx.emit(IrOp::Neg(neg_one, one));
+    let half = ctx.alloc_vreg();
+    ctx.emit(IrOp::Lshr(half, val, neg_one));
+    let sticky = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitAnd(sticky, val, one));
+    let rounded = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitOr(rounded, half, sticky));
+    let as_float = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::IntToFloat(as_float, rounded));
+    let two = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::LoadImm(two, f32::to_bits(2.0) as i64));
+    let doubled = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FMul(doubled, as_float, two));
+    ctx.emit(IrOp::Copy(dst, doubled));
+    ctx.emit(IrOp::Label(end_label));
+    dst
+}
+
+/// Truncate a `float` to a 32-bit integer read as unsigned.  The
+/// machine's TRUNC instruction saturates at the signed range, so a value
+/// at or above 2^31 has 2^31 taken off first -- exactly, since both are
+/// powers of two -- and put back into the integer afterwards.
+fn emit_float_to_uint(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let dst = ctx.alloc_vreg();
+    let big_label = ctx.alloc_label();
+    let end_label = ctx.alloc_label();
+
+    let bound = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::LoadImm(bound, f32::to_bits(2147483648.0) as i64));
+    ctx.emit(IrOp::FCmp(val, bound));
+    ctx.emit(IrOp::BranchCond(Cond::Ge, big_label));
+
+    let small = ctx.alloc_vreg();
+    ctx.emit(IrOp::FloatToInt(small, val));
+    ctx.emit(IrOp::Copy(dst, small));
+    ctx.emit(IrOp::Branch(end_label));
+
+    ctx.emit(IrOp::Label(big_label));
+    let shifted = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FSub(shifted, val, bound));
+    let as_int = ctx.alloc_vreg();
+    ctx.emit(IrOp::FloatToInt(as_int, shifted));
+    let sign_bit = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(sign_bit, 0x8000_0000u32 as i32 as i64));
+    let restored = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitOr(restored, as_int, sign_bit));
+    ctx.emit(IrOp::Copy(dst, restored));
+    ctx.emit(IrOp::Label(end_label));
+    dst
+}
+
 fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty: &Type) -> VReg {
+    // An integer reaching a float destination converts by the source's
+    // signedness, which only the expression can supply.
+    if dst_ty.is_float() && !ctx.is_float_vreg(val) && !ctx.is_64bit_vreg(val) {
+        return emit_int_to_float_for(ctx, val, src_expr);
+    }
     let dst_is_64 = ty_is_long_long(dst_ty, ctx);
     let val_is_64 = ctx.is_64bit_vreg(val);
     let val = if dst_is_64 && !val_is_64 {
@@ -10938,6 +11040,12 @@ fn coerce_vreg(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
     let src_is_float = ctx.is_float_vreg(val);
     let dst_is_float = dst_ty.is_float();
     if src_is_float && !dst_is_float {
+        // A 32-bit unsigned destination reaches past the signed range the
+        // truncate instruction stops at.
+        if ty_is_unsigned(dst_ty, ctx) && crate::types::size_bytes_ctx(dst_ty, ctx) == 4 {
+            let int_val = emit_float_to_uint(ctx, val);
+            return narrow_int_to_dst(ctx, int_val, dst_ty);
+        }
         let int_val = ctx.alloc_vreg();
         ctx.emit(IrOp::FloatToInt(int_val, val));
         narrow_int_to_dst(ctx, int_val, dst_ty)
