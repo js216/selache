@@ -2476,7 +2476,13 @@ fn aggregate_pack(ty: &Type, ctx: &LowerCtx) -> u8 {
 /// signedness convention already used by `narrow_int_to_dst` (the
 /// store-side counterpart of cast-truncation).
 fn ty_is_unsigned(ty: &Type, ctx: &LowerCtx) -> bool {
-    resolve_type(ty, ctx).is_unsigned()
+    // `Type::is_unsigned` walks into a bitfield's base type but cannot
+    // resolve a typedef there, so `uint32_t f : 32` reported itself
+    // signed and widened to 64 bits with sign extension.
+    match resolve_type(ty, ctx).unqualified() {
+        Type::Bitfield(inner, _) => ty_is_unsigned(inner, ctx),
+        other => other.is_unsigned(),
+    }
 }
 
 const CONST_AGGREGATE_TEMPLATE_MIN_WORDS: u32 = 8;
@@ -3381,7 +3387,7 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
             return Some(BitfieldInfo {
                 bit_offset: 0,
                 bit_width: *width,
-                signed: !base.is_unsigned(),
+                signed: !ty_is_unsigned(base, ctx),
             });
         }
         return None;
@@ -3414,8 +3420,10 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
             }
             None
         })?;
+    // `is_unsigned` alone stops at a `Type::Typedef`, so `uint32_t f : 3`
+    // read back sign-extended: 5 in three bits came out as -3.
     let signed = match &fty {
-        Type::Bitfield(base, _) => !base.is_unsigned(),
+        Type::Bitfield(base, _) => !ty_is_unsigned(base, ctx),
         _ => return None,
     };
     Some(BitfieldInfo {
@@ -5898,7 +5906,7 @@ fn is_unsigned_expr(expr: &Expr, ctx: &LowerCtx) -> bool {
     // such as `uint32_t` arrive here as `Type::Typedef("uint32_t")`,
     // and `is_unsigned` only sees through Const/Volatile, so without
     // this step every uint32_t value would be treated as signed.
-    expr_type(expr, ctx).is_some_and(|t| resolve_type(&t, ctx).is_unsigned())
+    expr_type(expr, ctx).is_some_and(|t| ty_is_unsigned(&t, ctx))
 }
 
 fn binary_common_is_unsigned(ctx: &LowerCtx, lhs: &Expr, rhs: &Expr) -> bool {
@@ -8081,7 +8089,15 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
         Expr::Deref(_) | Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..) => {
             clear_all_const_locals(ctx);
             let addr = lower_lvalue_addr(ctx, operand)?;
-            let old_val = if let Some(ref ty) = operand_ty {
+            // A bitfield occupies part of a storage word, so `f++` has to
+            // extract, add, and insert the way `f += 1` does.  Loading and
+            // storing the whole word instead wrote the incremented word
+            // over the field's neighbours and left the field itself
+            // holding the container's value.
+            let bitfield = member_bitfield_info(operand, ctx);
+            let old_val = if let Some(ref info) = bitfield {
+                emit_bitfield_load(ctx, addr, info)
+            } else if let Some(ref ty) = operand_ty {
                 if is_byte_scalar(ty, ctx) {
                     emit_byte_load(ctx, addr, !ty_is_unsigned(ty, ctx))
                 } else if is_short_scalar(ty, ctx) {
@@ -8117,6 +8133,10 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
             } else {
                 new_val
             };
+            if let Some(ref info) = bitfield {
+                emit_bitfield_store(ctx, addr, new_val, info);
+                return if is_pre { Ok(new_val) } else { Ok(old_val) };
+            }
             if let Some(ref ty) = operand_ty {
                 if is_byte_scalar(ty, ctx) {
                     emit_byte_store(ctx, addr, new_val);
