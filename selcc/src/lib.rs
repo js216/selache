@@ -10725,6 +10725,15 @@ fn eval_const_struct_init_list_values(
         let field_ty = resolve_const_scalar_typedefs(&field_ty, ctx);
         let slot = usize::try_from(byte_offset / 4).ok()?;
         if const_struct_fields(&field_ty, ctx).is_some() {
+            // A nested aggregate whose words do not line up with the
+            // parent's cannot be copied a word at a time.  `struct
+            // { int8_t a; union U b; }` puts `b` at byte 2, and the
+            // truncating `byte_offset / 4` would land its words on the
+            // parent's word 0, overwriting `a` and leaving `b` reading
+            // whatever the parent's byte 2 held.
+            if !byte_offset.is_multiple_of(4) {
+                return None;
+            }
             let init_items = match value_expr {
                 ast::Expr::InitList(items) => items.as_slice(),
                 ast::Expr::Cast(_, inner) => match inner.as_ref() {
