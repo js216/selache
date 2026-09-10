@@ -95,6 +95,7 @@ fn main() {
                 eprintln!("Map file written to {map_path}");
             }
         }
+        eprint!("{}", out.usage);
         if opts.verbose {
             eprintln!("Link successful.");
         }

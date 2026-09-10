@@ -464,6 +464,29 @@ fn missing_ldf_is_error() {
 }
 
 #[test]
+fn link_prints_memory_usage() {
+    let work = make_workdir("usage");
+    write_main_doj(&work, &[0u8; 48]);
+    write_text(&work, "test.ldf", LDF_SINGLE_CODE);
+
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
+    assert!(err.contains("Memory Usage:"), "stderr: {err}");
+
+    // 0x10000 units of 48 bits is 384 KB; 48 bytes of code is 8 of them.
+    let line = err
+        .lines()
+        .find(|l| l.trim_start().starts_with("mem_code"))
+        .unwrap_or_else(|| panic!("no mem_code line in: {err}"));
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(
+        cols,
+        ["mem_code", "48", "B", "384.0", "KB", "0%"],
+        "line: {line}"
+    );
+}
+
+#[test]
 fn basic_link_single_object() {
     let work = make_workdir("basic_link");
     let code: Vec<u8> = (0u8..48).collect();

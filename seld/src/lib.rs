@@ -23,6 +23,7 @@ use std::collections::HashMap;
 pub struct LinkOutput {
     pub image: Vec<u8>,
     pub map_file: Option<String>,
+    pub usage: String,
 }
 
 /// Run the full link pipeline for the given options and return the
@@ -375,12 +376,17 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     };
     let image = output::generate(&link_layout, &objects, &symtab, &config)?;
 
+    let usage = memory_usage(&ldf, &link_layout);
     let map_file = opts
         .map_file
         .as_ref()
-        .map(|_| generate_map(&ldf, &link_layout, &symtab));
+        .map(|_| generate_map(&ldf, &link_layout, &symtab, &usage));
 
-    Ok(LinkOutput { image, map_file })
+    Ok(LinkOutput {
+        image,
+        map_file,
+        usage,
+    })
 }
 
 /// Section index marker for absolute-value symbols (ELF SHN_ABS).
@@ -477,6 +483,7 @@ fn generate_map(
     ldf: &ldf_ast::Ldf,
     link_layout: &layout::Layout,
     symtab: &resolve::SymbolTable,
+    usage: &str,
 ) -> String {
     let mut out = String::new();
     out.push_str("Linker Map File\n");
@@ -493,6 +500,9 @@ fn generate_map(
             seg.name, seg.start, seg.end, seg.width
         ));
     }
+
+    out.push('\n');
+    out.push_str(usage);
 
     out.push_str("\nPlaced Sections:\n");
     for ps in &link_layout.placed {
@@ -511,6 +521,62 @@ fn generate_map(
 
     if let Some(entry) = link_layout.entry_address {
         out.push_str(&format!("\nEntry point: 0x{entry:08x}\n"));
+    }
+
+    out
+}
+
+/// A byte count the way people read memory: bytes below a kilobyte,
+/// kilobytes with one decimal above.
+fn human_bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    }
+}
+
+/// How full each MEMORY region is: its placed sections plus any
+/// RESERVE carved out of it, each rounded up to whole units of the
+/// region's width, as the allocator counts them.
+fn memory_usage(ldf: &ldf_ast::Ldf, link_layout: &layout::Layout) -> String {
+    let mut out = String::from("Memory Usage:\n");
+    out.push_str(&format!(
+        "  {:<24} {:>10} {:>10} {:>5}\n",
+        "region", "used", "size", "use"
+    ));
+
+    for seg in &ldf.memory {
+        let stride = u64::from(layout::byte_stride_for_width(seg.width));
+        let first = u64::from(seg.start) * stride;
+        let size = (u64::from(seg.end) + 1) * stride - first;
+
+        let placed: u64 = link_layout
+            .placed
+            .iter()
+            .filter(|ps| ps.target_memory == seg.name)
+            .map(|ps| u64::from(ps.size).div_ceil(stride) * stride)
+            .sum();
+        let reserved: u64 = link_layout
+            .reserves
+            .values()
+            .filter(|(start, _)| (first..first + size).contains(&u64::from(*start)))
+            .map(|(_, len)| u64::from(*len).div_ceil(stride) * stride)
+            .sum();
+
+        let used = placed + reserved;
+        let pct = (used * 100 + size / 2).checked_div(size).unwrap_or(0);
+        out.push_str(&format!(
+            "  {:<24} {:>10} {:>10} {:>4}%",
+            seg.name,
+            human_bytes(used),
+            human_bytes(size),
+            pct
+        ));
+        if reserved > 0 {
+            out.push_str(&format!("  ({} reserved)", human_bytes(reserved)));
+        }
+        out.push('\n');
     }
 
     out

@@ -39,6 +39,9 @@ Example workflow:
     seld -proc ADSP-21569 -T app.ldf -o app.dxe main.doj start.doj
     selload -proc ADSP-21569 -o app.ldr app.dxe
 
+After every successful link, seld prints how full each LDF memory region is,
+and `-Map` adds the same table to the map file.
+
 ### Legal
 
 Author: Jakob Kastelic (Stanford Research Systems, Inc.).

@@ -131,7 +131,7 @@ impl SegmentCursor {
 /// bytes that occupy one addressable unit of that segment in the
 /// corresponding ELF section data. Unknown widths fall back to 1 so
 /// the allocator remains usable on unusual memory definitions.
-fn byte_stride_for_width(width: u32) -> u32 {
+pub(crate) fn byte_stride_for_width(width: u32) -> u32 {
     match width {
         0..=8 => 1,
         9..=16 => 2,
