@@ -101,8 +101,11 @@ pub enum IrOp {
     },
     /// dst = call name(args...)
     Call(VReg, String, Vec<VReg>),
-    /// dst = call indirect through addr_vreg(args...)
-    CallIndirect(VReg, VReg, Vec<VReg>),
+    /// dst = call indirect through addr_vreg(args...).  The last field
+    /// carries the callee's named-parameter count when the pointer's type
+    /// is variadic; a variadic callee reads its arguments off the caller's
+    /// stack rather than out of the argument registers.
+    CallIndirect(VReg, VReg, Vec<VReg>, Option<usize>),
     /// Call `name(args...)` whose return type is a struct of `num_words`
     /// 32-bit words, placing the returned value into the caller-side
     /// buffer at `dst_addr`. For `num_words ≤ 2` the callee returns the
@@ -123,6 +126,9 @@ pub enum IrOp {
         args: Vec<VReg>,
         dst_addr: VReg,
         num_words: u32,
+        /// Named-parameter count when the pointer's type is variadic; see
+        /// `CallIndirect`.
+        variadic_named: Option<usize>,
     },
     /// Unconditional jump
     Branch(Label),
@@ -385,7 +391,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                     record_used(*a, &mut used);
                 }
             }
-            IrOp::CallIndirect(d, addr, args) => {
+            IrOp::CallIndirect(d, addr, args, _) => {
                 record_used(*d, &mut used);
                 record_used(*addr, &mut used);
                 for a in args {
@@ -653,10 +659,11 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 n.clone(),
                 args.iter().map(|a| apply(*a)).collect(),
             ),
-            IrOp::CallIndirect(d, addr, args) => IrOp::CallIndirect(
+            IrOp::CallIndirect(d, addr, args, va) => IrOp::CallIndirect(
                 apply(*d),
                 apply(*addr),
                 args.iter().map(|a| apply(*a)).collect(),
+                *va,
             ),
             IrOp::CallStruct {
                 name,
@@ -674,11 +681,13 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 args,
                 dst_addr,
                 num_words,
+                variadic_named,
             } => IrOp::CallIndirectStruct {
                 addr: apply(*addr),
                 args: args.iter().map(|a| apply(*a)).collect(),
                 dst_addr: apply(*dst_addr),
                 num_words: *num_words,
+                variadic_named: *variadic_named,
             },
             IrOp::RetStruct {
                 src_addr,

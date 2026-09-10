@@ -2686,12 +2686,14 @@ fn materialize_static_template_type(ty: &Type, ctx: &LowerCtx) -> Type {
         Type::FunctionPtr {
             return_type,
             params,
+            variadic,
         } => Type::FunctionPtr {
             return_type: Box::new(materialize_static_template_type(return_type, ctx)),
             params: params
                 .iter()
                 .map(|p| materialize_static_template_type(p, ctx))
                 .collect(),
+            variadic: *variadic,
         },
         Type::Complex(inner) => {
             Type::Complex(Box::new(materialize_static_template_type(inner, ctx)))
@@ -4531,11 +4533,14 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 let is_fnptr = callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx));
                 if is_fnptr {
                     let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
+                    let va =
+                        expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
                     ctx.emit(IrOp::CallIndirectStruct {
                         addr,
                         args: arg_vregs,
                         dst_addr,
                         num_words: 2,
+                        variadic_named: va,
                     });
                 } else {
                     ctx.emit(IrOp::CallStruct {
@@ -4558,7 +4563,8 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let is_fnptr = callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx));
             if is_fnptr {
                 let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
-                ctx.emit(IrOp::CallIndirect(dst, addr, arg_vregs));
+                let va = expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
+                ctx.emit(IrOp::CallIndirect(dst, addr, arg_vregs, va));
             } else {
                 ctx.emit(IrOp::Call(dst, name.clone(), arg_vregs));
             }
@@ -4598,11 +4604,13 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 let storage_slot = slot + 1;
                 let dst_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
+                let va = expr_function_ptr_variadic_named(func_expr, ctx);
                 ctx.emit(IrOp::CallIndirectStruct {
                     addr: func_addr,
                     args: arg_vregs,
                     dst_addr,
                     num_words: 2,
+                    variadic_named: va,
                 });
                 let pair = ctx.alloc_vreg_pair();
                 ctx.emit(IrOp::Load64(pair, dst_addr, 0));
@@ -4613,7 +4621,8 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             } else {
                 ctx.alloc_vreg()
             };
-            ctx.emit(IrOp::CallIndirect(dst, func_addr, arg_vregs));
+            let va = expr_function_ptr_variadic_named(func_expr, ctx);
+            ctx.emit(IrOp::CallIndirect(dst, func_addr, arg_vregs, va));
             Ok(dst)
         }
         Expr::Assign { target, value } => {
@@ -6388,6 +6397,7 @@ fn type_contains_volatile(ty: &Type) -> bool {
         Type::FunctionPtr {
             return_type,
             params,
+            ..
         } => type_contains_volatile(return_type) || params.iter().any(type_contains_volatile),
         _ => false,
     }
@@ -10399,11 +10409,13 @@ fn lower_struct_return_call_into_frame(
             let callee_ty = ctx.local_types.get(name).or_else(|| ctx.globals.get(name));
             if callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx)) {
                 let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
+                let va = expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
                 ctx.emit(IrOp::CallIndirectStruct {
                     addr,
                     args: arg_vregs,
                     dst_addr,
                     num_words: target_words,
+                    variadic_named: va,
                 });
             } else {
                 ctx.emit(IrOp::CallStruct {
@@ -10432,11 +10444,13 @@ fn lower_struct_return_call_into_frame(
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
+            let va = expr_function_ptr_variadic_named(func_expr, ctx);
             ctx.emit(IrOp::CallIndirectStruct {
                 addr: fn_addr,
                 args: arg_vregs,
                 dst_addr,
                 num_words: target_words,
+                variadic_named: va,
             });
             Ok(true)
         }
@@ -10625,11 +10639,13 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let is_fnptr = callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx));
             if is_fnptr {
                 let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
+                let va = expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
                 ctx.emit(IrOp::CallIndirectStruct {
                     addr,
                     args: arg_vregs,
                     dst_addr,
                     num_words,
+                    variadic_named: va,
                 });
             } else {
                 ctx.emit(IrOp::CallStruct {
@@ -10665,11 +10681,13 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let storage_slot = slot + num_words - 1;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
+            let va = expr_function_ptr_variadic_named(func_expr, ctx);
             ctx.emit(IrOp::CallIndirectStruct {
                 addr: fn_addr,
                 args: arg_vregs,
                 dst_addr,
                 num_words,
+                variadic_named: va,
             });
             Ok(dst_addr)
         }
@@ -10719,6 +10737,37 @@ fn expr_function_ptr_param_types<'a>(expr: &Expr, ctx: &'a LowerCtx) -> Option<&
             .get(name)
             .or_else(|| ctx.globals.get(name))
             .and_then(function_ptr_param_types),
+        _ => None,
+    }
+}
+
+/// The named-parameter count of an indirect callee whose type says it is
+/// variadic, or `None` when it is not.  A variadic callee reads its
+/// arguments off the caller's stack from a fixed anchor rather than out of
+/// the argument registers, and for an indirect call the pointer's type is
+/// the only thing that says so.
+fn function_ptr_variadic_named(ty: &Type, ctx: &LowerCtx) -> Option<usize> {
+    match ty {
+        Type::FunctionPtr {
+            params, variadic, ..
+        } => variadic.then(|| params.len()),
+        Type::Pointer(inner) | Type::Volatile(inner) | Type::Const(inner) => {
+            function_ptr_variadic_named(inner, ctx)
+        }
+        Type::Typedef(name) => ctx
+            .resolve_typedef(name)
+            .and_then(|t| function_ptr_variadic_named(t, ctx)),
+        _ => None,
+    }
+}
+
+fn expr_function_ptr_variadic_named(expr: &Expr, ctx: &LowerCtx) -> Option<usize> {
+    match expr {
+        Expr::Ident(name) => ctx
+            .local_types
+            .get(name)
+            .or_else(|| ctx.globals.get(name))
+            .and_then(|t| function_ptr_variadic_named(t, ctx)),
         _ => None,
     }
 }
@@ -13087,7 +13136,7 @@ mod tests {
         .ops;
         assert!(ops
             .iter()
-            .any(|op| matches!(op, IrOp::CallIndirect(_, _, _))));
+            .any(|op| matches!(op, IrOp::CallIndirect(..))));
     }
 
     #[test]
@@ -13443,6 +13492,7 @@ mod tests {
             Type::FunctionPtr {
                 return_type: Box::new(Type::Void),
                 params: vec![Type::ULongLong],
+                variadic: false,
             },
         );
         let ops = lower_function(
@@ -14442,7 +14492,7 @@ mod tests {
         );
         assert!(
             !ops.iter()
-                .any(|op| matches!(op, IrOp::CallIndirect(_, _, _))),
+                .any(|op| matches!(op, IrOp::CallIndirect(..))),
             "constant function pointer array calls should not stay indirect, got: {ops:?}"
         );
     }
@@ -14496,7 +14546,7 @@ mod tests {
         );
         assert!(
             !ops.iter()
-                .any(|op| matches!(op, IrOp::CallIndirect(_, _, _))),
+                .any(|op| matches!(op, IrOp::CallIndirect(..))),
             "assigned function-pointer array call should not stay indirect, got: {ops:?}"
         );
     }
@@ -14549,7 +14599,7 @@ mod tests {
         let indirect_addrs: Vec<_> = ops
             .iter()
             .filter_map(|op| match op {
-                IrOp::CallIndirect(_, addr, _) => Some(*addr),
+                IrOp::CallIndirect(_, addr, ..) => Some(*addr),
                 _ => None,
             })
             .collect();

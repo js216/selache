@@ -2341,12 +2341,12 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 out.push(IrOp::Call(*dst, name.clone(), args));
                 at_block_start = false;
             }
-            IrOp::CallIndirect(dst, addr, args) => {
+            IrOp::CallIndirect(dst, addr, args, va) => {
                 let addr = resolve(&aliases, *addr);
                 let args = args.iter().map(|v| resolve(&aliases, *v)).collect();
                 flush_aliases(&mut aliases, &mut out);
                 kill(&mut aliases, *dst);
-                out.push(IrOp::CallIndirect(*dst, addr, args));
+                out.push(IrOp::CallIndirect(*dst, addr, args, *va));
                 at_block_start = false;
             }
             IrOp::CallStruct {
@@ -2371,6 +2371,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 args,
                 dst_addr,
                 num_words,
+                variadic_named,
             } => {
                 let addr = resolve(&aliases, *addr);
                 let args = args.iter().map(|v| resolve(&aliases, *v)).collect();
@@ -2381,6 +2382,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                     args,
                     dst_addr,
                     num_words: *num_words,
+                    variadic_named: *variadic_named,
                 });
                 at_block_start = false;
             }
@@ -3644,7 +3646,7 @@ fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::IntToFloat(d, _)
         | IrOp::FloatToInt(d, _)
         | IrOp::Call(d, _, _)
-        | IrOp::CallIndirect(d, _, _)
+        | IrOp::CallIndirect(d, _, _, _)
         | IrOp::LongLongToInt(d, _)
         | IrOp::StackSave(d)
         | IrOp::StackAlloc(d, _)
@@ -3744,7 +3746,7 @@ fn source_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Ret(None) => Vec::new(),
         IrOp::BranchCond(_, _) => Vec::new(),
         IrOp::Call(_, _, args) => args.clone(),
-        IrOp::CallIndirect(_, addr, args) => {
+        IrOp::CallIndirect(_, addr, args, _) => {
             let mut v = vec![*addr];
             v.extend_from_slice(args);
             v

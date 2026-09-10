@@ -2749,6 +2749,7 @@ fn type_contains_volatile_for_demote(ty: &types::Type, ctx: &LocalObjectCtx<'_>)
         types::Type::FunctionPtr {
             return_type,
             params,
+            ..
         } => {
             type_contains_volatile_for_demote(return_type, ctx)
                 || params
@@ -7211,6 +7212,7 @@ fn collect_const_scalar_type_defs(
         types::Type::FunctionPtr {
             return_type,
             params,
+            ..
         } => {
             collect_const_scalar_type_defs(return_type, defs);
             for param in params {
@@ -15170,6 +15172,7 @@ fn type_is_volatile(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -
         types::Type::FunctionPtr {
             return_type,
             params,
+            ..
         } => {
             type_is_volatile(return_type, typedefs)
                 || params.iter().any(|param| type_is_volatile(param, typedefs))
@@ -15947,12 +15950,14 @@ fn resolve_optimizer_typedefs(
         Type::FunctionPtr {
             return_type,
             params,
+            variadic,
         } => Type::FunctionPtr {
             return_type: Box::new(resolve_optimizer_typedefs(return_type, typedefs)),
             params: params
                 .iter()
                 .map(|param| resolve_optimizer_typedefs(param, typedefs))
                 .collect(),
+            variadic: *variadic,
         },
         Type::Complex(inner) => {
             Type::Complex(Box::new(resolve_optimizer_typedefs(inner, typedefs)))

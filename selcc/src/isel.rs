@@ -816,7 +816,7 @@ pub fn select_with_name(
                 ));
             }
 
-            IrOp::CallIndirect(dst, addr, args) => {
+            IrOp::CallIndirect(dst, addr, args, variadic_named) => {
                 // Indirect call through a function pointer held in a
                 // data-register vreg. SHARC+ has no single-instruction
                 // indirect CJUMP, so this path open-codes the frame-link
@@ -844,8 +844,15 @@ pub fn select_with_name(
                 // branch's own delay-slot pushes (R2 link and return
                 // address) overwrite, silently trampling the first
                 // stack-passed arg.
+                // A variadic callee reads its arguments off the caller's
+                // stack from a fixed anchor, so the same named-count rule
+                // `IrOp::Call` uses decides how many go in registers here.
+                let reg_count = match variadic_named {
+                    Some(named) => target::variadic_reg_named(*named),
+                    None => target::ARG_REGS.len(),
+                };
                 for (i, arg) in args.iter().enumerate().rev() {
-                    if i >= target::ARG_REGS.len() {
+                    if i >= reg_count {
                         instrs.push(MachInstr {
                             instr: Instruction::UregDagMove {
                                 pm: false,
@@ -869,7 +876,7 @@ pub fn select_with_name(
                 // table and the argument ends up in a different
                 // register than the callee reads from.
                 for (i, arg) in args.iter().enumerate() {
-                    if i >= target::ARG_REGS.len() {
+                    if i >= reg_count {
                         break;
                     }
                     let phys = target::ARG_REGS[i];
@@ -968,6 +975,22 @@ pub fn select_with_name(
                     }),
                 });
                 call_return_labels.push((instrs.len(), ret_label_name));
+                let stack_arg_count = args.len().saturating_sub(reg_count);
+                if stack_arg_count > 0 {
+                    // Stack-passed arguments are caller-owned, and the
+                    // callee's RFRAME restores I7 to the value captured
+                    // after those pushes, so reclaim them here the way the
+                    // direct-call path does.
+                    instrs.push(MachInstr {
+                        instr: Instruction::Modify {
+                            i_reg: target::STACK_PTR,
+                            value: stack_arg_count as i32,
+                            width: MemWidth::Nw,
+                            bitrev: false,
+                        },
+                        reloc: None,
+                    });
+                }
                 // Result in R0, via the pinned `RETURN_REG_VREG`.
                 instrs.push(MachInstr::compute_pass(
                     *dst as u16,
@@ -1136,14 +1159,22 @@ pub fn select_with_name(
                 args,
                 dst_addr,
                 num_words,
+                variadic_named,
             } => {
                 // Indirect variant of CallStruct. Structurally mirrors
                 // IrOp::CallIndirect with the same ABI additions as
                 // `CallStruct` for the direct form. See those comments
                 // for the full frame-link / delay-slot rationale.
                 let is_hidden_ptr = *num_words > target::STRUCT_RET_MAX_REGS;
+                // See `IrOp::CallIndirect`: a variadic callee reads its
+                // arguments off the caller's stack, so the named-count
+                // rule decides how many go in registers.
+                let reg_count = match variadic_named {
+                    Some(named) => target::variadic_reg_named(*named),
+                    None => target::ARG_REGS.len(),
+                };
                 for (i, arg) in args.iter().enumerate().rev() {
-                    if i >= target::ARG_REGS.len() {
+                    if i >= reg_count {
                         instrs.push(MachInstr {
                             instr: Instruction::UregDagMove {
                                 pm: false,
@@ -1160,7 +1191,7 @@ pub fn select_with_name(
                     }
                 }
                 for (i, arg) in args.iter().enumerate() {
-                    if i >= target::ARG_REGS.len() {
+                    if i >= reg_count {
                         break;
                     }
                     let phys = target::ARG_REGS[i];
@@ -1236,6 +1267,20 @@ pub fn select_with_name(
                     }),
                 });
                 call_return_labels.push((instrs.len(), ret_label_name));
+                let stack_arg_count = args.len().saturating_sub(reg_count);
+                if stack_arg_count > 0 {
+                    // Reclaim the caller-owned stack arguments, as the
+                    // direct-call path does.
+                    instrs.push(MachInstr {
+                        instr: Instruction::Modify {
+                            i_reg: target::STACK_PTR,
+                            value: stack_arg_count as i32,
+                            width: MemWidth::Nw,
+                            bitrev: false,
+                        },
+                        reloc: None,
+                    });
+                }
                 if !is_hidden_ptr {
                     emit_indirect_access(
                         &mut instrs,
@@ -4012,7 +4057,7 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                     bump(*a);
                 }
             }
-            IrOp::CallIndirect(dst, addr, args) => {
+            IrOp::CallIndirect(dst, addr, args, _) => {
                 bump(*dst);
                 bump(*addr);
                 for a in args {

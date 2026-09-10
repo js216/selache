@@ -50,6 +50,11 @@ pub enum Type {
     FunctionPtr {
         return_type: Box<Type>,
         params: Vec<Type>,
+        /// True when the declaration ended in `...`.  The variadic call
+        /// ABI pushes arguments on the caller's stack instead of passing
+        /// them in registers, and an indirect call has only this type to
+        /// tell it which convention the callee is compiled for.
+        variadic: bool,
     },
     Bool,
     Complex(Box<Type>),

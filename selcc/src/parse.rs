@@ -801,10 +801,11 @@ impl<'a> Parser<'a> {
                 self.skip_attributes()?;
                 // Check for function type typedef: typedef rettype name(params);
                 if self.current == Token::LParen {
-                    let params = self.parse_fnptr_params()?;
+                    let (params, fp_variadic) = self.parse_fnptr_params()?;
                     let fnptr_ty = Type::FunctionPtr {
                         return_type: Box::new(ty),
                         params,
+                        variadic: fp_variadic,
                     };
                     self.expect(&Token::Semicolon)?;
                     self.typedef_names.insert(alias.clone());
@@ -960,10 +961,11 @@ impl<'a> Parser<'a> {
                         let (arr_ty, _) = self.parse_array_dimensions(ty)?;
                         Type::Pointer(Box::new(arr_ty))
                     } else if self.current == Token::LParen {
-                        let fp_params = self.parse_fnptr_params()?;
+                        let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
                         Type::FunctionPtr {
                             return_type: Box::new(ty),
                             params: fp_params,
+                            variadic: fp_variadic,
                         }
                     } else {
                         Type::Pointer(Box::new(ty))
@@ -1630,10 +1632,11 @@ impl<'a> Parser<'a> {
     ) -> Result<Type, Error> {
         if self.current == Token::LParen {
             // Function pointer: type (*[*...]name[array])(params)
-            let fp_params = self.parse_fnptr_params()?;
+            let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
             let fnptr_ty = Type::FunctionPtr {
                 return_type: Box::new(base_ty),
                 params: fp_params,
+                variadic: fp_variadic,
             };
             // Wrap in extra pointer indirection for **, ***, etc.
             let mut ty = fnptr_ty;
@@ -1664,13 +1667,19 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse the parameter list of a function pointer type: `(type, type, ...)`
-    fn parse_fnptr_params(&mut self) -> Result<Vec<Type>, Error> {
+    /// Parse a function-pointer parameter list, reporting whether it
+    /// ended in `...`.  The variadic call ABI differs from the ordinary
+    /// one, and an indirect call has nothing but this type to tell it
+    /// which convention the callee was compiled for.
+    fn parse_fnptr_params(&mut self) -> Result<(Vec<Type>, bool), Error> {
         self.expect(&Token::LParen)?;
         let mut params = Vec::new();
+        let mut variadic = false;
         if self.current != Token::RParen {
             loop {
                 if self.current == Token::Ellipsis {
                     self.advance()?;
+                    variadic = true;
                     break;
                 }
                 if matches!(self.current, Token::Register | Token::Auto) {
@@ -1704,7 +1713,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&Token::RParen)?;
-        Ok(params)
+        Ok((params, variadic))
     }
 
     /// Parse zero or more `[N]` array dimensions after a declarator name.
@@ -2957,10 +2966,11 @@ impl<'a> Parser<'a> {
                             self.advance()?;
                             self.expect(&Token::Star)?;
                             self.expect(&Token::RParen)?;
-                            let fp_params = self.parse_fnptr_params()?;
+                            let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
                             Type::FunctionPtr {
                                 return_type: Box::new(ty),
                                 params: fp_params,
+                                variadic: fp_variadic,
                             }
                         } else {
                             ty
@@ -3012,10 +3022,11 @@ impl<'a> Parser<'a> {
                         self.advance()?; // (
                         self.expect(&Token::Star)?;
                         self.expect(&Token::RParen)?;
-                        let fp_params = self.parse_fnptr_params()?;
+                        let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
                         Type::FunctionPtr {
                             return_type: Box::new(ty),
                             params: fp_params,
+                            variadic: fp_variadic,
                         }
                     } else {
                         ty
@@ -4377,6 +4388,7 @@ mod tests {
             Type::FunctionPtr {
                 return_type,
                 params,
+                ..
             } => {
                 assert_eq!(**return_type, Type::Int);
                 assert_eq!(params.len(), 2);
@@ -4394,6 +4406,7 @@ mod tests {
             Type::FunctionPtr {
                 return_type,
                 params,
+                ..
             } => {
                 assert_eq!(**return_type, Type::Int);
                 assert_eq!(params.len(), 1);
@@ -4414,6 +4427,7 @@ mod tests {
                 Type::FunctionPtr {
                     return_type,
                     params,
+                    ..
                 } => {
                     assert_eq!(**return_type, Type::Int);
                     assert!(params.is_empty());
