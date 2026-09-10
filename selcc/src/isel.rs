@@ -996,8 +996,20 @@ pub fn select_with_name(
                 // For reference-ABI complex-arg callees, every arg must go on
                 // the stack — see `IrOp::Call` for the full rationale.
                 let is_complex_args = complex_arg_callees.contains(name);
+                // A variadic callee reads its stack-passed args off a fixed
+                // anchor, so the named-count rule `IrOp::Call` applies has to
+                // apply here too.  Returning 64 bits or a struct routes the
+                // call through this arm, and without the rule every argument
+                // went out in ARG_REGS while the callee read the stack.
+                let is_variadic = variadic_callees.contains(name);
                 let reg_count = if is_complex_args {
                     0
+                } else if is_variadic {
+                    let named = variadic_named_counts
+                        .get(name)
+                        .copied()
+                        .unwrap_or(args.len());
+                    target::variadic_reg_named(named)
                 } else {
                     target::ARG_REGS.len()
                 };
