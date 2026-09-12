@@ -572,6 +572,7 @@ pub fn emit_module_sections(
             let init = subst_init_consts(init, &unit.enum_constants, &global_types, &unit_tctx);
             let mut ictx = InitCtx {
                 extra_data: &mut extra_data,
+                subword_syms: Vec::new(),
                 complit_counter: &mut complit_counter,
                 global_types: &global_types,
                 interior_reqs: &mut interior_reqs,
@@ -588,6 +589,7 @@ pub fn emit_module_sections(
                     name: global.name.clone(),
                     values,
                     interior: Vec::new(),
+                    subword_syms: std::mem::take(&mut ictx.subword_syms),
                     is_static: global.is_static,
                 }),
                 Err(e) => {
@@ -601,6 +603,7 @@ pub fn emit_module_sections(
                         name: global.name.clone(),
                         values: vec![InitWord::Num(0); words as usize],
                         interior: Vec::new(),
+                        subword_syms: Vec::new(),
                         is_static: global.is_static,
                     });
                 }
@@ -612,6 +615,7 @@ pub fn emit_module_sections(
             let init = subst_init_consts(init, &unit.enum_constants, &global_types, &unit_tctx);
             let mut ictx = InitCtx {
                 extra_data: &mut extra_data,
+                subword_syms: Vec::new(),
                 complit_counter: &mut complit_counter,
                 global_types: &global_types,
                 interior_reqs: &mut interior_reqs,
@@ -629,6 +633,7 @@ pub fn emit_module_sections(
                     name: sl.symbol.clone(),
                     values,
                     interior: Vec::new(),
+                    subword_syms: std::mem::take(&mut ictx.subword_syms),
                     is_static: true,
                 }),
                 Err(e) => {
@@ -640,6 +645,7 @@ pub fn emit_module_sections(
                         name: sl.symbol.clone(),
                         values: vec![InitWord::Num(0); words as usize],
                         interior: Vec::new(),
+                        subword_syms: Vec::new(),
                         is_static: true,
                     });
                 }
@@ -739,7 +745,7 @@ pub fn emit_module_sections(
             if !e.is_static {
                 let _ = writeln!(out, ".GLOBAL {sym};");
             }
-            emit_var_bytes(&mut out, &sym, &e.values, &e.interior);
+            emit_var_bytes(&mut out, &sym, &e.values, &e.interior, &e.subword_syms);
         }
         out.push_str(".ENDSEG;\n\n");
     }
@@ -871,7 +877,7 @@ pub fn emit_module_sections(
                     zero.resize(word_offset + 1, InitWord::Num(0));
                 }
             }
-            emit_var_bytes(&mut out, &sym, &zero, &interior);
+            emit_var_bytes(&mut out, &sym, &zero, &interior, &[]);
         }
         out.push_str(".ENDSEG;\n\n");
     }
@@ -905,14 +911,14 @@ pub fn emit_module_sections(
                 .into_iter()
                 .map(InitWord::Num)
                 .collect();
-            emit_var_bytes(&mut out, &name, &words, &[]);
+            emit_var_bytes(&mut out, &name, &words, &[], &[]);
         }
         for (i, ws) in all_wide_strings.iter().enumerate() {
             let name = with_abi_suffix(&format!(".wstr{i}"));
             let mut words: Vec<u32> = ws.clone();
             words.push(0);
             let words: Vec<InitWord> = words.into_iter().map(InitWord::Num).collect();
-            emit_var_bytes(&mut out, &name, &words, &[]);
+            emit_var_bytes(&mut out, &name, &words, &[], &[]);
         }
         out.push_str(".ENDSEG;\n");
     }
@@ -1483,6 +1489,7 @@ fn emit_var_bytes(
     sym: &str,
     values: &[InitWord],
     interior: &[(usize, u32, String)],
+    subword_syms: &[(u32, String)],
 ) {
     if values.is_empty() {
         let _ = writeln!(out, ".VAR {sym};");
@@ -1578,7 +1585,25 @@ fn emit_var_bytes(
     for (i, v) in values.iter().enumerate() {
         render_word(out, i, v);
     }
+    // An address that belongs at a byte no word starts on: the words
+    // above left it zero, and the linker writes it through a relocation
+    // at that byte.
+    for (byte_off, target) in subword_syms {
+        let _ = writeln!(
+            out,
+            ".ADDR32 {sym} + {byte_off}, {};",
+            with_abi_suffix(target)
+        );
+    }
 }
+
+/// Addresses that belong at a byte no data word starts on, as (byte
+/// offset within the entry, target symbol).
+type SubwordSyms = Vec<(u32, String)>;
+
+/// A synthesized entry's words together with its own sub-word address
+/// placements, which belong to it and not to the entry around it.
+type NestedEntry = (Vec<InitWord>, SubwordSyms);
 
 struct DataEntry {
     name: String,
@@ -1593,6 +1618,13 @@ struct DataEntry {
     /// `.VAR` slot owners and sub-word interior labels become
     /// `.SET label = <slot_owner> + <byte_in_word>;` aliases.
     interior: Vec<(usize, u32, String)>,
+    /// Addresses that belong at a byte this entry's words do not start
+    /// on, as (byte offset within the entry, target symbol).  A
+    /// `#pragma pack(1)` struct puts a pointer that follows a `char` at
+    /// byte 1, straddling two words, so no `.VAR` can carry the
+    /// relocation; each pair becomes a `.ADDR32 <entry> + <n>, <target>;`
+    /// and the four bytes stay zero in the words themselves.
+    subword_syms: SubwordSyms,
     /// True for `static`-storage-class file-scope objects (C99
     /// 6.2.2p3 internal linkage). Such symbols are emitted without
     /// `.GLOBAL` so they stay private to the translation unit.
@@ -2086,6 +2118,59 @@ fn place_const_int_bytes(
     Ok(())
 }
 
+/// Reserve a sub-word field's four bytes and record the address that
+/// belongs in them.  `#pragma pack(1)` puts a pointer that follows a
+/// `char` at byte 1, so its bytes straddle two words and no `.VAR` can
+/// carry the relocation; the words keep zeros there and the linker
+/// writes the address at the byte, through `.ADDR32`.
+/// Rebase the sub-word address placements a nested `build_init_words`
+/// recorded: it numbered them from the start of its own buffer, and its
+/// words have just been spliced into the outer one at word `woff`.
+fn rebase_subword_syms(ictx: &mut InitCtx<'_>, mark: usize, woff: usize) {
+    let base = (woff as u32) * 4;
+    for (off, _) in &mut ictx.subword_syms[mark..] {
+        *off += base;
+    }
+}
+
+fn place_subword_sym(
+    v: &mut Vec<InitWord>,
+    field: &str,
+    byte_off: u32,
+    value: &Expr,
+    fty: &crate::types::Type,
+    tctx: &dyn crate::types::TypeCtx,
+    ictx: &mut InitCtx<'_>,
+) -> Result<()> {
+    let fsize = crate::types::size_bytes_ctx(fty, tctx);
+    if fsize != 4 {
+        return Err(Error::Compile {
+            msg: format!(
+                "field {field}: a {fsize}-byte field at a sub-word offset cannot hold an address"
+            ),
+        });
+    }
+    // Build it as the word it would be on a word boundary -- that arm
+    // knows every form a pointer initializer takes, string literals and
+    // compound literals included -- and then place that word's meaning
+    // at the byte instead of at the slot.
+    let word = build_init_words(value, 4, tctx, Some(fty), ictx)?;
+    let [only] = word.as_slice() else {
+        return Err(Error::Compile {
+            msg: format!("field {field}: initializer at a sub-word offset is not a single word"),
+        });
+    };
+    match only {
+        InitWord::Sym(name) => {
+            let name = name.clone();
+            place_const_int_bytes(v, field, byte_off, 4, 0)?;
+            ictx.subword_syms.push((byte_off, name));
+            Ok(())
+        }
+        InitWord::Num(n) => place_const_int_bytes(v, field, byte_off, 4, u64::from(*n)),
+    }
+}
+
 fn init_contains_designator(init: &Expr) -> bool {
     match init {
         Expr::DesignatedInit { .. } | Expr::ArrayDesignator { .. } => true,
@@ -2372,26 +2457,28 @@ fn flatten_const_aggregate_bytes(
             } = strip_casts(scalar)
             {
                 if let Some(diff) = const_pointer_difference(lhs, rhs, tctx, ictx.global_types) {
-                    if byte_off % 4 != 0 || nbytes != 4 {
+                    if nbytes != 4 {
                         return Err(Error::Compile {
                             msg: format!(
-                                "field {field}: a pointer difference needs a whole word, not {nbytes} bytes at offset {byte_off}"
+                                "field {field}: a pointer difference is four bytes, not {nbytes}, at offset {byte_off}"
                             ),
                         });
                     }
-                    let idx = (byte_off / 4) as usize;
-                    if idx >= v.len() {
-                        v.resize(idx + 1, InitWord::Num(0));
-                    }
-                    v[idx] = InitWord::Num(diff as i32 as u32);
-                    return Ok(());
+                    // It is an integer, so it goes in wherever it lands.
+                    return place_const_int_bytes(
+                        v,
+                        field,
+                        byte_off,
+                        4,
+                        diff as i32 as u32 as u64,
+                    );
                 }
             }
             if is_address_constant(scalar, tctx, ictx) {
-                if byte_off % 4 != 0 || nbytes != 4 {
+                if nbytes != 4 {
                     return Err(Error::Compile {
                         msg: format!(
-                            "field {field}: an address needs a whole word, not {nbytes} bytes at offset {byte_off}"
+                            "field {field}: an address is four bytes, not {nbytes}, at offset {byte_off}"
                         ),
                     });
                 }
@@ -2413,6 +2500,7 @@ fn flatten_const_aggregate_bytes(
                         name: name.clone(),
                         values,
                         interior: Vec::new(),
+                        subword_syms: Vec::new(),
                         is_static: true,
                     });
                     InitWord::Sym(name)
@@ -2425,12 +2513,28 @@ fn flatten_const_aggregate_bytes(
                         name: name.clone(),
                         values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
                         interior: Vec::new(),
+                        subword_syms: Vec::new(),
                         is_static: true,
                     });
                     InitWord::Sym(name)
                 } else {
                     eval_init_word(scalar, tctx, ictx)?
                 };
+                // Off a word boundary -- a packed struct's pointer, or
+                // one in an array of them -- the four bytes belong to
+                // the linker, not to a `.VAR` slot.
+                if byte_off % 4 != 0 {
+                    return match word {
+                        InitWord::Sym(name) => {
+                            place_const_int_bytes(v, field, byte_off, 4, 0)?;
+                            ictx.subword_syms.push((byte_off, name));
+                            Ok(())
+                        }
+                        InitWord::Num(n) => {
+                            place_const_int_bytes(v, field, byte_off, 4, u64::from(n))
+                        }
+                    };
+                }
                 let idx = (byte_off / 4) as usize;
                 if idx >= v.len() {
                     v.resize(idx + 1, InitWord::Num(0));
@@ -2477,6 +2581,22 @@ fn is_anonymous_bitfield_entry(entry: &StructFieldEntry<'_>) -> bool {
 /// `.field = v` writes at the field's word offset, array `[i] = v` writes
 /// at element `i` scaled by the element size, and positional items after
 /// a designator continue from the next slot.
+/// Build the words of a synthesized entry without letting its own
+/// sub-word address placements leak into the entry being built around
+/// it: they are numbered from this entry's start, not the outer one's.
+fn build_nested_entry_words(
+    init: &Expr,
+    size: u32,
+    tctx: &dyn crate::types::TypeCtx,
+    ty: Option<&crate::types::Type>,
+    ictx: &mut InitCtx<'_>,
+) -> Result<NestedEntry> {
+    let outer = std::mem::take(&mut ictx.subword_syms);
+    let values = build_init_words(init, size, tctx, ty, ictx);
+    let mine = std::mem::replace(&mut ictx.subword_syms, outer);
+    Ok((values?, mine))
+}
+
 fn build_init_words(
     init: &Expr,
     size_bytes: u32,
@@ -2502,6 +2622,7 @@ fn build_init_words(
                     name: name.clone(),
                     values,
                     interior: Vec::new(),
+                    subword_syms: Vec::new(),
                     is_static: true,
                 });
                 return Ok(vec![InitWord::Sym(name)]);
@@ -2529,6 +2650,7 @@ fn build_init_words(
                     name: name.clone(),
                     values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
                     interior: Vec::new(),
+                    subword_syms: Vec::new(),
                     is_static: true,
                 });
                 return Ok(vec![InitWord::Sym(name)]);
@@ -2587,11 +2709,13 @@ fn build_init_words(
                 other => other.clone(),
             };
             let size = crate::types::size_bytes_ctx(&lit_ty, tctx);
-            let values = build_init_words(inner, size, tctx, Some(&lit_ty), ictx)?;
+            let (values, subword_syms) =
+                build_nested_entry_words(inner, size, tctx, Some(&lit_ty), ictx)?;
             ictx.extra_data.push(DataEntry {
                 name: name.clone(),
                 values,
                 interior: Vec::new(),
+                subword_syms,
                 is_static: true,
             });
             Ok(vec![InitWord::Sym(name)])
@@ -2887,6 +3011,7 @@ fn build_init_words(
                                 } else {
                                     value.as_ref()
                                 };
+                                let mark = ictx.subword_syms.len();
                                 let sub = build_init_words(
                                     value_for_build,
                                     fsize,
@@ -2894,6 +3019,7 @@ fn build_init_words(
                                     Some(fty),
                                     ictx,
                                 )?;
+                                rebase_subword_syms(ictx, mark, woff);
                                 for (k, w) in sub.into_iter().enumerate() {
                                     ensure(&mut v, woff + k);
                                     v[woff + k] = w;
@@ -2924,8 +3050,10 @@ fn build_init_words(
                         } else {
                             value.as_ref()
                         };
+                        let mark = ictx.subword_syms.len();
                         let sub =
                             build_init_words(value_for_build, elem_size, tctx, array_elem, ictx)?;
+                        rebase_subword_syms(ictx, mark, woff);
                         for (k, w) in sub.into_iter().enumerate() {
                             ensure(&mut v, woff + k);
                             v[woff + k] = w;
@@ -2995,16 +3123,14 @@ fn build_init_words(
                                         flatten_const_aggregate_bytes(
                                             &mut v, &fname, other, fty, byte_off, tctx, ictx,
                                         )?;
+                                    } else if let Some(n) = eval_const_expr_i64(other) {
+                                        place_const_int_bytes(
+                                            &mut v, &fname, byte_off, fsize, n as u64,
+                                        )?;
                                     } else {
-                                        let n = eval_const_expr_i64(other).ok_or_else(|| {
-                                            Error::Compile {
-                                                msg: format!(
-                                                    "field {fname}: non-constant initializer at \
-                                                     sub-word offset"
-                                                ),
-                                            }
-                                        })? as u64;
-                                        place_const_int_bytes(&mut v, &fname, byte_off, fsize, n)?;
+                                        place_subword_sym(
+                                            &mut v, &fname, byte_off, other, fty, tctx, ictx,
+                                        )?;
                                     }
                                 } else {
                                     let nested_value;
@@ -3020,6 +3146,7 @@ fn build_init_words(
                                     } else {
                                         other
                                     };
+                                    let mark = ictx.subword_syms.len();
                                     let sub = build_init_words(
                                         value_for_build,
                                         fsize,
@@ -3027,6 +3154,7 @@ fn build_init_words(
                                         Some(fty),
                                         ictx,
                                     )?;
+                                    rebase_subword_syms(ictx, mark, woff);
                                     for (k, w) in sub.into_iter().enumerate() {
                                         ensure(&mut v, woff + k);
                                         v[woff + k] = w;
@@ -3041,7 +3169,9 @@ fn build_init_words(
                             let elem_size = crate::types::size_bytes_ctx(elem, tctx);
                             let elem_words = (elem_size.div_ceil(4)).max(1) as usize;
                             let woff = field_cursor * elem_words;
+                            let mark = ictx.subword_syms.len();
                             let sub = build_init_words(other, elem_size, tctx, Some(elem), ictx)?;
+                            rebase_subword_syms(ictx, mark, woff);
                             for (k, w) in sub.into_iter().enumerate() {
                                 ensure(&mut v, woff + k);
                                 v[woff + k] = w;
@@ -3177,6 +3307,12 @@ struct InteriorReq {
 /// is the read-only map used to resolve `&ident[N]` lvalue chains.
 struct InitCtx<'a> {
     extra_data: &'a mut Vec<DataEntry>,
+    /// Sub-word address placements found while walking the current
+    /// entry's initializer, numbered from the start of the buffer the
+    /// walk is filling.  Whoever turns that buffer into a `DataEntry`
+    /// takes them; a nested walk's are rebased when its words are
+    /// spliced in.
+    subword_syms: SubwordSyms,
     complit_counter: &'a mut u32,
     global_types: &'a HashMap<String, crate::types::Type>,
     interior_reqs: &'a mut Vec<InteriorReq>,
@@ -3687,11 +3823,13 @@ fn eval_init_word(
                 let name = format!(".complit{}", *ictx.complit_counter);
                 *ictx.complit_counter += 1;
                 let size = crate::types::size_bytes_ctx(ty, tctx);
-                let values = build_init_words(init_inner, size, tctx, Some(ty), ictx)?;
+                let (values, subword_syms) =
+                    build_nested_entry_words(init_inner, size, tctx, Some(ty), ictx)?;
                 ictx.extra_data.push(DataEntry {
                     name: name.clone(),
                     values,
                     interior: Vec::new(),
+                    subword_syms,
                     // Synthesized compound-literal storage is always
                     // TU-private (it backs an anonymous object the
                     // current TU's initialiser took the address of).
@@ -3706,11 +3844,13 @@ fn eval_init_word(
             Expr::InitList(_) => {
                 let name = format!(".complit{}", *ictx.complit_counter);
                 *ictx.complit_counter += 1;
-                let values = build_init_words(inner, 4, tctx, None, ictx)?;
+                let (values, subword_syms) =
+                    build_nested_entry_words(inner, 4, tctx, None, ictx)?;
                 ictx.extra_data.push(DataEntry {
                     name: name.clone(),
                     values,
                     interior: Vec::new(),
+                    subword_syms,
                     // Synthesized compound-literal storage is always
                     // TU-private (it backs an anonymous object the
                     // current TU's initialiser took the address of).
@@ -3765,6 +3905,7 @@ fn eval_init_word(
                     name: root.clone(),
                     values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
                     interior: Vec::new(),
+                    subword_syms: Vec::new(),
                     is_static: true,
                 });
                 let word_offset = (byte_off / 4) as usize;
@@ -3836,6 +3977,7 @@ fn eval_init_word(
                         name: name.clone(),
                         values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
                         interior: Vec::new(),
+                        subword_syms: Vec::new(),
                         is_static: true,
                     });
                     (name, 1i64)
@@ -3850,6 +3992,7 @@ fn eval_init_word(
                         name: name.clone(),
                         values,
                         interior: Vec::new(),
+                        subword_syms: Vec::new(),
                         is_static: true,
                     });
                     (name, 4i64)
@@ -8557,6 +8700,7 @@ mod tests {
         let fns: HashSet<String> = HashSet::new();
         let mut ictx = InitCtx {
             extra_data: &mut extra,
+            subword_syms: Vec::new(),
             complit_counter: &mut counter,
             global_types: &global_types,
             interior_reqs: &mut interior,
@@ -9181,6 +9325,56 @@ mod tests {
         assert!(
             m.text.contains(".VAR p. = .addrof_ext_2.;"),
             "expected the pointer slot to name the alias, got:\n{}",
+            m.text
+        );
+    }
+
+    /// `#pragma pack(1)` puts a pointer that follows a `char` at byte 1,
+    /// so its four bytes straddle two data words.  No `.VAR` slot can
+    /// carry that relocation, and the field used to be refused as a
+    /// non-constant initializer at a sub-word offset.
+    #[test]
+    fn packed_sub_word_pointer_becomes_an_addr32_placement() {
+        // `#pragma pack(1)` as the preprocessor hands it to the parser.
+        let m = compile(
+            "__selcc_pragma_pack_set_1;
+             struct P { char c; int *p; };
+             __selcc_pragma_pack_set_0;
+             static int v = 4;
+             static struct P g = { 1, &v };
+             int f(void){ return *g.p + g.c; }",
+        );
+        assert!(
+            m.text.contains(".ADDR32 g. + 1, v.;"),
+            "expected the address placed at byte 1, got:\n{}",
+            m.text
+        );
+        // The four bytes the linker writes must be zero in the words,
+        // or the address would be OR-ed onto leftovers.
+        assert!(
+            m.text.contains(".VAR g. = 0x00000001;"),
+            "expected only the char in the first word, got:\n{}",
+            m.text
+        );
+    }
+
+    /// The same field one level down, inside a word-aligned outer
+    /// struct: the nested walk numbers the placement from its own
+    /// buffer, and it has to be rebased when those words are spliced in.
+    #[test]
+    fn packed_sub_word_pointer_inside_an_outer_struct_is_rebased() {
+        let m = compile(
+            "__selcc_pragma_pack_set_1;
+             struct Inner { char c; int *p; };
+             __selcc_pragma_pack_set_0;
+             struct Outer { int x; struct Inner in; };
+             static int v = 4;
+             static struct Outer o = { 1, { 5, &v } };
+             int f(void){ return *o.in.p + o.in.c; }",
+        );
+        assert!(
+            m.text.contains(".ADDR32 o. + 5, v.;"),
+            "expected byte 5 of the outer object, got:\n{}",
             m.text
         );
     }

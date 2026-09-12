@@ -13,6 +13,9 @@ pub enum Error {
     UnknownRegister { line: u32, name: String },
     UnknownCondition { line: u32, name: String },
     MissingArgument(String),
+    /// A failure with no source line to point at: something the
+    /// assembler could only discover once a section was laid out.
+    Assemble(String),
     NoInput,
 }
 
@@ -31,6 +34,7 @@ impl fmt::Display for Error {
                 write!(f, "line {line}: unknown condition: {name}")
             }
             Error::MissingArgument(what) => write!(f, "missing argument: {what}"),
+            Error::Assemble(msg) => write!(f, "{msg}"),
             Error::NoInput => write!(f, "no input file specified"),
         }
     }

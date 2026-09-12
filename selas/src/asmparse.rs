@@ -55,6 +55,12 @@ pub enum Directive {
     /// `ldf_stack_space, ldf_stack_length` pair defined by the LDF.)
     Extern(Vec<String>),
     Var(String),
+    /// `.ADDR32 <base> + <n>, <target>;` -- place a 32-bit link-time
+    /// address of `target` at byte `n` past `base`, without owning a
+    /// word of its own.  `.VAR` can only put an address on a word
+    /// boundary, which a `#pragma pack(1)` struct does not give a
+    /// pointer that follows a `char`.
+    Addr32 { place: String, target: String },
     Byte(Vec<u8>),
     Align(u32),
     Set(String, String),
@@ -357,6 +363,17 @@ impl<'a> AsmParser<'a> {
                 msg: format!("invalid .ALIGN value: {val_str}"),
             })?;
             return Ok(Directive::Align(val));
+        }
+        if upper.starts_with(".ADDR32") {
+            let rest = text[7..].trim().trim_end_matches(';').trim();
+            let (place, target) = rest.split_once(',').ok_or_else(|| Error::Parse {
+                line: self.line,
+                msg: format!("invalid .ADDR32 syntax: {text}"),
+            })?;
+            return Ok(Directive::Addr32 {
+                place: place.trim().to_string(),
+                target: target.trim().to_string(),
+            });
         }
         if upper.starts_with(".BYTE") {
             return Ok(Directive::Byte(Vec::new()));

@@ -456,6 +456,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
     // file-scope arrays of function pointers and pointer-typed
     // globals initialised with an address.
     let mut var_relocs: Vec<PendingReloc> = Vec::new();
+    let mut addr32: Vec<(usize, String, String)> = Vec::new();
 
     // Pass 1: encode instructions, build label map, track unresolved refs
     for line in &lines {
@@ -467,6 +468,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
             aliases: &mut aliases,
             current_section_idx: &mut current_section_idx,
             var_relocs: &mut var_relocs,
+            addr32: &mut addr32,
             visa,
         };
         process_directives(line, &mut state);
@@ -759,6 +761,37 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
     // Resolve .SET aliases into section symbol tables.
     let external_aliases = resolve_aliases(&mut sections, &aliases);
 
+    // `.ADDR32 base + n, target` places a 32-bit address at byte `n`
+    // past `base`, which is how a `#pragma pack(1)` pointer that follows
+    // a `char` gets written: its four bytes straddle two `.VAR` words, so
+    // no word-owning `.VAR` can carry the relocation.  seld patches the
+    // four bytes at the relocation's byte offset whatever its alignment.
+    for (sec_idx, place, target) in &addr32 {
+        let (base, offset) = parse_sym_plus_offset(place);
+        let base_off = sections[*sec_idx]
+            .1
+            .symbols
+            .iter()
+            .find(|(n, _)| *n == base)
+            .map(|(_, off)| *off);
+        match base_off {
+            Some(off) => var_relocs.push(PendingReloc {
+                section_idx: *sec_idx,
+                byte_offset: (off as i64 + offset) as u32,
+                symbol: target.clone(),
+                rela_type: selelf::elf::R_SHARC_ADDR32 as u8,
+                addend: 0,
+            }),
+            // Placing it anywhere else would corrupt an unrelated object,
+            // and dropping it would leave a pointer reading zero.
+            None => {
+                return Err(crate::error::Error::Assemble(format!(
+                    ".ADDR32 base `{base}` is not defined in this section"
+                )))
+            }
+        }
+    }
+
     // An alias onto another object's symbol has no address here, so a
     // relocation naming the alias would reach the linker as a reference
     // to a symbol nothing defines.  Name the base instead and move the
@@ -821,6 +854,11 @@ struct DirectiveState<'a> {
     /// directives, folded into the final relocation table after
     /// pass 2 alongside the instruction-level relocations.
     var_relocs: &'a mut Vec<PendingReloc>,
+    /// `.ADDR32` placements, as (section, `base + n` text, target).
+    /// The base's address is not known until every `.VAR` in the
+    /// section has been laid down, so these wait for pass 2 the way
+    /// `.SET` aliases do.
+    addr32: &'a mut Vec<(usize, String, String)>,
     visa: bool,
 }
 
@@ -858,6 +896,19 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
                     state.externs.push(name.clone());
                 }
             }
+        }
+        Directive::Addr32 { place, target } => {
+            // The section is known now; the base symbol's offset inside
+            // it is not, so record the placement and resolve it once the
+            // section is laid out.
+            let idx = current_or_default(
+                state.sections,
+                state.current_section_idx,
+                ".data",
+                false,
+                state.visa,
+            );
+            state.addr32.push((idx, place.clone(), target.clone()));
         }
         Directive::Var(raw_body) => {
             let idx = current_or_default(
@@ -1641,6 +1692,32 @@ mod tests {
             "ext.",
             "the relocation must name the base, not the alias"
         );
+    }
+
+    /// `.ADDR32 base + n, target` puts a 32-bit address at a byte that
+    /// no `.VAR` word owns.  A `#pragma pack(1)` struct of `char c; int
+    /// *p;` puts the pointer at byte 1, straddling two words, which is
+    /// why `.VAR` cannot carry the relocation.
+    #[test]
+    fn test_addr32_places_a_relocation_at_a_sub_word_byte() {
+        let data = assemble_str(
+            ".EXTERN v.;\n\
+             .SECTION/DOUBLE32 seg_dmda;\n\
+             .VAR g. = 0x00000001;\n\
+             .VAR = 0x00000000;\n\
+             .ADDR32 g. + 1, v.;\n\
+             .ENDSEG;\n",
+        );
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let rela = find_section_by_name(&data, &hdr, ".rela.seg_dmda")
+            .expect(".rela.seg_dmda section not found");
+        assert_eq!(rela.sh_size, 12, "expected exactly one relocation");
+        let off = rela.sh_offset as usize;
+        let r_offset = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+        let r_info = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+        assert_eq!(r_offset, 1, "the address goes at byte 1, not a word boundary");
+        assert_eq!(r_info & 0xff, selelf::elf::R_SHARC_ADDR32);
+        assert_eq!(symbol_name(&data, &hdr, (r_info >> 8) as usize), "v.");
     }
 
     #[test]
