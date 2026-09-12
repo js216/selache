@@ -757,7 +757,19 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
     }
 
     // Resolve .SET aliases into section symbol tables.
-    resolve_aliases(&mut sections, &aliases);
+    let external_aliases = resolve_aliases(&mut sections, &aliases);
+
+    // An alias onto another object's symbol has no address here, so a
+    // relocation naming the alias would reach the linker as a reference
+    // to a symbol nothing defines.  Name the base instead and move the
+    // alias's offset into the relocation's addend, which seld already
+    // adds to the resolved symbol address.
+    for vr in &mut var_relocs {
+        if let Some((base, addend)) = external_aliases.get(&vr.symbol) {
+            vr.symbol = base.clone();
+            vr.addend += *addend as i32;
+        }
+    }
 
     // Fold in relocations harvested from `.VAR sym = other_symbol;`
     // directives. Each one targets either a label defined elsewhere
@@ -943,7 +955,19 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
 /// where the resulting address is not word-aligned and therefore cannot
 /// be planted as a fresh `.VAR` slot owner.  Chains (A = B, B = C) are
 /// resolved transitively up to a bounded depth.
-fn resolve_aliases(sections: &mut [(String, SectionData)], aliases: &HashMap<String, String>) {
+///
+/// An alias whose base is defined in another object cannot be given an
+/// address here.  Rather than drop it -- which left every reference to
+/// it reported as `unresolved symbol: .addrof_ext_2.`, naming the alias
+/// instead of the object -- return it as `(base, addend)` so the caller
+/// can point the relocation at the base and carry the offset in the
+/// relocation's own addend, which is what `&ext[2]` on an extern array
+/// needs.
+fn resolve_aliases(
+    sections: &mut [(String, SectionData)],
+    aliases: &HashMap<String, String>,
+) -> HashMap<String, (String, i64)> {
+    let mut external: HashMap<String, (String, i64)> = HashMap::new();
     for (alias_name, raw_value) in aliases {
         // Resolve transitive chains: follow symbol names through the alias map.
         let mut value = raw_value.clone();
@@ -983,9 +1007,12 @@ fn resolve_aliases(sections: &mut [(String, SectionData)], aliases: &HashMap<Str
                 if let Some(first) = sections.first_mut() {
                     first.1.symbols.push((alias_name.clone(), num));
                 }
+            } else if !base.is_empty() {
+                external.insert(alias_name.clone(), (base, addend));
             }
         }
     }
+    external
 }
 
 /// Decompose a `.SET` value into a `(base_symbol, signed_addend)` pair.
@@ -1300,6 +1327,18 @@ fn find_section_by_name(
 mod tests {
     use super::*;
 
+    /// Name of symbol-table entry `idx`, for tests that need to know
+    /// which symbol a relocation refers to.
+    fn symbol_name(data: &[u8], hdr: &selelf::elf::Elf32Header, idx: usize) -> String {
+        let symtab = find_section_by_name(data, hdr, ".symtab").expect("no .symtab");
+        let strtab = find_section_by_name(data, hdr, ".strtab").expect("no .strtab");
+        let ent = symtab.sh_offset as usize + idx * 16;
+        let st_name = u32::from_le_bytes(data[ent..ent + 4].try_into().unwrap());
+        let start = strtab.sh_offset as usize;
+        let end = start + strtab.sh_size as usize;
+        selelf::elf::read_string_at(&data[start..end], st_name).to_string()
+    }
+
     use std::sync::atomic::{AtomicU32, Ordering};
 
     static TEST_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -1571,6 +1610,37 @@ mod tests {
         );
         let hdr = selelf::elf::parse_header(&data).unwrap();
         assert_eq!(hdr.e_type, 1);
+    }
+
+    /// An interior label whose base lives in another object has no
+    /// address to resolve against here.  The relocation must name the
+    /// base and carry the offset in its addend, or the link fails with
+    /// `unresolved symbol: .addrof_ext_2.` -- naming the alias, which
+    /// nothing defines, rather than the array the pointer is into.
+    #[test]
+    fn test_interior_alias_on_extern_becomes_addend() {
+        let data = assemble_str(
+            ".EXTERN ext.;\n\
+             .SET .addrof_ext_2. = ext. + 8;\n\
+             .SECTION/DOUBLE32 seg_dmda;\n\
+             .VAR p. = .addrof_ext_2.;\n\
+             .ENDSEG;\n",
+        );
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let rela = find_section_by_name(&data, &hdr, ".rela.seg_dmda")
+            .expect(".rela.seg_dmda section not found");
+        assert_eq!(rela.sh_size, 12, "expected exactly one relocation");
+        let off = rela.sh_offset as usize;
+        let r_info = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+        let r_addend = i32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
+        assert_eq!(r_info & 0xff, selelf::elf::R_SHARC_ADDR32);
+        assert_eq!(r_addend, 8, "the alias offset belongs in the addend");
+        let sym_idx = (r_info >> 8) as usize;
+        assert_eq!(
+            symbol_name(&data, &hdr, sym_idx),
+            "ext.",
+            "the relocation must name the base, not the alias"
+        );
     }
 
     #[test]

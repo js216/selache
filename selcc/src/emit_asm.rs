@@ -786,25 +786,35 @@ pub fn emit_module_sections(
             .filter(|g| g.is_extern)
             .map(|g| g.name.as_str())
             .collect();
+        let mut extern_decls: HashSet<String> = externs.iter().cloned().collect();
+        let mut emitted_aliases: HashSet<String> = HashSet::new();
         for req in &interior_reqs {
             if data_entries.iter().any(|e| e.name == req.target_global)
                 || bss_names.contains(req.target_global.as_str())
             {
                 continue;
             }
-            // An interior label is `.SET label = object + n;`, which the
-            // assembler can only write against a symbol this object
-            // defines.  Against an extern the linker is never told the
-            // addend, and it reports the alias as unresolved instead.
-            let msg = if extern_names.contains(req.target_global.as_str()) {
-                format!(
-                    "a pointer into `{}` needs an addend against an extern symbol, which selas and seld do not carry",
-                    req.target_global
-                )
-            } else {
-                format!("interior label {} has no object to attach to", req.label)
-            };
-            return Err(Error::Compile { msg });
+            // An interior label is `.SET label = object + n;`.  When the
+            // object belongs to this unit the assembler resolves the
+            // alias itself; against an extern it has no address to add
+            // to, so it points the relocation at the base and carries
+            // the offset in the relocation's addend.  Declaring the base
+            // and the alias here is all that takes.
+            if extern_names.contains(req.target_global.as_str()) {
+                let base = with_abi_suffix(&req.target_global);
+                if extern_decls.insert(base.clone()) {
+                    let _ = writeln!(out, ".EXTERN {base};");
+                }
+                let alias = with_abi_suffix(&req.label);
+                if emitted_aliases.insert(alias.clone()) {
+                    let byte_off = req.word_offset as u32 * 4 + req.byte_in_word;
+                    let _ = writeln!(out, ".SET {alias} = {base} + {byte_off};");
+                }
+                continue;
+            }
+            return Err(Error::Compile {
+                msg: format!("interior label {} has no object to attach to", req.label),
+            });
         }
     }
 
@@ -9147,6 +9157,31 @@ mod tests {
             computed.len(),
             3,
             "computed memory ops still need the modify/access/restore form"
+        );
+    }
+
+    /// `extern int ext[4]; static int *p = &ext[2];` is ordinary C that
+    /// both reference compilers accept.  The interior address is an
+    /// alias on a symbol this unit does not define, so the base has to
+    /// be declared and the offset left for the assembler to move into
+    /// the relocation's addend.
+    #[test]
+    fn interior_pointer_into_extern_object_is_declared_and_aliased() {
+        let m = compile("extern int ext[4]; static int *p = &ext[2]; int f(void){ return *p; }");
+        assert!(
+            m.text.contains(".EXTERN ext.;"),
+            "expected the base declared, got:\n{}",
+            m.text
+        );
+        assert!(
+            m.text.contains(".SET .addrof_ext_2. = ext. + 8;"),
+            "expected the interior alias, got:\n{}",
+            m.text
+        );
+        assert!(
+            m.text.contains(".VAR p. = .addrof_ext_2.;"),
+            "expected the pointer slot to name the alias, got:\n{}",
+            m.text
         );
     }
 
