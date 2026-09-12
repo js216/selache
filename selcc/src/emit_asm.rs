@@ -773,6 +773,41 @@ pub fn emit_module_sections(
             ));
         }
     }
+    // Every interior label must belong to something the emitter will
+    // declare.  A request whose target is neither initialised data nor
+    // zero-filled used to be dropped in silence, and the reference only
+    // surfaced as `unresolved symbol` at link time.
+    {
+        let bss_names: std::collections::HashSet<&str> =
+            bss_entries.iter().map(|(name, _, _)| name.as_str()).collect();
+        let extern_names: std::collections::HashSet<&str> = unit
+            .globals
+            .iter()
+            .filter(|g| g.is_extern)
+            .map(|g| g.name.as_str())
+            .collect();
+        for req in &interior_reqs {
+            if data_entries.iter().any(|e| e.name == req.target_global)
+                || bss_names.contains(req.target_global.as_str())
+            {
+                continue;
+            }
+            // An interior label is `.SET label = object + n;`, which the
+            // assembler can only write against a symbol this object
+            // defines.  Against an extern the linker is never told the
+            // addend, and it reports the alias as unresolved instead.
+            let msg = if extern_names.contains(req.target_global.as_str()) {
+                format!(
+                    "a pointer into `{}` needs an addend against an extern symbol, which selas and seld do not carry",
+                    req.target_global
+                )
+            } else {
+                format!("interior label {} has no object to attach to", req.label)
+            };
+            return Err(Error::Compile { msg });
+        }
+    }
+
     let bss_preferred: Vec<&'static str> = bss_entries
         .iter()
         .map(|(_, sz, is_static)| data_section_for_static_words(*is_static, data_words(*sz)))
@@ -810,8 +845,23 @@ pub fn emit_module_sections(
                 let _ = writeln!(out, ".GLOBAL {sym};");
             }
             let words = data_words(*sz);
-            let zero = vec![InitWord::Num(0); words];
-            emit_var_bytes(&mut out, &sym, &zero, &[]);
+            let mut zero = vec![InitWord::Num(0); words];
+            // A pointer into a zero-filled global needs its interior
+            // label defined here: the label-planting loop above only
+            // reaches entries that carry initialisers, so `&small[2]`
+            // on an uninitialised array emitted a reference nothing
+            // declared and the link failed on it.
+            let interior: Vec<(usize, u32, String)> = interior_reqs
+                .iter()
+                .filter(|req| &req.target_global == name)
+                .map(|req| (req.word_offset, req.byte_in_word, req.label.clone()))
+                .collect();
+            for (word_offset, _, _) in &interior {
+                if *word_offset >= zero.len() {
+                    zero.resize(word_offset + 1, InitWord::Num(0));
+                }
+            }
+            emit_var_bytes(&mut out, &sym, &zero, &interior);
         }
         out.push_str(".ENDSEG;\n\n");
     }
@@ -2024,6 +2074,15 @@ fn promoted_field_type<'a>(
     None
 }
 
+/// The characters of a wide string literal leaf, through any casts.
+fn wide_literal_chars(expr: &Expr) -> Option<&Vec<u32>> {
+    match expr {
+        Expr::WideStringLit(chars) => Some(chars),
+        Expr::Cast(_, inner) => wide_literal_chars(inner),
+        _ => None,
+    }
+}
+
 /// The text of a string literal leaf, through any casts.
 fn string_literal_text(expr: &Expr) -> Option<&str> {
     match expr {
@@ -2043,7 +2102,15 @@ fn is_address_constant(
     ictx: &InitCtx<'_>,
 ) -> bool {
     match expr {
-        Expr::AddrOf(_) | Expr::StringLit(_) => true,
+        Expr::AddrOf(_) | Expr::StringLit(_) | Expr::WideStringLit(_) => true,
+        // `arr + 2` and friends are addresses too, and the designated
+        // path reaches a leaf only through this predicate: without it
+        // `.p = arr + 2` went to the byte packer, which cannot hold a
+        // relocation, and the initializer was refused.
+        Expr::Binary { .. } => {
+            const_address_plus_offset(expr, tctx, ictx.global_types).is_some()
+                || const_literal_plus_offset(expr, tctx).is_some()
+        }
         Expr::Cast(_, inner) => is_address_constant(inner, tctx, ictx),
         Expr::Ident(name) => {
             ictx.functions.contains(name)
@@ -2222,6 +2289,32 @@ fn flatten_const_aggregate_bytes(
             // `eval_init_word`; the designated path came here instead
             // and refused `static struct H h = { .p = &a.f2 };`, which
             // gcc and cc21k both accept.
+            // A pointer difference is an integer, not an address, so the
+            // address predicate rightly says no -- but the byte packer
+            // cannot compute it either, and `eval_init_word` can.  Send
+            // it there rather than refusing `.diff = &a[6] - &a[2]`.
+            if let Expr::Binary {
+                op: BinaryOp::Sub,
+                lhs,
+                rhs,
+            } = strip_casts(scalar)
+            {
+                if let Some(diff) = const_pointer_difference(lhs, rhs, tctx, ictx.global_types) {
+                    if byte_off % 4 != 0 || nbytes != 4 {
+                        return Err(Error::Compile {
+                            msg: format!(
+                                "field {field}: a pointer difference needs a whole word, not {nbytes} bytes at offset {byte_off}"
+                            ),
+                        });
+                    }
+                    let idx = (byte_off / 4) as usize;
+                    if idx >= v.len() {
+                        v.resize(idx + 1, InitWord::Num(0));
+                    }
+                    v[idx] = InitWord::Num(diff as i32 as u32);
+                    return Ok(());
+                }
+            }
             if is_address_constant(scalar, tctx, ictx) {
                 if byte_off % 4 != 0 || nbytes != 4 {
                     return Err(Error::Compile {
@@ -2235,7 +2328,23 @@ fn flatten_const_aggregate_bytes(
                 // `eval_init_word` materialises one only for the forms
                 // that reach it from `build_init_words`, which is why a
                 // designated `.s = "hi"` came back unresolvable.
-                let word = if let Some(text) = string_literal_text(scalar) {
+                let word = if let Some(chars) = wide_literal_chars(scalar) {
+                    // A wide literal is one word per character on this
+                    // target, and a pointer to it needs that object to
+                    // exist, exactly as the positional path builds one.
+                    let name = format!(".wstrinit{}", *ictx.complit_counter);
+                    *ictx.complit_counter += 1;
+                    let mut values: Vec<InitWord> =
+                        chars.iter().map(|c| InitWord::Num(*c)).collect();
+                    values.push(InitWord::Num(0));
+                    ictx.extra_data.push(DataEntry {
+                        name: name.clone(),
+                        values,
+                        interior: Vec::new(),
+                        is_static: true,
+                    });
+                    InitWord::Sym(name)
+                } else if let Some(text) = string_literal_text(scalar) {
                     let name = format!(".strinit{}", *ictx.complit_counter);
                     *ictx.complit_counter += 1;
                     let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
@@ -3276,6 +3385,141 @@ fn subst_init_consts(
     }
 }
 
+/// A constant address with a constant displacement: `arr + 2`,
+/// `&arr[3] - 1`, `&s.a + 1`, `(char *)buf + 5`.  C99 6.6p9 makes these
+/// address constants, and gcc and cc21k both accept them; selcc refused
+/// the lot, because the initializer path resolves an address only when
+/// the whole expression is an lvalue chain.
+///
+/// Returns the root object and the byte offset the address lands on, so
+/// the caller can plant the same interior label `&arr[3]` already uses.
+/// A string or wide literal with a constant displacement: `"hello" + 2`.
+/// C99 6.6p9 makes it an address constant, and gcc and cc21k fold it.
+/// The literal has no name until it is materialised, so
+/// `resolve_static_lvalue` cannot see it and `const_address_plus_offset`
+/// returns None; `&"hello"[2]` works only because it has its own arm.
+///
+/// Returns the literal expression and the displacement in *elements*;
+/// the caller materialises the object and scales by the element size.
+fn const_literal_plus_offset<'a>(expr: &'a Expr, tctx: &dyn crate::types::TypeCtx) -> Option<(&'a Expr, i64)> {
+    let (op, lhs, rhs) = match expr {
+        Expr::Binary { op, lhs, rhs } if matches!(op, BinaryOp::Add | BinaryOp::Sub) => {
+            (*op, lhs.as_ref(), rhs.as_ref())
+        }
+        _ => return None,
+    };
+    let is_literal = |e: &Expr| {
+        matches!(strip_casts(e), Expr::StringLit(_) | Expr::WideStringLit(_))
+    };
+    if is_literal(lhs) {
+        let disp = eval_const_expr_i64(rhs)?;
+        return Some((strip_casts(lhs), if op == BinaryOp::Sub { -disp } else { disp }));
+    }
+    if op == BinaryOp::Add && is_literal(rhs) {
+        let disp = eval_const_expr_i64(lhs)?;
+        return Some((strip_casts(rhs), disp));
+    }
+    let _ = tctx;
+    None
+}
+
+/// Peel casts, leaving the expression they wrap.
+fn strip_casts(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Cast(_, inner) => strip_casts(inner),
+        other => other,
+    }
+}
+
+fn const_address_plus_offset(
+    expr: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+    globals: &HashMap<String, crate::types::Type>,
+) -> Option<(String, u32)> {
+    let (op, lhs, rhs) = match expr {
+        Expr::Binary { op, lhs, rhs } if matches!(op, BinaryOp::Add | BinaryOp::Sub) => {
+            (*op, lhs.as_ref(), rhs.as_ref())
+        }
+        _ => return None,
+    };
+    // `n + &a[i]` is an address too; `n - &a[i]` is not.
+    let (base_expr, disp) = match (
+        resolve_static_lvalue(strip_addr_of(lhs), tctx, globals),
+        eval_const_expr_i64(rhs),
+    ) {
+        (Some(_), Some(disp)) => (lhs, disp),
+        _ => {
+            if op == BinaryOp::Sub {
+                return None;
+            }
+            match (
+                eval_const_expr_i64(lhs),
+                resolve_static_lvalue(strip_addr_of(rhs), tctx, globals),
+            ) {
+                (Some(disp), Some(_)) => (rhs, disp),
+                _ => return None,
+            }
+        }
+    };
+    let (root, byte_off, leaf_ty) = resolve_static_lvalue(strip_addr_of(base_expr), tctx, globals)?;
+    // The displacement counts elements of what the base *points at*,
+    // which is not the lvalue the chain reached: an array name decays to
+    // its element, and a cast says so outright.  Taking the chain's leaf
+    // scaled `arr + 2` by the whole array and `(char *)arr + 8` by an
+    // int.
+    let pointee = match base_expr {
+        Expr::AddrOf(_) => leaf_ty,
+        other => match static_expr_type(other, tctx, globals)
+            .as_ref()
+            .map(|t| strip_type(t, tctx))
+        {
+            Some(crate::types::Type::Pointer(inner)) => (**inner).clone(),
+            Some(crate::types::Type::Array(elem, _)) => (**elem).clone(),
+            _ => leaf_ty,
+        },
+    };
+    let stride = i64::from(crate::types::size_bytes_ctx(&pointee, tctx).max(1));
+    let signed = if op == BinaryOp::Sub { -disp } else { disp };
+    let off = i64::from(byte_off).checked_add(signed.checked_mul(stride)?)?;
+    if off < 0 {
+        return None;
+    }
+    Some((root, u32::try_from(off).ok()?))
+}
+
+/// A pointer difference between two addresses in the same object.
+///
+/// Neither address is known until link time, but the base cancels, so
+/// `&arr[5] - &arr[1]` is a constant expression -- C99 6.5.6p9, and
+/// both gcc and cc21k fold it.  `eval_const_expr` subtracts the two
+/// sides as integers and neither side resolves, so the initializer was
+/// refused.  Roots that differ stay refused: that difference is not
+/// constant, and both references reject it too.
+fn const_pointer_difference(
+    lhs: &Expr,
+    rhs: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+    globals: &HashMap<String, crate::types::Type>,
+) -> Option<i64> {
+    let (lroot, loff, lty) = resolve_static_lvalue(strip_addr_of(lhs), tctx, globals)?;
+    let (rroot, roff, _) = resolve_static_lvalue(strip_addr_of(rhs), tctx, globals)?;
+    if lroot != rroot {
+        return None;
+    }
+    let elem = crate::types::size_bytes_ctx(&lty, tctx).max(1);
+    Some((i64::from(loff) - i64::from(roff)) / i64::from(elem))
+}
+
+/// Peel `&x` and any casts, leaving the lvalue an address refers to.
+/// A bare array name is already that address.
+fn strip_addr_of(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::AddrOf(inner) => strip_addr_of(inner),
+        Expr::Cast(_, inner) => strip_addr_of(inner),
+        other => other,
+    }
+}
+
 fn eval_init_word(
     expr: &Expr,
     tctx: &dyn crate::types::TypeCtx,
@@ -3447,6 +3691,99 @@ fn eval_init_word(
             None => eval_init_word(inner, tctx, ictx),
         },
         Expr::Cast(_, inner) => eval_init_word(inner, tctx, ictx),
+        Expr::Binary { .. }
+            if const_address_plus_offset(expr, tctx, ictx.global_types).is_none()
+                && const_literal_plus_offset(expr, tctx).is_some() =>
+        {
+            let (literal, disp) = const_literal_plus_offset(expr, tctx)
+                .expect("guarded by the match arm above");
+            let (root, elem_bytes) = match literal {
+                Expr::StringLit(text) => {
+                    let name = format!(".strinit{}", *ictx.complit_counter);
+                    *ictx.complit_counter += 1;
+                    let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
+                    bytes.push(0);
+                    ictx.extra_data.push(DataEntry {
+                        name: name.clone(),
+                        values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
+                        interior: Vec::new(),
+                        is_static: true,
+                    });
+                    (name, 1i64)
+                }
+                Expr::WideStringLit(chars) => {
+                    let name = format!(".wstrinit{}", *ictx.complit_counter);
+                    *ictx.complit_counter += 1;
+                    let mut values: Vec<InitWord> =
+                        chars.iter().map(|c| InitWord::Num(*c)).collect();
+                    values.push(InitWord::Num(0));
+                    ictx.extra_data.push(DataEntry {
+                        name: name.clone(),
+                        values,
+                        interior: Vec::new(),
+                        is_static: true,
+                    });
+                    (name, 4i64)
+                }
+                _ => unreachable!("guarded by const_literal_plus_offset"),
+            };
+            let byte_off = disp.checked_mul(elem_bytes).ok_or_else(|| {
+                Error::NotImplemented(
+                    "a literal address past what an interior label can say".to_string(),
+                )
+            })?;
+            if byte_off < 0 {
+                return Err(Error::NotImplemented(
+                    "a literal address before the start of the string".to_string(),
+                ));
+            }
+            let byte_off = u32::try_from(byte_off).map_err(|_| Error::NotImplemented(
+                "a literal address past what an interior label can say".to_string(),
+            ))?;
+            let word_offset = (byte_off / 4) as usize;
+            let byte_in_word = byte_off % 4;
+            let label = if byte_in_word == 0 {
+                format!(".addrof_{root}_{word_offset}")
+            } else {
+                format!(".addrof_{root}_b{byte_off}")
+            };
+            ictx.interior_reqs.push(InteriorReq {
+                target_global: root,
+                word_offset,
+                byte_in_word,
+                label: label.clone(),
+            });
+            Ok(InitWord::Sym(label))
+        }
+        Expr::Binary { .. }
+            if const_address_plus_offset(expr, tctx, ictx.global_types).is_some() =>
+        {
+            let (root, byte_off) = const_address_plus_offset(expr, tctx, ictx.global_types)
+                .expect("guarded by the match arm above");
+            let word_offset = (byte_off / 4) as usize;
+            let byte_in_word = byte_off % 4;
+            let label = if byte_in_word == 0 {
+                format!(".addrof_{root}_{word_offset}")
+            } else {
+                format!(".addrof_{root}_b{byte_off}")
+            };
+            ictx.interior_reqs.push(InteriorReq {
+                target_global: root,
+                word_offset,
+                byte_in_word,
+                label: label.clone(),
+            });
+            Ok(InitWord::Sym(label))
+        }
+        Expr::Binary {
+            op: BinaryOp::Sub,
+            lhs,
+            rhs,
+        } if const_pointer_difference(lhs, rhs, tctx, ictx.global_types).is_some() => {
+            let diff = const_pointer_difference(lhs, rhs, tctx, ictx.global_types)
+                .expect("guarded by the match arm above");
+            Ok(InitWord::Num(diff as i32 as u32))
+        }
         _ => Ok(InitWord::Num(eval_const_expr(expr, tctx)? as u32)),
     }
 }
@@ -7569,6 +7906,172 @@ mod tests {
             "expected the alias and both designated words to name it, got:\n{}",
             m.text
         );
+    }
+
+    /// A designated leaf that is a wide literal needs its own object
+    /// too: the positional path builds one, and the designated path
+    /// used to refuse the initializer outright.
+    #[test]
+    fn a_designated_wide_literal_leaf_gets_its_own_object() {
+        let src = "struct H { int tag; const unsigned int *w; };
+                   static struct H h = { .w = L\"ef\", .tag = 2 };
+                   int main(void) { return (int)h.w[0]; }";
+        let unit = parse::parse(src).expect("parse designated wide literal");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for a designated wide literal");
+        assert!(
+            m.text.contains(".wstrinit"),
+            "expected a materialised wide literal, got:\n{}",
+            m.text
+        );
+    }
+
+    /// `&arr[5] - &arr[1]` is a constant expression: neither address is
+    /// known until link time but the base cancels.  A difference across
+    /// two different objects is not, and stays refused.
+    #[test]
+    fn a_same_object_pointer_difference_folds() {
+        let src = "static int arr[8] = { 0 };
+                   static char buf[8] = { 0 };
+                   static int d_int = (int)(&arr[5] - &arr[1]);
+                   static int d_decay = (int)(&arr[3] - arr);
+                   static int d_char = (int)(&buf[6] - &buf[2]);
+                   int main(void) { return d_int + d_decay + d_char; }";
+        let unit = parse::parse(src).expect("parse pointer differences");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for pointer differences");
+        for want in [
+            ".VAR d_int. = 0x00000004;",
+            ".VAR d_decay. = 0x00000003;",
+            ".VAR d_char. = 0x00000004;",
+        ] {
+            assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
+        }
+
+        let src = "static int a1[4] = { 0 };
+                   static int a2[4] = { 0 };
+                   static int d = (int)(&a1[2] - &a2[1]);
+                   int main(void) { return d; }";
+        let unit = parse::parse(src).expect("parse cross-object difference");
+        assert!(
+            emit_module(&unit, 8).is_err(),
+            "a difference across two objects is not a constant expression"
+        );
+    }
+
+    /// `arr + 2`, `&arr[3] - 1`, `&s.a + 1` and `buf + 5` are address
+    /// constants: a root object and a byte offset, which is what an
+    /// interior label already expresses.
+    #[test]
+    fn an_address_with_a_constant_displacement_folds() {
+        let src = "struct S { int a; int b; };
+                   static int arr[4] = { 1, 2, 3, 4 };
+                   static char buf[8] = { 0 };
+                   static struct S s = { 5, 6 };
+                   static int *p1 = arr + 2;
+                   static int *p2 = &arr[3] - 1;
+                   static int *p3 = &s.a + 1;
+                   static char *p4 = buf + 5;
+                   int main(void) { return *p1 + *p2 + *p3 + (int)*p4; }";
+        let unit = parse::parse(src).expect("parse address displacements");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for address displacements");
+        for want in [
+            ".VAR p1. = .addrof_arr_2.;",
+            ".VAR p2. = .addrof_arr_2.;",
+            ".VAR p3. = .addrof_s_1.;",
+            ".VAR p4. = .addrof_buf_b5.;",
+        ] {
+            assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
+        }
+    }
+
+    /// A designated leaf may be an address with a displacement; the
+    /// designated path reaches `eval_init_word` only through
+    /// `is_address_constant`, so the predicate has to know that shape.
+    #[test]
+    fn a_designated_address_displacement_folds() {
+        let src = "struct Inner { int t; int *p; };
+                   struct Outer { int a; struct Inner in; };
+                   struct H { int tag; int *p; };
+                   static int arr[4] = { 1, 2, 3, 4 };
+                   static struct H h = { .p = arr + 2, .tag = 7 };
+                   static int *tbl[2] = { [1] = &arr[1] + 1 };
+                   static struct Outer o = { .in.p = arr + 3, .a = 2 };
+                   int main(void) { return *h.p + *tbl[1] + *o.in.p; }";
+        let unit = parse::parse(src).expect("parse designated displacements");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for designated displacements");
+        for want in [".addrof_arr_2.", ".addrof_arr_3."] {
+            assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
+        }
+    }
+
+    /// `"hello" + 2` is an address constant.  The literal has no name
+    /// until it is materialised, so the address-plus-offset resolver
+    /// cannot see it; it needs its own object and an interior label,
+    /// the way `&"hello"[2]` already gets one.
+    #[test]
+    fn a_literal_with_a_displacement_folds() {
+        let src = "struct H { int tag; const char *s; };
+                   static const char *p = \"hello\" + 2;
+                   static struct H h = { .s = \"world\" + 1, .tag = 1 };
+                   int main(void) { return (int)p[0] + (int)h.s[0]; }";
+        let unit = parse::parse(src).expect("parse literal displacements");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for literal displacements");
+        for want in [
+            ".VAR p. = .addrof_.strinit0_b2.;",
+            ".SET .addrof_.strinit0_b2. = .strinit0. + 2;",
+            ".addrof_.strinit1_b1.",
+            ".SET .addrof_.strinit1_b1. = .strinit1. + 1;",
+        ] {
+            assert!(
+                m.text.contains(want),
+                "expected {want} in asm, got:\n{}",
+                m.text
+            );
+        }
+    }
+
+    /// A designated member may be a pointer difference.  It is an
+    /// integer, so the address predicate says no, but the byte packer
+    /// cannot compute it either -- the leaf has to reach the evaluator
+    /// that knows both addresses share a root.
+    #[test]
+    fn a_designated_pointer_difference_folds() {
+        let src = "static int arr[8] = { 0 };
+                   struct M { int diff; int pad; };
+                   static struct M m = { .diff = (int)(&arr[6] - &arr[2]), .pad = 1 };
+                   int main(void) { return m.diff + m.pad; }";
+        let unit = parse::parse(src).expect("parse designated pointer difference");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for a designated pointer difference");
+        assert!(
+            m.text.contains(".VAR m. = 0x00000004;"),
+            "expected the difference folded to 4, got:\n{}",
+            m.text
+        );
+    }
+
+    /// A pointer into a zero-filled global needs its interior label
+    /// defined where that global is emitted.  The label-planting loop
+    /// only reaches entries carrying initialisers, so `&small[2]` on an
+    /// uninitialised array emitted a reference nothing declared and the
+    /// link failed on it.
+    #[test]
+    fn an_interior_label_into_a_zero_filled_global_is_defined() {
+        let src = "static int small[4];
+                   static char bytes[8];
+                   static int *p = &small[2];
+                   static char *cp = bytes + 5;
+                   int main(void) { return *p + (int)*cp; }";
+        let unit = parse::parse(src).expect("parse pointers into zero-filled globals");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for zero-filled targets");
+        for label in [".addrof_small_2.", ".addrof_bytes_b5."] {
+            let defined = m
+                .text
+                .lines()
+                .any(|l| {
+                    let l = l.trim_start();
+                    (l.starts_with(".VAR") || l.starts_with(".SET")) && l.contains(label)
+                });
+            assert!(defined, "expected {label} defined, got:\n{}", m.text);
+        }
     }
 
     #[test]

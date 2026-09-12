@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @expect 0x3cd */
+/* @exp_ticks 0x200 */
+
+static int small[4];
+static char bytes[8];
+
+static int *p = &small[2];
+static int *q = small + 3;
+static char *cp = bytes + 5;
+
+int test_main(void)
+{
+   small[2] = 9;
+   small[3] = 7;
+   bytes[5] = 3;
+   return *p * 100 + *q * 10 + (int)*cp;
+}

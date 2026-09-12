@@ -76,3 +76,42 @@ It is a refusal, not a wrong answer: the program does not build, and
 nothing silently reads a mangled pointer.  Two sites refuse it -- the
 designated path says "an address needs a whole word" and the
 positional one "non-constant initializer at sub-word offset".
+
+## an address before the start of an object
+
+`static int *p = arr - 1;` points one element before `arr`.  gcc and
+cc21k both fold it; selcc refuses with "address in a constant
+initializer that selcc cannot resolve".
+
+An interior label is a root plus a byte offset, and the offset is
+unsigned -- `.addrof_arr_b<n>` cannot say "four bytes before arr".
+Emitting one would need a signed addend the assembler and linker do not
+carry today, so the initializer path refuses rather than planting a
+label that means something else.
+
+C99 6.5.6p8 makes an address before the start of an object undefined,
+so nothing correct depends on it; measured 2026-09-12 alongside the
+address-plus-offset work, where every in-range form -- `arr + 2`,
+`2 + arr`, `&arr[3] - 1`, `&arr[1] + 2`, `&s.a + 1`, `(char *)arr + 8`,
+`buf + 5`, and an enum-constant displacement -- folds and agrees with
+both references on the board.
+
+## an interior pointer into an extern object
+
+`extern int ext[4]; static int *p = &ext[2];` is ordinary C: gcc and
+cc21k both compile and link it.  selcc refuses it, saying the pointer
+needs an addend against an extern symbol.
+
+An interior address is emitted as an alias -- `.SET .addrof_ext_2. =
+ext. + 8;` -- and the assembler can only write that against a symbol
+the same object defines.  Measured 2026-09-12 by hand-assembling that
+exact alias and linking it against a second object that *does* define
+`ext`: seld still reports `unresolved symbol: .addrof_ext_2.`, so the
+addend never reaches the link.  Carrying it needs a relocation form
+selas and seld do not have.
+
+A pointer into an object this unit defines is unaffected, initialised
+or zero-filled alike, and that is the common case; only a pointer into
+another unit's object is refused.  It is a refusal, not a wrong
+answer, and until today it was an `unresolved symbol` at link time
+with nothing naming the cause.
