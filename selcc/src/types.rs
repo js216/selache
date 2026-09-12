@@ -385,9 +385,14 @@ pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
 /// overrides the outer cap (via the recursive `size_bytes_ctx`/
 /// `alignment_ctx` calls, which destructure the inner `packed` field
 /// themselves); otherwise the outer `pack` falls through.
+/// A bitfield sits at the next free bit after the member before it, and
+/// moves on only when it would cross a storage unit of its own base type
+/// (the rule cc21k follows: `struct { unsigned char m0; unsigned int m1:8; }`
+/// is four bytes with m1 in byte 1, not eight with m1 in byte 4).
 pub fn struct_size_bytes_ctx(fields: &[(String, Type)], pack: u8, ctx: &dyn TypeCtx) -> u32 {
-    let mut offset: u32 = 0;
-    let mut bit_offset: u32 = 0;
+    // Bits from the start of the struct, so a unit boundary is a multiple
+    // of the base type's width and needs no separate running count.
+    let mut bitpos: u32 = 0;
     let mut max_align: u32 = 1;
     let cap = |a: u32| -> u32 {
         if pack > 0 {
@@ -399,50 +404,40 @@ pub fn struct_size_bytes_ctx(fields: &[(String, Type)], pack: u8, ctx: &dyn Type
 
     for (_, ty) in fields {
         if let Type::Bitfield(base, width) = ty {
-            let storage_bits = size_bytes_ctx(base, ctx) * 8;
+            let storage_bits = (size_bytes_ctx(base, ctx) * 8).max(1);
             let w = *width as u32;
+
             if w == 0 {
-                if bit_offset > 0 {
-                    offset += bit_offset.div_ceil(8);
-                    bit_offset = 0;
-                }
+                bitpos = align_up(bitpos, storage_bits);
+            } else {
                 let align = cap(alignment_ctx(base, ctx));
-                offset = align_up(offset, align);
-            } else if bit_offset + w > storage_bits {
-                offset += bit_offset.div_ceil(8);
-                let align = cap(alignment_ctx(base, ctx));
-                offset = align_up(offset, align);
+
                 if align > max_align {
                     max_align = align;
                 }
-                bit_offset = w;
-            } else {
-                if bit_offset == 0 {
-                    let align = cap(alignment_ctx(base, ctx));
-                    offset = align_up(offset, align);
-                    if align > max_align {
-                        max_align = align;
-                    }
+
+                // A pack packs: cc21k runs the bits straight on across
+                // what would otherwise be a unit boundary, and warns that
+                // this is its own choice rather than gcc's.
+                if pack == 0 && (bitpos % storage_bits) + w > storage_bits {
+                    bitpos = align_up(bitpos, storage_bits);
                 }
-                bit_offset += w;
+
+                bitpos += w;
             }
         } else {
-            if bit_offset > 0 {
-                offset += bit_offset.div_ceil(8);
-                bit_offset = 0;
-            }
             let align = cap(alignment_ctx(ty, ctx));
-            offset = align_up(offset, align);
+
             if align > max_align {
                 max_align = align;
             }
-            offset += size_bytes_ctx(ty, ctx);
+
+            let off = align_up(bitpos.div_ceil(8), align);
+
+            bitpos = (off + size_bytes_ctx(ty, ctx)) * 8;
         }
     }
-    if bit_offset > 0 {
-        offset += bit_offset.div_ceil(8);
-    }
-    align_up(offset, max_align)
+    align_up(bitpos.div_ceil(8), max_align)
 }
 
 /// ctx-aware version of `struct_field_layout`. Uses `size_bytes_ctx` /
@@ -460,8 +455,10 @@ pub fn struct_field_layout_ctx(
     pack: u8,
     ctx: &dyn TypeCtx,
 ) -> Option<(u32, Option<u32>, Option<u8>)> {
-    let mut offset: u32 = 0;
-    let mut bit_offset: u32 = 0;
+    // The same walk as `struct_size_bytes_ctx`, reporting where a field
+    // landed: the byte its storage unit starts at, and the bit within
+    // that unit, which is what the initializer emitter expects.
+    let mut bitpos: u32 = 0;
     let cap = |a: u32| -> u32 {
         if pack > 0 {
             a.min(pack as u32)
@@ -472,43 +469,34 @@ pub fn struct_field_layout_ctx(
 
     for (name, ty) in fields {
         if let Type::Bitfield(base, width) = ty {
-            let storage_bits = size_bytes_ctx(base, ctx) * 8;
+            let storage_bits = (size_bytes_ctx(base, ctx) * 8).max(1);
             let w = *width as u32;
+
             if w == 0 {
-                if bit_offset > 0 {
-                    offset += bit_offset.div_ceil(8);
-                    bit_offset = 0;
-                }
-                let align = cap(alignment_ctx(base, ctx));
-                offset = align_up(offset, align);
+                bitpos = align_up(bitpos, storage_bits);
+
                 if name == target {
-                    return Some((offset, Some(0), Some(*width)));
+                    return Some((bitpos / 8, Some(0), Some(*width)));
                 }
-            } else if bit_offset + w > storage_bits {
-                offset += bit_offset.div_ceil(8);
-                let align = cap(alignment_ctx(base, ctx));
-                offset = align_up(offset, align);
-                if name == target {
-                    return Some((offset, Some(0), Some(*width)));
-                }
-                bit_offset = w;
             } else {
-                if bit_offset == 0 {
-                    let align = cap(alignment_ctx(base, ctx));
-                    offset = align_up(offset, align);
+                if pack == 0 && (bitpos % storage_bits) + w > storage_bits {
+                    bitpos = align_up(bitpos, storage_bits);
                 }
+
                 if name == target {
-                    return Some((offset, Some(bit_offset), Some(*width)));
+                    let within = bitpos % storage_bits;
+
+                    return Some(((bitpos - within) / 8, Some(within), Some(*width)));
                 }
-                bit_offset += w;
+
+                bitpos += w;
             }
         } else {
-            if bit_offset > 0 {
-                offset += bit_offset.div_ceil(8);
-                bit_offset = 0;
-            }
             let align = cap(alignment_ctx(ty, ctx));
-            offset = align_up(offset, align);
+            let offset = align_up(bitpos.div_ceil(8), align);
+
+            bitpos = (offset + size_bytes_ctx(ty, ctx)) * 8;
+
             if name == target {
                 return Some((offset, None, None));
             }
@@ -541,7 +529,6 @@ pub fn struct_field_layout_ctx(
                     _ => {}
                 }
             }
-            offset += size_bytes_ctx(ty, ctx);
         }
     }
     None
@@ -550,62 +537,9 @@ pub fn struct_field_layout_ctx(
 /// Compute the size in bytes of a struct, accounting for bitfield packing
 /// and natural alignment padding (C99 6.7.2.1).
 fn struct_size_bytes(fields: &[(String, Type)]) -> u32 {
-    let mut offset: u32 = 0;
-    let mut bit_offset: u32 = 0; // bits used within current storage unit
-    let mut max_align: u32 = 1;
-
-    for (_, ty) in fields {
-        if let Type::Bitfield(base, width) = ty {
-            let storage_bits = base.size_bytes() * 8;
-            let w = *width as u32;
-            if w == 0 {
-                // Zero-width bitfield: flush to next storage unit boundary.
-                if bit_offset > 0 {
-                    offset += bit_offset.div_ceil(8);
-                    bit_offset = 0;
-                }
-                let align = base.alignment();
-                offset = align_up(offset, align);
-            } else if bit_offset + w > storage_bits {
-                // Would overflow current storage unit: start a new one.
-                offset += bit_offset.div_ceil(8);
-                let align = base.alignment();
-                offset = align_up(offset, align);
-                if align > max_align {
-                    max_align = align;
-                }
-                bit_offset = w;
-            } else {
-                // Fits in current storage unit.
-                if bit_offset == 0 {
-                    let align = base.alignment();
-                    offset = align_up(offset, align);
-                    if align > max_align {
-                        max_align = align;
-                    }
-                }
-                bit_offset += w;
-            }
-        } else {
-            // Non-bitfield: flush any pending bitfield bits.
-            if bit_offset > 0 {
-                offset += bit_offset.div_ceil(8);
-                bit_offset = 0;
-            }
-            let align = ty.alignment();
-            offset = align_up(offset, align);
-            if align > max_align {
-                max_align = align;
-            }
-            offset += ty.size_bytes();
-        }
-    }
-    // Flush trailing bitfield bits.
-    if bit_offset > 0 {
-        offset += bit_offset.div_ceil(8);
-    }
-    // Round up to struct alignment.
-    align_up(offset, max_align)
+    // One walk, one rule: the ctx version with nothing to resolve.  Two
+    // copies of the bitfield arithmetic is how they came to disagree.
+    struct_size_bytes_ctx(fields, 0, &NullCtx)
 }
 
 /// Compute the byte offset and optional bit-offset of a named field in a struct.
@@ -615,71 +549,7 @@ pub fn struct_field_layout(
     fields: &[(String, Type)],
     target: &str,
 ) -> Option<(u32, Option<u32>, Option<u8>)> {
-    let mut offset: u32 = 0;
-    let mut bit_offset: u32 = 0;
-
-    for (name, ty) in fields {
-        if let Type::Bitfield(base, width) = ty {
-            let storage_bits = base.size_bytes() * 8;
-            let w = *width as u32;
-            if w == 0 {
-                if bit_offset > 0 {
-                    offset += bit_offset.div_ceil(8);
-                    bit_offset = 0;
-                }
-                let align = base.alignment();
-                offset = align_up(offset, align);
-                if name == target {
-                    return Some((offset, Some(0), Some(*width)));
-                }
-            } else if bit_offset + w > storage_bits {
-                offset += bit_offset.div_ceil(8);
-                let align = base.alignment();
-                offset = align_up(offset, align);
-                if name == target {
-                    return Some((offset, Some(0), Some(*width)));
-                }
-                bit_offset = w;
-            } else {
-                if bit_offset == 0 {
-                    let align = base.alignment();
-                    offset = align_up(offset, align);
-                }
-                if name == target {
-                    return Some((offset, Some(bit_offset), Some(*width)));
-                }
-                bit_offset += w;
-            }
-        } else {
-            if bit_offset > 0 {
-                offset += bit_offset.div_ceil(8);
-                bit_offset = 0;
-            }
-            let align = ty.alignment();
-            offset = align_up(offset, align);
-            if name == target {
-                return Some((offset, None, None));
-            }
-            // Search inside anonymous struct/union members.
-            if name.starts_with("__anon") {
-                match ty {
-                    Type::Struct { fields: inner, .. } => {
-                        if let Some((nested_off, bo, bw)) = struct_field_layout(inner, target) {
-                            return Some((offset + nested_off, bo, bw));
-                        }
-                    }
-                    Type::Union { fields: inner, .. } => {
-                        if let Some((nested_off, bo, bw)) = struct_field_layout(inner, target) {
-                            return Some((offset + nested_off, bo, bw));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            offset += ty.size_bytes();
-        }
-    }
-    None
+    struct_field_layout_ctx(fields, target, 0, &NullCtx)
 }
 
 /// Round `val` up to the next multiple of `align`.
@@ -1206,6 +1076,50 @@ mod tests {
         assert_eq!(off, 0);
         assert_eq!(bit, Some(3));
         assert_eq!(width, Some(5));
+    }
+
+    /// Measured against cc21k, which is the ABI selcc has to match.
+    #[test]
+    fn bitfield_follows_a_plain_member() {
+        let u = |t: Type| Type::Unsigned(Box::new(t));
+        let bf = |t: Type, w: u8| Type::Bitfield(Box::new(t), w);
+
+        // struct A { unsigned char m0; unsigned int m1:8; } -- four bytes,
+        // m1 in byte 1.  Aligning the unit up to the base type would make
+        // it eight with m1 in byte 4.
+        let a = vec![
+            ("m0".into(), u(Type::Char)),
+            ("m1".into(), bf(u(Type::Int), 8)),
+        ];
+        assert_eq!(struct_size_bytes(&a), 4);
+        assert_eq!(struct_field_layout(&a, "m1"), Some((0, Some(8), Some(8))));
+
+        // struct D { char m1; unsigned int m2:1; char m3; } -- m3 follows
+        // the part-used byte, at 2.
+        let d = vec![
+            ("m1".into(), Type::Char),
+            ("m2".into(), bf(u(Type::Int), 1)),
+            ("m3".into(), Type::Char),
+        ];
+        assert_eq!(struct_size_bytes(&d), 4);
+        assert_eq!(struct_field_layout(&d, "m3"), Some((2, None, None)));
+
+        // A bitfield that would cross its unit still moves on: struct E
+        // { unsigned char m0; unsigned int m1:28; } is eight bytes.
+        let e = vec![
+            ("m0".into(), u(Type::Char)),
+            ("m1".into(), bf(u(Type::Int), 28)),
+        ];
+        assert_eq!(struct_size_bytes(&e), 8);
+
+        // struct G { unsigned char m0; unsigned char m1:4; unsigned char
+        // m2:6; } -- three bytes: m2 crosses byte 1, so it takes byte 2.
+        let g = vec![
+            ("m0".into(), u(Type::Char)),
+            ("m1".into(), bf(u(Type::Char), 4)),
+            ("m2".into(), bf(u(Type::Char), 6)),
+        ];
+        assert_eq!(struct_size_bytes(&g), 3);
     }
 
     #[test]

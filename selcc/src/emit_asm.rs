@@ -7412,9 +7412,12 @@ mod tests {
             },
         )
         .expect("compile csmith-style aggregate after zero-width bitfield");
+        // The words cc21k lays this out as: B7 26 12 00, 04 00 00 00,
+        // 1E D1 7A FA, 08 41 D3 D8.  f2 takes the ten bits after the two
+        // chars rather than starting a fresh word of its own.
         assert!(
-            asm.contains(".VAR g. = 0x000026B7;")
-                && asm.contains(".VAR = 0x00040012;")
+            asm.contains(".VAR g. = 0x001226B7;")
+                && asm.contains(".VAR = 0x00000004;")
                 && asm.contains(".VAR = 0xFA7AD11E;")
                 && asm.contains(".VAR = 0xD8D34108;"),
             "expected following aggregate to emit as full words, got:\n{}",
