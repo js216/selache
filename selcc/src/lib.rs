@@ -27062,6 +27062,24 @@ mod tests {
     }
 
     #[test]
+    fn pointer_difference_is_an_integer_not_a_pointer() {
+        let src = "struct P { int x, y; };
+                   static struct P pts[2] = {{1,2},{3,4}};
+                   int test_main(void) {
+                       struct P *a = &pts[1], *b = &pts[0];
+                       return (int)((a - b) + a->x);
+                   }";
+        let asm = crate::compile_to_asm(src, "pointer-difference-type.c", &Default::default())
+            .expect("compile pointer difference");
+        assert!(
+            !asm.contains("LSHIFT"),
+            "a pointer difference is an integer, so the addition after it \
+             must not scale by the element size:\n{}",
+            asm
+        );
+    }
+
+    #[test]
     fn declines_narrow_pointer_view_of_wider_array() {
         let src = "static unsigned short h[2] = {0xAABB, 0xCCDD};
                    int test_main(void) {

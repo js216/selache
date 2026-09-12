@@ -3754,6 +3754,17 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             };
             let lt = lt.map(decay);
             let rt = rt.map(decay);
+            // C99 6.5.6p9: subtracting two pointers yields a ptrdiff_t,
+            // an integer -- not a pointer.  Reporting the pointer type here
+            // made the pointer-arithmetic scaling below treat a following
+            // `+ n` as pointer + integer, so `(a - b) * 100 + a->x` added
+            // `a->x * sizeof(*a)` instead of `a->x`.
+            if matches!(op, BinaryOp::Sub)
+                && lt.as_ref().is_some_and(Type::is_pointer)
+                && rt.as_ref().is_some_and(Type::is_pointer)
+            {
+                return Some(Type::Int);
+            }
             // Complex operations: if either operand is complex, result is complex.
             match (&lt, &rt) {
                 (Some(Type::Complex(e)), _) | (_, Some(Type::Complex(e))) => {
