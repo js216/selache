@@ -49,6 +49,59 @@ is a sound oracle only for values of 24 or fewer significant bits -- a
 generated float-conversion corpus disagreed on 184 of 250 cases for this
 reason alone.
 
+## a comma-declared local read from a stack slot nothing wrote
+
+`cctest_comma_decl_chain.c`.  `int a = si, b = a + 1; return a * 10 + b;`
+returns garbage: measured on the board, the eight-variable form gives
+0x580043 where gcc says 0x25.  Nothing to do with floats -- that is only
+where it was first noticed, because eight live floats were the first
+thing that made a later read go to memory.
+
+Lowering emits *nothing at all* for the first declarator and registers
+it as `Stack(0)` anyway.  The initializer is re-materialised inside the
+next declarator instead, and any later read goes to the slot, which
+nothing ever wrote:
+
+    0  ReadGlobal(0, "si")   <- a's initializer, lowered inside b
+    1  LoadImm(1, 1)
+    2  Add(2, 0, 1)          <- b = a + 1, uses the value directly
+    3  Store(2, 0, 1)        <- b stored
+    4  Load(3, 0, 0)         <- a, read from a slot never stored
+
+Written as two statements -- `int a = si; int b = a + 1;` -- it is
+correct, with a matching `Store`/`Load` pair for each.  It is the single
+declaration with several declarators (C99 6.7/5) that goes wrong.
+
+It is in the lowering, not the IR optimizer: the store is absent with
+`SELCC_SKIP_IR_PASSES` naming every pass.  The deferral appears to fire
+when at most one later declarator in the same declaration reads the
+name -- `int a = si, b = a + 1, c = a + 2;` stores `a` normally -- but
+that condition ignores every read after the declaration, which is where
+the slot load comes from.
+
+Found 2026-09-12.  csmith declares each variable separately, which is
+why 2676 corpus cases never reached it.
+
+## a variable-length array whose inner dimension is also variable
+
+`int a[n][m]` with both bounds known only at run time is refused:
+"the row stride is not recorded".  `int a[n][4]` is unaffected -- a
+fixed inner dimension carries its own size -- and so is `int a[n]`.
+
+`parse_array_dimensions` folds every run-time dimension into one product
+expression and keeps only that, so `m` is nowhere by the time lowering
+runs.  `vla_dims` holds `n * m`, which is the element count `sizeof(a)`
+needs and not the row stride `a[i]` needs;
+`scale_index_for_base` used it for the stride, so measured on the board
+`&a[1][0] - &a[0][0]` came back 36 where it is 12 -- the size of the
+whole object -- and `sizeof(a[0])` came back 0.  Writing across such an
+array crashed the DSP.
+
+Carrying it needs the parser to keep the dimensions separately rather
+than their product, which is an AST change: `vla_dim: Option<Expr>`
+becomes a list, and every consumer of it follows.  Until then it is a
+refusal, not a wrong answer.
+
 ## an address before the start of an object
 
 `static int *p = arr - 1;` points one element before `arr`.  gcc and

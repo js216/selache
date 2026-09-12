@@ -1662,6 +1662,24 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 });
             } else if let Some(dim_expr) = vla_dim {
                 // VLA: runtime stack allocation.
+                // The parser folds every run-time dimension into one
+                // product, so a second dynamic dimension's length is not
+                // recorded anywhere: `vla_dims` holds n * m, which is the
+                // element count `sizeof` wants and not the row stride
+                // `a[i]` wants.  `scale_index_for_base` used it as the
+                // stride, so `&a[1][0] - &a[0][0]` came out the size of
+                // the whole object -- 36 where it is 12 -- and
+                // `sizeof(a[0])` came out 0.  Refuse it rather than
+                // address it wrongly; a fixed inner dimension carries its
+                // own size and is unaffected.
+                if type_has_unsized_array(&resolve_type(ty, ctx)) {
+                    return Err(Error::Compile {
+                        msg: format!(
+                            "{name}: a variable-length array whose inner dimension is also \
+                             variable is not supported; the row stride is not recorded"
+                        ),
+                    });
+                }
                 // Evaluate the dimension expression to get element count.
                 let count_vreg = lower_expr(ctx, dim_expr)?;
 
@@ -2163,6 +2181,23 @@ fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
             expr_type(expr, ctx).is_some_and(|ty| ty.is_volatile())
         }
         _ => false,
+    }
+}
+
+/// Does this array type have a dimension below its outermost whose
+/// length is not recorded?  That is the shape of `int a[n][m]` once the
+/// parser has folded its run-time dimensions into a single product.
+fn type_has_unsized_array(ty: &Type) -> bool {
+    let mut cur = match ty {
+        Type::Array(elem, _) => elem.as_ref(),
+        _ => return false,
+    };
+    loop {
+        match cur {
+            Type::Array(_, None) => return true,
+            Type::Array(inner, Some(_)) => cur = inner,
+            _ => return false,
+        }
     }
 }
 
