@@ -1465,7 +1465,14 @@ fn emit_var_bytes(
             // label needs an owner to alias against. Synthesize an
             // anonymous slot owner so the linker has a symbol-table
             // entry whose value is the byte address of this word.
-            let synthetic = format!(".__subword_owner_{idx}");
+            // The name has to carry the entry it belongs to: `idx` is
+            // the word's index *within this entry*, so two globals that
+            // both need an owner for the same word number claimed the
+            // same symbol.  The second definition then took the name,
+            // every `.addrof_..._b<n>` alias of the first resolved into
+            // the second's storage, and a store through such a pointer
+            // silently landed in the wrong object.
+            let synthetic = format!(".__subword_owner_{}_{idx}", sym.trim_end_matches('.'));
             let owner_sym = with_abi_suffix(&synthetic);
             let _ = writeln!(out, ".VAR {owner_sym} = {v};");
             owner = Some(owner_sym);
@@ -7423,6 +7430,36 @@ mod tests {
             .expect("parse decaying inits");
         let m = emit_module(&unit, 8).expect("array and function names still decay");
         assert!(m.text.contains(".VAR p. = arr.;"), "got:\n{}", m.text);
+    }
+
+    /// Two globals that each need a synthesized owner for the same
+    /// word number must not claim the same symbol: the duplicate
+    /// definition made `&a.f2` and `&b.f2` resolve to one object.
+    #[test]
+    fn synthesized_slot_owners_are_unique_across_globals() {
+        let src = "struct S { unsigned long long f0; short f1; unsigned short f2; };
+                   static struct S a = { 1, 2, 3 };
+                   static struct S b = { 4, 5, 6 };
+                   static unsigned short *pa = &a.f2;
+                   static unsigned short *pb = &b.f2;
+                   int main(void) { return (int)(*pa + *pb); }";
+        let unit = parse::parse(src).expect("parse interior pointers");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for interior pointers");
+        let defs: Vec<&str> = m
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with(".VAR") && l.contains("__subword_owner"))
+            .collect();
+        assert!(defs.len() >= 2, "expected two synthesized owners, got: {defs:?}");
+        let mut names: Vec<&str> = defs
+            .iter()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect();
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total, "duplicate slot owner symbols: {defs:?}");
     }
 
     #[test]
