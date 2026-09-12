@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @expect 0x51f */
+/* @exp_ticks 0x200 */
+
+struct U { char c; int i; };
+struct P { char a; char b; };
+
+int test_main(void)
+{
+   return (int)__alignof__(int) * 100
+        + (int)__alignof__(char) * 10
+        + (int)__alignof__(short) * 50
+        + (int)__alignof__(long long) * 100
+        + (int)__alignof__(struct U) * 100
+        + (int)__alignof__(struct P);
+}

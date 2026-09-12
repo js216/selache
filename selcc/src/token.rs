@@ -74,6 +74,7 @@ pub enum Token {
 
     // Keywords -- operators
     Sizeof,
+    Alignof,
     Asm,
 
     // Operators
