@@ -8695,6 +8695,28 @@ mod tests {
         }
     }
 
+    /// Emitting the text is not supported; dropping it quietly gave a
+    /// program that did not do what it said.
+    #[test]
+    fn inline_asm_is_refused() {
+        let err = crate::compile_to_asm(
+            "int f(void) { asm(\"NOP;\"); return 0; }",
+            "inline_asm.c",
+            &crate::cli::Options {
+                char_size: 8,
+                ..Default::default()
+            },
+        )
+        .expect_err("inline asm must not compile to nothing");
+
+        // The detail goes to stderr; what the error carries is that the
+        // function did not compile, which is what stops the build.
+        assert!(
+            format!("{err:?}").contains("could not compile: f"),
+            "expected the function to fail to compile, got: {err:?}"
+        );
+    }
+
     #[test]
     fn rt_cast_int_to_float() {
         let text = round_trip_disasm("float f(int x) { return (float)x; }");

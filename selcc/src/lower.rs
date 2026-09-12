@@ -2068,10 +2068,15 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             ctx.emit(IrOp::Label(lbl));
             lower_stmt(ctx, inner)?;
         }
-        Stmt::Asm(_asm_str) => {
-            // Inline assembly is recorded but not lowered to IR.
-            // The encoder does not yet support inline asm emission.
-            ctx.emit(IrOp::Nop);
+        Stmt::Asm(asm_str) => {
+            // Emitting the text is not supported, and dropping it silently
+            // gives a program that does not do what it says: a probe
+            // written as asm("R1 = MODE1; DM (probe.)=R1;") compiled to a
+            // pair of NOPs and read back the variable's initializer.  Say
+            // so instead.
+            return Err(Error::NotImplemented(format!(
+                "inline asm is not emitted: asm(\"{asm_str}\")"
+            )));
         }
     }
     Ok(())

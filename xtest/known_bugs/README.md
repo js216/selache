@@ -48,22 +48,3 @@ It is also why bit-exact float comparison against a host compiler
 is a sound oracle only for values of 24 or fewer significant bits -- a
 generated float-conversion corpus disagreed on 184 of 250 cases for this
 reason alone.
-
-## inline `asm` is accepted and then discarded
-
-`selcc` parses an `asm("...")` statement (`Stmt::Asm`) and lowers it to
-`IrOp::Nop` (`selcc/src/lower.rs`, "Inline assembly is recorded but not
-lowered to IR"), so the text never reaches the output. A probe written as
-
-    asm("R1 = MODE1; DM (probe.)=R1;");
-
-compiled to `NOP; NOP;` and the function returned the variable's
-initialiser. Nothing in the tree relies on `asm` today, so this costs
-nothing yet, but a program that does gets silently wrong code rather than
-a diagnostic.
-
-Either the statement should be emitted verbatim into the assembly stream,
-or `selcc` should refuse it. Refusing is the smaller change and the safer
-default: code that needs a register or a system register touched cannot be
-expressed any other way today, and discarding it quietly is the worst of
-the three outcomes.
