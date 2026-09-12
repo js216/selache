@@ -58,7 +58,17 @@ while [ $i -lt "$total" ]; do
    printf '%s\n' "${chunk[@]}" | tar czf - -T - |
       $SSH 'gzip -d | tar xf - -C /tmp/batch' ||
       { echo "transfer failed at $i" >> "$LOG"; exit 1; }
-   out=$($SSH "NO_COLOR=1 DSP_LOAD=$BOARD_BIN/dsp_load $BOARD_BIN/dsp_xtest.sh /tmp/batch" 2>/dev/null)
+   out=$($SSH "NO_COLOR=1 DSP_LOAD=$BOARD_BIN/dsp_load $BOARD_BIN/dsp_xtest.sh /tmp/batch" 2>&1)
+
+   # A batch that reports nothing is a batch that never ran -- the wrong
+   # BOARD_BIN, a board that went away, a transfer that failed.  Counting
+   # it as zero passed and zero failed reads exactly like success at the
+   # end of a sweep of thousands, which is the one thing it must not do.
+   if ! printf '%s\n' "$out" | grep -q '^dsp_xtest: [0-9]* passed'; then
+      echo "sweep: batch $i/$total produced no verdict; the board said:" >&2
+      printf '%s\n' "$out" | tail -5 >&2
+      exit 1
+   fi
    rc=$?
    printf '%s\n' "$out" >> "$LOG.raw"
    printf '%s\n' "$out" | grep ' FAIL ' >> "$LOG"
