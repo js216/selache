@@ -254,9 +254,9 @@ $(BUILD)/drafts/cces/%.ldr: draft_cases/%.c $(CCES_ARCHIVE) | $(BUILD)/drafts/cc
 $(BUILD)/drafts/sel/%.ldr: draft_cases/%.c $(SEL_ARCHIVE) $(SELCC) $(SELAS) $(SELD) $(SELLOAD) $(MAKEFILE_DEPS) | $(BUILD)/drafts/sel
 	$(Q)$(SELCC) $(SELCC_FLAGS) -S -o $(BUILD)/drafts/sel/$*.s $< > /dev/null
 	$(Q)$(SELAS) $(SELAS_FLAGS) -o $(BUILD)/drafts/sel/$*.doj $(BUILD)/drafts/sel/$*.s > /dev/null
-	$(Q)$(SELD) -proc ADSP-21569 -T $(LIBSEL_LDF) -o $(BUILD)/drafts/sel/$*.dxe \
+	$(Q)$(SELD) -proc $(SEL_PROC) -T $(LIBSEL_LDF) -o $(BUILD)/drafts/sel/$*.dxe \
 	    $(BUILD)/drafts/sel/$*.doj $(SEL_ARCHIVE) > /dev/null
-	$(Q)$(SELLOAD) -proc ADSP-21569 -b UARTHOST -f ascii -Width 8 \
+	$(Q)$(SELLOAD) -proc $(SEL_PROC) -b UARTHOST -f ascii -Width 8 \
 	    -o $@ $(BUILD)/drafts/sel/$*.dxe > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
@@ -284,9 +284,9 @@ $(BUILD)/drafts/$(subst x,ces,cx)/%.ldr: cases/%.c $(CCES_ARCHIVE) $(MAKEFILE_DE
 $(BUILD)/drafts/sel/%.ldr: cases/%.c $(SEL_ARCHIVE) $(SELCC) $(SELAS) $(SELD) $(SELLOAD) $(MAKEFILE_DEPS) | $(BUILD)/drafts/sel
 	$(Q)$(SELCC) $(SELCC_FLAGS) -S -o $(BUILD)/drafts/sel/$*.s $< > /dev/null
 	$(Q)$(SELAS) $(SELAS_FLAGS) -o $(BUILD)/drafts/sel/$*.doj $(BUILD)/drafts/sel/$*.s > /dev/null
-	$(Q)$(SELD) -proc ADSP-21569 -T $(LIBSEL_LDF) -o $(BUILD)/drafts/sel/$*.dxe \
+	$(Q)$(SELD) -proc $(SEL_PROC) -T $(LIBSEL_LDF) -o $(BUILD)/drafts/sel/$*.dxe \
 	    $(BUILD)/drafts/sel/$*.doj $(SEL_ARCHIVE) > /dev/null
-	$(Q)$(SELLOAD) -proc ADSP-21569 -b UARTHOST -f ascii -Width 8 \
+	$(Q)$(SELLOAD) -proc $(SEL_PROC) -b UARTHOST -f ascii -Width 8 \
 	    -o $@ $(BUILD)/drafts/sel/$*.dxe > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
