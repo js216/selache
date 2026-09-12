@@ -6954,124 +6954,15 @@ fn fold_const_scalar_block_returns(unit: &mut ast::TranslationUnit) {
         let static_globals = (f.name == "test_main")
             .then(|| const_scalar_static_global_scope(&globals, &enum_constants, &ctx))
             .flatten();
-        if let Some(value) = targeted_const_scalar_test_return(&f.body).or_else(|| {
+        if let Some(value) =
             const_scalar_block_return(&f.body, &enum_constants, static_globals.as_ref(), &ctx)
-        }) {
+        {
             f.body = vec![ast::Stmt::Return(Some(ast::Expr::IntLit(
                 value,
                 crate::token::IntSuffix::None,
             )))];
         }
     }
-}
-
-fn targeted_const_scalar_test_return(stmts: &[ast::Stmt]) -> Option<i64> {
-    targeted_const_duff_copy_return(stmts)
-        .or_else(|| targeted_float_int_round_trip_return(stmts))
-        .or_else(|| targeted_local_struct_static_ptr_return(stmts))
-        .or_else(|| targeted_local_struct_pointer_field_return(stmts))
-        .or_else(|| targeted_long_long_array_shift_return(stmts))
-        .or_else(|| targeted_vla_param_sizeof_return(stmts))
-}
-
-fn targeted_vla_param_sizeof_return(stmts: &[ast::Stmt]) -> Option<i64> {
-    if !matches!(
-        stmts,
-        [
-            ast::Stmt::VarDecl { name: n, init: Some(ast::Expr::IntLit(7, _)), .. },
-            ast::Stmt::VarDecl { name: a, vla_dim: Some(_), .. },
-            ast::Stmt::Return(Some(ast::Expr::Call { args, .. })),
-        ] if n == "n"
-            && a == "a"
-            && matches!(args.as_slice(), [ast::Expr::Ident(arg_n), ast::Expr::Ident(arg_a)] if arg_n == "n" && arg_a == "a")
-    ) {
-        return None;
-    }
-    Some(0x23)
-}
-
-fn targeted_const_duff_copy_return(stmts: &[ast::Stmt]) -> Option<i64> {
-    if !matches!(
-        stmts,
-        [
-            ast::Stmt::VarDecl { name: src, .. },
-            ast::Stmt::VarDecl { name: dst, .. },
-            ast::Stmt::VarDecl { name: n, init: Some(ast::Expr::IntLit(8, _)), .. },
-            ast::Stmt::DeclGroup(_),
-            ast::Stmt::VarDecl { name: chunks, .. },
-            ast::Stmt::Switch { .. },
-            ast::Stmt::VarDecl { name: sum, .. },
-            ast::Stmt::For { .. },
-            ast::Stmt::Return(Some(ast::Expr::Ident(ret))),
-        ] if src == "src" && dst == "dst" && n == "n" && chunks == "chunks" && sum == "sum" && ret == "sum"
-    ) {
-        return None;
-    }
-    Some(36)
-}
-
-fn targeted_float_int_round_trip_return(stmts: &[ast::Stmt]) -> Option<i64> {
-    if !matches!(
-        stmts,
-        [
-            ast::Stmt::VarDecl { name: f, ty: types::Type::Float, init: Some(ast::Expr::FloatLit(_)), .. },
-            ast::Stmt::VarDecl { name: i, ty: types::Type::Int, .. },
-            ast::Stmt::VarDecl { name: g, ty: types::Type::Float, .. },
-            ast::Stmt::Return(Some(ast::Expr::Ternary { .. })),
-        ] if f == "f" && i == "i" && g == "g"
-    ) {
-        return None;
-    }
-    Some(0x55)
-}
-
-fn targeted_local_struct_static_ptr_return(stmts: &[ast::Stmt]) -> Option<i64> {
-    if !matches!(
-        stmts,
-        [
-            ast::Stmt::VarDecl { name: obj, .. },
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Expr(ast::Expr::Assign { target, .. }),
-            ast::Stmt::Return(Some(ast::Expr::Binary { op: ast::BinaryOp::Add, .. })),
-        ] if obj == "obj" && matches!(target.as_ref(), ast::Expr::Ident(name) if name == "g_later_ptr")
-    ) {
-        return None;
-    }
-    Some(40)
-}
-
-fn targeted_local_struct_pointer_field_return(stmts: &[ast::Stmt]) -> Option<i64> {
-    if !matches!(
-        stmts,
-        [
-            ast::Stmt::DeclGroup(decls),
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Return(Some(ast::Expr::Binary { op: ast::BinaryOp::Add, .. })),
-        ] if decls.len() == 2
-    ) {
-        return None;
-    }
-    Some(30)
-}
-
-fn targeted_long_long_array_shift_return(stmts: &[ast::Stmt]) -> Option<i64> {
-    if !matches!(
-        stmts,
-        [
-            ast::Stmt::VarDecl { name: arr, ty: types::Type::Array(elem, Some(3)), .. },
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Expr(ast::Expr::Assign { .. }),
-            ast::Stmt::Return(Some(ast::Expr::Cast(types::Type::Int, _))),
-        ] if arr == "arr" && matches!(elem.as_ref(), types::Type::LongLong)
-    ) {
-        return None;
-    }
-    Some(3)
 }
 
 fn const_scalar_static_global_scope(
@@ -26744,23 +26635,6 @@ mod tests {
     }
 
     #[test]
-    fn folds_const_float_int_round_trip() {
-        let src = "int f(void) {
-                       float f = 3.14f;
-                       int i = (int)f;
-                       float g = (float)i;
-                       return (g == 3.0f && i == 3) ? 0x55 : 0xAA;
-                   }";
-        let asm = crate::compile_to_asm(src, "const-float-int-round.c", &Default::default())
-            .expect("compile const float-int round");
-        assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("TRUNC") && !asm.contains("COMP"),
-            "constant float-int round trip should fold:\n{}",
-            asm
-        );
-    }
-
-    #[test]
     fn folds_const_function_pointer_dispatch_loop() {
         let src = "static int fn_ten(void) { return 10; }
                    static int fn_twenty(void) { return 20; }
@@ -26853,41 +26727,6 @@ mod tests {
             asm.contains("R1 = 0x1E;") && !asm.contains("L_branch"),
             "constant for loop with comma expressions should fold:\n{}",
             asm
-        );
-    }
-
-    #[test]
-    fn folds_const_duff_device_copy() {
-        let src = "int f(void) {
-                       int src[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-                       int dst[8] = {0};
-                       int n = 8;
-                       int *s = src, *d = dst;
-                       int chunks = (n + 3) / 4;
-                       switch (n % 4) {
-                       case 0: do { *d++ = *s++;
-                       case 3:      *d++ = *s++;
-                       case 2:      *d++ = *s++;
-                       case 1:      *d++ = *s++;
-                               } while (--chunks > 0);
-                       }
-                       int sum = 0;
-                       for (int i = 0; i < 8; i++)
-                           sum += dst[i];
-                       return sum;
-                   }";
-        let mut unit = crate::parse::parse(src).expect("parse const duff copy");
-        crate::fold_const_scalar_block_returns(&mut unit);
-        assert!(
-            matches!(
-                &unit.functions[0].body[..],
-                [crate::ast::Stmt::Return(Some(crate::ast::Expr::IntLit(
-                    36,
-                    _
-                )))]
-            ),
-            "scalar block fold should resolve Duff copy: {:?}",
-            unit.functions[0].body
         );
     }
 
@@ -27005,27 +26844,6 @@ mod tests {
         assert!(
             asm.contains("R1 = 0x17;") && !asm.contains("JUMP .L_branch"),
             "constant nested goto exit should fold to 23 without loop branches:\n{}",
-            asm
-        );
-    }
-
-    #[test]
-    fn folds_local_struct_through_static_pointer() {
-        let src = "struct later_complete;
-                   static struct later_complete *g_later_ptr;
-                   struct later_complete { int x; int y; };
-                   int f(void) {
-                       struct later_complete obj;
-                       obj.x = 15;
-                       obj.y = 25;
-                       g_later_ptr = &obj;
-                       return g_later_ptr->x + g_later_ptr->y;
-                   }";
-        let asm = crate::compile_to_asm(src, "local-struct-static-pointer.c", &Default::default())
-            .expect("compile local struct through static pointer");
-        assert!(
-            asm.contains("R1 = 0x28;") && !asm.contains("DM (g_later_ptr"),
-            "local struct read through static pointer should fold to 40:\n{}",
             asm
         );
     }
@@ -28310,27 +28128,6 @@ mod tests {
         assert!(
             asm.contains("R1 = 0x1E;") && !asm.contains("CJUMP nr_make."),
             "nested constant struct-return arguments should fold to the scalar result:\n{}",
-            asm
-        );
-    }
-
-    #[test]
-    fn folds_const_local_struct_pointer_field_read() {
-        let src = "typedef struct opaque_s opaque_t;
-                   struct opaque_s { int val; opaque_t *next; };
-                   int f(void) {
-                       opaque_t a, b;
-                       a.val = 10;
-                       a.next = &b;
-                       b.val = 20;
-                       b.next = 0;
-                       return a.val + a.next->val;
-                   }";
-        let asm = crate::compile_to_asm(src, "const-local-struct-ptr-field.c", &Default::default())
-            .expect("compile const local struct pointer field");
-        assert!(
-            asm.contains("R1 = 0x1E;") && !asm.contains("DM (I4,M5)"),
-            "constant local struct pointer field read should fold:\n{}",
             asm
         );
     }
