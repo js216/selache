@@ -8941,7 +8941,11 @@ fn eval_scoped_const_array_slot(
         eval_scoped_const_lvalue_byte_addr(expr, scopes, ctx)
     {
         let lvalue_ty = resolve_const_scalar_typedefs(&lvalue_ty, ctx);
-        if lvalue_ty.is_integer() && byte_offset >= 0 && byte_offset % 4 == 0 {
+        if lvalue_ty.is_integer()
+            && byte_offset >= 0
+            && byte_offset % 4 == 0
+            && const_scalar_array_is_word_packed(&array, scopes, ctx)
+        {
             return Some(ConstArraySlot {
                 array,
                 index: usize::try_from(byte_offset / 4).ok()?,
@@ -9192,7 +9196,11 @@ fn eval_scoped_const_wide_integer_lvalue(
 ) -> Option<i64> {
     let (array, byte_offset, lvalue_ty) = eval_scoped_const_lvalue_byte_addr(expr, scopes, ctx)?;
     let lvalue_ty = resolve_const_scalar_typedefs(&lvalue_ty, ctx);
-    if byte_offset < 0 || byte_offset % 4 != 0 || !lvalue_ty.is_long_long() {
+    if byte_offset < 0
+        || byte_offset % 4 != 0
+        || !lvalue_ty.is_long_long()
+        || !const_scalar_array_is_word_packed(&array, scopes, ctx)
+    {
         return None;
     }
     let slot = usize::try_from(byte_offset / 4).ok()?;
@@ -9209,7 +9217,11 @@ fn eval_scoped_const_narrow_integer_lvalue(
     let (array, byte_offset, lvalue_ty) = eval_scoped_const_lvalue_byte_addr(expr, scopes, ctx)?;
     let lvalue_ty = resolve_const_scalar_typedefs(&lvalue_ty, ctx);
     let size = types::size_bytes_ctx(&lvalue_ty, ctx);
-    if byte_offset < 0 || !lvalue_ty.is_integer() || !matches!(size, 1 | 2) {
+    if byte_offset < 0
+        || !lvalue_ty.is_integer()
+        || !matches!(size, 1 | 2)
+        || !const_scalar_array_is_word_packed(&array, scopes, ctx)
+    {
         return None;
     }
     let bit_shift = u32::try_from((byte_offset % 4).checked_mul(8)?).ok()?;
@@ -9233,7 +9245,11 @@ fn assign_scoped_const_narrow_integer_lvalue(
     let (array, byte_offset, lvalue_ty) = eval_scoped_const_lvalue_byte_addr(target, scopes, ctx)?;
     let lvalue_ty = resolve_const_scalar_typedefs(&lvalue_ty, ctx);
     let size = types::size_bytes_ctx(&lvalue_ty, ctx);
-    if byte_offset < 0 || !lvalue_ty.is_integer() || !matches!(size, 1 | 2) {
+    if byte_offset < 0
+        || !lvalue_ty.is_integer()
+        || !matches!(size, 1 | 2)
+        || !const_scalar_array_is_word_packed(&array, scopes, ctx)
+    {
         return None;
     }
     let bit_shift = u32::try_from((byte_offset % 4).checked_mul(8)?).ok()?;
@@ -9307,6 +9323,15 @@ fn assign_scoped_const_integer_byte_offset(
     let ty = resolve_const_scalar_typedefs(ty, ctx);
     let size = types::size_bytes_ctx(&ty, ctx);
     if !ty.is_integer() || !matches!(size, 1 | 2 | 4) {
+        return None;
+    }
+    // This writes `values[byte_offset / 4]`, which is only the right
+    // slot when the model really holds one word per slot.  An integer
+    // array holds one *element* per slot, so a `char` store to `arr[1]`
+    // landed in element 0 and the read of `arr[1]` still saw the
+    // initializer.  Decline instead, and the fold is abandoned rather
+    // than computed from a stale model.
+    if !const_scalar_array_is_word_packed(array, scopes, ctx) {
         return None;
     }
     if size == 4 {
@@ -12097,6 +12122,30 @@ fn scoped_const_pointer_add(
         *index = index.checked_sub(delta.unsigned_abs())?;
     }
     Some(())
+}
+
+/// Whether a scoped array's model really stores one word per slot, so
+/// a byte offset may be turned into a slot by dividing by four and a
+/// sub-word lvalue may be packed into it.
+///
+/// Integer arrays are modelled one element per slot, so for a `char`,
+/// `short` or `long long` element that arithmetic addresses the wrong
+/// slot: `arr[1] = 9` on a `char` array packed into element 0 and the
+/// read of `arr[1]` still returned the initializer.  Aggregates keep
+/// the word model, which is where sub-word field packing belongs.
+fn const_scalar_array_is_word_packed(
+    array: &str,
+    scopes: &[HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+) -> bool {
+    let Some(elem_ty) = scoped_const_array_elem_ty(array, scopes) else {
+        return false;
+    };
+    let elem_ty = resolve_const_scalar_typedefs(&elem_ty, ctx);
+    if const_scalar_integer_type(&elem_ty, ctx).is_some() {
+        return types::size_bytes_ctx(&elem_ty, ctx) == 4;
+    }
+    true
 }
 
 fn scoped_const_value_mut<'a>(
@@ -23199,6 +23248,26 @@ mod tests {
     /// An array's name decays to its address, so `static T *p = tbl;`
     /// hands out a writable alias with no `&` anywhere: reads of `tbl`
     /// cannot be answered from its initializer afterwards.
+    /// An integer array is modelled one element per slot, so a store
+    /// must not be placed by dividing a byte offset by four: `arr[1] =
+    /// 9` on a `char` array landed in element 0 and the read of
+    /// `arr[1]` still gave the initializer.
+    #[test]
+    fn a_narrow_array_element_store_is_not_lost() {
+        for elem in ["unsigned char", "unsigned short", "unsigned long long"] {
+            let src = format!(
+                "int test_main(void) {{ {elem} arr[3] = {{ 1, 2, 3 }}; arr[1] = 9; return (int)arr[1]; }}"
+            );
+            let mut unit = crate::parse::parse(&src).expect("parse narrow array store");
+            crate::fold_const_scalar_block_returns(&mut unit);
+            let body = format!("{:?}", unit.functions[0].body);
+            assert!(
+                !body.contains("IntLit(2,"),
+                "{elem}: the store was lost and the read folded to the initializer: {body}"
+            );
+        }
+    }
+
     #[test]
     fn an_array_reached_by_decay_is_not_substituted() {
         let src = "static unsigned char arr[3] = { 1, 2, 3 };
