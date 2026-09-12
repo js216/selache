@@ -99,6 +99,16 @@ impl TypeCtx for NullCtx {
     }
 }
 
+/// Size in bytes of an array of `n` elements of type `elem`, computed
+/// wide enough to notice that it does not fit.  `size_bytes_ctx` returns
+/// `u32` and its array arm multiplies, so `int a[65536][65536]` and
+/// `struct { char pad[1024]; } a[1 << 22]` both wrapped to a size of
+/// zero: `sizeof` answered 0 and no storage was emitted, silently.
+pub fn array_bytes_checked(elem: &Type, n: usize, ctx: &dyn TypeCtx) -> Option<u32> {
+    let bytes = u64::from(size_bytes_ctx(elem, ctx)) * n as u64;
+    u32::try_from(bytes).ok()
+}
+
 /// Size in bytes, resolving tag-only struct/union references and
 /// typedefs through `ctx`. Callers that may see tag-only aggregates
 /// (globals, struct fields, sizeof, memcpy dst size, index scaling)

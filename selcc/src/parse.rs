@@ -543,6 +543,22 @@ impl<'a> Parser<'a> {
         Ok(v as usize)
     }
 
+    /// Wrap `ty` in an array of `size` elements, refusing one whose byte
+    /// size does not fit the 32-bit size computation the rest of the
+    /// compiler uses.  Each dimension is within `array_dim_from_const`'s
+    /// limit on its own, so only the product tells `int a[65536][65536]`
+    /// from an ordinary array.
+    fn array_of(&self, ty: Type, size: Option<usize>) -> Result<Type, Error> {
+        if let Some(n) = size {
+            if crate::types::array_bytes_checked(&ty, n, &self.type_ctx()).is_none() {
+                return Err(self.err(format!(
+                    "array of {n} elements is too large to address"
+                )));
+            }
+        }
+        Ok(Type::Array(Box::new(ty), size))
+    }
+
     /// C99 6.7.8p6: the constant expression of an array designator "shall
     /// be a nonnegative integer constant expression".  Reject one that is
     /// not, and refuse an absurd position on the same terms as
@@ -1758,7 +1774,7 @@ impl<'a> Parser<'a> {
             });
         let mut ty = base;
         for (size, _) in dims.into_iter().rev() {
-            ty = Type::Array(Box::new(ty), size);
+            ty = self.array_of(ty, size)?;
         }
         Ok((ty, vla_dim))
     }
@@ -1798,7 +1814,7 @@ impl<'a> Parser<'a> {
             });
         let mut elem_ty = base;
         for (size, _) in dims.into_iter().skip(1).rev() {
-            elem_ty = Type::Array(Box::new(elem_ty), size);
+            elem_ty = self.array_of(elem_ty, size)?;
         }
         Ok((Type::Pointer(Box::new(elem_ty)), vla_dim))
     }
@@ -3904,6 +3920,37 @@ mod tests {
     #[test]
     fn parse_ordinary_designator_index_still_works() {
         let unit = parse("int a[4] = { [2] = 7, [0] = 1 };").unwrap();
+        assert_eq!(unit.globals.len(), 1);
+    }
+
+    // Each dimension is within the per-dimension limit, but the product
+    // overflows the u32 the size computation uses: `sizeof` answered 0 and
+    // no storage was emitted for the object.
+    #[test]
+    fn parse_error_array_too_large_by_product() {
+        let err = parse("int a[65536][65536];").unwrap_err().to_string();
+        assert!(
+            err.contains("too large to address"),
+            "expected a size diagnostic, got: {err}"
+        );
+    }
+
+    // The same overflow reached through the element size rather than a
+    // second dimension.
+    #[test]
+    fn parse_error_array_too_large_by_element_size() {
+        let err = parse("struct B { char pad[1024]; }; struct B a[1 << 22];")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("too large to address"),
+            "expected a size diagnostic, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_ordinary_multidimensional_array_still_works() {
+        let unit = parse("int m[2][3];").unwrap();
         assert_eq!(unit.globals.len(), 1);
     }
 
