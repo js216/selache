@@ -14767,10 +14767,22 @@ fn substitute_single_use_pure_locals_in_stmts(
                     substitute_single_use_pure_locals_in_stmts(body, typedefs, alias);
                 }
             }
+            // A `DeclGroup` is not a level: C99 6.7/5 puts every
+            // declarator of one declaration in the *enclosing* scope, and
+            // lowering says so too.  Recursing into it scoped the
+            // candidate scan to the declaration itself, so `int a = si, b
+            // = a + 1;` counted a's one use inside the group, called it
+            // single-use, and substituted its initializer into b -- while
+            // `return a * 10 + b` after the declaration went on reading a
+            // frame slot that no longer had anything written to it.  The
+            // enclosing level already counts uses inside the group (see
+            // `collect_same_level_local_facts`), and a grouped declarator
+            // is not a candidate there, so leaving the group alone is the
+            // whole of it.
+            ast::Stmt::DeclGroup(_) => {}
             ast::Stmt::While { body, .. }
             | ast::Stmt::DoWhile { body, .. }
             | ast::Stmt::Block(body)
-            | ast::Stmt::DeclGroup(body)
             | ast::Stmt::Switch { body, .. } => {
                 substitute_single_use_pure_locals_in_stmts(body, typedefs, alias);
             }
