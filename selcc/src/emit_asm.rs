@@ -1336,6 +1336,24 @@ fn flatten_narrow_array_init(
     match stripped {
         crate::types::Type::Array(elem, Some(_)) => {
             let elem_bytes = crate::types::size_bytes_ctx(elem, tctx);
+            // A string literal at an array position initializes that
+            // array's characters, by the same rule applied in
+            // `flatten_const_aggregate_bytes`.  Without it a designated
+            // `char grid[2][4] = { [1] = "hi" }` reached the leaf below,
+            // which asks for a numeric constant.
+            if elem_bytes == 1 {
+                if let Some(text) = braced_string_literal_text(init) {
+                    let declared = crate::types::size_bytes_ctx(stripped, tctx) as usize;
+                    let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
+                    bytes.push(0);
+                    bytes.truncate(declared);
+                    bytes.resize(declared, 0);
+                    for (i, byte) in bytes.iter().enumerate() {
+                        out.push((byte_offset + i as u32, u32::from(*byte)));
+                    }
+                    return Ok(());
+                }
+            }
             // Walk the init list.  Positional items advance the cursor
             // by one element; designators jump it.
             let items: &[Expr] = match init {
@@ -2092,6 +2110,16 @@ fn string_literal_text(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// The text of a string-literal initializer, with one optional layer of
+/// braces peeled: C99 6.7.8p14 accepts `char s[4] = { "hi" }` alongside
+/// `char s[4] = "hi"`.
+fn braced_string_literal_text(expr: &Expr) -> Option<&str> {
+    string_literal_text(expr).or_else(|| match expr {
+        Expr::InitList(items) if items.len() == 1 => string_literal_text(&items[0]),
+        _ => None,
+    })
+}
+
 /// Whether a leaf initializer denotes an address: the forms
 /// `eval_init_word` turns into an `InitWord::Sym`.  Kept in step with
 /// it so the designated and positional paths agree on what a constant
@@ -2245,6 +2273,27 @@ fn flatten_const_aggregate_bytes(
         }
         Type::Array(elem, Some(_)) => {
             let elem_bytes = crate::types::size_bytes_ctx(elem, tctx).max(1);
+            // C99 6.7.8p14: a string literal initializes a character
+            // array with its characters -- through a designator just as
+            // positionally.  Falling through to the element type below
+            // took the literal for an address instead, and a one-byte
+            // slot cannot hold one, so `.name = "hi"` was refused.
+            if elem_bytes == 1 {
+                if let Some(text) = braced_string_literal_text(init) {
+                    let declared = crate::types::size_bytes_ctx(stripped, tctx) as usize;
+                    let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
+                    // The terminator is dropped when the characters fill
+                    // the array exactly (6.7.8p14), so truncate rather
+                    // than refuse `char n[4] = "abcd"`.
+                    bytes.push(0);
+                    bytes.truncate(declared);
+                    bytes.resize(declared, 0);
+                    for (i, byte) in bytes.iter().enumerate() {
+                        merge_init_byte(v, field, byte_off + i as u32, u32::from(*byte))?;
+                    }
+                    return Ok(());
+                }
+            }
             let single;
             let items = match init {
                 Expr::InitList(items) => items.as_slice(),
@@ -3369,7 +3418,15 @@ fn subst_init_consts(
                     None => expr.clone(),
                 }
             }
-            crate::ast::SizeofArg::Type(_) => expr.clone(),
+            // `sizeof(int)` is as constant as `sizeof(expr)`, and the
+            // designated-initializer leaf below evaluates without a type
+            // context, so an unfolded one reached it as a Sizeof node and
+            // the object was refused as not constant.  The positional
+            // path never saw this because it evaluates with the context.
+            crate::ast::SizeofArg::Type(ty) => Expr::IntLit(
+                i64::from(crate::types::size_bytes_ctx(ty, tctx)),
+                crate::token::IntSuffix::None,
+            ),
         },
         Expr::DesignatedInit { field, value } => Expr::DesignatedInit {
             field: field.clone(),

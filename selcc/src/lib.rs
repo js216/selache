@@ -27062,6 +27062,46 @@ mod tests {
     }
 
     #[test]
+    fn sizeof_a_type_name_is_constant_in_a_designated_initializer() {
+        let src = "static int a[3] = { [2] = (int)sizeof(int) };
+                   int test_main(void) { return a[2]; }";
+        let asm = crate::compile_to_asm(src, "designated-sizeof-type.c", &Default::default())
+            .expect("compile designated sizeof(type) initializer");
+        assert!(
+            asm.contains("0x00000004"),
+            "sizeof(int) is a constant expression in a designated leaf:\n{}",
+            asm
+        );
+    }
+
+    #[test]
+    fn designated_string_initializes_a_character_array() {
+        let src = r#"struct T { int tag; char name[4]; };
+                     static struct T t = { .tag = 7, .name = "hi" };
+                     int test_main(void) { return t.name[0]; }"#;
+        let asm = crate::compile_to_asm(src, "designated-string-init.c", &Default::default())
+            .expect("compile designated string initializer");
+        assert!(
+            asm.contains("0x00006968"),
+            "a designator must place the characters, not an address:\n{}",
+            asm
+        );
+    }
+
+    #[test]
+    fn braced_string_initializes_through_an_array_designator() {
+        let src = r#"static char grid[2][4] = { [1] = { "hi" } };
+                     int test_main(void) { return grid[1][1]; }"#;
+        let asm = crate::compile_to_asm(src, "array-designator-string-init.c", &Default::default())
+            .expect("compile array designator string initializer");
+        assert!(
+            asm.contains("0x00006968"),
+            "an array designator takes a string literal, braced or not:\n{}",
+            asm
+        );
+    }
+
+    #[test]
     fn pointer_difference_is_an_integer_not_a_pointer() {
         let src = "struct P { int x, y; };
                    static struct P pts[2] = {{1,2},{3,4}};
