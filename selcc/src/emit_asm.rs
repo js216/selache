@@ -4562,6 +4562,23 @@ struct UnitCtx<'a> {
 /// Run the per-function pipeline and return the final machine-instruction
 /// stream (prologue + body + epilogue, with branches resolved). The
 /// caller is responsible for converting each instruction to text.
+/// Every pass `ir_pass!` can withhold, so a name that is not one of
+/// them can be reported rather than silently skipping nothing.
+const IR_PASS_NAMES: [&str; 12] = [
+    "canonicalize_frame_indirect_accesses",
+    "constant_fold",
+    "cse_constant_loads",
+    "cse_pure_computations",
+    "dead_code_eliminate",
+    "detect_hardware_loops",
+    "elide_noop_hardware_loops",
+    "forward_stack_loads",
+    "propagate_copies",
+    "remove_unreferenced_labels",
+    "strength_reduce_constant_udivmod",
+    "strength_reduce_nonnegative_divisions",
+];
+
 fn emit_function_instrs(
     func: &Function,
     global_types: &HashMap<String, crate::types::Type>,
@@ -4596,6 +4613,18 @@ fn emit_function_instrs(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
+    // A name that is not a pass skips nothing.  This variable exists to
+    // find the pass behind a miscompile, so a name gone stale -- or
+    // mistyped -- would leave the guilty pass running and clear it of
+    // suspicion.  `SELCC_SKIP_PASSES` says so for the AST passes; this
+    // one accepted anything in silence, and a bisect run against it read
+    // as "the pass is innocent" for every name that did not exist.
+    let ir_pass_names: &[&str] = &IR_PASS_NAMES;
+    for name in &skip_ir {
+        if !ir_pass_names.contains(name) {
+            eprintln!("selcc: SELCC_SKIP_IR_PASSES: no pass named {name}");
+        }
+    }
     let run = |name: &str| !skip_ir.contains(&name);
     macro_rules! ir_pass {
         ($ir:expr, $name:literal, $f:path) => {
@@ -6164,7 +6193,7 @@ fn swap_sources(mi: &MachInstr, a: u16, b: u16) -> Option<MachInstr> {
     let new_instr = match mi.instr {
         Instruction::Compute { cond, compute } => Instruction::Compute {
             cond,
-            compute: swap_compute_sources(&compute, a, b),
+            compute: swap_compute_sources(&compute, a, b)?,
         },
         Instruction::ComputeLoadStore {
             compute,
@@ -6173,7 +6202,10 @@ fn swap_sources(mi: &MachInstr, a: u16, b: u16) -> Option<MachInstr> {
             offset,
             cond,
         } => {
-            let new_compute = compute.map(|c| swap_compute_sources(&c, a, b));
+            let new_compute = match compute {
+                Some(c) => Some(swap_compute_sources(&c, a, b)?),
+                None => None,
+            };
             let new_dreg = if access.write {
                 swap_reg(dreg, a, b)
             } else {
@@ -6195,12 +6227,12 @@ fn swap_sources(mi: &MachInstr, a: u16, b: u16) -> Option<MachInstr> {
     })
 }
 
-fn swap_compute_sources(
+fn swap_compute_sources_raw(
     op: &selinstr::encode::ComputeOp,
     a: u16,
     b: u16,
 ) -> selinstr::encode::ComputeOp {
-    use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
+    use selinstr::encode::{AluOp, ComputeOp, FaluOp, MulOp, ShiftOp};
     let r = |reg: u16| swap_reg(reg, a, b);
     match *op {
         ComputeOp::Alu(ref alu) => ComputeOp::Alu(match *alu {
@@ -6276,8 +6308,53 @@ fn swap_compute_sources(
             },
             other => other,
         }),
-        ComputeOp::Falu(_) | ComputeOp::Multi(_) => *op,
+        ComputeOp::Falu(ref falu) => ComputeOp::Falu(match *falu {
+            FaluOp::Comp { rx, ry } => FaluOp::Comp {
+                rx: r(rx),
+                ry: r(ry),
+            },
+            FaluOp::Add { rn, rx, ry } => FaluOp::Add { rn, rx: r(rx), ry: r(ry) },
+            FaluOp::Sub { rn, rx, ry } => FaluOp::Sub { rn, rx: r(rx), ry: r(ry) },
+            FaluOp::Pass { rn, rx } => FaluOp::Pass { rn, rx: r(rx) },
+            FaluOp::Neg { rn, rx } => FaluOp::Neg { rn, rx: r(rx) },
+            FaluOp::Float { rn, rx } => FaluOp::Float { rn, rx: r(rx) },
+            FaluOp::Fix { rn, rx } => FaluOp::Fix { rn, rx: r(rx) },
+            FaluOp::Trunc { rn, rx } => FaluOp::Trunc { rn, rx: r(rx) },
+            FaluOp::Abs { rn, rx } => FaluOp::Abs { rn, rx: r(rx) },
+            FaluOp::Rnd { rn, rx } => FaluOp::Rnd { rn, rx: r(rx) },
+            other => other,
+        }),
+        // A multifunction op takes each operand from its own register
+        // bank, so exchanging two registers is not always expressible.
+        // The check in `swap_compute_sources` catches whatever is left
+        // unswapped here, including this.
+        ComputeOp::Multi(_) => *op,
     }
+}
+
+/// Rewrite `op` with registers `a` and `b` exchanged, or `None` if that
+/// cannot be done.  The rewrite above is a hand-kept mirror of the
+/// instruction set and returns anything it does not know unchanged --
+/// which reads to a caller as a swap that happened.  It used to leave
+/// every float op alone, and `eliminate_fallthrough_frame_reload` only
+/// stopped short of acting on that because its other list reported no
+/// sources for a float op either; with that list fixed, the silent
+/// no-op became wrong code for `creal` and `cimag`.  So the result is
+/// checked against the allocator's account of what the op reads: every
+/// source has to come back exchanged, or there is no swap to return.
+fn swap_compute_sources(
+    op: &selinstr::encode::ComputeOp,
+    a: u16,
+    b: u16,
+) -> Option<selinstr::encode::ComputeOp> {
+    let swapped = swap_compute_sources_raw(op, a, b);
+    let want: std::collections::BTreeSet<u16> = crate::regalloc::compute_uses(op)
+        .into_iter()
+        .map(|r| swap_reg(r, a, b))
+        .collect();
+    let got: std::collections::BTreeSet<u16> =
+        crate::regalloc::compute_uses(&swapped).into_iter().collect();
+    (want == got).then_some(swapped)
 }
 
 fn swap_reg(reg: u16, a: u16, b: u16) -> u16 {
@@ -6941,6 +7018,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
                 && dst_count == 1
                 && i + 1 < instrs.len()
                 && source_regs(&instrs[i + 1].instr).contains(&dst)
+                && remap_sources_is_faithful(&instrs[i + 1], dst, src)
                 && !pass_is_target
                 && !next_is_target
                 && !next_is_call
@@ -7180,64 +7258,34 @@ fn source_regs(instr: &Instruction) -> Vec<u16> {
     regs
 }
 
+/// The registers a compute op reads.  Answered by the allocator's own
+/// accounting, for the reason given on [`dest_regs`]: this list
+/// reported nothing for a float compute, so a pass could take a value a
+/// float instruction still reads for dead.
 fn compute_source_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u16>) {
-    use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
-    match *op {
-        ComputeOp::Alu(ref a) => match *a {
-            AluOp::Add { rx, ry, .. }
-            | AluOp::Sub { rx, ry, .. }
-            | AluOp::And { rx, ry, .. }
-            | AluOp::Or { rx, ry, .. }
-            | AluOp::Xor { rx, ry, .. } => {
-                regs.push(rx);
-                regs.push(ry);
-            }
-            AluOp::Pass { rx, .. }
-            | AluOp::Neg { rx, .. }
-            | AluOp::Not { rx, .. }
-            | AluOp::Abs { rx, .. } => {
-                regs.push(rx);
-            }
-            AluOp::Comp { rx, ry } | AluOp::CompU { rx, ry } => {
-                regs.push(rx);
-                regs.push(ry);
-            }
-            _ => {}
-        },
-        ComputeOp::Mul(ref m) => match *m {
-            MulOp::MulSsf { rx, ry, .. }
-            | MulOp::MulSsi { rx, ry, .. }
-            | MulOp::FMul { rx, ry, .. } => {
-                regs.push(rx);
-                regs.push(ry);
-            }
-            _ => {}
-        },
-        ComputeOp::Shift(ref s) => match *s {
-            ShiftOp::Lshift { rx, ry, .. } | ShiftOp::Ashift { rx, ry, .. } => {
-                regs.push(rx);
-                regs.push(ry);
-            }
-            _ => {}
-        },
-        ComputeOp::Falu(_) => {}
-        ComputeOp::Multi(ref mf) => {
-            use selinstr::encode::MultiOp;
-            match *mf {
-                MultiOp::MulAlu {
-                    rxm, rym, rxa, rya, ..
-                }
-                | MultiOp::MulDualAddSub {
-                    rxm, rym, rxa, rya, ..
-                } => {
-                    regs.push(rxm);
-                    regs.push(rym + 4);
-                    regs.push(rxa + 8);
-                    regs.push(rya + 12);
-                }
-            }
-        }
-    }
+    regs.extend(crate::regalloc::compute_uses(op));
+}
+
+/// Would `remap_sources` actually rename every read of `from` in `mi`?
+/// It is a hand-kept mirror of the instruction set and returns anything
+/// it does not know unchanged, so a caller that drops a `Pass` on the
+/// strength of it can leave the consumer reading a register nothing
+/// writes any more.  The `next_is_call` refusal below was this same
+/// trap, found one shape at a time; comparing the rename against the
+/// allocator's account of what the instruction reads catches every
+/// shape, including a float compare.
+fn remap_sources_is_faithful(mi: &MachInstr, from: u16, to: u16) -> bool {
+    let want: Vec<u16> = source_regs(&mi.instr)
+        .into_iter()
+        .map(|r| if r == from { to } else { r })
+        .collect();
+    let got = source_regs(&remap_sources(mi, from, to).instr);
+    want.len() == got.len()
+        && want
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .eq(&got.iter().collect::<std::collections::BTreeSet<_>>())
+        && !got.contains(&from)
 }
 
 fn remap_sources(mi: &MachInstr, from: u16, to: u16) -> MachInstr {

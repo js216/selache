@@ -303,8 +303,11 @@ fn collect_compute_refs(compute: &ComputeOp, refs: &mut VRegRefs) {
     }
 }
 
+/// A multifunction op's operands are encoded two bits each, one per
+/// register bank: Rxm is R0-R3, Rym R4-R7, Rxa R8-R11, Rya R12-R15 (see
+/// `encode_multi`).  The destinations carry a full register number.
 fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
-    match *multi {
+    let (rm, ra, rs, rxm, rym, rxa, rya) = match *multi {
         MultiOp::MulAlu {
             rm,
             ra,
@@ -313,14 +316,7 @@ fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
             rxa,
             rya,
             ..
-        } => {
-            add_vreg_def(refs, rm);
-            add_vreg_def(refs, ra);
-            add_vreg_use(refs, rxm);
-            add_vreg_use(refs, rym);
-            add_vreg_use(refs, rxa);
-            add_vreg_use(refs, rya);
-        }
+        } => (rm, ra, None, rxm, rym, rxa, rya),
         MultiOp::MulDualAddSub {
             rm,
             ra,
@@ -330,16 +326,17 @@ fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
             rxa,
             rya,
             ..
-        } => {
-            add_vreg_def(refs, rm);
-            add_vreg_def(refs, ra);
-            add_vreg_def(refs, rs);
-            add_vreg_use(refs, rxm);
-            add_vreg_use(refs, rym);
-            add_vreg_use(refs, rxa);
-            add_vreg_use(refs, rya);
-        }
+        } => (rm, ra, Some(rs), rxm, rym, rxa, rya),
+    };
+    add_vreg_def(refs, rm);
+    add_vreg_def(refs, ra);
+    if let Some(rs) = rs {
+        add_vreg_def(refs, rs);
     }
+    add_vreg_use(refs, rxm);
+    add_vreg_use(refs, rym + 4);
+    add_vreg_use(refs, rxa + 8);
+    add_vreg_use(refs, rya + 12);
 }
 
 /// The registers an instruction writes, as the allocator accounts for
@@ -359,6 +356,14 @@ pub fn compute_defs(compute: &ComputeOp) -> Vec<u16> {
     refs.defs.into_iter().collect()
 }
 
+/// The registers a compute op reads; see [`instr_defs`].  The same
+/// reasoning applies: a pass that misses a read will happily delete the
+/// instruction that produced the value.
+pub fn compute_uses(compute: &ComputeOp) -> Vec<u16> {
+    let mut refs = VRegRefs::default();
+    collect_compute_refs(compute, &mut refs);
+    refs.uses.into_iter().collect()
+}
 
 fn collect_alu_refs(alu: &AluOp, refs: &mut VRegRefs) {
     use AluOp::*;
