@@ -2031,10 +2031,23 @@ fn flatten_subword_aggregate_const_int(
     }
 }
 
+/// An initializer word index no object of this target can reach.  The
+/// parser bounds every array dimension and designator that it can fold,
+/// but this is where an offset that escaped those checks would be turned
+/// into an allocation: `[-1]` cast to `u32` asked for 2^30 words, 24 GB,
+/// and the OOM killer took the session that asked.  Refusing here means a
+/// future gap is a diagnostic rather than a dead machine.
+const MAX_INIT_WORDS: usize = 1 << 24;
+
 fn merge_init_byte(v: &mut Vec<InitWord>, field: &str, byte_off: u32, byte: u32) -> Result<()> {
     let word_idx = (byte_off / 4) as usize;
     let shift = (byte_off % 4) * 8;
     let mask = 0xFFu32 << shift;
+    if word_idx >= MAX_INIT_WORDS {
+        return Err(Error::Compile {
+            msg: format!("field {field} initializer reaches byte {byte_off}, beyond any object"),
+        });
+    }
     if word_idx >= v.len() {
         v.resize(word_idx + 1, InitWord::Num(0));
     }

@@ -543,6 +543,35 @@ impl<'a> Parser<'a> {
         Ok(v as usize)
     }
 
+    /// C99 6.7.8p6: the constant expression of an array designator "shall
+    /// be a nonnegative integer constant expression".  Reject one that is
+    /// not, and refuse an absurd position on the same terms as
+    /// `array_dim_from_const`: every consumer of `ArrayDesignator` casts
+    /// the index to `u32` and scales it into a byte offset, so `[-1]` asked
+    /// the emitter for a 2^30-word initializer -- 24 GB, which the OOM
+    /// killer took along with whatever shared the machine.
+    fn check_designator_index(&self, index: &Expr) -> Result<(), Error> {
+        const MAX_ELEMS: i64 = 1 << 24;
+
+        // An index that does not fold here is not thereby valid; it is only
+        // not yet known.  The later stages evaluate it with the full type
+        // context and diagnose it there.
+        let Some(v) = self.try_const_eval_with_enums(index) else {
+            return Ok(());
+        };
+        if v < 0 {
+            return Err(self.err(format!(
+                "array designator index must be nonnegative, got {v}"
+            )));
+        }
+        if v >= MAX_ELEMS {
+            return Err(self.err(format!(
+                "array designator index {v} exceeds the {MAX_ELEMS} element limit"
+            )));
+        }
+        Ok(())
+    }
+
     /// Constant-fold `expr` like the free `try_const_eval` but additionally
     /// resolve bare identifiers that name previously-declared enumerators
     /// (C99 6.7.2.2: enumeration constants are integer constant
@@ -2348,6 +2377,7 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 let index = self.parse_assign()?;
                 self.expect(&Token::RBracket)?;
+                self.check_designator_index(&index)?;
                 chain.push(Designator::Index(index));
             } else {
                 break;
@@ -3808,6 +3838,72 @@ mod tests {
     #[test]
     fn parse_positive_array_size_still_works() {
         let unit = parse("int a[4];").unwrap();
+        assert_eq!(unit.globals.len(), 1);
+    }
+
+    // An array designator's index is a nonnegative constant expression
+    // (C99 6.7.8p6).  Every consumer casts it to `u32`, so `[-1]` became
+    // element 4294967295 and the initializer emitter resized a word vector
+    // to hold it: 24 GB, and the OOM killer took the session with it.
+    #[test]
+    fn parse_error_negative_designator_index() {
+        let err = parse("int a[4] = { [-1] = 7 };").unwrap_err().to_string();
+        assert!(
+            err.contains("array designator index must be nonnegative"),
+            "expected a designator diagnostic, got: {err}"
+        );
+    }
+
+    // The compound-literal spelling, which reaches a different emitter path.
+    #[test]
+    fn parse_error_negative_designator_index_in_compound_literal() {
+        let err = parse("static int *p = (int[]){ [-1] = 7 };")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("array designator index must be nonnegative"),
+            "expected a designator diagnostic, got: {err}"
+        );
+    }
+
+    // Nested inside a member designator, and at block scope, where the
+    // index is consumed by the lowering pass rather than the emitter.
+    #[test]
+    fn parse_error_negative_designator_index_nested() {
+        let err = parse("struct S { int v[3]; }; static struct S s = { .v = { [-2] = 5 } };")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("array designator index must be nonnegative"),
+            "expected a designator diagnostic, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_error_negative_designator_index_at_block_scope() {
+        let err = parse("int f(void) { int a[4] = { [-1] = 7 }; return a[0]; }")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("array designator index must be nonnegative"),
+            "expected a designator diagnostic, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_error_absurd_designator_index() {
+        let err = parse("static int *p = (int[]){ [1 << 30] = 7 };")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("exceeds the"),
+            "expected an element-limit diagnostic, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_ordinary_designator_index_still_works() {
+        let unit = parse("int a[4] = { [2] = 7, [0] = 1 };").unwrap();
         assert_eq!(unit.globals.len(), 1);
     }
 
