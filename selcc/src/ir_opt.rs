@@ -5061,13 +5061,6 @@ mod tests {
         );
     }
 
-    // Index of `op` in `ops`, panicking with context on miss.
-    fn pos_of(ops: &[IrOp], pred: impl Fn(&IrOp) -> bool, what: &str) -> usize {
-        ops.iter()
-            .position(pred)
-            .unwrap_or_else(|| panic!("{what} missing in {ops:?}"))
-    }
-
     #[test]
     fn a_repeated_pure_computation_is_computed_once() {
         let ops = vec![

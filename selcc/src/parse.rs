@@ -515,13 +515,6 @@ impl<'a> Parser<'a> {
         Ok(ty)
     }
 
-    /// Constant-evaluate an enum initializer, resolving identifier
-    /// references to previously-declared enumerators in the same or
-    /// enclosing enum table (C99 6.7.2.2: each enumerator is a constant
-    /// expression once its enclosing enum-specifier has bound it).
-    /// Falls back to `const_eval` semantics for non-ident sub-expressions
-    /// and yields 0 for unrecognized forms (matching `const_eval`).
-
     /// Turn a constant array dimension into an element count.
     ///
     /// C99 6.7.5.2p1 requires the size of an array with a constant dimension
