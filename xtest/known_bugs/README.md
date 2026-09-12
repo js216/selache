@@ -48,3 +48,31 @@ It is also why bit-exact float comparison against a host compiler
 is a sound oracle only for values of 24 or fewer significant bits -- a
 generated float-conversion corpus disagreed on 184 of 250 cases for this
 reason alone.
+
+## cctest_packed_subword_ptr.c -- an address at a sub-word offset
+
+A packed struct can put a pointer at a byte offset that is not a
+multiple of four.  `#pragma pack(1)` with `char c; int *p;` places `p`
+at byte 1, and `static struct P g = { 1, &v };` then asks the linker to
+write an address across bytes 1..4.  gcc and cc21k both accept it and
+answer 0x5; selcc refuses with "field p: non-constant initializer at
+sub-word offset".
+
+Measured 2026-09-12, by offset of the pointer within the struct:
+
+ * byte 0 (`int *p; char c;` under pack(1)) -- accepted, correct.
+ * byte 1 (pack(1), `char` first) -- refused.
+ * byte 2 (pack(2), `short` first) -- refused.
+
+So the boundary is alignment, not packing: selcc places an address only
+in a whole aligned word.  That is what the data section can say.  A
+`.VAR` carries one 32-bit word and an address is a relocation against a
+symbol, so the linker fills four aligned bytes; there is no way to ask
+it for four bytes starting at byte 1.  Expressing this needs a
+byte-granular relocation through selas and seld, not a change in the
+initializer path.
+
+It is a refusal, not a wrong answer: the program does not build, and
+nothing silently reads a mangled pointer.  Two sites refuse it -- the
+designated path says "an address needs a whole word" and the
+positional one "non-constant initializer at sub-word offset".
