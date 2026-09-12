@@ -851,6 +851,7 @@ fn is_label_token(tok: &str) -> bool {
             | "FLOAT"
             | "TRUNC"
             | "RECIPS"
+            | "RND"
             | "RSQRTS"
             | "LOGB"
             | "MANT"
@@ -5245,6 +5246,24 @@ mod tests {
                 ry: 2,
             }),
         });
+    }
+
+    /// `Fn = RND Fx` has to reach the float parser.  Every mnemonic the
+    /// compute parsers accept must also be named in `is_label_token`, or
+    /// the line is read as `ureg = label_expr` instead: it assembles
+    /// without complaint and the linker then reports the mnemonic itself
+    /// as an unresolved symbol.
+    #[test]
+    fn rnd_is_a_compute_not_a_symbol() {
+        let instr = parse_instruction("F1 = RND F1").expect("RND must parse");
+
+        match instr {
+            Instruction::Compute {
+                compute: ComputeOp::Falu(encode::FaluOp::Rnd { rn, rx }),
+                ..
+            } => assert_eq!((rn, rx), (1, 1)),
+            other => panic!("RND parsed as {other:?}"),
+        }
     }
 
     #[test]
