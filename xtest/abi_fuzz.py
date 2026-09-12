@@ -36,7 +36,9 @@ import subprocess
 import sys
 
 SEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CC = os.path.join(SEL, "target", "release", "selcc")
+# A runaway allocation in the compiler must fail the child, not reach the
+# global OOM killer, so honour a capped selcc when one is pointed at us.
+CC = os.environ.get("SELCC") or os.path.join(SEL, "target", "release", "selcc")
 CC21K = os.environ.get("CC21K", "/opt/analog/cces/3.1.0/cc21k")
 argv = [a for a in sys.argv[1:] if a != "--no-bitfields"]
 NO_BITFIELDS = "--no-bitfields" in sys.argv

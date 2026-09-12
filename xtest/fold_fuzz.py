@@ -26,7 +26,9 @@ import subprocess
 import sys
 
 SEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CC = os.path.join(SEL, "target", "release", "selcc")
+# A runaway allocation in the compiler must fail the child, not reach the
+# global OOM killer, so honour a capped selcc when one is pointed at us.
+CC = os.environ.get("SELCC") or os.path.join(SEL, "target", "release", "selcc")
 W   = sys.argv[1]
 N   = int(sys.argv[2]) if len(sys.argv) > 2 else 500
 os.makedirs(W, exist_ok=True)
