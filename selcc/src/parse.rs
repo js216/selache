@@ -50,6 +50,34 @@ fn is_type_start(t: &Token) -> bool {
     false
 }
 
+/// The parser's view of the types it has already seen, so a constant
+/// expression can resolve `sizeof(struct S)` while parsing.  The
+/// evaluators used to answer through `NullCtx`, which knows no tags, so
+/// `enum { Q = sizeof(struct S) }` came out 0 and `int a[sizeof(struct
+/// S)]` was sized 1 where gcc and cc21k both give 8.
+struct ParserTypeCtx<'a> {
+    structs: &'a std::collections::HashMap<String, Vec<(String, Type)>>,
+    packs: &'a std::collections::HashMap<String, u8>,
+    typedefs: &'a std::collections::HashMap<String, Type>,
+}
+
+impl crate::types::TypeCtx for ParserTypeCtx<'_> {
+    fn resolve_tag(&self, name: &str) -> Option<&[(String, Type)]> {
+        match self.structs.get(name) {
+            Some(fields) if !fields.is_empty() => Some(fields.as_slice()),
+            _ => None,
+        }
+    }
+
+    fn resolve_typedef(&self, name: &str) -> Option<&Type> {
+        self.typedefs.get(name)
+    }
+
+    fn resolve_tag_pack(&self, name: &str) -> u8 {
+        self.packs.get(name).copied().unwrap_or(0)
+    }
+}
+
 struct Parser<'a> {
     lexer: Lexer<'a>,
     current: Token,
@@ -422,7 +450,12 @@ impl<'a> Parser<'a> {
                         if self.current == Token::Assign {
                             self.advance()?;
                             let val_expr = self.parse_assign()?;
-                            next_val = self.eval_enum_init(&val_expr);
+                            let Some(v) = self.try_const_eval_with_enums(&val_expr) else {
+                                return Err(self.err(format!(
+                                    "enumerator {const_name} is not an integer constant expression"
+                                )));
+                            };
+                            next_val = v;
                         }
                         if self.block_depth > 0 {
                             // Inside a function body: collect for a
@@ -488,121 +521,6 @@ impl<'a> Parser<'a> {
     /// expression once its enclosing enum-specifier has bound it).
     /// Falls back to `const_eval` semantics for non-ident sub-expressions
     /// and yields 0 for unrecognized forms (matching `const_eval`).
-    fn eval_enum_init(&self, expr: &Expr) -> i64 {
-        match expr {
-            Expr::IntLit(v, _) => *v,
-            Expr::CharLit(v) => *v,
-            Expr::Ident(name) => {
-                // Search pending block-scoped enumerators first so that
-                // an enclosing block-scoped enum shadows a file-scope one
-                // of the same name (C99 6.2.1). Within a single enum
-                // definition, later enumerators see earlier ones because
-                // both lists are appended-to as we parse.
-                if let Some((_, v)) = self
-                    .pending_block_enum_consts
-                    .iter()
-                    .rev()
-                    .find(|(n, _)| n == name)
-                {
-                    return *v;
-                }
-                if let Some((_, v)) = self.enum_constants.iter().rev().find(|(n, _)| n == name) {
-                    return *v;
-                }
-                0
-            }
-            Expr::Unary {
-                op: UnaryOp::Neg,
-                operand,
-            } => -self.eval_enum_init(operand),
-            Expr::Unary {
-                op: UnaryOp::BitNot,
-                operand,
-            } => !self.eval_enum_init(operand),
-            Expr::Unary {
-                op: UnaryOp::LogNot,
-                operand,
-            } if self.eval_enum_init(operand) == 0 => 1,
-            Expr::Unary {
-                op: UnaryOp::LogNot,
-                ..
-            } => 0,
-            Expr::Binary { op, lhs, rhs } => {
-                let l = self.eval_enum_init(lhs);
-                let r = self.eval_enum_init(rhs);
-                match op {
-                    BinaryOp::Add => l + r,
-                    BinaryOp::Sub => l - r,
-                    BinaryOp::Mul => l * r,
-                    BinaryOp::Div => {
-                        if r == 0 {
-                            0
-                        } else {
-                            l / r
-                        }
-                    }
-                    BinaryOp::Mod => {
-                        if r == 0 {
-                            0
-                        } else {
-                            l % r
-                        }
-                    }
-                    BinaryOp::Shl => l << r,
-                    BinaryOp::Shr => l >> r,
-                    BinaryOp::BitAnd => l & r,
-                    BinaryOp::BitOr => l | r,
-                    BinaryOp::BitXor => l ^ r,
-                    BinaryOp::Eq => (l == r) as i64,
-                    BinaryOp::Ne => (l != r) as i64,
-                    BinaryOp::Lt => (l < r) as i64,
-                    BinaryOp::Gt => (l > r) as i64,
-                    BinaryOp::Le => (l <= r) as i64,
-                    BinaryOp::Ge => (l >= r) as i64,
-                    BinaryOp::LogAnd => ((l != 0) && (r != 0)) as i64,
-                    BinaryOp::LogOr => ((l != 0) || (r != 0)) as i64,
-                }
-            }
-            Expr::Ternary {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                if self.eval_enum_init(cond) != 0 {
-                    self.eval_enum_init(then_expr)
-                } else {
-                    self.eval_enum_init(else_expr)
-                }
-            }
-            Expr::Cast(_, inner) => self.eval_enum_init(inner),
-            Expr::Sizeof(arg) => match arg.as_ref() {
-                // C99 6.6/6: sizeof of a type-name is an integer
-                // constant expression and is valid inside an enum
-                // initializer. Forward-declared (empty-fields) struct
-                // and union tags have no known layout at this point;
-                // mirroring `try_const_eval`, treat them as
-                // unevaluable here and yield 0 so the caller errors
-                // visibly rather than baking in a wrong size.
-                crate::ast::SizeofArg::Type(ty) => {
-                    if matches!(
-                        ty.unqualified(),
-                        crate::types::Type::Struct { fields, .. }
-                        | crate::types::Type::Union { fields, .. }
-                        if fields.is_empty()
-                    ) {
-                        0
-                    } else {
-                        ty.size_bytes() as i64
-                    }
-                }
-                // sizeof(expr) inside an enum initializer is rare and
-                // would require full expression typing here; defer to
-                // 0 to match the existing fallback for unhandled forms.
-                crate::ast::SizeofArg::Expr(_) => 0,
-            },
-            _ => 0,
-        }
-    }
 
     /// Turn a constant array dimension into an element count.
     ///
@@ -633,6 +551,31 @@ impl<'a> Parser<'a> {
     /// at parse time, causing the lowering pipeline to use word-stride
     /// allocation that disagrees with the byte-stride indexing in
     /// `lower_expr` and corrupts the array's stack region.
+    fn type_ctx(&self) -> ParserTypeCtx<'_> {
+        ParserTypeCtx {
+            structs: &self.known_struct_defs,
+            packs: &self.known_struct_packs,
+            typedefs: &self.typedef_types,
+        }
+    }
+
+    /// A tag-only aggregate the parser has not seen defined.  Its size
+    /// is unknowable here, so the expression stays non-constant and an
+    /// array of it becomes a VLA, sized once the definition is in
+    /// scope.
+    fn tag_is_unknown(ty: &Type, ctx: &dyn crate::types::TypeCtx) -> bool {
+        match ty.unqualified() {
+            Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
+                fields.is_empty()
+                    && match name {
+                        Some(n) => ctx.resolve_tag(n).is_none(),
+                        None => true,
+                    }
+            }
+            _ => false,
+        }
+    }
+
     fn try_const_eval_with_enums(&self, expr: &Expr) -> Option<i64> {
         if let Expr::Ident(name) = expr {
             if let Some((_, v)) = self
@@ -724,6 +667,17 @@ impl<'a> Parser<'a> {
                 }
             }
             Expr::Cast(_, inner) => self.try_const_eval_with_enums(inner),
+            Expr::Sizeof(arg) => match arg.as_ref() {
+                SizeofArg::Type(ty) => {
+                    let ctx = self.type_ctx();
+                    if Self::tag_is_unknown(ty, &ctx) {
+                        None
+                    } else {
+                        Some(i64::from(crate::types::size_bytes_ctx(ty, &ctx)))
+                    }
+                }
+                SizeofArg::Expr(_) => None,
+            },
             _ => try_const_eval(expr),
         }
     }
@@ -2890,6 +2844,7 @@ impl<'a> Parser<'a> {
                             fields,
                             packed,
                         } => {
+                            let ctx = self.type_ctx();
                             let resolved_fields = if fields.is_empty() {
                                 name.as_ref().and_then(|n| self.known_struct_defs.get(n))
                             } else {
@@ -2904,12 +2859,7 @@ impl<'a> Parser<'a> {
                             };
                             resolved_fields
                                 .and_then(|fields| {
-                                    struct_field_layout_ctx(
-                                        fields,
-                                        &field,
-                                        pack,
-                                        &crate::types::NullCtx,
-                                    )
+                                    struct_field_layout_ctx(fields, &field, pack, &ctx)
                                 })
                                 .map(|(off, _, _)| off as i64)
                                 .unwrap_or(0)

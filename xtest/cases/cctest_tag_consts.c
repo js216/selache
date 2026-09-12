@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @expect 0x1c */
+/* @exp_ticks 0x200 */
+
+struct Inner { int x; int y; };
+struct S { struct Inner i; int c; };
+
+enum { Q = sizeof(struct S) };
+
+int arr[sizeof(struct Inner)];
+
+int q_v = Q;
+int off = __builtin_offsetof(struct S, c);
+int n = sizeof(arr) / sizeof(arr[0]);
+
+int test_main(void)
+{
+   return q_v + off + n;
+}
