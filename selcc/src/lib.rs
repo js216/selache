@@ -12205,12 +12205,67 @@ fn aggregate_reads_volatile(
     }
 }
 
+/// Whether any leaf of a global's initializer is an address: a string
+/// or wide literal, an `&`-rooted chain, an array or function name, or
+/// one of those with a displacement.
+///
+/// The const-aggregate substitution models a member as an integer it
+/// can compute now, but an address is not known until link time, so it
+/// came out 0: `static const struct H h = { 5, "hello" };` folded
+/// `h.s[0]` into a read through a null pointer.  The data was emitted
+/// correctly all along -- only the substituted reads were wrong.
+fn global_init_has_address_leaf(
+    expr: &ast::Expr,
+    globals: &HashMap<String, types::Type>,
+    typedefs: &HashMap<String, types::Type>,
+) -> bool {
+    use ast::Expr;
+    match expr {
+        Expr::StringLit(_) | Expr::WideStringLit(_) | Expr::AddrOf(_) => true,
+        // Only an array's name is a value the linker decides.  A
+        // function's name becomes a direct call rather than a number --
+        // which is what makes a const dispatch table foldable -- and an
+        // enum constant is just an integer.
+        Expr::Ident(name) => globals
+            .get(name)
+            .is_some_and(|ty| is_array_type(ty, typedefs)),
+        Expr::Cast(_, inner)
+        | Expr::Unary { operand: inner, .. }
+        | Expr::RealPart(inner)
+        | Expr::ImagPart(inner) => global_init_has_address_leaf(inner, globals, typedefs),
+        Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
+            global_init_has_address_leaf(lhs, globals, typedefs)
+                || global_init_has_address_leaf(rhs, globals, typedefs)
+        }
+        Expr::Ternary {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            global_init_has_address_leaf(then_expr, globals, typedefs)
+                || global_init_has_address_leaf(else_expr, globals, typedefs)
+        }
+        Expr::InitList(items) => items
+            .iter()
+            .any(|item| global_init_has_address_leaf(item, globals, typedefs)),
+        Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => {
+            global_init_has_address_leaf(value, globals, typedefs)
+        }
+        _ => false,
+    }
+}
+
 fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     let struct_defs: HashMap<String, Vec<(String, types::Type)>> =
         unit.struct_defs.iter().cloned().collect();
     let assigned = global_assigned_names(unit);
     let address_taken = global_address_taken_names(unit);
+    let address_leaf_types: HashMap<String, types::Type> = unit
+        .globals
+        .iter()
+        .map(|g| (g.name.clone(), g.ty.clone()))
+        .collect();
     let mut arrays = HashMap::new();
     for global in &unit.globals {
         let has_designator = global.init.as_ref().is_some_and(init_contains_designator);
@@ -12226,6 +12281,14 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
             // `volatile int` field the reads simply vanished and the whole
             // function folded to a constant.
             || aggregate_reads_volatile(&global.ty, &typedefs, &struct_defs, 0)
+            // A member holding an address cannot be answered from the
+            // initializer: the value is the linker's, and modelling it
+            // as an integer substituted 0 and read through a null
+            // pointer.
+            || global
+                .init
+                .as_ref()
+                .is_some_and(|init| global_init_has_address_leaf(init, &address_leaf_types, &typedefs))
         {
             continue;
         }
@@ -23252,6 +23315,35 @@ mod tests {
     /// must not be placed by dividing a byte offset by four: `arr[1] =
     /// 9` on a `char` array landed in element 0 and the read of
     /// `arr[1]` still gave the initializer.
+    /// A `const` aggregate whose member holds an address cannot be
+    /// answered from its initializer: the value is the linker's, and
+    /// modelling it as an integer gave 0 and a null-pointer read.
+    /// An all-integer one still folds.
+    #[test]
+    fn a_const_aggregate_holding_an_address_is_not_substituted() {
+        let src = "struct H { int n; const char *s; };
+                   static const struct H h = { 5, \"hello\" };
+                   int main(void) { return h.n * 100 + (int)h.s[0]; }";
+        let mut unit = crate::parse::parse(src).expect("parse const aggregate with an address");
+        crate::substitute_const_global_aggregate_reads(&mut unit);
+        let body = format!("{:?}", unit.functions[0].body);
+        assert!(
+            body.contains("Ident(\"h\")"),
+            "the address member was answered from the initializer: {body}"
+        );
+
+        let src = "struct H { int a; int b; };
+                   static const struct H h = { 5, 7 };
+                   int main(void) { return h.a * 100 + h.b; }";
+        let mut unit = crate::parse::parse(src).expect("parse all-integer const aggregate");
+        crate::substitute_const_global_aggregate_reads(&mut unit);
+        let body = format!("{:?}", unit.functions[0].body);
+        assert!(
+            !body.contains("Member"),
+            "an all-integer const aggregate should still fold: {body}"
+        );
+    }
+
     #[test]
     fn a_narrow_array_element_store_is_not_lost() {
         for elem in ["unsigned char", "unsigned short", "unsigned long long"] {
