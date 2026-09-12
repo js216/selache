@@ -558,6 +558,7 @@ pub fn emit_module_sections(
             continue;
         }
         if let Some(init) = &global.init {
+            let init = subst_init_consts(init, &unit.enum_constants, &global_types, &unit_tctx);
             let mut ictx = InitCtx {
                 extra_data: &mut extra_data,
                 complit_counter: &mut complit_counter,
@@ -565,7 +566,7 @@ pub fn emit_module_sections(
                 interior_reqs: &mut interior_reqs,
             };
             match build_init_words(
-                init,
+                &init,
                 crate::types::size_bytes_ctx(&global.ty, &unit_tctx),
                 &unit_tctx,
                 Some(&global.ty),
@@ -596,6 +597,7 @@ pub fn emit_module_sections(
     }
     for sl in &all_static_locals {
         if let Some(init) = &sl.init {
+            let init = subst_init_consts(init, &unit.enum_constants, &global_types, &unit_tctx);
             let mut ictx = InitCtx {
                 extra_data: &mut extra_data,
                 complit_counter: &mut complit_counter,
@@ -603,7 +605,7 @@ pub fn emit_module_sections(
                 interior_reqs: &mut interior_reqs,
             };
             match build_init_words(
-                init,
+                &init,
                 crate::types::size_bytes_ctx(&sl.ty, &unit_tctx),
                 &unit_tctx,
                 Some(&sl.ty),
@@ -3003,6 +3005,170 @@ fn resolve_const_lvalue(
 /// identifier case covers the C99 6.3.2.1p4 function-designator-to-
 /// pointer decay used in initialisers like
 ///     int (*tbl[])(void) = { f, g, h };
+/// The type of `field` in `fields`, descending into anonymous members:
+/// C11 6.7.2.1p13 makes their members members of the enclosing struct,
+/// and the parser names them `__anon<n>`.  Without the descent,
+/// `sizeof(a.c)` for a `c` inside an anonymous union found no field and
+/// fell through to the flat 4.
+fn field_type_in(
+    fields: &[(String, crate::types::Type)],
+    field: &str,
+    tctx: &dyn crate::types::TypeCtx,
+) -> Option<crate::types::Type> {
+    if let Some((_, ty)) = fields.iter().find(|(n, _)| n == field) {
+        return Some(ty.clone());
+    }
+    for (name, ty) in fields {
+        if !name.starts_with("__anon") {
+            continue;
+        }
+        if let Some(inner) = resolve_struct_fields(strip_type(ty, tctx), tctx) {
+            if let Some(found) = field_type_in(inner, field, tctx) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// The type of an expression a file-scope initializer can mention: an
+/// lvalue chain rooted at a named global, a cast, or a string literal.
+fn static_expr_type(
+    expr: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+    globals: &HashMap<String, crate::types::Type>,
+) -> Option<crate::types::Type> {
+    match expr {
+        Expr::Cast(ty, _) => Some(ty.clone()),
+        // `sizeof(*p)` and `sizeof(p->f)`: the pointer is a global, so
+        // its pointee type is known here even though the object it
+        // points at is not.
+        Expr::Deref(inner) => match strip_type(&static_expr_type(inner, tctx, globals)?, tctx) {
+            crate::types::Type::Pointer(elem) | crate::types::Type::Array(elem, _) => {
+                Some((**elem).clone())
+            }
+            _ => None,
+        },
+        // A member of something this function can type, which
+        // `resolve_static_lvalue` cannot do on its own: its `Member`
+        // arm recurses into itself and has no `Deref` case, so
+        // `sizeof((*p).f)` fell through to the flat 4.
+        Expr::Member(base, field) => {
+            let base_ty = static_expr_type(base, tctx, globals)?;
+            let fields = resolve_struct_fields(strip_type(&base_ty, tctx), tctx)?;
+            field_type_in(fields, field, tctx)
+        }
+        Expr::Arrow(base, field) => {
+            let base_ty = static_expr_type(base, tctx, globals)?;
+            let pointee = match strip_type(&base_ty, tctx) {
+                crate::types::Type::Pointer(elem) | crate::types::Type::Array(elem, _) => {
+                    (**elem).clone()
+                }
+                _ => return None,
+            };
+            let fields = resolve_struct_fields(strip_type(&pointee, tctx), tctx)?;
+            field_type_in(fields, field, tctx)
+        }
+        Expr::StringLit(text) => {
+            let len = crate::lex::literal_bytes(text).len() + 1;
+            Some(crate::types::Type::Array(
+                Box::new(crate::types::Type::Char),
+                Some(len),
+            ))
+        }
+        _ => resolve_static_lvalue(expr, tctx, globals).map(|(_, _, ty)| ty),
+    }
+}
+
+/// Fold what a file-scope initializer's constants depend on: an
+/// identifier that names an enum constant, and `sizeof` of an
+/// expression.
+///
+/// The AST keeps an enumerator as a bare `Ident`, and each consumer
+/// resolves it against the translation unit's table.  The initializer
+/// path never did, so `enum { X = 5 }; int x = X;` emitted `.VAR x. =
+/// X.` — a reference to a symbol nothing defines — and the link failed
+/// with `unresolved symbol: X.`.  A name that is also a global keeps
+/// its symbol reference; C puts enumerators and objects in one
+/// namespace, so the two cannot collide in valid code.
+///
+/// `sizeof` of an expression was answered with a flat 4 by the
+/// evaluators below, so the ordinary `sizeof(a) / sizeof(a[0])` came
+/// out 1 at file scope where gcc gives the element count.  The operand
+/// is an lvalue chain rooted at a global, a cast or a string literal,
+/// all of which have a knowable type here; anything else is left alone
+/// for the evaluators to answer as before.
+fn subst_init_consts(
+    expr: &Expr,
+    enums: &[(String, i64)],
+    globals: &HashMap<String, crate::types::Type>,
+    tctx: &dyn crate::types::TypeCtx,
+) -> Expr {
+    let go = |e: &Expr| Box::new(subst_init_consts(e, enums, globals, tctx));
+    match expr {
+        Expr::Ident(name) if !globals.contains_key(name) => {
+            match enums.iter().rev().find(|(n, _)| n == name) {
+                Some((_, v)) => Expr::IntLit(*v, crate::token::IntSuffix::None),
+                None => expr.clone(),
+            }
+        }
+        Expr::Unary { op, operand } => Expr::Unary {
+            op: *op,
+            operand: go(operand),
+        },
+        Expr::Binary { op, lhs, rhs } => Expr::Binary {
+            op: *op,
+            lhs: go(lhs),
+            rhs: go(rhs),
+        },
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => Expr::Ternary {
+            cond: go(cond),
+            then_expr: go(then_expr),
+            else_expr: go(else_expr),
+        },
+        Expr::Cast(ty, inner) => Expr::Cast(ty.clone(), go(inner)),
+        Expr::Deref(inner) => Expr::Deref(go(inner)),
+        Expr::AddrOf(inner) => Expr::AddrOf(go(inner)),
+        Expr::Index(base, idx) => Expr::Index(go(base), go(idx)),
+        Expr::Member(base, field) => Expr::Member(go(base), field.clone()),
+        Expr::Arrow(base, field) => Expr::Arrow(go(base), field.clone()),
+        Expr::Comma(lhs, rhs) => Expr::Comma(go(lhs), go(rhs)),
+        Expr::InitList(items) => Expr::InitList(
+            items
+                .iter()
+                .map(|e| subst_init_consts(e, enums, globals, tctx))
+                .collect(),
+        ),
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            crate::ast::SizeofArg::Expr(inner) => {
+                match static_expr_type(inner, tctx, globals) {
+                    Some(ty) => Expr::IntLit(
+                        i64::from(crate::types::size_bytes_ctx(&ty, tctx)),
+                        crate::token::IntSuffix::None,
+                    ),
+                    None => expr.clone(),
+                }
+            }
+            crate::ast::SizeofArg::Type(_) => expr.clone(),
+        },
+        Expr::DesignatedInit { field, value } => Expr::DesignatedInit {
+            field: field.clone(),
+            value: go(value),
+        },
+        Expr::ArrayDesignator { index, value } => Expr::ArrayDesignator {
+            index: go(index),
+            value: go(value),
+        },
+        Expr::RealPart(inner) => Expr::RealPart(go(inner)),
+        Expr::ImagPart(inner) => Expr::ImagPart(go(inner)),
+        _ => expr.clone(),
+    }
+}
+
 fn eval_init_word(
     expr: &Expr,
     tctx: &dyn crate::types::TypeCtx,
@@ -7118,6 +7284,95 @@ mod tests {
     /// `int w` keeps its own per-word emission.  The bare positional
     /// initializer `{ 0x12, 0x34, 0x55667788 }` exercises the path that
     /// previously erroneously rejected `byte_off % 4 != 0`.
+    /// An enumerator is a value, not an object.  The AST keeps it as a
+    /// bare `Ident`, and the initializer path used to emit that name as
+    /// a symbol reference: `int bare = X;` became `.VAR bare. = X.` and
+    /// the link failed with `unresolved symbol: X.`.  Globals, static
+    /// locals and every compound form must fold to the value instead.
+    #[test]
+    fn enum_constants_in_initializers_fold_to_their_value() {
+        let src = "enum A { X = 5, W = X * 2 };
+                   int bare = X;
+                   int compound = X + 1;
+                   int from_w = W;
+                   int f(void) { static int s = X; return s; }";
+        let unit = parse::parse(src).expect("parse enum initializers");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for enum initializers");
+        for want in [
+            ".VAR bare. = 0x00000005;",
+            ".VAR compound. = 0x00000006;",
+            ".VAR from_w. = 0x0000000A;",
+            ".VAR _f_s. = 0x00000005;",
+        ] {
+            assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
+        }
+    }
+
+    /// `sizeof` of an expression was answered with a flat 4, so the
+    /// ordinary `sizeof(a) / sizeof(a[0])` came out 1 at file scope.
+    /// Values agreed with cc21k for this part: 5, 8, 6, 5.
+    #[test]
+    fn sizeof_an_expression_folds_in_a_file_scope_initializer() {
+        let src = "struct S { int a; int b; };
+                   struct S gs;
+                   int garr[5];
+                   char gstr[] = \"hello\";
+                   int n_arr = sizeof(garr) / sizeof(garr[0]);
+                   int n_struct = sizeof(gs);
+                   int n_str = sizeof(gstr);
+                   int n_lit = sizeof(\"abcd\");";
+        let unit = parse::parse(src).expect("parse sizeof initializers");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for sizeof initializers");
+        for want in [
+            ".VAR n_arr. = 0x00000005;",
+            ".VAR n_struct. = 0x00000008;",
+            ".VAR n_str. = 0x00000006;",
+            ".VAR n_lit. = 0x00000005;",
+        ] {
+            assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
+        }
+    }
+
+    /// `sizeof` through a global pointer: the pointee type is known
+    /// here even though the object is not, so `sizeof(*cp)` on a
+    /// `char *` is 1, not the flat 4 the evaluators used to answer.
+    #[test]
+    fn sizeof_through_a_pointer_folds_in_a_file_scope_initializer() {
+        let src = "struct S { int a; int b[3]; };
+                   char gc[4];
+                   char *cp = gc;
+                   struct S gs;
+                   struct S *gp = &gs;
+                   int n_char = sizeof(*cp);
+                   int n_arr = sizeof((*gp).b);
+                   int n_field = sizeof(gp->a);";
+        let unit = parse::parse(src).expect("parse pointer sizeof initializers");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for pointer sizeof initializers");
+        for want in [
+            ".VAR n_char. = 0x00000001;",
+            ".VAR n_arr. = 0x0000000C;",
+            ".VAR n_field. = 0x00000004;",
+        ] {
+            assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
+        }
+    }
+
+    /// A member of an anonymous union is a member of the enclosing
+    /// struct (C11 6.7.2.1p13), so `sizeof(ga.c)` is the array's 8.
+    #[test]
+    fn sizeof_of_a_field_in_an_anonymous_member() {
+        let src = "struct A { int tag; union { int i; char c[8]; }; };
+                   struct A ga;
+                   int n_anon = sizeof(ga.c);";
+        let unit = parse::parse(src).expect("parse anonymous member sizeof");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for anonymous member sizeof");
+        assert!(
+            m.text.contains(".VAR n_anon. = 0x00000008;"),
+            "expected .VAR n_anon. = 0x00000008 in asm, got:\n{}",
+            m.text
+        );
+    }
+
     #[test]
     fn sub_word_struct_field_global_init() {
         let src = "struct S { signed char a; signed char b; int w; };
