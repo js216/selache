@@ -27062,6 +27062,22 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_arm_assignment_survives_the_switch() {
+        let src = "int test_main(void) {
+                       int s = 0, k = 2;
+                       switch (k) { case 2: s += 40; break; default: s = 1; }
+                       return s;
+                   }";
+        let asm = crate::compile_to_asm(src, "switch-arm-assign.c", &Default::default())
+            .expect("compile switch arm assignment");
+        assert!(
+            !asm.contains("R1 = 0x0;\n    R0 = PASS R1;"),
+            "the value assigned in the arm must not be rolled back:\n{}",
+            asm
+        );
+    }
+
+    #[test]
     fn sizeof_a_type_name_is_constant_in_a_designated_initializer() {
         let src = "static int a[3] = { [2] = (int)sizeof(int) };
                    int test_main(void) { return a[2]; }";

@@ -65,6 +65,10 @@ struct LowerCtx {
     vreg_is_64bit: HashSet<VReg>,
     /// Current frame size in words.
     frame_size: u32,
+    /// Names a switch body assigns, per open switch, so each arm label can
+    /// forget them: an arm is reached from the dispatch, not from the arm
+    /// above it.
+    switch_assigned: Vec<HashSet<String>>,
     /// Names of global variables visible to this function.
     globals: HashMap<String, Type>,
     /// String literals collected during lowering (shared across functions).
@@ -229,6 +233,7 @@ impl LowerCtx {
             known_functions: HashSet::new(),
             return_type: Type::Void,
             switch_labels: Vec::new(),
+            switch_assigned: Vec::new(),
             switch_label_idx: 0,
             function_return_types: HashMap::new(),
             function_param_types: HashMap::new(),
@@ -2006,6 +2011,13 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 let idx = ctx.switch_label_idx;
                 ctx.emit(IrOp::Label(labels[idx]));
                 ctx.switch_label_idx = idx + 1;
+            }
+            // Control arrives here from the dispatch, so nothing the arm
+            // above it assigned is known -- the same reason `Stmt::Label`
+            // forgets.  Without this, `case 1: s = 1; break; case 2: s +=
+            // n;` carried s == 1 into the second arm and added to it.
+            if let Some(assigned) = ctx.switch_assigned.last().cloned() {
+                invalidate_const_locals(ctx, &assigned);
             }
         }
         Stmt::Break => {
@@ -7783,6 +7795,15 @@ fn collect_case_labels(stmts: &[Stmt], out: &mut Vec<Option<Expr>>) {
 fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     let switch_val = lower_expr(ctx, expr)?;
     let break_label = ctx.alloc_label();
+    // Only some arms run, so what an arm assigns is not known afterwards.
+    // `restore_scope` below rolls the tracked values back to what they were
+    // before the switch, which is right for names the body declares and
+    // wrong for everything it assigns: the value from before the switch
+    // would be read after it.  Loops, `if` and plain blocks all invalidate
+    // what their body assigns for this reason; this did not, so
+    // `switch (k) { case 2: s += 40; break; }` left s at its earlier
+    // constant and the function returned it.
+    let assigned = assigned_in_stmts(body);
 
     // Collect all case/default labels from the body (may be nested).
     let mut labels_info: Vec<Option<Expr>> = Vec::new();
@@ -7819,17 +7840,20 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     let saved_idx = ctx.switch_label_idx;
     ctx.switch_label_idx = 0;
     ctx.switch_labels.push(ir_labels);
+    ctx.switch_assigned.push(assigned.clone());
     // C99 6.8.4/3: the switch substatement is itself a block.
     let snap = ctx.snapshot_scope();
     for s in body {
         lower_stmt(ctx, s)?;
     }
     ctx.restore_scope(snap);
+    ctx.switch_assigned.pop();
     ctx.switch_labels.pop();
     ctx.switch_label_idx = saved_idx;
     ctx.loop_stack.pop();
 
     ctx.emit(IrOp::Label(break_label));
+    invalidate_const_locals(ctx, &assigned);
     Ok(())
 }
 
