@@ -2892,6 +2892,27 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                 continue;
             }
 
+            // A hardware loop is armed by its `DO`, which loads LCNTR and
+            // pushes the loop stack.  Reaching a label inside the body any
+            // other way leaves that machinery unset, so the body runs once
+            // and falls out.  C99 6.8.6.1 lets a `goto` jump into a block,
+            // and a `case` label may sit inside a loop (6.8.1, Duff's
+            // device), so both can name a label in here from outside.
+            // `goto mid;` into a `for` body gave 1 where it is 23.
+            let entered_from_outside = ops
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| *idx < info.body_start || *idx >= info.step_start)
+                .any(|(_, op)| match op {
+                    IrOp::Branch(target) | IrOp::BranchCond(_, target) => {
+                        body_labels.contains(target)
+                    }
+                    _ => false,
+                });
+            if entered_from_outside {
+                continue;
+            }
+
             // Function calls and nested hardware loops inside a
             // hardware DO loop are not safe on this target: calls use
             // control-flow/frame-stack state, and nested DO loops would
