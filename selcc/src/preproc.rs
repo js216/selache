@@ -1864,19 +1864,104 @@ fn replace_remaining_idents(expr: &str) -> String {
 }
 
 /// Evaluate a constant expression (integers, operators, parentheses).
+/// One `#if` operand.  C99 6.10.1p4 evaluates these in `intmax_t`, or
+/// `uintmax_t` as soon as either side is unsigned, so the signedness
+/// travels with the value: without it `#if -1 < 0u` compared signed and
+/// took the wrong branch.
+#[derive(Clone, Copy)]
+struct PpVal {
+    v: i64,
+    uns: bool,
+}
+
+impl PpVal {
+    fn sint(v: i64) -> Self {
+        PpVal { v, uns: false }
+    }
+
+    fn flag(b: bool) -> Self {
+        PpVal::sint(i64::from(b))
+    }
+
+    fn truthy(self) -> bool {
+        self.v != 0
+    }
+}
+
+/// Apply an arithmetic operator in the type C gives the pair.
+fn pp_arith(l: PpVal, r: PpVal, si: fn(i64, i64) -> i64, un: fn(u64, u64) -> u64) -> PpVal {
+    if l.uns || r.uns {
+        PpVal {
+            v: un(l.v as u64, r.v as u64) as i64,
+            uns: true,
+        }
+    } else {
+        PpVal {
+            v: si(l.v, r.v),
+            uns: false,
+        }
+    }
+}
+
+/// Compare in the type C gives the pair; the answer is a signed 0 or 1.
+fn pp_cmp(l: PpVal, r: PpVal, si: fn(i64, i64) -> bool, un: fn(u64, u64) -> bool) -> PpVal {
+    PpVal::flag(if l.uns || r.uns {
+        un(l.v as u64, r.v as u64)
+    } else {
+        si(l.v, r.v)
+    })
+}
+
+fn pp_err(filename: &str, line: u32, msg: String) -> Error {
+    Error::Preprocess {
+        file: filename.to_string(),
+        line,
+        msg,
+    }
+}
+
 fn eval_const_expr(expr: &str, filename: &str, line: u32) -> Result<i64> {
     let tokens = tokenize_expr(expr);
     let mut pos = 0;
-    let result = parse_or(&tokens, &mut pos, filename, line)?;
-    Ok(result)
+    let result = parse_conditional(&tokens, &mut pos, filename, line)?;
+    if pos != tokens.len() {
+        return Err(pp_err(
+            filename,
+            line,
+            format!("unexpected token in preprocessor expression: {expr}"),
+        ));
+    }
+    Ok(result.v)
 }
 
 #[derive(Debug, Clone)]
 enum ExprToken {
-    Num(i64),
+    Num(i64, bool),
     Op(String),
     LParen,
     RParen,
+}
+
+/// The value and signedness of a preprocessor integer literal.  A `u`
+/// suffix makes it unsigned, and so does a value too large for
+/// `intmax_t` (C99 6.4.4.1p5).  A leading `0` means octal: parsing
+/// `0755` as decimal made it 755 where C says 493.
+fn pp_number(text: &str) -> (i64, bool) {
+    let digits = text.trim_end_matches(['L', 'l', 'U', 'u']);
+    let suffix = &text[digits.len()..];
+    let unsigned_suffix = suffix.contains('u') || suffix.contains('U');
+    let parsed = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16)
+    } else if digits.len() > 1 && digits.starts_with('0') {
+        u64::from_str_radix(&digits[1..], 8)
+    } else {
+        digits.parse::<u64>()
+    };
+    let value = parsed.unwrap_or(0);
+    (value as i64, unsigned_suffix || value > i64::MAX as u64)
 }
 
 fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
@@ -1889,7 +1974,6 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
             b' ' | b'\t' => i += 1,
             b'0'..=b'9' => {
                 let start = i;
-                // Handle hex.
                 if bytes[i] == b'0'
                     && i + 1 < bytes.len()
                     && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
@@ -1898,26 +1982,26 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                     while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
                         i += 1;
                     }
-                    let s = &expr[start..i];
-                    let val = i64::from_str_radix(&s[2..], 16).unwrap_or(0);
-                    tokens.push(ExprToken::Num(val));
                 } else {
                     while i < bytes.len() && bytes[i].is_ascii_digit() {
                         i += 1;
                     }
-                    // Skip integer suffixes (L, U, LL, etc.).
-                    while i < bytes.len()
-                        && (bytes[i] == b'L'
-                            || bytes[i] == b'l'
-                            || bytes[i] == b'U'
-                            || bytes[i] == b'u')
-                    {
-                        i += 1;
-                    }
-                    let s = &expr[start..i].trim_end_matches(['L', 'l', 'U', 'u']);
-                    let val: i64 = s.parse().unwrap_or(0);
-                    tokens.push(ExprToken::Num(val));
                 }
+                while i < bytes.len()
+                    && (bytes[i] == b'L' || bytes[i] == b'l' || bytes[i] == b'U' || bytes[i] == b'u')
+                {
+                    i += 1;
+                }
+                let (val, uns) = pp_number(&expr[start..i]);
+                tokens.push(ExprToken::Num(val, uns));
+            }
+            // An identifier that survived `replace_remaining_idents` is
+            // an undefined macro, which C99 6.10.1p4 makes 0.
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                tokens.push(ExprToken::Num(0, false));
             }
             b'(' => {
                 tokens.push(ExprToken::LParen);
@@ -1959,12 +2043,12 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 tokens.push(ExprToken::Op(">>".to_string()));
                 i += 2;
             }
-            b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'!' => {
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'!' | b'~' | b'&' | b'|' | b'^'
+            | b'?' | b':' => {
                 tokens.push(ExprToken::Op((bytes[i] as char).to_string()));
                 i += 1;
             }
             b'\'' => {
-                // Character constant: 'x' or '\n' etc.
                 i += 1;
                 let val: i64 = if i < bytes.len() && bytes[i] == b'\\' {
                     i += 1;
@@ -1984,7 +2068,6 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                             b'f' => 12,
                             b'v' => 11,
                             b'x' => {
-                                // Hex escape.
                                 let hex_start = i;
                                 while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
                                     i += 1;
@@ -2003,11 +2086,10 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 } else {
                     0
                 };
-                // Skip closing quote.
                 if i < bytes.len() && bytes[i] == b'\'' {
                     i += 1;
                 }
-                tokens.push(ExprToken::Num(val));
+                tokens.push(ExprToken::Num(val, false));
             }
             _ => i += 1,
         }
@@ -2016,52 +2098,104 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
     tokens
 }
 
-fn parse_or(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<i64> {
-    let mut left = parse_and(tokens, pos, filename, line)?;
-    while *pos < tokens.len() {
-        if matches!(&tokens[*pos], ExprToken::Op(op) if op == "||") {
-            *pos += 1;
-            let right = parse_and(tokens, pos, filename, line)?;
-            left = i64::from(left != 0 || right != 0);
-        } else {
-            break;
-        }
+fn peek_op(tokens: &[ExprToken], pos: usize, want: &str) -> bool {
+    matches!(tokens.get(pos), Some(ExprToken::Op(op)) if op == want)
+}
+
+fn parse_conditional(
+    tokens: &[ExprToken],
+    pos: &mut usize,
+    filename: &str,
+    line: u32,
+) -> Result<PpVal> {
+    let cond = parse_lor(tokens, pos, filename, line)?;
+    if !peek_op(tokens, *pos, "?") {
+        return Ok(cond);
+    }
+    *pos += 1;
+    let then_val = parse_conditional(tokens, pos, filename, line)?;
+    if !peek_op(tokens, *pos, ":") {
+        return Err(pp_err(
+            filename,
+            line,
+            "expected `:` in preprocessor conditional".to_string(),
+        ));
+    }
+    *pos += 1;
+    let else_val = parse_conditional(tokens, pos, filename, line)?;
+    Ok(if cond.truthy() { then_val } else { else_val })
+}
+
+fn parse_lor(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
+    let mut left = parse_land(tokens, pos, filename, line)?;
+    while peek_op(tokens, *pos, "||") {
+        *pos += 1;
+        let right = parse_land(tokens, pos, filename, line)?;
+        left = PpVal::flag(left.truthy() || right.truthy());
     }
     Ok(left)
 }
 
-fn parse_and(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<i64> {
+fn parse_land(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
+    let mut left = parse_bor(tokens, pos, filename, line)?;
+    while peek_op(tokens, *pos, "&&") {
+        *pos += 1;
+        let right = parse_bor(tokens, pos, filename, line)?;
+        left = PpVal::flag(left.truthy() && right.truthy());
+    }
+    Ok(left)
+}
+
+fn parse_bor(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
+    let mut left = parse_bxor(tokens, pos, filename, line)?;
+    while peek_op(tokens, *pos, "|") {
+        *pos += 1;
+        let right = parse_bxor(tokens, pos, filename, line)?;
+        left = pp_arith(left, right, |a, b| a | b, |a, b| a | b);
+    }
+    Ok(left)
+}
+
+fn parse_bxor(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
+    let mut left = parse_band(tokens, pos, filename, line)?;
+    while peek_op(tokens, *pos, "^") {
+        *pos += 1;
+        let right = parse_band(tokens, pos, filename, line)?;
+        left = pp_arith(left, right, |a, b| a ^ b, |a, b| a ^ b);
+    }
+    Ok(left)
+}
+
+fn parse_band(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
     let mut left = parse_equality(tokens, pos, filename, line)?;
-    while *pos < tokens.len() {
-        if matches!(&tokens[*pos], ExprToken::Op(op) if op == "&&") {
-            *pos += 1;
-            let right = parse_equality(tokens, pos, filename, line)?;
-            left = i64::from(left != 0 && right != 0);
-        } else {
-            break;
-        }
+    while peek_op(tokens, *pos, "&") {
+        *pos += 1;
+        let right = parse_equality(tokens, pos, filename, line)?;
+        left = pp_arith(left, right, |a, b| a & b, |a, b| a & b);
     }
     Ok(left)
 }
 
-fn parse_equality(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<i64> {
+fn parse_equality(
+    tokens: &[ExprToken],
+    pos: &mut usize,
+    filename: &str,
+    line: u32,
+) -> Result<PpVal> {
     let mut left = parse_relational(tokens, pos, filename, line)?;
-    while *pos < tokens.len() {
-        match &tokens[*pos] {
-            ExprToken::Op(op) if op == "==" => {
-                *pos += 1;
-                let right = parse_relational(tokens, pos, filename, line)?;
-                left = i64::from(left == right);
-            }
-            ExprToken::Op(op) if op == "!=" => {
-                *pos += 1;
-                let right = parse_relational(tokens, pos, filename, line)?;
-                left = i64::from(left != right);
-            }
-            _ => break,
+    loop {
+        if peek_op(tokens, *pos, "==") {
+            *pos += 1;
+            let right = parse_relational(tokens, pos, filename, line)?;
+            left = pp_cmp(left, right, |a, b| a == b, |a, b| a == b);
+        } else if peek_op(tokens, *pos, "!=") {
+            *pos += 1;
+            let right = parse_relational(tokens, pos, filename, line)?;
+            left = pp_cmp(left, right, |a, b| a != b, |a, b| a != b);
+        } else {
+            return Ok(left);
         }
     }
-    Ok(left)
 }
 
 fn parse_relational(
@@ -2069,74 +2203,80 @@ fn parse_relational(
     pos: &mut usize,
     filename: &str,
     line: u32,
-) -> Result<i64> {
+) -> Result<PpVal> {
     let mut left = parse_shift(tokens, pos, filename, line)?;
-    while *pos < tokens.len() {
-        match &tokens[*pos] {
-            ExprToken::Op(op) if op == "<" => {
-                *pos += 1;
-                let right = parse_shift(tokens, pos, filename, line)?;
-                left = i64::from(left < right);
-            }
-            ExprToken::Op(op) if op == ">" => {
-                *pos += 1;
-                let right = parse_shift(tokens, pos, filename, line)?;
-                left = i64::from(left > right);
-            }
-            ExprToken::Op(op) if op == "<=" => {
-                *pos += 1;
-                let right = parse_shift(tokens, pos, filename, line)?;
-                left = i64::from(left <= right);
-            }
-            ExprToken::Op(op) if op == ">=" => {
-                *pos += 1;
-                let right = parse_shift(tokens, pos, filename, line)?;
-                left = i64::from(left >= right);
-            }
-            _ => break,
+    loop {
+        if peek_op(tokens, *pos, "<") {
+            *pos += 1;
+            let right = parse_shift(tokens, pos, filename, line)?;
+            left = pp_cmp(left, right, |a, b| a < b, |a, b| a < b);
+        } else if peek_op(tokens, *pos, ">") {
+            *pos += 1;
+            let right = parse_shift(tokens, pos, filename, line)?;
+            left = pp_cmp(left, right, |a, b| a > b, |a, b| a > b);
+        } else if peek_op(tokens, *pos, "<=") {
+            *pos += 1;
+            let right = parse_shift(tokens, pos, filename, line)?;
+            left = pp_cmp(left, right, |a, b| a <= b, |a, b| a <= b);
+        } else if peek_op(tokens, *pos, ">=") {
+            *pos += 1;
+            let right = parse_shift(tokens, pos, filename, line)?;
+            left = pp_cmp(left, right, |a, b| a >= b, |a, b| a >= b);
+        } else {
+            return Ok(left);
         }
     }
-    Ok(left)
 }
 
-fn parse_shift(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<i64> {
+fn parse_shift(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
     let mut left = parse_additive(tokens, pos, filename, line)?;
-    while *pos < tokens.len() {
-        match &tokens[*pos] {
-            ExprToken::Op(op) if op == "<<" => {
-                *pos += 1;
-                let right = parse_additive(tokens, pos, filename, line)?;
-                left <<= right;
-            }
-            ExprToken::Op(op) if op == ">>" => {
-                *pos += 1;
-                let right = parse_additive(tokens, pos, filename, line)?;
-                left >>= right;
-            }
-            _ => break,
+    loop {
+        let shift_left = peek_op(tokens, *pos, "<<");
+        if !shift_left && !peek_op(tokens, *pos, ">>") {
+            return Ok(left);
         }
+        *pos += 1;
+        let right = parse_additive(tokens, pos, filename, line)?;
+        let amount = (right.v as u64 & 63) as u32;
+        // The result keeps the left operand's type (C99 6.5.7p3), so a
+        // shift never turns a signed value unsigned.
+        left = PpVal {
+            v: if shift_left {
+                if left.uns {
+                    (left.v as u64).wrapping_shl(amount) as i64
+                } else {
+                    left.v.wrapping_shl(amount)
+                }
+            } else if left.uns {
+                ((left.v as u64) >> amount) as i64
+            } else {
+                left.v >> amount
+            },
+            uns: left.uns,
+        };
     }
-    Ok(left)
 }
 
-fn parse_additive(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<i64> {
+fn parse_additive(
+    tokens: &[ExprToken],
+    pos: &mut usize,
+    filename: &str,
+    line: u32,
+) -> Result<PpVal> {
     let mut left = parse_multiplicative(tokens, pos, filename, line)?;
-    while *pos < tokens.len() {
-        match &tokens[*pos] {
-            ExprToken::Op(op) if op == "+" => {
-                *pos += 1;
-                let right = parse_multiplicative(tokens, pos, filename, line)?;
-                left += right;
-            }
-            ExprToken::Op(op) if op == "-" => {
-                *pos += 1;
-                let right = parse_multiplicative(tokens, pos, filename, line)?;
-                left -= right;
-            }
-            _ => break,
+    loop {
+        if peek_op(tokens, *pos, "+") {
+            *pos += 1;
+            let right = parse_multiplicative(tokens, pos, filename, line)?;
+            left = pp_arith(left, right, i64::wrapping_add, u64::wrapping_add);
+        } else if peek_op(tokens, *pos, "-") {
+            *pos += 1;
+            let right = parse_multiplicative(tokens, pos, filename, line)?;
+            left = pp_arith(left, right, i64::wrapping_sub, u64::wrapping_sub);
+        } else {
+            return Ok(left);
         }
     }
-    Ok(left)
 }
 
 fn parse_multiplicative(
@@ -2144,91 +2284,100 @@ fn parse_multiplicative(
     pos: &mut usize,
     filename: &str,
     line: u32,
-) -> Result<i64> {
+) -> Result<PpVal> {
     let mut left = parse_unary(tokens, pos, filename, line)?;
-    while *pos < tokens.len() {
-        match &tokens[*pos] {
-            ExprToken::Op(op) if op == "*" => {
-                *pos += 1;
-                let right = parse_unary(tokens, pos, filename, line)?;
-                left *= right;
+    loop {
+        if peek_op(tokens, *pos, "*") {
+            *pos += 1;
+            let right = parse_unary(tokens, pos, filename, line)?;
+            left = pp_arith(left, right, i64::wrapping_mul, u64::wrapping_mul);
+        } else if peek_op(tokens, *pos, "/") {
+            *pos += 1;
+            let right = parse_unary(tokens, pos, filename, line)?;
+            if right.v == 0 {
+                return Err(pp_err(
+                    filename,
+                    line,
+                    "division by zero in preprocessor expression".to_string(),
+                ));
             }
-            ExprToken::Op(op) if op == "/" => {
-                *pos += 1;
-                let right = parse_unary(tokens, pos, filename, line)?;
-                if right == 0 {
-                    return Err(Error::Preprocess {
-                        file: filename.to_string(),
-                        line,
-                        msg: "division by zero in preprocessor expression".to_string(),
-                    });
-                }
-                left /= right;
+            left = pp_arith(left, right, i64::wrapping_div, u64::wrapping_div);
+        } else if peek_op(tokens, *pos, "%") {
+            *pos += 1;
+            let right = parse_unary(tokens, pos, filename, line)?;
+            if right.v == 0 {
+                return Err(pp_err(
+                    filename,
+                    line,
+                    "modulo by zero in preprocessor expression".to_string(),
+                ));
             }
-            ExprToken::Op(op) if op == "%" => {
-                *pos += 1;
-                let right = parse_unary(tokens, pos, filename, line)?;
-                if right == 0 {
-                    return Err(Error::Preprocess {
-                        file: filename.to_string(),
-                        line,
-                        msg: "modulo by zero in preprocessor expression".to_string(),
-                    });
-                }
-                left %= right;
-            }
-            _ => break,
+            left = pp_arith(left, right, i64::wrapping_rem, u64::wrapping_rem);
+        } else {
+            return Ok(left);
         }
     }
-    Ok(left)
 }
 
-fn parse_unary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<i64> {
-    if *pos < tokens.len() {
-        match &tokens[*pos] {
-            ExprToken::Op(op) if op == "!" => {
-                *pos += 1;
-                let val = parse_unary(tokens, pos, filename, line)?;
-                return Ok(i64::from(val == 0));
-            }
-            ExprToken::Op(op) if op == "-" => {
-                *pos += 1;
-                let val = parse_unary(tokens, pos, filename, line)?;
-                return Ok(-val);
-            }
-            ExprToken::Op(op) if op == "+" => {
-                *pos += 1;
-                return parse_unary(tokens, pos, filename, line);
-            }
-            _ => {}
-        }
+fn parse_unary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
+    if peek_op(tokens, *pos, "!") {
+        *pos += 1;
+        let val = parse_unary(tokens, pos, filename, line)?;
+        return Ok(PpVal::flag(!val.truthy()));
+    }
+    if peek_op(tokens, *pos, "-") {
+        *pos += 1;
+        let val = parse_unary(tokens, pos, filename, line)?;
+        return Ok(PpVal {
+            v: val.v.wrapping_neg(),
+            uns: val.uns,
+        });
+    }
+    if peek_op(tokens, *pos, "+") {
+        *pos += 1;
+        return parse_unary(tokens, pos, filename, line);
+    }
+    if peek_op(tokens, *pos, "~") {
+        *pos += 1;
+        let val = parse_unary(tokens, pos, filename, line)?;
+        return Ok(PpVal {
+            v: !val.v,
+            uns: val.uns,
+        });
     }
     parse_primary(tokens, pos, filename, line)
 }
 
-fn parse_primary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<i64> {
-    if *pos >= tokens.len() {
-        return Ok(0);
-    }
-
-    match &tokens[*pos] {
-        ExprToken::Num(n) => {
-            let v = *n;
+fn parse_primary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
+    match tokens.get(*pos) {
+        None => Err(pp_err(
+            filename,
+            line,
+            "preprocessor expression ends early".to_string(),
+        )),
+        Some(ExprToken::Num(n, uns)) => {
+            let val = PpVal { v: *n, uns: *uns };
             *pos += 1;
-            Ok(v)
-        }
-        ExprToken::LParen => {
-            *pos += 1;
-            let val = parse_or(tokens, pos, filename, line)?;
-            if *pos < tokens.len() && matches!(&tokens[*pos], ExprToken::RParen) {
-                *pos += 1;
-            }
             Ok(val)
         }
-        _ => {
+        Some(ExprToken::LParen) => {
             *pos += 1;
-            Ok(0)
+            let val = parse_conditional(tokens, pos, filename, line)?;
+            if !matches!(tokens.get(*pos), Some(ExprToken::RParen)) {
+                return Err(pp_err(
+                    filename,
+                    line,
+                    "expected `)` in preprocessor expression".to_string(),
+                ));
+            }
+            *pos += 1;
+            Ok(val)
         }
+        Some(tok) => Err(pp_err(
+            filename,
+            line,
+            format!("unexpected {tok:?} in preprocessor expression"),
+        )),
     }
 }
 
@@ -2507,6 +2656,29 @@ mod tests {
         let src = "#if VERSION > 2\nint new = 1;\n#endif\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int new = 1;"));
+    }
+
+    /// `#if` arithmetic follows C99 6.10.1p4: `intmax_t`, or
+    /// `uintmax_t` once either side is unsigned.  Every value here was
+    /// agreed with gcc.
+    #[test]
+    fn if_expressions_follow_c_semantics() {
+        let e = |src: &str| eval_const_expr(src, "t.c", 1).expect(src);
+        assert_eq!(e("~0 == -1"), 1);
+        assert_eq!(e("~5 == -6"), 1);
+        assert_eq!(e("1 & 2"), 0);
+        assert_eq!(e("0 | 1"), 1);
+        assert_eq!(e("3 ^ 3"), 0);
+        assert_eq!(e("(~0 & 0xF) == 0xF"), 1);
+        assert_eq!(e("(0 ? 1 : 0) == 0"), 1);
+        assert_eq!(e("(1 ? 2 : 3) == 2"), 1);
+        assert_eq!(e("-1 < 0u"), 0);
+        assert_eq!(e("0u - 1 > 0"), 1);
+        assert_eq!(e("0755"), 493);
+        assert_eq!(e("8 / 2 == 4"), 1);
+        assert_eq!(e("(1 << 31) < 0"), 0);
+        assert!(eval_const_expr("1 2 3", "t.c", 1).is_err());
+        assert!(eval_const_expr("(1", "t.c", 1).is_err());
     }
 
     #[test]
