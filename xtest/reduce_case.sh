@@ -46,6 +46,10 @@ SRC=$1
 W=$2
 B=${3:-192.168.0.104}
 KEEP=${4:-}
+# Where the board keeps dsp_load.  A board that keeps its tools elsewhere
+# answered nothing at all, and the oracle read that as "not interesting":
+# the reduction then refused its own starting case.
+BOARD_BIN=${BOARD_BIN:-/mnt/bin}
 SEL=$(cd "$(dirname "$0")/.." && pwd)
 # A reduction runs for hours and rebuilding the toolchain under it makes
 # every answer after that point untrustworthy -- it has cost two long
@@ -94,7 +98,7 @@ interesting()
    sshpass -e scp -O -o StrictHostKeyChecking=no "$W/c.ldr" \
       "root@$B:/tmp/reduce_case.ldr" >/dev/null 2>&1 || return 1
    sel=$(sshpass -e ssh -o StrictHostKeyChecking=no "root@$B" \
-      '/mnt/bin/dsp_load spirun /tmp/reduce_case.ldr 15000 2>/dev/null | awk "/^got/{print \$2}"' 2>/dev/null)
+      "$BOARD_BIN/dsp_load spirun /tmp/reduce_case.ldr 15000 2>/dev/null | awk '/^got/{print \$2}'" 2>/dev/null)
    # Two oracles.  By default the case has to answer, and answer
    # differently from the host.  With HANG=1 the case is interesting when
    # selcc's output never comes back at all -- the shape
@@ -107,6 +111,15 @@ interesting()
       [ "$host" != "$sel" ]
    fi
 }
+
+# The board has to answer before anything is reduced against it: a board
+# that never answers makes every candidate look uninteresting, which reads
+# as "cannot reduce" rather than "cannot reach the board".
+if ! sshpass -e ssh -o StrictHostKeyChecking=no "root@$B" \
+      "test -x $BOARD_BIN/dsp_load" >/dev/null 2>&1; then
+   echo "reduce_case: no $BOARD_BIN/dsp_load on $B -- set BOARD_BIN" >&2
+   exit 1
+fi
 
 cp "$SRC" "$W/cur.c"
 interesting "$W/cur.c" || { echo "the starting case is not interesting -- abort"; exit 1; }
