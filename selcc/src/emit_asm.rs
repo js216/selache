@@ -4467,10 +4467,26 @@ fn falu_uses_reg(op: &selinstr::encode::FaluOp, reg: u16) -> bool {
     use selinstr::encode::FaluOp::*;
     match *op {
         Add { rn, rx, ry } | Sub { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
-        Pass { rn, rx } | Neg { rn, rx } | Abs { rn, rx } | Float { rn, rx } | Fix { rn, rx } => {
-            rn == reg || rx == reg
-        }
+        Pass { rn, rx }
+        | Neg { rn, rx }
+        | Abs { rn, rx }
+        | Float { rn, rx }
+        | Fix { rn, rx }
+        | Rnd { rn, rx }
+        | Mant { rn, rx }
+        | Logb { rn, rx }
+        | Recips { rn, rx }
+        | Rsqrts { rn, rx }
+        | Trunc { rn, rx } => rn == reg || rx == reg,
+        AbsAdd { rn, rx, ry }
+        | AbsSub { rn, rx, ry }
+        | Avg { rn, rx, ry }
+        | Scalb { rn, rx, ry }
+        | FixBy { rn, rx, ry }
+        | FloatBy { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
         Comp { rx, ry } => rx == reg || ry == reg,
+        // Anything left reports no use, which is only safe while every op
+        // that reads a register is named above.
         _ => false,
     }
 }
