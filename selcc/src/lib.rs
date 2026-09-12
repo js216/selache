@@ -12277,6 +12277,192 @@ fn global_assigned_names(unit: &ast::TranslationUnit) -> std::collections::HashS
     assigned
 }
 
+/// Whether a type is an array once const/volatile/typedef are peeled.
+fn is_array_type(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -> bool {
+    match ty {
+        types::Type::Array(..) => true,
+        types::Type::Const(inner) | types::Type::Volatile(inner) => is_array_type(inner, typedefs),
+        types::Type::Typedef(name) => typedefs
+            .get(name)
+            .is_some_and(|t| is_array_type(t, typedefs)),
+        _ => false,
+    }
+}
+
+/// Globals whose bare name decays to an address when used as a value.
+/// An array's name is a pointer to its first element, so `static T *p =
+/// tbl;` and `f(tbl)` hand out a writable alias without ever writing
+/// `&`, and the reads of `tbl` cannot be answered from its initializer
+/// afterwards.
+fn decayable_global_names(unit: &ast::TranslationUnit) -> std::collections::HashSet<String> {
+    let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
+    unit.globals
+        .iter()
+        .filter(|g| is_array_type(&g.ty, &typedefs))
+        .map(|g| g.name.clone())
+        .collect()
+}
+
+/// Collect array globals whose name is used as a value -- that is,
+/// everywhere except as the base of a subscript, where `tbl[i]` merely
+/// reads an element and nothing escapes.  `&tbl[0]` is an explicit
+/// address and belongs to `collect_address_taken_idents`.
+fn collect_decayed_array_idents(
+    expr: &ast::Expr,
+    decayable: &std::collections::HashSet<String>,
+    out: &mut std::collections::HashSet<String>,
+) {
+    use ast::Expr;
+    match expr {
+        Expr::Ident(name) => {
+            if decayable.contains(name) {
+                out.insert(name.clone());
+            }
+        }
+        Expr::Index(base, idx) => {
+            if !matches!(base.as_ref(), Expr::Ident(_)) {
+                collect_decayed_array_idents(base, decayable, out);
+            }
+            collect_decayed_array_idents(idx, decayable, out);
+        }
+        Expr::Unary { operand, .. }
+        | Expr::Deref(operand)
+        | Expr::AddrOf(operand)
+        | Expr::Cast(_, operand)
+        | Expr::PreInc(operand)
+        | Expr::PreDec(operand)
+        | Expr::PostInc(operand)
+        | Expr::PostDec(operand)
+        | Expr::RealPart(operand)
+        | Expr::ImagPart(operand)
+        | Expr::Member(operand, _)
+        | Expr::Arrow(operand, _) => collect_decayed_array_idents(operand, decayable, out),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Assign {
+            target: lhs,
+            value: rhs,
+        }
+        | Expr::CompoundAssign {
+            target: lhs,
+            value: rhs,
+            ..
+        }
+        | Expr::Comma(lhs, rhs) => {
+            collect_decayed_array_idents(lhs, decayable, out);
+            collect_decayed_array_idents(rhs, decayable, out);
+        }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                collect_decayed_array_idents(arg, decayable, out);
+            }
+        }
+        Expr::CallIndirect { func_expr, args } => {
+            collect_decayed_array_idents(func_expr, decayable, out);
+            for arg in args {
+                collect_decayed_array_idents(arg, decayable, out);
+            }
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_decayed_array_idents(cond, decayable, out);
+            collect_decayed_array_idents(then_expr, decayable, out);
+            collect_decayed_array_idents(else_expr, decayable, out);
+        }
+        Expr::InitList(items) => {
+            for item in items {
+                collect_decayed_array_idents(item, decayable, out);
+            }
+        }
+        Expr::DesignatedInit { value, .. } => {
+            collect_decayed_array_idents(value, decayable, out);
+        }
+        Expr::ArrayDesignator { index, value } => {
+            collect_decayed_array_idents(index, decayable, out);
+            collect_decayed_array_idents(value, decayable, out);
+        }
+        // `sizeof tbl` is the array's size, not its address.
+        _ => {}
+    }
+}
+
+fn collect_decayed_array_idents_in_stmt(
+    stmt: &ast::Stmt,
+    decayable: &std::collections::HashSet<String>,
+    out: &mut std::collections::HashSet<String>,
+) {
+    use ast::Stmt;
+    match stmt {
+        Stmt::Return(Some(expr)) | Stmt::Expr(expr) | Stmt::CaseLabel(expr) => {
+            collect_decayed_array_idents(expr, decayable, out);
+        }
+        Stmt::VarDecl { init, vla_dim, .. } => {
+            if let Some(expr) = init {
+                collect_decayed_array_idents(expr, decayable, out);
+            }
+            if let Some(expr) = vla_dim {
+                collect_decayed_array_idents(expr, decayable, out);
+            }
+        }
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            collect_decayed_array_idents(cond, decayable, out);
+            for stmt in then_body {
+                collect_decayed_array_idents_in_stmt(stmt, decayable, out);
+            }
+            if let Some(body) = else_body {
+                for stmt in body {
+                    collect_decayed_array_idents_in_stmt(stmt, decayable, out);
+                }
+            }
+        }
+        Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
+            collect_decayed_array_idents(cond, decayable, out);
+            for stmt in body {
+                collect_decayed_array_idents_in_stmt(stmt, decayable, out);
+            }
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            if let Some(stmt) = init {
+                collect_decayed_array_idents_in_stmt(stmt, decayable, out);
+            }
+            if let Some(expr) = cond {
+                collect_decayed_array_idents(expr, decayable, out);
+            }
+            if let Some(expr) = step {
+                collect_decayed_array_idents(expr, decayable, out);
+            }
+            for stmt in body {
+                collect_decayed_array_idents_in_stmt(stmt, decayable, out);
+            }
+        }
+        Stmt::Block(body) | Stmt::DeclGroup(body) | Stmt::Switch { body, .. } => {
+            for stmt in body {
+                collect_decayed_array_idents_in_stmt(stmt, decayable, out);
+            }
+        }
+        Stmt::Label(_, inner) => collect_decayed_array_idents_in_stmt(inner, decayable, out),
+        Stmt::Return(None)
+        | Stmt::DefaultLabel
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Goto(_)
+        | Stmt::Asm(_)
+        | Stmt::EnumDecl(_)
+        | Stmt::Typedef { .. } => {}
+    }
+}
+
 fn global_address_taken_names(unit: &ast::TranslationUnit) -> std::collections::HashSet<String> {
     let mut address_taken = std::collections::HashSet::new();
     for function in &unit.functions {
@@ -12293,6 +12479,23 @@ fn global_address_taken_names(unit: &ast::TranslationUnit) -> std::collections::
     for global in &unit.globals {
         if let Some(init) = &global.init {
             collect_address_taken_idents(init, &mut address_taken);
+        }
+    }
+    // An array's name decays to its address without any `&`, so
+    // `static T *p = tbl;` -- and `f(tbl)` in a body -- lets everything
+    // reachable through that pointer write `tbl`.  Only a bare mention
+    // counts: `tbl[i]` reads an element and escapes nothing.
+    let decayable = decayable_global_names(unit);
+    if !decayable.is_empty() {
+        for function in &unit.functions {
+            for stmt in &function.body {
+                collect_decayed_array_idents_in_stmt(stmt, &decayable, &mut address_taken);
+            }
+        }
+        for global in &unit.globals {
+            if let Some(init) = &global.init {
+                collect_decayed_array_idents(init, &decayable, &mut address_taken);
+            }
         }
     }
     address_taken
@@ -22993,6 +23196,23 @@ mod tests {
     /// A global whose address escapes through another global's
     /// initializer may be written behind the compiler's back, so its
     /// reads cannot be answered from its initializer.
+    /// An array's name decays to its address, so `static T *p = tbl;`
+    /// hands out a writable alias with no `&` anywhere: reads of `tbl`
+    /// cannot be answered from its initializer afterwards.
+    #[test]
+    fn an_array_reached_by_decay_is_not_substituted() {
+        let src = "static unsigned char arr[3] = { 1, 2, 3 };
+                   static unsigned char *pe = arr;
+                   int main(void) { pe[1] = 9; return (int)arr[1]; }";
+        let mut unit = crate::parse::parse(src).expect("parse decaying array");
+        crate::substitute_const_global_aggregate_reads(&mut unit);
+        let body = format!("{:?}", unit.functions[0].body);
+        assert!(
+            body.contains("Ident(\"arr\")"),
+            "the read of arr[1] was answered from the initializer: {body}"
+        );
+    }
+
     #[test]
     fn a_global_reached_through_another_initializer_is_not_substituted() {
         let src = "struct S { unsigned long long f0; short f1; unsigned short f2; };
