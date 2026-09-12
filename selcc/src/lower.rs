@@ -6119,6 +6119,12 @@ fn lower_log_and(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
     ctx.emit(IrOp::BranchCond(Cond::Eq, lbl_false));
 
     let r = lower_expr(ctx, rhs)?;
+    // The right operand runs only when the left did not decide the result,
+    // so what it assigns is unknown where the paths join; lowering it just
+    // recorded those assignments as if they always happen.
+    let mut rhs_assigned = HashSet::new();
+    collect_assigned_expr(rhs, &mut rhs_assigned);
+    invalidate_const_locals(ctx, &rhs_assigned);
     lower_compare_scalar_to_zero(ctx, r);
     ctx.emit(IrOp::BranchCond(Cond::Eq, lbl_false));
 
@@ -6176,6 +6182,12 @@ fn lower_log_or(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
     ctx.emit(IrOp::BranchCond(Cond::Ne, lbl_true));
 
     let r = lower_expr(ctx, rhs)?;
+    // The right operand runs only when the left did not decide the result,
+    // so what it assigns is unknown where the paths join; lowering it just
+    // recorded those assignments as if they always happen.
+    let mut rhs_assigned = HashSet::new();
+    collect_assigned_expr(rhs, &mut rhs_assigned);
+    invalidate_const_locals(ctx, &rhs_assigned);
     lower_compare_scalar_to_zero(ctx, r);
     ctx.emit(IrOp::BranchCond(Cond::Ne, lbl_true));
 
