@@ -2917,6 +2917,12 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             // hardware DO loop are not safe on this target: calls use
             // control-flow/frame-stack state, and nested DO loops would
             // reuse LCNTR state. Keep such loops in software form.
+            //
+            // A `return` is the same hazard from the other side: the
+            // `DO` pushed the loop stack and only running to LCE pops
+            // it, so leaving the function from inside the body walks
+            // away with that entry still on the stack.  A csmith case
+            // whose body ended in a return hung the DSP outright.
             let has_unsafe_body_op = body.iter().any(|op| {
                 matches!(
                     op,
@@ -2926,6 +2932,8 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                         | IrOp::CallIndirect(..)
                         | IrOp::CallStruct { .. }
                         | IrOp::CallIndirectStruct { .. }
+                        | IrOp::Ret(..)
+                        | IrOp::RetStruct { .. }
                 )
             });
             if has_unsafe_body_op {
