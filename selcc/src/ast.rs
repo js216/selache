@@ -225,4 +225,9 @@ pub struct TranslationUnit {
     /// such as `cabsf`, every call to a function in this set must use
     /// the stack-only push path.
     pub complex_arg_callees: std::collections::HashSet<String>,
+    /// Names declared as functions without a body in this unit.  A
+    /// function declaration is filed in `globals` under its return
+    /// type, so without this nothing downstream can tell `int f(int);`
+    /// from an `extern int f;`.
+    pub declared_functions: std::collections::HashSet<String>,
 }

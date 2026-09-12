@@ -114,6 +114,17 @@ pub fn emit_module_sections(
         )
         .collect();
 
+    // Names that denote a function rather than an object.  A file-scope
+    // initializer may name one -- it decays to its address -- while
+    // naming an object is not a constant expression.  `known_functions`
+    // cannot serve here: it also carries every extern global.
+    let init_functions: HashSet<String> = unit
+        .functions
+        .iter()
+        .map(|f| f.name.clone())
+        .chain(unit.declared_functions.iter().cloned())
+        .collect();
+
     // Map each callee's return type so per-call lowering can route
     // struct-by-value returns through the R0:R1 / hidden-pointer ABI
     // instead of truncating them to the single R0 scalar path.
@@ -564,6 +575,7 @@ pub fn emit_module_sections(
                 complit_counter: &mut complit_counter,
                 global_types: &global_types,
                 interior_reqs: &mut interior_reqs,
+                functions: &init_functions,
             };
             match build_init_words(
                 &init,
@@ -603,6 +615,7 @@ pub fn emit_module_sections(
                 complit_counter: &mut complit_counter,
                 global_types: &global_types,
                 interior_reqs: &mut interior_reqs,
+                functions: &init_functions,
             };
             match build_init_words(
                 &init,
@@ -2847,6 +2860,10 @@ struct InitCtx<'a> {
     complit_counter: &'a mut u32,
     global_types: &'a HashMap<String, crate::types::Type>,
     interior_reqs: &'a mut Vec<InteriorReq>,
+    /// Names that denote a function, not an object.  The parser files a
+    /// function declaration in `globals` under its return type, so the
+    /// type table alone cannot tell `int f(int);` from an `int`.
+    functions: &'a HashSet<String>,
 }
 
 /// Walk a constant-address lvalue chain rooted at a named global and
@@ -3175,6 +3192,24 @@ fn eval_init_word(
     ictx: &mut InitCtx<'_>,
 ) -> Result<InitWord> {
     match expr {
+        // C99 6.7.8p4: a file-scope initializer must be a constant
+        // expression, and a bare object name is not one -- gcc says
+        // "initializer element is not constant", cc21k "expression must
+        // have a constant value".  It used to become a symbol
+        // reference, so `int xy = 5; int probe = xy;` compiled quietly
+        // and planted xy's *address* in probe.  An array name is
+        // different: it decays to its address, which is a constant, and
+        // a name this translation unit cannot type (a function, an
+        // extern declared elsewhere) is left alone rather than guessed
+        // at.
+        Expr::Ident(name) if !ictx.functions.contains(name) => {
+            match ictx.global_types.get(name).map(|t| strip_type(t, tctx)) {
+                Some(crate::types::Type::Array(_, _)) | None => Ok(InitWord::Sym(name.clone())),
+                Some(_) => Err(Error::Compile {
+                    msg: format!("initializer element is not constant: {name}"),
+                }),
+            }
+        }
         Expr::Ident(name) => Ok(InitWord::Sym(name.clone())),
         Expr::AddrOf(inner) => match inner.as_ref() {
             Expr::Ident(name) => Ok(InitWord::Sym(name.clone())),
@@ -7373,6 +7408,23 @@ mod tests {
         );
     }
 
+    /// A bare object name is not a constant expression, so it cannot
+    /// initialize a file-scope object; an array name decaying to its
+    /// address still can.
+    #[test]
+    fn a_bare_object_name_is_not_a_constant_initializer() {
+        let unit = parse::parse("int xy = 5; int probe = xy;").expect("parse non-constant init");
+        assert!(
+            emit_module(&unit, 8).is_err(),
+            "expected `int probe = xy;` to be refused"
+        );
+
+        let unit = parse::parse("int arr[3]; int *p = arr; int f(int); int (*fp)(int) = f;")
+            .expect("parse decaying inits");
+        let m = emit_module(&unit, 8).expect("array and function names still decay");
+        assert!(m.text.contains(".VAR p. = arr.;"), "got:\n{}", m.text);
+    }
+
     #[test]
     fn sub_word_struct_field_global_init() {
         let src = "struct S { signed char a; signed char b; int w; };
@@ -7724,11 +7776,13 @@ mod tests {
         let mut extra: Vec<DataEntry> = Vec::new();
         let mut counter: u32 = 0;
         let mut interior: Vec<InteriorReq> = Vec::new();
+        let fns: HashSet<String> = HashSet::new();
         let mut ictx = InitCtx {
             extra_data: &mut extra,
             complit_counter: &mut counter,
             global_types: &global_types,
             interior_reqs: &mut interior,
+            functions: &fns,
         };
         match build_init_words(
             init,

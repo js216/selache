@@ -710,6 +710,8 @@ impl<'a> Parser<'a> {
         let enum_constants: Vec<(String, i64)> = Vec::new();
         let mut variadic_decls: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut declared_functions: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         let mut variadic_named_counts: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         let mut complex_arg_callees: std::collections::HashSet<String> =
@@ -954,6 +956,7 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     self.expect(&Token::Semicolon)?;
+                    declared_functions.insert(name.clone());
                     globals.push(GlobalDecl {
                         name,
                         ty: return_type,
@@ -1142,6 +1145,7 @@ impl<'a> Parser<'a> {
                         complex_arg_callees.insert(name.clone());
                     }
                     self.advance()?;
+                    declared_functions.insert(name.clone());
                     globals.push(GlobalDecl {
                         name,
                         ty,
@@ -1290,6 +1294,7 @@ impl<'a> Parser<'a> {
             variadic_functions: variadic_decls,
             variadic_named_counts,
             complex_arg_callees,
+            declared_functions,
         })
     }
 
