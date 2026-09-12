@@ -2524,6 +2524,55 @@ fn build_init_words(
                 .map(InitWord::Num)
                 .collect())
         }
+        // C99 6.5.2.5p5-6: a compound literal at file scope denotes an
+        // object with static storage duration, and an array one decays to
+        // a pointer to its first element (6.3.2.1p3).  A pointer-typed
+        // object initialized with it must therefore hold that object's
+        // address, exactly as for a string literal.  Without an arm here
+        // the literal's words were packed into the pointer slot itself,
+        // so `static int *p = (int[]){1,2,3};` left p holding 1 and every
+        // p[i] read from address 1.
+        Expr::Cast(cty, inner)
+            if matches!(inner.as_ref(), Expr::InitList(_))
+                && matches!(strip_type(cty, tctx), Type::Array(_, _))
+                && ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Pointer(_))) =>
+        {
+            let name = format!(".complit{}", *ictx.complit_counter);
+            *ictx.complit_counter += 1;
+            // `(char[]){...}` names an array of unknown size, whose length
+            // comes from the initializer (6.7.8p22).  Left unknown its size
+            // is zero, and a narrow-element object then missed the
+            // byte-packing path and came out one word per character, so
+            // every element but the first read as padding.
+            let lit_ty = match strip_type(cty, tctx) {
+                Type::Array(elem, None) => {
+                    let mut len = 0usize;
+                    if let Expr::InitList(items) = inner.as_ref() {
+                        let mut cursor = 0usize;
+                        for item in items {
+                            cursor = match item {
+                                Expr::ArrayDesignator { index, .. } => {
+                                    usize::try_from(eval_const_expr(index, tctx)?).unwrap_or(cursor)
+                                }
+                                _ => cursor,
+                            } + 1;
+                            len = len.max(cursor);
+                        }
+                    }
+                    Type::Array(elem.clone(), Some(len))
+                }
+                other => other.clone(),
+            };
+            let size = crate::types::size_bytes_ctx(&lit_ty, tctx);
+            let values = build_init_words(inner, size, tctx, Some(&lit_ty), ictx)?;
+            ictx.extra_data.push(DataEntry {
+                name: name.clone(),
+                values,
+                interior: Vec::new(),
+                is_static: true,
+            });
+            Ok(vec![InitWord::Sym(name)])
+        }
         Expr::InitList(items) => {
             // Narrow-element-array fast path: any (possibly multi-
             // dimensional) array whose leaf scalar is `char` or
