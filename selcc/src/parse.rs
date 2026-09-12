@@ -3088,6 +3088,11 @@ fn const_eval(expr: &Expr) -> i64 {
             lhs,
             rhs,
         } => const_eval(lhs) >> const_eval(rhs),
+        // A cast around a constant keeps the value: without this a
+        // bitfield written `unsigned f : (unsigned)(4UL);` took the
+        // fallback below and became a zero-width field, so the struct
+        // came out with no members at all.
+        Expr::Cast(_, inner) => const_eval(inner),
         _ => 0,
     }
 }

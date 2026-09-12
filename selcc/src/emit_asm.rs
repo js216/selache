@@ -8717,6 +8717,28 @@ mod tests {
         );
     }
 
+    /// A cast in a bitfield width used to reach `const_eval`'s fallback
+    /// and come back zero, which made the field zero-width and left the
+    /// struct with no members: `sizeof` was 0 where both cc21k and gcc
+    /// say 4.
+    #[test]
+    fn bitfield_width_through_a_cast() {
+        let asm = crate::compile_to_asm(
+            "struct B { unsigned f : (unsigned)(4UL); };\nint s = (int)sizeof(struct B);\n",
+            "bitfield_width_cast.c",
+            &crate::cli::Options {
+                char_size: 8,
+                ..Default::default()
+            },
+        )
+        .expect("compile a bitfield whose width is written with a cast");
+
+        assert!(
+            asm.contains(".VAR s. = 0x00000004;"),
+            "expected sizeof 4, got:\n{asm}"
+        );
+    }
+
     #[test]
     fn rt_cast_int_to_float() {
         let text = round_trip_disasm("float f(int x) { return (float)x; }");
