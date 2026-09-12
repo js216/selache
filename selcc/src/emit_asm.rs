@@ -2024,6 +2024,38 @@ fn promoted_field_type<'a>(
     None
 }
 
+/// The text of a string literal leaf, through any casts.
+fn string_literal_text(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::StringLit(text) => Some(text),
+        Expr::Cast(_, inner) => string_literal_text(inner),
+        _ => None,
+    }
+}
+
+/// Whether a leaf initializer denotes an address: the forms
+/// `eval_init_word` turns into an `InitWord::Sym`.  Kept in step with
+/// it so the designated and positional paths agree on what a constant
+/// address is.
+fn is_address_constant(
+    expr: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+    ictx: &InitCtx<'_>,
+) -> bool {
+    match expr {
+        Expr::AddrOf(_) | Expr::StringLit(_) => true,
+        Expr::Cast(_, inner) => is_address_constant(inner, tctx, ictx),
+        Expr::Ident(name) => {
+            ictx.functions.contains(name)
+                || matches!(
+                    ictx.global_types.get(name).map(|t| strip_type(t, tctx)),
+                    Some(crate::types::Type::Array(_, _))
+                )
+        }
+        _ => false,
+    }
+}
+
 fn flatten_const_aggregate_bytes(
     v: &mut Vec<InitWord>,
     field: &str,
@@ -2031,6 +2063,7 @@ fn flatten_const_aggregate_bytes(
     ty: &crate::types::Type,
     byte_off: u32,
     tctx: &dyn crate::types::TypeCtx,
+    ictx: &mut InitCtx<'_>,
 ) -> Result<()> {
     use crate::types::Type;
     let stripped = strip_type(ty, tctx);
@@ -2135,7 +2168,7 @@ fn flatten_const_aggregate_bytes(
                             msg: format!("field {field}: internal nested field lookup failed"),
                         })?
                 };
-                flatten_const_aggregate_bytes(v, field, inner, fty, byte_off + field_off, tctx)?;
+                flatten_const_aggregate_bytes(v, field, inner, fty, byte_off + field_off, tctx, ictx)?;
                 cursor = fidx + 1;
                 if is_union {
                     break;
@@ -2152,7 +2185,7 @@ fn flatten_const_aggregate_bytes(
                     single = [init.clone()];
                     single.as_slice()
                 }
-                _ => return flatten_const_aggregate_bytes(v, field, init, elem, byte_off, tctx),
+                _ => return flatten_const_aggregate_bytes(v, field, init, elem, byte_off, tctx, ictx),
             };
             let mut cursor = 0u32;
             for item in items {
@@ -2170,6 +2203,7 @@ fn flatten_const_aggregate_bytes(
                     elem,
                     byte_off + idx * elem_bytes,
                     tctx,
+                    ictx,
                 )?;
                 cursor = idx + 1;
             }
@@ -2180,10 +2214,59 @@ fn flatten_const_aggregate_bytes(
                 Expr::InitList(items) if items.len() == 1 => &items[0],
                 other => other,
             };
+            let nbytes = crate::types::size_bytes_ctx(stripped, tctx);
+            // An address is only known at link time, so it cannot be
+            // packed into bytes the way an integer can: it has to
+            // occupy a whole word the linker can relocate.  The
+            // positional path already does this through
+            // `eval_init_word`; the designated path came here instead
+            // and refused `static struct H h = { .p = &a.f2 };`, which
+            // gcc and cc21k both accept.
+            if is_address_constant(scalar, tctx, ictx) {
+                if byte_off % 4 != 0 || nbytes != 4 {
+                    return Err(Error::Compile {
+                        msg: format!(
+                            "field {field}: an address needs a whole word, not {nbytes} bytes at offset {byte_off}"
+                        ),
+                    });
+                }
+                // A literal in a pointer slot means the string's
+                // address, so it needs its own TU-private object.
+                // `eval_init_word` materialises one only for the forms
+                // that reach it from `build_init_words`, which is why a
+                // designated `.s = "hi"` came back unresolvable.
+                let word = if let Some(text) = string_literal_text(scalar) {
+                    let name = format!(".strinit{}", *ictx.complit_counter);
+                    *ictx.complit_counter += 1;
+                    let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
+                    bytes.push(0);
+                    ictx.extra_data.push(DataEntry {
+                        name: name.clone(),
+                        values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
+                        interior: Vec::new(),
+                        is_static: true,
+                    });
+                    InitWord::Sym(name)
+                } else {
+                    eval_init_word(scalar, tctx, ictx)?
+                };
+                let idx = (byte_off / 4) as usize;
+                if idx >= v.len() {
+                    v.resize(idx + 1, InitWord::Num(0));
+                }
+                if !matches!(v[idx], InitWord::Num(0)) {
+                    return Err(Error::Compile {
+                        msg: format!(
+                            "field {field}: address initializer collides with another word initializer"
+                        ),
+                    });
+                }
+                v[idx] = word;
+                return Ok(());
+            }
             let n = eval_const_expr_i64(scalar).ok_or_else(|| Error::Compile {
                 msg: format!("field {field}: nested aggregate leaf is not constant"),
             })? as u64;
-            let nbytes = crate::types::size_bytes_ctx(stripped, tctx);
             place_const_int_bytes(v, field, byte_off, nbytes, n)
         }
     }
@@ -2307,7 +2390,7 @@ fn build_init_words(
                 if array_needs_byte_stride_flatten(t, tctx) {
                     let declared_words = (size_bytes.div_ceil(4)).max(1) as usize;
                     let mut v: Vec<InitWord> = vec![InitWord::Num(0); declared_words];
-                    flatten_const_aggregate_bytes(&mut v, "array", init, t, 0, tctx)?;
+                    flatten_const_aggregate_bytes(&mut v, "array", init, t, 0, tctx, ictx)?;
                     return Ok(v);
                 }
                 if init_contains_designator(init)
@@ -2315,7 +2398,7 @@ fn build_init_words(
                 {
                     let declared_words = (size_bytes.div_ceil(4)).max(1) as usize;
                     let mut v: Vec<InitWord> = vec![InitWord::Num(0); declared_words];
-                    flatten_const_aggregate_bytes(&mut v, "aggregate", init, t, 0, tctx)?;
+                    flatten_const_aggregate_bytes(&mut v, "aggregate", init, t, 0, tctx, ictx)?;
                     return Ok(v);
                 }
             }
@@ -2547,7 +2630,7 @@ fn build_init_words(
                                 ) && matches!(value.as_ref(), Expr::InitList(_))
                                 {
                                     flatten_const_aggregate_bytes(
-                                        &mut v, field, value, fty, byte_off, tctx,
+                                        &mut v, field, value, fty, byte_off, tctx, ictx,
                                     )?;
                                 } else {
                                     let n = eval_const_expr_i64(value).ok_or_else(|| {
@@ -2680,7 +2763,7 @@ fn build_init_words(
                                     ) && matches!(other, Expr::InitList(_))
                                     {
                                         flatten_const_aggregate_bytes(
-                                            &mut v, &fname, other, fty, byte_off, tctx,
+                                            &mut v, &fname, other, fty, byte_off, tctx, ictx,
                                         )?;
                                     } else {
                                         let n = eval_const_expr_i64(other).ok_or_else(|| {
@@ -7460,6 +7543,32 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), total, "duplicate slot owner symbols: {defs:?}");
+    }
+
+    /// A designated initializer whose leaf is an address has to reach
+    /// the symbol path: the byte packer cannot hold a value the linker
+    /// only fills in later, and refusing it rejected code gcc and
+    /// cc21k both accept.
+    #[test]
+    fn a_designated_address_leaf_becomes_a_relocatable_word() {
+        let src = "struct S0 { unsigned long long f0; short f1; unsigned short f2; };
+                   static struct S0 a = { 1, 2, 65534 };
+                   struct H { int tag; unsigned short *p; };
+                   static struct H h = { .p = &a.f2, .tag = 7 };
+                   static unsigned short *arr[2] = { [1] = &a.f2 };
+                   int main(void) { return (int)(*h.p + *arr[1]); }";
+        let unit = parse::parse(src).expect("parse designated address leaves");
+        let m = emit_module(&unit, 8).expect("emit_module Ok for designated address leaves");
+        let addr_words = m
+            .text
+            .lines()
+            .filter(|l| l.contains(".addrof_a_"))
+            .count();
+        assert!(
+            addr_words >= 3,
+            "expected the alias and both designated words to name it, got:\n{}",
+            m.text
+        );
     }
 
     #[test]
