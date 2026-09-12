@@ -1565,11 +1565,37 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
 fn stringify_arg(arg: &str) -> String {
     let mut s = String::with_capacity(arg.len() + 2);
     s.push('"');
-    for ch in arg.chars() {
+    // C99 6.10.3.2p2: white space between the argument's tokens becomes
+    // one space, and white space at either end is dropped.  Keeping the
+    // run verbatim turned `S(a  +  b)` into "a  +  b" where gcc and
+    // cc21k both give "a + b".  Inside a string or character literal the
+    // spacing is part of the token and stays as written.
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut escaped = false;
+    let mut pending_space = false;
+    for ch in arg.trim().chars() {
+        if !in_string && !in_char && ch.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space {
+            s.push(' ');
+            pending_space = false;
+        }
         if ch == '\\' || ch == '"' {
             s.push('\\');
         }
         s.push(ch);
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && (in_string || in_char) {
+            escaped = true;
+        } else if ch == '"' && !in_char {
+            in_string = !in_string;
+        } else if ch == '\'' && !in_string {
+            in_char = !in_char;
+        }
     }
     s.push('"');
     s
@@ -2679,6 +2705,18 @@ mod tests {
         assert_eq!(e("(1 << 31) < 0"), 0);
         assert!(eval_const_expr("1 2 3", "t.c", 1).is_err());
         assert!(eval_const_expr("(1", "t.c", 1).is_err());
+    }
+
+    /// C99 6.10.3.2p2: a run of white space between the argument's
+    /// tokens becomes one space; inside a literal it stays as written.
+    /// gcc and cc21k agree on every case here.
+    #[test]
+    fn stringify_collapses_white_space_runs() {
+        assert_eq!(stringify_arg("a  +  b"), "\"a + b\"");
+        assert_eq!(stringify_arg("a\tb"), "\"a b\"");
+        assert_eq!(stringify_arg("  a b  "), "\"a b\"");
+        assert_eq!(stringify_arg("\"a\\n\""), "\"\\\"a\\\\n\\\"\"");
+        assert_eq!(stringify_arg("\"x  y\""), "\"\\\"x  y\\\"\"");
     }
 
     #[test]
