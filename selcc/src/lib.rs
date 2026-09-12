@@ -8601,6 +8601,18 @@ fn eval_const_scalar_switch_control_body(
             _ => {}
         }
     }
+    // C99 6.8.1 lets a case label sit anywhere in the switch's body,
+    // including inside a loop -- Duff's device.  The scan above only sees
+    // the body's own level, so a label it missed may be the one that
+    // matches, or a `default` it should not have preferred to.  Entering
+    // there means starting a loop from its middle, which this
+    // interpreter cannot do: it runs whole statements from the top.
+    // Answering as though nothing matched folded
+    // `switch (1) { case 0: do { i += 10; case 1: i += 1; } while (...); }`
+    // to the value `i` had before the switch.
+    if start_index.is_none() && switch_body_hides_a_label(body) {
+        return None;
+    }
     let Some(mut idx) = start_index.or(default_index) else {
         return Some(ConstScalarControl::Next);
     };
@@ -8616,6 +8628,46 @@ fn eval_const_scalar_switch_control_body(
         idx += 1;
     }
     Some(ConstScalarControl::Next)
+}
+
+/// Does this switch body hold a case or default label that the scan in
+/// `eval_const_scalar_switch_control_body` cannot see?  That scan reads
+/// the body's own statements and follows `DeclGroup` chains, which is
+/// where the parser puts labels that share a declaration; a label below
+/// anything else -- a loop, an `if`, a plain block -- is out of its view.
+fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => false,
+        ast::Stmt::DeclGroup(inner) => switch_body_hides_a_label(inner),
+        other => stmt_holds_switch_label(other),
+    })
+}
+
+/// Does `stmt`, or anything within it, carry a label belonging to the
+/// switch that encloses it?  A nested `switch` owns its own labels, so
+/// it ends the walk.
+fn stmt_holds_switch_label(stmt: &ast::Stmt) -> bool {
+    match stmt {
+        ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => true,
+        ast::Stmt::Block(inner) | ast::Stmt::DeclGroup(inner) => {
+            inner.iter().any(stmt_holds_switch_label)
+        }
+        ast::Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            then_body.iter().any(stmt_holds_switch_label)
+                || else_body
+                    .as_ref()
+                    .is_some_and(|body| body.iter().any(stmt_holds_switch_label))
+        }
+        ast::Stmt::While { body, .. }
+        | ast::Stmt::For { body, .. }
+        | ast::Stmt::DoWhile { body, .. } => body.iter().any(stmt_holds_switch_label),
+        ast::Stmt::Label(_, inner) => stmt_holds_switch_label(inner),
+        _ => false,
+    }
 }
 
 fn switch_label_group_matches(
@@ -23348,6 +23400,53 @@ mod tests {
     /// answered from its initializer: the value is the linker's, and
     /// modelling it as an integer gave 0 and a null-pointer read.
     /// An all-integer one still folds.
+    /// C99 6.8.1 lets a case label sit inside a loop -- Duff's device.
+    /// The folder's scan reads only the switch body's own level, so when
+    /// the matching label was deeper it concluded nothing matched and
+    /// folded the function to the value the variable had before the
+    /// switch: `switch (1) { case 0: do { i += 10; case 1: i += 1; }
+    /// while (--cnt > 0); }` came out 0 where it is 12.  It declines now,
+    /// and the emitted code gets it right.
+    #[test]
+    fn a_case_label_inside_a_loop_is_not_folded_away() {
+        let src = "int test_main(void){
+                       int i = 0, cnt = 2;
+                       switch (1) {
+                       case 0: do { i += 10;
+                       case 1:      i += 1;
+                               } while (--cnt > 0);
+                       }
+                       return i;
+                   }";
+        let mut unit = crate::parse::parse(src).expect("parse a switch with a label in a loop");
+        crate::fold_const_scalar_block_returns(&mut unit);
+        let body = format!("{:?}", unit.functions[0].body);
+        assert!(
+            body.contains("Switch"),
+            "the switch was folded away: {body}"
+        );
+
+        // A label the scan can see still folds.
+        let src = "int test_main(void){
+                       int i = 0;
+                       switch (1) { case 1: i++; }
+                       return i;
+                   }";
+        let mut unit = crate::parse::parse(src).expect("parse a switch with a top-level label");
+        crate::fold_const_scalar_block_returns(&mut unit);
+        assert_eq!(
+            format!("{:?}", unit.functions[0].body),
+            format!(
+                "{:?}",
+                vec![crate::ast::Stmt::Return(Some(crate::ast::Expr::IntLit(
+                    1,
+                    crate::token::IntSuffix::None
+                )))]
+            ),
+            "an ordinary constant switch should still fold"
+        );
+    }
+
     #[test]
     fn a_const_aggregate_holding_an_address_is_not_substituted() {
         let src = "struct H { int n; const char *s; };
