@@ -7570,6 +7570,29 @@ fn retarget_const_pointer_pointee(
     Some(())
 }
 
+/// Whether a load through `ptr` reads exactly one stored element of the
+/// array it points into.  An array of scalars keeps one value per element,
+/// so a pointee of a different size reads part of an element or spans
+/// several of them -- a view this model has no way to express, and reading
+/// the element the index landed on answers a different question than the
+/// program asked.  Aggregate elements are stored as 32-bit words instead
+/// and are reached through the byte-offset paths, so they are left alone.
+fn const_pointer_reads_whole_element(
+    ptr: &ConstPointerValue,
+    scopes: &[HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+) -> bool {
+    let Some(elem_ty) = scoped_const_array_elem_ty(&ptr.array, scopes) else {
+        return true;
+    };
+    let elem_ty = resolve_scoped_const_type(&elem_ty, scopes, ctx);
+    let Some(elem_ty) = const_scalar_integer_type(&elem_ty, ctx) else {
+        return true;
+    };
+    let pointee_ty = resolve_scoped_const_type(&ptr.pointee_ty, scopes, ctx);
+    types::size_bytes_ctx(&pointee_ty, ctx) == types::size_bytes_ctx(&elem_ty, ctx)
+}
+
 #[derive(Clone)]
 struct ConstScalarFunction {
     return_type: types::Type,
@@ -9545,6 +9568,9 @@ fn eval_scoped_const_int_expr_mut(
                 return Some(value);
             }
             let ptr = eval_scoped_const_pointer_expr(ptr_expr, scopes, ctx)?;
+            if !const_pointer_reads_whole_element(&ptr, scopes, ctx) {
+                return None;
+            }
             scoped_const_array_get(&ptr.array, ptr.index, scopes)
         }
         Expr::Call { name, args } => {
@@ -10450,6 +10476,9 @@ fn eval_scoped_const_pointer_index(
     };
     let delta = usize::try_from(eval_scoped_const_int_expr_mut(index, scopes, ctx)?).ok()?;
     ptr.index = ptr.index.checked_add(delta)?;
+    if !const_pointer_reads_whole_element(&ptr, scopes, ctx) {
+        return None;
+    }
     let value = scoped_const_array_get(&ptr.array, ptr.index, scopes)?;
     Some(eval_integer_cast(&ptr.pointee_ty, value))
 }
@@ -27028,6 +27057,38 @@ mod tests {
         assert!(
             !asm.contains("JUMP .L_branch"),
             "static struct short assignment should not emit a branch body:\n{}",
+            asm
+        );
+    }
+
+    #[test]
+    fn declines_narrow_pointer_view_of_wider_array() {
+        let src = "static unsigned short h[2] = {0xAABB, 0xCCDD};
+                   int test_main(void) {
+                       unsigned char *p = (unsigned char *)h;
+                       return (int)*p;
+                   }";
+        let asm = crate::compile_to_asm(src, "narrow-view-deref.c", &Default::default())
+            .expect("compile narrow view deref");
+        assert!(
+            !asm.contains("R1 = 0xAABB;") && asm.contains("h."),
+            "a character view reads one byte, not the whole element:\n{}",
+            asm
+        );
+    }
+
+    #[test]
+    fn declines_wide_pointer_view_of_narrower_array() {
+        let src = "static unsigned short h[2] = {0xAABB, 0xCCDD};
+                   int test_main(void) {
+                       unsigned int *w = (unsigned int *)h;
+                       return (int)((*w >> 16) & 0xFFFFu);
+                   }";
+        let asm = crate::compile_to_asm(src, "wide-view-deref.c", &Default::default())
+            .expect("compile wide view deref");
+        assert!(
+            !asm.contains("R1 = 0x0;") && asm.contains("h."),
+            "a wider view spans elements and must not fold to one of them:\n{}",
             asm
         );
     }
