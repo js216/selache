@@ -1665,17 +1665,22 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Evaluate the dimension expression to get element count.
                 let count_vreg = lower_expr(ctx, dim_expr)?;
 
-                // Compute total allocation size in words: count * elem_size.
+                // The object is indexed like any other pointer, in the
+                // element's own byte size, so that is what has to be
+                // reserved.  Reserving `count` elements' worth of words
+                // gave `int a[n]` a quarter of the room it addresses:
+                // measured on the board, a[0] and a[1] came back and
+                // a[2] onwards ran over whatever the frame kept there.
                 let elem_ty = match ty {
                     Type::Array(elem, _) => elem,
                     _ => unreachable!("VLA must be Array type"),
                 };
-                let elem_words = crate::types::size_words_ctx(elem_ty, ctx).max(1);
-                let total_vreg = if elem_words == 1 {
+                let elem_bytes = crate::types::size_bytes_ctx(elem_ty, ctx).max(1);
+                let total_vreg = if elem_bytes == 1 {
                     count_vreg
                 } else {
                     let esz = ctx.alloc_vreg();
-                    ctx.emit(IrOp::LoadImm(esz, elem_words as i64));
+                    ctx.emit(IrOp::LoadImm(esz, elem_bytes as i64));
                     let total = ctx.alloc_vreg();
                     ctx.emit(IrOp::Mul(total, count_vreg, esz));
                     total
@@ -1685,8 +1690,13 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // return continuation at the current I7 in their delay slots,
                 // so leave two guard words below a dynamic object and point
                 // the C VLA at the first word above that call scratch area.
+                // The reservation is in the bytes the object is indexed in,
+                // so the two words are eight of them: counting the guard in
+                // words left six bytes of the scratch area inside the array,
+                // and a call made while the VLA was live wrote its frame
+                // link over the first elements.
                 let guard = ctx.alloc_vreg();
-                ctx.emit(IrOp::LoadImm(guard, 2));
+                ctx.emit(IrOp::LoadImm(guard, 2 * CALL_SCRATCH_WORD_BYTES));
                 let total_with_guard = ctx.alloc_vreg();
                 ctx.emit(IrOp::Add(total_with_guard, total_vreg, guard));
                 let ptr_vreg = ctx.alloc_vreg();
@@ -2155,6 +2165,11 @@ fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
         _ => false,
     }
 }
+
+/// Bytes in the stack words a direct call pushes in its delay slots:
+/// the frame link and the return continuation.  A dynamic object leaves
+/// two of them below itself so the call has somewhere to put them.
+const CALL_SCRATCH_WORD_BYTES: i64 = 4;
 
 /// Check whether a block of statements contains any VLA declarations.
 fn block_has_vla(stmts: &[Stmt]) -> bool {
