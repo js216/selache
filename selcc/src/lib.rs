@@ -12284,6 +12284,17 @@ fn global_address_taken_names(unit: &ast::TranslationUnit) -> std::collections::
             address_taken.insert(name);
         }
     }
+    // A global's own initializer can take another global's address:
+    // `static unsigned short *pa = &a.f2;` makes every store through
+    // `pa` a store to `a`.  Scanning only function bodies left `a`
+    // looking untouched, so the pass that answers a read of a global
+    // aggregate from its initializer did exactly that while memory
+    // held the stored value.
+    for global in &unit.globals {
+        if let Some(init) = &global.init {
+            collect_address_taken_idents(init, &mut address_taken);
+        }
+    }
     address_taken
 }
 
@@ -22979,6 +22990,24 @@ mod tests {
     // unsigned long long and put 0xFFFFFFFF in the high word.  Only the folded
     // path was wrong -- the un-folded one already zero-extended -- so this has
     // to go through compile_to_asm, which is what runs fold_constant_exprs.
+    /// A global whose address escapes through another global's
+    /// initializer may be written behind the compiler's back, so its
+    /// reads cannot be answered from its initializer.
+    #[test]
+    fn a_global_reached_through_another_initializer_is_not_substituted() {
+        let src = "struct S { unsigned long long f0; short f1; unsigned short f2; };
+                   static struct S a = { 1, 2, 65534 };
+                   static unsigned short *pa = &a.f2;
+                   int main(void) { *pa = 197; return (int)a.f2; }";
+        let mut unit = crate::parse::parse(src).expect("parse escaping global");
+        crate::substitute_const_global_aggregate_reads(&mut unit);
+        let body = format!("{:?}", unit.functions[0].body);
+        assert!(
+            !body.contains("IntLit(65534"),
+            "the read of a.f2 was answered from the initializer: {body}"
+        );
+    }
+
     #[test]
     fn folded_unsigned_binary_widens_to_64_by_zero_extension() {
         let src = "typedef unsigned int uint32_t;
