@@ -19,7 +19,7 @@ use crate::target;
 
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, FaluOp, Instruction, LoopCounter, MemAccess, MemWidth, MulOp,
-    ShiftOp,
+    MultiOp, ShiftOp,
 };
 
 const DAG_M_ZERO: u8 = 5;
@@ -299,9 +299,66 @@ fn collect_compute_refs(compute: &ComputeOp, refs: &mut VRegRefs) {
         ComputeOp::Mul(mul) => collect_mul_refs(mul, refs),
         ComputeOp::Shift(shift) => collect_shift_refs(shift, refs),
         ComputeOp::Falu(falu) => collect_falu_refs(falu, refs),
-        ComputeOp::Multi(_) => {}
+        ComputeOp::Multi(multi) => collect_multi_refs(multi, refs),
     }
 }
+
+fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
+    match *multi {
+        MultiOp::MulAlu {
+            rm,
+            ra,
+            rxm,
+            rym,
+            rxa,
+            rya,
+            ..
+        } => {
+            add_vreg_def(refs, rm);
+            add_vreg_def(refs, ra);
+            add_vreg_use(refs, rxm);
+            add_vreg_use(refs, rym);
+            add_vreg_use(refs, rxa);
+            add_vreg_use(refs, rya);
+        }
+        MultiOp::MulDualAddSub {
+            rm,
+            ra,
+            rs,
+            rxm,
+            rym,
+            rxa,
+            rya,
+            ..
+        } => {
+            add_vreg_def(refs, rm);
+            add_vreg_def(refs, ra);
+            add_vreg_def(refs, rs);
+            add_vreg_use(refs, rxm);
+            add_vreg_use(refs, rym);
+            add_vreg_use(refs, rxa);
+            add_vreg_use(refs, rya);
+        }
+    }
+}
+
+/// The registers an instruction writes, as the allocator accounts for
+/// them.  A pass that runs after allocation and wants to know whether a
+/// value is still in its register has to ask the same question the
+/// allocator did: a second, hand-kept list of destinations is a list that
+/// will one day miss one, and a missed destination reads as "nothing
+/// clobbered this" to whoever asks.
+pub fn instr_defs(instr: &Instruction) -> Vec<u16> {
+    collect_instr_refs(instr).defs.into_iter().collect()
+}
+
+/// The registers a compute op writes; see [`instr_defs`].
+pub fn compute_defs(compute: &ComputeOp) -> Vec<u16> {
+    let mut refs = VRegRefs::default();
+    collect_compute_refs(compute, &mut refs);
+    refs.defs.into_iter().collect()
+}
+
 
 fn collect_alu_refs(alu: &AluOp, refs: &mut VRegRefs) {
     use AluOp::*;

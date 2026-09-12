@@ -6329,64 +6329,19 @@ fn is_control_boundary(instr: &Instruction) -> bool {
     )
 }
 
+/// The registers an instruction writes.  Answered by the allocator's
+/// own accounting rather than a second list kept here: that list
+/// reported nothing at all for a float or multifunction compute, so
+/// `eliminate_fallthrough_frame_reload` could not see that `F3 = FLOAT
+/// R1` had overwritten the `i` it was about to read back out of R3, and
+/// deleted the spill that was keeping it.
 fn dest_regs(instr: &Instruction) -> Vec<u16> {
-    let mut regs = Vec::new();
-    match *instr {
-        Instruction::LoadImm { ureg, .. } if ureg < 0x10 => regs.push(ureg),
-        Instruction::Compute { compute, .. } => compute_dest_regs(&compute, &mut regs),
-        Instruction::ComputeLoadStore {
-            compute,
-            access,
-            dreg,
-            ..
-        } => {
-            if let Some(c) = compute {
-                compute_dest_regs(&c, &mut regs);
-            }
-            if !access.write && dreg < 0x10 {
-                regs.push(dreg);
-            }
-        }
-        Instruction::UregMemAccess {
-            write: false, ureg, ..
-        } if ureg < 0x10 => regs.push(ureg),
-        Instruction::Return {
-            compute: Some(c), ..
-        } => compute_dest_regs(&c, &mut regs),
-        _ => {}
-    }
-    regs
+    crate::regalloc::instr_defs(instr)
 }
 
+/// The registers a compute op writes; see [`dest_regs`].
 fn compute_dest_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u16>) {
-    use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
-    match *op {
-        ComputeOp::Alu(alu) => match alu {
-            AluOp::Add { rn, .. }
-            | AluOp::Sub { rn, .. }
-            | AluOp::And { rn, .. }
-            | AluOp::Or { rn, .. }
-            | AluOp::Xor { rn, .. }
-            | AluOp::Pass { rn, .. }
-            | AluOp::Neg { rn, .. }
-            | AluOp::Not { rn, .. }
-            | AluOp::Inc { rn, .. }
-            | AluOp::Dec { rn, .. }
-            | AluOp::Abs { rn, .. } => regs.push(rn),
-            _ => {}
-        },
-        ComputeOp::Mul(mul) => match mul {
-            MulOp::MulSsf { rn, .. } | MulOp::MulSsi { rn, .. } | MulOp::FMul { rn, .. } => {
-                regs.push(rn)
-            }
-            _ => {}
-        },
-        ComputeOp::Shift(shift) => match shift {
-            ShiftOp::Lshift { rn, .. } | ShiftOp::Ashift { rn, .. } => regs.push(rn),
-            _ => {}
-        },
-        ComputeOp::Falu(_) | ComputeOp::Multi(_) => {}
-    }
+    regs.extend(crate::regalloc::compute_defs(op));
 }
 
 fn pass_instr(dst: u16, src: u16) -> MachInstr {
@@ -7240,8 +7195,6 @@ fn compute_source_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u16>) {
             AluOp::Pass { rx, .. }
             | AluOp::Neg { rx, .. }
             | AluOp::Not { rx, .. }
-            | AluOp::Inc { rx, .. }
-            | AluOp::Dec { rx, .. }
             | AluOp::Abs { rx, .. } => {
                 regs.push(rx);
             }
