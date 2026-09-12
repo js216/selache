@@ -728,6 +728,19 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A bitfield width.  C requires a constant expression here, so one
+    /// that will not evaluate is an error: folding it to zero would
+    /// silently collapse the field and every later one in the struct.
+    fn bitfield_width(&self, expr: &Expr) -> Result<u8, Error> {
+        let Some(v) = self.try_const_eval_with_enums(expr) else {
+            return Err(self.err("bitfield width is not a constant expression".to_string()));
+        };
+        if !(0..=64).contains(&v) {
+            return Err(self.err(format!("bitfield width {v} is out of range")));
+        }
+        Ok(v as u8)
+    }
+
     // ---- Top-level parsing ----
 
     fn parse_translation_unit(&mut self) -> Result<TranslationUnit, Error> {
@@ -1373,7 +1386,7 @@ impl<'a> Parser<'a> {
                 if self.current == Token::Colon {
                     self.advance()?;
                     let width_expr = self.parse_assign()?;
-                    let width = const_eval(&width_expr) as u8;
+                    let width = self.bitfield_width(&width_expr)?;
                     self.expect(&Token::Semicolon)?;
                     let anon_name = format!("__anon{}", fields.len());
                     let bf_ty = Type::Bitfield(Box::new(field_ty), width);
@@ -1391,7 +1404,7 @@ impl<'a> Parser<'a> {
                     let decl_ty = if self.current == Token::Colon {
                         self.advance()?;
                         let width_expr = self.parse_assign()?;
-                        let width = const_eval(&width_expr) as u8;
+                        let width = self.bitfield_width(&width_expr)?;
                         Type::Bitfield(Box::new(decl_ty), width)
                     } else {
                         decl_ty
@@ -1860,8 +1873,13 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                     let end = self.parse_expr()?;
                     self.expect(&Token::Colon)?;
-                    let start_v = const_eval(&val);
-                    let end_v = const_eval(&end);
+                    let (Some(start_v), Some(end_v)) = (
+                        self.try_const_eval_with_enums(&val),
+                        self.try_const_eval_with_enums(&end),
+                    ) else {
+                        return Err(self
+                            .err("case range bound is not a constant expression".to_string()));
+                    };
                     let mut labels = Vec::new();
                     for v in start_v..=end_v {
                         labels.push(Stmt::CaseLabel(Expr::IntLit(
@@ -3055,48 +3073,6 @@ impl<'a> Parser<'a> {
 
 /// Evaluate a constant expression at compile time (for enum values).
 /// Supports integer literals and simple unary minus.
-fn const_eval(expr: &Expr) -> i64 {
-    match expr {
-        Expr::IntLit(v, _) => *v,
-        Expr::CharLit(v) => *v,
-        Expr::Unary {
-            op: UnaryOp::Neg,
-            operand,
-        } => -const_eval(operand),
-        Expr::Binary {
-            op: BinaryOp::Add,
-            lhs,
-            rhs,
-        } => const_eval(lhs) + const_eval(rhs),
-        Expr::Binary {
-            op: BinaryOp::Sub,
-            lhs,
-            rhs,
-        } => const_eval(lhs) - const_eval(rhs),
-        Expr::Binary {
-            op: BinaryOp::Mul,
-            lhs,
-            rhs,
-        } => const_eval(lhs) * const_eval(rhs),
-        Expr::Binary {
-            op: BinaryOp::Shl,
-            lhs,
-            rhs,
-        } => const_eval(lhs) << const_eval(rhs),
-        Expr::Binary {
-            op: BinaryOp::Shr,
-            lhs,
-            rhs,
-        } => const_eval(lhs) >> const_eval(rhs),
-        // A cast around a constant keeps the value: without this a
-        // bitfield written `unsigned f : (unsigned)(4UL);` took the
-        // fallback below and became a zero-width field, so the struct
-        // came out with no members at all.
-        Expr::Cast(_, inner) => const_eval(inner),
-        _ => 0,
-    }
-}
-
 fn eval_simple_stmt_expr(stmts: &[Stmt]) -> Option<i64> {
     let mut env = std::collections::HashMap::new();
     let mut last = None;
@@ -4242,6 +4218,41 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn bitfield_widths_are_full_constant_expressions() {
+        let src = "enum { E4 = 4 };
+                   struct s { int a : sizeof(int); int b : (1 ? 4 : 8);
+                              int c : E4; int d : 8 / 2; int e : 9 % 5;
+                              int f : (4 | 0); int g : 4; };";
+        let unit = parse(src).unwrap();
+        let fields = &unit.struct_defs[0].1;
+        assert_eq!(fields.len(), 7);
+        for (name, ty) in fields {
+            match ty {
+                Type::Bitfield(_, w) => assert_eq!(*w, 4, "width of {name}"),
+                other => panic!("{name} is not a bitfield: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_bitfield_width_that_is_not_constant_is_refused() {
+        let err = parse("int n; struct s { int f : n; };").unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(msg.contains("bitfield width is not a constant expression"), "{msg}");
+    }
+
+    #[test]
+    fn case_range_bounds_take_enum_constants() {
+        let src = "enum { LO = 2, HI = 4 };
+                   int f(int x) { switch (x) { case LO ... HI: return 7; } return 0; }";
+        let unit = parse(src).unwrap();
+        let dump = format!("{unit:?}");
+        for v in ["IntLit(2", "IntLit(3", "IntLit(4"] {
+            assert!(dump.contains(v), "expected a case label {v}");
+        }
     }
 
     #[test]
