@@ -119,8 +119,28 @@ def body(r, names, depth, out):
 def program(r):
     names = ["acc"] + [f"v{i}" for i in range(r.randint(1, 3))]
     lines = ["int f(void)", "{"]
-    for n in names:
-        lines.append(f"   int {n} = {r.randint(-500, 500)};")
+    # Declare either one name per statement or several declarators in one
+    # declaration (C99 6.7/5), a later one sometimes reading an earlier.
+    # The grouped form is what `substitute_single_use_pure_locals` got
+    # wrong: it scoped its use count to the declaration, so a name read
+    # once inside it and again afterwards looked single-use and lost the
+    # store that the later read depended on.  Generating only the
+    # one-per-statement form is why this fuzzer never saw it.
+    i = 0
+    while i < len(names):
+        take = 1
+        if r.random() < 0.4:
+            take = min(len(names) - i, r.randint(2, 3))
+        decls = []
+        for k in range(take):
+            n = names[i + k]
+            if k and r.random() < 0.6:
+                prev = names[i + k - 1]
+                decls.append(f"{n} = {prev} + {r.randint(-50, 50)}")
+            else:
+                decls.append(f"{n} = {r.randint(-500, 500)}")
+        lines.append("   int " + ", ".join(decls) + ";")
+        i += take
     out = []
     body(r, names, 0, out)
     lines += out
