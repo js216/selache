@@ -14,7 +14,17 @@
 # transfer, not by the case.  Set NO_COLOR to drop the escape codes.
 
 dir=${1:-/tmp/sweep}
-loader=${DSP_LOAD:-/mnt/bin/dsp_load}
+BOARD_BIN=${BOARD_BIN:-/mnt/bin}
+loader=${DSP_LOAD:-$BOARD_BIN/dsp_load}
+
+# A loader that is not there used to fail `fault_clear`, which reports
+# the case as "~SYS_FAULT asserted before the case" -- a healthy board
+# accused of a fault, and the sweep stopped on the first one.  Say what
+# is actually wrong instead.
+if [ ! -x "$loader" ]; then
+   echo "dsp_xtest: $loader is not executable; set DSP_LOAD or BOARD_BIN" >&2
+   exit 2
+fi
 wait_ms=${DSP_WAIT_MS:-2000}
 # `spirun` boots over SPI2 through the FPGA, `run` over UART.  SPI2 is an
 # order of magnitude quicker and the boot is what a sweep spends its time on,

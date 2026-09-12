@@ -14,6 +14,8 @@
 #
 # Each probe boots the case on the DSP over SPI2, so nothing else may be using
 # the board while this runs.
+# The board keeps its tools where BOARD_BIN says, as the sweep does.
+BOARD_BIN=${BOARD_BIN:-/mnt/bin}
 set -u
 
 # The board serialises on GPIO claims, so two loads at once give false
@@ -50,7 +52,7 @@ run_one()
    sshpass -e scp -O -o StrictHostKeyChecking=no "$W/c.ldr" \
       "root@$B:/tmp/pass_bisect.ldr" >/dev/null 2>&1 || return 1
    sshpass -e ssh -o StrictHostKeyChecking=no "root@$B" \
-      '/mnt/bin/dsp_load spirun /tmp/pass_bisect.ldr 20000 2>/dev/null | awk "/^got/{print \$2}"' 2>/dev/null
+      "$BOARD_BIN"'/dsp_load spirun /tmp/pass_bisect.ldr 20000 2>/dev/null | awk "/^got/{print \$2}"' 2>/dev/null
 }
 ok() { [ "$(run_one "$(printf '%s,' "$@")")" = "$host" ]; }
 
