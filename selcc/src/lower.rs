@@ -614,18 +614,34 @@ fn collect_assigned(stmt: &Stmt, set: &mut HashSet<String>) {
     }
 }
 
+/// The variable an lvalue ultimately writes through: `v`, `v.f`, `v[i]`,
+/// `v.f.g` and `(*p).f` all answer with their base name.  The constant
+/// trackers are keyed on that name -- `const_bitfield_locals` on the name
+/// and the field -- so an assignment through anything but a plain
+/// identifier makes the base's tracked value stale just the same.
+fn assigned_base_ident(target: &Expr) -> Option<&str> {
+    match target {
+        Expr::Ident(name) => Some(name),
+        Expr::Member(base, _) | Expr::Arrow(base, _) | Expr::Index(base, _) => {
+            assigned_base_ident(base)
+        }
+        Expr::Deref(inner) | Expr::Cast(_, inner) => assigned_base_ident(inner),
+        _ => None,
+    }
+}
+
 fn collect_assigned_expr(expr: &Expr, set: &mut HashSet<String>) {
     match expr {
         Expr::Assign { target, value } => {
-            if let Expr::Ident(name) = target.as_ref() {
-                set.insert(name.clone());
+            if let Some(name) = assigned_base_ident(target.as_ref()) {
+                set.insert(name.to_string());
             }
             collect_assigned_expr(target, set);
             collect_assigned_expr(value, set);
         }
         Expr::CompoundAssign { target, value, .. } => {
-            if let Expr::Ident(name) = target.as_ref() {
-                set.insert(name.clone());
+            if let Some(name) = assigned_base_ident(target.as_ref()) {
+                set.insert(name.to_string());
             }
             collect_assigned_expr(target, set);
             collect_assigned_expr(value, set);
@@ -661,8 +677,8 @@ fn collect_assigned_expr(expr: &Expr, set: &mut HashSet<String>) {
             // captured the *old* vreg. The result is that the
             // increment is silently dropped across iterations and
             // every va_arg returns the first variadic argument.
-            if let Expr::Ident(name) = inner.as_ref() {
-                set.insert(name.clone());
+            if let Some(name) = assigned_base_ident(inner.as_ref()) {
+                set.insert(name.to_string());
             }
             collect_assigned_expr(inner, set);
         }
