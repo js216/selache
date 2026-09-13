@@ -34,7 +34,7 @@ fi
 
 DIR=${1:-build/sel}
 BATCH=${2:-120}
-LOG=${3:-sweep.log}
+LOG=${3:-build/sweep.log}
 BOARD=${BOARD:-192.168.0.104}
 # Where the board keeps dsp_xtest.sh and dsp_load.  A board booted from the
 # read-only rootfs has neither, and the firmware README deploys them to /tmp
@@ -44,6 +44,7 @@ export SSHPASS=${BOARD_PW:-root}
 SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 SSH="sshpass -e ssh $SSHOPT root@$BOARD"
 
+mkdir -p "$(dirname "$LOG")"
 LOG=$(cd "$(dirname "$LOG")" && pwd)/$(basename "$LOG")
 : > "$LOG"; : > "$LOG.raw"
 cd "$DIR" || exit 1
