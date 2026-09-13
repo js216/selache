@@ -51,9 +51,11 @@ def fold(ty, name, weight):
                 f" & 0xFFFFFFFFu) * {weight}u;\n"
                 f"   acc = acc * 31u + (unsigned)((unsigned long long){name}"
                 f" >> 32) * {weight}u;")
-    if ty == "struct pair":
-        return (f"   acc = acc * 31u + (unsigned){name}.a * {weight}u;\n"
-                f"   acc = acc * 31u + (unsigned){name}.b * {weight}u;")
+    if ty.startswith("struct w"):
+        k = int(ty[len("struct w"):])
+        return "\n".join(
+            f"   acc = acc * 31u + (unsigned){name}.f{j} * {weight}u;"
+            for j in range(k))
     return f"   acc = acc * 31u + (unsigned)({name}) * {weight}u;"
 
 
@@ -61,8 +63,11 @@ def make_case(rnd):
     n = rnd.randint(6, 14)
     kinds = []
     for _ in range(n):
-        if rnd.random() < 0.15:
-            kinds.append(("struct pair", None))
+        if rnd.random() < 0.25:
+            # Widths 2 to 5 words: two fit in the register/stack boundary
+            # either side, and three and up are past STRUCT_RET_MAX_REGS,
+            # so the return of one goes through the hidden pointer.
+            kinds.append((f"struct w{rnd.randint(2, 5)}", None))
         else:
             kinds.append(rnd.choice(SCALARS))
 
@@ -71,25 +76,28 @@ def make_case(rnd):
 
     args = []
     for i, (ty, gen) in enumerate(kinds):
-        if ty == "struct pair":
-            args.append(f"mkpair({rnd.randint(-5000, 5000)}, {rnd.randint(-5000, 5000)})")
+        if ty.startswith("struct w"):
+            k = int(ty[len("struct w"):])
+            vals = ", ".join(str(rnd.randint(-5000, 5000)) for _ in range(k))
+            args.append(f"mk{k}({vals})")
         else:
             args.append(gen(rnd))
     call = ", ".join(args)
 
-    return f"""struct pair {{
-   int a;
-   int b;
-}};
+    widths = sorted({int(ty[len("struct w"):])
+                     for ty, _ in kinds if ty.startswith("struct w")})
+    decls = "\n".join(
+        "struct w%d {\n%s\n};\n\nstatic struct w%d mk%d(%s)\n{\n"
+        "   struct w%d s;\n\n%s\n   return s;\n}\n"
+        % (k,
+           "\n".join(f"   int f{j};" for j in range(k)),
+           k, k,
+           ", ".join(f"int a{j}" for j in range(k)),
+           k,
+           "\n".join(f"   s.f{j} = a{j};" for j in range(k)))
+        for k in widths)
 
-static struct pair mkpair(int a, int b)
-{{
-   struct pair p;
-
-   p.a = a;
-   p.b = b;
-   return p;
-}}
+    return decls + f"""
 
 static unsigned wide({params})
 {{

@@ -67,7 +67,10 @@ def make_case(rnd):
     picks = [rnd.choice(KINDS) for _ in range(n)]
     tags = "".join(k[2] for k in picks)
     args = ", ".join(k[1](rnd) for k in picks)
-    fixed = rnd.randint(1, 3)
+    # named counts of 4 and 5 matter: variadic_arg_regs caps the
+    # register-passed named arguments at three, so the variable part
+    # starts on the stack from there on.
+    fixed = rnd.randint(1, 5)
     fixed_names = [f"f{i}" for i in range(fixed)]
     fixed_decl = ", ".join(f"int {x}" for x in fixed_names)
     fixed_vals = ", ".join(str(rnd.randint(-100, 100)) for _ in fixed_names)
