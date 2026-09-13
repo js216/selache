@@ -914,6 +914,11 @@ impl Type {
     /// if int can represent all values (true on SHARC where int is 32 bits).
     pub fn integer_promoted(&self) -> Type {
         match self.unqualified() {
+            // C99 6.3.1.1 p2 names _Bool first among the types that
+            // promote to int.  It was missing, so `_Bool + _Bool` kept
+            // the type _Bool, and a constant evaluator that narrows a
+            // folded sum to its own type turned 1 + 1 + 0 + 1 into 1.
+            Type::Bool => Type::Int,
             Type::Char | Type::Short => Type::Int,
             Type::Unsigned(inner) => match inner.as_ref() {
                 Type::Char | Type::Short => Type::Int,

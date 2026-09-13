@@ -9591,7 +9591,7 @@ fn eval_scoped_const_int_expr_mut(
                 }
                 let a = eval_scoped_const_int_expr_mut(lhs, scopes, ctx)?;
                 let b = eval_scoped_const_int_expr_mut(rhs, scopes, ctx)?;
-                Some(a.wrapping_sub(b))
+                Some(narrow_scoped_binary(expr, a.wrapping_sub(b), scopes, ctx))
             }
             BinaryOp::Eq | BinaryOp::Ne => {
                 if let Some(value) = eval_scoped_const_pointer_eq(*op, lhs, rhs, scopes, ctx) {
@@ -9638,7 +9638,7 @@ fn eval_scoped_const_int_expr_mut(
                 }
                 let a = eval_scoped_const_int_expr_mut(lhs, scopes, ctx)?;
                 let b = eval_scoped_const_int_expr_mut(rhs, scopes, ctx)?;
-                Some(match op {
+                let raw = match op {
                     BinaryOp::Add => a.wrapping_add(b),
                     BinaryOp::Sub => unreachable!(),
                     BinaryOp::Mul => a.wrapping_mul(b),
@@ -9646,17 +9646,20 @@ fn eval_scoped_const_int_expr_mut(
                     BinaryOp::BitOr => a | b,
                     BinaryOp::BitXor => a ^ b,
                     BinaryOp::Shl | BinaryOp::Shr => {
-                        return eval_scoped_const_shift(*op, lhs, a, b, scopes, ctx);
+                        let v = eval_scoped_const_shift(*op, lhs, a, b, scopes, ctx)?;
+                        return Some(narrow_scoped_binary(expr, v, scopes, ctx));
                     }
                     BinaryOp::Eq | BinaryOp::Ne => unreachable!(),
                     BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => {
                         return eval_scoped_const_comparison(*op, lhs, rhs, a, b, scopes, ctx);
                     }
                     BinaryOp::Div | BinaryOp::Mod => {
-                        return eval_scoped_const_divmod(*op, lhs, rhs, a, b, scopes, ctx);
+                        let v = eval_scoped_const_divmod(*op, lhs, rhs, a, b, scopes, ctx)?;
+                        return Some(narrow_scoped_binary(expr, v, scopes, ctx));
                     }
                     BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
-                })
+                };
+                Some(narrow_scoped_binary(expr, raw, scopes, ctx))
             }
         },
         Expr::Ternary {
@@ -9664,11 +9667,12 @@ fn eval_scoped_const_int_expr_mut(
             then_expr,
             else_expr,
         } => {
-            if eval_scoped_const_int_expr_mut(cond, scopes, ctx)? != 0 {
-                eval_scoped_const_int_expr_mut(then_expr, scopes, ctx)
+            let v = if eval_scoped_const_int_expr_mut(cond, scopes, ctx)? != 0 {
+                eval_scoped_const_int_expr_mut(then_expr, scopes, ctx)?
             } else {
-                eval_scoped_const_int_expr_mut(else_expr, scopes, ctx)
-            }
+                eval_scoped_const_int_expr_mut(else_expr, scopes, ctx)?
+            };
+            Some(narrow_scoped_binary(expr, v, scopes, ctx))
         }
         Expr::Comma(lhs, rhs) => {
             eval_scoped_const_side_effect(lhs, scopes, ctx)?;
@@ -9812,6 +9816,28 @@ fn scoped_const_array_init_len(
     Some(max_len)
 }
 
+/// Narrow a folded binary result to the type C99 6.3.1.8 gives the
+/// expression.
+///
+/// The unary arm of this evaluator has done this since `~(0xFFFFFFFF)`
+/// was carried as -4294967296; the binary arms never did.  An i64 here
+/// holds an unsigned 32-bit value zero-extended -- that is what
+/// eval_integer_cast produces and what the divide and shift helpers
+/// already assume -- so leaving `(unsigned long)4 | (signed char)-18`
+/// as -18 made the later comparison against a `long long` answer about
+/// -18 rather than 4294967278.
+fn narrow_scoped_binary(
+    expr: &ast::Expr,
+    value: i64,
+    scopes: &mut [HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+) -> i64 {
+    match scoped_const_int_expr_type(expr, scopes, ctx) {
+        Some(ty) => eval_integer_cast(&resolve_const_scalar_typedefs(&ty, ctx), value),
+        None => value,
+    }
+}
+
 fn eval_scoped_const_shift(
     op: ast::BinaryOp,
     lhs: &ast::Expr,
@@ -9928,6 +9954,20 @@ fn scoped_const_int_expr_type(
         }
         // C99 6.5.17: a comma expression has the type of its right operand.
         ast::Expr::Comma(_, rhs) => scoped_const_int_expr_type(rhs, scopes, ctx),
+        // C99 6.5.15 p5: with two arithmetic operands, a conditional has
+        // the type the usual arithmetic conversions give them -- not the
+        // type of whichever branch was taken.  `c ? (unsigned long)x :
+        // (short)-14` is an unsigned long, and carrying the -14 as it
+        // stood made a later comparison answer about a negative number.
+        ast::Expr::Ternary {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            let tty = scoped_const_int_expr_type(then_expr, scopes, ctx)?;
+            let ety = scoped_const_int_expr_type(else_expr, scopes, ctx)?;
+            Some(types::Type::usual_arithmetic_conversion(&tty, &ety))
+        }
         ast::Expr::Binary { op, lhs, rhs } => {
             if matches!(
                 op,
