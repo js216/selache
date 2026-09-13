@@ -40,9 +40,19 @@ __attribute__((weak)) long strtol(const char *nptr, char **endptr, int base)
         s++;
     }
 
+    /* Where a leading 0 that is itself a complete conversion ends.  C99
+     * 7.20.1.4 takes the longest initial subsequence of the expected form,
+     * and "0x" with no hex digit after it is not one -- but the "0" is, so
+     * the conversion succeeds with value 0 and endptr at the 'x'.  Without
+     * remembering this, consuming the prefix and then finding no digits
+     * looked identical to converting nothing, and `strtol("0", &e, 0)` --
+     * an ordinary input -- reported no conversion at all. */
+    const char *zero_end = 0;
+
     if (base == 0) {
         if (*s == '0') {
             s++;
+            zero_end = s;
             if (*s == 'x' || *s == 'X') {
                 base = 16;
                 s++;
@@ -53,8 +63,10 @@ __attribute__((weak)) long strtol(const char *nptr, char **endptr, int base)
             base = 10;
         }
     } else if (base == 16) {
-        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+            zero_end = s + 1;
             s += 2;
+        }
     }
 
     if (sign == -1) {
@@ -77,7 +89,7 @@ __attribute__((weak)) long strtol(const char *nptr, char **endptr, int base)
 
     if (s == start) {
         if (endptr)
-            *endptr = (char *)nptr;
+            *endptr = (char *)(zero_end ? zero_end : nptr);
         return 0;
     }
 
