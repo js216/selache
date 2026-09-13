@@ -6049,9 +6049,35 @@ fn eliminate_fallthrough_frame_reload(
             continue;
         }
 
+        // Both rewrites below hold the stored value in a register from
+        // somewhere ahead of the load down to it, so nothing in between may
+        // write that register or read what it held before.  Only the
+        // clobbers of `stored_reg` were tracked, and a constant divisor is
+        // strength-reduced to a multiply, so until a runtime divide became a
+        // basic-block boundary nothing spilled across one: `R3 = 0x1F`
+        // landed between the copy and the load it replaced and went to
+        // ___div32. as the divisor.
+        let busy = |range: std::ops::Range<usize>, reg: u16| {
+            instrs[range].iter().any(|mi| {
+                dest_regs(&mi.instr).contains(&reg) || source_regs(&mi.instr).contains(&reg)
+            })
+        };
+
         let rotated_fallthrough = clobber_idx.and_then(|clobber_idx| {
             let (_, clobber_slot) = frame_load(&instrs[clobber_idx].instr)?;
             if clobber_slot == slot || load_reg == stored_reg || load_idx + 1 >= instrs.len() {
+                return None;
+            }
+            // The rotation leaves the stored value in `stored_reg` and gives
+            // `load_reg` what the clobbering load was fetching, so from that
+            // load to the user each register must carry only its new value,
+            // and no earlier clobber may have taken `stored_reg` already.
+            if busy(clobber_idx + 1..load_idx, load_reg)
+                || busy(clobber_idx + 1..load_idx, stored_reg)
+                || instrs[branch_idx + 1..clobber_idx]
+                    .iter()
+                    .any(|mi| dest_regs(&mi.instr).contains(&stored_reg))
+            {
                 return None;
             }
             if branch_targets.contains(&(load_idx + 1))
@@ -6066,6 +6092,9 @@ fn eliminate_fallthrough_frame_reload(
         });
 
         let insert_copy_at = if clobber_idx.is_some() && rotated_fallthrough.is_none() {
+            if busy(branch_idx + 1..load_idx, load_reg) {
+                continue;
+            }
             Some(branch_idx + 1)
         } else {
             None
