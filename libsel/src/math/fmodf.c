@@ -6,15 +6,35 @@
 
 __attribute__((weak)) float fmodf(float x, float y)
 {
-	float q;
+	float r, ay, yn;
+	int ex, ey, n;
 
 	if (isnan(x) || isnan(y) || isinf(x) || y == 0.0f)
 		return NAN;
-	if (isinf(y))
-		return x;
-	if (x == 0.0f)
+	if (isinf(y) || x == 0.0f)
 		return x;
 
-	q = truncf(x / y);
-	return x - q * y;
+	r = fabsf(x);
+	ay = fabsf(y);
+	if (r < ay)
+		return x;
+
+	/* Shift and subtract, one binade at a time.  `truncf(x / y) * y` was
+	   the whole of this before, and the quotient stopped fitting a float
+	   long before the inputs did: fmodf(1e20f, 3.0f) came back as
+	   2.2e12, which is not even smaller than y.  Here r and yn always
+	   share a binade, so each subtraction is exact and the result is the
+	   remainder rather than what is left of a rounded product. */
+	(void)frexpf(r, &ex);
+	(void)frexpf(ay, &ey);
+	n = ex - ey;
+	yn = ldexpf(ay, n);
+	while (n >= 0) {
+		if (r >= yn)
+			r -= yn;
+		yn *= 0.5f;
+		n--;
+	}
+
+	return signbit(x) ? -r : r;
 }

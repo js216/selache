@@ -22,7 +22,16 @@ __attribute__((weak)) float logf(float x)
 		return x;
 
 	conv.f = x;
-	e = (int)((conv.u >> 23) & 0xFF) - 127;
+	/* A subnormal has a zero exponent field and no implied leading one,
+	   so decomposing it the same way as a normal number invents a bit
+	   that is not there: logf(5.9e-39f) came out -87.6 instead of -88.0.
+	   Scale it into the normal range first and pay for it in e. */
+	e = 0;
+	if (((conv.u >> 23) & 0xFF) == 0) {
+		conv.f = x * 16777216.0f;
+		e = -24;
+	}
+	e += (int)((conv.u >> 23) & 0xFF) - 127;
 	conv.u = (conv.u & 0x007FFFFFu) | 0x3F800000u;
 	f = conv.f;
 
