@@ -21,7 +21,15 @@ A case whose body is not a fold is skipped rather than failed: what is
 folded is the compiler's business, and `xtest/cases` covers the rest on
 the board.
 
+`--float` generates float constant expressions instead.  The value is
+read back through a union, so the fold is an integer literal either way,
+and the host oracle is built with -msse2 -mfpmath=sse: the default x87
+path on 32-bit x86 evaluates float expressions in 80-bit registers, and
+comparing against that would fail for a reason that is not the
+compiler's.
+
 usage: foldfuzz.py [count] [seed]
+       foldfuzz.py --float [count] [seed]
 """
 
 import pathlib
@@ -113,6 +121,38 @@ def unary(rnd, inner):
     ])
 
 
+def float_leaf(rnd):
+    v = rnd.choice([0.0, 0.5, 1.0, 1.5, 2.0, 0.125, 3.25, 10.0, 100.0,
+                    rnd.randint(1, 1000) / 8.0, rnd.randint(1, 1000) / 3.0])
+    # Float literals only: a cast from an integer, an int round-trip or a
+    # conditional each stop the fold, and a case that does not fold is
+    # only a slow way to skip.
+    s = f"{v!r}f"
+    return f"(-{s})" if rnd.random() < 0.25 else s
+
+
+def float_expr(rnd, depth):
+    if depth == 0:
+        return float_leaf(rnd)
+    a = float_expr(rnd, depth - 1)
+    b = float_expr(rnd, depth - 1)
+    op = rnd.choice(["+", "-", "*", "/"])
+    if op == "/":
+        # Away from zero: a division by zero is an infinity, and this is
+        # about the arithmetic, not about what each compiler prints for
+        # one.
+        return f"({a} / ({b} + 1.0009765625f))"
+    return f"({a} {op} {b})"
+
+
+def gen_float(rnd):
+    e = float_expr(rnd, rnd.randint(1, 4))
+    return ("int test_main(void)\n{\n"
+            "   union { float f; unsigned u; } v;\n"
+            f"   v.f = {e};\n"
+            "   return (int)(v.u & 0x3FFFFFFFu);\n}\n")
+
+
 def gen(rnd):
     e = expr(rnd, rnd.randint(1, 3))
     for _ in range(rnd.randint(0, 2)):
@@ -150,8 +190,14 @@ def folded_value(asm):
 
 
 def main():
-    count = int(sys.argv[1]) if len(sys.argv) > 1 else 500
-    rnd = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
+    args = sys.argv[1:]
+    floats = bool(args) and args[0] == "--float"
+    if floats:
+        args = args[1:]
+    count = int(args[0]) if args else 500
+    rnd = random.Random(int(args[1]) if len(args) > 1 else 1)
+    make = gen_float if floats else gen
+    host_cc = (["-msse2", "-mfpmath=sse"] if floats else [])
     bad = skipped = checked = 0
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
@@ -159,10 +205,11 @@ def main():
         wrap.write_text("#include <stdio.h>\nextern int test_main(void);\n"
                         "int main(void){printf(\"%d\\n\", test_main());return 0;}\n")
         for _ in range(count):
-            text = gen(rnd)
+            text = make(rnd)
             src.write_text(text)
-            h = subprocess.run(["gcc", "-m32", "-funsigned-char", "-std=c99", "-w",
-                                "-o", str(d / "a.out"), str(src), str(wrap)],
+            h = subprocess.run(["gcc", "-m32"] + host_cc
+                               + ["-funsigned-char", "-std=c99", "-w",
+                                  "-o", str(d / "a.out"), str(src), str(wrap)],
                                capture_output=True)
             if h.returncode != 0:
                 continue
