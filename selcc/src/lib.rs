@@ -21508,15 +21508,33 @@ fn is_simple_void_expr_helper(f: &ast::Function) -> bool {
 }
 
 fn is_no_call_static_void_helper(f: &ast::Function) -> bool {
-    f.return_type == crate::types::Type::Void
-        && !stmts_mention_name(&f.body, &f.name)
-        && f.body.iter().all(inlineable_no_call_void_stmt)
+    if f.return_type != crate::types::Type::Void || stmts_mention_name(&f.body, &f.name) {
+        return false;
+    }
+    // A bare `return;` is harmless only as the last statement of the
+    // body, where falling off the end means the same thing.  Anywhere
+    // else -- inside an `if`, say -- splicing the body into the caller
+    // turns it into a return from the CALLER.  `static void pz(int *n,
+    // int p) { g = p - *n; if (g <= 0) return; ... }` inlined that way
+    // left its caller returning from the middle of itself with no value,
+    // and the caller's own result was whatever happened to be in R0.
+    // An empty body inlines to nothing, which is always safe -- and
+    // csmith's CRC table generator arrives here empty, its loop already
+    // turned into a static initializer by precompute_csmith_crc32_table.
+    let Some((last, rest)) = f.body.split_last() else {
+        return true;
+    };
+    rest.iter().all(inlineable_no_call_void_stmt)
+        && (matches!(last, ast::Stmt::Return(None)) || inlineable_no_call_void_stmt(last))
 }
 
 fn inlineable_no_call_void_stmt(stmt: &ast::Stmt) -> bool {
     match stmt {
-        ast::Stmt::Return(None) => true,
-        ast::Stmt::Return(Some(_))
+        // Not even a bare one: see is_no_call_static_void_helper, which
+        // allows the trailing statement to be `return;` and nothing else
+        // to be a return at all.
+        ast::Stmt::Return(None)
+        | ast::Stmt::Return(Some(_))
         | ast::Stmt::Goto(_)
         | ast::Stmt::Label(_, _)
         | ast::Stmt::Asm(_)
