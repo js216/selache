@@ -232,6 +232,9 @@ __attribute__((weak)) int vsnprintf(char *buf, size_t size, const char *fmt, va_
 			}
 
 			numlen = fmt_signed(numbuf, val, &sign);
+			/* C99 7.19.6.1 p8, as for the unsigned conversions. */
+			if (have_prec && prec == 0 && val == 0)
+				numlen = 0;
 			if (sign == '\0' && flags_plus)
 				sign = '+';
 			else if (sign == '\0' && flags_space)
@@ -291,19 +294,32 @@ __attribute__((weak)) int vsnprintf(char *buf, size_t size, const char *fmt, va_
 
 			numlen = fmt_unsigned(numbuf, uval, base, upper);
 
-			if (flags_hash && uval != 0) {
-				if (base == 16) {
-					prefix = upper ? "0X" : "0x";
-					prefix_len = 2;
-				} else if (base == 8 && numbuf[0] != '0') {
-					prefix = "0";
-					prefix_len = 1;
-				}
-			}
+			/* C99 7.19.6.1 p8: converting a zero value with a
+			 * precision of zero produces no characters. */
+			if (have_prec && prec == 0 && uval == 0)
+				numlen = 0;
 
 			if (have_prec) {
 				prepend_zeros(numbuf, &numlen, prec);
 				flags_zero = 0;
+			}
+
+			/* p6: for o, # raises the precision only as far as it
+			 * takes to make the first digit a zero -- which has to
+			 * be judged after the precision has been applied, not
+			 * before.  Deciding it on the unpadded digits turned
+			 * "%#.3o" of 8 into "0010" instead of "010".  With both
+			 * the value and the precision zero there are no digits
+			 * at all, and the same rule asks for the single 0. */
+			if (flags_hash) {
+				if (base == 16 && uval != 0) {
+					prefix = upper ? "0X" : "0x";
+					prefix_len = 2;
+				} else if (base == 8 &&
+				           (numlen == 0 || numbuf[0] != '0')) {
+					prefix = "0";
+					prefix_len = 1;
+				}
 			}
 
 			emit_number(buf, size, &pos,
