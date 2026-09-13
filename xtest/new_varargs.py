@@ -66,7 +66,22 @@ def make_case(rnd):
     n = rnd.randint(1, 7)
     picks = [rnd.choice(KINDS) for _ in range(n)]
     tags = "".join(k[2] for k in picks)
-    args = ", ".join(k[1](rnd) for k in picks)
+    # Repeat a value now and then.  Two variadic arguments holding the
+    # same constant is what makes the compiler load it once and copy it,
+    # and the push of the copy's register went missing for want of
+    # anyone counting a push as a read -- `snprintf("%*.*llo", 2, 2, v)`
+    # is exactly this shape.  Random values never collide on their own.
+    vals = []
+    repeated = None
+    for k in picks:
+        if repeated is not None and rnd.random() < 0.4:
+            vals.append(repeated)
+            continue
+        v = k[1](rnd)
+        if repeated is None and k[0] == "int":
+            repeated = v
+        vals.append(v)
+    args = ", ".join(vals)
     # named counts of 4 and 5 matter: variadic_arg_regs caps the
     # register-passed named arguments at three, so the variable part
     # starts on the stack from there on.

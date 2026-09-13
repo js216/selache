@@ -74,14 +74,26 @@ def make_case(rnd):
     params = ", ".join(f"{ty} p{i}" for i, (ty, _) in enumerate(kinds))
     body = "\n".join(fold(ty, f"p{i}", i + 1) for i, (ty, _) in enumerate(kinds))
 
+    # Repeat a value now and then: two arguments of one call holding the
+    # same constant is what makes the compiler load it once and copy it,
+    # and a push of the copy's register went missing for want of anyone
+    # counting the push as a read.  Random values almost never collide.
+    repeat = rnd.random() < 0.6
+    repeated = None
     args = []
     for i, (ty, gen) in enumerate(kinds):
+        if repeat and gen is not None and repeated is not None and rnd.random() < 0.5:
+            args.append(repeated)
+            continue
         if ty.startswith("struct w"):
             k = int(ty[len("struct w"):])
             vals = ", ".join(str(rnd.randint(-5000, 5000)) for _ in range(k))
             args.append(f"mk{k}({vals})")
         else:
-            args.append(gen(rnd))
+            v = gen(rnd)
+            if repeated is None:
+                repeated = v
+            args.append(v)
     call = ", ".join(args)
 
     widths = sorted({int(ty[len("struct w"):])
