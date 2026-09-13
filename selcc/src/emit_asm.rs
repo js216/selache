@@ -7230,6 +7230,28 @@ fn source_regs(instr: &Instruction) -> Vec<u16> {
         } if ureg < 0x10 => {
             regs.push(ureg & 0xF);
         }
+        // `DM(I7, M7) = Rn` -- how every stack-passed argument is
+        // written -- reads Rn.  Without this arm eliminate_copies saw
+        // the register as dead: given `R5 = 2; R6 = PASS R5;` and two
+        // pushes of R6 and R5, it folded the copy into the load, wrote
+        // 2 straight to R6, and left the push of R5 reading a register
+        // nothing had defined.  It takes two arguments in the same call
+        // holding the same constant, which is why a corpus of 3498
+        // cases walked past it and `snprintf("%*.*llo", 2, 2, v)` did
+        // not.
+        Instruction::UregDagMove {
+            write: true,
+            ureg,
+            compute,
+            ..
+        } => {
+            if ureg < 0x10 {
+                regs.push(ureg & 0xF);
+            }
+            if let Some(c) = compute {
+                compute_source_regs(&c, &mut regs);
+            }
+        }
         Instruction::Return {
             compute: Some(c), ..
         } => {
