@@ -7257,6 +7257,77 @@ fn source_regs(instr: &Instruction) -> Vec<u16> {
         } => {
             compute_source_regs(&c, &mut regs);
         }
+        // The rest of the forms that can read a data register.  Under-
+        // reporting one is how a pushed argument lost its definition:
+        // eliminate_copies counts uses from here, and a reader it cannot
+        // see makes a live value look dead.  Over-reporting only costs an
+        // optimisation, so these arms are deliberately generous -- a
+        // swap reads both of its registers, a conditional transfer reads
+        // its destination as well, and every optional compute counts.
+        Instruction::DualMove { compute, dm, pm } => {
+            if let Some(c) = compute {
+                compute_source_regs(&c, &mut regs);
+            }
+            if dm.write {
+                regs.push(dm.dreg);
+            }
+            if pm.write {
+                regs.push(pm.dreg);
+            }
+        }
+        Instruction::DagModify {
+            compute: Some(c), ..
+        } => {
+            compute_source_regs(&c, &mut regs);
+        }
+        Instruction::RegisterSwap {
+            dreg,
+            cdreg,
+            compute,
+            ..
+        } => {
+            regs.push(dreg);
+            regs.push(cdreg);
+            if let Some(c) = compute {
+                compute_source_regs(&c, &mut regs);
+            }
+        }
+        Instruction::UregTransfer {
+            src_ureg,
+            dst_ureg,
+            cond,
+            compute,
+        } => {
+            if src_ureg < 0x10 {
+                regs.push(src_ureg & 0xF);
+            }
+            if cond != crate::target::COND_TRUE && dst_ureg < 0x10 {
+                regs.push(dst_ureg & 0xF);
+            }
+            if let Some(c) = compute {
+                compute_source_regs(&c, &mut regs);
+            }
+        }
+        Instruction::URegMove { src, .. } if src < 0x10 => {
+            regs.push(src & 0xF);
+        }
+        Instruction::ImmShift { rn, rx, .. } => {
+            regs.push(rx);
+            regs.push(rn);
+        }
+        Instruction::ImmShiftMem {
+            rn,
+            rx,
+            dreg,
+            write,
+            ..
+        } => {
+            regs.push(rx);
+            regs.push(rn);
+            if write {
+                regs.push(dreg);
+            }
+        }
         Instruction::CJump { .. } => {
             // A CJUMP transfers control to a callee that, by the SHARC+
             // C-ABI, reads its arguments from the ARG_REGS (R4, R8,
