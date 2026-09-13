@@ -2449,6 +2449,32 @@ fn is_block_boundary(op: &IrOp) -> bool {
             | IrOp::HardwareLoopReg { .. }
             | IrOp::StackRestore(_)
             | IrOp::StackAlloc(..)
+            // Integer division and modulo have no instruction here: isel
+            // turns each of these into a CJUMP to a runtime helper, which
+            // clobbers the caller-saved registers exactly as an ordinary
+            // call does.  Leaving them out let cse_constant_loads keep a
+            // constant in a register across the helper and read back
+            // whatever the helper left -- vsnprintf's "%llo", whose digit
+            // loop divides by a variable base, printed a padding count of
+            // millions and hung the part.  A constant divisor is strength-
+            // reduced to a multiply before this pass and never reaches the
+            // helper, which is why every corpus case with a literal
+            // divisor walked past it.
+            | IrOp::Div(..)
+            | IrOp::UDiv(..)
+            | IrOp::Mod(..)
+            | IrOp::UMod(..)
+            | IrOp::Div64(..)
+            | IrOp::UDiv64(..)
+            | IrOp::Mod64(..)
+            | IrOp::UMod64(..)
+            // A 64-bit compare is not one instruction either: isel emits
+            // the high-word compare, a conditional branch over the low-word
+            // one, and a label.  That branch is a control-flow edge inside
+            // what this pass would otherwise read as straight-line code,
+            // and the allocator flushes its register map there.
+            | IrOp::Cmp64(..)
+            | IrOp::UCmp64(..)
     )
 }
 
@@ -2473,6 +2499,13 @@ fn is_block_boundary(op: &IrOp) -> bool {
 /// would read a stale/flushed register. A cached entry is also dropped if
 /// its defining vreg is redefined within the block (defensive — `LoadImm`
 /// destinations are normally fresh single-def vregs).
+/// Drop every cached constant that lives in `d`, in either map.  A 64-bit
+/// entry names its low vreg, so writing either half of the pair ends it.
+fn forget_vreg(live32: &mut HashMap<i64, VReg>, live64: &mut HashMap<i64, VReg>, d: VReg) {
+    live32.retain(|_, v| *v != d);
+    live64.retain(|_, v| *v != d && *v + 1 != d);
+}
+
 pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
     // Map immediate value -> vreg currently holding it in this block.
     let mut live32: HashMap<i64, VReg> = HashMap::new();
@@ -2497,6 +2530,13 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
                         out.push(op.clone());
                     }
                 } else {
+                    // Whatever `dst` held before, it does not hold it now.
+                    // The invalidation at the bottom of the loop skips
+                    // LoadImm, so without this a vreg written twice with
+                    // different constants left the first value cached
+                    // against it, and the next load of that value became a
+                    // Copy of the second.
+                    forget_vreg(&mut live32, &mut live64, *dst);
                     out.push(IrOp::LoadImm(*dst, *val));
                     live32.insert(*val, *dst);
                 }
@@ -2509,6 +2549,8 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
                         out.push(op.clone());
                     }
                 } else {
+                    forget_vreg(&mut live32, &mut live64, *dst);
+                    forget_vreg(&mut live32, &mut live64, *dst + 1);
                     out.push(IrOp::LoadImm64(*dst, *val));
                     live64.insert(*val, *dst);
                 }
@@ -2525,8 +2567,7 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
         // CondMove) must not be reused.
         if !matches!(op, IrOp::LoadImm(..) | IrOp::LoadImm64(..)) {
             for d in dest_vregs(op) {
-                live32.retain(|_, v| *v != d);
-                live64.retain(|_, v| *v != d && *v + 1 != d);
+                forget_vreg(&mut live32, &mut live64, d);
             }
         }
     }
