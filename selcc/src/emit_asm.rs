@@ -6379,6 +6379,14 @@ fn is_conditional_branch(instr: &Instruction) -> bool {
     )
 }
 
+/// A direct call is `Instruction::CJump`, not `Branch { call: true }`,
+/// and it is the shape every ordinary call takes.  Leaving it out let
+/// `eliminate_fallthrough_frame_reload` scan straight through a call and
+/// delete the spill of an incoming stack parameter, on the reasoning
+/// that its one reload came later on the same fall-through path -- but
+/// the callee clobbers every caller-saved register, so the value the
+/// reload was replaced by no longer existed.  A five-parameter function
+/// that called anything and then recursed read a wrong fifth argument.
 fn is_unconditional_or_call_branch(instr: &Instruction) -> bool {
     matches!(
         *instr,
@@ -6388,6 +6396,7 @@ fn is_unconditional_or_call_branch(instr: &Instruction) -> bool {
                 cond: target::COND_TRUE,
                 ..
             }
+            | Instruction::CJump { .. }
             | Instruction::IndirectBranch { .. }
             | Instruction::Return { .. }
             | Instruction::DoLoop { .. }
@@ -6399,6 +6408,7 @@ fn is_control_boundary(instr: &Instruction) -> bool {
     matches!(
         *instr,
         Instruction::Branch { .. }
+            | Instruction::CJump { .. }
             | Instruction::IndirectBranch { .. }
             | Instruction::Return { .. }
             | Instruction::DoLoop { .. }
@@ -7967,6 +7977,66 @@ mod tests {
             matches!(optimized.first().map(|mi| mi.instr), Some(Instruction::ComputeLoadStore { access, .. }) if access.write)
                 && matches!(optimized.last().map(|mi| mi.instr), Some(Instruction::ComputeLoadStore { access, .. }) if !access.write),
             "store/load must survive because R2 no longer holds the spilled value: {optimized:?}"
+        );
+    }
+
+    #[test]
+    fn fallthrough_frame_reload_keeps_store_across_a_call() {
+        // The reload is on the fall-through side of the branch, which is
+        // what the pass looks for, but a CJUMP sits between the store and
+        // that branch.  The callee clobbers R2, so the store has to stay.
+        let frame_mem = MemAccess {
+            pm: false,
+            write: true,
+            i_reg: target::FRAME_PTR,
+        };
+        let instrs = vec![
+            MachInstr {
+                instr: Instruction::ComputeLoadStore {
+                    compute: None,
+                    access: frame_mem,
+                    dreg: 2,
+                    offset: -1,
+                    cond: target::COND_TRUE,
+                },
+                reloc: None,
+            },
+            MachInstr {
+                instr: Instruction::CJump {
+                    addr: 0,
+                    delayed: true,
+                },
+                reloc: None,
+            },
+            MachInstr {
+                instr: Instruction::Branch {
+                    call: false,
+                    cond: target::COND_NE,
+                    delayed: false,
+                    target: BranchTarget::PcRelative(2),
+                },
+                reloc: None,
+            },
+            MachInstr {
+                instr: Instruction::ComputeLoadStore {
+                    compute: None,
+                    access: MemAccess {
+                        write: false,
+                        ..frame_mem
+                    },
+                    dreg: 3,
+                    offset: -1,
+                    cond: target::COND_TRUE,
+                },
+                reloc: None,
+            },
+        ];
+        let mut label_map = HashMap::new();
+        let optimized = eliminate_fallthrough_frame_reload(&instrs, &mut label_map);
+        assert_eq!(
+            optimized.len(),
+            instrs.len(),
+            "nothing may be deleted across a call: {optimized:?}"
         );
     }
 
