@@ -4418,6 +4418,27 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             ctx.alloc_vreg()
                         };
                         ctx.emit(IrOp::Load(dst, 0, offset as i32));
+                        // A narrow scalar on the stack owns a whole DM
+                        // word, and only its low byte or half-word is the
+                        // object.  A store through a `char *` to it is a
+                        // read-modify-write of one byte lane, so the rest
+                        // of the word keeps whatever the frame held
+                        // before -- and a load that hands the raw word to
+                        // a comparison then answers about the padding.
+                        // `char sign; setz(&sign); if (sign == 0)` took
+                        // the non-zero branch while `(unsigned char)sign`
+                        // read 0, which is how libsel's vsnprintf lost
+                        // the space flag's sign character.  The static-
+                        // local branch below normalises for the same
+                        // reason; the stack is no different.
+                        let dst = if is_float_var {
+                            dst
+                        } else {
+                            match ctx.local_types.get(name).cloned() {
+                                Some(ty) => narrow_normalize_load(ctx, dst, &ty),
+                                None => dst,
+                            }
+                        };
                         Ok(dst)
                     }
                     LocalStorage::Static(ref sym) => {

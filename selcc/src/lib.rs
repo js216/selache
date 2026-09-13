@@ -26077,8 +26077,12 @@ mod tests {
         let asm =
             crate::compile_to_asm(src, "uint16-global-promoted-compare.c", &Default::default())
                 .expect("compile uint16 global promoted compare");
+        // Named registers, not a fixed pair: normalising a narrow stack
+        // local on load moved the operands along, and what this test is
+        // about is the signedness of the compare.  The sibling
+        // uint8_const_local_substitution test already states it that way.
         assert!(
-            asm.contains("COMP (R1,R3)") && !asm.contains("COMPU (R1,R3)"),
+            asm.contains("COMP (") && !asm.contains("COMPU"),
             "uint16_t global array constant must promote to signed int in compare:\n{}",
             asm
         );
