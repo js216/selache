@@ -1,0 +1,14 @@
+/* @expect 0x379 */
+#include <stdint.h>
+
+static uint8_t v0 = 206;
+static int16_t v1 = -28464;
+
+int test_main(void)
+{
+   int64_t w;
+   int acc = 0;
+   acc += (((-v0)) < 0 ? 1 : 0) * 1;
+   acc += (int)((~v1) >> 7) * 4;
+   return acc;
+}

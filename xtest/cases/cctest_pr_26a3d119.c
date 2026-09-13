@@ -1,0 +1,15 @@
+/* @expect 0xffffffff */
+#include <stdint.h>
+
+static int8_t v0 = 23;
+static int16_t v1 = -29430;
+
+int test_main(void)
+{
+   int64_t w;
+   int acc = 0;
+   acc += (int)((~v0) >> 15) * 1;
+   w = (-v1);
+   acc += (int)((w >> 32) & 0xFFFFFFFF) * 4;
+   return acc;
+}

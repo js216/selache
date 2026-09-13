@@ -1,0 +1,16 @@
+/* @expect 0x6b */
+#include <stdint.h>
+
+static int8_t v0 = -85;
+static int8_t v1 = -106;
+static int8_t v2 = -47;
+
+int test_main(void)
+{
+   int64_t w;
+   int acc = 0;
+   acc += (((~v0)) < 0 ? 1 : 0) * 1;
+   acc += (int)((~v1) / 9) * 4;
+   acc += (int)((~v2) / 5) * 7;
+   return acc;
+}

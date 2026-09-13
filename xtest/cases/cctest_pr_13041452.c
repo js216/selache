@@ -1,0 +1,14 @@
+/* @expect 0xffffff14 */
+#include <stdint.h>
+
+static uint8_t v0 = 74;
+static uint8_t v1 = 168;
+
+int test_main(void)
+{
+   int64_t w;
+   int acc = 0;
+   acc += (int)((~v0) / 6) * 1;
+   acc += (int)((-v1) / 3) * 4;
+   return acc;
+}

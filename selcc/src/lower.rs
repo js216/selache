@@ -3816,8 +3816,14 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             if *op == UnaryOp::LogNot {
                 return Some(Type::Int);
             }
-            // Apply integer promotion on the operand type.
-            expr_type(operand, ctx).map(|t| t.integer_promoted())
+            // Apply integer promotion on the operand type.  Resolve the
+            // typedef chain first, the way the binary arm below does:
+            // integer_promoted matches on Unsigned(Char | Short), so a
+            // `uint8_t` arriving as Typedef fell through unpromoted and kept
+            // its unsigned type.  `~c` is then treated as unsigned, and C99
+            // 6.5.3.3 p4 makes it a *signed* int -- so widening it to 64 bits
+            // zero-extended and `>>` shifted in zeros.
+            expr_type(operand, ctx).map(|t| resolve_type(&t, ctx).integer_promoted())
         }
         Expr::Binary { op, lhs, rhs } => {
             // Apply integer promotions, then usual arithmetic conversions.

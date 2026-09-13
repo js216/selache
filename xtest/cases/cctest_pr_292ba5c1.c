@@ -1,0 +1,20 @@
+/* @expect 0xfffffca3 */
+#include <stdint.h>
+
+static int8_t v0 = -87;
+static unsigned short v1 = 26880;
+static signed char v2 = 120;
+static uint8_t v3 = 209;
+
+int test_main(void)
+{
+   int64_t w;
+   int acc = 0;
+   w = (~v0);
+   acc += (int)((w >> 32) & 0xFFFFFFFF) * 1;
+   acc += (int)((~v1) >> 7) * 4;
+   w = (-v2);
+   acc += (int)((w >> 32) & 0xFFFFFFFF) * 7;
+   acc += (int)((~v3) >> 12) * 10;
+   return acc;
+}
