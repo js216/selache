@@ -118,6 +118,10 @@ struct LowerCtx {
     /// VLA dimension vregs: map from VLA variable name to the vreg that
     /// holds its runtime element count (needed for runtime sizeof).
     vla_dims: HashMap<String, VReg>,
+    /// Element count captured when a `typedef T name[n];` was reached.
+    /// C99 6.7.5.2 p2 fixes a VLA's size where the declaration is, so a
+    /// later assignment to `n` must not change it.
+    vla_typedefs: HashMap<String, VReg>,
     /// Set of known function names (from declarations and definitions).
     known_functions: HashSet<String>,
     /// Return type of the current function (for implicit return warning).
@@ -175,6 +179,10 @@ struct ScopeSnapshot {
     const_scalar_ptr_values: HashMap<String, (i64, Type)>,
     const_array_literal_ptrs: HashMap<String, (Vec<Expr>, Type, HashSet<String>)>,
     vla_dims: HashMap<String, VReg>,
+    /// Element count captured when a `typedef T name[n];` was reached.
+    /// C99 6.7.5.2 p2 fixes a VLA's size where the declaration is, so a
+    /// later assignment to `n` must not change it.
+    vla_typedefs: HashMap<String, VReg>,
     /// Number of typedef entries at scope entry. Inner-block typedefs
     /// are discarded by truncating back to this length (C99 6.2.1).
     typedefs_len: usize,
@@ -230,6 +238,7 @@ impl LowerCtx {
             pending_gotos: Vec::new(),
             func_goto_counts: HashMap::new(),
             vla_dims: HashMap::new(),
+            vla_typedefs: HashMap::new(),
             known_functions: HashSet::new(),
             return_type: Type::Void,
             switch_labels: Vec::new(),
@@ -329,6 +338,7 @@ impl LowerCtx {
             const_scalar_ptr_values: self.const_scalar_ptr_values.clone(),
             const_array_literal_ptrs: self.const_array_literal_ptrs.clone(),
             vla_dims: self.vla_dims.clone(),
+            vla_typedefs: self.vla_typedefs.clone(),
             typedefs_len: self.typedefs.len(),
             enum_constants: self.enum_constants.clone(),
         }
@@ -352,6 +362,7 @@ impl LowerCtx {
         self.const_scalar_ptr_values = snap.const_scalar_ptr_values;
         self.const_array_literal_ptrs = snap.const_array_literal_ptrs;
         self.vla_dims = snap.vla_dims;
+        self.vla_typedefs = snap.vla_typedefs;
         self.typedefs.truncate(snap.typedefs_len);
         self.enum_constants = snap.enum_constants;
     }
@@ -1697,7 +1708,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     ty: ty.clone(),
                     init: init.clone(),
                 });
-            } else if let Some(dim_expr) = vla_dim {
+            } else if vla_dim.is_some() || typedef_vla_count(ctx, ty).is_some() {
                 // VLA: runtime stack allocation.
                 // The parser folds every run-time dimension into one
                 // product, so a second dynamic dimension's length is not
@@ -1717,8 +1728,14 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         ),
                     });
                 }
-                // Evaluate the dimension expression to get element count.
-                let count_vreg = lower_expr(ctx, dim_expr)?;
+                // Either the declarator carried the bound (`int a[n]`) or
+                // the typedef did (`typedef int row_t[n]; row_t a;`), in which
+                // case it was captured where the typedef was.
+                let count_vreg = match vla_dim {
+                    Some(dim_expr) => lower_expr(ctx, dim_expr)?,
+                    None => typedef_vla_count(ctx, ty).expect("checked above"),
+                };
+                let ty = &resolve_type(ty, ctx);
 
                 // The object is indexed like any other pointer, in the
                 // element's own byte size, so that is what has to be
@@ -1777,6 +1794,21 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Track VLA depth for goto checking.
                 ctx.vla_depth += 1;
             } else {
+                // An array *of* a variable-length type -- `typedef int
+                // row_t[n]; row_t rows[2];` is `int rows[2][n]` -- has a
+                // run-time row stride, and nothing records it.  The fixed
+                // path below would reserve no storage at all and the writes
+                // would land on whatever the frame kept there.  Refuse it
+                // the way a `[n][m]` declaration is refused rather than
+                // emit a program that runs off its own object.
+                if type_has_unsized_array_ctx(ty, ctx) {
+                    return Err(Error::Compile {
+                        msg: format!(
+                            "{name}: an array of a variable-length array type is \
+                             not supported; the row stride is not recorded"
+                        ),
+                    });
+                }
                 // Use `type_size_words` (not `ty.size_words`) so that a
                 // struct declared by tag name — whose fields are resolved
                 // from `ctx.struct_defs` rather than carried inline on the
@@ -2064,8 +2096,14 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.enum_constants.insert(name.clone(), *val);
             }
         }
-        Stmt::Typedef { name, ty, .. } => {
+        Stmt::Typedef { name, ty, vla_dim } => {
             ctx.typedefs.push((name.clone(), ty.clone()));
+            // Evaluate the bound here, not where a variable of this type is
+            // declared: C99 6.7.5.2 p2 fixes it at the typedef.
+            if let Some(dim_expr) = vla_dim {
+                let count = lower_expr(ctx, dim_expr)?;
+                ctx.vla_typedefs.insert(name.clone(), count);
+            }
         }
         Stmt::Switch { expr, body } => {
             lower_switch(ctx, expr, body)?;
@@ -2224,6 +2262,23 @@ fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
 /// Does this array type have a dimension below its outermost whose
 /// length is not recorded?  That is the shape of `int a[n][m]` once the
 /// parser has folded its run-time dimensions into a single product.
+/// `type_has_unsized_array`, resolving a typedef at every level.  Plain
+/// `resolve_type` only unwraps the outermost one, so `row_t rows[2]` stayed
+/// `Array(Typedef, Some(2))` and the unsized inner array went unnoticed.
+fn type_has_unsized_array_ctx(ty: &Type, ctx: &LowerCtx) -> bool {
+    let mut cur = match resolve_type(ty, ctx) {
+        Type::Array(elem, _) => resolve_type(&elem, ctx),
+        _ => return false,
+    };
+    loop {
+        match cur {
+            Type::Array(_, None) => return true,
+            Type::Array(inner, Some(_)) => cur = resolve_type(&inner, ctx),
+            _ => return false,
+        }
+    }
+}
+
 fn type_has_unsized_array(ty: &Type) -> bool {
     let mut cur = match ty {
         Type::Array(elem, _) => elem.as_ref(),
@@ -3657,6 +3712,14 @@ fn scale_index_by_elem(ctx: &mut LowerCtx, index: VReg, elem_ty: &Type) -> VReg 
     let dst = ctx.alloc_vreg();
     ctx.emit(IrOp::Mul(dst, index, sz));
     dst
+}
+
+/// The element count captured for a VLA typedef, when `ty` names one.
+fn typedef_vla_count(ctx: &LowerCtx, ty: &Type) -> Option<VReg> {
+    match ty {
+        Type::Typedef(name) => ctx.vla_typedefs.get(name).copied(),
+        _ => None,
+    }
 }
 
 fn scale_index_for_base(ctx: &mut LowerCtx, index: VReg, base: &Expr, elem_ty: &Type) -> VReg {
@@ -5246,6 +5309,24 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         Expr::Sizeof(arg) => {
             match arg.as_ref() {
                 SizeofArg::Type(ty) => {
+                    // `sizeof(row_t)` where row_t is a VLA typedef: the size
+                    // is the captured count times the element, not the 0 an
+                    // unsized array reports.
+                    if let Some(count) = typedef_vla_count(ctx, ty) {
+                        let elem_bytes = match resolve_type(ty, ctx).unqualified() {
+                            Type::Array(elem, _) => crate::types::size_bytes_ctx(elem, ctx).max(1),
+                            _ => 1,
+                        };
+                        let dst = ctx.alloc_vreg();
+                        if elem_bytes == 1 {
+                            ctx.emit(IrOp::Copy(dst, count));
+                        } else {
+                            let esz = ctx.alloc_vreg();
+                            ctx.emit(IrOp::LoadImm(esz, elem_bytes as i64));
+                            ctx.emit(IrOp::Mul(dst, count, esz));
+                        }
+                        return Ok(dst);
+                    }
                     let size = crate::types::size_bytes_ctx(ty, ctx);
                     let dst = ctx.alloc_vreg();
                     ctx.emit(IrOp::LoadImm(dst, size as i64));

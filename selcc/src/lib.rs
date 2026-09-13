@@ -16415,6 +16415,21 @@ fn collect_same_level_local_facts(
 /// such a read, which would then load an uninitialised stack slot.
 fn collect_unreachable_mentions(stmt: &ast::Stmt, out: &mut std::collections::HashSet<String>) {
     match stmt {
+        // A VLA typedef's bound is evaluated where the typedef is, and the
+        // substitution rewrites statement headers only, so it cannot reach
+        // this use.  Without disqualifying the name, `int n = 5 + seed;
+        // typedef int row_t[n];` had its initializer substituted into the
+        // one visible use and the store to `n` dropped, leaving the typedef
+        // to size itself from an uninitialised slot.
+        ast::Stmt::Typedef {
+            vla_dim: Some(dim), ..
+        } => {
+            let mut m: HashMap<String, u32> = HashMap::new();
+            count_expr_ident_uses(dim, &mut m);
+            for name in m.into_keys() {
+                out.insert(name);
+            }
+        }
         ast::Stmt::If {
             then_body,
             else_body,
