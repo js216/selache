@@ -1,0 +1,31 @@
+/* @expect 0xa1e82df */
+#include <stdint.h>
+
+struct S {
+   unsigned f0 : 10;
+   unsigned : 5;
+   unsigned f1 : 7;
+   unsigned : 2;
+   unsigned f2 : 7;
+   signed f3 : 1;
+   unsigned : 0;
+};
+
+union U {
+   struct S s;
+   uint32_t raw[3];
+};
+
+int test_main(void)
+{
+   union U u;
+   int i;
+   for (i = 0; i < 3; i++)
+      u.raw[i] = 0;
+   u.s.f0 = 735;
+   u.s.f1 = 61;
+   u.s.f2 = 10;
+   u.s.f3 = 0;
+   /* Read the storage back, not the fields: that is what shows layout. */
+   return (int)(u.raw[0] ^ (u.raw[1] * 31u) ^ (u.raw[2] * 131u));
+}
