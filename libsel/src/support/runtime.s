@@ -527,24 +527,29 @@ __divrem_s64.:
 
       .GLOBAL ___shl64.;
 ___shl64.:
-      R8 = PASS R2;                  // shift count
-      R9 = 32;
-      COMP(R8, R9);
+      // R4 through R7, not R8 upward: R8-R15 are the callee's to
+      // preserve and this saves nothing.  Nothing calls it today --
+      // selcc emits no reference and no C in libsel names it -- so the
+      // clobber has never been reached, which is exactly what makes it
+      // worth removing before something does.
+      R4 = PASS R2;                  // shift count
+      R5 = 32;
+      COMP(R4, R5);
       IF GE JUMP .shl64_big;
       // shift < 32:
       //   new_hi = (hi << shift) | (lo >> (32 - shift))
       //   new_lo =  lo << shift
-      R1 = LSHIFT R1 BY R8;          // hi <<= shift
-      R9 = R9 - R8;                  // 32 - shift
-      R9 = -R9;                      // negate for SHARC right-shift
-      R10 = LSHIFT R0 BY R9;         // lo >> (32 - shift)
-      R1 = R1 OR R10;                // merge into new hi
-      R0 = LSHIFT R0 BY R8;          // new lo
+      R1 = LSHIFT R1 BY R4;          // hi <<= shift
+      R5 = R5 - R4;                  // 32 - shift
+      R5 = -R5;                      // negate for SHARC right-shift
+      R6 = LSHIFT R0 BY R5;          // lo >> (32 - shift)
+      R1 = R1 OR R6;                 // merge into new hi
+      R0 = LSHIFT R0 BY R4;          // new lo
       RTS;
 .shl64_big:
       // shift >= 32:  new_hi = lo << (shift - 32), new_lo = 0
-      R8 = R8 - R9;
-      R1 = LSHIFT R0 BY R8;
+      R4 = R4 - R5;
+      R1 = LSHIFT R0 BY R4;
       R0 = 0;
       RTS;
 .___shl64..end:
