@@ -1,0 +1,16 @@
+/* @expect 0xa */
+#include <stdint.h>
+
+static short v0 = 4233;
+static signed char v1 = -17;
+static unsigned short v2 = 6976;
+
+int test_main(void)
+{
+   int64_t w;
+   int acc = 0;
+   acc += (int)((-v0) >> 14) * 1;
+   acc += (int)((-v1) >> 4) * 4;
+   acc += (((-v2)) < 0 ? 1 : 0) * 7;
+   return acc;
+}
