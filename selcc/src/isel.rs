@@ -3823,6 +3823,20 @@ fn emit_runtime_call_64_c_abi(
         }),
     });
     ctx.return_labels.push((instrs.len(), ret_label_name));
+    // The high half of the second argument went on the stack, and a
+    // stack argument is the caller's to reclaim: RFRAME restores I7 to
+    // what CJUMP captured, which is after the push.  Without this the
+    // stack fell by one word per 64-bit divide or modulo -- 20000 of
+    // them in one activation still ran, 60000 did not.
+    instrs.push(MachInstr {
+        instr: Instruction::Modify {
+            i_reg: target::STACK_PTR,
+            value: 1,
+            width: MemWidth::Nw,
+            bitrev: false,
+        },
+        reloc: None,
+    });
     instrs.push(MachInstr::compute_pass(dst as u16, target::RETURN_REG_VREG));
     instrs.push(MachInstr::compute_pass(
         (dst + 1) as u16,
