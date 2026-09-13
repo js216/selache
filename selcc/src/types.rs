@@ -459,6 +459,51 @@ pub fn struct_size_bytes_ctx(fields: &[(String, Type)], pack: u8, ctx: &dyn Type
 /// pack)`.  When the helper recurses into an anonymous nested
 /// struct/union it uses the inner aggregate's own `packed` value if
 /// set, otherwise the outer `pack` falls through.
+/// Where a field sits inside a *union*: every member starts at byte zero, so
+/// only a nested anonymous aggregate contributes an offset.
+pub fn union_field_layout_ctx(
+    fields: &[(String, Type)],
+    target: &str,
+    pack: u8,
+    ctx: &dyn TypeCtx,
+) -> Option<(u32, Option<u32>, Option<u8>)> {
+    for (name, ty) in fields {
+        if name == target {
+            return match ty {
+                Type::Bitfield(_, width) => Some((0, Some(0), Some(*width))),
+                _ => Some((0, None, None)),
+            };
+        }
+        if !name.starts_with("__anon") {
+            continue;
+        }
+        match ty {
+            Type::Struct {
+                fields: inner,
+                packed: inner_pack,
+                ..
+            } => {
+                let inner_p = if *inner_pack != 0 { *inner_pack } else { pack };
+                if let Some(found) = struct_field_layout_ctx(inner, target, inner_p, ctx) {
+                    return Some(found);
+                }
+            }
+            Type::Union {
+                fields: inner,
+                packed: inner_pack,
+                ..
+            } => {
+                let inner_p = if *inner_pack != 0 { *inner_pack } else { pack };
+                if let Some(found) = union_field_layout_ctx(inner, target, inner_p, ctx) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn struct_field_layout_ctx(
     fields: &[(String, Type)],
     target: &str,
@@ -529,9 +574,13 @@ pub fn struct_field_layout_ctx(
                         packed: inner_pack,
                         ..
                     } => {
+                        // Every member of a union starts at the same byte, so
+                        // the struct walk cannot be reused here: it gave the
+                        // second member of an anonymous union the offset it
+                        // would have had in a struct.
                         let inner_p = if *inner_pack != 0 { *inner_pack } else { pack };
                         if let Some((nested_off, bo, bw)) =
-                            struct_field_layout_ctx(inner, target, inner_p, ctx)
+                            union_field_layout_ctx(inner, target, inner_p, ctx)
                         {
                             return Some((offset + nested_off, bo, bw));
                         }

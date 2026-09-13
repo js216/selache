@@ -9700,6 +9700,27 @@ fn lower_subword_aggregate_init(
 /// 32-bit word with their neighbours via byte-extract stores so the
 /// layout matches what `struct_field_layout_ctx` reports to member-
 /// access code.  Positional items walk fields in declaration order;
+/// The type of a field reached through an anonymous struct or union member,
+/// with the index of the anonymous member it lives in.  C11 6.7.2.1 p13
+/// makes such a field a member of the enclosing struct, so a designator may
+/// name it directly.
+fn anon_member_field(fields: &[(String, Type)], target: &str) -> Option<(usize, Type)> {
+    for (i, (name, ty)) in fields.iter().enumerate() {
+        if !name.starts_with("__anon") {
+            continue;
+        }
+        if let Type::Struct { fields: inner, .. } | Type::Union { fields: inner, .. } = ty {
+            if let Some((_, t)) = inner.iter().find(|(n, _)| n == target) {
+                return Some((i, t.clone()));
+            }
+            if let Some((_, t)) = anon_member_field(inner, target) {
+                return Some((i, t));
+            }
+        }
+    }
+    None
+}
+
 /// `.field = v` designators jump to that field and subsequent
 /// positional items continue from there.
 fn lower_struct_init(
@@ -9712,12 +9733,26 @@ fn lower_struct_init(
 ) -> Result<()> {
     let mut cursor: usize = 0;
     for item in items {
+        // Set when the designator names a field inside an anonymous member,
+        // which is not in `fields` under its own name.
+        let mut nested: Option<(String, Type)> = None;
         let (mut fidx, inner, positional) = match item {
             Expr::DesignatedInit { field, value } => {
-                let idx = fields
-                    .iter()
-                    .position(|(n, _)| n == field)
-                    .unwrap_or(cursor);
+                let idx = match fields.iter().position(|(n, _)| n == field) {
+                    Some(idx) => idx,
+                    None => match anon_member_field(fields, field) {
+                        // struct_field_layout_ctx already resolves a name
+                        // through anonymous members to an absolute offset,
+                        // so only the type has to be recovered here.
+                        Some((aidx, fty)) => {
+                            nested = Some((field.clone(), fty));
+                            aidx
+                        }
+                        // Unknown name: keep the old cursor fallback rather
+                        // than refuse the program.
+                        None => cursor,
+                    },
+                };
                 (idx, value.as_ref(), false)
             }
             Expr::ArrayDesignator { .. } => {
@@ -9739,7 +9774,10 @@ fn lower_struct_init(
             cursor = fidx + 1;
             continue;
         }
-        let (fname, fty) = &fields[fidx];
+        let (fname, fty): (&str, &Type) = match &nested {
+            Some((n, t)) => (n.as_str(), t),
+            None => (fields[fidx].0.as_str(), &fields[fidx].1),
+        };
         let Some((byte_off, bit_off, bit_width)) =
             crate::types::struct_field_layout_ctx(fields, fname, pack, ctx)
         else {
