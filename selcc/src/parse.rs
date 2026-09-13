@@ -543,9 +543,17 @@ impl<'a> Parser<'a> {
     /// from an ordinary array.
     fn array_of(&self, ty: Type, size: Option<usize>) -> Result<Type, Error> {
         if let Some(n) = size {
-            if crate::types::array_bytes_checked(&ty, n, &self.type_ctx()).is_none() {
+            let Some(bytes) = crate::types::array_bytes_checked(&ty, n, &self.type_ctx())
+            else {
                 return Err(self.err(format!(
                     "array of {n} elements is too large to address"
+                )));
+            };
+            let limit = crate::types::MAX_OBJECT_BYTES;
+            if u64::from(bytes) > limit {
+                return Err(self.err(format!(
+                    "array of {n} elements is {bytes} bytes, over the \
+                     {limit} byte object limit"
                 )));
             }
         }
@@ -3938,6 +3946,20 @@ mod tests {
         assert!(
             err.contains("too large to address"),
             "expected a size diagnostic, got: {err}"
+        );
+    }
+
+    // Under the u32 bound but far over anything the part could hold: the
+    // emitter lays out an image proportional to the object, and a 392 MB
+    // automatic array took selcc to a 2 GB allocation.
+    #[test]
+    fn parse_error_array_over_the_object_limit() {
+        let err = parse("struct S { int x[1 << 20]; }; void f(void) { struct S a[7]; }")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("object limit"),
+            "expected an object-size diagnostic, got: {err}"
         );
     }
 

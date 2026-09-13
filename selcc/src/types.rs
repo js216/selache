@@ -109,6 +109,16 @@ pub fn array_bytes_checked(elem: &Type, n: usize, ctx: &dyn TypeCtx) -> Option<u
     u32::try_from(bytes).ok()
 }
 
+/// The largest object selcc will lay out.  The part has about 1.5 MB of
+/// data memory all told, so nothing anywhere near this can link -- but
+/// fitting a u32 was the only bound before, and the emitter materialises
+/// an image proportional to the object.  A csmith case grown a 4 MB
+/// member and then declared `struct S0 l_576[2][7][7]` of it asked for a
+/// 392 MB automatic object, and selcc went to 2 GB before the address-
+/// space cap stopped it; without the cap that is the OOM killer, which
+/// has taken a session twice.
+pub const MAX_OBJECT_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Size in bytes, resolving tag-only struct/union references and
 /// typedefs through `ctx`. Callers that may see tag-only aggregates
 /// (globals, struct fields, sizeof, memcpy dst size, index scaling)
