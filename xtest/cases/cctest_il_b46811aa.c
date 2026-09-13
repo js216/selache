@@ -1,0 +1,74 @@
+/* @expect 0x17cd10c3 */
+static volatile int gv[6] = {28, -10, -23, 13, -4, -27};
+static volatile unsigned wide[6] = {700895802u, 108975103u, 908770122u, 1755930132u, 2526070168u, 3647094931u};
+static unsigned calls[3];
+
+static unsigned p0(unsigned short a, unsigned int b)
+{
+   return (unsigned)(a > b ? a - b : b - a) * 1u;
+}
+
+static unsigned p1(unsigned int a, unsigned short b)
+{
+   return (unsigned)(a > b ? a - b : b - a) * 1u;
+}
+
+static unsigned p2(unsigned char a, unsigned short b)
+{
+   return (unsigned)a * 6u + (unsigned)b;
+}
+
+static unsigned p3(unsigned int a, unsigned short b)
+{
+   return (unsigned)a * 2u + (unsigned)b;
+}
+
+static unsigned q0(int a, int b)
+{
+   calls[0]++;
+   if (a > b)
+      return (unsigned)(a - b);
+   return (unsigned)(b - a) * 5u;
+}
+
+static unsigned q1(int a, int b)
+{
+   calls[1]++;
+   if (a > b)
+      return (unsigned)(a - b);
+   return (unsigned)(b - a) * 4u;
+}
+
+static unsigned q2(int a, int b)
+{
+   calls[2]++;
+   if (a > b)
+      return (unsigned)(a - b);
+   return (unsigned)(b - a) * 2u;
+}
+
+int test_main(void)
+{
+   unsigned acc = 0u;
+   int i;
+
+   acc = acc * 31u + p3(wide[5], wide[0]);
+   acc = acc * 31u + p3(wide[0], wide[0]);
+   if (gv[0] < 0 || q1((int)wide[0], (int)wide[1]) > 50u)
+      acc = acc * 31u + 2u;
+   acc = acc * 31u + p1(wide[0], wide[4]);
+   acc = acc * 31u + p1(wide[0], wide[2]);
+   acc = acc * 31u + p3(wide[3], wide[2]);
+   acc = acc * 31u + p0(wide[3], wide[0]);
+   acc = acc * 31u + p3(wide[0], wide[4]);
+   acc = acc * 31u + p2(wide[2], wide[3]);
+   acc = acc * 31u + (gv[0] > 0 ? q2((int)wide[1], (int)wide[1]) : 3u);
+   acc = acc * 31u + p1(wide[2], wide[1]);
+   if (gv[5] > 0 && q0((int)wide[1], (int)wide[4]) > 100u)
+      acc = acc * 31u + 1u;
+   acc = acc * 31u + p1(wide[0], wide[4]);
+   acc = acc * 31u + p2(wide[4], wide[2]);
+   for (i = 0; i < 3; i++)
+      acc = acc * 31u + calls[i];
+   return (int)(acc & 0x3FFFFFFFu);
+}

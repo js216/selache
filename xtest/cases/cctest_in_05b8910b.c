@@ -1,0 +1,19 @@
+/* @expect 0xdede748 */
+
+
+static short sv[2] = {50};
+static int sd[12] = {[7] = 50, [3] = 22, [1] = 8, 44, [7] = 82};
+
+int test_main(void)
+{
+   unsigned acc = 0u;
+   short av[2] = {50};
+   int ad[12] = {[7] = 50, [3] = 22, [1] = 8, 44, [7] = 82};
+   int i;
+
+   acc = acc * 31u + (unsigned)(sv[0]) + (unsigned)(av[0]) * 3u;
+   acc = acc * 31u + (unsigned)(sv[1]) + (unsigned)(av[1]) * 3u;
+   for (i = 0; i < 12; i++)
+      acc = acc * 31u + (unsigned)sd[i] + (unsigned)ad[i] * 3u;
+   return (int)(acc & 0x3FFFFFFFu);
+}
