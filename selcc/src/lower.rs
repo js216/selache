@@ -10371,8 +10371,14 @@ fn lower_ternary_arm(
 }
 
 fn ternary_scalar_result_type(ctx: &LowerCtx, then_expr: &Expr, else_expr: &Expr) -> Option<Type> {
-    let tt = expr_type(then_expr, ctx)?;
-    let et = expr_type(else_expr, ctx)?;
+    // Resolve before asking anything about the type.  `is_integer` and
+    // `integer_promoted` both match on concrete variants and see straight
+    // past a Typedef, so a `uint8_t` arm was neither recognised as an
+    // integer nor promoted -- the same oversight that made `~someUint8`
+    // unsigned.  No probe reaches a wrong answer through here today; this
+    // keeps it that way.
+    let tt = resolve_type(&expr_type(then_expr, ctx)?, ctx);
+    let et = resolve_type(&expr_type(else_expr, ctx)?, ctx);
     if (tt.is_integer() || tt.is_float()) && (et.is_integer() || et.is_float()) {
         let pt = tt.integer_promoted();
         let pe = et.integer_promoted();
