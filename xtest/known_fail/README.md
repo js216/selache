@@ -4,34 +4,40 @@ Cases here are **not** swept: `run.py` and the Makefile read `cases/`
 only. Each one is a miscompile that reproduces but is not yet fixed,
 kept so the reproduction is not lost.
 
-## cctest_pf_28821765.c --- a precision loses the conversion's output
+## cctest_pf_28821765.c --- two `*` fields after another snprintf
 
-`snprintf(buf, n, "…%.2llx…", v)` writes nothing to the buffer and
-returns a count that omits the format's literal characters. The DSP does
-not finish the case inside the harness's two seconds.
+`snprintf(buf, 8, "[%-0*.*llo]", 2, 2, v)` never returns inside the
+harness's two seconds, but only when another snprintf ran before it.
 
 Reducing this case is what found the inlined-`return` defect fixed in
-`inline_simple_static_fns` --- `prepend_zeros` has exactly the shape
-that broke, and `cctest_inline_void_early_return.c` in `cases/` is the
-regression for it. That fix is not enough for this case: with
-`prepend_zeros` now left out of line, it still fails.
+`inline_simple_static_fns`; `cctest_inline_void_early_return.c` in
+`cases/` is the regression for it. That fix is not enough here.
 
-What is known about what is left:
+What is established:
 
-  * Only `cse_constant_loads` masks it now. Every other pass that used
-    to hide it --- the inliners, `propagate_copies`,
-    `cse_pure_computations`, `forward_stack_loads`, `constant_fold`,
-    `dead_code_eliminate` --- no longer makes any difference.
-  * The trigger is a precision in the conversion, nothing else: `%2llx`,
-    `%llx`, `%-llx`, `%0llx` and `%#llx` all write correctly, while
-    `%.2llx` and `%.0llx` write nothing. Whether the value is octal,
-    hex, decimal, `ll` or plain does not matter.
-  * `size` reads as zero inside `put_char` for the whole conversion:
-    `pos` counts every character but nothing is stored, and the final
-    terminator is not written either.
+  * Both `*` fields are needed. `%-0*llo` and `%-0.*llo` pass; `%*.*llo`
+    and `%-0*.*llo` hang. Neither the conversion letter nor the length
+    modifier matters.
+  * A preceding snprintf call is needed. The same call on its own
+    passes, and so does every pair of formats without two `*` fields --
+    including two identical ones.
+  * Only `cse_constant_loads` masks it. The inliners,
+    `propagate_copies`, `cse_pure_computations`, `forward_stack_loads`,
+    `constant_fold` and `dead_code_eliminate` no longer make any
+    difference.
+  * The buffer is right when the call does return: with one `*` the
+    output and the terminator both land where they should.
 
-Delta-debugging it automatically does not work yet. The predicate needs
-an oracle for undefined behaviour that `gcc -O2 -Wmaybe-uninitialized`
-does not provide: two runs reduced the library to a program with an
-infinite loop, and then to one that reads half a dozen uninitialised
-locals, both of which "fail" for reasons that are not the compiler's.
+What does not work:
+
+  * Instrumenting the library. Recording `width` alone leaves the hang
+    in place, but any change to `put_padding` or to `emit_number`'s call
+    sites -- a clamp, a second global -- makes the case pass, and then
+    the recorded counts are unremarkable (`width` 2, padding -19 and 0).
+    Every observation that would say which loop runs away also removes
+    it.
+  * Delta-debugging it automatically. The predicate needs an oracle for
+    undefined behaviour that `gcc -O2 -Wmaybe-uninitialized` does not
+    provide: one run reduced the library to an infinite loop, another to
+    a program reading half a dozen uninitialised locals, and both "fail"
+    for reasons that are not the compiler's.
