@@ -111,8 +111,13 @@ fn compile_to_asm_in(
     // gets bisected to the pass that causes it in a few builds instead of an
     // afternoon of source reduction.  The table runs whatever `-O` says, as
     // it always has; the variable only exists for that triage.
+    // Brace elision (C99 6.7.8 p17-p20) is semantics, not optimization: the
+    // initializer builder cannot read an elided initializer, so skipping this
+    // would make selcc reject valid C.  It runs before the table and is not
+    // in it, so no triage run can turn it off.
+    normalize_elided_initializers(&mut unit);
+
     let passes: &[(&str, fn(&mut ast::TranslationUnit))] = &[
-        ("normalize_elided_initializers", normalize_elided_initializers),
         ("precompute_csmith_crc32_table", precompute_csmith_crc32_table),
         ("fold_constant_exprs", fold_constant_exprs),
         ("fold_const_div_family_inits", fold_const_div_family_inits),

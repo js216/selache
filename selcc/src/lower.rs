@@ -622,10 +622,31 @@ fn collect_assigned(stmt: &Stmt, set: &mut HashSet<String>) {
 fn assigned_base_ident(target: &Expr) -> Option<&str> {
     match target {
         Expr::Ident(name) => Some(name),
+        // Aggregate accesses only.  The trackers key on a base name --
+        // const_bitfield_locals on the name and the field -- so writing v.f,
+        // v[i] or p->f makes that base stale.
         Expr::Member(base, _) | Expr::Arrow(base, _) | Expr::Index(base, _) => {
-            assigned_base_ident(base)
+            aggregate_base_ident(base)
         }
-        Expr::Deref(inner) | Expr::Cast(_, inner) => assigned_base_ident(inner),
+        Expr::Cast(_, inner) => assigned_base_ident(inner),
+        // A bare `*p = x` names nothing: no tracker keys on what p points at,
+        // so naming p would only cost precision.  It spilled a live value in
+        // `put(char *buf, int size, int *pos, char c)` for exactly that.
+        _ => None,
+    }
+}
+
+/// The identifier an aggregate access is rooted at, looking through any
+/// dereference on the way: `(*p).f`, `p->q->f` and `v[i][j]` all answer with
+/// their base name.
+fn aggregate_base_ident(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Ident(name) => Some(name),
+        Expr::Member(base, _)
+        | Expr::Arrow(base, _)
+        | Expr::Index(base, _)
+        | Expr::Deref(base)
+        | Expr::Cast(_, base) => aggregate_base_ident(base),
         _ => None,
     }
 }
@@ -6443,14 +6464,18 @@ fn constant_integer_comparison(
     Some(match op {
         BinaryOp::Eq => lhs_val == rhs_val,
         BinaryOp::Ne => lhs_val != rhs_val,
-        BinaryOp::Lt if is_unsigned => (lhs_val as u32) < (rhs_val as u32),
-        BinaryOp::Gt if is_unsigned => (lhs_val as u32) > (rhs_val as u32),
-        BinaryOp::Le if is_unsigned => (lhs_val as u32) <= (rhs_val as u32),
-        BinaryOp::Ge if is_unsigned => (lhs_val as u32) >= (rhs_val as u32),
-        BinaryOp::Lt => (lhs_val as i32) < (rhs_val as i32),
-        BinaryOp::Gt => (lhs_val as i32) > (rhs_val as i32),
-        BinaryOp::Le => (lhs_val as i32) <= (rhs_val as i32),
-        BinaryOp::Ge => (lhs_val as i32) >= (rhs_val as i32),
+        // Eq and Ne already compared at full width; the orderings truncated
+        // to 32 bits, so two `long long`s that differ only above bit 31
+        // compared equal.  Operands arrive narrowed to their own type, so
+        // comparing at 64 bits is right for every width.
+        BinaryOp::Lt if is_unsigned => (lhs_val as u64) < (rhs_val as u64),
+        BinaryOp::Gt if is_unsigned => (lhs_val as u64) > (rhs_val as u64),
+        BinaryOp::Le if is_unsigned => (lhs_val as u64) <= (rhs_val as u64),
+        BinaryOp::Ge if is_unsigned => (lhs_val as u64) >= (rhs_val as u64),
+        BinaryOp::Lt => lhs_val < rhs_val,
+        BinaryOp::Gt => lhs_val > rhs_val,
+        BinaryOp::Le => lhs_val <= rhs_val,
+        BinaryOp::Ge => lhs_val >= rhs_val,
         _ => return None,
     })
 }
@@ -7335,22 +7360,27 @@ fn eval_integer_binary(op: BinaryOp, lhs: i64, rhs: i64, is_unsigned: bool) -> O
         BinaryOp::Add => Some(lhs.wrapping_add(rhs)),
         BinaryOp::Sub => Some(lhs.wrapping_sub(rhs)),
         BinaryOp::Mul => Some(lhs.wrapping_mul(rhs)),
+        // Width comes from the caller, which narrows the result to the
+        // expression's own type; truncating to 32 bits here instead threw
+        // away the top half of a `long long`.  Every operand arrives already
+        // narrowed to its own type, so evaluating at 64 bits gives the same
+        // answer for a 32-bit type and the right one for a 64-bit type.
         BinaryOp::Div => {
             if rhs == 0 {
                 None
             } else if is_unsigned {
-                Some(((lhs as u32).wrapping_div(rhs as u32)) as i64)
+                Some((lhs as u64).wrapping_div(rhs as u64) as i64)
             } else {
-                Some(((lhs as i32).wrapping_div(rhs as i32)) as i64)
+                Some(lhs.wrapping_div(rhs))
             }
         }
         BinaryOp::Mod => {
             if rhs == 0 {
                 None
             } else if is_unsigned {
-                Some(((lhs as u32).wrapping_rem(rhs as u32)) as i64)
+                Some((lhs as u64).wrapping_rem(rhs as u64) as i64)
             } else {
-                Some(((lhs as i32).wrapping_rem(rhs as i32)) as i64)
+                Some(lhs.wrapping_rem(rhs))
             }
         }
         BinaryOp::BitAnd => Some(lhs & rhs),
@@ -7360,10 +7390,13 @@ fn eval_integer_binary(op: BinaryOp, lhs: i64, rhs: i64, is_unsigned: bool) -> O
         BinaryOp::LogOr => Some(i64::from(lhs != 0 || rhs != 0)),
         BinaryOp::Shl => Some(lhs.wrapping_shl(rhs as u32)),
         BinaryOp::Shr => {
+            // wrapping_*, not `>>`: a shift count at or past the width is
+            // a debug-build panic otherwise, and this evaluator runs on
+            // whatever the source says before any range check.
             if is_unsigned {
-                Some(((lhs as u32) >> (rhs as u32)) as i64)
+                Some((lhs as u64).wrapping_shr(rhs as u32) as i64)
             } else {
-                Some(((lhs as i32) >> (rhs as u32)) as i64)
+                Some(lhs.wrapping_shr(rhs as u32))
             }
         }
         _ => None,
@@ -11243,6 +11276,47 @@ fn lower_to_bool(ctx: &mut LowerCtx, val: VReg) -> VReg {
 mod tests {
     use super::*;
     use crate::parse;
+
+    // Constant div, mod and shift used to be evaluated at 32 bits whatever
+    // the operands' type, so the top half of a `long long` was discarded and
+    // the folder answered a different question from the emitted code.  Only
+    // reachable when an AST pass has not already folded the expression, which
+    // is why the corpus did not catch it -- these pin the arithmetic itself.
+    #[test]
+    fn const_mod_keeps_the_high_word() {
+        // 4294967295 % 3 == 0; truncated to i32 it is -1 % 3 == -1
+        assert_eq!(
+            eval_integer_binary(BinaryOp::Mod, 4294967295, 3, false),
+            Some(0)
+        );
+        assert_eq!(
+            eval_integer_binary(BinaryOp::Div, 8589934592, 2, false),
+            Some(4294967296)
+        );
+        assert_eq!(
+            eval_integer_binary(BinaryOp::Shr, 8589934592, 1, false),
+            Some(4294967296)
+        );
+    }
+
+    #[test]
+    fn const_div_family_still_right_at_32_bits() {
+        // Operands arrive narrowed to their own type, so the 32-bit answers
+        // must be unchanged by evaluating at 64 bits.
+        assert_eq!(eval_integer_binary(BinaryOp::Div, -7, 2, false), Some(-3));
+        assert_eq!(eval_integer_binary(BinaryOp::Mod, -7, 2, false), Some(-1));
+        assert_eq!(eval_integer_binary(BinaryOp::Shr, -8, 1, false), Some(-4));
+        assert_eq!(
+            eval_integer_binary(BinaryOp::Div, 0xFFFF_FFFF, 2, true),
+            Some(0x7FFF_FFFF)
+        );
+        assert_eq!(
+            eval_integer_binary(BinaryOp::Shr, 0xFFFF_FFFF, 4, true),
+            Some(0x0FFF_FFFF)
+        );
+        assert_eq!(eval_integer_binary(BinaryOp::Div, 1, 0, false), None);
+        assert_eq!(eval_integer_binary(BinaryOp::Mod, 1, 0, true), None);
+    }
 
     fn lower_first_function_with_unit_packs(src: &str) -> Vec<IrOp> {
         let processed = crate::preprocess_only(
