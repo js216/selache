@@ -688,6 +688,11 @@ fn decode_32_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0x24 => format!("r{rn}=r{rn} or ashift r{rx} by r{ry}"),
         0x40 => format!("r{rn}=fext r{rx} by r{ry}"),
         0x44 => format!("r{rn}=fdep r{rx} by r{ry}"),
+        // The two OR-accumulating field forms the 48-bit table has.
+        // easm21k compresses `R3 = R3 OR FDEP R4 BY R5` to 0x01a64345
+        // and without these it read back as `shift 0x64 r3 r4 r5`.
+        0x48 => format!("r{rn}=r{rn} or fext r{rx} by r{ry} (se)"),
+        0x64 => format!("r{rn}=r{rn} or fdep r{rx} by r{ry}"),
         0x80 => format!("r{rn}=exp r{rx}"),
         0x84 => format!("r{rn}=exp r{rx} (ex)"),
         0x88 => format!("r{rn}=leftz r{rx}"),
