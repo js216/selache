@@ -170,8 +170,9 @@ fn try_16bit(instr: &Instruction) -> Option<u16> {
             m_reg,
             cond: 31,
             compute: None,
+            post_modify,
             ..
-        } => try_type3c(write, ureg, i_reg, m_reg),
+        } => try_type3c(write, ureg, i_reg, m_reg, post_modify),
         _ => None,
     }
 }
@@ -234,7 +235,24 @@ fn try_type2c(compute: &ComputeOp) -> Option<u16> {
 ///
 /// Layout: bits[15:12]=1001, bits[11:9]=i, bits[8:6]=m, bit[5]=d,
 ///         bit[4]=1(fixed), bits[3:0]=dreg.
-fn try_type3c(write: bool, ureg: u16, i_reg: u8, m_reg: u8) -> Option<u16> {
+fn try_type3c(
+    write: bool,
+    ureg: u16,
+    i_reg: u8,
+    m_reg: u8,
+    post_modify: bool,
+) -> Option<u16> {
+    // This parcel is the post-modify form only: it reads at Ii and then
+    // adds Mm.  `DM(Mm,Ii)` addresses Ii+Mm and leaves Ii alone, which is
+    // a different instruction and has no 16-bit form -- easm21k emits the
+    // 48-bit 0x4fbe01000000 for it and compresses only `DM(Ii,Mm)`.
+    //
+    // The match above used to discard `post_modify` through `..`, so both
+    // spellings compressed to this parcel and `R2 = DM(M6,I7)` came out
+    // as `R2 = DM(I7,M6)`.
+    if !post_modify {
+        return None;
+    }
     // ureg must be a data register (R0-R15): ureg codes 0x00-0x0F
     if ureg > 15 {
         return None;
