@@ -518,7 +518,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
             };
             if sec.is_visa {
                 let isa_bytes =
-                    selinstr::encode::encode(instr).expect("instruction encoding failed");
+                    selinstr::encode::encode(instr).map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
                 // Force the 48-bit ISA form under either of two
                 // conditions:
                 //   1. We are inside a hardware DO loop body, where the
@@ -550,7 +550,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                 sec.parcel_count += encoded.parcels();
                 sec.code.extend_from_slice(&bytes);
             } else {
-                let bytes = selinstr::encode::encode(instr).expect("instruction encoding failed");
+                let bytes = selinstr::encode::encode(instr).map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
                 sec.code.extend_from_slice(&bytes);
             }
             let byte_len = sec.code.len() - byte_offset;
@@ -620,14 +620,14 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                     let sec = &mut sections[pi.section_idx].1;
                     if visa && sec.is_visa {
                         let isa_bytes = selinstr::encode::encode(&resolved)
-                            .expect("instruction re-encode failed");
+                            .map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
                         let encoded = selinstr::visa_encode::visa_encode(&resolved, &isa_bytes);
                         let bytes = encoded.to_bytes();
                         sec.code[pi.byte_offset..pi.byte_offset + pi.byte_len]
                             .copy_from_slice(&bytes);
                     } else {
                         let bytes = selinstr::encode::encode(&resolved)
-                            .expect("instruction re-encode failed");
+                            .map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
                         sec.code[pi.byte_offset..pi.byte_offset + pi.byte_len]
                             .copy_from_slice(&bytes);
                     }

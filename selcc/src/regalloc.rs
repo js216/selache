@@ -608,6 +608,9 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
             counter: LoopCounter::Ureg(ureg),
             ..
         } => add_vreg_use(&mut refs, *ureg as u16),
+        Instruction::BranchCompute { compute, .. } => {
+            collect_compute_refs(compute, &mut refs)
+        }
         _ => {}
     }
     refs
@@ -1442,6 +1445,33 @@ impl Allocator {
                     cond,
                     target,
                     delayed,
+                }
+            }
+
+            Instruction::BranchCompute {
+                call,
+                cond,
+                offset,
+                delayed,
+                compute,
+            } => {
+                // Ends a basic block exactly as `Instruction::Branch`
+                // does, so it needs the same jump-source flush.  The
+                // ELSE compute is rewritten first, so its operands are
+                // mapped before the boundary stores are emitted.
+                let new_compute = self.rewrite_compute(&compute, &mut spill_pre);
+                let live_owned = if self.branch_liveness_valid {
+                    Some(self.live_at_branch.clone())
+                } else {
+                    None
+                };
+                self.flush_vregs(&mut spill_pre, live_owned.as_ref());
+                Instruction::BranchCompute {
+                    call,
+                    cond,
+                    offset,
+                    delayed,
+                    compute: new_compute,
                 }
             }
 

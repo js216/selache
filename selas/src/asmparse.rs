@@ -1122,9 +1122,57 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
     }
 
     // PC-relative or absolute — check for (DB) suffix
-    let delayed = rest.contains("(DB)");
-    let target_text = rest.replace("(DB)", "").trim().to_string();
+    let (branch_text, else_text) = split_top_level_comma(rest);
+    let delayed = branch_text.contains("(DB)");
+    let target_text = branch_text.replace("(DB)", "").trim().to_string();
     let (target, label_ref) = parse_branch_target(&target_text, line)?;
+
+    // `IF cond JUMP (PC,n), ELSE compute` runs the compute when the
+    // condition is false.  Only the literal `(PC,n)` form can carry one:
+    // the offset field shrinks to 6 bits to make room for the compute,
+    // so a symbolic target -- whose distance is not known until the
+    // label is placed -- has no form to be encoded in.
+    if let Some(else_text) = else_text {
+        let else_text = else_text.trim();
+        let compute_text = match else_text.strip_prefix("ELSE ") {
+            Some(rest) => rest.trim(),
+            None => else_text,
+        };
+        let compute = parse_compute_op(compute_text, line)?;
+        let offset = match target {
+            BranchTarget::PcRelative(off) => off,
+            BranchTarget::Absolute(_) => {
+                return Err(Error::Parse {
+                    line,
+                    msg: format!(
+                        "`{target_text}` cannot carry an ELSE compute: only a \
+                         (PC,n) target has a form that encodes one"
+                    ),
+                })
+            }
+        };
+        if !(-32..=31).contains(&offset) {
+            return Err(Error::Parse {
+                line,
+                msg: format!(
+                    "PC-relative offset {offset} does not fit the 6 bits a branch \
+                     with an ELSE compute has for it (-32..31)"
+                ),
+            });
+        }
+        let offset = offset as i8;
+        return Ok((
+            Instruction::BranchCompute {
+                call,
+                cond: 31,
+                offset,
+                delayed,
+                compute,
+            },
+            label_ref,
+        ));
+    }
+
     Ok((
         Instruction::Branch {
             call,
@@ -1199,6 +1247,7 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         let (mut instr, label_ref) = parse_branch(rest, line)?;
         match &mut instr {
             Instruction::Branch { cond, .. } => *cond = cond_code,
+            Instruction::BranchCompute { cond, .. } => *cond = cond_code,
             Instruction::IndirectBranch { cond, .. } => *cond = cond_code,
             _ => {}
         }
@@ -4697,6 +4746,22 @@ fn parse_symbol_list(rest: &str) -> Vec<String> {
         .collect()
 }
 
+/// Split on the first comma that is not inside parentheses.  A branch
+/// target writes its own comma -- `JUMP (PC,2)` -- so the plain
+/// `split_first_comma` would cut the instruction in half.
+fn split_top_level_comma(text: &str) -> (&str, Option<&str>) {
+    let mut depth = 0i32;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => return (&text[..i], Some(&text[i + 1..])),
+            _ => {}
+        }
+    }
+    (text, None)
+}
+
 fn split_first_comma(text: &str) -> (&str, Option<&str>) {
     if let Some(pos) = text.find(',') {
         (&text[..pos], Some(&text[pos + 1..]))
@@ -5230,6 +5295,46 @@ mod tests {
     #[test]
     fn roundtrip_nop() {
         roundtrip(&Instruction::Nop);
+    }
+
+    // `IF cond JUMP (PC,n), ELSE compute` used to parse as a bare jump:
+    // the ELSE clause was dropped without a word, so the compute never
+    // ran and the object was a valid-looking program that did something
+    // else.  Round-tripping the disassembly catches exactly that.
+    #[test]
+    fn roundtrip_branch_with_else_compute() {
+        for (call, cond, offset) in [
+            (false, 0u8, 2i8),
+            (false, 16, 2),
+            (true, 0, 2),
+            (false, 31, 2),
+            (false, 0, -4),
+            (false, 0, 31),
+            (false, 0, -32),
+        ] {
+            roundtrip(&Instruction::BranchCompute {
+                call,
+                cond,
+                offset,
+                delayed: false,
+                compute: ComputeOp::Alu(AluOp::Add {
+                    rn: 5,
+                    rx: 6,
+                    ry: 7,
+                }),
+            });
+        }
+    }
+
+    #[test]
+    fn branch_with_else_compute_needs_a_pc_relative_target() {
+        // A symbolic target has no Type 11 form: its distance is not
+        // known until the label is placed, and the field is 6 bits.
+        // Refusing it is the point -- the old parser accepted the line
+        // and dropped the compute.
+        assert!(parse_instruction("IF EQ JUMP lbl , ELSE R0=R1+R2").is_err());
+        assert!(parse_instruction("IF EQ JUMP (PC,64) , ELSE R0=R1+R2").is_err());
+        assert!(parse_instruction("IF EQ JUMP (PC,-33) , ELSE R0=R1+R2").is_err());
     }
 
     #[test]

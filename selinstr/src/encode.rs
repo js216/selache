@@ -359,6 +359,18 @@ pub enum Instruction {
         target: BranchTarget,
         delayed: bool,
     },
+    /// Type 11: PC-relative JUMP/CALL with an ELSE compute, executed
+    /// when the condition is false.  Separate from [`Instruction::Branch`]
+    /// because the reach differs: Type 10 carries a 24-bit offset, and
+    /// giving up 18 of those bits to the compute field leaves 6.
+    BranchCompute {
+        call: bool,
+        cond: u8,
+        /// 6-bit signed PC-relative offset.
+        offset: i8,
+        delayed: bool,
+        compute: ComputeOp,
+    },
     /// Type 4: Compute + dreg<->DM/PM with 6-bit signed immediate offset.
     ComputeLoadStore {
         compute: Option<ComputeOp>,
@@ -617,6 +629,13 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             target,
             delayed,
         } => encode_branch(call, cond, target, delayed),
+        Instruction::BranchCompute {
+            call,
+            cond,
+            offset,
+            delayed,
+            compute,
+        } => encode_type11(call, cond, offset, delayed, &compute),
         Instruction::ComputeLoadStore {
             compute,
             access,
@@ -1262,6 +1281,43 @@ fn encode_branch(
             Ok(word)
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Type 11: PC-relative Jump|Call with ELSE compute
+// bits[47:40] = 0x09
+// bit[39]     = J (0=JUMP, 1=CALL)
+// bits[37:33] = condition
+// bits[32:27] = 6-bit signed PC-relative offset
+// bit[26]     = DB (delayed branch)
+// bit[25]     = ELSE (compute runs when the condition is false)
+// bits[22:0]  = compute
+// ---------------------------------------------------------------------------
+
+fn encode_type11(
+    call: bool,
+    cond: u8,
+    offset: i8,
+    delayed: bool,
+    compute: &ComputeOp,
+) -> Result<u64, EncodeError> {
+    // The offset field is 6 bits signed.  Type 10 reaches 24 bits, so a
+    // branch that needs the range cannot carry a compute at all; say so
+    // rather than truncating to a target the programmer did not write.
+    if !(-32..=31).contains(&offset) {
+        return Err(EncodeError {
+            msg: format!(
+                "PC-relative offset {offset} does not fit the 6 bits a branch \
+                 with an ELSE compute has for it (-32..31)"
+            ),
+        });
+    }
+    let j = if call { 1u64 } else { 0u64 };
+    let db = if delayed { 1u64 << 26 } else { 0 };
+    let cond_bits = (cond as u64 & 0x1F) << 33;
+    let off_bits = ((offset as u64) & 0x3F) << 27;
+    let comp = encode_compute(compute)? as u64;
+    Ok((0x09u64 << 40) | (j << 39) | cond_bits | off_bits | db | (1u64 << 25) | comp)
 }
 
 // ---------------------------------------------------------------------------
@@ -3140,6 +3196,58 @@ mod tests {
     // value they still round-trip cleanly, but the compiled
     // instruction runs a different operation on real silicon.
     // ──────────────────────────────────────────────────────────
+
+    // Every word below is what CCES 3.1.0 easm21k emits for the same
+    // source line.  selas used to drop the ELSE compute and emit the
+    // bare Type 10 jump (0x070000000002 for the first of these), which
+    // silently ran a different program.
+    #[test]
+    fn type11_matches_the_vendor_assembler() {
+        let add = ComputeOp::Alu(AluOp::Add {
+            rn: 0,
+            rx: 1,
+            ry: 2,
+        });
+        // EQ is condition 0; NE is 16, the NOT half of the encoding.
+        let cases: [(bool, u8, i8, ComputeOp, u64); 4] = [
+            (false, 0, 2, add, 0x090012001012),
+            (false, 16, 2, add, 0x092012001012),
+            (true, 0, 2, add, 0x098012001012),
+            (false, 31, 2, add, 0x093e12001012),
+        ];
+        for (call, cond, offset, compute, want) in cases {
+            let got = encode_word(&Instruction::BranchCompute {
+                call,
+                cond,
+                offset,
+                delayed: false,
+                compute,
+            })
+            .expect("encode");
+            assert_eq!(got, want, "call={call} cond={cond} offset={offset}");
+        }
+    }
+
+    #[test]
+    fn type11_offset_wider_than_six_bits_is_refused() {
+        // Type 10 reaches 24 bits; with a compute there are 6.  A branch
+        // that does not fit must be refused, not truncated to a target
+        // the programmer did not write.
+        for offset in [32i8, -33, 64, -64] {
+            assert!(encode_word(&Instruction::BranchCompute {
+                call: false,
+                cond: 0,
+                offset,
+                delayed: false,
+                compute: ComputeOp::Alu(AluOp::Add {
+                    rn: 0,
+                    rx: 1,
+                    ry: 2
+                }),
+            })
+            .is_err());
+        }
+    }
 
     fn mul_opcode(op: MulOp) -> u32 {
         let word = encode_word(&Instruction::Compute {
