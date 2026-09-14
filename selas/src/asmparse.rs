@@ -664,7 +664,7 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     // Ii=MODIFY (Ii, Mm)(NW) or Ii=BITREV (Ii, data32) — enhanced Type 7/19
     // Match when "=MODIFY" or "=BITREV" appears
     // Also handles compound: "compute , I7=MODIFY (I7,M6)(NW)"
-    if upper.contains("=MODIFY") || upper.contains("=BITREV") {
+    if assigns_from(&upper, "MODIFY") || assigns_from(&upper, "BITREV") {
         let instr = parse_modify_assign(&upper, line)?;
         return Ok((instr, None));
     }
@@ -4813,6 +4813,21 @@ fn parse_symbol_list(rest: &str) -> Vec<String> {
         .collect()
 }
 
+/// True when `name` is the right-hand side of an assignment in `text`,
+/// whatever spacing surrounds the `=`.
+///
+/// The dispatcher used to look for the literal `"=MODIFY"`, so
+/// `I4 = MODIFY (I4,0x10)` -- the same instruction spelled with spaces,
+/// which is how easm21k and hand-written listings write it -- missed
+/// this arm and fell through to the label-expression arm below, which
+/// emitted a relocation against a symbol named MODIFY.  seld then
+/// stopped with `unresolved symbol: MODIFY`, naming the mnemonic as
+/// though it were a missing global.
+fn assigns_from(text: &str, name: &str) -> bool {
+    text.match_indices(name)
+        .any(|(i, _)| text[..i].trim_end().ends_with('='))
+}
+
 /// Peel an `ELSE` keyword off a compute that runs beside a branch.
 ///
 /// With it the compute runs when the branch condition is false; without
@@ -5464,6 +5479,32 @@ mod tests {
             "MRF = MRF + R1 * R2 (UUI)",
         ] {
             assert!(parse_instruction(text).is_err(), "{text} was accepted");
+        }
+    }
+
+    // `I4 = MODIFY (I4,0x10)` used to miss the MODIFY arm, which looked
+    // for the literal "=MODIFY", and fall through to the label-expression
+    // arm -- emitting a relocation against a symbol named MODIFY.  selcc
+    // writes the no-space spelling, which is why the corpus never saw it.
+    #[test]
+    fn modify_parses_whatever_surrounds_the_equals() {
+        let want = 0x160400000010u64; // easm21k, `I4=MODIFY (I4,0x10)`
+        for text in [
+            "I4=MODIFY (I4,0x10)",
+            "I4 = MODIFY (I4,0x10)",
+            "I4=MODIFY(I4,0x10)",
+            "I4  =  MODIFY (I4,0x10)",
+        ] {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(encode::encode_word(&instr).expect("encode"), want, "{text}");
+        }
+        // The negative offset and the (NW) suffix travel the same path.
+        for (text, want) in [
+            ("I4 = MODIFY (I4,-0x10)", 0x1604fffffff0u64),
+            ("I4 = MODIFY (I4,0x10)(NW)", 0x158400000010),
+        ] {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(encode::encode_word(&instr).expect("encode"), want, "{text}");
         }
     }
 
