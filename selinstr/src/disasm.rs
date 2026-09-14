@@ -87,7 +87,7 @@ fn dreg(index: u32, float: bool) -> String {
     }
 }
 
-fn ureg_name(code: u32) -> String {
+pub(crate) fn ureg_name(code: u32) -> String {
     let group = (code >> 4) & 0xF;
     let reg = code & 0xF;
     match group {

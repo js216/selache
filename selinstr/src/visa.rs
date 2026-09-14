@@ -1063,33 +1063,13 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
 ///   - group 3: L0-L15     group 4: B0-B15   group 5: S0-S15
 ///   - groups 6-7: system registers (FADDR, PC, MODE1, etc.)
 fn ureg_name_lower(code: u32) -> String {
-    let group = (code >> 4) & 0xF;
-    let reg = code & 0xF;
-    match group {
-        0x0 => format!("r{reg}"),
-        0x1 => format!("i{reg}"),
-        0x2 => format!("m{reg}"),
-        0x3 => format!("l{reg}"),
-        0x4 => format!("b{reg}"),
-        0x5 => format!("s{reg}"),
-        // Groups 6-7: the 32-bit VISA ureg encoding differs from the 48-bit ISA.
-        // Known mapping.
-        0x6 => visa_ureg_group6(reg),
-        0x7 => visa_ureg_group7(reg),
-        0x8 => match reg {
-            0x0 => "ustat1".into(),
-            0x1 => "ustat2".into(),
-            0x2 => "ustat3".into(),
-            0x3 => "ustat4".into(),
-            _ => format!("ureg(0x{code:02x})"),
-        },
-        0x9 => match reg {
-            0x0 => "tperiod".into(),
-            0x1 => "tcount".into(),
-            _ => format!("ureg(0x{code:02x})"),
-        },
-        _ => format!("ureg(0x{code:02x})"),
-    }
+    // One table, lowercased.  This was a second copy, and a third and
+    // fourth lived in visa_ureg_group6/7 below it; they kept the layout
+    // from before e121d8f, so a compressed `USTAT1 = imm` read back as
+    // `mode1` and TPERIOD, TCOUNT, USTAT3 and USTAT4 had no name at all.
+    // The compact field holds the same code the 48-bit form does, so
+    // there is nothing here to translate.
+    crate::disasm::ureg_name(code).to_lowercase()
 }
 
 /// Lowercase condition name.
@@ -1109,7 +1089,9 @@ fn cond_name_lower(code: u16) -> String {
         11 => "flag2_in".into(),
         12 => "flag3_in".into(),
         13 => "tf".into(),
-        14 => "bm".into(),
+        // easm21k names these SF and NOT SF and refuses BM and NBM;
+        // 4d7c1ee corrected cond_name and missed this twin.
+        14 => "sf".into(),
         15 => "not lce".into(),
         16 => "ne".into(),
         17 => "ge".into(),
@@ -1125,56 +1107,8 @@ fn cond_name_lower(code: u16) -> String {
         27 => "not flag2_in".into(),
         28 => "not flag3_in".into(),
         29 => "not tf".into(),
-        30 => "nbm".into(),
+        30 => "not sf".into(),
         31 => "true".into(),
         _ => format!("cond({code})"),
-    }
-}
-
-/// Group 6 system register names in the 32-bit VISA ureg encoding.
-///
-/// The 32-bit encoding differs from the 48-bit ISA: PC and the following
-/// PC-stack/loop registers are shifted, while PX registers use compact
-/// indices starting at 0xB.
-fn visa_ureg_group6(reg: u32) -> String {
-    match reg {
-        0x0 => "faddr".into(),
-        0x1 => "daddr".into(),
-        0x3 => "pc".into(),
-        0x4 => "pcstk".into(),
-        0x5 => "pcstkp".into(),
-        0x6 => "laddr".into(),
-        0x7 => "curlcntr".into(),
-        0x8 => "lcntr".into(),
-        0x9 => "emuclk".into(),
-        0xA => "emuclk2".into(),
-        0xB => "px".into(),
-        0xC => "px1".into(),
-        0xD => "px2".into(),
-        _ => format!("ureg(0x{:02x})", 0x60 | reg),
-    }
-}
-
-/// Group 7 system register names in the 32-bit VISA ureg encoding.
-///
-/// The 32-bit encoding uses the compact SW/VISA numbering, not the 48-bit ISA
-/// ureg values carried by parsed instructions.
-fn visa_ureg_group7(reg: u32) -> String {
-    match reg {
-        0x0 => "mode1".into(),
-        0x1 => "mode2".into(),
-        0x2 => "mode1".into(), // 0x72 -> mode1
-        0x3 => "mode2".into(),
-        0x4 => "mode2".into(),
-        0x5 => "flags".into(),
-        0x6 => "astatx".into(),
-        0x7 => "astaty".into(),
-        0x8 => "stkyx".into(),
-        0x9 => "stkyy".into(),
-        0xA => "irptl".into(),
-        0xB => "imask".into(),
-        0xC => "imaskp".into(),
-        0xD => "mode1stk".into(), // 0x7D -> mode1stk
-        _ => format!("ureg(0x{:02x})", 0x70 | reg),
     }
 }
