@@ -88,6 +88,17 @@ int test_main(void)
 """ % ("\n".join(fields), "\n".join(writes))
 
 
+PLACEHOLDER = """\
+/* @expect 0x0 -- PLACEHOLDER, not an answer.
+   This case is judged cces against sel on the board: the same program
+   built by cc21k and by selcc, both run, the two answers compared.
+   Fill @expect from the cc21k run before promoting it to cases/.  Put
+   it through the sel-only sweep as it stands and it is compared against
+   0 -- most such cases then fail, and the ones that happen to return 0
+   pass for no reason. */
+"""
+
+
 def main():
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 40
     rnd = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
@@ -101,7 +112,7 @@ def main():
             continue
         stem = f"{rnd.getrandbits(32):08x}"
         # placeholder; filled from the cc21k run
-        (DRAFT_DIR / f"cctest_bl_{stem}.c").write_text(f"/* @expect 0x0 */\n{text}")
+        (DRAFT_DIR / f"cctest_bl_{stem}.c").write_text(PLACEHOLDER + text)
         made += 1
     print(f"wrote {made} bitfield-layout drafts to {DRAFT_DIR}")
 
