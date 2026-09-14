@@ -8293,6 +8293,31 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
         if ty_is_long_long(ty, ctx) {
             return lower_inc_dec_64(ctx, operand, is_inc, is_pre, ty_is_unsigned(ty, ctx));
         }
+        if ty.is_float() {
+            // `++f` is `f += 1.0f`, not an integer step.  The path below
+            // adds `stride` to whatever word the operand occupies, which
+            // for a float is its bit pattern, and then converts that to
+            // a float: `++1.0f` gave 1.0f back rather than 2.0f, and
+            // only 0.0f came out right because its bit pattern is zero.
+            let op = if is_inc {
+                BinaryOp::Add
+            } else {
+                BinaryOp::Sub
+            };
+            let one = Expr::FloatLit(1.0);
+            if is_pre {
+                return lower_compound_assign(ctx, op, operand, &one);
+            }
+            // The post forms yield the value from before the step, so
+            // read it first.  Every lvalue the operand can be here is
+            // one whose address the compound assignment recomputes
+            // without side effects.
+            let old_val = lower_expr(ctx, operand)?;
+            let saved = ctx.alloc_vreg_float();
+            ctx.emit(IrOp::Copy(saved, old_val));
+            lower_compound_assign(ctx, op, operand, &one)?;
+            return Ok(saved);
+        }
     }
     let stride = ptr_stride(operand_ty.as_ref(), ctx);
     match operand {
