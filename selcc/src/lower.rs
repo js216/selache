@@ -9594,6 +9594,15 @@ fn flatten_narrow_array_local(
                 other => other,
             };
             let val = lower_expr(ctx, scalar)?;
+            // Masking is a truncation, not a conversion: a float source
+            // has to become an integer first.  Without this `signed char
+            // a[1] = { f; }` masked the float's bit pattern, so 1.0f
+            // stored as 0x00.
+            let val = if ctx.is_float_vreg(val) {
+                coerce_vreg_for(ctx, val, scalar, &resolved)
+            } else {
+                val
+            };
             let mask_v = ctx.alloc_vreg();
             let mask = if leaf_bytes == 1 { 0xFFi64 } else { 0xFFFFi64 };
             ctx.emit(IrOp::LoadImm(mask_v, mask));
@@ -9802,11 +9811,11 @@ fn lower_subword_aggregate_init(
                 other => other,
             };
             let val = lower_expr(ctx, scalar)?;
-            let val = if ty_is_long_long(&resolved, ctx) && !ctx.is_64bit_vreg(val) {
-                widen_or_convert_to_64(ctx, val, scalar, &resolved)
-            } else {
-                val
-            };
+            // The initializer converts to the member's type, the same as
+            // an assignment to it would.  Only the 64-bit widening was
+            // done here, so a float member took an integer's bits and an
+            // integer member took a float's.
+            let val = coerce_scalar_to_type(ctx, val, scalar, &resolved);
             let bytes = crate::types::size_bytes_ctx(&resolved, ctx);
             let addr = add_byte_offset(ctx, base_addr, byte_base);
             if bytes == 1 {
@@ -10015,12 +10024,17 @@ fn lower_struct_init(
             }
         }
         let val = lower_expr(ctx, inner)?;
-        let val = if ty_is_long_long(fty, ctx) && !ctx.is_64bit_vreg(val) {
-            widen_or_convert_to_64(ctx, val, inner, fty)
-        } else {
-            val
-        };
         let resolved_fty = resolve_type(fty, ctx);
+        // A member initializer converts to the member's type, exactly as
+        // an assignment to it would.  Only the 64-bit widening happened
+        // here, so `struct { int t; float a; } p = {1, n};` stored n's
+        // bits in a float member.  A bitfield keeps the raw value: the
+        // masking below is its conversion.
+        let val = if matches!(resolved_fty.unqualified(), Type::Bitfield(_, _)) {
+            val
+        } else {
+            coerce_scalar_to_type(ctx, val, inner, fty)
+        };
         if let Type::Bitfield(_, _) = resolved_fty.unqualified() {
             let bit_off = bit_off.unwrap_or(0);
             let width = bit_width.unwrap_or(32) as u32;
@@ -11209,6 +11223,16 @@ fn lower_call_args_with_params(
             let pair = lower_expr(ctx, arg)?;
             let pair = if ctx.is_64bit_vreg(pair) {
                 pair
+            } else if ctx.is_float_vreg(pair) {
+                // A float converts to the parameter's type; widening its
+                // bit pattern put 0x3F800000 in the low word for 1.0f.
+                let unsigned_param = param_ty
+                    .is_some_and(|t| ty_is_unsigned(t, ctx));
+                if unsigned_param {
+                    emit_float_to_uint64(ctx, pair)
+                } else {
+                    emit_float_to_int64(ctx, pair)
+                }
             } else {
                 let unsigned = arg_ty
                     .as_ref()
