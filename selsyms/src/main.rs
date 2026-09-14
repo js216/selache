@@ -103,7 +103,11 @@ fn print_symbols(data: &[u8], opts: &cli::Options, w: &mut dyn Write) -> error::
                 continue;
             }
 
-            writeln!(w, "{name} = 0x{:x};", sym.st_value)?;
+            // Upper case, as elfsyms writes it: this prints LDF
+            // symbol definitions and is read beside that tool's
+            // output, where 0x1a0 against 0x1A0 is a needless
+            // difference in every symbol whose value has a letter.
+            writeln!(w, "{name} = 0x{:X};", sym.st_value)?;
         }
     }
 
