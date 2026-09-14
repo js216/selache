@@ -49,7 +49,7 @@ is a sound oracle only for values of 24 or fewer significant bits -- a
 generated float-conversion corpus disagreed on 184 of 250 cases for this
 reason alone.
 
-## a variable-length array whose inner dimension is also variable
+## cctest_vla_multidim_dynamic.c -- an inner dimension that is also variable
 
 `int a[n][m]` with both bounds known only at run time is refused:
 "the row stride is not recorded".  `int a[n][4]` is unaffected -- a
@@ -69,7 +69,7 @@ than their product, which is an AST change: `vla_dim: Option<Expr>`
 becomes a list, and every consumer of it follows.  Until then it is a
 refusal, not a wrong answer.
 
-## an address before the start of an object
+## cctest_addr_before_object.c -- an address before the start of an object
 
 `static int *p = arr - 1;` points one element before `arr`.  gcc and
 cc21k both fold it; selcc refuses with "address in a constant
