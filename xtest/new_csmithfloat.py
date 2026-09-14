@@ -43,7 +43,15 @@ in the vendor's libc and not in libsel, and the cces lane links
 cc21k, so ccescmp.sh reports nothing for them until the cces lane is
 given somewhere to resolve the two helpers from.
 
-usage: new_csmithfloat.py [count] [seed]
+A second profile turns pointers on.  Nothing else reaches a float
+through one: the aggregate lane and the hard lane are integer-only, and
+this lane's first profile keeps pointers off so its failures point at
+float arithmetic rather than aliasing.  With them on, a float object is
+read and written through a pointer, passed by address, and aliased
+against another of its own type.
+
+usage: new_csmithfloat.py [count] [seed] [profile]
+   profile: value (default) or pointer
 """
 
 import os
@@ -77,6 +85,16 @@ CSMITH_FLAGS = [
     "--max-struct-fields", "5",
     "--max-union-fields", "4",
 ]
+
+# The same, with pointers on and a little more room for the control flow
+# and aggregates that carry them.
+CSMITH_POINTER_FLAGS = [f for f in CSMITH_FLAGS if f != "--no-pointers"] + [
+    "--max-funcs", "6",
+    "--max-block-depth", "4",
+    "--max-expr-complexity", "8",
+]
+
+PROFILES = {"value": CSMITH_FLAGS, "pointer": CSMITH_POINTER_FLAGS}
 
 PLACEHOLDER = """\
 /* @expect 0x0 -- PLACEHOLDER, not an answer.
@@ -148,6 +166,10 @@ def ub_clean(case_text):
 def main():
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 20
     rnd = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
+    profile = sys.argv[3] if len(sys.argv) > 3 else "value"
+    if profile not in PROFILES:
+        sys.exit(f"unknown profile {profile!r}; pick one of {sorted(PROFILES)}")
+    flags = PROFILES[profile]
     DRAFT_DIR.mkdir(parents=True, exist_ok=True)
     made = 0
     for _ in range(count * 12):
@@ -158,7 +180,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="csmithfl_gen_") as tmp:
             raw_path = pathlib.Path(tmp) / "csmith.c"
             run(["csmith", "-s", str(seed), "-o", str(raw_path),
-                 *CSMITH_FLAGS], cwd=tmp)
+                 *flags], cwd=tmp)
             raw = raw_path.read_text()
         ok, why = accepts(raw)
         if not ok:
@@ -169,7 +191,8 @@ def main():
         if not ok:
             print(f"reject {stem}: {why}", file=sys.stderr)
             continue
-        (DRAFT_DIR / f"cctest_cf_{stem}.c").write_text(
+        prefix = "cf" if profile == "value" else "cp"
+        (DRAFT_DIR / f"cctest_{prefix}_{stem}.c").write_text(
             PLACEHOLDER + case_text)
         made += 1
     print(f"wrote {made} csmith float drafts to {DRAFT_DIR}")
