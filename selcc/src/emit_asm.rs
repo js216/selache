@@ -4818,18 +4818,45 @@ fn emit_function_instrs(
         label_map.insert(label, adj_idx);
     }
 
-    let adjusted = eliminate_fallthrough_frame_reload(&adjusted, &mut label_map);
-    let adjusted = eliminate_dead_adjacent_load_imms(&adjusted, &mut label_map);
-    let adjusted = forward_frameaddr_spill_to_hidden_arg(&adjusted, &mut label_map);
-    let mut optimized = eliminate_copies(&adjusted, &mut label_map);
-    loop {
-        let before = optimized.len();
-        optimized = eliminate_dead_copies(&optimized, &mut label_map);
-        optimized = eliminate_copies(&optimized, &mut label_map);
-        if optimized.len() == before {
-            break;
+    // Each post-regalloc peephole rewrites machine code under a
+    // correctness condition its own window has to establish, and two bugs
+    // have now come out of one of them getting that window wrong.
+    // `SELCC_SKIP_PEEPHOLE` names one to skip (or `all`), so a program can
+    // be compiled with and without it and the two run against each other:
+    // a difference in what the program computes is a bug in the pass,
+    // needing no host and no expected answer.  Off by default, and the
+    // default path is exactly what it was.
+    let skip = std::env::var("SELCC_SKIP_PEEPHOLE").unwrap_or_default();
+    let skipping = |name: &str| skip == "all" || skip == name;
+    let adjusted = if skipping("fallthrough_frame_reload") {
+        adjusted
+    } else {
+        eliminate_fallthrough_frame_reload(&adjusted, &mut label_map)
+    };
+    let adjusted = if skipping("dead_adjacent_load_imms") {
+        adjusted
+    } else {
+        eliminate_dead_adjacent_load_imms(&adjusted, &mut label_map)
+    };
+    let adjusted = if skipping("frameaddr_spill_to_hidden_arg") {
+        adjusted
+    } else {
+        forward_frameaddr_spill_to_hidden_arg(&adjusted, &mut label_map)
+    };
+    let optimized = if skipping("copies") {
+        adjusted.clone()
+    } else {
+        let mut o = eliminate_copies(&adjusted, &mut label_map);
+        loop {
+            let before = o.len();
+            o = eliminate_dead_copies(&o, &mut label_map);
+            o = eliminate_copies(&o, &mut label_map);
+            if o.len() == before {
+                break;
+            }
         }
-    }
+        o
+    };
     let optimized = pack_multifunction(&optimized, &mut label_map);
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} after adjust ===", func.name);
