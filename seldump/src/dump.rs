@@ -1332,6 +1332,36 @@ fn resolve_pc_relative(text: &str, line_addr: u32, sym_map: &HashMap<u32, String
 }
 
 /// Replace absolute hex addresses (0x{hex}) with symbol names.
+/// Does the `0x...` starting at `at` name an address?
+///
+/// Only a branch target and a direct memory address do.  This used to
+/// rewrite every hex literal in the line whose value matched a symbol,
+/// so an offset that happened to equal a label's address was printed as
+/// that label: `DM(-0x9,I6)=R3` came out as
+/// `dm (-.L_branch_sum_2d_0,i6)=r3`, between a -0xa and a -0x8, and
+/// selas could not read its own disassembler back.  A frame offset, a
+/// shift count and a bit position are numbers, not places.
+fn is_address_position(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    let head = before.trim_end();
+    // `jump 0x...`, `call 0x...` -- an absolute branch target.
+    let word = head.rsplit(|c: char| c.is_whitespace() || c == ',').next();
+    if matches!(word, Some("jump") | Some("call") | Some("cjump")) {
+        return true;
+    }
+    // `dm (0x...)` / `pm (0x...)` with no DAG register in the group is
+    // direct addressing.  With one, the number is an offset from it.
+    let Some(open) = before.rfind('(') else {
+        return false;
+    };
+    if !before[..open].trim_end().ends_with("dm") && !before[..open].trim_end().ends_with("pm") {
+        return false;
+    }
+    let close = text[at..].find(')').map_or(text.len(), |p| at + p);
+    let group = &text[open + 1..close];
+    !group.contains(",i") && !group.contains(",m") && !group.contains("i(")
+}
+
 fn resolve_absolute(text: &str, sym_map: &HashMap<u32, String>) -> String {
     let mut result = text.to_string();
     let mut search_from = 0;
@@ -1348,6 +1378,11 @@ fn resolve_absolute(text: &str, sym_map: &HashMap<u32, String>) -> String {
         if result[context_start..start].contains("pc,")
             || result[context_start..start].contains("pc,-")
         {
+            search_from = start + 2;
+            continue;
+        }
+
+        if !is_address_position(&result, start) {
             search_from = start + 2;
             continue;
         }
@@ -1377,6 +1412,29 @@ fn resolve_absolute(text: &str, sym_map: &HashMap<u32, String>) -> String {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod symbolize_tests {
+    use super::is_address_position;
+
+    #[test]
+    fn only_addresses_are_symbolized() {
+        // A branch target names a place.
+        assert!(is_address_position("jump 0x1202c6", 5));
+        assert!(is_address_position("cjump 0x18005a (db)", 6));
+        assert!(is_address_position("call 0x180000", 5));
+        // Direct addressing names a place.
+        assert!(is_address_position("r0=dm (0x31400)", 7));
+        // These are numbers.  A frame offset that happened to equal a
+        // label's address used to print as that label, between a -0xa
+        // and a -0x8.
+        assert!(!is_address_position("dm (-0x9,i6)=r3", 5));
+        assert!(!is_address_position("r1=dm (-0xc,i6)", 8));
+        assert!(!is_address_position("r1=0x1", 3));
+        assert!(!is_address_position("r1=lshift r2 by 0x3", 16));
+        assert!(!is_address_position("dm (0xb,i4)=r2", 5));
+    }
 }
 
 struct DisasmOpts<'a> {
