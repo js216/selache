@@ -3666,20 +3666,65 @@ fn parse_mr_mul(lhs: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
     let ry = parse_dreg(ry_str, line)?;
     let is_b = lhs == "MRB";
 
-    if modifier.contains("UUI") {
-        return Ok(ComputeOp::Mul(MulOp::MrfMulUui { rx, ry }));
-    }
-    if modifier.contains("UUF") {
-        return Ok(ComputeOp::Mul(MulOp::MrfMulUuf { rx, ry }));
-    }
-    if modifier.contains("SSI") && !is_b {
-        return Ok(ComputeOp::Mul(MulOp::MrfMulSsi { rx, ry }));
-    }
-
+    let m = mul_modifier(modifier);
     if is_b {
-        Ok(ComputeOp::Mul(MulOp::MrbMulSsf { rx, ry }))
+        // Only the fractional signed form of an MRB multiply has an
+        // encoding.  The others used to fall through to the MRF arms
+        // above, which wrote the wrong accumulator without a word.
+        return match m.as_str() {
+            "SSF" => Ok(ComputeOp::Mul(MulOp::MrbMulSsf { rx, ry })),
+            _ => Err(unsupported_mul("MRB = Rx * Ry", &m, line)),
+        };
+    }
+    match m.as_str() {
+        "UUI" => Ok(ComputeOp::Mul(MulOp::MrfMulUui { rx, ry })),
+        "UUF" => Ok(ComputeOp::Mul(MulOp::MrfMulUuf { rx, ry })),
+        "SSI" => Ok(ComputeOp::Mul(MulOp::MrfMulSsi { rx, ry })),
+        "SSF" => Ok(ComputeOp::Mul(MulOp::MrfMulSsf { rx, ry })),
+        _ => Err(unsupported_mul("MRF = Rx * Ry", &m, line)),
+    }
+}
+
+/// The multiplier modifier in `(SSI)`, `(UUF)` and friends, normalised.
+/// Absent means the SHARC default, signed-signed fractional.
+fn mul_modifier(text: &str) -> String {
+    let Some(open) = text.find('(') else {
+        return "SSF".to_string();
+    };
+    let close = text[open + 1..].find(')').map(|i| open + 1 + i);
+    let Some(close) = close else {
+        return "SSF".to_string();
+    };
+    let inner: String = text[open + 1..close]
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if inner.is_empty() {
+        "SSF".to_string()
     } else {
-        Ok(ComputeOp::Mul(MulOp::MrfMulSsf { rx, ry }))
+        inner.to_ascii_uppercase()
+    }
+}
+
+/// Refuse a multiplier modifier that has no encoding here.
+///
+/// Each of these parses used to end in a fallthrough that returned the
+/// signed-signed fractional form, so `(SUI)` assembled as `(SSF)` and an
+/// `MRB` destination with any modifier but SSF assembled as `MRF` --- a
+/// different accumulator, silently.  The encodings that do exist are
+/// checked against CCES easm21k; the rest are refused until they do.
+fn unsupported_mul(form: &str, modifier: &str, line: u32) -> Error {
+    Error::Parse {
+        line,
+        msg: format!(
+            "`{form}` with ({modifier}) has no encoding here; \
+             supported: {}",
+            match form {
+                "Rn = Rx * Ry" => "SSI, SSF",
+                "MRF = Rx * Ry" => "SSI, SSF, UUI, UUF",
+                _ => "SSF",
+            }
+        ),
     }
 }
 
@@ -3697,6 +3742,15 @@ fn parse_mr_mul_acc_sub(lhs: &str, mul_expr: &str, is_acc: bool, line: u32) -> R
     let ry = parse_dreg(ry_str, line)?;
     let is_b = lhs == "MRB";
 
+    let m = mul_modifier(mul_expr);
+    if m != "SSF" {
+        let form = if is_acc {
+            "MRx = MRx + Rx * Ry"
+        } else {
+            "MRx = MRx - Rx * Ry"
+        };
+        return Err(unsupported_mul(form, &m, line));
+    }
     match (is_b, is_acc) {
         (false, true) => Ok(ComputeOp::Mul(MulOp::MrfMacSsf { rx, ry })),
         (true, true) => Ok(ComputeOp::Mul(MulOp::MrbMacSsf { rx, ry })),
@@ -4397,13 +4451,15 @@ fn parse_reg_mul(rn: u16, rhs: &str, is_float: bool, line: u32) -> Result<Comput
     let ry = parse_dreg(ry_str, line)?;
 
     if is_float {
-        Ok(ComputeOp::Mul(MulOp::FMul { rn, rx, ry }))
-    } else if modifier.contains("SSI") {
-        Ok(ComputeOp::Mul(MulOp::MulSsi { rn, rx, ry }))
-    } else {
-        // Default SHARC integer multiply is signed-signed fractional
-        // when no modifier is given; (SSF), (UUF) etc. select variants.
-        Ok(ComputeOp::Mul(MulOp::MulSsf { rn, rx, ry }))
+        return Ok(ComputeOp::Mul(MulOp::FMul { rn, rx, ry }));
+    }
+    // Signed-signed fractional is the SHARC default when no modifier is
+    // given.  (UUI) and the mixed-sign forms used to land here too and
+    // assemble as that default.
+    match mul_modifier(modifier).as_str() {
+        "SSI" => Ok(ComputeOp::Mul(MulOp::MulSsi { rn, rx, ry })),
+        "SSF" => Ok(ComputeOp::Mul(MulOp::MulSsf { rn, rx, ry })),
+        m => Err(unsupported_mul("Rn = Rx * Ry", m, line)),
     }
 }
 
@@ -5359,6 +5415,39 @@ mod tests {
             if let Some(prev) = seen.insert(code, name) {
                 panic!("{name} and {prev} share code 0x{code:02X}");
             }
+        }
+    }
+
+    // Words from CCES 3.1.0 easm21k.  Each parse used to end in a
+    // fallthrough to the signed-signed fractional form, so a modifier it
+    // did not recognise assembled as (SSF) and an MRB destination became
+    // MRF -- a different accumulator, with nothing said.
+    #[test]
+    fn multiplier_modifiers_match_the_vendor_or_are_refused() {
+        for (text, want) in [
+            ("MRF = R7 * R3 (UUI)", 0x013e00144073u64),
+            ("MRF = R0 * R1 (SSI)", 0x013e00174001),
+            ("MRF = R0 * R1 (SSF)", 0x013e0017c001),
+            ("MRF = R0 * R1 (UUF)", 0x013e0014c001),
+            ("R8 = R9 * R10 (SSI)", 0x013e0017089a),
+            ("R8 = R1 * R2 (SSF)", 0x013e00178812),
+            ("MRB = R1 * R2 (SSF)", 0x013e0017e012),
+            ("MRF = MRF + R1 * R2 (SSF)", 0x013e001bc012),
+        ] {
+            let instr = parse_instruction(text)
+                .unwrap_or_else(|e| panic!("{text}: {e}"));
+            let got = encode::encode_word(&instr).expect("encode");
+            assert_eq!(got, want, "{text}");
+        }
+        // No encoding here, so they must be refused rather than turned
+        // into a multiply the programmer did not write.
+        for text in [
+            "MRB = R2 * R4 (UUI)",
+            "MRF = R1 * R2 (SUI)",
+            "R8 = R1 * R2 (UUI)",
+            "MRF = MRF + R1 * R2 (UUI)",
+        ] {
+            assert!(parse_instruction(text).is_err(), "{text} was accepted");
         }
     }
 
