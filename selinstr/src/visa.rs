@@ -646,8 +646,14 @@ fn decode_32_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
     // 32-bit VISA compressed multiplier. The 8-bit MULOP field
     // mirrors the 48-bit encoder's templates.
     match opcode {
-        0x08 => format!("r{rn}=sat mrf"),
-        0x0A => format!("r{rn}=sat mrb"),
+        0x09 => format!("r{rn}=sat mrf"),
+        0x0B => format!("r{rn}=sat mrb"),
+        0x0D => "mrf=sat mrf".into(),
+        0x0F => "mrb=sat mrb".into(),
+        0x19 => format!("r{rn}=rnd mrf"),
+        0x1B => format!("r{rn}=rnd mrb"),
+        0x1D => "mrf=rnd mrf".into(),
+        0x1F => "mrb=rnd mrb".into(),
         0x14 => "mrf=0".into(),
         0x16 => "mrb=0".into(),
         // 0x18..0x1E and 0x44 were absent, so the compressed form of

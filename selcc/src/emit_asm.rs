@@ -5221,8 +5221,8 @@ fn mul_writes_reg(op: &selinstr::encode::MulOp, reg: u16) -> bool {
         | MacSsf { rn, .. }
         | SatMrf { rn }
         | SatMrb { rn }
-        | TrncMrfReg { rn }
-        | TrncMrbReg { rn }
+        | RndMrfReg { rn }
+        | RndMrbReg { rn }
         | ReadMr0f { rn }
         | ReadMr1f { rn }
         | ReadMr2f { rn }

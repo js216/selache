@@ -143,18 +143,21 @@ pub enum MulOp {
     SatMrf { rn: u16 },
     /// Rn = SAT MRB
     SatMrb { rn: u16 },
+    /// `MRF = SAT MRF` / `MRB = SAT MRB`.
+    SatMrfDest,
+    SatMrbDest,
     /// MRF = 0
     ClrMrf,
     /// MRB = 0
     ClrMrb,
     /// MRF = TRNC MRF
-    TrncMrf,
+    RndMrf,
     /// MRB = TRNC MRB
-    TrncMrb,
+    RndMrb,
     /// Rn = TRNC MRF
-    TrncMrfReg { rn: u16 },
+    RndMrfReg { rn: u16 },
     /// Rn = TRNC MRB
-    TrncMrbReg { rn: u16 },
+    RndMrbReg { rn: u16 },
     /// MRF = Rx * Ry (UUF)
     MrfMulUuf { rx: u16, ry: u16 },
     /// MRF = Rx * Ry (UUI, unsigned integer)
@@ -1035,15 +1038,21 @@ fn encode_mul(op: &MulOp) -> Result<u32, EncodeError> {
         MulOp::ClrMrf => (0x14, 0, 0, 0),
         MulOp::ClrMrb => (0x16, 0, 0, 0),
         // `Rn = sat mrf/mrb` at `0000 fNNx` with f=1 (fractional).
-        MulOp::SatMrf { rn } => (0x08, rn, 0, 0),
-        MulOp::SatMrb { rn } => (0x0A, rn, 0, 0),
+        // easm21k: Rn=SAT 0x09/0x0B, MRx=SAT 0x0D/0x0F, Rn=RND
+        // 0x19/0x1B, MRx=RND 0x1D/0x1F.  These were 0x08/0x0A and the
+        // rounding block was 0x18..0x1E under the name TRNC, which is
+        // not a mnemonic easm21k knows at all.
+        MulOp::SatMrf { rn } => (0x09, rn, 0, 0),
+        MulOp::SatMrb { rn } => (0x0B, rn, 0, 0),
+        MulOp::SatMrfDest => (0x0D, 0, 0, 0),
+        MulOp::SatMrbDest => (0x0F, 0, 0, 0),
         // TRNC variants live only in the 64-bit multiplier
         // encoding; these single-function placeholders are unused
         // by selcc / selas today.
-        MulOp::TrncMrf => (0x18, 0, 0, 0),
-        MulOp::TrncMrb => (0x1A, 0, 0, 0),
-        MulOp::TrncMrfReg { rn } => (0x1C, rn, 0, 0),
-        MulOp::TrncMrbReg { rn } => (0x1E, rn, 0, 0),
+        MulOp::RndMrf => (0x1D, 0, 0, 0),
+        MulOp::RndMrb => (0x1F, 0, 0, 0),
+        MulOp::RndMrfReg { rn } => (0x19, rn, 0, 0),
+        MulOp::RndMrbReg { rn } => (0x1B, rn, 0, 0),
         // `Fn = Fx * Fy` (32/40-bit floating-point multiply) sits
         // at opcode 0x30 = `0011 0000`. The previous value 0x80
         // landed inside the MAC-accumulate row `10yx f00r` at y =
@@ -2318,13 +2327,37 @@ mod tests {
         assert_eq!(text, "MRF = 0");
     }
 
+    // The rounding block is RND: easm21k does not know TRNC, and puts
+    // `R5 = RND MRF` at 0x19, not the 0x1C this used to assert.
     #[test]
-    fn roundtrip_trnc_mrf_reg() {
+    fn roundtrip_rnd_mrf_reg() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::TrncMrfReg { rn: 5 }),
+            compute: ComputeOp::Mul(MulOp::RndMrfReg { rn: 5 }),
         });
-        assert_eq!(text, "R5 = TRNC MRF");
+        assert_eq!(text, "R5 = RND MRF");
+    }
+
+    #[test]
+    fn sat_and_rnd_match_the_vendor_assembler() {
+        // Words easm21k emits, register field 3 where there is one.
+        for (op, want) in [
+            (MulOp::SatMrf { rn: 3 }, 0x013e00109300u64),
+            (MulOp::SatMrb { rn: 3 }, 0x013e0010b300),
+            (MulOp::SatMrfDest, 0x013e0010d000),
+            (MulOp::SatMrbDest, 0x013e0010f000),
+            (MulOp::RndMrfReg { rn: 3 }, 0x013e00119300),
+            (MulOp::RndMrbReg { rn: 3 }, 0x013e0011b300),
+            (MulOp::RndMrf, 0x013e0011d000),
+            (MulOp::RndMrb, 0x013e0011f000),
+        ] {
+            let got = encode_word(&Instruction::Compute {
+                cond: 31,
+                compute: ComputeOp::Mul(op),
+            })
+            .expect("encode");
+            assert_eq!(got, want, "{op:?}");
+        }
     }
 
     // -- SHIFT --

@@ -389,14 +389,18 @@ fn decode_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
     let r = |i: u32| dreg(i, false);
     let f = |i: u32| dreg(i, true);
     match opcode {
-        0x08 => format!("{} = SAT MRF", r(rn)),
-        0x0A => format!("{} = SAT MRB", r(rn)),
+        // The rounding block is RND, not TRNC -- easm21k does not know
+        // that mnemonic -- and both blocks sat one code low.
+        0x09 => format!("{} = SAT MRF", r(rn)),
+        0x0B => format!("{} = SAT MRB", r(rn)),
+        0x0D => "MRF = SAT MRF".into(),
+        0x0F => "MRB = SAT MRB".into(),
         0x14 => "MRF = 0".into(),
         0x16 => "MRB = 0".into(),
-        0x18 => "MRF = TRNC MRF".into(),
-        0x1A => "MRB = TRNC MRB".into(),
-        0x1C => format!("{} = TRNC MRF", r(rn)),
-        0x1E => format!("{} = TRNC MRB", r(rn)),
+        0x19 => format!("{} = RND MRF", r(rn)),
+        0x1B => format!("{} = RND MRB", r(rn)),
+        0x1D => "MRF = RND MRF".into(),
+        0x1F => "MRB = RND MRB".into(),
         0x30 => format!("{} = {} * {}", f(rn), f(rx), f(ry)),
         0x44 => format!("MRF = {} * {} (UUI)", r(rx), r(ry)),
         0x4C => format!("MRF = {} * {} (UUF)", r(rx), r(ry)),

@@ -407,7 +407,7 @@ fn collect_alu_refs(alu: &AluOp, refs: &mut VRegRefs) {
 fn collect_mul_refs(mul: &MulOp, refs: &mut VRegRefs) {
     use MulOp::*;
     match *mul {
-        ClrMrf | ClrMrb | TrncMrf | TrncMrb => {}
+        ClrMrf | ClrMrb | RndMrf | RndMrb | SatMrfDest | SatMrbDest => {}
         MrfMulSsf { rx, ry }
         | MrfMulSsi { rx, ry }
         | MrbMulSsf { rx, ry }
@@ -430,8 +430,8 @@ fn collect_mul_refs(mul: &MulOp, refs: &mut VRegRefs) {
         }
         SatMrf { rn }
         | SatMrb { rn }
-        | TrncMrfReg { rn }
-        | TrncMrbReg { rn }
+        | RndMrfReg { rn }
+        | RndMrbReg { rn }
         | ReadMr0f { rn }
         | ReadMr1f { rn }
         | ReadMr2f { rn }
@@ -2039,12 +2039,14 @@ impl Allocator {
             },
             ClrMrf => ClrMrf,
             ClrMrb => ClrMrb,
-            TrncMrf => TrncMrf,
-            TrncMrb => TrncMrb,
-            TrncMrfReg { rn } => TrncMrfReg {
+            RndMrf => RndMrf,
+            SatMrfDest => SatMrfDest,
+            SatMrbDest => SatMrbDest,
+            RndMrb => RndMrb,
+            RndMrfReg { rn } => RndMrfReg {
                 rn: self.get_phys(rn, spill),
             },
-            TrncMrbReg { rn } => TrncMrbReg {
+            RndMrbReg { rn } => RndMrbReg {
                 rn: self.get_phys(rn, spill),
             },
             MrfMulUuf { rx, ry } => MrfMulUuf {

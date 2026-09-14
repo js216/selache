@@ -3618,12 +3618,20 @@ fn parse_mr_op(text: &str, line: u32) -> Result<ComputeOp> {
             };
         }
 
-        // MRF = TRNC MRF / MRB = TRNC MRB
-        if rhs == "TRNC MRF" {
-            return Ok(ComputeOp::Mul(MulOp::TrncMrf));
+        // MRF = RND MRF / MRB = RND MRB, and the saturating pair that
+        // writes back to the accumulator.  TRNC is not a mnemonic
+        // easm21k knows; RND is what this opcode block is.
+        if rhs == "RND MRF" {
+            return Ok(ComputeOp::Mul(MulOp::RndMrf));
         }
-        if rhs == "TRNC MRB" {
-            return Ok(ComputeOp::Mul(MulOp::TrncMrb));
+        if rhs == "RND MRB" {
+            return Ok(ComputeOp::Mul(MulOp::RndMrb));
+        }
+        if rhs == "SAT MRF" {
+            return Ok(ComputeOp::Mul(MulOp::SatMrfDest));
+        }
+        if rhs == "SAT MRB" {
+            return Ok(ComputeOp::Mul(MulOp::SatMrbDest));
         }
 
         // MRF = MRF + Rx * Ry (SSF) — accumulate must precede plain multiply
@@ -3873,12 +3881,12 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
         return Ok(ComputeOp::Mul(MulOp::SatMrb { rn }));
     }
 
-    // TRNC MRF / TRNC MRB
-    if rhs == "TRNC MRF" {
-        return Ok(ComputeOp::Mul(MulOp::TrncMrfReg { rn }));
+    // RND MRF / RND MRB
+    if rhs == "RND MRF" {
+        return Ok(ComputeOp::Mul(MulOp::RndMrfReg { rn }));
     }
-    if rhs == "TRNC MRB" {
-        return Ok(ComputeOp::Mul(MulOp::TrncMrbReg { rn }));
+    if rhs == "RND MRB" {
+        return Ok(ComputeOp::Mul(MulOp::RndMrbReg { rn }));
     }
 
     // MRF + Rx * Ry (SSF)
@@ -6083,7 +6091,7 @@ mod tests {
     fn roundtrip_mul_trnc_mrf() {
         roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::TrncMrf),
+            compute: ComputeOp::Mul(MulOp::RndMrf),
         });
     }
 
