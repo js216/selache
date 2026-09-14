@@ -94,16 +94,19 @@ def make_case(rnd):
 
 int test_main(void)
 {{
-   int acc = 0;
+   /* The fold runs unsigned: `acc * 31` in an int overflows for
+      almost any input, and a case that is undefined fails on the
+      board exactly as a miscompile does. */
+   unsigned acc = 0u;
    int i, j;
 {body}
    /* fold every buffer in, so a stray write is caught too */
    for (i = 0; i < 3; i++) {{
       const unsigned char *p = (i == 0) ? b0 : (i == 1) ? b1 : b2;
       for (j = 0; j < {N}; j++)
-         acc = acc * 31 + p[j];
+         acc = acc * 31u + p[j];
    }}
-   return acc;
+   return (int)acc;
 }}
 """
 

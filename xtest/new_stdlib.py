@@ -58,46 +58,46 @@ def op(rnd, k):
         # via unsigned long: a long that will not fit in int is an
         # implementation-defined conversion, so not comparable.
         return (f'   {{ char *e; long v = strtol("{s}", &e, {b});'
-                f' acc = acc * 31 + (int)((unsigned long)v & 0xFFFFu)'
+                f' acc = acc * 31u + (int)((unsigned long)v & 0xFFFFu)'
                 f' + (int)(((unsigned long)v >> 16) & 0xFFFFu)'
                 f' + (int)(e - (char *)"{s}") * {k}; }}')
     if kind == 1:
         s = rnd.choice(NUMS).replace('"', '')
         b = rnd.choice(BASES)
         return (f'   {{ char *e; unsigned long v = strtoul("{s}", &e, {b});'
-                f' acc = acc * 31 + (int)(v & 0xFFFFu) + (int)((v >> 16) & 0xFFFFu)'
+                f' acc = acc * 31u + (int)(v & 0xFFFFu) + (int)((v >> 16) & 0xFFFFu)'
                 f' + (int)(e - (char *)"{s}") * {k}; }}')
     if kind == 2:
         s = rnd.choice(NUMS).replace('"', '')
         b = rnd.choice(BASES)
         return (f'   {{ char *e; long long v = strtoll("{s}", &e, {b});'
-                f' acc = acc * 31 + (int)((unsigned long long)v & 0xFFFFu)'
+                f' acc = acc * 31u + (int)((unsigned long long)v & 0xFFFFu)'
                 f' + (int)(((unsigned long long)v >> 48) & 0xFFFFu)'
                 f' + (int)(e - (char *)"{s}"); }}')
     if kind == 3:
         s = rnd.choice(ATOI_NUMS).replace('"', '')
-        return f'   acc = acc * 31 + atoi("{s}") + {k};'
+        return f'   acc = acc * 31u + atoi("{s}") + {k};'
     if kind == 4:
         v = rnd.randint(-2000000, 2000000)
-        return f"   acc = acc * 31 + abs({v}) + (int)labs({v}L) + {k};"
+        return f"   acc = acc * 31u + abs({v}) + (int)labs({v}L) + {k};"
     if kind == 5:
         a, b = rnd.randint(-9999, 9999), rnd.choice([1, 2, 3, 7, -5, 100])
-        return (f"   {{ div_t d = div({a}, {b}); acc = acc * 31 + d.quot + d.rem * {k}; }}")
+        return (f"   {{ div_t d = div({a}, {b}); acc = acc * 31u + d.quot + d.rem * {k}; }}")
     if kind == 6:
         n = rnd.randint(1, 8)
         return (f"   {{ int *p = malloc({n} * sizeof(int)); int i;"
                 f" if (p) {{ for (i = 0; i < {n}; i++) p[i] = i * {k};"
-                f" for (i = 0; i < {n}; i++) acc = acc * 31 + p[i]; free(p); }}"
-                f" else acc = acc * 31 + 1; }}")
+                f" for (i = 0; i < {n}; i++) acc = acc * 31u + p[i]; free(p); }}"
+                f" else acc = acc * 31u + 1; }}")
     if kind == 7:
         n = rnd.randint(1, 6)
         return (f"   {{ int *p = malloc({n} * sizeof(int)); int i;"
                 f" if (p) {{ for (i = 0; i < {n}; i++) p[i] = i + {k};"
                 f" p = realloc(p, {n * 2} * sizeof(int));"
-                f" if (p) {{ for (i = 0; i < {n}; i++) acc = acc * 31 + p[i]; free(p); }} }}"
-                f" else acc = acc * 31 + 2; }}")
+                f" if (p) {{ for (i = 0; i < {n}; i++) acc = acc * 31u + p[i]; free(p); }} }}"
+                f" else acc = acc * 31u + 2; }}")
     lo = rnd.randint(0, 5)
-    return (f'   acc = acc * 31 + (int)(strtoul("{rnd.randint(0, 99999)}", 0, 10)'
+    return (f'   acc = acc * 31u + (int)(strtoul("{rnd.randint(0, 99999)}", 0, 10)'
             f' & 0xFFFFu) + {lo};')
 
 
@@ -119,23 +119,26 @@ static int data[%d] = {%s};
 
 int test_main(void)
 {
-   int acc = 0;
+   /* The fold runs unsigned: `acc * 31` in an int overflows for
+      almost any input, and a case that is undefined fails on the
+      board exactly as a miscompile does. */
+   unsigned acc = 0u;
    int i;
    int key = %d;
    const int *found;
 
    qsort(data, %d, sizeof(int), cmp);
    for (i = 0; i < %d; i++)
-      acc = acc * 31 + data[i];
+      acc = acc * 31u + data[i];
    for (i = 1; i < %d; i++)
       if (data[i - 1] > data[i])
          acc += 100000;               /* out of order */
 
    found = bsearch(&key, data, %d, sizeof(int), cmp);
-   acc = acc * 31 + (found ? *found : -1);
+   acc = acc * 31u + (found ? *found : -1);
 
 %s
-   return acc;
+   return (int)acc;
 }
 """ % (n, ",".join(str(v) for v in vals), key, n, n, n, n, body)
 

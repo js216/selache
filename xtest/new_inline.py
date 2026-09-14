@@ -53,7 +53,11 @@ def make_case(rnd):
         expr = rnd.choice([
             f"(unsigned)a * {rnd.randint(2, 9)}u + (unsigned)b",
             f"((unsigned)a ^ (unsigned)b) + ((unsigned)a & (unsigned)b) * {rnd.randint(1, 7)}u",
-            f"(unsigned)(a > b ? a - b : b - a) * {rnd.randint(1, 5)}u",
+            # The `a > b` guard makes the result non-negative but not the
+            # subtraction: 1729921787 - -902218767 overflows an int
+            # long before the ternary sees it.  Subtract unsigned.
+            f"(a > b ? (unsigned)a - (unsigned)b : (unsigned)b - (unsigned)a)"
+            f" * {rnd.randint(1, 5)}u",
             f"((unsigned)a << {rnd.randint(1, 7)}) | (unsigned)b",
         ])
         fns.append(f"static unsigned p{k}({ta} a, {tb} b)\n{{\n   return {expr};\n}}")
@@ -62,9 +66,11 @@ def make_case(rnd):
         fns.append(f"""static unsigned q{k}(int a, int b)
 {{
    calls[{k}]++;
+   /* Unsigned: the comparison orders the operands but the int
+      subtraction still overflows when they straddle zero. */
    if (a > b)
-      return (unsigned)(a - b);
-   return (unsigned)(b - a) * {rnd.randint(2, 5)}u;
+      return (unsigned)a - (unsigned)b;
+   return ((unsigned)b - (unsigned)a) * {rnd.randint(2, 5)}u;
 }}""")
 
     sites = []
