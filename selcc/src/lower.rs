@@ -9784,7 +9784,13 @@ fn lower_subword_aggregate_init(
                 } else {
                     emit_unaligned_longlong_store(ctx, addr, val);
                 }
-            } else if bytes == 4 && !resolved.is_float() {
+            } else if bytes == 4 {
+                // A float is four bytes like any other word here: the
+                // store writes the object representation either way, and
+                // `#pragma pack` inside an array puts the member off a
+                // word boundary as readily for a float as for a
+                // uint32_t.  Refusing it here rejected the translation
+                // unit.
                 if byte_base.is_multiple_of(4) {
                     ctx.emit(IrOp::Store(val, addr, 0));
                 } else {
