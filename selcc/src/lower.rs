@@ -3695,6 +3695,17 @@ fn emit_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val: VReg, info
 /// input vreg is returned unchanged to avoid emitting a `× 1` multiply.
 /// A `sizeof` of 0 is treated as 1 so that a forward-declared struct
 /// pointer does not silently collapse every index to zero.
+/// Bring a subscript or pointer offset down to the one word an address
+/// occupies on this target.
+fn narrow_index_to_word(ctx: &mut LowerCtx, index: VReg) -> VReg {
+    if !ctx.is_64bit_vreg(index) {
+        return index;
+    }
+    let dst = ctx.alloc_vreg();
+    ctx.emit(IrOp::LongLongToInt(dst, index));
+    dst
+}
+
 fn scale_index_by_elem(ctx: &mut LowerCtx, index: VReg, elem_ty: &Type) -> VReg {
     // C99 6.5.6 p8: pointer + integer advances by `sizeof(*p)` bytes.
     // Memory is byte-addressed in `-char-size-8` mode; char-element
@@ -5894,8 +5905,23 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
     // operand; the right one is a count and carries no width.  Letting a
     // `long long` count decide made `3000000000u << 3LL` a 64-bit
     // operation, so the result kept a high word the type does not have.
+    //
+    // A pointer operand settles it the same way: `p + n` is a pointer,
+    // which is one word here, however wide `n` is.  The 64-bit block
+    // below returns before the pointer scaling further down ever runs,
+    // so a `long long` index turned `ai + idx` into a 64-bit add of the
+    // address and the raw index -- no scaling by the element size at
+    // all.
+    let either_is_pointer = lhs_ty
+        .as_ref()
+        .is_some_and(|t| pointee_type_resolved(t, ctx).is_some())
+        || rhs_ty
+            .as_ref()
+            .is_some_and(|t| pointee_type_resolved(t, ctx).is_some());
     let is_64bit = if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
         l_64
+    } else if either_is_pointer {
+        false
     } else {
         l_64 || r_64
     };
@@ -6032,11 +6058,20 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
             let l_pt = lhs_ty.as_ref().and_then(|t| pointee_type_resolved(t, ctx)).cloned();
             let r_pt = rhs_ty.as_ref().and_then(|t| pointee_type_resolved(t, ctx)).cloned();
             match (l_pt, r_pt, op) {
-                // ptr + int  /  ptr - int: scale the right operand.
-                (Some(elem), None, _) => (l, scale_index_by_elem(ctx, r, &elem)),
+                // ptr + int  /  ptr - int: scale the right operand.  A
+                // 64-bit index narrows first: the address it makes is
+                // one word, so anything above the low 32 bits is past
+                // every object this target can address.
+                (Some(elem), None, _) => {
+                    let r = narrow_index_to_word(ctx, r);
+                    (l, scale_index_by_elem(ctx, r, &elem))
+                }
                 // int + ptr: scale the left operand. (int - ptr is
                 // not legal C, so only Add here.)
-                (None, Some(elem), BinaryOp::Add) => (scale_index_by_elem(ctx, l, &elem), r),
+                (None, Some(elem), BinaryOp::Add) => {
+                    let l = narrow_index_to_word(ctx, l);
+                    (scale_index_by_elem(ctx, l, &elem), r)
+                }
                 _ => (l, r),
             }
         }
@@ -8088,6 +8123,11 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     for (i, val) in labels_info.iter().enumerate() {
         if let Some(val_expr) = val {
             let case_vreg = lower_expr(ctx, val_expr)?;
+            // A `switch` on a 64-bit value compares only the low word
+            // here, so `case 0:` catches 2^32.  The fix is one line --
+            // `Cmp64` against a widened label -- and it exposes a
+            // spill-slot collision in the register allocator, so it is
+            // not in yet.  See xtest/known_bugs/README.md.
             ctx.emit(IrOp::Cmp(switch_val, case_vreg));
             ctx.emit(IrOp::BranchCond(Cond::Eq, ir_labels[i]));
         }

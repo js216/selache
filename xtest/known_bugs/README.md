@@ -104,3 +104,39 @@ address-plus-offset work, where every in-range form -- `arr + 2`,
 `2 + arr`, `&arr[3] - 1`, `&arr[1] + 2`, `&s.a + 1`, `(char *)arr + 8`,
 `buf + 5`, and an enum-constant displacement -- folds and agrees with
 both references on the board.
+
+## cctest_switch_long_long.c -- a switch on 64 bits compares 32 of them
+
+`lower_switch` emits `IrOp::Cmp(switch_val, case_vreg)` for every label,
+which is a one-word compare whatever the controlling expression's type.
+A `long long` switch therefore takes any label whose low half matches:
+`case 0:` catches 2^32.  Found by a probe of 64-bit values in places
+written for one word, alongside the pointer-offset bug fixed in the same
+sweep.
+
+The fix is one line -- `Cmp64` against the label widened by
+`widen_to_64` -- and it works, until it doesn't.  With it in place two
+committed cases regress (`cctest_sw_3cc27e8a`, `cctest_sw_5e94797e`),
+and the reason is not the switch:
+
+```
+    COMP (R5,R7) , DM (-0x4,I6)=R3;    ; spill switch lo to slot -4
+    DM (-0x5,I6)=R5;                   ; spill switch hi to slot -5
+    IF NE JUMP .L6;
+    R3=DM (-0x4,I6);                   ; reload switch lo
+    COMPU (R3,R1) , DM (-0x4,I6)=R1;   ; compare -- and spill R1 to -4
+```
+
+That last store puts the *case label* into slot -4, which is where the
+switch value's low word lives.  Both are live; the allocator has given
+them the same spill slot.  Every comparison after the first then reads a
+clobbered value, which is why `case 0` still matched and nothing else
+did.  Measured 2026-09-15.
+
+So the switch is a one-line fix sitting behind a register-allocator
+defect, and the allocator is what has to be understood first: whether
+`Cmp64` under-reports the halves it reads (it names only the pair
+anchors, and the allocator has to know it also reads `anchor + 1`), or
+whether the spill-slot assignment has a liveness gap of its own.  Adding
+the `Cmp64` raised register pressure enough to reach it; the same
+collision is presumably reachable without any of this.
