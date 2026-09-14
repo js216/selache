@@ -26,6 +26,16 @@ the same rounding, so a disagreement there is a toolchain bug.
 The host is still run, under UBSan and with SSE arithmetic rather than
 x87's 80-bit intermediates, purely to reject undefined cases.
 
+cc21k is not exact on float division, so a case that calls
+safe_div_func_float_f_f -- most of them -- can differ by an ulp or two
+without anything being wrong with selcc.  Measured 2026-09-14 on the
+board: 3.0f / 7.0f gives 0x3EDB6DB7 under selcc and both hosts and
+0x3EDB6DB8 under cc21k; 123456.789f / 0.000123f gives 0x4E6F4DD2 and
+0x4E6F4DD4.  selcc's reciprocal sequence carries a final correction step
+that cc21k's does not, and costs about 110 cycles against cc21k's 97.
+When ccescmp.sh reports a difference here, get the host's answer first:
+if selcc agrees with it, the difference is cc21k's rounding.
+
 Not every draft can be judged yet.  selcc lowers int64-to-float and
 float-to-int64 inline; cc21k calls __floatdisf and __fixsfdi, which live
 in the vendor's libc and not in libsel, and the cces lane links
