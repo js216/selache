@@ -111,32 +111,52 @@ both references on the board.
 which is a one-word compare whatever the controlling expression's type.
 A `long long` switch therefore takes any label whose low half matches:
 `case 0:` catches 2^32.  Found by a probe of 64-bit values in places
-written for one word, alongside the pointer-offset bug fixed in the same
-sweep.
+written for one word, alongside the pointer-offset bug fixed in 3cd13a4.
 
 The fix is one line -- `Cmp64` against the label widened by
 `widen_to_64` -- and it works, until it doesn't.  With it in place two
 committed cases regress (`cctest_sw_3cc27e8a`, `cctest_sw_5e94797e`),
-and the reason is not the switch:
+and the reason is not the switch.  In `dispatch(long long k)` reduced to
+two labels:
 
 ```
-    COMP (R5,R7) , DM (-0x4,I6)=R3;    ; spill switch lo to slot -4
-    DM (-0x5,I6)=R5;                   ; spill switch hi to slot -5
-    IF NE JUMP .L6;
-    R3=DM (-0x4,I6);                   ; reload switch lo
-    COMPU (R3,R1) , DM (-0x4,I6)=R1;   ; compare -- and spill R1 to -4
+    COMP (R5,R7) , DM (-0x4,I6)=R3;    ; spill slot 0 <- R3
+    DM (-0x5,I6)=R5;                   ; spill slot 1 <- R5
+    IF NE JUMP .L4;
+    R3=DM (-0x4,I6);                   ; reload slot 0 into R3
+    COMPU (R3,R1) , DM (-0x4,I6)=R1;   ; compare -- and slot 0 <- R1
+.L4:
 ```
 
-That last store puts the *case label* into slot -4, which is where the
-switch value's low word lives.  Both are live; the allocator has given
-them the same spill slot.  Every comparison after the first then reads a
-clobbered value, which is why `case 0` still matched and nothing else
-did.  Measured 2026-09-15.
+Slot 0 is written from R3, reloaded into R3, then written again from R1,
+which holds the `case 0` constant rather than the switch value.  Every
+later comparison reloads slot 0 and reads the constant, which is exactly
+why `case 0` still matched and nothing after it did.
 
-So the switch is a one-line fix sitting behind a register-allocator
-defect, and the allocator is what has to be understood first: whether
-`Cmp64` under-reports the halves it reads (it names only the pair
-anchors, and the allocator has to know it also reads `anchor + 1`), or
-whether the spill-slot assignment has a liveness gap of its own.  Adding
-the `Cmp64` raised register pressure enough to reach it; the same
-collision is presumably reachable without any of this.
+What that is *not*, each checked rather than assumed, measured
+2026-09-15:
+
+ * not two vregs sharing a slot.  `spill_slot_for` is keyed on the vreg
+   and `release_dead_vregs` deliberately never recycles, so a slot has
+   one owner for the whole function.
+ * not a local overrun.  Spill slots are laid out below the locals --
+   `spill_base = num_saved + FRAME_SKIP + local_slots` in
+   `shift_frame_offsets` -- and `dispatch` has one local, so -0x4 is
+   spill slot 0 and not the parameter's home.
+ * not the vreg renumbering.  Instrumenting `renumber_vregs` to report a
+   non-injective map, or a pair's hi half landing on another vreg, prints
+   nothing for this function.
+ * not already in the instruction stream.  `SELCC_DUMP_PREALLOC` over
+   the same function shows only offset -1 touched before allocation;
+   spill slots do not exist until regalloc invents them.
+
+So the allocator's record of which physical register holds that vreg is
+wrong at one of those two stores.  The `Alu(Pass)` copies around the
+comparison chain are the thing to look at: a copy that leaves two vregs
+believing they own one register would produce exactly this.
+
+An `if`/`else if` chain testing the same 64-bit value against the same
+constants compiles correctly today, so the pattern needs the switch's
+shape: every comparison emitted up front in one straight-line run, with
+the controlling pair live across all of them and a fresh widened pair
+per label.  That is the reproducer to start from.
