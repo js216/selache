@@ -190,35 +190,17 @@ fn compact_isa_output(s: &str) -> String {
         }
     }
     // Ensure "dm(" and "pm(" have a space: "dm (" and "pm ("
-    let mut result = result.replace("dm(", "dm (").replace("pm(", "pm (");
-    // Remap ISA ureg names to VISA equivalents:
-    // ISA 0x64=PCSTKP -> VISA PCSTK (but don't break existing "pcstk")
-    // ISA 0x72=FLAGS -> VISA MODE1 (standalone word only, not flag0_in etc.)
-    result = result.replace("pcstkp", "pcstk");
-    // Replace "flags" only as a standalone ureg name (preceded by = or , or space)
-    // Simple approach: FLAGS only appears as a register destination/source
-    visa_replace_ureg(&mut result, "flags", "mode1");
-    result
+    //
+    // Two ureg names used to be rewritten here -- pcstkp to pcstk and
+    // flags to mode1 -- to paper over the 48-bit table having PCSTKP at
+    // 0x64 and FLAGS at 0x72 where the compact form has PCSTK and
+    // MODE1.  e121d8f put the 48-bit table where easm21k has it and left
+    // this behind, so it corrupted names that had become correct:
+    // `FLAGS = 0x1234` disassembled as `mode1=0x1234`, and every `flags`
+    // anywhere in a line with it.
+    result.replace("dm(", "dm (").replace("pm(", "pm (")
 }
 
-/// Replace a standalone ureg name in disassembly output.
-/// Only matches when bounded by non-alphanumeric characters.
-fn visa_replace_ureg(s: &mut String, old: &str, new: &str) {
-    let mut start = 0;
-    while let Some(pos) = s[start..].find(old) {
-        let abs_pos = start + pos;
-        let end_pos = abs_pos + old.len();
-        // Check boundaries: must not be preceded or followed by alphanumeric/underscore
-        let before_ok = abs_pos == 0 || !s.as_bytes()[abs_pos - 1].is_ascii_alphanumeric();
-        let after_ok = end_pos >= s.len() || !s.as_bytes()[end_pos].is_ascii_alphanumeric();
-        if before_ok && after_ok {
-            s.replace_range(abs_pos..end_pos, new);
-            start = abs_pos + new.len();
-        } else {
-            start = end_pos;
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Width detection

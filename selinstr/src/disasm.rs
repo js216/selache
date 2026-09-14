@@ -2200,6 +2200,11 @@ mod tests {
         assert_eq!(ureg_name(0x7B), "IMASK");
         assert_eq!(ureg_name(0x70), "USTAT1");
         assert_eq!(ureg_name(0x6E), "TPERIOD");
+        // Printed as pcstk and mode1 until the text remap in
+        // compact_isa_output was removed: it rewrote both names to
+        // match a 48-bit table that no longer has them there.
+        assert_eq!(ureg_name(0x65), "PCSTKP");
+        assert_eq!(ureg_name(0x75), "FLAGS");
     }
 
     #[test]
