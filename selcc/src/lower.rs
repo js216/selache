@@ -5890,7 +5890,15 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
     let is_float = l_float || r_float;
     let l_64 = ctx.is_64bit_vreg(l);
     let r_64 = ctx.is_64bit_vreg(r);
-    let is_64bit = l_64 || r_64;
+    // C99 6.5.7p3: a shift's result type is that of the promoted *left*
+    // operand; the right one is a count and carries no width.  Letting a
+    // `long long` count decide made `3000000000u << 3LL` a 64-bit
+    // operation, so the result kept a high word the type does not have.
+    let is_64bit = if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+        l_64
+    } else {
+        l_64 || r_64
+    };
 
     // Insert int-to-float conversions if needed for mixed operands.  An
     // unsigned 32-bit operand takes the corrected path: the machine's
@@ -8495,6 +8503,21 @@ fn emit_compound_op_64(
     rhs: VReg,
     is_unsigned: bool,
 ) -> Result<VReg> {
+    // A float right operand makes this a float operation: the usual
+    // arithmetic conversions take the 64-bit left operand to float, not
+    // the float to a 64-bit integer.  Choosing this path on the left
+    // operand's width alone truncated the right one first, so
+    // `long long t = 13; t -= 2.5f;` came out 11 instead of 10.  Only
+    // the four arithmetic operators can reach here with a float: a shift
+    // count and a modulus are both required to be integers.
+    if ctx.is_float_vreg(rhs) {
+        let as_float = emit_compound_op(ctx, op, lhs, rhs, is_unsigned, None)?;
+        return Ok(if is_unsigned {
+            emit_float_to_uint64(ctx, as_float)
+        } else {
+            emit_float_to_int64(ctx, as_float)
+        });
+    }
     let result = ctx.alloc_vreg_pair();
     match op {
         BinaryOp::Add => ctx.emit(IrOp::Add64(result, lhs, rhs)),
@@ -8916,6 +8939,11 @@ fn lower_compound_assign_64(
             return Ok(rhs);
         }
         if ctx.is_64bit_vreg(rhs) {
+            Ok(rhs)
+        } else if ctx.is_float_vreg(rhs) {
+            // Leave it a float: the operation is a float one, and
+            // `emit_compound_op_64` takes the left operand up to meet it.
+            // Converting here is what made `t -= 2.5f` subtract 2.
             Ok(rhs)
         } else {
             Ok(widen_to_64(ctx, rhs, value))
