@@ -71,15 +71,23 @@ def make_case(rnd):
     # and the push of the copy's register went missing for want of
     # anyone counting a push as a read -- `snprintf("%*.*llo", 2, 2, v)`
     # is exactly this shape.  Random values never collide on their own.
+    #
+    # The repeat has to stay inside one type.  It used to remember a
+    # single value, always taken from an `int` kind, and hand it back
+    # for whatever kind came later -- so a position tagged `long long`
+    # could be passed an `(short)-15419`.  The walker still read two
+    # words there and the case was undefined, which reads on the board
+    # exactly like a miscompile: `cctest_va_8584bb28` failed for this
+    # and nothing was wrong with the compiler.
     vals = []
-    repeated = None
+    repeated = {}
     for k in picks:
-        if repeated is not None and rnd.random() < 0.4:
-            vals.append(repeated)
+        ty = k[0]
+        if ty in repeated and rnd.random() < 0.4:
+            vals.append(repeated[ty])
             continue
         v = k[1](rnd)
-        if repeated is None and k[0] == "int":
-            repeated = v
+        repeated.setdefault(ty, v)
         vals.append(v)
     args = ", ".join(vals)
     # named counts of 4 and 5 matter: variadic_arg_regs caps the
