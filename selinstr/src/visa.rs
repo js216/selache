@@ -1071,44 +1071,12 @@ fn ureg_name_lower(code: u32) -> String {
     // there is nothing here to translate.
     crate::disasm::ureg_name(code).to_lowercase()
 }
-
 /// Lowercase condition name.
+///
+/// One table, lowercased.  This was a full second copy, and 4d7c1ee
+/// corrected 14 and 30 in the other one and left this reading them BM
+/// and NBM.
 fn cond_name_lower(code: u16) -> String {
-    match code & 0x1F {
-        0 => "eq".into(),
-        1 => "lt".into(),
-        2 => "le".into(),
-        3 => "ac".into(),
-        4 => "av".into(),
-        5 => "mv".into(),
-        6 => "ms".into(),
-        7 => "sv".into(),
-        8 => "sz".into(),
-        9 => "flag0_in".into(),
-        10 => "flag1_in".into(),
-        11 => "flag2_in".into(),
-        12 => "flag3_in".into(),
-        13 => "tf".into(),
-        // easm21k names these SF and NOT SF and refuses BM and NBM;
-        // 4d7c1ee corrected cond_name and missed this twin.
-        14 => "sf".into(),
-        15 => "not lce".into(),
-        16 => "ne".into(),
-        17 => "ge".into(),
-        18 => "gt".into(),
-        19 => "not ac".into(),
-        20 => "not av".into(),
-        21 => "not mv".into(),
-        22 => "not ms".into(),
-        23 => "not sv".into(),
-        24 => "not sz".into(),
-        25 => "not flag0_in".into(),
-        26 => "not flag1_in".into(),
-        27 => "not flag2_in".into(),
-        28 => "not flag3_in".into(),
-        29 => "not tf".into(),
-        30 => "not sf".into(),
-        31 => "true".into(),
-        _ => format!("cond({code})"),
-    }
+    crate::disasm::cond_name(code as u32).to_lowercase()
 }
+

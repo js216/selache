@@ -143,54 +143,7 @@ pub(crate) fn ureg_name(code: u32) -> String {
     }
 }
 
-fn visa_ureg_name(code: u32) -> String {
-    let group = (code >> 4) & 0x7;
-    let reg = code & 0xF;
-    match group {
-        0x0 => format!("R{reg}"),
-        0x1 => format!("I{reg}"),
-        0x2 => format!("M{reg}"),
-        0x3 => format!("L{reg}"),
-        0x4 => format!("B{reg}"),
-        0x5 => format!("S{reg}"),
-        0x6 => match reg {
-            0x0 => "FADDR".into(),
-            0x1 => "DADDR".into(),
-            0x3 => "PC".into(),
-            0x4 => "PCSTK".into(),
-            0x5 => "PCSTKP".into(),
-            0x6 => "LADDR".into(),
-            0x7 => "CURLCNTR".into(),
-            0x8 => "LCNTR".into(),
-            0x9 => "EMUCLK".into(),
-            0xA => "EMUCLK2".into(),
-            0xB => "PX".into(),
-            0xC => "PX1".into(),
-            0xD => "PX2".into(),
-            _ => format!("UREG(0x{code:02X})"),
-        },
-        0x7 => match reg {
-            0x0 => "MODE1".into(),
-            0x1 => "MODE2".into(),
-            0x2 => "MODE1".into(),
-            0x3 => "MODE2".into(),
-            0x4 => "MODE2".into(),
-            0x5 => "FLAGS".into(),
-            0x6 => "ASTATx".into(),
-            0x7 => "ASTATy".into(),
-            0x8 => "STKYx".into(),
-            0x9 => "STKYy".into(),
-            0xA => "IRPTL".into(),
-            0xB => "IMASK".into(),
-            0xC => "IMASKP".into(),
-            0xD => "MODE1STK".into(),
-            _ => format!("UREG(0x{code:02X})"),
-        },
-        _ => format!("UREG(0x{code:02X})"),
-    }
-}
-
-fn cond_name(code: u32) -> &'static str {
+pub(crate) fn cond_name(code: u32) -> &'static str {
     match code & 0x1F {
         0 => "EQ",
         1 => "LT",
@@ -1500,7 +1453,11 @@ fn decode_type15(word: u64) -> String {
 
     let mem = if g { "PM" } else { "DM" };
     let i_idx = if g { (i_field & 7) + 8 } else { i_field & 7 };
-    let ur = visa_ureg_name(ureg_code);
+    // The same table as everywhere else.  This had its own copy,
+    // holding the layout from before e121d8f, so a Type 15 store of
+    // USTAT1 read back as MODE1 and TPERIOD had no name at all --
+    // while the word itself was right.
+    let ur = ureg_name(ureg_code);
     let off = offset32 as i32;
 
     let off_str = if off < 0 {
