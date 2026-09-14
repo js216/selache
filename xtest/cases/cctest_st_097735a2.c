@@ -7,7 +7,7 @@ static unsigned char b2[40] = {231,9,108,237,65,130,73,133,226,105,102,170,237,0
 
 int test_main(void)
 {
-   int acc = 0;
+   unsigned acc = 0u;
    int i, j;
    acc += (int)strcspn((const char *)b0, "az");
    acc += strchr((const char *)b0, 122) ? 8 : 3;
@@ -16,7 +16,7 @@ int test_main(void)
    for (i = 0; i < 3; i++) {
       const unsigned char *p = (i == 0) ? b0 : (i == 1) ? b1 : b2;
       for (j = 0; j < 40; j++)
-         acc = acc * 31 + p[j];
+         acc = acc * 31u + p[j];
    }
-   return acc;
+   return (int)acc;
 }

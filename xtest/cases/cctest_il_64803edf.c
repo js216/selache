@@ -32,24 +32,24 @@ static unsigned q0(int a, int b)
 {
    calls[0]++;
    if (a > b)
-      return (unsigned)(a - b);
-   return (unsigned)(b - a) * 2u;
+      return (unsigned)a - (unsigned)b;
+   return ((unsigned)b - (unsigned)a) * 2u;
 }
 
 static unsigned q1(int a, int b)
 {
    calls[1]++;
    if (a > b)
-      return (unsigned)(a - b);
-   return (unsigned)(b - a) * 4u;
+      return (unsigned)a - (unsigned)b;
+   return ((unsigned)b - (unsigned)a) * 4u;
 }
 
 static unsigned q2(int a, int b)
 {
    calls[2]++;
    if (a > b)
-      return (unsigned)(a - b);
-   return (unsigned)(b - a) * 5u;
+      return (unsigned)a - (unsigned)b;
+   return ((unsigned)b - (unsigned)a) * 5u;
 }
 
 int test_main(void)

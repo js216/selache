@@ -7,7 +7,7 @@ static unsigned char b2[40] = {181,24,19,214,0,44,163,57,202,85,254,178,203,105,
 
 int test_main(void)
 {
-   int acc = 0;
+   unsigned acc = 0u;
    int i, j;
    acc += strncmp((const char *)b1, (const char *)b0, 4) < 0 ? 4 : 2;
    acc += (int)strcspn((const char *)b1, "az");
@@ -17,7 +17,7 @@ int test_main(void)
    for (i = 0; i < 3; i++) {
       const unsigned char *p = (i == 0) ? b0 : (i == 1) ? b1 : b2;
       for (j = 0; j < 40; j++)
-         acc = acc * 31 + p[j];
+         acc = acc * 31u + p[j];
    }
-   return acc;
+   return (int)acc;
 }

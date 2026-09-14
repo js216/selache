@@ -7,7 +7,7 @@ static unsigned char b2[40] = {254,9,25,8,144,22,55,209,94,43,209,0,11,235,14,24
 
 int test_main(void)
 {
-   int acc = 0;
+   unsigned acc = 0u;
    int i, j;
    acc += strrchr((const char *)b0, 66) ? 16 : 5;
    strcpy((char *)b2, (const char *)b1); acc += 2;
@@ -22,7 +22,7 @@ int test_main(void)
    for (i = 0; i < 3; i++) {
       const unsigned char *p = (i == 0) ? b0 : (i == 1) ? b1 : b2;
       for (j = 0; j < 40; j++)
-         acc = acc * 31 + p[j];
+         acc = acc * 31u + p[j];
    }
-   return acc;
+   return (int)acc;
 }

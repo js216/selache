@@ -5,12 +5,12 @@ static unsigned calls[3];
 
 static unsigned p0(unsigned int a, unsigned short b)
 {
-   return (unsigned)(a > b ? a - b : b - a) * 2u;
+   return (a > b ? (unsigned)a - (unsigned)b : (unsigned)b - (unsigned)a) * 2u;
 }
 
 static unsigned p1(unsigned char a, unsigned char b)
 {
-   return (unsigned)(a > b ? a - b : b - a) * 3u;
+   return (a > b ? (unsigned)a - (unsigned)b : (unsigned)b - (unsigned)a) * 3u;
 }
 
 static unsigned p2(unsigned short a, unsigned short b)
@@ -22,24 +22,24 @@ static unsigned q0(int a, int b)
 {
    calls[0]++;
    if (a > b)
-      return (unsigned)(a - b);
-   return (unsigned)(b - a) * 4u;
+      return (unsigned)a - (unsigned)b;
+   return ((unsigned)b - (unsigned)a) * 4u;
 }
 
 static unsigned q1(int a, int b)
 {
    calls[1]++;
    if (a > b)
-      return (unsigned)(a - b);
-   return (unsigned)(b - a) * 5u;
+      return (unsigned)a - (unsigned)b;
+   return ((unsigned)b - (unsigned)a) * 5u;
 }
 
 static unsigned q2(int a, int b)
 {
    calls[2]++;
    if (a > b)
-      return (unsigned)(a - b);
-   return (unsigned)(b - a) * 2u;
+      return (unsigned)a - (unsigned)b;
+   return ((unsigned)b - (unsigned)a) * 2u;
 }
 
 int test_main(void)
