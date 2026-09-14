@@ -166,10 +166,17 @@ impl<'a> Lexer<'a> {
 
         let mut val: i64 = (first - b'0') as i64;
         let mut mag: u128 = (first - b'0') as u128;
+        // The float paths below cannot read the integer accumulator: it
+        // wraps, and a floating constant is not bounded by the integer
+        // range.  `9223372036854775808.0f` is 2^63, which wraps an i64 to
+        // its most negative value, so the literal came out negative;
+        // `18446744073709551616.0f` is 2^64 and wrapped to zero.
+        let mut fval: f64 = (first - b'0') as f64;
         while let Some(ch) = self.peek() {
             if ch.is_ascii_digit() {
                 val = val.wrapping_mul(10).wrapping_add((ch - b'0') as i64);
                 mag = mag.saturating_mul(10).saturating_add((ch - b'0') as u128);
+                fval = fval * 10.0 + f64::from(ch - b'0');
                 self.advance();
             } else {
                 break;
@@ -178,12 +185,12 @@ impl<'a> Lexer<'a> {
 
         // Check for decimal point -> float literal
         if self.peek() == Some(b'.') {
-            return self.read_float_fraction(val as f64);
+            return self.read_float_fraction(fval);
         }
 
         // Check for exponent without decimal point (e.g. 1e5)
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            return self.read_float_exponent(val as f64);
+            return self.read_float_exponent(fval);
         }
 
         // Check for float suffix without decimal (e.g. 1f)
@@ -192,9 +199,9 @@ impl<'a> Lexer<'a> {
             // GCC imaginary suffix: `1fi` / `1Fi`
             if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
                 self.advance();
-                return Token::ImagFloatLit(val as f64);
+                return Token::ImagFloatLit(fval);
             }
-            return Token::FloatLit(val as f64);
+            return Token::FloatLit(fval);
         }
         // GCC imaginary suffix on integer: `1i`, `1j`
         if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
@@ -203,7 +210,7 @@ impl<'a> Lexer<'a> {
             let nxt = self.src.get(self.pos + 1).copied();
             if !matches!(nxt, Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
                 self.advance();
-                return Token::ImagFloatLit(val as f64);
+                return Token::ImagFloatLit(fval);
             }
         }
 

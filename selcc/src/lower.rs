@@ -10092,7 +10092,12 @@ fn lower_struct_init(
             ));
             let addr = add_byte_offset(ctx, base_addr, byte_off);
             emit_unaligned_longlong_store(ctx, addr, val);
-        } else if fbytes == 4 && !resolved_fty.is_float() && !byte_off.is_multiple_of(4) {
+        } else if fbytes == 4 && !byte_off.is_multiple_of(4) {
+            // A float is four bytes like any other word: the store
+            // writes the object representation either way.  Excluding it
+            // here dropped the whole initializer -- `#pragma pack(1)`
+            // with a float member emitted no stores at all, and the
+            // struct was left holding whatever the stack had.
             let base_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(
                 base_addr,
