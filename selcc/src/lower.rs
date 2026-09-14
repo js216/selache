@@ -5437,36 +5437,33 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 
             // 64-bit -> 32-bit truncation.
             if src_is_64 && !dst_is_64 {
-                let dst = if dst_is_float {
-                    ctx.alloc_vreg_float()
-                } else if pointee_type_resolved(ty, ctx).is_some() {
+                if dst_is_float {
+                    return Ok(if is_unsigned_expr(inner, ctx) {
+                        emit_uint64_to_float(ctx, val)
+                    } else {
+                        emit_int64_to_float(ctx, val)
+                    });
+                }
+                let dst = if pointee_type_resolved(ty, ctx).is_some() {
                     ctx.alloc_vreg_ptr()
                 } else {
                     ctx.alloc_vreg()
                 };
                 ctx.emit(IrOp::LongLongToInt(dst, val));
-                if dst_is_float {
-                    // int(truncated) -> float
-                    let flt = ctx.alloc_vreg_float();
-                    ctx.emit(IrOp::IntToFloat(flt, dst));
-                    return Ok(flt);
-                }
                 return Ok(narrow_int_to_dst(ctx, dst, ty));
             }
 
             // 32-bit -> 64-bit widening.
             if !src_is_64 && dst_is_64 {
                 if src_is_float {
-                    // float -> int first, then widen
-                    let tmp = ctx.alloc_vreg();
-                    ctx.emit(IrOp::FloatToInt(tmp, val));
-                    let dst = ctx.alloc_vreg_pair();
-                    if is_unsigned_expr(inner, ctx) {
-                        ctx.emit(IrOp::IntToLongLong(dst, tmp));
+                    // Truncating to 32 bits first saturated at the signed
+                    // word range, so every float from 2^31 up came out as
+                    // 0x7FFFFFFF widened.
+                    return Ok(if ty_is_unsigned(ty, ctx) {
+                        emit_float_to_uint64(ctx, val)
                     } else {
-                        ctx.emit(IrOp::SExtToLongLong(dst, tmp));
-                    }
-                    return Ok(dst);
+                        emit_float_to_int64(ctx, val)
+                    });
                 }
                 let dst = ctx.alloc_vreg_pair();
                 if is_unsigned_expr(inner, ctx) {
@@ -5751,8 +5748,7 @@ fn get_complex_operand(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
     } else {
         let v = lower_expr(ctx, expr)?;
         if !ctx.is_float_vreg(v) {
-            let fv = ctx.alloc_vreg_float();
-            ctx.emit(IrOp::IntToFloat(fv, v));
+            let fv = emit_int_to_float_for(ctx, v, expr);
             Ok(real_to_complex(ctx, fv))
         } else {
             Ok(real_to_complex(ctx, v))
@@ -8507,6 +8503,8 @@ fn emit_compound_op(
     if lhs_float || rhs_float {
         let lhs = if lhs_float {
             lhs
+        } else if ctx.is_64bit_vreg(lhs) {
+            emit_wide_int_to_float(ctx, lhs, is_unsigned)
         } else {
             let conv = ctx.alloc_vreg_float();
             ctx.emit(IrOp::IntToFloat(conv, lhs));
@@ -8516,6 +8514,8 @@ fn emit_compound_op(
             rhs
         } else if let Some(expr) = rhs_expr {
             emit_int_to_float_for(ctx, rhs, expr)
+        } else if ctx.is_64bit_vreg(rhs) {
+            emit_wide_int_to_float(ctx, rhs, is_unsigned)
         } else {
             let conv = ctx.alloc_vreg_float();
             ctx.emit(IrOp::IntToFloat(conv, rhs));
@@ -11222,6 +11222,9 @@ fn expr_function_ptr_ret_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
 /// Convert an integer operand to `float`, picking the signed or unsigned
 /// path from the expression it came from.
 fn emit_int_to_float_for(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
+    if ctx.is_64bit_vreg(val) {
+        return emit_wide_int_to_float(ctx, val, is_unsigned_expr(expr, ctx));
+    }
     let unsigned_word = is_unsigned_expr(expr, ctx)
         && expr_type(expr, ctx).is_some_and(|t| crate::types::size_bytes_ctx(&t, ctx) == 4);
     if unsigned_word {
@@ -11306,14 +11309,175 @@ fn emit_float_to_uint(ctx: &mut LowerCtx, val: VReg) -> VReg {
     dst
 }
 
+/// Split a 64-bit pair into its low and high 32-bit words.
+fn split_64_words(ctx: &mut LowerCtx, val: VReg) -> (VReg, VReg) {
+    let lo = ctx.alloc_vreg();
+    ctx.emit(IrOp::LongLongToInt(lo, val));
+    let thirty_two = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(thirty_two, 32));
+    let hi_pair = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::UShr64(hi_pair, val, thirty_two));
+    let hi = ctx.alloc_vreg();
+    ctx.emit(IrOp::LongLongToInt(hi, hi_pair));
+    (lo, hi)
+}
+
+/// Convert a 64-bit integer to `float`, reading it as the caller says.
+fn emit_wide_int_to_float(ctx: &mut LowerCtx, val: VReg, unsigned: bool) -> VReg {
+    if unsigned {
+        emit_uint64_to_float(ctx, val)
+    } else {
+        emit_int64_to_float(ctx, val)
+    }
+}
+
+/// Convert a 64-bit integer read as unsigned to `float`.
+///
+/// The machine converts 32 bits at a time, so the value is split into
+/// its two words and recombined: `hi * 2^32 + lo`, with each word going
+/// through the unsigned 32-bit path.  Scaling by 2^32 is exact.  Each
+/// word rounds on its own, so the sum can sit one unit in the last
+/// place from the correctly rounded result -- a float carries 24 bits
+/// and the value has up to 64, so nothing nearer is representable
+/// anyway, and this part truncates the conversion regardless (see
+/// xtest/known_bugs/README.md).  With `hi` zero the low word converts
+/// alone and the result is exact.
+fn emit_uint64_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let dst = ctx.alloc_vreg_float();
+    let (lo, hi) = split_64_words(ctx, val);
+    let low_word_only = ctx.alloc_label();
+    let end_label = ctx.alloc_label();
+
+    lower_compare_scalar_to_zero(ctx, hi);
+    ctx.emit(IrOp::BranchCond(Cond::Eq, low_word_only));
+
+    let fhi = emit_uint_to_float(ctx, hi);
+    let two32 = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::LoadImm(two32, i64::from(f32::to_bits(4294967296.0))));
+    let scaled = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FMul(scaled, fhi, two32));
+    let flo = emit_uint_to_float(ctx, lo);
+    let sum = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FAdd(sum, scaled, flo));
+    ctx.emit(IrOp::Copy(dst, sum));
+    ctx.emit(IrOp::Branch(end_label));
+
+    ctx.emit(IrOp::Label(low_word_only));
+    let only = emit_uint_to_float(ctx, lo);
+    ctx.emit(IrOp::Copy(dst, only));
+    ctx.emit(IrOp::Label(end_label));
+    dst
+}
+
+/// Convert a 64-bit integer read as signed to `float`.
+///
+/// Negative values are converted by magnitude: the two's-complement
+/// negation of the most negative value is itself, whose bit pattern read
+/// as unsigned is exactly 2^63, which is the magnitude wanted.
+fn emit_int64_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let dst = ctx.alloc_vreg_float();
+    let negative = ctx.alloc_label();
+    let end_label = ctx.alloc_label();
+    let (_, hi) = split_64_words(ctx, val);
+
+    lower_compare_scalar_to_zero(ctx, hi);
+    ctx.emit(IrOp::BranchCond(Cond::Lt, negative));
+    let positive = emit_uint64_to_float(ctx, val);
+    ctx.emit(IrOp::Copy(dst, positive));
+    ctx.emit(IrOp::Branch(end_label));
+
+    ctx.emit(IrOp::Label(negative));
+    let magnitude = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::Neg64(magnitude, val));
+    let fmag = emit_uint64_to_float(ctx, magnitude);
+    let negated = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FNeg(negated, fmag));
+    ctx.emit(IrOp::Copy(dst, negated));
+    ctx.emit(IrOp::Label(end_label));
+    dst
+}
+
+/// Truncate a non-negative `float` to a 64-bit integer read as unsigned.
+///
+/// `hi = trunc(v * 2^-32)` and `lo = trunc(v - hi * 2^32)`.  The split is
+/// exact for every float: writing `v = m * 2^e` with `m` under 2^24, `hi`
+/// is either `m << (e - 32)` or `m >> (32 - e)`, so it needs no more
+/// significant bits than `m` does and converting it back introduces no
+/// error; the remainder is then what is left of `m`, which is exact for
+/// the same reason.
+fn emit_float_to_uint64(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let inv_two32 = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::LoadImm(
+        inv_two32,
+        i64::from(f32::to_bits(1.0 / 4294967296.0)),
+    ));
+    let quotient = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FMul(quotient, val, inv_two32));
+    let hi = emit_float_to_uint(ctx, quotient);
+
+    let fhi = emit_uint_to_float(ctx, hi);
+    let two32 = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::LoadImm(two32, i64::from(f32::to_bits(4294967296.0))));
+    let whole = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FMul(whole, fhi, two32));
+    let remainder = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FSub(remainder, val, whole));
+    let lo = emit_float_to_uint(ctx, remainder);
+
+    let lo_pair = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::IntToLongLong(lo_pair, lo));
+    let hi_pair = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::IntToLongLong(hi_pair, hi));
+    let thirty_two = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(thirty_two, 32));
+    let hi_placed = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::Shl64(hi_placed, hi_pair, thirty_two));
+    let dst = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::BitOr64(dst, hi_placed, lo_pair));
+    dst
+}
+
+/// Truncate a `float` to a 64-bit integer read as signed.
+fn emit_float_to_int64(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let dst = ctx.alloc_vreg_pair();
+    let negative = ctx.alloc_label();
+    let end_label = ctx.alloc_label();
+
+    lower_compare_scalar_to_zero(ctx, val);
+    ctx.emit(IrOp::BranchCond(Cond::Lt, negative));
+    let positive = emit_float_to_uint64(ctx, val);
+    ctx.emit(IrOp::Copy64(dst, positive));
+    ctx.emit(IrOp::Branch(end_label));
+
+    ctx.emit(IrOp::Label(negative));
+    let magnitude = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FNeg(magnitude, val));
+    let umag = emit_float_to_uint64(ctx, magnitude);
+    let negated = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::Neg64(negated, umag));
+    ctx.emit(IrOp::Copy64(dst, negated));
+    ctx.emit(IrOp::Label(end_label));
+    dst
+}
+
 fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty: &Type) -> VReg {
     // An integer reaching a float destination converts by the source's
     // signedness, which only the expression can supply.
-    if dst_ty.is_float() && !ctx.is_float_vreg(val) && !ctx.is_64bit_vreg(val) {
+    if dst_ty.is_float() && !ctx.is_float_vreg(val) {
         return emit_int_to_float_for(ctx, val, src_expr);
     }
     let dst_is_64 = ty_is_long_long(dst_ty, ctx);
     let val_is_64 = ctx.is_64bit_vreg(val);
+    // A float reaching a 64-bit destination needs the whole conversion,
+    // not a 32-bit truncate saturated into the signed word range and then
+    // widened.
+    if dst_is_64 && !val_is_64 && ctx.is_float_vreg(val) {
+        return if ty_is_unsigned(dst_ty, ctx) {
+            emit_float_to_uint64(ctx, val)
+        } else {
+            emit_float_to_int64(ctx, val)
+        };
+    }
     let val = if dst_is_64 && !val_is_64 {
         widen_to_64(ctx, val, src_expr)
     } else if !dst_is_64 && val_is_64 {
@@ -11353,6 +11517,12 @@ fn coerce_vreg(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
         ctx.emit(IrOp::FloatToInt(int_val, val));
         narrow_int_to_dst(ctx, int_val, dst_ty)
     } else if !src_is_float && dst_is_float {
+        if ctx.is_64bit_vreg(val) {
+            // No source expression here to read the signedness from;
+            // every caller that has one goes through
+            // `coerce_scalar_to_type` instead.
+            return emit_int64_to_float(ctx, val);
+        }
         let dst = ctx.alloc_vreg_float();
         ctx.emit(IrOp::IntToFloat(dst, val));
         dst
