@@ -4607,7 +4607,10 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     }
                 }
             }
-            let dst = if is_float {
+            // `!x` is an int whatever x is (C99 6.5.3.3p5).  Giving it a
+            // float vreg because the operand had one left the 0 or 1 to
+            // be read back through TRUNC, which turned `!0.0f` into 0.
+            let dst = if is_float && !matches!(op, UnaryOp::LogNot) {
                 ctx.alloc_vreg_float()
             } else {
                 ctx.alloc_vreg()
@@ -4623,12 +4626,14 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 UnaryOp::BitNot => ctx.emit(IrOp::BitNot(dst, src)),
                 UnaryOp::LogNot => {
                     // Logical not: dst = (src == 0) ? 1 : 0
-                    // Implemented as: compare src with 0, branch on EQ
+                    // The zero test follows the operand's kind: a float
+                    // compared as a fixed-point word calls -0.0f nonzero,
+                    // where C has it equal to zero.
                     let zero = ctx.alloc_vreg();
                     ctx.emit(IrOp::LoadImm(zero, 0));
                     let one = ctx.alloc_vreg();
                     ctx.emit(IrOp::LoadImm(one, 1));
-                    ctx.emit(IrOp::Cmp(src, zero));
+                    lower_compare_scalar_to_zero(ctx, src);
                     let lbl_true = ctx.alloc_label();
                     let lbl_end = ctx.alloc_label();
                     ctx.emit(IrOp::BranchCond(Cond::Eq, lbl_true));

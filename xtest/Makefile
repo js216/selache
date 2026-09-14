@@ -50,6 +50,15 @@ CFLAGS_HOST   := -m32 -funsigned-char -std=c99 -w -O0
 # startup reaches main; -NoFillBlock emits explicit zero bytes.
 CCES_ELFLOADER_FLAGS := -proc ADSP-21569 -b UARTHOST -f ASCII -Width 8 -NoFillBlock
 
+# cc21k calls __floatdisf and __fixsfdi for the conversions between a
+# 64-bit integer and a float that selcc lowers inline, and they are not
+# in libsel.  The draft lane links -no-std-lib, so without this the
+# vendor side of the comparison does not link at all for such a case.
+# libcc.dlb is the compiler's own runtime, not its C library, which is
+# where those two live.  An archive resolves on demand and libsel comes
+# first, so only the helpers that are still missing are taken from it.
+CCES_RTL ?= $(dir $(CC21K))SHARC/lib/21569_rev_any/libcc.dlb
+
 BUILD := build
 V     ?= 0
 Q     := $(if $(filter 0,$(V)),@,)
@@ -242,7 +251,7 @@ $(BUILD)/drafts/cces/%.ldr: draft_cases/%.c $(CCES_ARCHIVE) | $(BUILD)/drafts/cc
 	$(Q)$(CC21K) $(CFLAGS_TARGET) -c -o $(BUILD)/drafts/cces/$*.doj $< > /dev/null
 	$(Q)$(CC21K) -proc ADSP-21569 -si-revision any -no-mem -no-std-lib \
 	    -T $(LIBSEL_LDF) -o $(BUILD)/drafts/cces/$*.dxe \
-	    $(BUILD)/drafts/cces/$*.doj $(CCES_ARCHIVE) > /dev/null
+	    $(BUILD)/drafts/cces/$*.doj $(CCES_ARCHIVE) $(CCES_RTL) > /dev/null
 	$(Q)$(ELFLOADER) $(CCES_ELFLOADER_FLAGS) \
 	    $(BUILD)/drafts/cces/$*.dxe -o $@ > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
