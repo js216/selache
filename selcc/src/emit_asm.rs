@@ -6119,6 +6119,29 @@ fn eliminate_fallthrough_frame_reload(
             {
                 return None;
             }
+            // Past the user instruction the two registers carry each
+            // other's values, so any later reader in the same
+            // straight-line run takes the wrong one.  The allocator's own
+            // flush sits exactly there: a `switch` on a `long long`
+            // spills the controlling value right after the compare, and
+            // the rotation turned that store into one that wrote the case
+            // label into the switch value's slot.  Every case after the
+            // first then compared against it.
+            let mut idx = load_idx + 2;
+            while idx < instrs.len() {
+                if branch_targets.contains(&idx) || is_control_boundary(&instrs[idx].instr) {
+                    break;
+                }
+                let srcs = source_regs(&instrs[idx].instr);
+                if srcs.contains(&stored_reg) || srcs.contains(&load_reg) {
+                    return None;
+                }
+                let dsts = dest_regs(&instrs[idx].instr);
+                if dsts.contains(&stored_reg) && dsts.contains(&load_reg) {
+                    break;
+                }
+                idx += 1;
+            }
             swap_sources(&instrs[load_idx + 1], stored_reg, load_reg)
                 .map(|swapped| (clobber_idx, load_idx + 1, swapped))
         });

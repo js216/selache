@@ -1,9 +1,16 @@
-/* A `switch` on a 64-bit value compares only its low word.
+// SPDX-License-Identifier: MIT
+// cctest_switch_long_long.c --- a switch on a 64-bit value
+// Copyright (c) 2026 Jakob Kastelic
 
-   Every case label whose low half matches is taken, so 2^32 lands on
-   `case 0:`.  Run this by hand: it returns 0x13 -- input index 3,
-   4294967296LL, which should reach `case 4` and reaches `case 1`
-   instead.  See known_bugs/README.md. */
+/* @expect 0x0 */
+
+/* A `switch` on a 64-bit value compared only its low word, so every
+   case label whose low half matched was taken: 2^32 landed on
+   `case 0:`.  The controlling expression is compared over both words
+   now.
+
+   The 2^32 and -2^32 labels are the ones that matter: they differ from
+   `case 0` and `case 1` only above the low word. */
 
 static volatile long long v;
 

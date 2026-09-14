@@ -8123,12 +8123,16 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     for (i, val) in labels_info.iter().enumerate() {
         if let Some(val_expr) = val {
             let case_vreg = lower_expr(ctx, val_expr)?;
-            // A `switch` on a 64-bit value compares only the low word
-            // here, so `case 0:` catches 2^32.  The fix is one line --
-            // `Cmp64` against a widened label -- and it exposes a
-            // spill-slot collision in the register allocator, so it is
-            // not in yet.  See xtest/known_bugs/README.md.
-            ctx.emit(IrOp::Cmp(switch_val, case_vreg));
+            if ctx.is_64bit_vreg(switch_val) {
+                let case_pair = if ctx.is_64bit_vreg(case_vreg) {
+                    case_vreg
+                } else {
+                    widen_to_64(ctx, case_vreg, val_expr)
+                };
+                ctx.emit(IrOp::Cmp64(switch_val, case_pair));
+            } else {
+                ctx.emit(IrOp::Cmp(switch_val, case_vreg));
+            }
             ctx.emit(IrOp::BranchCond(Cond::Eq, ir_labels[i]));
         }
     }
