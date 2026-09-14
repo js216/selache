@@ -77,10 +77,26 @@ initializer that selcc cannot resolve".
 
 An interior label is a root plus a byte offset, and selcc carries that
 offset unsigned all the way from `resolve_static_lvalue` to the label
-name -- `.addrof_arr_b<n>` cannot say "four bytes before arr".  The
-assembler and the linker would take it: a `.SET` value parses `sym - N`
-and the relocation addend is signed.  It is the initializer path that
-refuses, rather than planting a label that means something else.
+name -- `.addrof_arr_b<n>` cannot say "four bytes before arr".  It is
+the initializer path that refuses, rather than planting a label that
+means something else.
+
+The way out is not the one written here before.  `.SET name, arr - 4`
+is refused by easm21k -- and so is `.SET name, arr + 4`, so it is
+symbol arithmetic in a `.SET` it will not take at all, not the sign --
+though selas accepts both.  Emitting that would give selcc an output
+only its own assembler could read.
+
+`.VAR p = arr - 4;` is taken by both, measured 2026-09-14, and so is
+`arr + 8`; the three objects for `arr`, `arr - 4` and `arr + 8` are
+distinct under each assembler, so the displacement survives rather than
+being dropped.  That is the form to emit, and it needs no interior
+label: the offset is carried in the initializer expression itself.  The
+remaining work is to let `resolve_static_lvalue` return a signed offset
+-- `Expr::Index` refuses a negative index outright today -- and to route
+an out-of-object displacement to a `.VAR root - N` initializer instead
+of the `InteriorReq` path, which can only name a word inside the
+object.
 
 C99 6.5.6p8 makes an address before the start of an object undefined,
 so nothing correct depends on it; measured 2026-09-12 alongside the
