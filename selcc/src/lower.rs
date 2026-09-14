@@ -2208,9 +2208,9 @@ fn lower_return_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     }
     if val_is_64 && !ret_is_64 {
         let tmp = narrow_or_convert_from_64(ctx, val, expr, &ret_ty);
-        return Ok(coerce_vreg(ctx, tmp, &ret_ty));
+        return Ok(coerce_vreg_for(ctx, tmp, expr, &ret_ty));
     }
-    Ok(coerce_vreg(ctx, val, &ret_ty))
+    Ok(coerce_vreg_for(ctx, val, expr, &ret_ty))
 }
 
 fn lower_discarded_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<()> {
@@ -5741,7 +5741,7 @@ fn lower_complex_accessor_call(
 
     if is_real {
         let val = lower_expr(ctx, arg)?;
-        Ok(Some(coerce_vreg(ctx, val, &Type::Double)))
+        Ok(Some(coerce_vreg_for(ctx, val, arg, &Type::Double)))
     } else {
         let zero = ctx.alloc_vreg_float();
         ctx.emit(IrOp::LoadImm(zero, 0));
@@ -10561,7 +10561,7 @@ fn lower_ternary_arm(
         val
     };
     Ok(if let Some(ty) = result_ty {
-        coerce_vreg(ctx, val, ty)
+        coerce_vreg_for(ctx, val, expr, ty)
     } else {
         val
     })
@@ -11221,7 +11221,7 @@ fn lower_call_args_with_params(
         } else {
             let val = lower_expr(ctx, arg)?;
             let val = if let Some(param_ty) = param_ty {
-                coerce_call_arg_to_param(ctx, val, param_ty)
+                coerce_call_arg_to_param(ctx, val, arg, param_ty)
             } else {
                 val
             };
@@ -11231,16 +11231,24 @@ fn lower_call_args_with_params(
     Ok(arg_vregs)
 }
 
-fn coerce_call_arg_to_param(ctx: &mut LowerCtx, val: VReg, param_ty: &Type) -> VReg {
+fn coerce_call_arg_to_param(
+    ctx: &mut LowerCtx,
+    val: VReg,
+    arg: &Expr,
+    param_ty: &Type,
+) -> VReg {
     let param_is_64 = ty_is_long_long(param_ty, ctx);
     let val_is_64 = ctx.is_64bit_vreg(val);
 
+    // The conversion a call performs on an argument is the parameter's,
+    // and for a float parameter it has to read the argument's
+    // signedness.  Inlining the callee hid this: the inliner
+    // substitutes the argument expression, which converts correctly, so
+    // only a call that survives to a real call showed it.
+    if param_ty.is_float() && !ctx.is_float_vreg(val) {
+        return emit_int_to_float_for(ctx, val, arg);
+    }
     if val_is_64 && !param_is_64 {
-        if param_ty.is_float() {
-            // No source expression here; the signed reading is what an
-            // unqualified 64-bit integer means.
-            return emit_int64_to_float(ctx, val);
-        }
         let tmp = ctx.alloc_vreg();
         ctx.emit(IrOp::LongLongToInt(tmp, val));
         coerce_vreg(ctx, tmp, param_ty)
@@ -11552,6 +11560,17 @@ fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty:
 /// Insert an implicit float-to-int or int-to-float conversion if the source
 /// vreg type does not match the destination type, and truncate to the
 /// destination width for narrow integer destinations (char, short).
+/// `coerce_vreg` with the source expression in hand.  An integer
+/// reaching a float converts by the *source's* signedness, which only
+/// the expression carries: `coerce_vreg` alone has to assume signed, and
+/// on a 32-bit value with its top bit set that is a different number.
+fn coerce_vreg_for(ctx: &mut LowerCtx, val: VReg, src: &Expr, dst_ty: &Type) -> VReg {
+    if dst_ty.is_float() && !ctx.is_float_vreg(val) {
+        return emit_int_to_float_for(ctx, val, src);
+    }
+    coerce_vreg(ctx, val, dst_ty)
+}
+
 fn coerce_vreg(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
     // C99 6.3.1.2: any scalar conversion to _Bool yields 0 or 1.
     // Without this, `_Bool b = 42;` would store the raw 42 byte and a
