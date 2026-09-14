@@ -2549,6 +2549,31 @@ fn flatten_const_aggregate_bytes(
                 v[idx] = word;
                 return Ok(());
             }
+            // A float leaf is a bit pattern, and `eval_const_expr_i64`
+            // only knows integers -- it refuses `1.5f`.  A float member
+            // that lands on a word boundary never gets here: the
+            // word-at-a-time path converts it through `eval_init_word`.
+            // `#pragma pack` inside an array of such structs puts the
+            // member off a boundary, which is what routes it to the byte
+            // packer.
+            if stripped.is_float() {
+                if let Some(f) = eval_const_float(scalar) {
+                    if nbytes != 4 {
+                        return Err(Error::Compile {
+                            msg: format!(
+                                "field {field}: a float is four bytes, not {nbytes}, at offset {byte_off}"
+                            ),
+                        });
+                    }
+                    return place_const_int_bytes(
+                        v,
+                        field,
+                        byte_off,
+                        4,
+                        u64::from((f as f32).to_bits()),
+                    );
+                }
+            }
             let n = eval_const_expr_i64(scalar).ok_or_else(|| Error::Compile {
                 msg: format!("field {field}: nested aggregate leaf is not constant"),
             })? as u64;

@@ -123,6 +123,26 @@ static void transparent_crc(unsigned long long val, const char *vname, int flag)
       crc32_byte((unsigned char)((val >> (i * 8)) & 0xFFULL));
 }
 
+/* csmith emits this instead of transparent_crc for a checksummed
+   global whose type is not an integer -- a float global, where the
+   value-converting form would be a float-to-uint64 conversion that is
+   undefined for a negative or out-of-range value.  Hashing the object
+   representation is defined for every value.  csmith's own declaration
+   takes char *; `const volatile void *` takes the `&g_n` it passes
+   without the qualifier-dropping conversion that would be a
+   constraint violation -- cc21k rejects it outright, and the global
+   csmith hashes here is often volatile. */
+static void transparent_crc_bytes(const volatile void *ptr, int nbytes,
+                                  const char *vname, int flag)
+{
+   const volatile unsigned char *p = (const volatile unsigned char *)ptr;
+   int i;
+   (void)vname;
+   (void)flag;
+   for (i = 0; i < nbytes; i++)
+      crc32_byte(p[i]);
+}
+
 static void platform_main_begin(void) {}
 """
 
