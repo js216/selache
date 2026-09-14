@@ -1,0 +1,103 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0
+# optcheck.sh -- run a program with the optimiser and against it
+# Copyright (c) 2026 Jakob Kastelic
+#
+# usage: optcheck.sh <dir-of-cases> [what]
+#    eg: optcheck.sh cases
+#        optcheck.sh draft_cases ir
+#        optcheck.sh draft_cases fallthrough_frame_reload
+#
+#    what: peepholes (default) | ir | all | the name of a single pass
+#
+# The oracle is the compiler against itself: the same source built with
+# a pass withheld and with it running has to compute the same answer.
+# That needs no host and no expected value, so it judges programs a host
+# cannot -- a float division, an int-to-float conversion past 24
+# significant bits -- and naming one pass says which one directly.
+#
+# Three layers can be withheld.  `SELCC_SKIP_PASSES` covers the AST
+# optimizer and `SELCC_SKIP_IR_PASSES` the IR one, both of which already
+# existed for `pass_bisect.sh` and `ir_bisect.sh`; those bisect a case
+# already known to be wrong, which is the other half of the job.
+# `SELCC_SKIP_PEEPHOLE` covers the post-regalloc peepholes and was added
+# for this, after two bugs in one of them.
+#
+# Only cases whose two builds differ are worth running; a case the pass
+# leaves alone proves nothing and is counted apart.
+set -u
+
+SRC=${1:?usage: optcheck.sh <dir-of-cases> [what]}
+WHAT=${2:-peepholes}
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+
+IR_PASSES=canonicalize_frame_indirect_accesses,constant_fold,cse_constant_loads,cse_pure_computations,dead_code_eliminate,detect_hardware_loops,elide_noop_hardware_loops,forward_stack_loads,propagate_copies,remove_unreferenced_labels,strength_reduce_constant_udivmod,strength_reduce_nonnegative_divisions
+
+skip_ir=
+skip_peep=
+case "$WHAT" in
+   peepholes) skip_peep=all ;;
+   ir)        skip_ir=$IR_PASSES ;;
+   all)       skip_ir=$IR_PASSES; skip_peep=all ;;
+   *)
+      # A single name: an IR pass if selcc knows it as one, else a
+      # peephole.  selcc reports an unknown IR name on stderr, which is
+      # what tells the two apart.
+      if [ -z "${IR_PASSES##*"$WHAT"*}" ]; then
+         skip_ir=$WHAT
+      else
+         skip_peep=$WHAT
+      fi
+      ;;
+esac
+
+# `cases` is what `make sel` builds and `draft_cases` what `make
+# drafts-sel` builds; anything else has no rule, so say so rather than
+# quietly building the wrong directory.
+case "$SRC" in
+   cases|./cases)             TARGET=sel;        OUT=build/sel ;;
+   draft_cases|./draft_cases) TARGET=drafts-sel; OUT=build/drafts/sel ;;
+   *) echo "optcheck: only cases/ and draft_cases/ have build rules" >&2
+      exit 2 ;;
+esac
+
+[ -d "$SRC" ] || { echo "optcheck: no such directory: $SRC" >&2; exit 2; }
+n=$(ls "$SRC"/*.c 2>/dev/null | wc -l)
+[ "$n" -gt 0 ] || { echo "optcheck: no cases in $SRC" >&2; exit 2; }
+echo "optcheck: $n cases in $SRC, withholding $WHAT"
+
+build() {
+   rm -rf "$OUT"
+   env ${2:+SELCC_SKIP_IR_PASSES="$2"} ${3:+SELCC_SKIP_PEEPHOLE="$3"} \
+      make "$TARGET" SEL_PROC=ADSP-21565 BAUD_DIV=928 -j8 >/dev/null 2>&1
+   mkdir -p "$1"
+   cp "$OUT"/*.0x*.ldr "$1"/ 2>/dev/null
+}
+
+build "$W/with" "" ""
+build "$W/without" "$skip_ir" "$skip_peep"
+
+for lane in with without; do
+   BOARD_BIN=${BOARD_BIN:-/tmp} bash sweep.sh "$W/$lane" 120 "$W/$lane.log" \
+      >/dev/null 2>&1
+done
+
+same=0; ident=0; differ=0
+for f in "$W"/with/*.ldr; do
+   case=$(basename "$f" | sed 's/\.0x.*//')
+   if cmp -s "$f" "$W/without/$(basename "$f")"; then
+      ident=$((ident + 1))
+      continue
+   fi
+   a=$(grep -E " $case " "$W/with.log.raw"    2>/dev/null | head -1 | grep -oE "got=0x[0-9a-f]+")
+   b=$(grep -E " $case " "$W/without.log.raw" 2>/dev/null | head -1 | grep -oE "got=0x[0-9a-f]+")
+   if [ "$a" = "$b" ]; then
+      same=$((same + 1))
+   else
+      differ=$((differ + 1))
+      printf '  DIFFER %s  with=%s without=%s\n' "$case" "${a:-0}" "${b:-0}"
+   fi
+done
+echo "agree=$same  identical-code=$ident  differ=$differ"
+[ "$differ" -eq 0 ]
