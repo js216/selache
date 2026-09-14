@@ -11299,41 +11299,34 @@ fn emit_int_to_float_for(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
 
 /// Convert a 32-bit integer to `float` reading it as unsigned.  The
 /// machine's FLOAT instruction reads its operand as signed, so anything
-/// from 2^31 up converts to a negative number.  Above that point the
-/// value is halved with its low bit made sticky, converted, and doubled:
-/// the sticky bit keeps the rounding the same as a full 32-bit
-/// conversion would give, and the doubling is exact.
+/// from 2^31 up converts to a negative number; adding 2^32 back puts it
+/// where it belongs, and that addition is what rounds the result.
+///
+/// The halve-with-a-sticky-bit sequence this replaced was a unit out:
+/// it assumed FLOAT rounds to nearest, and on this part FLOAT truncates
+/// (see xtest/known_bugs/README.md), so 0xFFFFFFFF came back
+/// 4294967040.0f where both hosts and cc21k give 4294967296.0f.  cc21k
+/// converts and corrects the same way this does.
 fn emit_uint_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
     let dst = ctx.alloc_vreg_float();
     let big_label = ctx.alloc_label();
     let end_label = ctx.alloc_label();
 
+    let signed = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::IntToFloat(signed, val));
+
     lower_compare_scalar_to_zero(ctx, val);
     ctx.emit(IrOp::BranchCond(Cond::Lt, big_label));
 
-    let small = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::IntToFloat(small, val));
-    ctx.emit(IrOp::Copy(dst, small));
+    ctx.emit(IrOp::Copy(dst, signed));
     ctx.emit(IrOp::Branch(end_label));
 
     ctx.emit(IrOp::Label(big_label));
-    let one = ctx.alloc_vreg();
-    ctx.emit(IrOp::LoadImm(one, 1));
-    let neg_one = ctx.alloc_vreg();
-    ctx.emit(IrOp::Neg(neg_one, one));
-    let half = ctx.alloc_vreg();
-    ctx.emit(IrOp::Lshr(half, val, neg_one));
-    let sticky = ctx.alloc_vreg();
-    ctx.emit(IrOp::BitAnd(sticky, val, one));
-    let rounded = ctx.alloc_vreg();
-    ctx.emit(IrOp::BitOr(rounded, half, sticky));
-    let as_float = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::IntToFloat(as_float, rounded));
-    let two = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::LoadImm(two, f32::to_bits(2.0) as i64));
-    let doubled = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::FMul(doubled, as_float, two));
-    ctx.emit(IrOp::Copy(dst, doubled));
+    let two32 = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::LoadImm(two32, i64::from(f32::to_bits(4294967296.0))));
+    let corrected = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FAdd(corrected, signed, two32));
+    ctx.emit(IrOp::Copy(dst, corrected));
     ctx.emit(IrOp::Label(end_label));
     dst
 }
