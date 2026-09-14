@@ -2002,7 +2002,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         let val = lower_expr(ctx, init_expr)?;
                         // Widen 32-bit value to 64-bit if needed.
                         let val = if !ctx.is_64bit_vreg(val) {
-                            widen_to_64(ctx, val, init_expr)
+                            widen_or_convert_to_64(ctx, val, init_expr, ty)
                         } else {
                             val
                         };
@@ -2204,7 +2204,7 @@ fn lower_return_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     let val_is_64 = ctx.is_64bit_vreg(val);
 
     if !val_is_64 && ret_is_64 {
-        return Ok(widen_to_64(ctx, val, expr));
+        return Ok(widen_or_convert_to_64(ctx, val, expr, &ret_ty));
     }
     if val_is_64 && !ret_is_64 {
         let tmp = ctx.alloc_vreg();
@@ -6127,7 +6127,28 @@ fn lower_comparison(
 /// Widen a 32-bit vreg to a 64-bit register pair, using sign or zero extension
 /// based on the expression type.
 fn widen_to_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
+    if ctx.is_float_vreg(val) {
+        // A float's bits are not the integer, so it converts rather than
+        // widens.  There is no destination type here to read the
+        // signedness from; `widen_or_convert_to_64` has one and every
+        // caller that does uses it instead.
+        return emit_float_to_int64(ctx, val);
+    }
     widen_to_64_with_signedness(ctx, val, is_unsigned_expr(expr, ctx))
+}
+
+/// Bring a 32-bit value to a 64-bit pair for a destination of `dst_ty`.
+/// A float converts, reading the destination's signedness; anything else
+/// widens by the source expression's.
+fn widen_or_convert_to_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr, dst_ty: &Type) -> VReg {
+    if ctx.is_float_vreg(val) {
+        return if ty_is_unsigned(dst_ty, ctx) {
+            emit_float_to_uint64(ctx, val)
+        } else {
+            emit_float_to_int64(ctx, val)
+        };
+    }
+    widen_to_64(ctx, val, expr)
 }
 
 fn widen_to_64_with_signedness(ctx: &mut LowerCtx, val: VReg, unsigned: bool) -> VReg {
@@ -9762,7 +9783,7 @@ fn lower_subword_aggregate_init(
             };
             let val = lower_expr(ctx, scalar)?;
             let val = if ty_is_long_long(&resolved, ctx) && !ctx.is_64bit_vreg(val) {
-                widen_to_64(ctx, val, scalar)
+                widen_or_convert_to_64(ctx, val, scalar, &resolved)
             } else {
                 val
             };
@@ -9975,7 +9996,7 @@ fn lower_struct_init(
         }
         let val = lower_expr(ctx, inner)?;
         let val = if ty_is_long_long(fty, ctx) && !ctx.is_64bit_vreg(val) {
-            widen_to_64(ctx, val, inner)
+            widen_or_convert_to_64(ctx, val, inner, fty)
         } else {
             val
         };
@@ -10262,7 +10283,7 @@ fn lower_designator_or_scalar(
             let inner = strip_designator(value);
             let val = lower_expr(ctx, inner)?;
             let val = if ty_is_long_long(target_ty, ctx) && !ctx.is_64bit_vreg(val) {
-                widen_to_64(ctx, val, inner)
+                widen_or_convert_to_64(ctx, val, inner, target_ty)
             } else {
                 val
             };
