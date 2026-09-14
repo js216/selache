@@ -88,44 +88,25 @@ impl VisaEncoded {
     }
 }
 
-/// Translate a normal 48-bit ISA universal-register code into the compact
-/// SW/VISA 7-bit ureg field. The 32-bit forms use a different numbering
-/// for system registers; copying the ISA value directly makes
-/// `ASTATx` stores/restores hit `MODE2` on hardware.
+/// The compact SW/VISA ureg field holds the same code the 48-bit ISA
+/// form does.
+///
+/// This used to translate, because the ISA table it translated *from*
+/// was wrong: PC sat at 0x62, MODE1 at 0x70, and the shifts here put
+/// them back where easm21k has them, 0x63 and 0x72.  e121d8f corrected
+/// the ISA table and left this one, so the shift applied twice and a
+/// compressed `MODE1 = imm` wrote FLAGS, `FLAGS` wrote STKYx and
+/// `ASTATx` wrote STKYy.  Nothing emits a system-register load -- the
+/// only sysreg assignment in libsel is `LCNTR = Rn, DO ... UNTIL LCE`,
+/// which is a loop, not this -- so no object changed either time.
+///
+/// Codes above 0x7F do not exist: the field is seven bits.
 fn visa_ureg_code(ureg: u16) -> Option<u16> {
-    let mapped = match ureg {
-        // R/I/M/L/B/S registers keep their ISA numbering.
-        0x00..=0x5F => ureg,
-        // Group 6 system registers. The compact map removes/reserves
-        // several gaps and shifts PC onward by one slot.
-        0x60 => 0x60, // FADDR
-        0x61 => 0x61, // DADDR
-        0x62 => 0x63, // PC
-        0x63 => 0x64, // PCSTK
-        0x64 => 0x65, // PCSTKP
-        0x65 => 0x66, // LADDR
-        0x66 => 0x67, // CURLCNTR
-        0x67 => 0x68, // LCNTR
-        0x68 => 0x69, // EMUCLK
-        0x69 => 0x6A, // EMUCLK2
-        0x6C => 0x6B, // PX
-        0x6D => 0x6C, // PX1
-        0x6E => 0x6D, // PX2
-        // Group 7 system registers in the SW/VISA 32-bit encoding.
-        0x70 => 0x72, // MODE1
-        0x71 => 0x74, // MODE2
-        0x72 => 0x75, // FLAGS
-        0x73 => 0x76, // ASTATx
-        0x74 => 0x77, // ASTATy
-        0x75 => 0x78, // STKYx
-        0x76 => 0x79, // STKYy
-        0x78 => 0x7A, // IRPTL
-        0x79 => 0x7B, // IMASK
-        0x7A => 0x7C, // IMASKP
-        0x7D => 0x7D, // MODE1STK
-        _ => return None,
-    };
-    Some(mapped)
+    if ureg <= 0x7F {
+        Some(ureg)
+    } else {
+        None
+    }
 }
 
 /// Attempt VISA compression of an instruction.
@@ -859,11 +840,16 @@ mod tests {
     }
 
     #[test]
-    fn system_uregs_use_swc_numbering() {
-        assert_eq!(visa_ureg_code(0x62), Some(0x63)); // PC
-        assert_eq!(visa_ureg_code(0x70), Some(0x72)); // MODE1
-        assert_eq!(visa_ureg_code(0x71), Some(0x74)); // MODE2
-        assert_eq!(visa_ureg_code(0x73), Some(0x76)); // ASTATx
+    fn system_uregs_keep_their_code() {
+        // The compact field holds the same code the 48-bit form does.
+        // This used to assert the translation, with the arguments in the
+        // numbering e121d8f corrected: 0x62 was PC and 0x73 ASTATx, and
+        // the right-hand side is where easm21k actually has them.
+        assert_eq!(visa_ureg_code(0x63), Some(0x63)); // PC
+        assert_eq!(visa_ureg_code(0x72), Some(0x72)); // MODE1
+        assert_eq!(visa_ureg_code(0x74), Some(0x74)); // MODE2
+        assert_eq!(visa_ureg_code(0x76), Some(0x76)); // ASTATx
+        assert_eq!(visa_ureg_code(0x80), None); // seven bits only
     }
 
     #[test]
@@ -871,7 +857,7 @@ mod tests {
         let instr = Instruction::UregDagMove {
             pm: false,
             write: true,
-            ureg: 0x73,
+            ureg: 0x76,
             i_reg: 6,
             m_reg: 5,
             cond: 31,
@@ -892,7 +878,7 @@ mod tests {
             i_reg: 6,
             write: true,
             lw: false,
-            ureg: 0x73,
+            ureg: 0x76,
             offset: -1,
         };
         let isa = encode_isa(&instr);
