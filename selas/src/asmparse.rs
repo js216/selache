@@ -3212,39 +3212,26 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
         // Check for universal register transfer: "ureg1 = ureg2"
         if let Some(dst) = ureg_code(lhs) {
             if let Some(src) = ureg_code(rhs) {
-                // Both sides are uregs — this is a register transfer
-                // Avoid matching compute ops like R0 = R1 (which is PASS)
-                // Only use UregTransfer when at least one side is NOT a dreg (R/F)
-                let lhs_is_dreg = (lhs.starts_with('R') || lhs.starts_with('F'))
-                    && lhs[1..].chars().all(|c| c.is_ascii_digit())
-                    && dst <= 15;
-                let rhs_is_dreg = (rhs.starts_with('R') || rhs.starts_with('F'))
-                    && rhs[1..].chars().all(|c| c.is_ascii_digit())
-                    && src <= 15;
-                if !lhs_is_dreg || !rhs_is_dreg {
-                    return Ok(Instruction::UregTransfer {
-                        src_ureg: src,
-                        dst_ureg: dst,
-                        cond: 31,
-                        compute: None,
-                    });
-                }
-                // Both dregs: "R4 = R0" is shorthand for "R4 = PASS R0"
-                let is_float = lhs.starts_with('F');
-                let op = if is_float {
-                    ComputeOp::Falu(FaluOp::Pass {
-                        rn: dst & 0xF,
-                        rx: src & 0xF,
-                    })
-                } else {
-                    ComputeOp::Alu(AluOp::Pass {
-                        rn: dst & 0xF,
-                        rx: src & 0xF,
-                    })
-                };
-                return Ok(Instruction::Compute {
+                // Both sides are uregs — a register transfer, whichever
+                // files they belong to.  `R4 = R0` was treated as
+                // shorthand for `R4 = PASS R0`, but those are different
+                // instructions: PASS is a compute and writes AZ/AN, a
+                // transfer leaves ASTAT alone.  easm21k encodes both
+                // `R4 = R0` and `F4 = F0` as the transfer
+                // 0x703e02000000, and spells the compute out when the
+                // flags are what is wanted.
+                //
+                // libsel's runtime.s carries the scar.  Its divide
+                // helpers set their defaults *before* the trial
+                // subtract, with a comment saying the moves clear AC and
+                // so must not fall between the subtract and the `IF AC`
+                // that reads it.  They cleared AC because they were
+                // computes.
+                return Ok(Instruction::UregTransfer {
+                    src_ureg: src,
+                    dst_ureg: dst,
                     cond: 31,
-                    compute: op,
+                    compute: None,
                 });
             }
         }

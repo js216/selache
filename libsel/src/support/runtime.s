@@ -124,10 +124,18 @@ __divrem_u32.:
 
 .u32_big_divisor:
       // R8 >= 0x80000000: quotient is 0 iff R4 < R8, else 1.
-      // Set up the defaults BEFORE the trial subtract: a `Rn = 0` load and
-      // any non-arithmetic op clears AC, so the AC-setting `R4 - R8` must be
-      // the instruction immediately preceding the `IF AC` tests (otherwise
-      // AC reads back 0 and the dividend>=divisor case wrongly returns q=0).
+      // The defaults are set BEFORE the trial subtract so that the
+      // AC-setting `R4 - R8` is the last instruction before the `IF AC`
+      // tests that read it.
+      //
+      // This used to say the moves themselves clear AC.  They did:
+      // selas assembled `R1 = R4` as `R1 = PASS R4`, a compute, which
+      // writes AZ/AN.  It is a register transfer now and leaves ASTAT
+      // alone, so the ordering is no longer load-bearing for that
+      // reason -- whether `R0 = 0` touches AC is a question about the
+      // silicon that has not been established here.  Keeping the
+      // subtract adjacent to its test costs nothing and needs no
+      // answer.
       R1 = R4;                         // default: remainder = dividend
       R0 = 0;                          // default: quotient = 0
       R3 = R4 - R8;                    // AC = 1 when R4 >= R8 (no borrow)
