@@ -1088,7 +1088,8 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
     let call = text.starts_with("CALL");
     let rest = text[4..].trim();
 
-    // Indirect branch via register pair: JUMP (Mm,In) or JUMP (Mm, In) (DB)
+    // Indirect branch via register pair: JUMP (Mm,In) or JUMP (Mm, In) (DB),
+    // optionally with an ELSE compute that runs when the condition is false.
     if rest.starts_with('(') && !rest.starts_with("(PC") {
         if let Some(close) = rest.find(')') {
             let inner = rest[1..close].trim();
@@ -1104,7 +1105,16 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                 if let (Some(m_code), Some(i_code)) = (ureg_code(m_str), ureg_code(i_str)) {
                     // Check for (DB) after the closing paren
                     let after = rest[close + 1..].trim();
-                    let delayed = after.starts_with("(DB)");
+                    let (db_part, else_text) = split_top_level_comma(after);
+                    let delayed = db_part.trim().starts_with("(DB)");
+                    let compute = match else_text {
+                        Some(t) => {
+                            let t = t.trim();
+                            let t = t.strip_prefix("ELSE ").unwrap_or(t).trim();
+                            Some(parse_compute_op(t, line)?)
+                        }
+                        None => None,
+                    };
                     return Ok((
                         Instruction::IndirectBranch {
                             call,
@@ -1112,7 +1122,7 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                             pm_i: (i_code & 0xF) as u8,
                             pm_m: (m_code & 0xF) as u8,
                             delayed,
-                            compute: None,
+                            compute,
                         },
                         None,
                     ));

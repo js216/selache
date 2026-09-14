@@ -662,8 +662,8 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             pm_i,
             pm_m,
             delayed,
-            ..
-        } => encode_type9a(call, cond, pm_i, pm_m, delayed),
+            compute,
+        } => encode_type9a(call, cond, pm_i, pm_m, delayed, &compute),
         Instruction::EmuIdle => Ok((1u64 << 39) | (1u64 << 38)),
         Instruction::Sync => Ok(1u64 << 38),
         Instruction::BitOp { op, sreg, data } => {
@@ -1322,12 +1322,23 @@ fn encode_type11(
 
 // ---------------------------------------------------------------------------
 // Type 9a: Indirect Jump|Call through PM register pair
-// bits[47:40] = 000_01000
-// bit[39] = J (0=JUMP, 1=CALL)
-// bits[38:34] = condition
-// bits[33:31] = PM I-register (I8-I15 -> 0-7)
-// bits[30:28] = PM M-register (M8-M15 -> 0-7)
-// bits[22:0] = compute (0 for no compute)
+// bits[47:40] = 0x08
+// bit[39]     = J (0=JUMP, 1=CALL)
+// bits[37:33] = condition
+// bits[32:30] = PM I-register (I8-I15 -> 0-7)
+// bits[29:27] = PM M-register (M8-M15 -> 0-7)
+// bit[26]     = DB (delayed branch)
+// bit[25]     = ELSE (compute runs when the condition is false)
+// bits[22:0]  = compute
+//
+// Every field above is what CCES 3.1.0 easm21k emits.  The I register
+// and DB used to sit at bits[26:24] and bit[32], which put the I field
+// where the vendor reads DB and lost the top bit of I entirely; the
+// disassembler read them back from the same wrong places, so the two
+// agreed with each other and nothing noticed.  Only the VISA-compressed
+// form of this instruction executes in practice -- it is built from the
+// instruction's fields rather than from this word -- which is why a
+// corpus that returns through `JUMP (M14,I12) (DB)` still passed.
 // ---------------------------------------------------------------------------
 
 fn encode_type9a(
@@ -1336,14 +1347,16 @@ fn encode_type9a(
     pm_i: u8,
     pm_m: u8,
     delayed: bool,
+    compute: &Option<ComputeOp>,
 ) -> Result<u64, EncodeError> {
     let j = if call { 1u64 } else { 0u64 };
-    let db = if delayed { 1u64 } else { 0u64 };
+    let db = if delayed { 1u64 << 26 } else { 0 };
     let cond_bits = (cond as u64 & 0x1F) << 33;
-    let pmi_bits = ((pm_i & 0x07) as u64) << 24;
+    let pmi_bits = ((pm_i & 0x07) as u64) << 30;
     let pmm_bits = ((pm_m & 0x07) as u64) << 27;
-    let word = (0x08u64 << 40) | (j << 39) | cond_bits | (db << 32) | pmi_bits | pmm_bits;
-    Ok(word)
+    let else_bit = if compute.is_some() { 1u64 << 25 } else { 0 };
+    let comp = encode_compute_opt(compute)? as u64;
+    Ok((0x08u64 << 40) | (j << 39) | cond_bits | pmi_bits | pmm_bits | db | else_bit | comp)
 }
 
 // ---------------------------------------------------------------------------
@@ -3246,6 +3259,48 @@ mod tests {
                 }),
             })
             .is_err());
+        }
+    }
+
+    // Absolute encodings from CCES 3.1.0 easm21k.  These have to be
+    // absolute: the encoder put the I register and DB in the wrong
+    // fields and the disassembler read them back from the same wrong
+    // fields, so every round-trip agreed with itself.  Only a word from
+    // outside selache can tell the two apart.
+    #[test]
+    fn type9a_matches_the_vendor_assembler() {
+        // (call, cond, pm_i, pm_m, delayed, compute, want)
+        let add = ComputeOp::Alu(AluOp::Add {
+            rn: 0,
+            rx: 1,
+            ry: 2,
+        });
+        let cases: [(bool, u8, u8, u8, bool, Option<ComputeOp>, u64); 9] = [
+            (false, 31, 0, 0, false, None, 0x083e00000000),
+            (false, 31, 0, 0, true, None, 0x083e04000000),
+            (false, 31, 0, 1, false, None, 0x083e08000000),
+            (false, 31, 1, 0, false, None, 0x083e40000000),
+            // JUMP (M14,I12): the epilogue every compiled function ends on.
+            (false, 31, 4, 6, false, None, 0x083f30000000),
+            (false, 31, 4, 6, true, None, 0x083f34000000),
+            (false, 31, 7, 7, false, None, 0x083ff8000000),
+            (true, 31, 0, 0, true, None, 0x08be04000000),
+            (false, 0, 0, 0, false, Some(add), 0x080002001012),
+        ];
+        for (call, cond, pm_i, pm_m, delayed, compute, want) in cases {
+            let got = encode_word(&Instruction::IndirectBranch {
+                call,
+                cond,
+                pm_i,
+                pm_m,
+                delayed,
+                compute,
+            })
+            .expect("encode");
+            assert_eq!(
+                got, want,
+                "call={call} cond={cond} pm_i={pm_i} pm_m={pm_m} delayed={delayed}"
+            );
         }
     }
 

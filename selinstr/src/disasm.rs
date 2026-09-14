@@ -1200,9 +1200,9 @@ fn decode_type8b(word: u64) -> String {
 fn decode_type9a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
-    let db = bit(word, 32);
+    let db = bit(word, 26);
+    let pmi = bits(word, 32, 30);
     let pmm = bits(word, 29, 27);
-    let pmi = bits(word, 26, 24);
     let compute = bits(word, 22, 0);
 
     let op = if j { "CALL" } else { "JUMP" };
@@ -2043,9 +2043,12 @@ mod tests {
 
     #[test]
     fn test_indirect_call_type9a() {
-        // CALL (M9, I10) — pmm=1(M9) at bits[29:27], pmi=2(I10) at bits[26:24]
-        let word: u64 =
-            (0x08u64 << 40) | (1u64 << 39) | (31u64 << 33) | (1u64 << 27) | (2u64 << 24);
+        // The word CCES 3.1.0 easm21k emits for `CALL (M9,I10)`.  This
+        // used to be built here from the field positions the decoder
+        // itself used -- pmi at bits[26:24] -- so it asserted only that
+        // the decoder agreed with itself, and went on passing while
+        // both halves read the I register from the wrong place.
+        let word: u64 = 0x08be88000000;
         assert_eq!(dis(word), "CALL (M9,I10)");
     }
 
