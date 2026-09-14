@@ -27,19 +27,19 @@ impl Options {
         if let Some(ref path) = self.output_file {
             return path.clone();
         }
-        match self.format {
-            OutputFormat::StripHex => {
-                // Strip extension and add .bin
-                if let Some(pos) = self.input_file.rfind('.') {
-                    format!("{}.bin", &self.input_file[..pos])
-                } else {
-                    format!("{}.bin", self.input_file)
-                }
-            }
-            _ => {
-                // Default: input_file.s
-                format!("{}.s", self.input_file)
-            }
+        // The same rule for both: drop the last extension and append the
+        // new one.  hexutil documents `<input_root>.s` and does exactly
+        // that -- a.hex to a.s, c.tar.gz to c.tar.s, and noext to
+        // noext.s when there is nothing to drop.  The S-record arm here
+        // appended instead, giving a.hex.s, while the StripHex arm beside
+        // it already stripped.
+        let suffix = match self.format {
+            OutputFormat::StripHex => "bin",
+            _ => "s",
+        };
+        match self.input_file.rfind('.') {
+            Some(pos) => format!("{}.{suffix}", &self.input_file[..pos]),
+            None => format!("{}.{suffix}", self.input_file),
         }
     }
 }
@@ -114,7 +114,7 @@ mod tests {
         let opts = parse_args(&["test.ldr".into()]).unwrap();
         assert_eq!(opts.input_file, "test.ldr");
         assert_eq!(opts.format, OutputFormat::S3);
-        assert_eq!(opts.output_path(), "test.ldr.s");
+        assert_eq!(opts.output_path(), "test.s");
     }
 
     #[test]
