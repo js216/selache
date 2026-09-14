@@ -1608,7 +1608,7 @@ fn cond_code_base(name: &str) -> Option<u8> {
         "FLAG2_IN" => Some(11),
         "FLAG3_IN" => Some(12),
         "TF" => Some(13),
-        "BM" => Some(14),
+        "SF" => Some(14),
         "LCE" => Some(15),
         "NE" => Some(16),
         "GE" => Some(17),
@@ -1624,7 +1624,10 @@ fn cond_code_base(name: &str) -> Option<u8> {
         "NFLAG2_IN" => Some(27),
         "NFLAG3_IN" => Some(28),
         "NTF" => Some(29),
-        "NBM" => Some(30),
+        // The N-prefixed spellings are selas's own: easm21k refuses
+        // NTF, NSV and NSZ too, and writes `NOT TF` and the rest.  Both
+        // reach the same code, and this one is kept in the family.
+        "NSF" => Some(30),
         "TRUE" => Some(31),
         _ => None,
     }

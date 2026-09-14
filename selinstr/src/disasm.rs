@@ -206,7 +206,11 @@ fn cond_name(code: u32) -> &'static str {
         11 => "FLAG2_IN",
         12 => "FLAG3_IN",
         13 => "TF",
-        14 => "BM",
+        // easm21k names 14 SF and 30 NOT SF, and refuses BM and NBM
+        // in every position.  term_name keeps its own 15 => LCE: in a
+        // DO ... UNTIL that code is the loop counter expiring, where a
+        // conditional instruction reads the same code as NOT LCE.
+        14 => "SF",
         15 => "NOT LCE",
         16 => "NE",
         17 => "GE",
@@ -222,7 +226,7 @@ fn cond_name(code: u32) -> &'static str {
         27 => "NOT FLAG2_IN",
         28 => "NOT FLAG3_IN",
         29 => "NOT TF",
-        30 => "NBM",
+        30 => "NOT SF",
         31 => "TRUE",
         _ => "COND(?)",
     }
