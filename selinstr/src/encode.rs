@@ -1877,7 +1877,7 @@ mod tests {
     #[test]
     fn roundtrip_load_imm_mode1() {
         let text = roundtrip(&Instruction::LoadImm {
-            ureg: 0x70,
+            ureg: 0x72,
             value: 0x00001000,
         });
         assert_eq!(text, "MODE1 = 0x1000");

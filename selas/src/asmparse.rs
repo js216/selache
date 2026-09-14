@@ -5177,42 +5177,53 @@ fn ureg_code(name: &str) -> Option<u16> {
     // since names like MODE1 start with M which would otherwise match
     // modify registers.
     let named = match name {
-        // Special registers group 0x6x
+        // Codes 0x60..0x7F, every one read back from CCES 3.1.0 easm21k.
+        // The field is 0x60..0x7F and nothing else: USTAT1-4 used to be
+        // 0x80..0x83 and TPERIOD/TCOUNT 0x90/0x91, which do not fit it
+        // at all -- they truncated onto R0-R3 and I0-I1, so
+        // `DM(I0,M0) = USTAT1` assembled to exactly the word
+        // `DM(I0,M0) = R0` does.  The rest of the table was shifted:
+        // PC through EMUCLK2 sat one low, PX through PX2 one high, and
+        // everything from MODE1 up was displaced by the two timer
+        // registers missing from the middle.
+        //
+        // visa_ureg_name in the disassembler already had most of this
+        // right; only the ISA-form tables were wrong.
         "FADDR" => Some(0x60),
         "DADDR" => Some(0x61),
-        "PC" => Some(0x62),
-        "PCSTK" => Some(0x63),
-        "PCSTKP" => Some(0x64),
-        "LADDR" => Some(0x65),
-        "CURLCNTR" => Some(0x66),
-        "LCNTR" => Some(0x67),
-        "EMUCLK" => Some(0x68),
-        "EMUCLK2" => Some(0x69),
-        "PX" => Some(0x6C),
-        "PX1" => Some(0x6D),
-        "PX2" => Some(0x6E),
-        // System registers group 0x7x
-        "MODE1" => Some(0x70),
-        "MODE2" => Some(0x71),
-        "FLAGS" => Some(0x72),
-        "ASTAT" | "ASTATX" | "ASTATx" => Some(0x73),
-        "ASTATY" | "ASTATy" => Some(0x74),
-        "STKY" | "STKYX" | "STKYx" => Some(0x75),
-        "STKYY" | "STKYy" => Some(0x76),
-        "IRPTL" => Some(0x78),
-        "IMASK" => Some(0x79),
-        "IMASKP" => Some(0x7A),
-        "LRPTL" | "LIRPTL" => Some(0x7B),
-        "MMASK" => Some(0x7C),
+        "PC" => Some(0x63),
+        "PCSTK" => Some(0x64),
+        "PCSTKP" => Some(0x65),
+        "LADDR" => Some(0x66),
+        "CURLCNTR" => Some(0x67),
+        "LCNTR" => Some(0x68),
+        "EMUCLK" => Some(0x69),
+        "EMUCLK2" => Some(0x6A),
+        "PX" => Some(0x6B),
+        "PX1" => Some(0x6C),
+        "PX2" => Some(0x6D),
+        "TPERIOD" => Some(0x6E),
+        "TCOUNT" => Some(0x6F),
+        "USTAT1" => Some(0x70),
+        "USTAT2" => Some(0x71),
+        "MODE1" => Some(0x72),
+        "MMASK" => Some(0x73),
+        "MODE2" => Some(0x74),
+        "FLAGS" => Some(0x75),
+        "ASTAT" | "ASTATX" | "ASTATx" => Some(0x76),
+        "ASTATY" | "ASTATy" => Some(0x77),
+        "STKY" | "STKYX" | "STKYx" => Some(0x78),
+        "STKYY" | "STKYy" => Some(0x79),
+        "IRPTL" => Some(0x7A),
+        "IMASK" => Some(0x7B),
+        "IMASKP" => Some(0x7C),
         "MODE1STK" => Some(0x7D),
-        // User status registers group 0x8x
-        "USTAT1" => Some(0x80),
-        "USTAT2" => Some(0x81),
-        "USTAT3" => Some(0x82),
-        "USTAT4" => Some(0x83),
-        // Timer registers group 0x9x
-        "TPERIOD" => Some(0x90),
-        "TCOUNT" => Some(0x91),
+        "USTAT3" => Some(0x7E),
+        "USTAT4" => Some(0x7F),
+        // LIRPTL is deliberately absent: easm21k refuses it as a ureg
+        // operand, so its code here is not established, and the 0x7B it
+        // used to carry is IMASK's.  Refusing the name is a diagnostic;
+        // keeping it would silently assemble LIRPTL as IMASK.
         _ => None,
     };
     if named.is_some() {
@@ -5300,6 +5311,55 @@ mod tests {
             "round-trip mismatch for '{}': orig={:?} reparsed={:?}",
             text, instr, parsed
         );
+    }
+
+    // The universal-register codes easm21k emits.  USTAT1 used to be
+    // 0x80 and TPERIOD 0x90, neither of which fits the 0x60..0x7F field:
+    // they truncated onto R0 and I0, so `DM(I0,M0) = USTAT1` assembled
+    // to the very word `DM(I0,M0) = R0` does.
+    #[test]
+    fn ureg_codes_match_the_vendor_assembler() {
+        for (name, want) in [
+            ("FADDR", 0x60u16),
+            ("PC", 0x63),
+            ("LCNTR", 0x68),
+            ("PX", 0x6B),
+            ("TPERIOD", 0x6E),
+            ("TCOUNT", 0x6F),
+            ("USTAT1", 0x70),
+            ("MODE1", 0x72),
+            ("MMASK", 0x73),
+            ("MODE2", 0x74),
+            ("FLAGS", 0x75),
+            ("IMASK", 0x7B),
+            ("MODE1STK", 0x7D),
+            ("USTAT3", 0x7E),
+            ("USTAT4", 0x7F),
+        ] {
+            assert_eq!(ureg_code(name), Some(want), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_ureg_never_shares_a_code_with_a_data_register() {
+        let names = [
+            "FADDR", "DADDR", "PC", "PCSTK", "PCSTKP", "LADDR", "CURLCNTR",
+            "LCNTR", "EMUCLK", "EMUCLK2", "PX", "PX1", "PX2", "TPERIOD",
+            "TCOUNT", "USTAT1", "USTAT2", "MODE1", "MMASK", "MODE2", "FLAGS",
+            "ASTATx", "ASTATy", "STKYx", "STKYy", "IRPTL", "IMASK", "IMASKP",
+            "MODE1STK", "USTAT3", "USTAT4",
+        ];
+        let mut seen = std::collections::BTreeMap::new();
+        for name in names {
+            let code = ureg_code(name).unwrap_or_else(|| panic!("{name} has no code"));
+            assert!(
+                (0x60..=0x7F).contains(&code),
+                "{name} is 0x{code:02X}, outside the 0x60..0x7F this field holds"
+            );
+            if let Some(prev) = seen.insert(code, name) {
+                panic!("{name} and {prev} share code 0x{code:02X}");
+            }
+        }
     }
 
     #[test]

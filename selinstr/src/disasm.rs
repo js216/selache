@@ -97,47 +97,46 @@ fn ureg_name(code: u32) -> String {
         0x3 => format!("L{reg}"),
         0x4 => format!("B{reg}"),
         0x5 => format!("S{reg}"),
+        // 0x60..0x7F, matching what easm21k encodes.  These used to
+        // read PC one code low, PX one high, and everything from MODE1
+        // up displaced by the two timer registers missing from the
+        // middle -- and USTAT1-4 and TPERIOD/TCOUNT were looked for in
+        // groups 0x8 and 0x9, which this field never holds.
         0x6 => match reg {
             0x0 => "FADDR".into(),
             0x1 => "DADDR".into(),
-            0x2 => "PC".into(),
-            0x3 => "PCSTK".into(),
-            0x4 => "PCSTKP".into(),
-            0x5 => "LADDR".into(),
-            0x6 => "CURLCNTR".into(),
-            0x7 => "LCNTR".into(),
-            0x8 => "EMUCLK".into(),
-            0x9 => "EMUCLK2".into(),
-            0xC => "PX".into(),
-            0xD => "PX1".into(),
-            0xE => "PX2".into(),
+            0x3 => "PC".into(),
+            0x4 => "PCSTK".into(),
+            0x5 => "PCSTKP".into(),
+            0x6 => "LADDR".into(),
+            0x7 => "CURLCNTR".into(),
+            0x8 => "LCNTR".into(),
+            0x9 => "EMUCLK".into(),
+            0xA => "EMUCLK2".into(),
+            0xB => "PX".into(),
+            0xC => "PX1".into(),
+            0xD => "PX2".into(),
+            0xE => "TPERIOD".into(),
+            0xF => "TCOUNT".into(),
             _ => format!("UREG(0x{code:02X})"),
         },
         0x7 => match reg {
-            0x0 => "MODE1".into(),
-            0x1 => "MODE2".into(),
-            0x2 => "FLAGS".into(),
-            0x3 => "ASTATx".into(),
-            0x4 => "ASTATy".into(),
-            0x5 => "STKYx".into(),
-            0x6 => "STKYy".into(),
-            0x8 => "IRPTL".into(),
-            0x9 => "IMASK".into(),
-            0xA => "IMASKP".into(),
-            0xB => "LRPTL".into(),
-            0xC => "MMASK".into(),
-            _ => format!("UREG(0x{code:02X})"),
-        },
-        0x8 => match reg {
             0x0 => "USTAT1".into(),
             0x1 => "USTAT2".into(),
-            0x2 => "USTAT3".into(),
-            0x3 => "USTAT4".into(),
-            _ => format!("UREG(0x{code:02X})"),
-        },
-        0x9 => match reg {
-            0x0 => "TPERIOD".into(),
-            0x1 => "TCOUNT".into(),
+            0x2 => "MODE1".into(),
+            0x3 => "MMASK".into(),
+            0x4 => "MODE2".into(),
+            0x5 => "FLAGS".into(),
+            0x6 => "ASTATx".into(),
+            0x7 => "ASTATy".into(),
+            0x8 => "STKYx".into(),
+            0x9 => "STKYy".into(),
+            0xA => "IRPTL".into(),
+            0xB => "IMASK".into(),
+            0xC => "IMASKP".into(),
+            0xD => "MODE1STK".into(),
+            0xE => "USTAT3".into(),
+            0xF => "USTAT4".into(),
             _ => format!("UREG(0x{code:02X})"),
         },
         _ => format!("UREG(0x{code:02X})"),
@@ -2000,8 +1999,9 @@ mod tests {
 
     #[test]
     fn test_imm_load_mode1() {
-        // MODE1 = 0x00001000
-        let word: u64 = (0x0Fu64 << 40) | (0x70u64 << 32) | 0x00001000;
+        // 0x0f7200001000 is what easm21k emits for `MODE1 = 0x1000`.
+        let word: u64 = (0x0Fu64 << 40) | (0x72u64 << 32) | 0x00001000;
+        assert_eq!(word, 0x0f7200001000);
         assert_eq!(dis(word), "MODE1 = 0x1000");
     }
 
@@ -2166,12 +2166,15 @@ mod tests {
         assert_eq!(ureg_name(0x20), "M0");
         assert_eq!(ureg_name(0x30), "L0");
         assert_eq!(ureg_name(0x40), "B0");
-        assert_eq!(ureg_name(0x62), "PC");
-        assert_eq!(ureg_name(0x67), "LCNTR");
-        assert_eq!(ureg_name(0x70), "MODE1");
-        assert_eq!(ureg_name(0x79), "IMASK");
-        assert_eq!(ureg_name(0x80), "USTAT1");
-        assert_eq!(ureg_name(0x90), "TPERIOD");
+        // Codes read back from easm21k.  These were 0x62/0x67/0x70/
+        // 0x79/0x80/0x90 here, which is the table the encoder used too,
+        // so the pair agreed with each other and with nothing else.
+        assert_eq!(ureg_name(0x63), "PC");
+        assert_eq!(ureg_name(0x68), "LCNTR");
+        assert_eq!(ureg_name(0x72), "MODE1");
+        assert_eq!(ureg_name(0x7B), "IMASK");
+        assert_eq!(ureg_name(0x70), "USTAT1");
+        assert_eq!(ureg_name(0x6E), "TPERIOD");
     }
 
     #[test]
