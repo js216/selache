@@ -426,7 +426,12 @@ fn decode_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0x24 => format!("{} = {} OR ASHIFT {} BY {}", r(rn), r(rn), r(rx), r(ry)),
         0x40 => format!("{} = FEXT {} BY {}", r(rn), r(rx), r(ry)),
         0x44 => format!("{} = FDEP {} BY {}", r(rn), r(rx), r(ry)),
-        0x48 => format!("{} = {} OR FEXT {} BY {} (SE)", r(rn), r(rn), r(rx), r(ry)),
+        // 0x48 is FEXT with sign-extend.  This said `Rn = Rn OR FEXT
+        // Rx BY Ry (SE)`; easm21k refuses that spelling and both of its
+        // OR-FEXT forms -- the instruction does not exist -- and emits
+        // this opcode for `Rn = FEXT Rx BY Ry (SE)`.
+        0x48 => format!("{} = FEXT {} BY {} (SE)", r(rn), r(rx), r(ry)),
+        0x4C => format!("{} = FDEP {} BY {} (SE)", r(rn), r(rx), r(ry)),
         0x64 => format!("{} = {} OR FDEP {} BY {}", r(rn), r(rn), r(rx), r(ry)),
         0x80 => format!("{} = EXP {}", r(rn), r(rx)),
         0x84 => format!("{} = EXP {} (EX)", r(rn), r(rx)),

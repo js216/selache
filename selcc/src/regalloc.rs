@@ -504,7 +504,8 @@ fn collect_shift_refs(shift: &ShiftOp, refs: &mut VRegRefs) {
         | Btgl { rn, rx, ry }
         | Fext { rn, rx, ry }
         | Fdep { rn, rx, ry }
-        | OrFextSe { rn, rx, ry }
+        | FextSe { rn, rx, ry }
+        | FdepSe { rn, rx, ry }
         | OrFdep { rn, rx, ry } => {
             add_vreg_def(refs, rn);
             add_vreg_use(refs, rx);
@@ -2272,7 +2273,12 @@ impl Allocator {
                 rx: self.get_phys(rx, spill),
                 ry: self.get_phys(ry, spill),
             },
-            OrFextSe { rn, rx, ry } => OrFextSe {
+            FextSe { rn, rx, ry } => FextSe {
+                rn: self.get_phys(rn, spill),
+                rx: self.get_phys(rx, spill),
+                ry: self.get_phys(ry, spill),
+            },
+                        FdepSe { rn, rx, ry } => FdepSe {
                 rn: self.get_phys(rn, spill),
                 rx: self.get_phys(rx, spill),
                 ry: self.get_phys(ry, spill),

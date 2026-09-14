@@ -5246,7 +5246,8 @@ fn shift_writes_reg(op: &selinstr::encode::ShiftOp, reg: u16) -> bool {
         | Btgl { rn, .. }
         | Fext { rn, .. }
         | Fdep { rn, .. }
-        | OrFextSe { rn, .. }
+        | FextSe { rn, .. }
+        | FdepSe { rn, .. }
         | OrFdep { rn, .. }
         | Exp { rn, .. }
         | ExpEx { rn, .. }

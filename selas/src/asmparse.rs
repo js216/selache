@@ -903,6 +903,19 @@ fn is_label_token(tok: &str) -> bool {
             | "USF"
             | "ELSE"
             | "IF"
+            // Suffixes and mnemonics that reach here as bare words.  A
+            // token this list misses is taken for a label, and an
+            // instruction the parser did not otherwise claim becomes a
+            // relocation against one of its own keywords: `I4 = MODIFY
+            // (I4,0x10)` emitted a reference to MODIFY, and
+            // `R3 = R3 OR FEXT R4 BY R5 (SE)` one to SE, each stopping
+            // the link with `unresolved symbol` naming a mnemonic.
+            | "SE"
+            | "EX"
+            | "DB"
+            | "LA"
+            | "MODIFY"
+            | "BITREV"
             | "TRUE"
             | "DM"
             | "PM"
@@ -3774,9 +3787,15 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
     if rhs.starts_with("ROT ") {
         return parse_shift_op(rn, rhs, "ROT", 0x20, line);
     }
-    // OR FEXT / OR FDEP — check before plain FEXT/FDEP
+    // OR FDEP — check before plain FDEP.  There is no OR FEXT:
+    // easm21k refuses it with and without (SE), and the opcode this
+    // parser used to give it, 0x48, is FEXT with sign-extend.  Accepting
+    // the spelling would silently drop the OR.
     if rhs.contains("OR FEXT") {
-        return parse_or_fext_fdep(rn, rhs, "FEXT", line);
+        return Err(Error::Parse {
+            line,
+            msg: "no OR FEXT instruction; 0x48 is `Rn = FEXT Rx BY Ry (SE)`".into(),
+        });
     }
     if rhs.contains("OR FDEP") {
         return parse_or_fext_fdep(rn, rhs, "FDEP", line);
@@ -4379,7 +4398,7 @@ fn parse_or_fext_fdep(rn: u16, rhs: &str, kind: &str, line: u32) -> Result<Compu
     let has_se = ry_part.contains("(SE)");
 
     match (kind, has_se) {
-        ("FEXT", true) => Ok(ComputeOp::Shift(ShiftOp::OrFextSe { rn, rx, ry })),
+        ("FEXT", true) => Ok(ComputeOp::Shift(ShiftOp::FextSe { rn, rx, ry })),
         ("FDEP", _) => Ok(ComputeOp::Shift(ShiftOp::OrFdep { rn, rx, ry })),
         _ => Err(Error::UnknownMnemonic {
             line,
@@ -4412,7 +4431,25 @@ fn parse_fext_fdep(rn: u16, rest: &str, kind: &str, line: u32) -> Result<Compute
         msg: "expected 'BY' in FEXT/FDEP".into(),
     })?;
     let rx = parse_dreg(rx_str.trim(), line)?;
-    let ry = parse_dreg(ry_str.trim(), line)?;
+    // `(SE)` sign-extends the extracted field.  easm21k gives that
+    // opcode 0x48 and seldump prints it, so selas has to read it back;
+    // it used to reach parse_dreg with the suffix still attached and
+    // fail with `unknown register: R5 (SE)`.
+    let (ry_str, sign_extend) = match ry_str.trim().strip_suffix("(SE)") {
+        Some(head) => (head.trim(), true),
+        None => (ry_str.trim(), false),
+    };
+    let ry = parse_dreg(ry_str, line)?;
+    if sign_extend {
+        return match kind {
+            "FEXT" => Ok(ComputeOp::Shift(ShiftOp::FextSe { rn, rx, ry })),
+            "FDEP" => Ok(ComputeOp::Shift(ShiftOp::FdepSe { rn, rx, ry })),
+            _ => Err(Error::Parse {
+                line,
+                msg: format!("(SE) is only for FEXT and FDEP, not {kind}"),
+            }),
+        };
+    }
     match kind {
         "FEXT" => Ok(ComputeOp::Shift(ShiftOp::Fext { rn, rx, ry })),
         "FDEP" => Ok(ComputeOp::Shift(ShiftOp::Fdep { rn, rx, ry })),

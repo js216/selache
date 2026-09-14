@@ -213,9 +213,11 @@ pub enum ShiftOp {
     /// Rn = FDEP Rx BY Ry
     Fdep { rn: u16, rx: u16, ry: u16 },
     /// Rn = Rn OR FEXT Rx BY Ry (SE)
-    OrFextSe { rn: u16, rx: u16, ry: u16 },
+    FextSe { rn: u16, rx: u16, ry: u16 },
     /// Rn = Rn OR FDEP Rx BY Ry
     OrFdep { rn: u16, rx: u16, ry: u16 },
+    /// `Rn = FDEP Rx BY Ry (SE)`, shift opcode 0x4C.
+    FdepSe { rn: u16, rx: u16, ry: u16 },
     /// Rn = EXP Rx
     Exp { rn: u16, rx: u16 },
     /// Rn = EXP Rx (EX)
@@ -1117,8 +1119,9 @@ fn encode_shift(op: &ShiftOp) -> Result<u32, EncodeError> {
         ShiftOp::OrAshift { rn, rx, ry } => (0x24, rn, rx, ry),
         ShiftOp::Fext { rn, rx, ry } => (0x40, rn, rx, ry),
         ShiftOp::Fdep { rn, rx, ry } => (0x44, rn, rx, ry),
-        ShiftOp::OrFextSe { rn, rx, ry } => (0x48, rn, rx, ry),
+        ShiftOp::FextSe { rn, rx, ry } => (0x48, rn, rx, ry),
         ShiftOp::OrFdep { rn, rx, ry } => (0x64, rn, rx, ry),
+        ShiftOp::FdepSe { rn, rx, ry } => (0x4C, rn, rx, ry),
         ShiftOp::Exp { rn, rx } => (0x80, rn, rx, 0),
         ShiftOp::ExpEx { rn, rx } => (0x84, rn, rx, 0),
         ShiftOp::Leftz { rn, rx } => (0x88, rn, rx, 0),
