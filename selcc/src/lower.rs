@@ -2207,8 +2207,7 @@ fn lower_return_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         return Ok(widen_or_convert_to_64(ctx, val, expr, &ret_ty));
     }
     if val_is_64 && !ret_is_64 {
-        let tmp = ctx.alloc_vreg();
-        ctx.emit(IrOp::LongLongToInt(tmp, val));
+        let tmp = narrow_or_convert_from_64(ctx, val, expr, &ret_ty);
         return Ok(coerce_vreg(ctx, tmp, &ret_ty));
     }
     Ok(coerce_vreg(ctx, val, &ret_ty))
@@ -4867,14 +4866,19 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let val_is_64 = ctx.is_64bit_vreg(val);
 
             // Coerce value to match target width.
-            let val = if target_is_64 && !val_is_64 {
-                widen_to_64(ctx, val, value)
-            } else if !target_is_64 && val_is_64 {
-                let tmp = ctx.alloc_vreg();
-                ctx.emit(IrOp::LongLongToInt(tmp, val));
-                tmp
-            } else {
-                val
+            let val = match (target_is_64, val_is_64, target_ty.as_ref()) {
+                (true, false, Some(tty)) => widen_or_convert_to_64(ctx, val, value, tty),
+                (true, false, None) => widen_to_64(ctx, val, value),
+                // A float target wants the whole 64-bit value, not the
+                // low word: truncating first and converting that gave
+                // `g = 0x4584502E46A6F4DALL` the float 1.186e9.
+                (false, true, Some(tty)) => narrow_or_convert_from_64(ctx, val, value, tty),
+                (false, true, None) => {
+                    let tmp = ctx.alloc_vreg();
+                    ctx.emit(IrOp::LongLongToInt(tmp, val));
+                    tmp
+                }
+                _ => val,
             };
 
             // Insert implicit float<->int conversion for non-64-bit targets.
@@ -6135,6 +6139,22 @@ fn widen_to_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
         return emit_float_to_int64(ctx, val);
     }
     widen_to_64_with_signedness(ctx, val, is_unsigned_expr(expr, ctx))
+}
+
+/// Bring a 64-bit pair to a 32-bit destination of `dst_ty`.  A float
+/// destination converts the whole value; anything else keeps the low
+/// word, which is what a narrowing integer conversion means.
+fn narrow_or_convert_from_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr, dst_ty: &Type) -> VReg {
+    if dst_ty.is_float() {
+        return if is_unsigned_expr(expr, ctx) {
+            emit_uint64_to_float(ctx, val)
+        } else {
+            emit_int64_to_float(ctx, val)
+        };
+    }
+    let tmp = ctx.alloc_vreg();
+    ctx.emit(IrOp::LongLongToInt(tmp, val));
+    tmp
 }
 
 /// Bring a 32-bit value to a 64-bit pair for a destination of `dst_ty`.
@@ -10529,9 +10549,14 @@ fn lower_ternary_arm(
         });
     }
     let val = if val_is_64 {
-        let tmp = ctx.alloc_vreg();
-        ctx.emit(IrOp::LongLongToInt(tmp, val));
-        tmp
+        match result_ty {
+            Some(ty) => narrow_or_convert_from_64(ctx, val, expr, ty),
+            None => {
+                let tmp = ctx.alloc_vreg();
+                ctx.emit(IrOp::LongLongToInt(tmp, val));
+                tmp
+            }
+        }
     } else {
         val
     };
@@ -11211,6 +11236,11 @@ fn coerce_call_arg_to_param(ctx: &mut LowerCtx, val: VReg, param_ty: &Type) -> V
     let val_is_64 = ctx.is_64bit_vreg(val);
 
     if val_is_64 && !param_is_64 {
+        if param_ty.is_float() {
+            // No source expression here; the signed reading is what an
+            // unqualified 64-bit integer means.
+            return emit_int64_to_float(ctx, val);
+        }
         let tmp = ctx.alloc_vreg();
         ctx.emit(IrOp::LongLongToInt(tmp, val));
         coerce_vreg(ctx, tmp, param_ty)
