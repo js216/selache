@@ -650,7 +650,18 @@ fn decode_32_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0x0A => format!("r{rn}=sat mrb"),
         0x14 => "mrf=0".into(),
         0x16 => "mrb=0".into(),
+        // 0x18..0x1E and 0x44 were absent, so the compressed form of
+        // `MRF = Rx*Ry (UUI)` -- 3874 of them in the corpus, the most
+        // common multiply selcc emits -- fell through to the catch-all
+        // and printed `mul 0x44 r0 r3 r4`, naming a destination the
+        // instruction does not have.  The parcel was always right;
+        // easm21k emits the same word.  Only reading it back was wrong.
+        0x18 => "mrf=trnc mrf".into(),
+        0x1A => "mrb=trnc mrb".into(),
+        0x1C => format!("r{rn}=trnc mrf"),
+        0x1E => format!("r{rn}=trnc mrb"),
         0x30 => format!("f{rn}=f{rx}*f{ry}"),
+        0x44 => format!("mrf=r{rx}*r{ry} (uui)"),
         0x4C => format!("mrf=r{rx}*r{ry} (uuf)"),
         0x70 => format!("r{rn}=r{rx}*r{ry} (ssi)"),
         0x74 => format!("mrf=r{rx}*r{ry} (ssi)"),

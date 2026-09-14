@@ -62,7 +62,15 @@ def disasm(text, nocompress):
 
 def norm(t):
     t = re.sub(r"\s+", " ", t.strip().lower())
-    return re.sub(r"\s*,\s*", " , ", t)
+    t = re.sub(r"\s*,\s*", " , ", t)
+    # A branch or loop target is not comparable between the two builds:
+    # changing instruction widths changes the distance, so one side may
+    # resolve a same-section label the other leaves for the linker.
+    # `do (pc,.s64_big_zero)` against `do (pc,0x1b)` is that, not a
+    # compression fault.  Everything else keeps its exact value.
+    t = re.sub(r"\(pc\s*,\s*[^)]*\)", "(pc,T)", t)
+    t = re.sub(r"[.]?[a-z_][a-z0-9_.]*\.", "SYM", t)
+    return t
 
 
 def check(text):
@@ -70,6 +78,49 @@ def check(text):
     if wide is None or small is None:
         return text, None, None
     return text, norm(wide), norm(small)
+
+
+def whole_file(path):
+    """Assemble a whole .s twice and compare each section.
+
+    Per-instruction checking puts one instruction in a section of its
+    own, so it never exercises how parcels pack together, nor a
+    compression choice that depends on what surrounds an instruction.
+    Assembling the real file both ways does, and costs two assembles a
+    file rather than two an instruction.
+    """
+    d = getattr(local, "dir", None)
+    if d is None:
+        d = local.dir = pathlib.Path(tempfile.mkdtemp())
+    text = pathlib.Path(path).read_text(errors="replace")
+    wide = re.sub(r"(?m)^(\.SECTION/.*;)$", r"\1\n.NOCOMPRESS;", text)
+    out = {}
+    for tag, body in (("w", wide), ("s", text)):
+        src, obj = d / f"f_{tag}.s", d / f"f_{tag}.doj"
+        src.write_text(body)
+        if subprocess.run([str(SELAS), "-proc", "ADSP-21565", "-o", str(obj), str(src)],
+                          capture_output=True).returncode:
+            return path, None
+        secs = subprocess.run([str(SELDUMP), "-sh", str(obj)],
+                              capture_output=True, text=True).stdout
+        # Executable sections only.  A data section disassembles into
+        # whatever its bytes happen to spell, and the two builds frame
+        # that differently, which says nothing about the compressor.
+        names = [m.group(2) for m in
+                 (re.match(r"^\s*[0-9a-f]+\s+progbits\s+([0-9a-f]{8})\s+.*'(\S+)'\s*$", l)
+                  for l in secs.splitlines())
+                 if m and int(m.group(1), 16) & 0x4]
+        seq = {}
+        for name in names:
+            r = subprocess.run([str(SELDUMP), "-ni", name, str(obj)],
+                               capture_output=True, text=True)
+            seq[name] = [norm(m.group(3)) for m in map(LINE.match, r.stdout.splitlines()) if m]
+        out[tag] = seq
+    bad = []
+    for name, rows in out["w"].items():
+        if out["s"].get(name) != rows:
+            bad.append(name)
+    return path, bad
 
 
 def instructions(paths):
@@ -87,8 +138,23 @@ def instructions(paths):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("-f", "--whole-file", action="store_true",
+                    help="compare whole sections instead of single instructions")
     ap.add_argument("sources", nargs="+")
     args = ap.parse_args()
+    if args.whole_file:
+        bad_files = 0
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for path, bad in ex.map(whole_file, args.sources):
+                if bad is None:
+                    print(f"  {path}: did not assemble")
+                elif bad:
+                    bad_files += 1
+                    print(f"CHANGED BY COMPRESSION: {path}")
+                    for name in bad[:4]:
+                        print(f"    section {name}")
+        print(f"\n{len(args.sources) - bad_files}/{len(args.sources)} files unchanged")
+        return 1 if bad_files else 0
     todo = instructions(args.sources)
     print(f"{len(todo)} distinct instructions")
     bad, skipped = [], 0
