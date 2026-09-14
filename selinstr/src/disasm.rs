@@ -690,6 +690,7 @@ fn decode_group0(word: u64) -> String {
         0b10101 => decode_type19_nw(word),
         0b10110 => decode_type19(word),
         0b10111 => decode_type20(word),
+        0b11001 => "RFRAME".into(),
         0b11000 => decode_type25a(word),
         0b11011 => decode_type14d(word),
         _ if (sub >> 2) == 0b100 => decode_type14(word),

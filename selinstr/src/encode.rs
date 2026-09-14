@@ -349,8 +349,9 @@ pub enum Instruction {
     /// `JUMP (M14,I12) (DB)` return so that the old frame pointer
     /// (which the caller's delayed CALL stored on the frame stack)
     /// is popped back into I6 before control leaves the callee.
-    /// This toolchain only emits RFRAME in VISA mode: the 16-bit
-    /// compressed form is the canonical encoding (parcel 0x1901).
+    /// selcc emits RFRAME only in VISA mode, where it compresses to the
+    /// 16-bit parcel 0x1901; the 48-bit form is 0x19 in bits[47:40] and
+    /// is what a `.NOCOMPRESS` region or a non-VISA section gets.
     Rframe,
     /// Type 17: ureg = immediate32.
     LoadImm { ureg: u16, value: u32 },
@@ -620,13 +621,14 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
     match *instr {
         Instruction::Nop => Ok(0),
         Instruction::Idle => Ok(1u64 << 39),
-        // RFRAME has no 48-bit ISA form in this toolchain. Return a
-        // placeholder so the encode path does not panic; the VISA
-        // compressor in `visa_encode::try_16bit` catches Rframe
-        // specifically and emits the canonical 16-bit 0x1901 parcel,
-        // so this placeholder is never written to the output of any
-        // VISA PM section.
-        Instruction::Rframe => Ok(0),
+        // 0x19 in bits[47:40], the word easm21k emits.  This used to
+        // return 0 on the reasoning that the VISA compressor catches
+        // Rframe first and emits the 16-bit 0x1901 parcel, so the
+        // placeholder was never written.  That holds only inside a VISA
+        // section with compression on: under `.NOCOMPRESS`, or in a
+        // section that is not VISA at all, the 48-bit word is what goes
+        // out -- and 0 is NOP, so the frame pointer was never restored.
+        Instruction::Rframe => Ok(0x19u64 << 40),
         Instruction::LoadImm { ureg, value } => encode_type17(ureg, value),
         Instruction::Return {
             interrupt,
@@ -3348,6 +3350,23 @@ mod tests {
                 "call={call} cond={cond} pm_i={pm_i} pm_m={pm_m} delayed={delayed}"
             );
         }
+    }
+
+    // RFRAME used to encode as 0 -- a NOP -- on the reasoning that the
+    // VISA compressor always caught it first.  Under `.NOCOMPRESS`, or
+    // in a section that is not VISA, the 48-bit word is what ships, and
+    // a NOP there leaves the caller's frame pointer unrestored.
+    #[test]
+    fn rframe_has_a_48_bit_form() {
+        // 0x190000000000 is what easm21k emits under .NOCOMPRESS.
+        assert_eq!(
+            encode_word(&Instruction::Rframe).expect("encode"),
+            0x190000000000
+        );
+        assert_ne!(
+            encode_word(&Instruction::Rframe).expect("encode"),
+            encode_word(&Instruction::Nop).expect("encode")
+        );
     }
 
     fn mul_opcode(op: MulOp) -> u32 {
