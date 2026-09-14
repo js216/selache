@@ -272,6 +272,19 @@ pub enum MemWidth {
     Sw,
 }
 
+/// A compute issued in parallel with a branch.
+///
+/// `els` is the ELSE flag, bit 25.  Set, the compute runs when the
+/// branch condition is false; clear, it runs whatever the condition
+/// does.  Those are different instructions, and the assembler spells
+/// the difference with the `ELSE` keyword -- `JUMP (PC,2), ELSE R0=R1+R2`
+/// against `JUMP (PC,2), R0=R1+R2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CondCompute {
+    pub op: ComputeOp,
+    pub els: bool,
+}
+
 /// A compute-unit operation (23 bits when encoded).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComputeOp {
@@ -369,7 +382,7 @@ pub enum Instruction {
         /// 6-bit signed PC-relative offset.
         offset: i8,
         delayed: bool,
-        compute: ComputeOp,
+        compute: CondCompute,
     },
     /// Type 4: Compute + dreg<->DM/PM with 6-bit signed immediate offset.
     ComputeLoadStore {
@@ -404,7 +417,7 @@ pub enum Instruction {
         pm_i: u8,
         pm_m: u8,
         delayed: bool,
-        compute: Option<ComputeOp>,
+        compute: Option<CondCompute>,
     },
     /// EMUIDLE instruction (used by debugger).
     EmuIdle,
@@ -1299,7 +1312,7 @@ fn encode_type11(
     cond: u8,
     offset: i8,
     delayed: bool,
-    compute: &ComputeOp,
+    compute: &CondCompute,
 ) -> Result<u64, EncodeError> {
     // The offset field is 6 bits signed.  Type 10 reaches 24 bits, so a
     // branch that needs the range cannot carry a compute at all; say so
@@ -1316,8 +1329,9 @@ fn encode_type11(
     let db = if delayed { 1u64 << 26 } else { 0 };
     let cond_bits = (cond as u64 & 0x1F) << 33;
     let off_bits = ((offset as u64) & 0x3F) << 27;
-    let comp = encode_compute(compute)? as u64;
-    Ok((0x09u64 << 40) | (j << 39) | cond_bits | off_bits | db | (1u64 << 25) | comp)
+    let els = if compute.els { 1u64 << 25 } else { 0 };
+    let comp = encode_compute(&compute.op)? as u64;
+    Ok((0x09u64 << 40) | (j << 39) | cond_bits | off_bits | db | els | comp)
 }
 
 // ---------------------------------------------------------------------------
@@ -1347,15 +1361,18 @@ fn encode_type9a(
     pm_i: u8,
     pm_m: u8,
     delayed: bool,
-    compute: &Option<ComputeOp>,
+    compute: &Option<CondCompute>,
 ) -> Result<u64, EncodeError> {
     let j = if call { 1u64 } else { 0u64 };
     let db = if delayed { 1u64 << 26 } else { 0 };
     let cond_bits = (cond as u64 & 0x1F) << 33;
     let pmi_bits = ((pm_i & 0x07) as u64) << 30;
     let pmm_bits = ((pm_m & 0x07) as u64) << 27;
-    let else_bit = if compute.is_some() { 1u64 << 25 } else { 0 };
-    let comp = encode_compute_opt(compute)? as u64;
+    let else_bit = if compute.is_some_and(|c| c.els) { 1u64 << 25 } else { 0 };
+    let comp = match compute {
+        Some(c) => encode_compute(&c.op)? as u64,
+        None => 0,
+    };
     Ok((0x08u64 << 40) | (j << 39) | cond_bits | pmi_bits | pmm_bits | db | else_bit | comp)
 }
 
@@ -3222,11 +3239,17 @@ mod tests {
             ry: 2,
         });
         // EQ is condition 0; NE is 16, the NOT half of the encoding.
-        let cases: [(bool, u8, i8, ComputeOp, u64); 4] = [
-            (false, 0, 2, add, 0x090012001012),
-            (false, 16, 2, add, 0x092012001012),
-            (true, 0, 2, add, 0x098012001012),
-            (false, 31, 2, add, 0x093e12001012),
+        // Bit 25 is ELSE, not "a compute is here": without the keyword
+        // the compute runs whatever the condition does, and easm21k
+        // leaves the bit clear.
+        let els = CondCompute { op: add, els: true };
+        let always = CondCompute { op: add, els: false };
+        let cases: [(bool, u8, i8, CondCompute, u64); 5] = [
+            (false, 0, 2, els, 0x090012001012),
+            (false, 0, 2, always, 0x090010001012),
+            (false, 16, 2, els, 0x092012001012),
+            (true, 0, 2, els, 0x098012001012),
+            (false, 31, 2, els, 0x093e12001012),
         ];
         for (call, cond, offset, compute, want) in cases {
             let got = encode_word(&Instruction::BranchCompute {
@@ -3252,11 +3275,14 @@ mod tests {
                 cond: 0,
                 offset,
                 delayed: false,
-                compute: ComputeOp::Alu(AluOp::Add {
-                    rn: 0,
-                    rx: 1,
-                    ry: 2
-                }),
+                compute: CondCompute {
+                    op: ComputeOp::Alu(AluOp::Add {
+                        rn: 0,
+                        rx: 1,
+                        ry: 2
+                    }),
+                    els: true,
+                },
             })
             .is_err());
         }
@@ -3275,7 +3301,7 @@ mod tests {
             rx: 1,
             ry: 2,
         });
-        let cases: [(bool, u8, u8, u8, bool, Option<ComputeOp>, u64); 9] = [
+        let cases: [(bool, u8, u8, u8, bool, Option<CondCompute>, u64); 10] = [
             (false, 31, 0, 0, false, None, 0x083e00000000),
             (false, 31, 0, 0, true, None, 0x083e04000000),
             (false, 31, 0, 1, false, None, 0x083e08000000),
@@ -3285,7 +3311,27 @@ mod tests {
             (false, 31, 4, 6, true, None, 0x083f34000000),
             (false, 31, 7, 7, false, None, 0x083ff8000000),
             (true, 31, 0, 0, true, None, 0x08be04000000),
-            (false, 0, 0, 0, false, Some(add), 0x080002001012),
+            (
+                false,
+                0,
+                0,
+                0,
+                false,
+                Some(CondCompute { op: add, els: true }),
+                0x080002001012,
+            ),
+            (
+                false,
+                0,
+                0,
+                0,
+                false,
+                Some(CondCompute {
+                    op: add,
+                    els: false,
+                }),
+                0x080000001012,
+            ),
         ];
         for (call, cond, pm_i, pm_m, delayed, compute, want) in cases {
             let got = encode_word(&Instruction::IndirectBranch {

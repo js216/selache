@@ -1200,6 +1200,7 @@ fn decode_type9a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
     let db = bit(word, 26);
+    let els = bit(word, 25);
     let pmi = bits(word, 32, 30);
     let pmm = bits(word, 29, 27);
     let compute = bits(word, 22, 0);
@@ -1213,7 +1214,17 @@ fn decode_type9a(word: u64) -> String {
     if db {
         out.push_str(" (DB)");
     }
-    append_compute(&mut out, compute);
+    // Bit 25 is the ELSE flag: with it the compute runs when the branch
+    // condition is false, without it the compute runs regardless.  This
+    // used to append the compute either way, so the two printed alike.
+    let comp = decode_compute(compute);
+    if !comp.is_empty() {
+        if els {
+            let _ = write!(out, " , ELSE {comp}");
+        } else {
+            let _ = write!(out, " , {comp}");
+        }
+    }
     out
 }
 

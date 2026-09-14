@@ -18,7 +18,7 @@ use crate::mach::MachInstr;
 use crate::target;
 
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, FaluOp, Instruction, LoopCounter, MemAccess, MemWidth, MulOp,
+    AluOp, BranchTarget, ComputeOp, CondCompute, FaluOp, Instruction, LoopCounter, MemAccess, MemWidth, MulOp,
     MultiOp, ShiftOp,
 };
 
@@ -596,11 +596,7 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
             add_vreg_use(&mut refs, *src_ureg);
             add_vreg_def(&mut refs, *dst_ureg);
         }
-        Instruction::IndirectBranch {
-            compute: Some(compute),
-            ..
-        }
-        | Instruction::DualMove {
+        Instruction::DualMove {
             compute: Some(compute),
             ..
         } => collect_compute_refs(compute, &mut refs),
@@ -609,8 +605,12 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
             ..
         } => add_vreg_use(&mut refs, *ureg as u16),
         Instruction::BranchCompute { compute, .. } => {
-            collect_compute_refs(compute, &mut refs)
+            collect_compute_refs(&compute.op, &mut refs)
         }
+        Instruction::IndirectBranch {
+            compute: Some(compute),
+            ..
+        } => collect_compute_refs(&compute.op, &mut refs),
         _ => {}
     }
     refs
@@ -1459,7 +1459,10 @@ impl Allocator {
                 // does, so it needs the same jump-source flush.  The
                 // ELSE compute is rewritten first, so its operands are
                 // mapped before the boundary stores are emitted.
-                let new_compute = self.rewrite_compute(&compute, &mut spill_pre);
+                let new_compute = CondCompute {
+                    op: self.rewrite_compute(&compute.op, &mut spill_pre),
+                    els: compute.els,
+                };
                 let live_owned = if self.branch_liveness_valid {
                     Some(self.live_at_branch.clone())
                 } else {

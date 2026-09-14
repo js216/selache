@@ -5083,7 +5083,10 @@ fn instr_uses_reg(instr: &Instruction, reg: u16) -> bool {
         Instruction::ComputeLoadStore { dreg, compute, .. } => {
             dreg == reg || compute.is_some_and(|c| compute_uses_reg(&c, reg))
         }
-        Instruction::IndirectBranch { compute, .. } | Instruction::DagModify { compute, .. } => {
+        Instruction::IndirectBranch { compute, .. } => {
+            compute.is_some_and(|c| compute_uses_reg(&c.op, reg))
+        }
+        Instruction::DagModify { compute, .. } => {
             compute.is_some_and(|c| compute_uses_reg(&c, reg))
         }
         Instruction::DoLoop {
@@ -5141,7 +5144,10 @@ fn instr_writes_reg(instr: &Instruction, reg: u16) -> bool {
             compute,
             ..
         } => (!access.write && dreg == reg) || compute.is_some_and(|c| compute_writes_reg(&c, reg)),
-        Instruction::IndirectBranch { compute, .. } | Instruction::DagModify { compute, .. } => {
+        Instruction::IndirectBranch { compute, .. } => {
+            compute.is_some_and(|c| compute_writes_reg(&c.op, reg))
+        }
+        Instruction::DagModify { compute, .. } => {
             compute.is_some_and(|c| compute_writes_reg(&c, reg))
         }
         Instruction::Return { compute, .. } => compute.is_some_and(|c| compute_writes_reg(&c, reg)),

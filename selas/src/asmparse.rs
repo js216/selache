@@ -9,7 +9,7 @@
 
 use crate::error::{Error, Result};
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, DagAccess, FaluOp, Instruction, LoopCounter, MemAccess,
+    AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, FaluOp, Instruction, LoopCounter, MemAccess,
     MemWidth, MulOp, MultiOp, ShiftOp,
 };
 
@@ -1109,9 +1109,11 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                     let delayed = db_part.trim().starts_with("(DB)");
                     let compute = match else_text {
                         Some(t) => {
-                            let t = t.trim();
-                            let t = t.strip_prefix("ELSE ").unwrap_or(t).trim();
-                            Some(parse_compute_op(t, line)?)
+                            let (els, expr) = split_else(t);
+                            Some(CondCompute {
+                                op: parse_compute_op(expr, line)?,
+                                els,
+                            })
                         }
                         None => None,
                     };
@@ -1143,12 +1145,11 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
     // so a symbolic target -- whose distance is not known until the
     // label is placed -- has no form to be encoded in.
     if let Some(else_text) = else_text {
-        let else_text = else_text.trim();
-        let compute_text = match else_text.strip_prefix("ELSE ") {
-            Some(rest) => rest.trim(),
-            None => else_text,
+        let (els, compute_text) = split_else(else_text);
+        let compute = CondCompute {
+            op: parse_compute_op(compute_text, line)?,
+            els,
         };
-        let compute = parse_compute_op(compute_text, line)?;
         let offset = match target {
             BranchTarget::PcRelative(off) => off,
             BranchTarget::Absolute(_) => {
@@ -4812,6 +4813,21 @@ fn parse_symbol_list(rest: &str) -> Vec<String> {
         .collect()
 }
 
+/// Peel an `ELSE` keyword off a compute that runs beside a branch.
+///
+/// With it the compute runs when the branch condition is false; without
+/// it the compute runs whatever the condition does.  Bit 25 of the
+/// instruction is that difference, so the keyword cannot be treated as
+/// noise -- reading `JUMP (PC,2), R0=R1+R2` as though it said ELSE
+/// encodes a compute that no longer runs when the branch is taken.
+fn split_else(text: &str) -> (bool, &str) {
+    let t = text.trim();
+    match t.strip_prefix("ELSE ") {
+        Some(rest) => (true, rest.trim()),
+        None => (false, t),
+    }
+}
+
 /// Split on the first comma that is not inside parentheses.  A branch
 /// target writes its own comma -- `JUMP (PC,2)` -- so the plain
 /// `split_first_comma` would cut the instruction in half.
@@ -5476,11 +5492,14 @@ mod tests {
                 cond,
                 offset,
                 delayed: false,
-                compute: ComputeOp::Alu(AluOp::Add {
-                    rn: 5,
-                    rx: 6,
-                    ry: 7,
-                }),
+                compute: CondCompute {
+                    op: ComputeOp::Alu(AluOp::Add {
+                        rn: 5,
+                        rx: 6,
+                        ry: 7,
+                    }),
+                    els: true,
+                },
             });
         }
     }
