@@ -11210,12 +11210,7 @@ fn lower_struct_return_call_into_frame(
 ) -> Result<bool> {
     match expr {
         Expr::Call { name, args } => {
-            let ret_ty = ctx.function_return_types.get(name).cloned().or_else(|| {
-                ctx.local_types
-                    .get(name)
-                    .or_else(|| ctx.globals.get(name))
-                    .and_then(function_ptr_ret_type)
-            });
+            let ret_ty = callee_return_type(ctx, name);
             if !ret_ty.as_ref().is_some_and(|t| is_struct_type(t, ctx)) {
                 return Ok(false);
             }
@@ -11422,15 +11417,7 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         // all `num_words` words of the result into a caller-side
         // frame buffer, then return that buffer's address.
         Expr::Call { name, args } => {
-            let ret_ty = ctx.function_return_types.get(name).cloned().or_else(|| {
-                // Fall back to the callee expression's inferred
-                // type when it is a function pointer in the local
-                // or global type table.
-                ctx.local_types
-                    .get(name)
-                    .or_else(|| ctx.globals.get(name))
-                    .and_then(function_ptr_ret_type)
-            });
+            let ret_ty = callee_return_type(ctx, name);
             let is_struct_ret = ret_ty.as_ref().is_some_and(|t| is_struct_type(t, ctx));
             if !is_struct_ret {
                 let val = lower_expr(ctx, expr)?;
@@ -11542,6 +11529,33 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 /// declarations that survive only as `GlobalDecl { ty: <return>, ...
 /// }` (no params), function pointers (handled by the indirect
 /// branch), and builtin/implicit callees.
+/// The return type of a callee named directly.  A function defined in
+/// this translation unit is in `function_return_types`; a variable
+/// holding a function pointer carries it in its own type; and a
+/// function only *declared* here has it recorded in `globals` under its
+/// own name, which is where an `extern div_t div(int, int);` keeps it.
+///
+/// Leaving that last one out is how a cross-unit struct return came
+/// back as a single word: the caller never asked for the two-word
+/// unpack, so `div(-7, 2).rem` read the quotient again.
+fn callee_return_type(ctx: &LowerCtx, name: &str) -> Option<Type> {
+    ctx.function_return_types
+        .get(name)
+        .cloned()
+        .or_else(|| {
+            ctx.local_types
+                .get(name)
+                .or_else(|| ctx.globals.get(name))
+                .and_then(function_ptr_ret_type)
+        })
+        .or_else(|| {
+            ctx.known_functions
+                .contains(name)
+                .then(|| ctx.globals.get(name).cloned())
+                .flatten()
+        })
+}
+
 fn lookup_callee_param_types<'a>(ctx: &'a LowerCtx, name: &str) -> Option<&'a [Type]> {
     ctx.function_param_types.get(name).map(|v| v.as_slice())
 }
