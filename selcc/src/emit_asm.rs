@@ -9349,16 +9349,38 @@ mod tests {
         let src = "static int cell; static volatile int *p = &cell; \
                    int f(void) { (void)*p; return 0; }";
         let asm = crate::compile_to_asm(src, "vol.c", &Default::default()).unwrap();
+        // `I12=DM (M7,I6)` is the epilogue's return-address load; it is
+        // in every function and says nothing about the volatile read.
         let body: String = asm
             .lines()
             .skip_while(|l| !l.starts_with("f.:"))
             .take_while(|l| !l.contains("JUMP (M14"))
+            .filter(|l| !l.contains("DM (M7,I6)"))
             .collect::<Vec<_>>()
             .join("\n");
         let loads = body.matches("=DM (").count();
         assert!(
             loads >= 2,
             "expected the pointer load and the deref to survive, got {loads} in:\n{body}"
+        );
+
+        // `p->f` is `Expr::Arrow`, a shape the discarded-read check did
+        // not list beside `Expr::Member`, so a volatile member reached
+        // through a pointer went the same way.
+        let src = "struct r { volatile unsigned f; }; \
+                   int f(void) { struct r *p = (struct r *)0x20000000; \
+                                 (void)p->f; return 0; }";
+        let asm = crate::compile_to_asm(src, "vol2.c", &Default::default()).unwrap();
+        let body: String = asm
+            .lines()
+            .skip_while(|l| !l.starts_with("f.:"))
+            .take_while(|l| !l.contains("JUMP (M14"))
+            .filter(|l| !l.contains("DM (M7,I6)"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            body.contains("=DM ("),
+            "expected the member read to survive, got:\n{body}"
         );
     }
 

@@ -2282,9 +2282,14 @@ fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
         Expr::Comma(lhs, rhs) => {
             discarded_expr_reads_volatile(lhs, ctx) || discarded_expr_reads_volatile(rhs, ctx)
         }
-        Expr::Ident(_) | Expr::Deref(_) | Expr::Index(_, _) | Expr::Member(..) => {
-            expr_type(expr, ctx).is_some_and(|ty| ty.is_volatile())
-        }
+        // `p->f` is `Expr::Arrow`, not `Expr::Member`; leaving it out
+        // let a discarded read of a volatile member through a pointer
+        // -- `(void)regs->status;` -- go to dead-code elimination.
+        Expr::Ident(_)
+        | Expr::Deref(_)
+        | Expr::Index(_, _)
+        | Expr::Member(..)
+        | Expr::Arrow(..) => expr_type(expr, ctx).is_some_and(|ty| ty.is_volatile()),
         _ => false,
     }
 }
