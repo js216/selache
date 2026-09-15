@@ -1636,6 +1636,41 @@ impl<'a> Parser<'a> {
         Ok((stars, name, has_brackets, array_dim))
     }
 
+    /// An abstract declarator in parentheses: the `(*)` of
+    /// `(int (*)[3])`, `sizeof(int (*)(void))`, `(char (**)[4])`.  What
+    /// the pointer aims at is decided by what follows the closing paren,
+    /// and only the function form used to be handled here -- a `[` or a
+    /// plain `)` was reported as "expected LParen", so `(int (*)[3])a`,
+    /// the cast a walk over a multidimensional array needs, did not
+    /// parse at all.  `finish_paren_ptr_type` already makes this
+    /// decision for the named declarator `int (*p)[3]`.
+    fn parse_paren_abstract_declarator(&mut self, base_ty: Type) -> Result<Type, Error> {
+        self.advance()?; // (
+        let mut stars = 0;
+        while self.current == Token::Star {
+            self.advance()?;
+            stars += 1;
+            self.skip_qualifiers_and_attrs()?;
+        }
+        // `(*[2])`, the abstract form of `int (*p[2])(void)`: an array
+        // of pointers rather than a pointer.
+        let (has_brackets, array_dim) = if self.current == Token::LBracket {
+            self.advance()?;
+            if self.current == Token::RBracket {
+                self.advance()?;
+                (true, None)
+            } else {
+                let dim = self.parse_expr()?;
+                self.expect(&Token::RBracket)?;
+                (true, Some(dim))
+            }
+        } else {
+            (false, None)
+        };
+        self.expect(&Token::RParen)?;
+        self.finish_paren_ptr_type(base_ty, stars, has_brackets, array_dim)
+    }
+
     /// Build the final type for a parenthesized pointer declarator.
     /// `base_ty` is the return/element type, `stars` is the number of `*` seen,
     /// `array_dim` is the optional array dimension inside parens, and
@@ -1679,6 +1714,21 @@ impl<'a> Parser<'a> {
             let mut ty = Type::Pointer(Box::new(arr_ty));
             for _ in 1..stars {
                 ty = Type::Pointer(Box::new(ty));
+            }
+            // Brackets *inside* the parens make the declarator an array
+            // of those pointers: `int (*p[2])[3]` is two pointers to
+            // `int[3]`.  The function-pointer branch above has always
+            // applied them; this one dropped them, so `sizeof p` came
+            // back 4 rather than 8 and `p[1]` read the wrong object.
+            if has_brackets {
+                let dim = array_dim
+                    .map(|d| match d {
+                        Expr::IntLit(n, _) => Ok(n as usize),
+                        _ => Err(self
+                            .err("non-constant array dimension for pointer array".into())),
+                    })
+                    .transpose()?;
+                ty = Type::Array(Box::new(ty), dim);
             }
             Ok(ty)
         }
@@ -2984,15 +3034,7 @@ impl<'a> Parser<'a> {
                 // `__alignof__(int (*)(int))`, the same declarator form
                 // `sizeof` accepts.
                 let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
-                    self.advance()?;
-                    self.expect(&Token::Star)?;
-                    self.expect(&Token::RParen)?;
-                    let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
-                    Type::FunctionPtr {
-                        return_type: Box::new(ty),
-                        params: fp_params,
-                        variadic: fp_variadic,
-                    }
+                    self.parse_paren_abstract_declarator(ty)?
                 } else {
                     ty
                 };
@@ -3011,15 +3053,7 @@ impl<'a> Parser<'a> {
                         let ty = self.parse_pointer_type(ty);
                         // Function pointer type: sizeof(rettype (*)(params))
                         let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
-                            self.advance()?;
-                            self.expect(&Token::Star)?;
-                            self.expect(&Token::RParen)?;
-                            let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
-                            Type::FunctionPtr {
-                                return_type: Box::new(ty),
-                                params: fp_params,
-                                variadic: fp_variadic,
-                            }
+                            self.parse_paren_abstract_declarator(ty)?
                         } else {
                             ty
                         };
@@ -3067,15 +3101,7 @@ impl<'a> Parser<'a> {
                     let ty = self.parse_pointer_type(ty);
                     // Function pointer type cast: (rettype (*)(params))
                     let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
-                        self.advance()?; // (
-                        self.expect(&Token::Star)?;
-                        self.expect(&Token::RParen)?;
-                        let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
-                        Type::FunctionPtr {
-                            return_type: Box::new(ty),
-                            params: fp_params,
-                            variadic: fp_variadic,
-                        }
+                        self.parse_paren_abstract_declarator(ty)?
                     } else {
                         ty
                     };
