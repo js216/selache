@@ -9385,6 +9385,40 @@ mod tests {
     }
 
     #[test]
+    fn a_volatile_read_the_optimizer_cannot_see_the_type_of_survives() {
+        // Two AST passes threw away a volatile read because neither
+        // carries the types that say it is one.  `inline_simple_static_fns`
+        // dropped the left operand of a discarded comma, and
+        // `substitute_single_use_pure_locals` folded a pointer-to-volatile
+        // local into its use, which turned `*q` into the initializer's own
+        // lvalue -- an ordinary one.
+        //
+        // The static helper is there to make the first pass run at all.
+        for src in [
+            "static volatile int stat; static int h(int x) { return x + 1; } \
+             int c(void) { return h(1); } \
+             int f(void) { (void)(stat, 0); return 0; }",
+            "typedef volatile int vint; static int cell; \
+             int f(void) { vint *q = &cell; (void)*q; return 0; }",
+            "static int cell; \
+             int f(void) { volatile int *q = &cell; (void)*q; return 0; }",
+        ] {
+            let asm = crate::compile_to_asm(src, "vol3.c", &Default::default()).unwrap();
+            let body: String = asm
+                .lines()
+                .skip_while(|l| !l.starts_with("f.:"))
+                .take_while(|l| !l.contains("JUMP (M14"))
+                .filter(|l| !l.contains("DM (M7,I6)"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                body.contains("=DM ("),
+                "expected the volatile read to survive in:\n{src}\n{body}"
+            );
+        }
+    }
+
+    #[test]
     fn an_unresolvable_address_initializer_is_refused_not_zeroed() {
         // Every address the initializer evaluator could not resolve used
         // to answer 0, which is how `offsetof` in a static initializer

@@ -2255,6 +2255,15 @@ fn lower_discarded_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<()> {
         }
         expr = inner;
     }
+    // `(void)(STAT, 0);` -- a comma whose left operand is a volatile
+    // read.  Anchoring the whole expression pins the comma's *result*,
+    // which is the right operand, and leaves the read with no user for
+    // dead-code elimination to find.  Each operand is discarded in its
+    // own right, so treat them that way.
+    if let Expr::Comma(lhs, rhs) = expr {
+        lower_discarded_expr(ctx, lhs)?;
+        return lower_discarded_expr(ctx, rhs);
+    }
     if expr_type(expr, ctx).is_some_and(|ty| is_struct_type(&ty, ctx)) {
         lower_struct_expr_addr(ctx, expr)?;
     } else {
@@ -2285,11 +2294,17 @@ fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
         // `p->f` is `Expr::Arrow`, not `Expr::Member`; leaving it out
         // let a discarded read of a volatile member through a pointer
         // -- `(void)regs->status;` -- go to dead-code elimination.
+        //
+        // The qualifier can sit behind a typedef (`typedef volatile int
+        // vint; vint *p;`), and `Type::is_volatile` has no context to
+        // resolve one, so ask the resolver first.
         Expr::Ident(_)
         | Expr::Deref(_)
         | Expr::Index(_, _)
         | Expr::Member(..)
-        | Expr::Arrow(..) => expr_type(expr, ctx).is_some_and(|ty| ty.is_volatile()),
+        | Expr::Arrow(..) => {
+            expr_type(expr, ctx).is_some_and(|ty| resolve_type_chain(&ty, ctx).is_volatile())
+        }
         _ => false,
     }
 }

@@ -15875,7 +15875,15 @@ fn single_use_pure_local_candidates(
         let use_count = uses.get(name).copied().unwrap_or(0);
         // Substituting a volatile local's initializer into its use deletes the
         // read, which C99 6.7.3p6 requires to happen.
+        //
+        // A pointer *to* volatile is the same trap one level down: the
+        // substitution replaces `*q` -- a volatile lvalue -- with the
+        // initializer's own, which need not be volatile at all.
+        // `volatile int *q = &plain; (void)*q;` became `(void)plain`
+        // and the read went to dead-code elimination.
         if resolved_ty.has_volatile_object()
+            || matches!(&resolved_ty, types::Type::Pointer(inner)
+                        if resolve_optimizer_typedefs(inner, typedefs).has_volatile_object())
             || *is_static
             || vla_dim.is_some()
             || !resolved_ty.is_scalar()
@@ -22964,10 +22972,19 @@ fn discarded_expr_side_effect_free(expr: &ast::Expr) -> bool {
             args.iter().all(discarded_expr_side_effect_free)
         }
         Call { .. } | CallIndirect { .. } => false,
+        // Reading an lvalue is a side effect when the object is
+        // volatile (C99 5.1.2.3p2), and nothing here can tell: this
+        // runs on the AST, where the qualifier is in a type table the
+        // pass does not carry.  Saying "no effect" threw the read away
+        // -- `(void)(STAT, 0);` lost its left operand, and `unused =
+        // *STAT;` lost the whole statement.  Keeping it costs nothing
+        // downstream: lowering anchors only a volatile read, so the IR
+        // dead-code pass still removes an ordinary one.
+        Ident(_) | Deref(_) | Index(..) | Member(..) | Arrow(..) => false,
         Unary { operand, .. } | Cast(_, operand) | RealPart(operand) | ImagPart(operand) => {
             discarded_expr_side_effect_free(operand)
         }
-        Binary { lhs, rhs, .. } | Index(lhs, rhs) | Comma(lhs, rhs) => {
+        Binary { lhs, rhs, .. } | Comma(lhs, rhs) => {
             discarded_expr_side_effect_free(lhs) && discarded_expr_side_effect_free(rhs)
         }
         Ternary {
@@ -22979,9 +22996,9 @@ fn discarded_expr_side_effect_free(expr: &ast::Expr) -> bool {
                 && discarded_expr_side_effect_free(then_expr)
                 && discarded_expr_side_effect_free(else_expr)
         }
-        Member(base, _) | Arrow(base, _) | AddrOf(base) | Deref(base) => {
-            discarded_expr_side_effect_free(base)
-        }
+        // Taking an address reads nothing; only what is computed inside
+        // it can have an effect, and the ordinary predicate says so.
+        AddrOf(base) => expr_side_effect_free(base),
         _ => expr_side_effect_free(expr),
     }
 }
