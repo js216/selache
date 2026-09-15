@@ -38,7 +38,7 @@ pub fn select(ir: &[IrOp]) -> IselResult {
         "anon",
         &std::collections::HashSet::new(),
         &std::collections::HashMap::new(),
-        &std::collections::HashSet::new(),
+        &std::collections::HashMap::new(),
     )
 }
 
@@ -47,7 +47,7 @@ pub fn select_with_name(
     func_name: &str,
     variadic_callees: &std::collections::HashSet<String>,
     variadic_named_counts: &std::collections::HashMap<String, usize>,
-    complex_arg_callees: &std::collections::HashSet<String>,
+    complex_arg_callees: &std::collections::HashMap<String, usize>,
 ) -> IselResult {
     let mut instrs = Vec::new();
     let mut label_positions = Vec::new();
@@ -617,7 +617,8 @@ pub fn select_with_name(
 
             IrOp::Call(dst, name, args) => {
                 let is_variadic = variadic_callees.contains(name);
-                let is_complex_args = complex_arg_callees.contains(name);
+                let complex_reg_slots = complex_arg_callees.get(name).copied();
+                let is_complex_args = complex_reg_slots.is_some();
                 let stack_arg_count = if is_variadic || is_complex_args {
                     // SHARC+ variadic call ABI: the *last* named
                     // argument (and every variadic argument after
@@ -639,14 +640,16 @@ pub fn select_with_name(
                     // delay-slot pushes of R2 and the return
                     // address), so in the callee's view stack-arg
                     // `k` lives at `DM(I6 + k + 1)`.
-                    // For reference-ABI complex-arg callees, every arg goes on
-                    // the stack (the convention pushes both halves of
-                    // each `_Complex` value, plus any other params,
-                    // onto the caller's frame instead of using the
-                    // ARG_REGS path). For variadic callees we use the
-                    // existing named-count rule.
-                    let reg_count = if is_complex_args {
-                        0
+                    // For a reference-ABI complex-arg callee the map
+                    // holds the number of argument slots that still
+                    // travel in `ARG_REGS`: the ones ahead of the first
+                    // `_Complex` parameter.  From that parameter on --
+                    // both its halves and every later argument -- the
+                    // convention pushes onto the caller's frame.  For
+                    // variadic callees we use the existing named-count
+                    // rule.
+                    let reg_count = if let Some(n) = complex_reg_slots {
+                        n
                     } else {
                         let named = variadic_named_counts
                             .get(name)
@@ -1016,17 +1019,18 @@ pub fn select_with_name(
                 //                written through that pointer, so
                 //                nothing further to copy.
                 let is_hidden_ptr = *num_words > target::STRUCT_RET_MAX_REGS;
-                // For reference-ABI complex-arg callees, every arg must go on
-                // the stack — see `IrOp::Call` for the full rationale.
-                let is_complex_args = complex_arg_callees.contains(name);
+                // For reference-ABI complex-arg callees, the args from the
+                // first `_Complex` parameter on go on the stack — see
+                // `IrOp::Call` for the full rationale.
+                let complex_reg_slots = complex_arg_callees.get(name).copied();
                 // A variadic callee reads its stack-passed args off a fixed
                 // anchor, so the named-count rule `IrOp::Call` applies has to
                 // apply here too.  Returning 64 bits or a struct routes the
                 // call through this arm, and without the rule every argument
                 // went out in ARG_REGS while the callee read the stack.
                 let is_variadic = variadic_callees.contains(name);
-                let reg_count = if is_complex_args {
-                    0
+                let reg_count = if let Some(n) = complex_reg_slots {
+                    n
                 } else if is_variadic {
                     let named = variadic_named_counts
                         .get(name)
@@ -4227,7 +4231,7 @@ mod tests {
     #[test]
     fn direct_call_pops_stack_passed_args() {
         let ir = vec![IrOp::Call(10, "g".to_string(), vec![0, 1, 2, 3])];
-        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashSet::new());
+        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new());
         let cjump_idx = result
             .instrs
             .iter()
@@ -4252,7 +4256,7 @@ mod tests {
             args: vec![0, 1, 2, 3],
             num_words: 2,
         }];
-        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashSet::new());
+        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new());
         let cjump_idx = result
             .instrs
             .iter()

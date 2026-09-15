@@ -1211,17 +1211,39 @@ pub fn lower_function_with_known(
         } else if ty_is_long_long(ty, &ctx) {
             total_slots += 2;
         } else if ty.is_complex() {
-            // the reference C ABI passes `_Complex` values entirely on the caller's
-            // stack — no ABI register slots are consumed. The callee
-            // recovers them via `LoadStackArg(0)` / `LoadStackArg(1)`,
-            // which read the stack-arg region directly, so they do
-            // not contribute to `total_slots` (which counts the
-            // register-eligible argument slots used by the
-            // `ARG_REGS` pinning logic in `emit_asm`).
+            total_slots += 2;
         } else {
             total_slots += 1;
         }
     }
+    // The reference C ABI passes register arguments as usual up to the
+    // first `_Complex` parameter and pushes everything from there on --
+    // both halves of the complex and every later argument.  `reg_budget`
+    // is where that cut falls; with no complex parameter it is just the
+    // full `ARG_REGS` set.  The callee used to read a trailing scalar
+    // out of `R4` while the caller had pushed it, so `chk(z, re, im)`
+    // compared the complex against whatever `R4` held.
+    let reg_budget = {
+        let mut n = 0usize;
+        let mut cut = None;
+        for (_, ty) in &func.params {
+            if ty.is_complex() {
+                cut = Some(n);
+                break;
+            }
+            let is_scalar =
+                ty.is_scalar() || matches!(ty, Type::Void | Type::Typedef(_) | Type::Enum { .. });
+            n += if !is_scalar && is_struct_type(ty, &ctx) {
+                type_size_words(ty, &ctx) as usize
+            } else if ty_is_long_long(ty, &ctx) {
+                2
+            } else {
+                1
+            };
+        }
+        cut.unwrap_or(target::ARG_REGS.len())
+            .min(target::ARG_REGS.len())
+    };
     if !func.is_variadic {
         // Pre-allocate one vreg per register-passed argument slot so that
         // vreg IDs 0..min(total_slots, ARG_REGS.len()) coincide with slot
@@ -1229,7 +1251,7 @@ pub fn lower_function_with_known(
         // so the correspondence must be slot-based (not param-based) to keep
         // struct-by-value consistent with the caller's flat-slot layout.
         //
-        let reg_slots = (total_slots as usize).min(target::ARG_REGS.len());
+        let reg_slots = (total_slots as usize).min(reg_budget);
         for slot in 0..reg_slots {
             let v = ctx.alloc_vreg();
             debug_assert_eq!(v as usize, slot);
@@ -1270,12 +1292,12 @@ pub fn lower_function_with_known(
                 ctx.emit(IrOp::FrameAddr(base_addr_vreg, base_slot as i32));
                 for w in 0..num_words {
                     let src_slot_idx = slot_idx + w as usize;
-                    let src_vreg = if src_slot_idx < target::ARG_REGS.len() {
+                    let src_vreg = if src_slot_idx < reg_budget {
                         let tmp = ctx.alloc_vreg();
                         ctx.emit(IrOp::Copy(tmp, src_slot_idx as VReg));
                         tmp
                     } else {
-                        let stack_off = (src_slot_idx - target::ARG_REGS.len()) as u32;
+                        let stack_off = (src_slot_idx - reg_budget) as u32;
                         let tmp = ctx.alloc_vreg();
                         ctx.emit(IrOp::LoadStackArg(tmp, stack_off));
                         tmp
@@ -1312,23 +1334,26 @@ pub fn lower_function_with_known(
                 debug_assert_eq!(real_slot, imag_slot + 1);
                 let real_tmp = ctx.alloc_vreg_float();
                 let imag_tmp = ctx.alloc_vreg_float();
-                ctx.emit(IrOp::LoadStackArg(real_tmp, 0));
-                ctx.emit(IrOp::LoadStackArg(imag_tmp, 1));
+                let stack_off = (slot_idx - reg_budget) as u32;
+                ctx.emit(IrOp::LoadStackArg(real_tmp, stack_off));
+                ctx.emit(IrOp::LoadStackArg(imag_tmp, stack_off + 1));
                 ctx.emit(IrOp::Store(real_tmp, 0, real_slot as i32));
                 ctx.emit(IrOp::Store(imag_tmp, 0, imag_slot as i32));
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Stack(real_slot));
-                // Complex args do not consume any ABI register slots.
+                // The two halves sit in consecutive stack-arg slots, and
+                // every parameter after them is on the stack too.
+                slot_idx += 2;
                 continue;
             }
 
             if ty_is_long_long(ty, &ctx) {
                 let load_word = |ctx: &mut LowerCtx, src_slot_idx: usize| {
                     let tmp = ctx.alloc_vreg();
-                    if src_slot_idx < target::ARG_REGS.len() {
+                    if src_slot_idx < reg_budget {
                         ctx.emit(IrOp::Copy(tmp, src_slot_idx as VReg));
                     } else {
-                        let stack_off = (src_slot_idx - target::ARG_REGS.len()) as u32;
+                        let stack_off = (src_slot_idx - reg_budget) as u32;
                         ctx.emit(IrOp::LoadStackArg(tmp, stack_off));
                     }
                     tmp
@@ -1350,7 +1375,7 @@ pub fn lower_function_with_known(
                     ctx.emit(IrOp::Store64(param_pair, 0, storage_slot as i32));
                     ctx.locals
                         .insert(name.clone(), LocalStorage::Stack(storage_slot));
-                } else if slot_idx + 1 < target::ARG_REGS.len() {
+                } else if slot_idx + 1 < reg_budget {
                     let arg_vreg = slot_idx as VReg;
                     ctx.vreg_is_64bit.insert(arg_vreg);
                     ctx.locals.insert(name.clone(), LocalStorage::Reg(arg_vreg));
@@ -1367,13 +1392,13 @@ pub fn lower_function_with_known(
                 continue;
             }
 
-            if slot_idx >= target::ARG_REGS.len() {
+            if slot_idx >= reg_budget {
                 // Parameters beyond the register-passed slots: load from
                 // the caller's stack-arg area. Snapshot only when the value
                 // must survive calls or reassignment; leaf use can stay in a
                 // fresh vreg, which avoids frame-slot-zero aliasing with the
                 // positive stack-arg area.
-                let stack_offset = (slot_idx - target::ARG_REGS.len()) as u32;
+                let stack_offset = (slot_idx - reg_budget) as u32;
                 let param_vreg = ctx.alloc_vreg();
                 if is_float_param {
                     ctx.vreg_is_float.insert(param_vreg, true);
@@ -1522,6 +1547,12 @@ pub fn lower_function_with_known(
     // and avoiding collisions with the rest of the function body.
     let reported_arg_slots = if func.is_variadic {
         target::variadic_reg_named(func.params.len()) as u32
+    } else if reg_budget < target::ARG_REGS.len() {
+        // A `_Complex` parameter cuts register passing short: only the
+        // slots ahead of it are pinned to `ARG_REGS`, and reporting the
+        // full count would pin argument registers the caller never
+        // wrote.
+        total_slots.min(reg_budget as u32)
     } else {
         total_slots
     };
@@ -4861,17 +4892,24 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // real then imag, which is the layout the initializer path
             // above writes and the one libsel's accessors read.
             if target_ty.as_ref().is_some_and(|t| t.is_complex()) {
+                let pair = lower_complex_expr(ctx, value)?;
                 if let Expr::Ident(name) = target.as_ref() {
                     if let Some(LocalStorage::Stack(offset)) = ctx.locals.get(name).cloned() {
-                        let pair = lower_complex_expr(ctx, value)?;
+                        // Frame slots number downward as addresses rise,
+                        // so `offset - 1` is the word above the real half.
                         ctx.emit(IrOp::Store(pair.real, 0, offset as i32));
                         ctx.emit(IrOp::Store(pair.imag, 0, (offset - 1) as i32));
                         return Ok(pair.real);
                     }
                 }
-                return Err(Error::NotImplemented(
-                    "assignment to this complex lvalue".to_string(),
-                ));
+                // Anything else -- a global, an array element, a struct
+                // member, a dereference -- through its address, where
+                // real is the first word and imag the second, the layout
+                // `((float *)&z)[0]` and `[1]` read.
+                let addr = lower_lvalue_addr(ctx, target)?;
+                ctx.emit(IrOp::Store(pair.real, addr, 0));
+                ctx.emit(IrOp::Store(pair.imag, addr, 4));
+                return Ok(pair.real);
             }
 
             let is_struct = target_ty.as_ref().is_some_and(|t| is_struct_type(t, ctx));
@@ -5727,13 +5765,22 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
             Ok(ComplexPair { real, imag })
         }
         Expr::Ident(name) => {
-            let ty = ctx.local_types.get(name).cloned();
-            if let Some(ref t) = ty {
-                if t.is_complex() {
-                    if let Some(LocalStorage::Stack(offset)) = ctx.locals.get(name).cloned() {
-                        return Ok(load_complex(ctx, offset));
-                    }
+            let ty = expr_type(expr, ctx);
+            if ty.is_some_and(|t| t.is_complex()) {
+                if let Some(LocalStorage::Stack(offset)) = ctx.locals.get(name).cloned() {
+                    return Ok(load_complex(ctx, offset));
                 }
+                // A file-scope or static complex is not in `ctx.locals`;
+                // the fallback below used to promote its first word as
+                // real, and since that word is a float held in an
+                // integer vreg it came back converted rather than
+                // reinterpreted.  Address it and load both halves.
+                let addr = lower_lvalue_addr(ctx, expr)?;
+                let real = ctx.alloc_vreg_float();
+                let imag = ctx.alloc_vreg_float();
+                ctx.emit(IrOp::Load(real, addr, 0));
+                ctx.emit(IrOp::Load(imag, addr, 4));
+                return Ok(ComplexPair { real, imag });
             }
             // Fall back: treat as scalar promoted to complex.
             let v = lower_expr(ctx, expr)?;
@@ -5745,8 +5792,57 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
             let imag = lower_expr(ctx, &items[1])?;
             Ok(ComplexPair { real, imag })
         }
+        // A cast to complex: `_Complex` is how a real or complex value
+        // reaches a complex return type or parameter, and the fallback
+        // used to promote the whole thing as real, dropping the
+        // imaginary half of `return a + b*I;`.
+        Expr::Cast(ty, inner) if ty.is_complex() => {
+            if expr_type(inner, ctx).is_some_and(|t| t.is_complex()) {
+                lower_complex_expr(ctx, inner)
+            } else {
+                let v = lower_expr(ctx, inner)?;
+                Ok(real_to_complex(ctx, v))
+            }
+        }
+        // Negation is componentwise.  Without this the fallback below
+        // promoted `-z` as if it were real, so the imaginary half was
+        // dropped and replaced with zero.
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } if expr_type(operand, ctx).is_some_and(|t| t.is_complex()) => {
+            let p = lower_complex_expr(ctx, operand)?;
+            let real = ctx.alloc_vreg_float();
+            let imag = ctx.alloc_vreg_float();
+            ctx.emit(IrOp::FNeg(real, p.real));
+            ctx.emit(IrOp::FNeg(imag, p.imag));
+            Ok(ComplexPair { real, imag })
+        }
+        // An element, a member or a dereference: both words come from
+        // the lvalue's address, real first, the layout
+        // `((float *)&z)[0]` and `[1]` read.
+        Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..) | Expr::Deref(..)
+            if expr_type(expr, ctx).is_some_and(|t| t.is_complex()) =>
+        {
+            let addr = lower_lvalue_addr(ctx, expr)?;
+            let real = ctx.alloc_vreg_float();
+            let imag = ctx.alloc_vreg_float();
+            ctx.emit(IrOp::Load(real, addr, 0));
+            ctx.emit(IrOp::Load(imag, addr, 4));
+            Ok(ComplexPair { real, imag })
+        }
         _ => {
-            // Try scalar promotion.
+            // Promotion is only right for a value that really is real.
+            // Doing it to a complex expression this does not recognise
+            // silently drops the imaginary half, which is how `-z`, an
+            // array element and a struct member all came back with a
+            // zero imaginary part.  Refuse instead, so the next form
+            // nobody handled is a diagnostic rather than a wrong answer.
+            if expr_type(expr, ctx).is_some_and(|t| t.is_complex()) {
+                return Err(Error::NotImplemented(format!(
+                    "complex expression: {expr:?}"
+                )));
+            }
             let v = lower_expr(ctx, expr)?;
             Ok(real_to_complex(ctx, v))
         }
@@ -8771,6 +8867,32 @@ fn lower_compound_assign(
     // as a two-word pair. Without this dispatch the 32-bit paths below
     // would truncate both operands and the result.
     let target_ty = expr_type(target, ctx);
+
+    // A complex compound assignment is `z = z op w` over both halves.
+    // Everything below works a word at a time, so it reached only the
+    // real one and left the imaginary half of `z += w` untouched.  The
+    // target is read twice, which is why a call in it is refused rather
+    // than evaluated twice.
+    if target_ty.as_ref().is_some_and(|t| t.is_complex()) {
+        if expr_contains_call(target) {
+            return Err(Error::NotImplemented(
+                "complex compound assignment to a target containing a call".to_string(),
+            ));
+        }
+        let combined = Expr::Binary {
+            op,
+            lhs: Box::new(target.clone()),
+            rhs: Box::new(value.clone()),
+        };
+        return lower_expr(
+            ctx,
+            &Expr::Assign {
+                target: Box::new(target.clone()),
+                value: Box::new(combined),
+            },
+        );
+    }
+
     let target_is_float = target_ty.as_ref().is_some_and(|t| t.is_float());
     let target_is_64 = target_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx));
     if target_is_64 {

@@ -151,6 +151,36 @@ pub fn emit_module_sections(
         })
         .collect();
 
+    // How many argument slots a complex-arg callee still takes in
+    // `ARG_REGS`: the slots ahead of its first `_Complex` parameter.
+    // The reference convention keeps register passing up to that point
+    // and pushes everything from there on, so `g(unsigned, float
+    // _Complex, unsigned)` reads its first argument out of R4 and the
+    // rest off the stack.  A callee whose parameter list this TU never
+    // saw (an extern declared elsewhere) falls back to 0, which is the
+    // stack-only layout every complex-first signature uses -- and every
+    // complex routine libsel declares takes the complex first.
+    let complex_arg_reg_slots: HashMap<String, usize> = unit
+        .complex_arg_callees
+        .iter()
+        .map(|name| {
+            let slots = function_param_types
+                .get(name)
+                .map(|params| {
+                    let mut n = 0usize;
+                    for t in params {
+                        if t.is_complex() {
+                            break;
+                        }
+                        n += crate::types::size_words_ctx(t, &unit_tctx) as usize;
+                    }
+                    n.min(target::ARG_REGS.len())
+                })
+                .unwrap_or(0);
+            (name.clone(), slots)
+        })
+        .collect();
+
     // Compile each function, threading static locals produced by earlier
     // functions back in as visible globals for later ones.
     let mut all_static_locals: Vec<lower::StaticLocal> = Vec::new();
@@ -186,7 +216,7 @@ pub fn emit_module_sections(
         known_functions: &known_functions,
         variadic_callees: &unit.variadic_functions,
         variadic_named_counts: &unit.variadic_named_counts,
-        complex_arg_callees: &unit.complex_arg_callees,
+        complex_arg_callees: &complex_arg_reg_slots,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
     };
@@ -2630,6 +2660,16 @@ fn build_init_words(
     ictx: &mut InitCtx<'_>,
 ) -> Result<Vec<InitWord>> {
     use crate::types::Type;
+    // A complex object is two floats: the real part first, then the
+    // imaginary, matching the layout the lowering's loads and stores use.
+    if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Complex(_))) {
+        if let Some((re, im)) = eval_const_complex(init) {
+            return Ok(vec![
+                InitWord::Num((re as f32).to_bits()),
+                InitWord::Num((im as f32).to_bits()),
+            ]);
+        }
+    }
     match init {
         // A wide literal is a sequence of wide characters, one word each
         // on this target. Without an arm here it fell through to the
@@ -4196,6 +4236,51 @@ fn is_floating_const_expr(expr: &Expr) -> bool {
 /// the `i32` of its bit pattern, and negating or adding those bits is not
 /// the same operation.  `float a = -0.5f;` used to two's-complement the
 /// bits of `0.5f` and store -8.0f.
+/// Evaluate a constant expression of complex type to its (real,
+/// imaginary) parts.  `eval_const_float` cannot carry the imaginary half
+/// -- it has nowhere to put it -- so `static float _Complex z = 3.0f +
+/// 4.0f * I;` reached the scalar path and was refused outright as
+/// "non-constant initializer: ImagLit".
+fn eval_const_complex(expr: &Expr) -> Option<(f64, f64)> {
+    match expr {
+        Expr::ImagLit(f) => Some((0.0, *f)),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => {
+            let (re, im) = eval_const_complex(operand)?;
+            Some((-re, -im))
+        }
+        Expr::Cast(_, inner) => eval_const_complex(inner),
+        Expr::Comma(_, rhs) => eval_const_complex(rhs),
+        Expr::InitList(items) if items.len() == 2 => Some((
+            eval_const_float(&items[0])?,
+            eval_const_float(&items[1])?,
+        )),
+        Expr::InitList(items) if items.len() == 1 => Some((eval_const_float(&items[0])?, 0.0)),
+        Expr::Binary { op, lhs, rhs } => {
+            let (a, b) = eval_const_complex(lhs)?;
+            let (c, d) = eval_const_complex(rhs)?;
+            match op {
+                BinaryOp::Add => Some((a + c, b + d)),
+                BinaryOp::Sub => Some((a - c, b - d)),
+                BinaryOp::Mul => Some((a * c - b * d, a * d + b * c)),
+                BinaryOp::Div => {
+                    let den = c * c + d * d;
+                    if den == 0.0 {
+                        return None;
+                    }
+                    Some(((a * c + b * d) / den, (b * c - a * d) / den))
+                }
+                _ => None,
+            }
+        }
+        // Anything else that is a real constant is a complex one with a
+        // zero imaginary part.
+        _ => Some((eval_const_float(expr)?, 0.0)),
+    }
+}
+
 fn eval_const_float(expr: &Expr) -> Option<f64> {
     match expr {
         Expr::FloatLit(f) => Some(*f),
@@ -4579,7 +4664,7 @@ struct UnitCtx<'a> {
     known_functions: &'a HashSet<String>,
     variadic_callees: &'a HashSet<String>,
     variadic_named_counts: &'a HashMap<String, usize>,
-    complex_arg_callees: &'a HashSet<String>,
+    complex_arg_callees: &'a HashMap<String, usize>,
     function_return_types: &'a HashMap<String, crate::types::Type>,
     function_param_types: &'a HashMap<String, Vec<crate::types::Type>>,
 }
