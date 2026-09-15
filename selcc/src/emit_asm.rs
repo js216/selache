@@ -140,16 +140,17 @@ pub fn emit_module_sections(
     // `uint32_t` argument passed to a `unsigned long long` parameter
     // would be emitted as a single ABI slot, leaving the high word
     // of the 64-bit pair stale in the callee's incoming registers.
-    let function_param_types: HashMap<String, Vec<crate::types::Type>> = unit
-        .functions
-        .iter()
-        .map(|f| {
-            (
-                f.name.clone(),
-                f.params.iter().map(|(_, t)| t.clone()).collect(),
-            )
-        })
-        .collect();
+    // Start from the functions this unit only declares, then let the
+    // definitions win: a definition and a declaration that disagree is
+    // already undefined, and the definition is the one being compiled.
+    let mut function_param_types: HashMap<String, Vec<crate::types::Type>> =
+        unit.declared_param_types.clone();
+    function_param_types.extend(unit.functions.iter().map(|f| {
+        (
+            f.name.clone(),
+            f.params.iter().map(|(_, t)| t.clone()).collect(),
+        )
+    }));
 
     // How many argument slots a complex-arg callee still takes in
     // `ARG_REGS`: the slots ahead of its first `_Complex` parameter.

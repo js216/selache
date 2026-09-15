@@ -230,4 +230,12 @@ pub struct TranslationUnit {
     /// type, so without this nothing downstream can tell `int f(int);`
     /// from an `extern int f;`.
     pub declared_functions: std::collections::HashSet<String>,
+    /// Parameter types of the functions this unit only declares.  The
+    /// definitions carry their own in `Function::params`; a declaration
+    /// is filed in `globals` under its return type alone, so without
+    /// this a call to one skipped the as-if-by-assignment conversion
+    /// C99 6.5.2.2p7 asks for -- `extern void f(float); f(3);` passed
+    /// the integer 3, and `extern void g(long long); g(3);` passed one
+    /// word where the callee reads two.
+    pub declared_param_types: std::collections::HashMap<String, Vec<Type>>,
 }

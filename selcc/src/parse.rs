@@ -762,6 +762,8 @@ impl<'a> Parser<'a> {
             std::collections::HashMap::new();
         let mut complex_arg_callees: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut declared_param_types: std::collections::HashMap<String, Vec<Type>> =
+            std::collections::HashMap::new();
         while self.current != Token::Eof {
             self.pending_weak_attr = false;
             self.pending_packed_attr = false;
@@ -1190,6 +1192,12 @@ impl<'a> Parser<'a> {
                     if params.iter().any(|(_, t)| t.is_complex()) {
                         complex_arg_callees.insert(name.clone());
                     }
+                    // An unprototyped `int f();` records an empty list,
+                    // which reads the same as no record at all: every
+                    // argument keeps its own type, as C99 6.5.2.2p6
+                    // wants.
+                    declared_param_types
+                        .insert(name.clone(), params.iter().map(|(_, t)| t.clone()).collect());
                     self.advance()?;
                     declared_functions.insert(name.clone());
                     globals.push(GlobalDecl {
@@ -1341,6 +1349,7 @@ impl<'a> Parser<'a> {
             variadic_named_counts,
             complex_arg_callees,
             declared_functions,
+            declared_param_types,
         })
     }
 
