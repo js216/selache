@@ -49,6 +49,20 @@ is a sound oracle only for values of 24 or fewer significant bits -- a
 generated float-conversion corpus disagreed on 184 of 250 cases for this
 reason alone.
 
+selcc never folds an int-to-float conversion: `(float)2147483647` emits
+`R1 = 0x7FFFFFFF; F3 = FLOAT R1` and lets the part do it, which is why
+the answer is the same whether the operand is a literal or a variable.
+cc21k does fold it, to the round-to-nearest value, so its own constant
+and its own run-time answer disagree -- measured on hardware 2026-09-15,
+for `(float)2147483647` and `(float)123456789` among others, where
+selcc's two agree.
+
+Anyone tempted to fold it here for the instruction it saves -- 401 of
+the corpus's 3077 `FLOAT` instructions have an immediate source -- has
+to round toward zero, not to nearest, or selcc acquires the same split.
+`xtest/new_float.py`'s lane is what catches it: build the same
+conversion with both toolchains and compare on the board.
+
 ## cctest_div_fold_vs_runtime.c -- a folded quotient is not the computed one
 
 `1.0f / 3.0f` written with literals and the same division computed from
