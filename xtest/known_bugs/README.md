@@ -49,6 +49,27 @@ is a sound oracle only for values of 24 or fewer significant bits -- a
 generated float-conversion corpus disagreed on 184 of 250 cases for this
 reason alone.
 
+## cctest_divide_by_zero.c -- x/0.0f answers a NaN, not an infinity
+
+`1.0f / 0.0f` comes back 0xFFFFFFFF, and so do `-1.0f / 0.0f` and
+`0.0f / 0.0f`; C99 Annex F and IEEE 754 want +inf, -inf and a NaN.
+Overflow is unaffected -- `1e38f * 1e38f` is 0x7F800000 -- so it is the
+divide alone.
+
+Measured on hardware 2026-09-15, and it is not selcc's: an image built
+by cc21k from the same source returns 0xFFFFFFFF for all three.  SHARC+
+has no divide instruction; both toolchains expand one into `RECIPS`
+plus Newton-Raphson refinement, and with a zero divisor the refinement
+`r = r * (2 - d * r)` multiplies the seed's infinity by zero and lands
+on a NaN.  The classification macros are right about what they are
+handed -- `isinf` says no and `fpclassify` says FP_NAN for the value
+that arrives.
+
+Getting the C answer would mean testing the divisor on every division,
+which is a compare and a branch inside a ten-instruction sequence, and
+it would put selcc's answer at odds with the reference toolchain's.
+Recorded rather than changed.
+
 ## cctest_vla_multidim_dynamic.c -- an inner dimension that is also variable
 
 `int a[n][m]` with both bounds known only at run time is refused:
