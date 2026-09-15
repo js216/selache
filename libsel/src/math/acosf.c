@@ -4,14 +4,21 @@
 
 #include "math.h"
 
-static const float pi_over_2 = 1.5707963267948966f;
-
 __attribute__((weak)) float acosf(float x)
 {
+	float a;
+
 	if (isnan(x))
 		return x;
 	if (x < -1.0f || x > 1.0f)
 		return NAN;
 
-	return pi_over_2 - asinf(x);
+	/* `pi/2 - asinf(x)` cancels as x approaches one, where asin is
+	   itself near pi/2 and the answer is near zero: acos(1-e) is about
+	   sqrt(2e), and subtracting two values that close leaves very
+	   little of it.  atan2 gives the same angle directly and is exact
+	   at both ends -- atan2(0, 1) is 0 and atan2(0, -1) is pi -- with
+	   the numerator built the cancellation-free way asinf uses. */
+	a = fabsf(x);
+	return atan2f(sqrtf((1.0f - a) * (1.0f + a)), x);
 }
