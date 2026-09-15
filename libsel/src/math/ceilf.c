@@ -12,5 +12,16 @@ __attribute__((weak)) float ceilf(float x)
 		return x;
 	if (f == x)
 		return x;
-	return f + 1.0f;
+	{
+		float r = f + 1.0f;
+
+		/* `-1.0f + 1.0f` is +0.0f, but C99 F.9.6.1 gives ceil a
+		   zero with the sign of its argument: ceilf(-0.5f) is
+		   -0.0f.  roundf reaches here for every negative argument
+		   it rounds toward zero and inherited the same thing, so
+		   roundf(-0.2f) was +0.0f too. */
+		if (r == 0.0f)
+			return copysignf(r, x);
+		return r;
+	}
 }

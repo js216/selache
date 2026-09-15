@@ -26,9 +26,16 @@ __attribute__((weak)) float powf(float x, float y)
 	if (isnan(x) || isnan(y))
 		return NAN;
 	if (x == 0.0f) {
+		/* C99 F.9.4.4: a zero raised to an odd integer keeps its
+		   sign, in the result and in the infinity a negative
+		   exponent gives.  `-0.0f == 0.0f`, so the sign has to come
+		   from the bit rather than from the comparison: powf(-0.0f,
+		   3.0f) was +0.0f and powf(-0.0f, -3.0f) was +INFINITY. */
+		int neg = signbit(x) && is_odd_int(y);
+
 		if (y > 0.0f)
-			return 0.0f;
-		return INFINITY;
+			return neg ? -0.0f : 0.0f;
+		return neg ? -INFINITY : INFINITY;
 	}
 	if (isinf(y)) {
 		float ax = fabsf(x);
