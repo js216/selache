@@ -6275,7 +6275,16 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
     // 64-bit integer operations: widen 32-bit operands if mixed.
     if is_64bit {
         let l = if !l_64 { widen_to_64(ctx, l, lhs) } else { l };
-        let r = if !r_64 { widen_to_64(ctx, r, rhs) } else { r };
+        // A shift count is not an operand of the shift's type: C99
+        // 6.5.7p3 promotes it on its own and gives the result the left
+        // operand's type.  Shl64/Shr64/UShr64 read the count from the
+        // lo word, so a 32-bit vreg serves directly; widening it only
+        // buys a sign-fill for a hi word nothing reads.
+        let r = if !r_64 && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+            widen_to_64(ctx, r, rhs)
+        } else {
+            r
+        };
 
         // Determine signedness from the usual arithmetic conversions.
         // Mixed `uint32_t`/`int64_t` compares are signed 64-bit in C

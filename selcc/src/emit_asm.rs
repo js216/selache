@@ -9339,6 +9339,31 @@ mod tests {
     }
 
     #[test]
+    fn a_shift_count_is_not_widened_to_the_shifted_type() {
+        // C99 6.5.7p3: the count is promoted on its own and the result
+        // takes the left operand's type.  Widening a 32-bit count to a
+        // 64-bit pair bought a sign-fill for a high word the shift
+        // never reads -- `ASHIFT ... BY -31` is that fill.
+        for src in [
+            "long long f(long long a, int n) { return a >> n; }",
+            "long long f(long long a, int n) { return a << n; }",
+            "unsigned long long f(unsigned long long a, int n) { return a >> n; }",
+        ] {
+            let asm = crate::compile_to_asm(src, "sh.c", &Default::default()).unwrap();
+            let body: String = asm
+                .lines()
+                .skip_while(|l| !l.starts_with("f.:"))
+                .take_while(|l| !l.contains("JUMP (M14"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                !body.contains("-0x1F"),
+                "the count was sign-extended to 64 bits in `{src}`:\n{body}",
+            );
+        }
+    }
+
+    #[test]
     fn a_discarded_volatile_read_through_a_pointer_survives() {
         // C99 6.7.3p6 and 5.1.2.3p2: reading a volatile object is a
         // side effect, so `(void)*p;` -- the read-to-clear idiom on a
