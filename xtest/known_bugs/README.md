@@ -49,6 +49,38 @@ is a sound oracle only for values of 24 or fewer significant bits -- a
 generated float-conversion corpus disagreed on 184 of 250 cases for this
 reason alone.
 
+## cctest_div_fold_vs_runtime.c -- a folded quotient is not the computed one
+
+`1.0f / 3.0f` written with literals and the same division computed from
+two variables can differ in the last bit.  The constant folder divides
+in `f32` and gets the correctly rounded quotient; the part has no divide
+instruction, so at run time selcc emits RECIPS plus two Newton-Raphson
+refinements and a Markstein correction, which is faithfully but not
+correctly rounded.
+
+Measured on hardware 2026-09-15.  Over a matrix of 528 constant pairs,
+58 disagree between the two, 27 of them with both operands normal; over
+729 pairs of normal operands the computed quotient is never more than 1
+ulp from the folded one, and sometimes exactly 1 ulp away.
+
+The lowering's own comment used to claim the Markstein step yields a
+correctly rounded quotient.  It does not, and cannot as written: the
+residual `a - b*q0` is formed with a rounding of its own, because the
+part has no single-precision fused multiply-add.  Forming it exactly
+needs a Dekker split, about eight more instructions on every divide.
+
+Folding is the more accurate of the two, so making them agree by
+answering the part's value for a constant division would make the
+compiler worse, and only constant-over-constant folds at all -- `x /
+3.0f` with `x` a variable already goes to the hardware sequence.  The
+note is here so the next person to find a last-bit difference between a
+literal and a variable knows which half is which.
+
+cc21k has the same split and a wider one: for `1.0f/3.0f` and
+`0.1f/7.0f` its folded and computed answers both differ, where selcc's
+agree.  cctest_divide_by_zero.c below is the same sequence's behaviour
+at zero.
+
 ## cctest_divide_by_zero.c -- x/0.0f answers a NaN, not an infinity
 
 `1.0f / 0.0f` comes back 0xFFFFFFFF, and so do `-1.0f / 0.0f` and

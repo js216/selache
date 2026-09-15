@@ -1622,9 +1622,23 @@ pub fn select_with_name(
                 //
                 // The Markstein step computes the residual r = a - b*q_0
                 // (which captures the rounding error of a*y_2) and
-                // adds r*y_2 to fold it back in. Provided y_2 is
-                // accurate to within 1 ulp of 1/b, the corrected
-                // quotient is the IEEE-correctly-rounded a/b.
+                // adds r*y_2 to fold it back in.  That is not enough
+                // for correct rounding, whatever this comment used to
+                // claim: the residual is itself computed with a
+                // rounding, since the part has no single-precision
+                // fused multiply-add to form a - b*q_0 exactly.
+                // Measured on hardware over 729 pairs of normal
+                // operands the quotient is always within 1 ulp of the
+                // correctly rounded one and sometimes exactly 1 ulp
+                // away -- faithful, not correct, rounding.  Closing
+                // that last ulp needs the residual formed exactly, by
+                // a Dekker split as libsel's powf does, which is about
+                // eight more instructions on every divide.
+                //
+                // The constant folder answers with the correctly
+                // rounded quotient, so `1.0f/3.0f` written with
+                // literals and computed from variables can differ in
+                // the last bit; see xtest/known_bugs.
                 //
                 // This lowering intentionally does not handle the
                 // full set of IEEE edge cases (denormals, signed zero,
