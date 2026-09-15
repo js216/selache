@@ -4848,6 +4848,32 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         Expr::Assign { target, value } => {
             // Check if this is a struct assignment (multi-word copy).
             let target_ty = expr_type(target, ctx);
+
+            // A complex assignment moves two words.  Only the
+            // declaration path knew that; an assignment to an
+            // already-declared `_Complex` fell through to the scalar
+            // path below, where `lower_expr` hands back the real half
+            // alone and one word is stored.  `float _Complex z; z = 3.0f
+            // + 4.0f*I;` left crealf(z) reading 3 -- the integer, not
+            // the float -- and cimagf(z) reading nothing at all.
+            //
+            // Real sits at the deeper slot so `&z` walks upward through
+            // real then imag, which is the layout the initializer path
+            // above writes and the one libsel's accessors read.
+            if target_ty.as_ref().is_some_and(|t| t.is_complex()) {
+                if let Expr::Ident(name) = target.as_ref() {
+                    if let Some(LocalStorage::Stack(offset)) = ctx.locals.get(name).cloned() {
+                        let pair = lower_complex_expr(ctx, value)?;
+                        ctx.emit(IrOp::Store(pair.real, 0, offset as i32));
+                        ctx.emit(IrOp::Store(pair.imag, 0, (offset - 1) as i32));
+                        return Ok(pair.real);
+                    }
+                }
+                return Err(Error::NotImplemented(
+                    "assignment to this complex lvalue".to_string(),
+                ));
+            }
+
             let is_struct = target_ty.as_ref().is_some_and(|t| is_struct_type(t, ctx));
             if is_struct {
                 let byte_size = target_ty
