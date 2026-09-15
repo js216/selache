@@ -7687,13 +7687,36 @@ fn materialize_vla_type_from_dim_expr(
     Some(materialize_first_unsized_array(ty, len))
 }
 
+/// How many `values` slots one element of an array takes.  A struct or
+/// nested-array element is stored word by word; every scalar takes a
+/// single slot holding its value, including a `long long` or a
+/// `_Complex`, which are two words in memory.
+///
+/// Both conventions were in use for the same `ConstScalarValue::Array`:
+/// an array declared without an initializer counted words for every
+/// element type, while one declared with an initializer counted
+/// elements, and `sizeof` read `values.len()` as an element count and
+/// multiplied by the element size.  `long long a[3];` came out 48 bytes
+/// and `sizeof a / sizeof a[0]` came out 6.
+fn const_array_slot_words(ty: &types::Type, ctx: &ConstScalarCtx<'_>) -> Option<usize> {
+    let aggregate = const_struct_fields(ty, ctx).is_some()
+        || matches!(
+            resolve_const_scalar_typedefs(ty, ctx).unqualified(),
+            types::Type::Array(_, _)
+        );
+    if aggregate {
+        usize::try_from(types::size_bytes_ctx(ty, ctx).div_ceil(4).max(1)).ok()
+    } else {
+        Some(1)
+    }
+}
+
 fn const_array_value_len_for_type(
     ty: &types::Type,
     len: usize,
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<usize> {
-    let elem_words = usize::try_from(types::size_bytes_ctx(ty, ctx).div_ceil(4).max(1)).ok()?;
-    len.checked_mul(elem_words)
+    len.checked_mul(const_array_slot_words(ty, ctx)?)
 }
 
 fn const_scalar_block_return(
@@ -10489,8 +10512,7 @@ fn eval_scoped_const_row_pointer_index(
         return None;
     };
     let elem_ty = elem_ty.as_ref().clone();
-    let elem_words =
-        usize::try_from(types::size_bytes_ctx(&elem_ty, ctx).div_ceil(4).max(1)).ok()?;
+    let elem_words = const_array_slot_words(&elem_ty, ctx)?;
     let row_words = len.checked_mul(elem_words)?;
     let idx = usize::try_from(eval_scoped_const_int_expr_mut(index, scopes, ctx)?).ok()?;
     let slot = ptr
@@ -10523,8 +10545,7 @@ fn assign_scoped_const_row_pointer_index(
     if !elem_ty.is_integer() {
         return None;
     }
-    let elem_words =
-        usize::try_from(types::size_bytes_ctx(&elem_ty, ctx).div_ceil(4).max(1)).ok()?;
+    let elem_words = const_array_slot_words(&elem_ty, ctx)?;
     let row_words = len.checked_mul(elem_words)?;
     let idx = usize::try_from(eval_scoped_const_int_expr_mut(index, scopes, ctx)?).ok()?;
     let slot = ptr

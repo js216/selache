@@ -5513,6 +5513,20 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if let Expr::InitList(items) = inner.as_ref() {
                 return lower_compound_literal(ctx, ty, items);
             }
+            // C99 6.3.1.7: a complex value converts to a real type by
+            // discarding the imaginary part.  Lowering the operand as a
+            // scalar handed back the real half in an integer vreg --
+            // nothing marks a complex local as float -- so `(int)z`
+            // compared the float's bit pattern and `(float)z` ran it
+            // through `Fn = FLOAT Rn`.  Take the real half as the float
+            // it is and convert from there.
+            if !ty.is_complex()
+                && !is_struct_type(ty, ctx)
+                && expr_type(inner, ctx).is_some_and(|t| t.is_complex())
+            {
+                let pair = lower_complex_expr(ctx, inner)?;
+                return Ok(coerce_vreg_for(ctx, pair.real, &Expr::FloatLit(0.0), ty));
+            }
             if pointee_type_resolved(ty, ctx).is_some() {
                 match inner.as_ref() {
                     Expr::IntLit(val, suffix)
@@ -8570,12 +8584,18 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
         if ty_is_long_long(ty, ctx) {
             return lower_inc_dec_64(ctx, operand, is_inc, is_pre, ty_is_unsigned(ty, ctx));
         }
-        if ty.is_float() {
+        if ty.is_float() || ty.is_complex() {
             // `++f` is `f += 1.0f`, not an integer step.  The path below
             // adds `stride` to whatever word the operand occupies, which
             // for a float is its bit pattern, and then converts that to
             // a float: `++1.0f` gave 1.0f back rather than 2.0f, and
             // only 0.0f came out right because its bit pattern is zero.
+            // A `_Complex` is not `is_float()` and fell down the same
+            // hole: `z++` on 1.0f+2.0f*I left the real half at
+            // 0x3F800001, its bit pattern stepped by one.  C99 6.5.2.4
+            // adds 1, which converts to (1, 0), so the real half is all
+            // that moves -- which is what the complex compound
+            // assignment does with a real operand.
             let op = if is_inc {
                 BinaryOp::Add
             } else {
@@ -9706,6 +9726,25 @@ fn lower_aggregate_init(
             }
         }
 
+        // A complex element is two words, and `coerce_scalar_to_type`
+        // has no idea what a complex target is: it took the branch for
+        // an integer one and stored `TRUNC` of the real half, with the
+        // imaginary half never written at all.  `float _Complex
+        // a[3] = {1.0f, 2.0f + 1.0f*I, 3.0f};` left crealf(a[0])
+        // reading 1 -- the integer -- and every cimagf reading zero.
+        if let Type::Array(elem_ty, _) = resolved_ty.unqualified() {
+            if resolve_type(elem_ty, ctx).unqualified().is_complex() {
+                let pair = get_complex_operand(ctx, inner_expr)?;
+                emit_frame_slot_store_indirect(ctx, elem_slot, pair.real);
+                if word_off + 1 < num_words {
+                    emit_frame_slot_store_indirect(ctx, elem_slot - 1, pair.imag);
+                }
+                cursor = next_cursor;
+                i += consumed;
+                continue;
+            }
+        }
+
         let val = lower_expr(ctx, inner_expr)?;
         // An element initializer converts as if by assignment (C99
         // 6.7.8p11), so a narrower expression has to be widened to the
@@ -10379,6 +10418,16 @@ fn lower_struct_init(
                 continue;
             }
         }
+        // A complex member is two words; see the matching note in
+        // `lower_aggregate_init`.
+        if resolve_type(fty, ctx).unqualified().is_complex() {
+            let pair = get_complex_operand(ctx, inner)?;
+            emit_frame_slot_store_indirect(ctx, elem_slot, pair.real);
+            emit_frame_slot_store_indirect(ctx, elem_slot - 1, pair.imag);
+            cursor = fidx + 1;
+            continue;
+        }
+
         let val = lower_expr(ctx, inner)?;
         let resolved_fty = resolve_type(fty, ctx);
         // A member initializer converts to the member's type, exactly as
