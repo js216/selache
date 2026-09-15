@@ -1506,17 +1506,26 @@ impl FrameMemLoc {
 struct FrameFacts {
     constants: HashMap<VReg, i64>,
     addrs: HashMap<VReg, FrameMemLoc>,
+    /// The slot of the `FrameAddr` a tracked address was derived from.
+    /// `FrameMemLoc` folds a byte offset into the slot number, so the
+    /// address of `&arr[4]` reports the *element's* slot, four words
+    /// shallower than the object's own.  Escape marking needs the
+    /// object: a pointer into the middle of an array may be walked back
+    /// down it.
+    origins: HashMap<VReg, i32>,
 }
 
 impl FrameFacts {
     fn clear(&mut self) {
         self.constants.clear();
         self.addrs.clear();
+        self.origins.clear();
     }
 
     fn kill_dest(&mut self, dst: VReg) {
         self.constants.remove(&dst);
         self.addrs.remove(&dst);
+        self.origins.remove(&dst);
     }
 
     fn update_after(&mut self, op: &IrOp) {
@@ -1536,6 +1545,7 @@ impl FrameFacts {
                         byte_offset: 0,
                     },
                 );
+                self.origins.insert(*dst, *slot);
             }
             IrOp::Copy(dst, src) => {
                 if let Some(value) = self.constants.get(src).copied() {
@@ -1543,6 +1553,9 @@ impl FrameFacts {
                 }
                 if let Some(loc) = self.addrs.get(src).copied() {
                     self.addrs.insert(*dst, loc);
+                }
+                if let Some(origin) = self.origins.get(src).copied() {
+                    self.origins.insert(*dst, origin);
                 }
             }
             IrOp::Add(dst, lhs, rhs) => {
@@ -1554,6 +1567,14 @@ impl FrameFacts {
                 match (lhs_loc, rhs_loc, lhs_const, rhs_const) {
                     (Some(loc), None, _, Some(offset)) | (None, Some(loc), Some(offset), _) => {
                         self.addrs.insert(*dst, loc.with_byte_offset(offset as i32));
+                        if let Some(origin) = self
+                            .origins
+                            .get(lhs)
+                            .or_else(|| self.origins.get(rhs))
+                            .copied()
+                        {
+                            self.origins.insert(*dst, origin);
+                        }
                     }
                     (None, None, Some(a), Some(b)) => {
                         self.constants.insert(*dst, a + b);
@@ -1617,7 +1638,19 @@ fn escaped_frame_addr_slots(ops: &[IrOp]) -> HashSet<i32> {
         for src in source_vregs(op) {
             if let Some(loc) = facts.addrs.get(&src) {
                 if !frame_addr_use_is_internal(op, src, &facts) {
-                    mark_escaped_frame_slot_range(&mut escaped, loc.slot);
+                    // From the object's own slot, not the element's.
+                    // `int arr[5]; int *p = &arr[4]; p = p - 3;` escapes
+                    // an address whose folded slot is arr[4]'s, and
+                    // marking only from there left the stores that
+                    // initialise arr[0..3] looking dead: the walk back
+                    // down the array is exactly what reads them.
+                    let slot = facts
+                        .origins
+                        .get(&src)
+                        .copied()
+                        .unwrap_or(loc.slot)
+                        .max(loc.slot);
+                    mark_escaped_frame_slot_range(&mut escaped, slot);
                 }
             }
         }
