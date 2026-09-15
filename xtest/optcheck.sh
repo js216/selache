@@ -74,11 +74,16 @@ n=$(ls "$SRC"/*.c 2>/dev/null | wc -l)
 [ "$n" -gt 0 ] || { echo "optcheck: no cases in $SRC" >&2; exit 2; }
 echo "optcheck: $n cases in $SRC, withholding $WHAT"
 
+# `-k` because a case can fail to build in one lane and not the other:
+# withholding the AST optimizer leaves the larger csmith functions past
+# the 32768 virtual registers this target can encode, and without -k the
+# first of those stops make and every case after it alphabetically is
+# missing.  Those are counted apart below, not read as a disagreement.
 build() {
    rm -rf "$OUT"
    env ${2:+SELCC_SKIP_PASSES="$2"} ${3:+SELCC_SKIP_IR_PASSES="$3"} \
        ${4:+SELCC_SKIP_PEEPHOLE="$4"} \
-      make "$TARGET" SEL_PROC=ADSP-21565 BAUD_DIV=928 -j8 >/dev/null 2>&1
+      make -k "$TARGET" SEL_PROC=ADSP-21565 BAUD_DIV=928 -j8 >/dev/null 2>&1
    mkdir -p "$1"
    cp "$OUT"/*.0x*.ldr "$1"/ 2>/dev/null
 }
@@ -91,9 +96,15 @@ for lane in with without; do
       >/dev/null 2>&1
 done
 
-same=0; ident=0; differ=0
+same=0; ident=0; differ=0; unbuilt=0
 for f in "$W"/with/*.ldr; do
    case=$(basename "$f" | sed 's/\.0x.*//')
+   # Built in one lane only: nothing to compare, and reading the absent
+   # answer as a difference would bury the real ones.
+   if ! ls "$W/without/$case".0x*.ldr >/dev/null 2>&1; then
+      unbuilt=$((unbuilt + 1))
+      continue
+   fi
    if cmp -s "$f" "$W/without/$(basename "$f")"; then
       ident=$((ident + 1))
       continue
@@ -107,5 +118,5 @@ for f in "$W"/with/*.ldr; do
       printf '  DIFFER %s  with=%s without=%s\n' "$case" "${a:-0}" "${b:-0}"
    fi
 done
-echo "agree=$same  identical-code=$ident  differ=$differ"
+echo "agree=$same  identical-code=$ident  one-lane-only=$unbuilt  differ=$differ"
 [ "$differ" -eq 0 ]
