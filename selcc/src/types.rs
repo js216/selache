@@ -751,6 +751,11 @@ impl Type {
     pub fn is_complex(&self) -> bool {
         matches!(self, Type::Complex(_))
             || matches!(self, Type::Volatile(inner) if inner.is_complex())
+            // `is_float` and `is_integer` both look through `const`; this
+            // did not, so a `const float _Complex *` parameter was not a
+            // complex one and `crealf(p[0])` came back through the
+            // integer path as `Fn = FLOAT Rn`.
+            || matches!(self, Type::Const(inner) if inner.is_complex())
     }
 
     /// Whether this is an imaginary type.

@@ -2579,6 +2579,38 @@ fn flatten_const_aggregate_bytes(
                 v[idx] = word;
                 return Ok(());
             }
+            // A complex leaf is two floats, and neither
+            // `eval_const_float` nor `eval_const_expr_i64` has anywhere
+            // to put the imaginary half.  The word-at-a-time positional
+            // path handles one through `build_init_words`; a designated
+            // `.c = 1.0f + 2.0f*I`, or a designated element of a complex
+            // array, comes here instead and was refused as "not
+            // constant".
+            if matches!(strip_type(stripped, tctx), Type::Complex(_)) {
+                if let Some((re, im)) = eval_const_complex(scalar) {
+                    if nbytes != 8 {
+                        return Err(Error::Compile {
+                            msg: format!(
+                                "field {field}: a complex is eight bytes, not {nbytes}, at offset {byte_off}"
+                            ),
+                        });
+                    }
+                    place_const_int_bytes(
+                        v,
+                        field,
+                        byte_off,
+                        4,
+                        u64::from((re as f32).to_bits()),
+                    )?;
+                    return place_const_int_bytes(
+                        v,
+                        field,
+                        byte_off + 4,
+                        4,
+                        u64::from((im as f32).to_bits()),
+                    );
+                }
+            }
             // A float leaf is a bit pattern, and `eval_const_expr_i64`
             // only knows integers -- it refuses `1.5f`.  A float member
             // that lands on a word boundary never gets here: the

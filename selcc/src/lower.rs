@@ -4919,23 +4919,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // real then imag, which is the layout the initializer path
             // above writes and the one libsel's accessors read.
             if target_ty.as_ref().is_some_and(|t| t.is_complex()) {
-                let pair = lower_complex_expr(ctx, value)?;
-                if let Expr::Ident(name) = target.as_ref() {
-                    if let Some(LocalStorage::Stack(offset)) = ctx.locals.get(name).cloned() {
-                        // Frame slots number downward as addresses rise,
-                        // so `offset - 1` is the word above the real half.
-                        ctx.emit(IrOp::Store(pair.real, 0, offset as i32));
-                        ctx.emit(IrOp::Store(pair.imag, 0, (offset - 1) as i32));
-                        return Ok(pair.real);
-                    }
-                }
-                // Anything else -- a global, an array element, a struct
-                // member, a dereference -- through its address, where
-                // real is the first word and imag the second, the layout
-                // `((float *)&z)[0]` and `[1]` read.
-                let addr = lower_lvalue_addr(ctx, target)?;
-                ctx.emit(IrOp::Store(pair.real, addr, 0));
-                ctx.emit(IrOp::Store(pair.imag, addr, 4));
+                let pair = lower_complex_assign(ctx, target, value)?;
                 return Ok(pair.real);
             }
 
@@ -5765,6 +5749,30 @@ fn load_complex(ctx: &mut LowerCtx, offset: u32) -> ComplexPair {
     ComplexPair { real, imag }
 }
 
+/// Evaluate `value` as a complex and store it into the complex lvalue
+/// `target`, returning the value -- which is what the assignment
+/// expression yields, so `w = z = 1.0f + 2.0f*I` can carry the pair on
+/// to the outer store instead of losing half of it.
+fn lower_complex_assign(ctx: &mut LowerCtx, target: &Expr, value: &Expr) -> Result<ComplexPair> {
+    let pair = lower_complex_expr(ctx, value)?;
+    if let Expr::Ident(name) = target {
+        if let Some(LocalStorage::Stack(offset)) = ctx.locals.get(name).cloned() {
+            // Frame slots number downward as addresses rise, so
+            // `offset - 1` is the word above the real half.
+            ctx.emit(IrOp::Store(pair.real, 0, offset as i32));
+            ctx.emit(IrOp::Store(pair.imag, 0, (offset - 1) as i32));
+            return Ok(pair);
+        }
+    }
+    // Anything else -- a global, an array element, a struct member, a
+    // dereference -- through its address, where real is the first word
+    // and imag the second, the layout `((float *)&z)[0]` and `[1]` read.
+    let addr = lower_lvalue_addr(ctx, target)?;
+    ctx.emit(IrOp::Store(pair.real, addr, 0));
+    ctx.emit(IrOp::Store(pair.imag, addr, 4));
+    Ok(pair)
+}
+
 /// Promote a real (scalar float) vreg to a complex pair with imag=0.
 fn real_to_complex(ctx: &mut LowerCtx, real: VReg) -> ComplexPair {
     let imag = ctx.alloc_vreg_float();
@@ -5911,6 +5919,15 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
             invalidate_const_locals(ctx, &assigned);
             Ok(ComplexPair { real, imag })
         }
+        // `w = z = 1.0f + 2.0f*I`: the inner assignment is itself a
+        // complex value.  Without this the fallback below refused it --
+        // and before the fallback refused anything, it handed back the
+        // real half alone.
+        Expr::Assign { target, value }
+            if expr_type(target, ctx).is_some_and(|t| t.is_complex()) =>
+        {
+            lower_complex_assign(ctx, target, value)
+        }
         Expr::Binary { op, lhs, rhs } => lower_complex_binary(ctx, *op, lhs, rhs),
         Expr::InitList(items) if items.len() == 2 => {
             let real = lower_expr(ctx, &items[0])?;
@@ -5992,7 +6009,7 @@ fn lower_complex_accessor_call(
     let Some(arg_ty) = expr_type(arg, ctx) else {
         return Ok(None);
     };
-    if matches!(resolve_type_chain(&arg_ty, ctx), Type::Complex(_)) {
+    if resolve_type_chain(&arg_ty, ctx).is_complex() {
         let pair = lower_complex_expr(ctx, arg)?;
         return Ok(Some(if is_real { pair.real } else { pair.imag }));
     }
@@ -6010,7 +6027,7 @@ fn lower_complex_accessor_call(
 /// Get the complex pair for an expression, handling both complex and real operands.
 fn get_complex_operand(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
     let ty = expr_type(expr, ctx);
-    if matches!(ty, Some(Type::Complex(_))) {
+    if ty.is_some_and(|t| t.is_complex()) {
         lower_complex_expr(ctx, expr)
     } else {
         let v = lower_expr(ctx, expr)?;
