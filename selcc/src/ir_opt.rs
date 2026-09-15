@@ -2371,7 +2371,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 args,
                 dst_addr,
                 num_words,
-                variadic_named,
+                reg_args,
             } => {
                 let addr = resolve(&aliases, *addr);
                 let args = args.iter().map(|v| resolve(&aliases, *v)).collect();
@@ -2382,7 +2382,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                     args,
                     dst_addr,
                     num_words: *num_words,
-                    variadic_named: *variadic_named,
+                    reg_args: *reg_args,
                 });
                 at_block_start = false;
             }

@@ -819,7 +819,7 @@ pub fn select_with_name(
                 ));
             }
 
-            IrOp::CallIndirect(dst, addr, args, variadic_named) => {
+            IrOp::CallIndirect(dst, addr, args, reg_args) => {
                 // Indirect call through a function pointer held in a
                 // data-register vreg. SHARC+ has no single-instruction
                 // indirect CJUMP, so this path open-codes the frame-link
@@ -848,12 +848,10 @@ pub fn select_with_name(
                 // address) overwrite, silently trampling the first
                 // stack-passed arg.
                 // A variadic callee reads its arguments off the caller's
-                // stack from a fixed anchor, so the same named-count rule
-                // `IrOp::Call` uses decides how many go in registers here.
-                let reg_count = match variadic_named {
-                    Some(named) => target::variadic_reg_named(*named),
-                    None => target::ARG_REGS.len(),
-                };
+                // stack from a fixed anchor, and a `_Complex` parameter
+                // pushes itself and everything after it; `reg_args`
+                // carries whichever cut the pointer's type implies.
+                let reg_count = reg_args.unwrap_or(target::ARG_REGS.len());
                 for (i, arg) in args.iter().enumerate().rev() {
                     if i >= reg_count {
                         instrs.push(MachInstr {
@@ -1163,7 +1161,7 @@ pub fn select_with_name(
                 args,
                 dst_addr,
                 num_words,
-                variadic_named,
+                reg_args,
             } => {
                 // Indirect variant of CallStruct. Structurally mirrors
                 // IrOp::CallIndirect with the same ABI additions as
@@ -1173,10 +1171,7 @@ pub fn select_with_name(
                 // See `IrOp::CallIndirect`: a variadic callee reads its
                 // arguments off the caller's stack, so the named-count
                 // rule decides how many go in registers.
-                let reg_count = match variadic_named {
-                    Some(named) => target::variadic_reg_named(*named),
-                    None => target::ARG_REGS.len(),
-                };
+                let reg_count = reg_args.unwrap_or(target::ARG_REGS.len());
                 for (i, arg) in args.iter().enumerate().rev() {
                     if i >= reg_count {
                         instrs.push(MachInstr {

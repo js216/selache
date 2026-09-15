@@ -3999,6 +3999,15 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             // outer `[i]` cannot compute the `sizeof(int)` stride and
             // emits a raw-index Add.
             let resolved = resolve_type_chain(&inner_ty, ctx);
+            // C99 6.3.2.1p4: `*f` on a function pointer is a function
+            // designator, and a function designator converts straight
+            // back to a pointer to it.  Reporting `None` here left
+            // `(*fp)(x)` with no callee type, so the pointer's
+            // parameter list -- and the conventions that depend on it
+            // -- were invisible at the call.
+            if is_direct_function_ptr_type(&resolved, ctx) {
+                return Some(resolved);
+            }
             strip_to_pointer(&resolved).cloned()
         }
         Expr::Index(a, b) => {
@@ -4169,6 +4178,14 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 // as the frame-relative sentinel, so the address vreg
                 // must never be VReg 0 (which can happen in a no-arg
                 // function where vreg counting starts at 0).
+                let dst = ctx.alloc_vreg_ptr();
+                ctx.emit(IrOp::LoadGlobal(dst, name.clone()));
+                Ok(dst)
+            } else if ctx.known_functions.contains(name) {
+                // C99 6.3.2.1p4: `&f` on a function is the same pointer
+                // the bare name decays to.  Without this arm every
+                // `&func` -- `qsort(..., &cmp)`, `(&f)(x)` -- was
+                // refused as an undefined variable.
                 let dst = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::LoadGlobal(dst, name.clone()));
                 Ok(dst)
@@ -4349,6 +4366,16 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         Expr::PreInc(inner) | Expr::PreDec(inner) => {
             lower_expr(ctx, expr)?;
             lower_lvalue_addr(ctx, inner)
+        }
+        // A struct rvalue -- `(c ? x : y).a`, `f().a` -- has no lvalue
+        // address, but reading a member of one needs somewhere to read
+        // from.  `lower_struct_expr_addr` already materialises a buffer
+        // for each of these; without the delegation the whole
+        // expression was refused.
+        Expr::Ternary { .. } | Expr::Call { .. } | Expr::CallIndirect { .. }
+            if expr_type(expr, ctx).is_some_and(|t| is_struct_type(&t, ctx)) =>
+        {
+            lower_struct_expr_addr(ctx, expr)
         }
         _ => Err(Error::NotImplemented(
             "address of complex expression".into(),
@@ -4785,13 +4812,13 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 if is_fnptr {
                     let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
                     let va =
-                        expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
+                        expr_indirect_call_reg_args(&Expr::Ident(name.clone()), ctx);
                     ctx.emit(IrOp::CallIndirectStruct {
                         addr,
                         args: arg_vregs,
                         dst_addr,
                         num_words: 2,
-                        variadic_named: va,
+                        reg_args: va,
                     });
                 } else {
                     ctx.emit(IrOp::CallStruct {
@@ -4814,7 +4841,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let is_fnptr = callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx));
             if is_fnptr {
                 let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
-                let va = expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
+                let va = expr_indirect_call_reg_args(&Expr::Ident(name.clone()), ctx);
                 ctx.emit(IrOp::CallIndirect(dst, addr, arg_vregs, va));
             } else {
                 ctx.emit(IrOp::Call(dst, name.clone(), arg_vregs));
@@ -4855,13 +4882,13 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 let storage_slot = slot + 1;
                 let dst_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
-                let va = expr_function_ptr_variadic_named(func_expr, ctx);
+                let va = expr_indirect_call_reg_args(func_expr, ctx);
                 ctx.emit(IrOp::CallIndirectStruct {
                     addr: func_addr,
                     args: arg_vregs,
                     dst_addr,
                     num_words: 2,
-                    variadic_named: va,
+                    reg_args: va,
                 });
                 let pair = ctx.alloc_vreg_pair();
                 ctx.emit(IrOp::Load64(pair, dst_addr, 0));
@@ -4872,7 +4899,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             } else {
                 ctx.alloc_vreg()
             };
-            let va = expr_function_ptr_variadic_named(func_expr, ctx);
+            let va = expr_indirect_call_reg_args(func_expr, ctx);
             ctx.emit(IrOp::CallIndirect(dst, func_addr, arg_vregs, va));
             Ok(dst)
         }
@@ -5166,6 +5193,16 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 }
             }
             let ptr_ty = expr_type(inner, ctx);
+            // Dereferencing a function pointer reads nothing: `(*fp)(x)`
+            // is `fp(x)`.  Emitting the load fetched the callee's first
+            // instruction word and jumped to *that*, which is where
+            // every `(*fp)(...)` call went.
+            if ptr_ty
+                .as_ref()
+                .is_some_and(|t| is_direct_function_ptr_type(t, ctx))
+            {
+                return lower_expr(ctx, inner);
+            }
             let ptr = lower_expr(ctx, inner)?;
             let ptr = ctx.ensure_ptr_vreg(ptr);
             // Resolve typedefs so a pointer named via `typedef int (*P)[3]`
@@ -5743,11 +5780,53 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
             let storage_slot = slot + 1; // deepest of the two
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
-            ctx.emit(IrOp::CallStruct {
-                name: name.clone(),
+            // `name` may be a variable holding a function pointer rather
+            // than a function.  Emitting `CallStruct` regardless made
+            // `CJUMP fp.` -- a direct call to the pointer's own storage,
+            // which is in the data section -- and the core left for a
+            // word of data.
+            let callee_ty = ctx.local_types.get(name).or_else(|| ctx.globals.get(name));
+            if callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx)) {
+                let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
+                let reg_args = expr_indirect_call_reg_args(&Expr::Ident(name.clone()), ctx);
+                ctx.emit(IrOp::CallIndirectStruct {
+                    addr,
+                    args: arg_vregs,
+                    dst_addr,
+                    num_words: 2,
+                    reg_args,
+                });
+            } else {
+                ctx.emit(IrOp::CallStruct {
+                    name: name.clone(),
+                    args: arg_vregs,
+                    dst_addr,
+                    num_words: 2,
+                });
+            }
+            let real = ctx.alloc_vreg_float();
+            let imag = ctx.alloc_vreg_float();
+            ctx.emit(IrOp::Load(real, 0, storage_slot as i32));
+            ctx.emit(IrOp::Load(imag, 0, (storage_slot - 1) as i32));
+            Ok(ComplexPair { real, imag })
+        }
+        // A call through an expression rather than a name, `(*fp)(z)`.
+        Expr::CallIndirect { func_expr, args } => {
+            let param_tys_owned: Option<Vec<Type>> =
+                expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
+            let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
+            let addr = lower_expr(ctx, func_expr)?;
+            let slot = ctx.frame_size;
+            ctx.frame_size += 2;
+            let storage_slot = slot + 1;
+            let dst_addr = ctx.alloc_vreg_ptr();
+            ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
+            ctx.emit(IrOp::CallIndirectStruct {
+                addr,
                 args: arg_vregs,
                 dst_addr,
                 num_words: 2,
+                reg_args: expr_indirect_call_reg_args(func_expr, ctx),
             });
             let real = ctx.alloc_vreg_float();
             let imag = ctx.alloc_vreg_float();
@@ -5785,6 +5864,38 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
             // Fall back: treat as scalar promoted to complex.
             let v = lower_expr(ctx, expr)?;
             Ok(real_to_complex(ctx, v))
+        }
+        // `c ? z : w`.  Both arms are pairs, so the scalar ternary
+        // cannot carry the result; it used to come back through the
+        // real-promotion fallback with a zero imaginary half.
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } if expr_type(expr, ctx).is_some_and(|t| t.is_complex()) => {
+            if let Some(cond_value) = const_condition_i64_expr(ctx, cond) {
+                let chosen = if cond_value != 0 { then_expr } else { else_expr };
+                return get_complex_operand(ctx, chosen);
+            }
+            let real = ctx.alloc_vreg_float();
+            let imag = ctx.alloc_vreg_float();
+            let else_label = ctx.alloc_label();
+            let end_label = ctx.alloc_label();
+            lower_branch_if_false(ctx, cond, else_label)?;
+            let then_pair = get_complex_operand(ctx, then_expr)?;
+            ctx.emit(IrOp::Copy(real, then_pair.real));
+            ctx.emit(IrOp::Copy(imag, then_pair.imag));
+            ctx.emit(IrOp::Branch(end_label));
+            ctx.emit(IrOp::Label(else_label));
+            let else_pair = get_complex_operand(ctx, else_expr)?;
+            ctx.emit(IrOp::Copy(real, else_pair.real));
+            ctx.emit(IrOp::Copy(imag, else_pair.imag));
+            ctx.emit(IrOp::Label(end_label));
+            let mut assigned = HashSet::new();
+            collect_assigned_expr(then_expr, &mut assigned);
+            collect_assigned_expr(else_expr, &mut assigned);
+            invalidate_const_locals(ctx, &assigned);
+            Ok(ComplexPair { real, imag })
         }
         Expr::Binary { op, lhs, rhs } => lower_complex_binary(ctx, *op, lhs, rhs),
         Expr::InitList(items) if items.len() == 2 => {
@@ -10907,6 +11018,23 @@ fn type_size_words(ty: &Type, ctx: &LowerCtx) -> u32 {
 }
 
 /// Check whether a type resolves to a function pointer, following typedefs.
+/// Whether `ty` is itself a pointer to a function, as opposed to a
+/// pointer to one.  `is_function_ptr_type` looks through `Pointer`,
+/// which is what a call site wants -- `(*pp)(x)` ends at a function
+/// either way -- but `*pp` on an `int (**pp)(int)` is a real load, and
+/// treating it as the no-op that `*fp` is returned the address of the
+/// pointer instead of the pointer.
+fn is_direct_function_ptr_type(ty: &Type, ctx: &LowerCtx) -> bool {
+    match ty {
+        Type::FunctionPtr { .. } => true,
+        Type::Volatile(inner) | Type::Const(inner) => is_direct_function_ptr_type(inner, ctx),
+        Type::Typedef(name) => ctx
+            .resolve_typedef(name)
+            .is_some_and(|t| is_direct_function_ptr_type(t, ctx)),
+        _ => false,
+    }
+}
+
 fn is_function_ptr_type(ty: &Type, ctx: &LowerCtx) -> bool {
     match ty {
         Type::FunctionPtr { .. } => true,
@@ -11043,13 +11171,13 @@ fn lower_struct_return_call_into_frame(
             let callee_ty = ctx.local_types.get(name).or_else(|| ctx.globals.get(name));
             if callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx)) {
                 let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
-                let va = expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
+                let va = expr_indirect_call_reg_args(&Expr::Ident(name.clone()), ctx);
                 ctx.emit(IrOp::CallIndirectStruct {
                     addr,
                     args: arg_vregs,
                     dst_addr,
                     num_words: target_words,
-                    variadic_named: va,
+                    reg_args: va,
                 });
             } else {
                 ctx.emit(IrOp::CallStruct {
@@ -11078,13 +11206,13 @@ fn lower_struct_return_call_into_frame(
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
-            let va = expr_function_ptr_variadic_named(func_expr, ctx);
+            let va = expr_indirect_call_reg_args(func_expr, ctx);
             ctx.emit(IrOp::CallIndirectStruct {
                 addr: fn_addr,
                 args: arg_vregs,
                 dst_addr,
                 num_words: target_words,
-                variadic_named: va,
+                reg_args: va,
             });
             Ok(true)
         }
@@ -11273,13 +11401,13 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let is_fnptr = callee_ty.is_some_and(|t| is_function_ptr_type(t, ctx));
             if is_fnptr {
                 let addr = lower_expr(ctx, &Expr::Ident(name.clone()))?;
-                let va = expr_function_ptr_variadic_named(&Expr::Ident(name.clone()), ctx);
+                let va = expr_indirect_call_reg_args(&Expr::Ident(name.clone()), ctx);
                 ctx.emit(IrOp::CallIndirectStruct {
                     addr,
                     args: arg_vregs,
                     dst_addr,
                     num_words,
-                    variadic_named: va,
+                    reg_args: va,
                 });
             } else {
                 ctx.emit(IrOp::CallStruct {
@@ -11315,13 +11443,13 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let storage_slot = slot + num_words - 1;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
-            let va = expr_function_ptr_variadic_named(func_expr, ctx);
+            let va = expr_indirect_call_reg_args(func_expr, ctx);
             ctx.emit(IrOp::CallIndirectStruct {
                 addr: fn_addr,
                 args: arg_vregs,
                 dst_addr,
                 num_words,
-                variadic_named: va,
+                reg_args: va,
             });
             Ok(dst_addr)
         }
@@ -11359,6 +11487,9 @@ fn lookup_callee_param_types<'a>(ctx: &'a LowerCtx, name: &str) -> Option<&'a [T
 fn function_ptr_param_types(ty: &Type) -> Option<&[Type]> {
     match ty {
         Type::FunctionPtr { params, .. } => Some(params.as_slice()),
+        // `(*pp)(x)` on an `int (**pp)(int)` calls through the pointer
+        // the load yields, so the signature is the pointee's.
+        Type::Pointer(inner) => function_ptr_param_types(inner),
         Type::Volatile(inner) | Type::Const(inner) => function_ptr_param_types(inner),
         _ => None,
     }
@@ -11371,6 +11502,8 @@ fn expr_function_ptr_param_types<'a>(expr: &Expr, ctx: &'a LowerCtx) -> Option<&
             .get(name)
             .or_else(|| ctx.globals.get(name))
             .and_then(function_ptr_param_types),
+        // `(*fp)(x)` and `fp(x)` name the same callee.
+        Expr::Deref(inner) => expr_function_ptr_param_types(inner, ctx),
         _ => None,
     }
 }
@@ -11395,6 +11528,28 @@ fn function_ptr_variadic_named(ty: &Type, ctx: &LowerCtx) -> Option<usize> {
     }
 }
 
+/// How many argument slots an indirect call still passes in `ARG_REGS`;
+/// `None` for the default of all of them.  A variadic pointer cuts the
+/// sequence at its named count, and a `_Complex` parameter cuts it at
+/// that parameter -- the reference ABI pushes the complex and every
+/// argument after it.  Calling a complex-parameter callee through a
+/// pointer used to take the plain register path while the callee read
+/// its arguments off the stack.
+fn expr_indirect_call_reg_args(expr: &Expr, ctx: &LowerCtx) -> Option<usize> {
+    if let Some(named) = expr_function_ptr_variadic_named(expr, ctx) {
+        return Some(target::variadic_reg_named(named));
+    }
+    let params = expr_function_ptr_param_types(expr, ctx)?.to_vec();
+    let mut n = 0usize;
+    for t in &params {
+        if t.is_complex() {
+            return Some(n.min(target::ARG_REGS.len()));
+        }
+        n += type_size_words(t, ctx) as usize;
+    }
+    None
+}
+
 fn expr_function_ptr_variadic_named(expr: &Expr, ctx: &LowerCtx) -> Option<usize> {
     match expr {
         Expr::Ident(name) => ctx
@@ -11402,6 +11557,7 @@ fn expr_function_ptr_variadic_named(expr: &Expr, ctx: &LowerCtx) -> Option<usize
             .get(name)
             .or_else(|| ctx.globals.get(name))
             .and_then(|t| function_ptr_variadic_named(t, ctx)),
+        Expr::Deref(inner) => expr_function_ptr_variadic_named(inner, ctx),
         _ => None,
     }
 }
@@ -11542,6 +11698,7 @@ fn coerce_call_arg_to_param(
 fn function_ptr_ret_type(ty: &Type) -> Option<Type> {
     match ty {
         Type::FunctionPtr { return_type, .. } => Some((**return_type).clone()),
+        Type::Pointer(inner) => function_ptr_ret_type(inner),
         Type::Volatile(inner) | Type::Const(inner) => function_ptr_ret_type(inner),
         _ => None,
     }
@@ -11556,6 +11713,10 @@ fn expr_function_ptr_ret_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             .get(name)
             .or_else(|| ctx.globals.get(name))
             .and_then(function_ptr_ret_type),
+        // `(*fp)(x)` and `fp(x)` name the same callee; without this the
+        // deref spelling lost the return type and a float result came
+        // back through the integer path as `Fn = FLOAT Rn`.
+        Expr::Deref(inner) => expr_function_ptr_ret_type(inner, ctx),
         _ => None,
     }
 }

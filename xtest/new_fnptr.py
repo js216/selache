@@ -48,6 +48,19 @@ def fold(ty, name, weight):
     return f"   acc = acc * 31u + (unsigned)({name}) * {weight}u;"
 
 
+def spell(rnd, callee):
+    """One of the ways C lets you name the callee of an indirect call.
+
+    `(*fp)(x)` is the older spelling and means exactly `fp(x)`: C99
+    6.3.2.1p4 makes `*f` on a function pointer a function designator,
+    which converts straight back to a pointer.  Nothing in the corpus
+    used it, and selcc read memory at the callee's entry and jumped to
+    whatever instruction word was there.
+    """
+    stars = rnd.choice(["", "*", "*", "**"])
+    return callee if not stars else f"({stars}{callee})"
+
+
 def make_case(rnd):
     n = rnd.randint(3, 9)
     kinds = [rnd.choice(SCALARS) for _ in range(n)]
@@ -75,14 +88,14 @@ def make_case(rnd):
 
 typedef unsigned (*fn)(%s);
 
-static fn tab[3] = {f0, f1, f2};
+static fn tab[3] = {%s, %s, %s};
 static volatile int pick = 1;
 
 /* Called through a pointer, and calling through one in turn: the
    parameters have to survive the inner indirect call. */
 static unsigned relay(fn g, %s)
 {
-   unsigned acc = g(%s);
+   unsigned acc = %s;
 
 %s
    return acc;
@@ -99,12 +112,17 @@ int test_main(void)
    int i;
 
    for (i = 0; i < 3; i++)
-      acc = acc * 31u + tab[(pick + i) %% 3](%s);
-   acc = acc * 31u + choose(pick)(%s);
+      acc = acc * 31u + %s(%s);
+   acc = acc * 31u + %s(%s);
    acc = acc * 31u + relay(tab[pick %% 3], %s);
    return (int)(acc & 0x3FFFFFFFu);
 }
-""" % ("\n\n".join(targets), types, params, names, reread, args, args, args)
+""" % ("\n\n".join(targets), types,
+       rnd.choice(["f0", "&f0"]), rnd.choice(["f1", "&f1"]),
+       rnd.choice(["f2", "&f2"]),
+       params, spell(rnd, "g") + "(" + names + ")", reread,
+       spell(rnd, "tab[(pick + i) % 3]"), args,
+       spell(rnd, "choose(pick)"), args, args)
 
 
 def host_expect(text):

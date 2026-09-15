@@ -105,6 +105,13 @@ pub enum IrOp {
     /// carries the callee's named-parameter count when the pointer's type
     /// is variadic; a variadic callee reads its arguments off the caller's
     /// stack rather than out of the argument registers.
+    /// Call `(*addr)(args...)`.  The last field is how many argument
+    /// slots still travel in `ARG_REGS`; `None` means all of them.
+    /// Two conventions cut the register sequence short, and for an
+    /// indirect call the pointer's type is the only thing that says so:
+    /// a variadic callee anchors its `va_list` on the caller's stack,
+    /// and a `_Complex` parameter pushes itself and every argument
+    /// after it.
     CallIndirect(VReg, VReg, Vec<VReg>, Option<usize>),
     /// Call `name(args...)` whose return type is a struct of `num_words`
     /// 32-bit words, placing the returned value into the caller-side
@@ -126,9 +133,9 @@ pub enum IrOp {
         args: Vec<VReg>,
         dst_addr: VReg,
         num_words: u32,
-        /// Named-parameter count when the pointer's type is variadic; see
+        /// How many argument slots still travel in `ARG_REGS`; see
         /// `CallIndirect`.
-        variadic_named: Option<usize>,
+        reg_args: Option<usize>,
     },
     /// Unconditional jump
     Branch(Label),
@@ -681,13 +688,13 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 args,
                 dst_addr,
                 num_words,
-                variadic_named,
+                reg_args,
             } => IrOp::CallIndirectStruct {
                 addr: apply(*addr),
                 args: args.iter().map(|a| apply(*a)).collect(),
                 dst_addr: apply(*dst_addr),
                 num_words: *num_words,
-                variadic_named: *variadic_named,
+                reg_args: *reg_args,
             },
             IrOp::RetStruct {
                 src_addr,
