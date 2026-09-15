@@ -774,6 +774,10 @@ impl Type {
             // constructor said it was not volatile.  Every other
             // predicate here looks through both qualifiers.
             || matches!(self, Type::Const(inner) if inner.is_volatile())
+            // A `volatile unsigned f : 3;` member keeps its qualifier
+            // inside the bitfield, the way `is_integer` finds its
+            // underlying type there.
+            || matches!(self, Type::Bitfield(inner, _) if inner.is_volatile())
     }
 
     /// Whether this type, or anything reachable through array element types,

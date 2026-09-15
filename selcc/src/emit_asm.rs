@@ -9402,6 +9402,10 @@ mod tests {
              int f(void) { vint *q = &cell; (void)*q; return 0; }",
             "static int cell; \
              int f(void) { volatile int *q = &cell; (void)*q; return 0; }",
+            // A bitfield keeps its qualifier inside `Type::Bitfield`,
+            // where the volatile predicate was not looking.
+            "struct s { volatile unsigned b : 3; }; static struct s vs; \
+             int f(void) { (void)vs.b; return 0; }",
         ] {
             let asm = crate::compile_to_asm(src, "vol3.c", &Default::default()).unwrap();
             let body: String = asm
