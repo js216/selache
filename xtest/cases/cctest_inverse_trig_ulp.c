@@ -18,16 +18,16 @@
    that takes acosf from 984 to 3 and asinf from 7 to 1; over a uniform
    sample acosf goes from 5 to 3.
 
-   asinf over a uniform sample stays at 6.  What limits it is atanf,
-   which measures 6 ulp over [-1, 1] against 1 to 2 everywhere else, and
-   that is the next thing to look at rather than anything here.
+   asinf over a uniform sample stayed at 6 until atanf's kernel was
+   refitted; both are 2 now, and the bounds here are set just above what
+   they measure so a regression is caught rather than absorbed.
 
    The answer is a bitmask, so one run says which group moved:
 
-   bit 0: asinf, uniform -- allowed 7
-   bit 1: acosf, uniform -- allowed 4
+   bit 0: asinf, uniform -- allowed 3
+   bit 1: acosf, uniform -- allowed 3
    bit 2: asinf, near -- allowed 2
-   bit 3: acosf, near -- allowed 4 */
+   bit 3: acosf, near -- allowed 2 */
 
 #include <math.h>
 
@@ -204,7 +204,7 @@ int test_main(void)
       if (d > worst)
          worst = d;
    }
-   if (worst > 7u)
+   if (worst > 3u)
       m |= 1u << 0;
 
    worst = 0u;
@@ -214,7 +214,7 @@ int test_main(void)
       if (d > worst)
          worst = d;
    }
-   if (worst > 4u)
+   if (worst > 3u)
       m |= 1u << 1;
 
    worst = 0u;
@@ -234,7 +234,7 @@ int test_main(void)
       if (d > worst)
          worst = d;
    }
-   if (worst > 4u)
+   if (worst > 2u)
       m |= 1u << 3;
    return (int)m;
 }
