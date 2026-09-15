@@ -762,11 +762,18 @@ impl Type {
     pub fn is_imaginary(&self) -> bool {
         matches!(self, Type::Imaginary(_))
             || matches!(self, Type::Volatile(inner) if inner.is_imaginary())
+            || matches!(self, Type::Const(inner) if inner.is_imaginary())
     }
 
     /// Whether this type has the volatile qualifier.
     pub fn is_volatile(&self) -> bool {
         matches!(self, Type::Volatile(_))
+            // `const volatile int` -- the type of a read-only hardware
+            // register -- parses with the `const` outermost in one of
+            // its two spellings, and asking only about the outer
+            // constructor said it was not volatile.  Every other
+            // predicate here looks through both qualifiers.
+            || matches!(self, Type::Const(inner) if inner.is_volatile())
     }
 
     /// Whether this type, or anything reachable through array element types,
@@ -788,6 +795,7 @@ impl Type {
     /// Whether this type has the const qualifier.
     pub fn is_const(&self) -> bool {
         matches!(self, Type::Const(_))
+            || matches!(self, Type::Volatile(inner) if inner.is_const())
     }
 
     /// Natural alignment in bytes (C99 6.7.2.1).

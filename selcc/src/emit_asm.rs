@@ -9339,6 +9339,30 @@ mod tests {
     }
 
     #[test]
+    fn a_discarded_volatile_read_through_a_pointer_survives() {
+        // C99 6.7.3p6 and 5.1.2.3p2: reading a volatile object is a
+        // side effect, so `(void)*p;` -- the read-to-clear idiom on a
+        // memory-mapped register -- has to reach memory even though
+        // nothing uses the value.  `volatile int *p` used to parse as a
+        // volatile *pointer* to plain int, so the read was an ordinary
+        // one with no user and dead-code elimination took it.
+        let src = "static int cell; static volatile int *p = &cell; \
+                   int f(void) { (void)*p; return 0; }";
+        let asm = crate::compile_to_asm(src, "vol.c", &Default::default()).unwrap();
+        let body: String = asm
+            .lines()
+            .skip_while(|l| !l.starts_with("f.:"))
+            .take_while(|l| !l.contains("JUMP (M14"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let loads = body.matches("=DM (").count();
+        assert!(
+            loads >= 2,
+            "expected the pointer load and the deref to survive, got {loads} in:\n{body}"
+        );
+    }
+
+    #[test]
     fn an_unresolvable_address_initializer_is_refused_not_zeroed() {
         // Every address the initializer evaluator could not resolve used
         // to answer 0, which is how `offsetof` in a static initializer

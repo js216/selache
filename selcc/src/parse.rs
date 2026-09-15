@@ -888,8 +888,15 @@ impl<'a> Parser<'a> {
             let ty = self.parse_type()?;
             let is_weak = self.pending_weak_attr;
             self.pending_weak_attr = false;
-            // Handle pointer types at top level.
-            let ty = self.parse_pointer_type(ty);
+            // A declaration's qualifiers belong to the type the
+            // specifiers name, before any declarator adds pointers or
+            // array bounds to it.  Applying them afterwards made
+            // `volatile int *p` a *volatile pointer to plain int*
+            // rather than a plain pointer to volatile int, so every
+            // access through it -- which is how a memory-mapped
+            // register is normally reached -- lost its volatility and
+            // could be folded or dropped.  Arrays were already right,
+            // because their bounds are applied after this point.
             let ty = if is_volatile && !ty.is_volatile() {
                 Type::Volatile(Box::new(ty))
             } else {
@@ -900,6 +907,8 @@ impl<'a> Parser<'a> {
             } else {
                 ty
             };
+            // Handle pointer types at top level.
+            let ty = self.parse_pointer_type(ty);
 
             // Standalone struct/union definition: `struct foo { ... };`
             if self.current == Token::Semicolon
@@ -2205,17 +2214,20 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        // See the note at the file-scope declaration: the qualifiers
+        // belong to the specifier type, so they have to be on
+        // `decl_base_ty` before any declarator turns it into a pointer.
+        let decl_base_ty = if is_volatile && !decl_base_ty.is_volatile() {
+            Type::Volatile(Box::new(decl_base_ty))
+        } else {
+            decl_base_ty
+        };
+        let decl_base_ty = if is_const && !decl_base_ty.is_const() {
+            Type::Const(Box::new(decl_base_ty))
+        } else {
+            decl_base_ty
+        };
         let base_ty = self.parse_pointer_type(decl_base_ty.clone());
-        let base_ty = if is_volatile && !base_ty.is_volatile() {
-            Type::Volatile(Box::new(base_ty))
-        } else {
-            base_ty
-        };
-        let base_ty = if is_const && !base_ty.is_const() {
-            Type::Const(Box::new(base_ty))
-        } else {
-            base_ty
-        };
 
         let mut stmts = Vec::new();
 
@@ -2333,13 +2345,9 @@ impl<'a> Parser<'a> {
         // type (`decl_base_ty`), not the fully-decorated first-declarator type.
         while self.current == Token::Comma {
             self.advance()?;
-            let mut ptr_ty = self.parse_pointer_type(decl_base_ty.clone());
-            if is_volatile && !ptr_ty.is_volatile() {
-                ptr_ty = Type::Volatile(Box::new(ptr_ty));
-            }
-            if is_const && !ptr_ty.is_const() {
-                ptr_ty = Type::Const(Box::new(ptr_ty));
-            }
+            // `decl_base_ty` already carries the declaration's
+            // qualifiers.
+            let ptr_ty = self.parse_pointer_type(decl_base_ty.clone());
             let (decl_name, decl_ty, decl_vla_dim) =
                 if self.current == Token::LParen && self.is_fnptr_declarator() {
                     self.advance()?;
@@ -4757,6 +4765,60 @@ mod tests {
         let unit = parse(src).unwrap();
         assert!(!unit.globals.is_empty());
         assert_eq!(unit.globals[0].ty, Type::Bool);
+    }
+
+    #[test]
+    fn a_qualifier_before_the_type_qualifies_the_pointee() {
+        // C99 6.7.5.1: `volatile int *p` is a plain pointer to volatile
+        // int.  The qualifiers were applied after the declarator had
+        // already turned the type into a pointer, which made it a
+        // *volatile pointer to plain int* -- so every access through it,
+        // which is how a memory-mapped register is normally reached,
+        // lost its volatility and could be folded or dropped.
+        let unit = parse("volatile int *p; int f(void) { return 0; }").unwrap();
+        assert_eq!(
+            unit.globals[0].ty,
+            Type::Pointer(Box::new(Type::Volatile(Box::new(Type::Int))))
+        );
+        // A qualifier after the `*` really does qualify the pointer.
+        let unit = parse("int *volatile q; int f(void) { return 0; }").unwrap();
+        assert_eq!(
+            unit.globals[0].ty,
+            Type::Volatile(Box::new(Type::Pointer(Box::new(Type::Int))))
+        );
+        // Without a declarator the qualifier lands where it always did.
+        let unit = parse("volatile int v; int f(void) { return 0; }").unwrap();
+        assert_eq!(unit.globals[0].ty, Type::Volatile(Box::new(Type::Int)));
+        // And an array's bounds are applied after the qualifier, so its
+        // element type carries it -- unchanged by this.
+        let unit = parse("volatile int a[4]; int f(void) { return 0; }").unwrap();
+        assert_eq!(
+            unit.globals[0].ty,
+            Type::Array(Box::new(Type::Volatile(Box::new(Type::Int))), Some(4))
+        );
+        // The same at block scope, first declarator and second alike.
+        let unit = parse("int f(void) { volatile int *a, *b; return 0; }").unwrap();
+        let mut tys: Vec<Type> = Vec::new();
+        for st in &unit.functions[0].body {
+            match st {
+                Stmt::VarDecl { ty, .. } => tys.push(ty.clone()),
+                Stmt::DeclGroup(ds) => {
+                    for d in ds {
+                        if let Stmt::VarDecl { ty, .. } = d {
+                            tys.push(ty.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(tys.len(), 2);
+        for ty in tys {
+            assert_eq!(
+                ty,
+                Type::Pointer(Box::new(Type::Volatile(Box::new(Type::Int))))
+            );
+        }
     }
 
     #[test]
