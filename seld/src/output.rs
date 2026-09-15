@@ -66,11 +66,23 @@ pub fn generate(
     let shstrtab_name_off = shstrtab.len() as u32;
     shstrtab.extend_from_slice(b".shstrtab\0");
 
-    // Total sections: NULL + output_sections + .symtab + .strtab + .shstrtab
+    // .adi.attributes -- the per-section encoding metadata the vendor
+    // loader needs.  selas puts one in every object it writes and the
+    // link used to drop it, so `elfloader` on a seld executable said
+    // "Unknown return value 0 for attribute tag Tag_Scn_bit_size" once
+    // per section and packed the loader stream as if every one of them
+    // were 32-bit data.
+    let adi_name_off = shstrtab.len() as u32;
+    shstrtab.extend_from_slice(b".adi.attributes\0");
+
+    // Total sections: NULL + output_sections + .symtab + .strtab
+    // + .shstrtab + .adi.attributes
     let num_output_secs = output_sections.len();
     let has_symtab = !config.strip_all;
-    let total_sections = 1 + num_output_secs + if has_symtab { 3 } else { 1 };
+    let total_sections = 1 + num_output_secs + if has_symtab { 3 } else { 1 } + 1;
     // (without symtab we still need .shstrtab)
+
+    let adi_attrs = build_adi_attributes(&output_sections);
 
     let shstrtab_sec_idx = if has_symtab {
         1 + num_output_secs + 2
@@ -194,6 +206,11 @@ pub fn generate(
     let shstrtab_file_off = current_offset as u32;
     current_offset += shstrtab.len();
 
+    let adi_pad = (4 - (current_offset % 4)) % 4;
+    current_offset += adi_pad;
+    let adi_file_off = current_offset as u32;
+    current_offset += adi_attrs.len();
+
     // Section header table
     let padding_before_shdr = (4 - (current_offset % 4)) % 4;
     current_offset += padding_before_shdr;
@@ -275,6 +292,12 @@ pub fn generate(
     let off = shstrtab_file_off as usize;
     if off + shstrtab.len() <= out.len() {
         out[off..off + shstrtab.len()].copy_from_slice(&shstrtab);
+    }
+
+    // .adi.attributes
+    let off = adi_file_off as usize;
+    if off + adi_attrs.len() <= out.len() {
+        out[off..off + adi_attrs.len()].copy_from_slice(&adi_attrs);
     }
 
     // Section header table
@@ -384,8 +407,86 @@ pub fn generate(
             sh_entsize: 0,
         },
     );
+    shdr_pos += SHDR_SIZE;
+
+    // .adi.attributes -- last, so the section-header string table keeps
+    // the index the ELF header already names.
+    write_shdr(
+        &mut out,
+        shdr_pos,
+        e,
+        &ShdrFields {
+            sh_name: adi_name_off,
+            sh_type: selelf::elf::SHT_SHARC_ATTR,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: adi_file_off,
+            sh_size: adi_attrs.len() as u32,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 4,
+            sh_entsize: 0,
+        },
+    );
 
     Ok(out)
+}
+
+/// Build the linked file's `.adi.attributes` blob.
+///
+/// The same ARM-style envelope selas writes for an object: a file block
+/// naming the processor, then one section block per output section
+/// saying how wide its words are.  The vendor loader reads the section
+/// blocks to decide how to pack each section into the boot stream, and
+/// with none present it assumed 32-bit data for all of them.
+///
+/// `Tag_Encoding` (0x12) is 3 for a short-word code section and 2 for a
+/// plain PM one; a data section has none.  `Tag_Scn_bit_size` (0x13) is
+/// the width of one addressable unit: 16 for short-word parcels, 48 for
+/// PM instruction words, 8 for byte-addressed data.  `Tag_Scn_mem_qual`
+/// (0x19) is 2 for RAM, which is what every LDF segment here is.
+fn build_adi_attributes(sections: &[MergedSection]) -> Vec<u8> {
+    let proc_name = b"ADSP-21569\0";
+
+    let mut file_attrs = Vec::new();
+    file_attrs.push(0x04);
+    file_attrs.extend_from_slice(proc_name);
+    file_attrs.extend_from_slice(&[0x05, 0x0b]); // short-word mode
+    file_attrs.extend_from_slice(&[0x06, 0x64]); // char size 8-bit
+    file_attrs.extend_from_slice(&[0x07, 0xff, 0xff, 0x03]); // silicon rev = any
+    file_attrs.extend_from_slice(&[0x08, 0x01]); // build tool version
+
+    let file_block_size = 1 + 4 + file_attrs.len() as u32;
+    let mut blocks = Vec::new();
+    blocks.push(0x01); // Tag_File
+    blocks.extend_from_slice(&file_block_size.to_le_bytes());
+    blocks.extend_from_slice(&file_attrs);
+
+    // Section indices start at 1: index 0 is the NULL section header.
+    for (i, sec) in sections.iter().enumerate() {
+        let mut content: Vec<u8> = vec![(i + 1) as u8, 0x00];
+        if sec.is_short_word {
+            content.extend_from_slice(&[0x12, 0x03, 0x13, 16]);
+        } else if sec.is_executable {
+            content.extend_from_slice(&[0x12, 0x02, 0x13, 48]);
+        } else {
+            content.extend_from_slice(&[0x13, 8]);
+        }
+        content.extend_from_slice(&[0x19, 0x02]); // RAM
+        let size = 1 + 4 + content.len() as u32;
+        blocks.push(0x02); // Tag_Section
+        blocks.extend_from_slice(&size.to_le_bytes());
+        blocks.extend_from_slice(&content);
+    }
+
+    let producer = b"AnonADI\0";
+    let total_size = 4 + producer.len() as u32 + blocks.len() as u32;
+    let mut blob = Vec::new();
+    blob.push(b'A');
+    blob.extend_from_slice(&total_size.to_le_bytes());
+    blob.extend_from_slice(producer);
+    blob.extend_from_slice(&blocks);
+    blob
 }
 
 /// An output section after merging all placed input sections.
@@ -528,6 +629,56 @@ fn write_shdr(out: &mut [u8], offset: usize, e: Endian, f: &ShdrFields) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adi_attributes_describe_every_output_section() {
+        // The vendor loader reads these to decide how wide each
+        // section's words are.  The link used to drop the section
+        // selas puts in every object, and `elfloader` then reported
+        // "Unknown return value 0 for attribute tag Tag_Scn_bit_size"
+        // once per section and packed the boot stream as if all of
+        // them were 32-bit data.
+        let mk = |name: &str, q: SectionQualifier| PlacedSection {
+            output_name: name.into(),
+            object_idx: 0,
+            input_section_idx: 1,
+            address: 0x1000,
+            size: 4,
+            data: vec![0, 0, 0, 0],
+            is_nobits: false,
+            qualifier: q,
+            target_memory: "mem".into(),
+        };
+        let placed = vec![
+            mk("pm_code", SectionQualifier::Pm),
+            mk("sw_code", SectionQualifier::Sw),
+            mk("data", SectionQualifier::Dm),
+        ];
+        let sections = collect_output_sections(&placed);
+        let blob = build_adi_attributes(&sections);
+
+        assert_eq!(blob[0], b'A', "the envelope starts with its format byte");
+        assert_eq!(
+            u32::from_le_bytes(blob[1..5].try_into().unwrap()) as usize,
+            blob.len() - 1,
+            "the size field covers everything after it"
+        );
+        // One Tag_File block and one Tag_Section block per section.
+        assert_eq!(blob.iter().filter(|b| **b == 0x02).count() >= 3, true);
+        // Widths: 48 for PM, 16 for short word, 8 for data, each
+        // preceded by Tag_Scn_bit_size.
+        for (idx, width, kind) in [(1u8, 48u8, Some(0x02u8)), (2, 16, Some(0x03)), (3, 8, None)] {
+            let mut want: Vec<u8> = vec![idx, 0x00];
+            if let Some(k) = kind {
+                want.extend_from_slice(&[0x12, k]);
+            }
+            want.extend_from_slice(&[0x13, width, 0x19, 0x02]);
+            assert!(
+                blob.windows(want.len()).any(|w| w == want),
+                "section {idx} block {want:02x?} missing from {blob:02x?}"
+            );
+        }
+    }
 
     #[test]
     fn collect_sections_empty() {
