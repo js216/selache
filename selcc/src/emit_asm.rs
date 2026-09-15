@@ -4730,12 +4730,13 @@ fn emit_function_instrs(
     // one accepted anything in silence, and a bisect run against it read
     // as "the pass is innocent" for every name that did not exist.
     let ir_pass_names: &[&str] = &IR_PASS_NAMES;
+    let skip_all_ir = skip_ir.contains(&"all");
     for name in &skip_ir {
-        if !ir_pass_names.contains(name) {
+        if *name != "all" && !ir_pass_names.contains(name) {
             eprintln!("selcc: SELCC_SKIP_IR_PASSES: no pass named {name}");
         }
     }
-    let run = |name: &str| !skip_ir.contains(&name);
+    let run = |name: &str| !skip_all_ir && !skip_ir.contains(&name);
     macro_rules! ir_pass {
         ($ir:expr, $name:literal, $f:path) => {
             if run($name) { $f(&$ir) } else { $ir }

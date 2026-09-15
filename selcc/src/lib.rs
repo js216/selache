@@ -194,16 +194,21 @@ fn compile_to_asm_in(
         .filter(|s| !s.is_empty())
         .collect();
 
+    // `all` withholds the whole optimizer, which is what `optcheck.sh`
+    // asks for when it runs the same program with the AST passes and
+    // against them.  Spelling out the list there would go stale the
+    // first time one is added.
+    let skip_all = skip.contains(&"all");
     // A name that is not a pass skips nothing.  This variable exists to
     // find the pass behind a miscompile, so a name gone stale would leave
     // the guilty pass running and clear it of suspicion.
     for name in &skip {
-        if !passes.iter().any(|(p, _)| p == name) {
+        if *name != "all" && !passes.iter().any(|(p, _)| p == name) {
             eprintln!("selcc: SELCC_SKIP_PASSES: no pass named {name}");
         }
     }
     for (name, run) in passes {
-        if skip.contains(name) {
+        if skip_all || skip.contains(name) {
             continue;
         }
         run(&mut unit);

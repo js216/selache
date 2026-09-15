@@ -8,7 +8,7 @@
 #        optcheck.sh draft_cases ir
 #        optcheck.sh draft_cases fallthrough_frame_reload
 #
-#    what: peepholes (default) | ir | all | the name of a single pass
+#    what: peepholes (default) | ast | ir | all | the name of a single pass
 #
 # The oracle is the compiler against itself: the same source built with
 # a pass withheld and with it running has to compute the same answer.
@@ -23,6 +23,11 @@
 # `SELCC_SKIP_PEEPHOLE` covers the post-regalloc peepholes and was added
 # for this, after two bugs in one of them.
 #
+# Each of the three takes `all`, so this script names no pass of its own
+# and cannot go stale when one is added.  The AST layer is where
+# `fold_const_scalar_block_returns` const-evaluated a whole function
+# body and got `sizeof` of a `long long` array twice the object.
+#
 # Only cases whose two builds differ are worth running; a case the pass
 # leaves alone proves nothing and is counted apart.
 set -u
@@ -34,12 +39,14 @@ trap 'rm -rf "$W"' EXIT
 
 IR_PASSES=canonicalize_frame_indirect_accesses,constant_fold,cse_constant_loads,cse_pure_computations,dead_code_eliminate,detect_hardware_loops,elide_noop_hardware_loops,forward_stack_loads,propagate_copies,remove_unreferenced_labels,strength_reduce_constant_udivmod,strength_reduce_nonnegative_divisions
 
+skip_ast=
 skip_ir=
 skip_peep=
 case "$WHAT" in
    peepholes) skip_peep=all ;;
-   ir)        skip_ir=$IR_PASSES ;;
-   all)       skip_ir=$IR_PASSES; skip_peep=all ;;
+   ast)       skip_ast=all ;;
+   ir)        skip_ir=all ;;
+   all)       skip_ast=all; skip_ir=all; skip_peep=all ;;
    *)
       # A single name: an IR pass if selcc knows it as one, else a
       # peephole.  selcc reports an unknown IR name on stderr, which is
@@ -69,14 +76,15 @@ echo "optcheck: $n cases in $SRC, withholding $WHAT"
 
 build() {
    rm -rf "$OUT"
-   env ${2:+SELCC_SKIP_IR_PASSES="$2"} ${3:+SELCC_SKIP_PEEPHOLE="$3"} \
+   env ${2:+SELCC_SKIP_PASSES="$2"} ${3:+SELCC_SKIP_IR_PASSES="$3"} \
+       ${4:+SELCC_SKIP_PEEPHOLE="$4"} \
       make "$TARGET" SEL_PROC=ADSP-21565 BAUD_DIV=928 -j8 >/dev/null 2>&1
    mkdir -p "$1"
    cp "$OUT"/*.0x*.ldr "$1"/ 2>/dev/null
 }
 
-build "$W/with" "" ""
-build "$W/without" "$skip_ir" "$skip_peep"
+build "$W/with" "" "" ""
+build "$W/without" "$skip_ast" "$skip_ir" "$skip_peep"
 
 for lane in with without; do
    BOARD_BIN=${BOARD_BIN:-/tmp} bash sweep.sh "$W/$lane" 120 "$W/$lane.log" \
