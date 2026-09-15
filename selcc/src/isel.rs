@@ -106,7 +106,7 @@ pub fn select_with_name(
     // for any 64-bit comparison.
     let mut next_fresh_label: Label = max_ir_label(ir).saturating_add(1);
 
-    for op in ir {
+    for (ir_idx, op) in ir.iter().enumerate() {
         match op {
             // A DCE anchor only: the load it pins was already emitted.
             IrOp::KeepAlive(_) => {}
@@ -2358,17 +2358,62 @@ pub fn select_with_name(
                 // `emit_inline_shr_64` but in the opposite direction so
                 // the helper stays self-contained (no cross-function
                 // register-ABI dependency).
-                emit_inline_shl_64(&mut instrs, *dst, *lhs, *rhs, shift64_scratch_base);
+                match const_shift_distance(ir, ir_idx, *rhs) {
+                    Some(n) => emit_inline_shl_64_const(
+                        &mut instrs,
+                        *dst,
+                        *lhs,
+                        n,
+                        shift64_scratch_base,
+                    ),
+                    None => {
+                        emit_inline_shl_64(&mut instrs, *dst, *lhs, *rhs, shift64_scratch_base)
+                    }
+                }
             }
 
             IrOp::Shr64(dst, lhs, rhs) => {
                 // Inline 64-bit arithmetic right shift.
-                emit_inline_shr_64(&mut instrs, *dst, *lhs, *rhs, shift64_scratch_base, true);
+                match const_shift_distance(ir, ir_idx, *rhs) {
+                    Some(n) => emit_inline_shr_64_const(
+                        &mut instrs,
+                        *dst,
+                        *lhs,
+                        n,
+                        shift64_scratch_base,
+                        true,
+                    ),
+                    None => emit_inline_shr_64(
+                        &mut instrs,
+                        *dst,
+                        *lhs,
+                        *rhs,
+                        shift64_scratch_base,
+                        true,
+                    ),
+                }
             }
 
             IrOp::UShr64(dst, lhs, rhs) => {
                 // Inline 64-bit logical right shift.
-                emit_inline_shr_64(&mut instrs, *dst, *lhs, *rhs, shift64_scratch_base, false);
+                match const_shift_distance(ir, ir_idx, *rhs) {
+                    Some(n) => emit_inline_shr_64_const(
+                        &mut instrs,
+                        *dst,
+                        *lhs,
+                        n,
+                        shift64_scratch_base,
+                        false,
+                    ),
+                    None => emit_inline_shr_64(
+                        &mut instrs,
+                        *dst,
+                        *lhs,
+                        *rhs,
+                        shift64_scratch_base,
+                        false,
+                    ),
+                }
             }
 
             IrOp::ExtractByte64(dst, src, byte_index) => {
@@ -3533,6 +3578,94 @@ fn emit_inline_shr_64_const(
     }
 }
 
+/// Emit a 64-bit left shift by a distance known at compile time, the
+/// counterpart of `emit_inline_shr_64_const`. The variable-count
+/// sequence costs eleven instructions even when the count is a
+/// literal; here the word crossing is settled at compile time, so
+/// `n == 32` is a move and a zero.
+fn emit_inline_shl_64_const(
+    instrs: &mut Vec<MachInstr>,
+    dst: u32,
+    lhs: u32,
+    shift: u32,
+    scratch_base: u16,
+) {
+    let dst_lo = dst as u16;
+    let dst_hi = (dst + 1) as u16;
+    let lhs_lo = lhs as u16;
+    let lhs_hi = (lhs + 1) as u16;
+    let r0 = scratch_base;
+    let r1 = scratch_base + 1;
+    let r2 = scratch_base + 2;
+    let r3 = scratch_base + 3;
+    let r4 = scratch_base + 4;
+
+    let load_imm = |instrs: &mut Vec<MachInstr>, ureg: u16, value: u32| {
+        instrs.push(MachInstr {
+            instr: Instruction::LoadImm { ureg, value },
+            reloc: None,
+        });
+    };
+    let lshift = |instrs: &mut Vec<MachInstr>, rn: u16, rx: u16, ry: u16| {
+        instrs.push(MachInstr {
+            instr: Instruction::Compute {
+                cond: target::COND_TRUE,
+                compute: ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry }),
+            },
+            reloc: None,
+        });
+    };
+
+    if shift == 0 {
+        if dst_lo != lhs_lo {
+            instrs.push(MachInstr::compute_pass(dst_lo, lhs_lo));
+        }
+        if dst_hi != lhs_hi {
+            instrs.push(MachInstr::compute_pass(dst_hi, lhs_hi));
+        }
+        return;
+    }
+
+    if shift >= 32 {
+        // The whole low word becomes the high word; nothing of the
+        // old high word survives. Stage through scratch because `dst`
+        // may alias `lhs`.
+        if shift == 32 {
+            instrs.push(MachInstr::compute_pass(r0, lhs_lo));
+        } else {
+            load_imm(instrs, r2, shift - 32);
+            lshift(instrs, r0, lhs_lo, r2);
+        }
+        instrs.push(MachInstr::compute_pass(dst_hi, r0));
+        load_imm(instrs, dst_lo, 0);
+        return;
+    }
+
+    // 0 < shift < 32: the high word takes a carry-in from the low word.
+    load_imm(instrs, r2, shift);
+    load_imm(instrs, r3, (-((32 - shift) as i32)) as u32);
+    lshift(instrs, r0, lhs_lo, r2);
+    lshift(instrs, r1, lhs_hi, r2);
+    lshift(instrs, r4, lhs_lo, r3);
+    instrs.push(MachInstr {
+        instr: Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Alu(AluOp::Or {
+                rn: r1,
+                rx: r1,
+                ry: r4,
+            }),
+        },
+        reloc: None,
+    });
+    if dst_lo != r0 {
+        instrs.push(MachInstr::compute_pass(dst_lo, r0));
+    }
+    if dst_hi != r1 {
+        instrs.push(MachInstr::compute_pass(dst_hi, r1));
+    }
+}
+
 /// Emit an inline 64-bit left shift that handles any shift count in
 /// `[0, 63]` branch-free, mirroring the trick in `emit_inline_shr_64`.
 ///
@@ -3950,9 +4083,22 @@ fn emit_runtime_call_32_divmod(
 
 /// Map IR condition to SHARC condition code.
 #[allow(dead_code)]
+/// Shift distance for a 64-bit shift whose count comes from a nearby
+/// `LoadImm`, or `None` if it is not known or is out of range. C99
+/// 6.5.7p3 leaves a count of 64 or more undefined, and the constant
+/// expansions only cover `[0, 63]`, so anything else keeps the
+/// branch-free variable-count sequence.
+fn const_shift_distance(ir: &[IrOp], before: usize, rhs: VReg) -> Option<u32> {
+    let n = recent_load_imm(ir, before, rhs)?;
+    (0..64).contains(&n).then(|| n as u32)
+}
+
 fn recent_load_imm(ir: &[IrOp], before: usize, mut vreg: VReg) -> Option<i64> {
     for op in ir[..before].iter().rev().take(8) {
         match op {
+            // A label is a join: a definition before it need not reach
+            // here.
+            IrOp::Label(_) => return None,
             IrOp::LoadImm(dst, value) if *dst == vreg => return Some(*value),
             IrOp::Copy(dst, src) if *dst == vreg => {
                 vreg = *src;
@@ -3960,6 +4106,11 @@ fn recent_load_imm(ir: &[IrOp], before: usize, mut vreg: VReg) -> Option<i64> {
             IrOp::IntToLongLong(dst, src) | IrOp::SExtToLongLong(dst, src) if *dst == vreg => {
                 vreg = *src;
             }
+            // Any other write to the vreg being tracked ends the
+            // search. Without this the scan walks straight past a
+            // computed redefinition -- `LoadImm(v, 32); Add(v, a, b)`
+            // -- and reports the dead immediate as the live value.
+            _ if crate::ir_opt::dest_vregs(op).contains(&vreg) => return None,
             _ => {}
         }
     }
@@ -4532,6 +4683,86 @@ mod tests {
         assert!(
             has_mrf_uui,
             "missing MRF UUI integer multiply for the low-low limb product"
+        );
+    }
+
+    /// Count the shift instructions a selection emits, the cheap
+    /// proxy for "did the constant expansion fire".
+    fn shift_count(ir: &[IrOp]) -> usize {
+        select(ir)
+            .instrs
+            .iter()
+            .filter(|m| {
+                matches!(
+                    &m.instr,
+                    Instruction::Compute {
+                        compute: ComputeOp::Shift(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_shift_by_a_literal_distance_skips_the_variable_sequence() {
+        // The variable-count expansion needs three shifts and the
+        // arithmetic to split the count across the word boundary; a
+        // distance of 32 needs a move and one sign-fill.
+        let variable = vec![IrOp::LoadImm(2, 32), IrOp::Copy(9, 2), IrOp::Shr64(4, 0, 9)];
+        let literal = vec![IrOp::LoadImm(2, 32), IrOp::Shr64(4, 0, 2)];
+        assert!(
+            shift_count(&literal) < shift_count(&variable) || shift_count(&variable) == 1,
+            "a literal distance should not cost more shifts than a variable one",
+        );
+        assert_eq!(
+            shift_count(&literal),
+            1,
+            "a signed >> 32 is one sign-filling shift",
+        );
+        assert_eq!(
+            shift_count(&vec![IrOp::LoadImm(2, 32), IrOp::UShr64(4, 0, 2)]),
+            0,
+            "an unsigned >> 32 is a move and a zero",
+        );
+        assert_eq!(
+            shift_count(&vec![IrOp::LoadImm(2, 0), IrOp::Shr64(4, 0, 2)]),
+            0,
+            "a shift by zero is a copy",
+        );
+    }
+
+    #[test]
+    fn a_clobbered_immediate_is_not_a_constant_distance() {
+        // `recent_load_imm` walks backwards past ops it does not
+        // recognise. Without a check for any write to the vreg it is
+        // tracking, the dead `LoadImm` below is read as the live shift
+        // distance and the wrong expansion is emitted.
+        let clobbered = vec![
+            IrOp::LoadImm(2, 32),
+            IrOp::Add(2, 5, 6),
+            IrOp::Shr64(4, 0, 2),
+        ];
+        assert_eq!(
+            recent_load_imm(&clobbered, 2, 2),
+            None,
+            "an immediate overwritten by a computed value is not the distance",
+        );
+        let across_label = vec![IrOp::LoadImm(2, 32), IrOp::Label(7), IrOp::Shr64(4, 0, 2)];
+        assert_eq!(
+            recent_load_imm(&across_label, 2, 2),
+            None,
+            "a definition before a join does not necessarily reach the use",
+        );
+        assert_eq!(
+            recent_load_imm(&[IrOp::LoadImm(2, 32), IrOp::Shr64(4, 0, 2)], 1, 2),
+            Some(32),
+            "an unclobbered immediate is the distance",
+        );
+        assert_eq!(
+            shift_count(&clobbered),
+            shift_count(&vec![IrOp::Add(2, 5, 6), IrOp::Shr64(4, 0, 2)]),
+            "a clobbered distance must select the variable-count sequence",
         );
     }
 

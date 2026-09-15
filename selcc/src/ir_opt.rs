@@ -3712,7 +3712,7 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
 // ---------------------------------------------------------------------------
 
 /// Return the destination vregs of an op.
-fn dest_vregs(op: &IrOp) -> Vec<VReg> {
+pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
         IrOp::KeepAlive(_) => Vec::new(),
         IrOp::LoadImm(d, _)
