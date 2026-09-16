@@ -104,6 +104,8 @@ keep_failure()
 echo "fuzz_host: master seed $SEED (rerun this run with -s $SEED)"
 echo "fuzz_host: board $BOARD, spool $SPOOL, log $LOG"
 note "=== run started $(date -Is) master seed $SEED board $BOARD ==="
+# Names the fields of every case line below, in order.  g/h/b/d are seconds.
+say "# idx seed prof lines g=gen h=cc b=build d=dsp [s] e=expect verdict ok/rj"
 
 ssh_board "mkdir -p $SPOOL/in $SPOOL/out $SPOOL/failed" || {
    echo "fuzz_host: cannot reach the board at $BOARD" >&2; exit 2; }

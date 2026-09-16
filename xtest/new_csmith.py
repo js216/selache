@@ -266,11 +266,17 @@ def transform_csmith(src):
 
 SAFE_MATH_PATH = SCRIPT_DIR / "csmith_safe_math.h.inc"
 
-# Seconds a generated case may take on the host before it is discarded as a
-# UB-induced loop.  Every second here is spent on a case that is then thrown
-# away, and the board would have to run the same program, so a case this slow
-# is unwanted regardless.
-HOST_RUN_TIMEOUT = 2
+# Seconds a generated case may run on the host before it is discarded.
+#
+# This is a hang catch, not a complexity limit: the board is the tighter
+# constraint either way, since it waits DSP_WAIT_MS (2 s) for a result while
+# running at a fraction of the host's speed.  A case the host cannot finish
+# in seconds has no chance there.
+#
+# Raise it with $CSMITH_RUN_TIMEOUT to admit genuinely long-running cases --
+# and raise DSP_WAIT_MS on the board to match, or they will be built and
+# then time out on the part.
+HOST_RUN_TIMEOUT = float(os.environ.get("CSMITH_RUN_TIMEOUT", "2"))
 
 
 def assemble_case(src, seed, stem):
@@ -337,8 +343,8 @@ def host_eval(case_text, stats=None):
                          "print_stacktrace=0:halt_on_error=0"})
             except subprocess.TimeoutExpired:
                 raise UBDetected(
-                    f"{tool} binary hung > {HOST_RUN_TIMEOUT} s "
-                    f"(likely UB-induced loop)")
+                    f"{tool} binary ran > {HOST_RUN_TIMEOUT:g} s "
+                    f"(raise $CSMITH_RUN_TIMEOUT to keep it)")
             finally:
                 if stats is not None:
                     stats[f"{tool}_run_s"] = time.monotonic() - t_run

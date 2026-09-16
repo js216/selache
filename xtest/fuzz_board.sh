@@ -68,6 +68,8 @@ say()
 n=0
 pass=0
 echo "fuzz_board: spool $SPOOL, loader $loader, $cmd, waiting for cases"
+# Names the fields of every case line below, in order.
+say "# idx case wall_ms dsp_us cycles got verdict [why]"
 
 while :; do
    # Oldest first, so the host's order is preserved.
