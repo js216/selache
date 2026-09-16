@@ -65,9 +65,24 @@ export SSHPASS=${BOARD_PW:-root}
 SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10"
 ssh_board() { sshpass -e ssh $SSHOPT "root@$BOARD" "$@"; }
 
+# Colour the verdict the way dsp_xtest.sh does, honouring $NO_COLOR, and
+# skip it when stdout is not a terminal so escapes never land in a pipe.
+if [ -n "${NO_COLOR:-}" ] || [ ! -t 1 ]; then
+   verdict_colour='cat'
+else
+   grn=$(printf '\033[32m'); red=$(printf '\033[31m')
+   dim=$(printf '\033[2m');  off=$(printf '\033[0m')
+   verdict_colour="sed -e s/PASS/${grn}PASS${off}/ -e s/REJECT/${dim}REJECT${off}/ -e s/GENFAIL/${red}GENFAIL${off}/ -e s/BUILDFAIL/${red}BUILDFAIL${off}/ -e s/SHIPFAIL/${red}SHIPFAIL${off}/ -e s/NORESPONSE/${red}NORESPONSE${off}/ -e s/MISMATCH/${red}MISMATCH${off}/ -e s/NORESULT/${red}NORESULT${off}/ -e s/FAULT/${red}FAULT${off}/"
+fi
+
 # One line per case, capped at 80 columns for the terminal; the same line
-# plus whatever else the stage produced goes to the log in full.
-say() { printf '%s\n' "$*" | cut -c1-80; printf '%s\n' "$*" >> "$LOG"; }
+# plus whatever else the stage produced goes to the log in full.  The cut
+# comes before the colour: an escape sequence is characters to `cut`, which
+# would spend the budget on them and could slice one in half.
+say() {
+   printf '%s\n' "$*" | cut -c1-80 | $verdict_colour
+   printf '%s\n' "$*" >> "$LOG"
+}
 note() { printf '%s\n' "$*" >> "$LOG"; }
 
 # Everything needed to pick the failure up later, in one directory.
