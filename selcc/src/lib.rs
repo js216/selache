@@ -19706,12 +19706,26 @@ struct GuardedGen {
 /// is what makes this correct when an argument has side effects and what
 /// avoids duplicating a multi-use parameter --- the previous direct-substitution
 /// path either bailed out (leaving the call overhead) or bloated the hot loop.
+/// Debug knob: when `SELCC_INLINE_ONLY` is set, only the comma-separated
+/// function names it lists may be inlined. Unset means no restriction. It
+/// exists to attribute a miscompile to one callee, the way
+/// `SELCC_SKIP_PASSES` attributes one to a pass.
+fn inline_allowed(name: &str) -> bool {
+    match std::env::var("SELCC_INLINE_ONLY") {
+        Ok(list) => list.split(',').any(|n| n.trim() == name),
+        Err(_) => true,
+    }
+}
+
 fn inline_guarded_safe_calls(unit: &mut ast::TranslationUnit) {
     use std::collections::HashMap;
 
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     let mut helpers: HashMap<String, GuardedHelper> = HashMap::new();
     for f in &unit.functions {
+        if !inline_allowed(&f.name) {
+            continue;
+        }
         if let Some(h) = guarded_safe_helper(f, &typedefs) {
             helpers.insert(f.name.clone(), h);
         }
@@ -19921,7 +19935,9 @@ fn transform_guarded_expr(
     }
 
     if let Call { name, args } = expr {
-        if let Some(replacement) = fold_csmith_safe_const_call(name, args) {
+        if let Some(replacement) =
+            fold_csmith_safe_const_call(name, args).filter(|_| inline_allowed(name))
+        {
             // Preserve the existing constant folds (boolean shift -> 0,
             // constant div/mod, ...) which are strictly better than inlining.
             *expr = replacement;
@@ -20043,7 +20059,7 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
     let mut inline_accum_fns: HashMap<String, InlineAccumFn> = HashMap::new();
     let mut inline_void_fns: HashMap<String, InlineVoidFn> = HashMap::new();
     for f in &unit.functions {
-        if is_unsafe_inline_helper_name(&f.name) {
+        if is_unsafe_inline_helper_name(&f.name) || !inline_allowed(&f.name) {
             continue;
         }
         if !f.is_static || f.is_variadic {
@@ -20850,7 +20866,9 @@ fn inline_expr(
             for a in args.iter_mut() {
                 inline_expr(a, inline_fns, inline_indirect_fns, function_names);
             }
-            if let Some(replacement) = fold_csmith_safe_const_call(name, args) {
+            if let Some(replacement) =
+                fold_csmith_safe_const_call(name, args).filter(|_| inline_allowed(name))
+            {
                 *expr = replacement;
             } else if let Some(f) = inline_fns.get(name) {
                 if f.params.len() == args.len()
@@ -21244,6 +21262,14 @@ fn fold_csmith_const_div_mod(name: &str, args: &[ast::Expr]) -> Option<ast::Expr
             if !expr_side_effect_free(&args[0]) {
                 return None;
             }
+            // The divisor is not mentioned in the result, so whatever it was
+            // going to do still has to happen.  `trailing_int_lit_value` reads
+            // the literal through a comma, and csmith writes divisors like
+            // `(m = n, 65535UL)`, so the operand being dropped here is exactly
+            // the kind that carries stores and calls.  args[0] is already known
+            // side-effect free, so evaluating the divisor first is a valid
+            // order for the two.
+            let keep = args[1].clone();
             let lhs = ast::Expr::Cast(ty.clone(), Box::new(args[0].clone()));
             let min = if bits == 64 {
                 i64::MIN
@@ -21258,7 +21284,7 @@ fn fold_csmith_const_div_mod(name: &str, args: &[ast::Expr]) -> Option<ast::Expr
                 ast::BinaryOp::Mod => ast::Expr::IntLit(0, token::IntSuffix::None),
                 _ => unreachable!(),
             };
-            return Some(ast::Expr::Cast(
+            let folded = ast::Expr::Cast(
                 ty,
                 Box::new(ast::Expr::Ternary {
                     cond: Box::new(ast::Expr::Binary {
@@ -21269,7 +21295,12 @@ fn fold_csmith_const_div_mod(name: &str, args: &[ast::Expr]) -> Option<ast::Expr
                     then_expr: Box::new(lhs),
                     else_expr: Box::new(fallback),
                 }),
-            ));
+            );
+            return Some(if expr_side_effect_free(&keep) {
+                folded
+            } else {
+                ast::Expr::Comma(Box::new(keep), Box::new(folded))
+            });
         }
         if let (ast::Expr::IntLit(raw_lhs, _), ast::Expr::IntLit(_, _)) = (&args[0], &args[1]) {
             let lhs = cast_int_lit_to_signed(*raw_lhs, bits);
