@@ -22,12 +22,14 @@ xtest/cases/ for it to land in the next sweep.
 """
 
 import argparse
+import json
 import os
 import pathlib
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -85,6 +87,30 @@ CSMITH_HARD_FLAGS = [
     "--max-array-len-per-dim", "7",
     "--max-struct-fields", "8",
     "--max-union-fields", "5",
+]
+
+# The widest lane: the hard lane's limits opened up, for programs of a few
+# thousand lines rather than a few hundred.
+#
+# The knobs are not independent in csmith's generator.  Each one of
+# --max-funcs 12, --max-block-size 8, --max-block-depth 5 and
+# --max-expr-complexity 12 costs well under a second on its own, but all
+# four together do not terminate inside twenty seconds on any seed tried
+# (1, 2, 3, 5, 7, measured 2026-09-16); --max-block-depth is the steepest
+# of them.  The values below are the widest combination that still
+# generated on all of ten seeds, averaging 2.8 s each.
+CSMITH_MAX_FLAGS = [
+    "--concise",
+    "--no-bitfields",
+    "--max-funcs", "10",
+    "--max-block-size", "6",
+    "--max-block-depth", "4",
+    "--max-expr-complexity", "10",
+    "--max-array-dim", "4",
+    "--max-array-len-per-dim", "9",
+    "--max-struct-fields", "10",
+    "--max-union-fields", "8",
+    "--max-pointer-depth", "3",
 ]
 
 # A self-contained replacement for csmith.h: just the CRC32 hash, the
@@ -242,6 +268,12 @@ def transform_csmith(src):
 
 SAFE_MATH_PATH = SCRIPT_DIR / "csmith_safe_math.h.inc"
 
+# Seconds a generated case may take on the host before it is discarded as a
+# UB-induced loop.  It was 10, which spent ten seconds of wall clock on each
+# case it then threw away -- 26 of them in a 250-case batch.  The board has
+# to run the same program, so a case this slow is unwanted regardless.
+HOST_RUN_TIMEOUT = 2
+
 
 def assemble_case(src, seed, stem):
     """Stitch the SPDX header, includes, runtime, csmith's safe-math
@@ -264,7 +296,7 @@ class UBDetected(Exception):
     portable and shouldn't land in draft_cases/."""
 
 
-def host_eval(case_text):
+def host_eval(case_text, stats=None):
     """Compile + run the case under host gcc AND clang at -m32 -O0
     with UBSan. Any UndefinedBehaviorSanitizer diagnostic ("runtime
     error: ...") raises UBDetected -- e.g. shift count >= width,
@@ -287,23 +319,31 @@ def host_eval(case_text):
 
         results = {}
         for tool in ("gcc", "clang"):
+            t_compile = time.monotonic()
             bin_path = tmpd / f"host_bin_{tool}"
             cp = subprocess.run(
                 [tool, *flags, "-o", str(bin_path),
                  str(case_path), str(wrap_path), "-lm"],
                 capture_output=True, text=True, timeout=30)
+            if stats is not None:
+                stats[f"{tool}_compile_s"] = time.monotonic() - t_compile
             if cp.returncode != 0:
                 raise UBDetected(
                     f"{tool} failed to compile case:\n{cp.stderr}")
+            t_run = time.monotonic()
             try:
                 cp = subprocess.run(
                     [str(bin_path)], capture_output=True, text=True,
-                    timeout=10,
+                    timeout=HOST_RUN_TIMEOUT,
                     env={**os.environ, "UBSAN_OPTIONS":
                          "print_stacktrace=0:halt_on_error=0"})
             except subprocess.TimeoutExpired:
                 raise UBDetected(
-                    f"{tool} binary hung > 10 s (likely UB-induced loop)")
+                    f"{tool} binary hung > {HOST_RUN_TIMEOUT} s "
+                    f"(likely UB-induced loop)")
+            finally:
+                if stats is not None:
+                    stats[f"{tool}_run_s"] = time.monotonic() - t_run
             both = (cp.stdout or "") + "\n" + (cp.stderr or "")
             if "runtime error:" in both or "UndefinedBehaviorSanitizer" in both:
                 rm = re.search(r"runtime error: [^\n]+", both)
@@ -328,33 +368,24 @@ def host_eval(case_text):
 def accepts(src, profile):
     """Return (ok, reason) for a csmith source under `profile`.
 
-    Bitfields are refused in both lanes: their packing is
+    Bitfields are refused in every lane: their packing is
     implementation-defined, so a selcc/host divergence there is not a bug
     we can fix.
 
-    The aggregate lane additionally insists the case really contains the
-    structs, unions, nested initializers and member accesses it exists to
-    stress -- csmith's flags make those likely, not certain.  The hard lane
-    deliberately does not: it is generated with pointers enabled and larger
-    functions, blocks and expressions, so requiring aggregate shape there
-    just filtered it back into a second aggregate lane and threw away the
-    pointer and control-flow coverage it is meant to add.
+    Nothing else is refused.  The aggregate lane used to insist a case
+    contain a struct *and* a union *and* a nested initializer *and* a
+    member access; that gate came in with one regeneration pass and
+    stayed, and it threw away 370 of 407 attempts in a 250-case batch
+    measured 2026-09-16.  Its own reasoning is the argument against it,
+    already written down for the hard lane: filtering on shape after
+    generation just costs a csmith run per rejection and narrows the
+    coverage the lane exists to provide.  The --max-struct-fields and
+    --max-union-fields flags already bias csmith toward aggregates.
     """
+    del profile
     if re.search(r":\s*\d+\s*;", src) is not None:
         return False, "contains bitfields"
-
-    if profile != "aggregate":
-        return True, None
-
-    has_struct = re.search(r"\bstruct\s+S\d+\s*\{", src) is not None
-    has_union = re.search(r"\bunion\s+U\d+\s*\{", src) is not None
-    has_nested_init = re.search(r"=\s*\{\s*\{", src) is not None
-    has_aggregate_access = re.search(r"\.(?:f\d+)\b", src) is not None
-
-    if has_struct and has_union and has_nested_init and has_aggregate_access:
-        return True, None
-
-    return False, "missing required C99 aggregate stress"
+    return True, None
 
 
 def insert_expect(case_text, expect):
@@ -373,6 +404,68 @@ def insert_expect(case_text, expect):
     return "".join(lines)
 
 
+def csmith_argv(seed, profile):
+    """The exact csmith command line a given (seed, profile) uses, so a
+    failure can be reproduced without this script."""
+    flags = {"hard": CSMITH_HARD_FLAGS,
+             "max": CSMITH_MAX_FLAGS}.get(profile, CSMITH_FLAGS)
+    return ["csmith", "-s", str(seed), *flags]
+
+
+def report_one(args):
+    """One attempt at one seed, reported as a single JSON line.
+
+    This is the entry point the fuzz harness drives.  It never retries and
+    never exits non-zero for a rejected seed: a rejection is data, and the
+    caller is a loop that wants to count them and move on.  Exit status is
+    reserved for the harness itself going wrong.
+    """
+    seed = args.seed
+    stem = args.name if args.name else f"{seed:08x}"
+    out_dir = pathlib.Path(args.out_dir) if args.out_dir else DRAFT_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rec = {"seed": seed, "profile": args.profile, "stem": stem,
+           "csmith_argv": csmith_argv(seed, args.profile)}
+
+    with tempfile.TemporaryDirectory(prefix="csmith_gen_") as tmp:
+        raw_path = pathlib.Path(tmp) / "csmith.c"
+        t0 = time.monotonic()
+        try:
+            subprocess.run(
+                [*rec["csmith_argv"], "-o", str(raw_path)],
+                cwd=tmp, capture_output=True, text=True, timeout=60,
+                check=True)
+        except (subprocess.TimeoutExpired,
+                subprocess.CalledProcessError) as e:
+            rec.update(status="reject", reason=f"csmith: {e}",
+                       csmith_s=time.monotonic() - t0)
+            print(json.dumps(rec))
+            return
+        rec["csmith_s"] = time.monotonic() - t0
+        raw = raw_path.read_text()
+
+    rec["lines"] = raw.count("\n") + 1
+    ok, why = accepts(raw, args.profile)
+    if not ok:
+        rec.update(status="reject", reason=why)
+        print(json.dumps(rec))
+        return
+
+    case_text = assemble_case(transform_csmith(raw), seed, stem)
+    stats = {}
+    try:
+        expect = host_eval(case_text, stats)
+    except UBDetected as e:
+        rec.update(status="reject", reason=str(e), **stats)
+        print(json.dumps(rec))
+        return
+
+    out_path = out_dir / f"cctest_csmith_{stem}.c"
+    out_path.write_text(insert_expect(case_text, expect))
+    rec.update(status="ok", expect=expect, path=str(out_path), **stats)
+    print(json.dumps(rec))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seed", type=int, default=None,
@@ -383,10 +476,23 @@ def main():
     ap.add_argument("--keep-csmith", action="store_true",
                     help="keep the raw csmith output alongside the "
                          "transformed case (for debugging)")
-    ap.add_argument("--profile", choices=("aggregate", "hard"),
+    ap.add_argument("--profile", choices=("aggregate", "hard", "max"),
                     default="aggregate",
                     help="csmith option profile to use")
+    ap.add_argument("--out-dir", default=None,
+                    help="write the case here instead of draft_cases/")
+    ap.add_argument("--report", action="store_true",
+                    help="make exactly one attempt at --seed and print a "
+                         "JSON line describing what happened -- accepted "
+                         "with its stats, or rejected with the reason. "
+                         "Always exits 0, so a driver loop decides what a "
+                         "rejection means. Implies --seed.")
     args = ap.parse_args()
+
+    if args.report:
+        if args.seed is None:
+            sys.exit("--report needs --seed: its point is reproducibility")
+        return report_one(args)
 
     DRAFT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -405,13 +511,22 @@ def main():
         stem = args.name if args.name else f"{seed:08x}"
         with tempfile.TemporaryDirectory(prefix="csmith_gen_") as tmp:
             raw_path = pathlib.Path(tmp) / "csmith.c"
-            flags = CSMITH_HARD_FLAGS if args.profile == "hard" else \
-                CSMITH_FLAGS
+            flags = {"hard": CSMITH_HARD_FLAGS,
+                     "max": CSMITH_MAX_FLAGS}.get(args.profile,
+                                                  CSMITH_FLAGS)
             # csmith drops a platform.info in its working directory and
             # honours -o only for the program, so run it inside the temp
             # directory that is about to be thrown away.
-            run(["csmith", "-s", str(seed), "-o", str(raw_path), *flags],
-                cwd=tmp)
+            try:
+                subprocess.run(
+                    ["csmith", "-s", str(seed), "-o", str(raw_path), *flags],
+                    cwd=tmp, capture_output=True, text=True, timeout=60,
+                    check=True)
+            except (subprocess.TimeoutExpired,
+                    subprocess.CalledProcessError) as e:
+                last_reason = f"seed {seed:#x}: csmith did not generate: {e}"
+                print(f"reject {last_reason}", file=sys.stderr)
+                continue
             raw = raw_path.read_text()
             if args.keep_csmith:
                 (DRAFT_DIR / f"cctest_csmith_{stem}.csmith.c").write_text(raw)
