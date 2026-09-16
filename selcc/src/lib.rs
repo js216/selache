@@ -3426,6 +3426,11 @@ fn stmt_mentions_lvalue(stmt: &ast::Stmt, target: &ast::Expr) -> bool {
     }
 }
 
+/// [`expr_mentions_lvalue`] for other modules.
+pub(crate) fn expr_mentions_lvalue_pub(expr: &ast::Expr, target: &ast::Expr) -> bool {
+    expr_mentions_lvalue(expr, target)
+}
+
 fn expr_mentions_lvalue(expr: &ast::Expr, target: &ast::Expr) -> bool {
     use ast::Expr;
     if expr == target {

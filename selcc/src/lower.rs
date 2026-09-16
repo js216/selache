@@ -7839,6 +7839,16 @@ fn const_array_compound_ptr_init(
     Some((items.clone(), elem_ty, deps))
 }
 
+/// Whether `name` appears anywhere in `expr`.
+///
+/// Used to keep a store away from an alias that has no storage: the
+/// array-literal alias below exists only as a set of constant values,
+/// so a read of `q[1]` can be folded but a write to it has nowhere to
+/// land.
+fn expr_mentions_ident(name: &str, expr: &Expr) -> bool {
+    crate::expr_mentions_lvalue_pub(expr, &Expr::Ident(name.to_string()))
+}
+
 fn expr_uses_alias_only_as_const_index(name: &str, expr: &Expr) -> bool {
     match expr {
         Expr::Ident(ident) => ident != name,
@@ -7852,22 +7862,28 @@ fn expr_uses_alias_only_as_const_index(name: &str, expr: &Expr) -> bool {
             expr_uses_alias_only_as_const_index(name, lhs)
                 && expr_uses_alias_only_as_const_index(name, rhs)
         }
+        // ++ and -- store as well as read, so the alias must not be
+        // under them at all.
+        Expr::PreInc(operand)
+        | Expr::PreDec(operand)
+        | Expr::PostInc(operand)
+        | Expr::PostDec(operand) => !expr_mentions_ident(name, operand),
         Expr::Unary { operand, .. }
         | Expr::AddrOf(operand)
         | Expr::Deref(operand)
         | Expr::Cast(_, operand)
         | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
-        | Expr::PreInc(operand)
-        | Expr::PreDec(operand)
-        | Expr::PostInc(operand)
-        | Expr::PostDec(operand) => expr_uses_alias_only_as_const_index(name, operand),
+        | Expr::ImagPart(operand) => expr_uses_alias_only_as_const_index(name, operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
             expr_uses_alias_only_as_const_index(name, lhs)
                 && expr_uses_alias_only_as_const_index(name, rhs)
         }
         Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
-            expr_uses_alias_only_as_const_index(name, target)
+            // The target of a store is not a read.  Treating it as one
+            // let `q[1] = 7` through, and the alias it wrote to has no
+            // storage -- lowering the store then failed to resolve `q`
+            // as a variable at all.
+            !expr_mentions_ident(name, target)
                 && expr_uses_alias_only_as_const_index(name, value)
         }
         Expr::Member(base, _) | Expr::Arrow(base, _) => {
