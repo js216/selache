@@ -10621,7 +10621,33 @@ fn lower_subword_aggregate_init(
             }
             Ok(())
         }
-        Type::Array(elem, Some(_)) => {
+        Type::Array(elem, Some(n)) => {
+            // A string initializing a byte array here, where the array
+            // does not start on a word boundary: store its bytes.
+            // Recursing into the element type instead handed the
+            // literal to the scalar arm, which stored the low byte of
+            // its address at offset 0 and nothing after it.
+            let string = match init {
+                Expr::StringLit(lit) => Some(lit.clone()),
+                Expr::InitList(items) if items.len() == 1 => match &items[0] {
+                    Expr::StringLit(lit) => Some(lit.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(lit) = string {
+                if crate::types::size_bytes_ctx(elem, ctx) == 1 {
+                    let bytes = lit.as_bytes();
+                    for i in 0..*n {
+                        let byte = bytes.get(i).copied().unwrap_or(0);
+                        let val = ctx.alloc_vreg();
+                        ctx.emit(IrOp::LoadImm(val, byte as i64));
+                        let addr = add_byte_offset(ctx, base_addr, byte_base + i as u32);
+                        emit_byte_store(ctx, addr, val);
+                    }
+                    return Ok(());
+                }
+            }
             let items = match init {
                 Expr::InitList(items) => items.as_slice(),
                 _ => {
@@ -10814,12 +10840,25 @@ fn lower_struct_init(
         // below; it went to the scalar store, which wrote the low byte
         // of the literal's address and left the rest of the member
         // untouched.
-        if matches!(inner, Expr::StringLit(_)) && byte_off % 4 == 0 {
+        if matches!(inner, Expr::StringLit(_)) {
             let resolved_fty = resolve_type(fty, ctx);
             if matches!(resolved_fty.unqualified(), Type::Array(..)) {
-                let inner_words = crate::types::size_words_ctx(&resolved_fty, ctx).max(1);
-                let inner_base = elem_slot + 1 - inner_words;
-                if emit_string_into_byte_array(ctx, inner, fty, inner_base, inner_words) {
+                if byte_off % 4 == 0 {
+                    let inner_words = crate::types::size_words_ctx(&resolved_fty, ctx).max(1);
+                    let inner_base = elem_slot + 1 - inner_words;
+                    if emit_string_into_byte_array(ctx, inner, fty, inner_base, inner_words) {
+                        cursor = fidx + 1;
+                        continue;
+                    }
+                } else {
+                    // Off a word boundary the member is written byte by
+                    // byte, the same route a braced list there takes.
+                    let base_addr = ctx.alloc_vreg_ptr();
+                    ctx.emit(IrOp::FrameAddr(
+                        base_addr,
+                        (slot_base + num_words - 1) as i32,
+                    ));
+                    lower_subword_aggregate_init(ctx, inner, fty, base_addr, byte_off)?;
                     cursor = fidx + 1;
                     continue;
                 }
