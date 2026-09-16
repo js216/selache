@@ -27,9 +27,10 @@
 
 set -u
 
+# Absolute, because everything below runs from another directory.
+HERE=$(cd "$(dirname "$0")" && pwd) || exit 1
 cd "$(dirname "$0")" || exit 2
 
-BOARD=${BOARD:-192.168.0.104}
 PROFILE=
 ONE=0
 INDEX=0
@@ -49,7 +50,6 @@ done
 
 : "${SEED:=$(( $(od -An -N4 -tu4 < /dev/urandom) ))}"
 
-SPOOL=${SPOOL:-/tmp/fuzz}
 SEL_PROC=${SEL_PROC:-ADSP-21565}
 BAUD_DIV=${BAUD_DIV:-928}
 # A selcc bug on a pathological declaration has twice eaten the machine's
@@ -61,9 +61,8 @@ FAILED=$WORK/failed
 LOG=$WORK/fuzz.log
 mkdir -p "$WORK" "$FAILED" draft_cases || exit 2
 
-export SSHPASS=${BOARD_PW:-root}
-SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10"
-ssh_board() { sshpass -e ssh $SSHOPT "root@$BOARD" "$@"; }
+. "$HERE/board.sh"
+trap board_close EXIT
 
 # Colour the verdict, honouring $NO_COLOR, and
 # skip it when stdout is not a terminal so escapes never land in a pipe.
@@ -127,8 +126,10 @@ note "=== run started $(date -Is) master seed $SEED board $BOARD ==="
 # Names the fields of every case line below, in order.  g/h/b/d are seconds.
 say "# idx seed prof lines g=gen h=cc b=build d=dsp [s] e=expect verdict ok/rj"
 
-ssh_board "mkdir -p $SPOOL/in $SPOOL/out $SPOOL/failed" || {
-   echo "fuzz_host: cannot reach the board at $BOARD" >&2; exit 2; }
+board_serving || {
+   echo "fuzz_host: no spool at $BOARD:$SPOOL -- start fuzz_board.sh there first" >&2
+   exit 2
+}
 
 profiles=(aggregate hard max)
 ok=0
@@ -243,20 +244,9 @@ print(r["status"],
       exit 1
    fi
 
-   # --- ship it, atomically: the board must never see a partial transfer
-   base=$(basename "$ldr")
-   ssh_board "cat > $SPOOL/in/.incoming && mv $SPOOL/in/.incoming $SPOOL/in/$base" < "$ldr"
-   ship_rc=$?
-   stop_if_interrupted
-   if [ "$ship_rc" -ne 0 ]; then
-      say "$tag ${lines}L SHIPFAIL could not transfer to $BOARD"
-      keep_failure "$stem" "$seed" "$profile" "transfer failed" "$argv"
-      exit 1
-   fi
-
-   # --- wait for the board's verdict
+   # --- ship it and read the verdict back, the same way sweep.sh does
    t2=$(date +%s.%N)
-   res=$(ssh_board "n=0; while [ ! -f $SPOOL/out/$name.res ] && [ \$n -lt 600 ]; do sleep 0.1; n=\$((n+1)); done; cat $SPOOL/out/$name.res 2>/dev/null; rm -f $SPOOL/out/$name.res")
+   res=$(board_run_case "$ldr" "$name")
    t3=$(date +%s.%N)
    dsp_s=$(awk -v a="$t2" -v b="$t3" 'BEGIN{printf "%.2f", b-a}')
 

@@ -1,17 +1,17 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0
-# sweep.sh -- run every built cctest case on the DSP
+# sweep.sh -- build every cctest case and run it on the DSP
 # Copyright (c) 2026 Jakob Kastelic
 #
-# usage: sweep.sh [ldr_dir] [batch] [logfile]
+# usage: sweep.sh [ldr_dir] [logfile]
 #
-# Build the images first:
+# Every argument has a default, so the whole corpus is just `sweep.sh`.
 #
-#     make sel SEL_PROC=ADSP-21565 BAUD_DIV=928 -j8
-#
-# The board's /tmp is a 245 MB tmpfs and the corpus is larger than that, so
-# the cases go over in batches: each batch is unpacked into /tmp/batch, run
-# by the board's own fuzz_board.sh, and deleted before the next one.
+# It builds the cases and then feeds them, one at a time, to the
+# fuzz_board.sh already running on the board -- the same program, the same
+# spool and the same one-case-at-a-time loop the fuzz harness uses.  Only one
+# boot stream is ever on the board, so the corpus being larger than its
+# 245 MB /tmp does not matter.
 #
 # The board is configured first, per the firmware README: the DSP boots over
 # SPI2 through the FPGA and its SCLK comes from the LMX, so `fpga_load load`
@@ -32,55 +32,138 @@ if [ -z "${BOARD_LOCK_HELD:-}" ]; then
    exec flock "$BOARD_LOCK" bash "$self" "$@"
 fi
 
-DIR=${1:-build/sel}
-BATCH=${2:-120}
-LOG=${3:-build/sweep.log}
-BOARD=${BOARD:-192.168.0.104}
-# Where the board keeps fuzz_board.sh and dsp_load.  A board booted from the
-# read-only rootfs has neither, and the firmware README deploys them to /tmp
-# instead; point BOARD_BIN there rather than editing this script.
-BOARD_BIN=${BOARD_BIN:-/mnt/bin}
-export SSHPASS=${BOARD_PW:-root}
-SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
-SSH="sshpass -e ssh $SSHOPT root@$BOARD"
+# Run from the script's own directory, so `sweep.sh` works from anywhere and
+# the relative defaults below mean what they say.
+# Absolute, because everything below runs from another directory.  A path
+# given on the command line means what it would mean in the shell that ran
+# this; the defaults are relative to the script.
+HERE=$(cd "$(dirname "$0")" && pwd) || exit 1
+ORIG=$PWD
+abspath() { case $1 in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$ORIG/$1" ;; esac; }
+cd "$HERE" || exit 1
 
-mkdir -p "$(dirname "$LOG")"
+DIR=${1:+$(abspath "$1")}; DIR=${DIR:-$HERE/build/sel}
+LOG=${2:+$(abspath "$2")}; LOG=${LOG:-$HERE/build/sweep.log}
+SEL_PROC=${SEL_PROC:-ADSP-21565}
+BAUD_DIV=${BAUD_DIV:-928}
+. "$HERE/board.sh"
+# A Ctrl-C reaches the whole process group, so the ssh carrying the current
+# case dies with it and comes back empty.  Without this that reads as the
+# board having failed to answer, and the run ends by blaming fuzz_board.sh
+# for a case that was fine.  The flag is a file because each case runs inside
+# a command substitution, and a variable set by a trap in that subshell dies
+# with it.
+INTERRUPTED=$(mktemp -u /tmp/.sweep-int-XXXXXX)
+trap 'touch "$INTERRUPTED"' INT TERM
+trap 'board_close; rm -f "$INTERRUPTED"' EXIT
+
+stop_if_interrupted()
+{
+   [ -e "$INTERRUPTED" ] || return 0
+   [ -t 1 ] && printf '\n'
+   note "sweep: interrupted after $seen of $total; $pass passed, $fail failed"
+   exit 130
+}
+
+# Resolve the log before anything changes directory, and start it empty.
+mkdir -p "$(dirname "$LOG")" || exit 1
 LOG=$(cd "$(dirname "$LOG")" && pwd)/$(basename "$LOG")
 : > "$LOG"; : > "$LOG.raw"
+
+note() { printf '%s\n' "$*"; printf '%s\n' "$*" >> "$LOG"; }
+# Build the cases first, the way fuzz_host.sh builds each one it ships, so a
+# sweep is one command.  make does nothing when they are already current.
+note "sweep: building cases (make does nothing if they are current)..."
+if ! make -s sel SEL_PROC="$SEL_PROC" BAUD_DIV="$BAUD_DIV" \
+        -j"$(nproc 2>/dev/null || echo 4)" >> "$LOG" 2>&1; then
+   note "sweep: the cases did not build; the last of it:"
+   tail -15 "$LOG"
+   exit 1
+fi
+
 cd "$DIR" || exit 1
 mapfile -t ALL < <(ls *.0x*.ldr 2>/dev/null)
 total=${#ALL[@]}
 [ "$total" -gt 0 ] || { echo "no cases in $DIR -- run make sel first" >> "$LOG"; exit 1; }
 
-pass=0; fail=0; i=0
-while [ $i -lt "$total" ]; do
-   chunk=("${ALL[@]:$i:$BATCH}")
-   $SSH 'rm -rf /tmp/batch && mkdir -p /tmp/batch' >/dev/null 2>&1
-   printf '%s\n' "${chunk[@]}" | tar czf - -T - |
-      $SSH 'gzip -d | tar xf - -C /tmp/batch' ||
-      { echo "transfer failed at $i" >> "$LOG"; exit 1; }
-   out=$($SSH "NO_COLOR=1 DSP_LOAD=$BOARD_BIN/dsp_load $BOARD_BIN/fuzz_board.sh -b /tmp/batch" 2>&1)
+note "sweep: $total cases on $BOARD; log $LOG"
+note "# idx case wall_ms dsp_us cycles got verdict [why]"
 
-   # A batch that reports nothing is a batch that never ran -- the wrong
-   # BOARD_BIN, a board that went away, a transfer that failed.  Counting
-   # it as zero passed and zero failed reads exactly like success at the
-   # end of a sweep of thousands, which is the one thing it must not do.
-   if ! printf '%s\n' "$out" | grep -q '^fuzz_board: [0-9]* passed'; then
-      echo "sweep: batch $i/$total produced no verdict; the board said:" >&2
-      printf '%s\n' "$out" | tail -5 >&2
+pass=0; fail=0; i=0
+SPOOL=${SPOOL:-/tmp/fuzz}
+
+# fuzz_board.sh has to be running already, exactly as it does for the fuzz
+# harness -- same program, same spool, same protocol.  Say so plainly rather
+# than let a sweep look like it is working while nothing runs.
+board_serving || {
+   note "sweep: no spool at $BOARD:$SPOOL -- start fuzz_board.sh on the board first"
+   exit 1
+}
+
+
+# A primitive progress bar, on the terminal only so the log stays plain text.
+# Redrawn in place with \r; the case lines scroll above it.
+# A primitive progress bar, redrawn in place after every case so it is there
+# from the first one.
+#
+# Timed in microseconds from `EPOCHREALTIME`, a bash builtin, so drawing it
+# costs no processes.  Whole seconds are not enough: at seven cases a second
+# the elapsed time steps 1, 2, 3 and the estimate doubles and halves with it
+# instead of settling.  The rate is the average over the whole run, which for
+# a corpus of similar cases is the steadiest predictor there is.
+now_us() { local t=${EPOCHREALTIME/[.,]/}; printf '%s' "${t:-0}"; }
+STARTED_US=$(now_us)
+BARW=28
+progbar()
+{
+   [ -t 1 ] || return 0
+   local done=$1 total=$2 el filled i bar rate eta
+   el=$(( $(now_us) - STARTED_US ))
+   [ "$el" -gt 0 ] || el=1
+   filled=$((done * BARW / total))
+   bar=
+   i=0
+   while [ $i -lt $BARW ]; do
+      if [ $i -lt $filled ]; then bar="$bar#"; else bar="$bar-"; fi
+      i=$((i + 1))
+   done
+   rate=$((done * 10000000 / el))          # cases per second, in tenths
+   eta=$(( (total - done) * (el / 1000) / done / 1000 ))
+   printf '\r[%s] %3d%%  %d/%d  %d.%d/s  ETA %dm%02ds  ' \
+      "$bar" "$((done * 100 / total))" "$done" "$total" \
+      "$((rate / 10))" "$((rate % 10))" "$((eta / 60))" "$((eta % 60))"
+}
+
+
+seen=0
+for f in "${ALL[@]}"; do
+   seen=$((seen + 1))
+   base=${f%.ldr}
+   name=${base%.0x*}
+
+   res=$(board_run_case "$f" "$name")
+   stop_if_interrupted
+
+   verdict=$(printf '%s' "$res" | sed -n 's/.*status=\([A-Z]*\).*/\1/p')
+   if [ -z "$verdict" ]; then
+      note "#$seen $name NOANSWER -- is fuzz_board.sh running on $BOARD?"
+      fail=$((fail + 1))
       exit 1
    fi
-   rc=$?
-   printf '%s\n' "$out" >> "$LOG.raw"
-   printf '%s\n' "$out" | grep ' FAIL ' >> "$LOG"
-   p=$(printf '%s\n' "$out" | sed -n 's/^fuzz_board: \([0-9]*\) passed.*/\1/p' | tail -1)
-   f=$(printf '%s\n' "$out" | sed -n 's/^fuzz_board: [0-9]* passed, \([0-9]*\) failed.*/\1/p' | tail -1)
-   pass=$((pass + ${p:-0})); fail=$((fail + ${f:-0}))
-   i=$(( i + BATCH )); [ $i -gt "$total" ] && i=$total
-   echo "progress: $i/$total  pass=$pass fail=$fail" >> "$LOG"
-   # fuzz_board.sh exits 2 the moment ~SYS_FAULT asserts; a faulted DSP
-   # poisons every later case, so stop and let the fault be debugged.
-   if [ $rc -eq 2 ]; then echo "ABORTED: DSP fault" >> "$LOG"; exit 2; fi
+
+   line="#$seen $name $res"
+   printf '%s\n' "$line" >> "$LOG.raw"
+   [ -t 1 ] && printf '\r%*s\r' 72 ''
+   if [ "$verdict" = PASS ]; then
+      pass=$((pass + 1)); printf '%s\n' "$line"
+   else
+      fail=$((fail + 1)); note "$line"
+   fi
+   progbar "$seen" "$total"
 done
-$SSH 'rm -rf /tmp/batch' >/dev/null 2>&1
-echo "TOTAL: $pass passed, $fail failed (of $total)" >> "$LOG"
+[ -t 1 ] && printf '\n'
+
+note "TOTAL: $pass passed, $fail failed (of $total)"
+
+# Non-zero when anything failed, so a caller can tell without reading the log.
+[ "$fail" -eq 0 ]

@@ -3,38 +3,27 @@
 # fuzz_board.sh -- board half of the csmith fuzz harness: run what arrives
 # Copyright (c) 2026 Jakob Kastelic
 #
-# usage: fuzz_board.sh [spool]            serve fuzz_host.sh (default /tmp/fuzz)
-#        fuzz_board.sh -b <dir>           run every case in <dir>, then exit
+# usage: fuzz_board.sh [spool]            (default spool /tmp/fuzz)
 #
-# Both halves of the board's job, so only one program has to be deployed.
+# Runs forever, serving whichever host-side driver is pointed at it --
+# fuzz_host.sh for endless generated cases, sweep.sh for the fixed corpus.
+# Both speak the same protocol, so only this one program runs on the board.
 #
-# Serving fuzz_host.sh: runs forever.  The host drops a boot stream named
+# The host drops a boot stream named
 # cctest_<name>.0x<expect>.ldr into <spool>/in and this boots it, reads the
 # harness's "got <hex> ticks <hex>" line back, compares against the expect
 # that travelled in the filename, and writes <spool>/out/<name>.res for the
-# host to collect.  It stops at the first case that does not pass, leaving
-# that .ldr in <spool>/failed and a .res saying why: the host is generating
-# cases faster than anyone can read them, so the first one that fails is the
-# one to look at.
+# host to collect.  A case that does not pass leaves its .ldr in
+# <spool>/failed and a .res saying why, and the run carries on: whether a
+# wrong answer ends the run is the driver's decision, not this program's.
 #
-# Batch (-b): boots every case in a directory once and reports totals, which
-# is what a corpus sweep wants.  A wrong answer is counted and the run goes
-# on, because the point is how many of the corpus pass.
-#
-# Either way ~SYS_FAULT stops the run at once.  A faulted DSP poisons every
-# case after it, so continuing would only produce meaningless failures.
+# ~SYS_FAULT stops it at once either way: a faulted DSP poisons every case
+# after it, so continuing would only produce meaningless failures.
 #
 # Set BOARD_BIN if dsp_load is not in /tmp (a board booted from the read-only
 # rootfs has no /mnt/bin; the firmware README deploys to /tmp).
 
 set -u
-
-BATCH_DIR=
-if [ "${1:-}" = "-b" ]; then
-   BATCH_DIR=${2:-}
-   [ -n "$BATCH_DIR" ] || { echo "fuzz_board: -b needs a directory" >&2; exit 2; }
-   shift 2
-fi
 
 SPOOL=${1:-/tmp/fuzz}
 BOARD_BIN=${BOARD_BIN:-/tmp}
@@ -89,7 +78,7 @@ say()
    printf '%s\n' "$*" | cut -c1-80 | $verdict_colour
 }
 
-n=0
+n=${FUZZ_START_N:-0}
 pass=0
 fail=0
 started=$(date +%s)
@@ -146,6 +135,11 @@ run_case()
    fi
 
    say "#$n $name ${ms}ms ${us}us ${cyc}cyc got=0x${got:-?} $verdict $why"
+
+   # A driver reading this file gets each result as it happens, without
+   # having to poll the spool for it.
+   printf '%s %s %s %s %s\n' "$name" "$verdict" "0x${got:-0}" "$exp" "$cyc" \
+      >> "$SPOOL/results"
    [ "$verdict" = PASS ]
 }
 trap 'summary; exit 0' INT TERM
@@ -154,27 +148,20 @@ trap 'summary' USR1
 # Names the fields of every case line below, in order.
 HEADER="# idx case wall_ms dsp_us cycles got verdict [why]"
 
-if [ -n "$BATCH_DIR" ]; then
-   set -- "$BATCH_DIR"/*.0x*.ldr
-   [ -e "$1" ] || { echo "fuzz_board: no cases in $BATCH_DIR" >&2; exit 1; }
-   total=$#
-   echo "fuzz_board: $total cases from $BATCH_DIR, loader $loader, $cmd"
-   say "$HEADER"
-   for f do
-      if ! run_case "$f"; then
-         if [ "$verdict" = FAULT ]; then
-            echo "fuzz_board: stopping at the first fault; $pass passed before it"
-            exit 2
-         fi
-         fail=$((fail + 1))
-      fi
-   done
-   printf 'fuzz_board: %d passed, %d failed of %d\n' "$pass" "$fail" "$total"
-   [ "$fail" -eq 0 ]
-   exit $?
-fi
-
 mkdir -p "$SPOOL/in" "$SPOOL/out" "$SPOOL/failed" || exit 2
+
+# One server per spool.  Two of them race for the same case: both see it,
+# one boots it and deletes it, and the other calls the loader on a file that
+# is no longer there -- which fails in tens of milliseconds and is reported
+# as NORESULT, scattered through an otherwise passing run.  That is a nasty
+# thing to debug from the host side, so refuse instead.
+if command -v flock > /dev/null 2>&1; then
+   exec 9> "$SPOOL/.serving"
+   if ! flock -n 9; then
+      echo "fuzz_board: another fuzz_board.sh is already serving $SPOOL" >&2
+      exit 2
+   fi
+fi
 echo "fuzz_board: spool $SPOOL, loader $loader, $cmd, waiting for cases"
 say "$HEADER"
 
@@ -195,11 +182,16 @@ while :; do
    if [ $ok -eq 0 ]; then
       rm -f "$f"
    else
+      # Report it and carry on.  Whether a wrong answer ends the run is the
+      # driver's call, not this program's: fuzz_host.sh stops at the first
+      # one, a corpus sweep wants the totals.  A fault is different -- it
+      # poisons every case after it, so nothing else here is worth running.
+      fail=$((fail + 1))
       mv "$f" "$SPOOL/failed/" 2>/dev/null
-      echo "fuzz_board: stopping on $verdict; $pass passed before it"
-      echo "fuzz_board: the case is $SPOOL/failed/$(basename "$f")"
-      [ "$verdict" = FAULT ] && exit 2
-      exit 1
+      if [ "$verdict" = FAULT ]; then
+         echo "fuzz_board: stopping on the fault; $pass passed before it"
+         exit 2
+      fi
    fi
 done
 
