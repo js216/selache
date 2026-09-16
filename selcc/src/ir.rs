@@ -654,7 +654,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
     if next > 0x8000 {
         return Err(crate::error::Error::NotImplemented(format!(
             "function needs {next} virtual registers, past the {} \
-             this target can encode",
+             selcc can number",
             0x8000
         )));
     }
