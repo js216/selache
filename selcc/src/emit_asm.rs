@@ -9339,6 +9339,69 @@ mod tests {
     }
 
     #[test]
+    fn a_second_write_to_a_bitfield_clears_it_again() {
+        // The deposit only ORs, so every write needs its own clear.
+        // Writing the deposit back into the vreg holding the cleared
+        // word made the constant folder treat the second clear as
+        // redundant -- `masked_with` is never invalidated, so it still
+        // believed the word carried only the first mask's bits -- and
+        // the two values merged into one field.
+        let src = "struct s { signed int f0 : 12; signed int f1 : 12; };\n\
+                   volatile int sink;\n\
+                   void f(void) { struct s v; v.f0 = 256; v.f1 = 1563;\n\
+                                  v.f1 = -44; sink = v.f1; }";
+        let asm = crate::compile_to_asm(src, "bf2.c", &Default::default()).unwrap();
+        let body: String = asm
+            .lines()
+            .skip_while(|l| !l.starts_with("f.:"))
+            .take_while(|l| !l.contains("JUMP (M14"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            body.matches(" AND ").count() >= 3,
+            "each of the three field writes needs its own clear:\n{body}",
+        );
+    }
+
+    #[test]
+    fn a_bitfield_is_one_field_instruction_each_way() {
+        // The part has FEXT and FDEP; a read was a shift and a mask
+        // (two more for the sign), a write a mask, a shift and an OR on
+        // top of the read-modify-write.
+        let src = "struct p { unsigned a : 5; unsigned b : 11; int c : 9; };\n\
+                   volatile unsigned sink;\n\
+                   void f(struct p *q) { q->b = sink; sink = q->b; sink = (unsigned)q->c; }";
+        let asm = crate::compile_to_asm(src, "bf.c", &Default::default()).unwrap();
+        let body: String = asm
+            .lines()
+            .skip_while(|l| !l.starts_with("f.:"))
+            .take_while(|l| !l.contains("JUMP (M14"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            body.matches("OR FDEP").count(),
+            1,
+            "the store should deposit the field in one instruction:\n{body}",
+        );
+        assert_eq!(
+            body.matches("FEXT").count(),
+            2,
+            "both loads should extract in one instruction:\n{body}",
+        );
+        assert!(
+            body.contains("(SE)"),
+            "the signed field should extract sign-extended:\n{body}",
+        );
+        // The deposit truncates its source, so the old `val & mask`
+        // before the shift is gone; only the clear of the destination
+        // field remains.
+        assert!(
+            body.matches(" AND ").count() <= 1,
+            "only the field clear should need a mask:\n{body}",
+        );
+    }
+
+    #[test]
     fn a_shift_count_is_not_widened_to_the_shifted_type() {
         // C99 6.5.7p3: the count is promoted on its own and the result
         // takes the left operand's type.  Widening a 32-bit count to a

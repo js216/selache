@@ -256,6 +256,27 @@ pub enum IrOp {
     Shr64(VReg, VReg, VReg),
     /// dst = lhs >> rhs (64-bit logical right shift, rhs is 32-bit count)
     UShr64(VReg, VReg, VReg),
+    /// dst = the `len` bits of `src` starting at bit `pos`, brought
+    /// down to bit 0 -- `FEXT`, and its sign-extending form when
+    /// `signed`. `pos + len` must not exceed 32.
+    BitFieldExtract {
+        dst: VReg,
+        src: VReg,
+        pos: u8,
+        len: u8,
+        signed: bool,
+    },
+    /// dst = base | (the low `len` bits of `src` placed at bit `pos`)
+    /// -- `Rn = Rn OR FDEP Rx BY pos:len`. The caller clears the field
+    /// in `base` first; FDEP itself does not. `pos + len` must not
+    /// exceed 32.
+    BitFieldDeposit {
+        dst: VReg,
+        base: VReg,
+        src: VReg,
+        pos: u8,
+        len: u8,
+    },
     /// dst = (src >> (byte_index * 8)) & 0xff, where src is 64-bit.
     ExtractByte64(VReg, VReg, VReg),
     /// dst = -src (64-bit negate)
@@ -334,6 +355,15 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
         match op {
             IrOp::KeepAlive(v) => {
                 used.insert(*v);
+            }
+            IrOp::BitFieldExtract { dst, src, .. } => {
+                record_used(*dst, &mut used);
+                record_used(*src, &mut used);
+            }
+            IrOp::BitFieldDeposit { dst, base, src, .. } => {
+                record_used(*dst, &mut used);
+                record_used(*base, &mut used);
+                record_used(*src, &mut used);
             }
             IrOp::LoadImm(d, _)
             | IrOp::LoadGlobal(d, _)
@@ -639,6 +669,32 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
         .iter()
         .map(|op| match op {
             IrOp::KeepAlive(v) => IrOp::KeepAlive(apply(*v)),
+            IrOp::BitFieldExtract {
+                dst,
+                src,
+                pos,
+                len,
+                signed,
+            } => IrOp::BitFieldExtract {
+                dst: apply(*dst),
+                src: apply(*src),
+                pos: *pos,
+                len: *len,
+                signed: *signed,
+            },
+            IrOp::BitFieldDeposit {
+                dst,
+                base,
+                src,
+                pos,
+                len,
+            } => IrOp::BitFieldDeposit {
+                dst: apply(*dst),
+                base: apply(*base),
+                src: apply(*src),
+                pos: *pos,
+                len: *len,
+            },
             IrOp::LoadImm(d, x) => IrOp::LoadImm(apply(*d), *x),
             IrOp::Copy(a, b) => IrOp::Copy(apply(*a), apply(*b)),
             IrOp::Add(a, b, c) => IrOp::Add(apply(*a), apply(*b), apply(*c)),

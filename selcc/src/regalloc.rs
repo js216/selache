@@ -562,6 +562,24 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
             add_vreg_def(&mut refs, *dest);
             add_vreg_use(&mut refs, *src);
         }
+        Instruction::ImmShift {
+            shift_type,
+            sub_op,
+            rn,
+            rx,
+            ..
+        } => {
+            add_vreg_use(&mut refs, *rx);
+            // BTST has no destination, and the `Rn OR` forms (bit 3 of
+            // the op field) read Rn before writing it.
+            let btst = *shift_type == 3 && *sub_op == 3;
+            if sub_op & 0x8 != 0 {
+                add_vreg_use(&mut refs, *rn);
+            }
+            if !btst {
+                add_vreg_def(&mut refs, *rn);
+            }
+        }
         Instruction::UregDagMove {
             write,
             ureg,
@@ -1552,6 +1570,24 @@ impl Allocator {
                 }
             }
 
+            Instruction::ImmShift {
+                shift_type,
+                sub_op,
+                imm,
+                rn,
+                rx,
+                data_hi,
+                cond,
+            } => Instruction::ImmShift {
+                shift_type,
+                sub_op,
+                imm,
+                rn: self.get_phys(rn, &mut spill_pre),
+                rx: self.get_phys(rx, &mut spill_pre),
+                data_hi,
+                cond,
+            },
+
             Instruction::CJump { .. } => {
                 // A call clobbers all caller-saved registers (R0-R7).
                 // Spill any live vregs in those registers to the stack
@@ -1614,7 +1650,6 @@ impl Allocator {
             | Instruction::StackOp { .. }
             | Instruction::DagModify { .. }
             | Instruction::RegisterSwap { .. }
-            | Instruction::ImmShift { .. }
             | Instruction::ImmStore { .. }
             | Instruction::DoUntil { .. } => mi.instr,
 

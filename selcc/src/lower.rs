@@ -3655,6 +3655,18 @@ fn emit_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldI
     ctx.emit(IrOp::Load(word, container_addr, 0));
     let width = info.bit_width as i64;
     let bit_off = info.bit_offset as i64;
+    // A field that fits in one word is one FEXT, sign-extending or not.
+    if width > 0 && width < 32 && bit_off >= 0 && bit_off + width <= 32 {
+        let dst = ctx.alloc_vreg();
+        ctx.emit(IrOp::BitFieldExtract {
+            dst,
+            src: word,
+            pos: bit_off as u8,
+            len: width as u8,
+            signed: info.signed,
+        });
+        return dst;
+    }
     // Shift right by bit_offset (logical) to bring the field to bit 0,
     // then mask to `width` bits.  The shift+mask is equivalent to a
     // single pair of shifts if we want to sign-extend, but mirroring
@@ -3722,6 +3734,25 @@ fn emit_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val: VReg, info
     ctx.emit(IrOp::LoadImm(clear_mask, !shifted_mask_val));
     let cleared = ctx.alloc_vreg();
     ctx.emit(IrOp::BitAnd(cleared, old, clear_mask));
+    // FDEP truncates and places the field in one instruction; the
+    // clear above is still needed because FDEP itself does not merge.
+    if width > 0 && width < 32 && bit_off >= 0 && bit_off + width <= 32 {
+        // A fresh destination: `masked_with` and `aligned4` in the
+        // constant folder are never invalidated, so they read a second
+        // definition of a vreg as still carrying the first one's
+        // properties -- writing the deposit back into `cleared` had the
+        // folder drop the *next* field write's mask as redundant.
+        let new_word = ctx.alloc_vreg();
+        ctx.emit(IrOp::BitFieldDeposit {
+            dst: new_word,
+            base: cleared,
+            src: val,
+            pos: bit_off as u8,
+            len: width as u8,
+        });
+        ctx.emit(IrOp::Store(new_word, container_addr, 0));
+        return;
+    }
     // placed = (val & field_mask) << bit_offset
     let fm = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(fm, field_mask_val));
@@ -13274,7 +13305,8 @@ mod tests {
         .unwrap()
         .ops;
         assert!(
-            ops.iter().any(|op| matches!(op, IrOp::BitAnd(..))),
+            ops.iter()
+                .any(|op| matches!(op, IrOp::BitAnd(..) | IrOp::BitFieldExtract { .. })),
             "expected union bitfield load to mask the storage word: {ops:?}"
         );
     }
@@ -13293,7 +13325,8 @@ mod tests {
         .unwrap()
         .ops;
         assert!(
-            ops.iter().any(|op| matches!(op, IrOp::BitOr(..))),
+            ops.iter()
+                .any(|op| matches!(op, IrOp::BitOr(..) | IrOp::BitFieldDeposit { .. })),
             "expected bitfield compound store to merge with neighbouring bits: {ops:?}"
         );
     }

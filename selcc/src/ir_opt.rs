@@ -627,6 +627,63 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 }
             }
 
+            IrOp::BitFieldExtract {
+                dst,
+                src,
+                pos,
+                len,
+                signed,
+            } => {
+                affine.remove(dst);
+                masked_with.remove(dst);
+                aligned4.remove(dst);
+                match known.get(src).copied() {
+                    Some(v) if *len < 32 => {
+                        let mask = (1i64 << *len) - 1;
+                        let raw = ((v as u32) >> *pos) as i64 & mask;
+                        let folded = if *signed && raw & (1 << (*len - 1)) != 0 {
+                            raw - (1 << *len)
+                        } else {
+                            raw
+                        };
+                        result.push(IrOp::LoadImm(*dst, folded));
+                        known.insert(*dst, folded);
+                        mark_consumed(&use_counts, &mut consumed, *src);
+                    }
+                    _ => {
+                        known.remove(dst);
+                        result.push(op.clone());
+                    }
+                }
+            }
+
+            IrOp::BitFieldDeposit {
+                dst,
+                base,
+                src,
+                pos,
+                len,
+            } => {
+                affine.remove(dst);
+                known.remove(dst);
+                masked_with.remove(dst);
+                aligned4.remove(dst);
+                // A constant field is better placed at compile time: the
+                // folder can then collapse the whole read-modify-write,
+                // which it cannot see through a deposit.
+                match known.get(src).copied() {
+                    Some(v) if *len < 32 => {
+                        let mask = (1i64 << *len) - 1;
+                        let placed = (((v & mask) as u32) << *pos) as i64;
+                        let imm = ctx_fresh(&mut next_vreg);
+                        result.push(IrOp::LoadImm(imm, placed));
+                        result.push(IrOp::BitOr(*dst, *base, imm));
+                        mark_consumed(&use_counts, &mut consumed, *src);
+                    }
+                    _ => result.push(op.clone()),
+                }
+            }
+
             IrOp::LoadImm(dst, val) => {
                 // Only a single-definition vreg is a reliable constant; a vreg
                 // also written by e.g. a CondMove must not be folded away.
@@ -2264,6 +2321,44 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 ));
                 at_block_start = false;
             }
+            IrOp::BitFieldExtract {
+                dst,
+                src,
+                pos,
+                len,
+                signed,
+            } => {
+                kill(&mut aliases, *dst);
+                out.push(IrOp::BitFieldExtract {
+                    dst: *dst,
+                    src: resolve(&aliases, *src),
+                    pos: *pos,
+                    len: *len,
+                    signed: *signed,
+                });
+                at_block_start = false;
+            }
+            IrOp::BitFieldDeposit {
+                dst,
+                base,
+                src,
+                pos,
+                len,
+            } => {
+                // The deposit reads `base`, so resolve it before the
+                // kill takes the destination's alias away.
+                let base = resolve(&aliases, *base);
+                let src = resolve(&aliases, *src);
+                kill(&mut aliases, *dst);
+                out.push(IrOp::BitFieldDeposit {
+                    dst: *dst,
+                    base,
+                    src,
+                    pos: *pos,
+                    len: *len,
+                });
+                at_block_start = false;
+            }
             IrOp::BitAnd(dst, a, b) => {
                 kill(&mut aliases, *dst);
                 out.push(IrOp::BitAnd(
@@ -3715,6 +3810,7 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
 pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
         IrOp::KeepAlive(_) => Vec::new(),
+        IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
         IrOp::LoadImm(d, _)
         | IrOp::Copy(d, _)
         | IrOp::CondMove(d, _, _)
@@ -3805,6 +3901,9 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
 fn source_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
         IrOp::KeepAlive(v) => vec![*v],
+        IrOp::BitFieldExtract { src, .. } => vec![*src],
+        // The deposit ORs into `base`, so it reads it as well.
+        IrOp::BitFieldDeposit { base, src, .. } => vec![*base, *src],
         IrOp::LoadImm(..)
         | IrOp::Label(_)
         | IrOp::Branch(_)

@@ -110,6 +110,55 @@ pub fn select_with_name(
         match op {
             // A DCE anchor only: the load it pins was already emitted.
             IrOp::KeepAlive(_) => {}
+
+            IrOp::BitFieldExtract {
+                dst,
+                src,
+                pos,
+                len,
+                signed,
+            } => {
+                // sub_op bit 1 is the sign-extending form; see
+                // `imm_shift_op_field` in selinstr.
+                instrs.push(MachInstr {
+                    instr: Instruction::ImmShift {
+                        shift_type: 1,
+                        sub_op: if *signed { 0x2 } else { 0x0 },
+                        imm: (*pos & 0x3F) | ((*len & 0x3) << 6),
+                        rn: *dst as u16,
+                        rx: *src as u16,
+                        data_hi: (*len >> 2) & 0x1F,
+                        cond: target::COND_TRUE,
+                    },
+                    reloc: None,
+                });
+            }
+
+            IrOp::BitFieldDeposit {
+                dst,
+                base,
+                src,
+                pos,
+                len,
+            } => {
+                // `Rn = Rn OR FDEP Rx` reads its destination, so the
+                // base has to be in `dst` before the deposit runs.
+                if *dst != *base {
+                    instrs.push(MachInstr::compute_pass(*dst as u16, *base as u16));
+                }
+                instrs.push(MachInstr {
+                    instr: Instruction::ImmShift {
+                        shift_type: 1,
+                        sub_op: 0x9, // OR FDEP
+                        imm: (*pos & 0x3F) | ((*len & 0x3) << 6),
+                        rn: *dst as u16,
+                        rx: *src as u16,
+                        data_hi: (*len >> 2) & 0x1F,
+                        cond: target::COND_TRUE,
+                    },
+                    reloc: None,
+                });
+            }
             IrOp::LoadImm(dst, val) => {
                 // Store the raw vreg number in the `ureg` field. The
                 // register allocator's rewrite will translate it to
@@ -4131,6 +4180,17 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
     };
     for op in ir {
         match op {
+            IrOp::BitFieldExtract { dst, src, .. } => {
+                bump(*dst);
+                bump(*src);
+            }
+            IrOp::BitFieldDeposit {
+                dst, base, src, ..
+            } => {
+                bump(*dst);
+                bump(*base);
+                bump(*src);
+            }
             IrOp::KeepAlive(a) => {
                 bump(*a);
             }
