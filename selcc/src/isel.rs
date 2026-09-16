@@ -60,25 +60,25 @@ pub fn select_with_name(
     // alias a live IR vreg the regalloc may map both names to the same
     // physical register and the FDiv silently overwrites the live
     // value. Picking a base above the IR's own max vreg guarantees no
-    // collision with live IR-vreg ids. The vreg id space after the
-    // pre-isel compression pass is capped at 0x80, so we need
-    // `max_ir_vreg + 6 < 0x80`.
+    // collision with live IR-vreg ids. The pre-isel compression pass
+    // caps the vreg id space at `UREG_FIXED_TAG`, so the scratch slots
+    // have to land below it too.
     let max_ir_vreg = max_ir_vreg(ir);
-    let fdiv_scratch_base: u16 = {
+    let fdiv_scratch_base: u32 = {
         let base = max_ir_vreg.saturating_add(1);
         assert!(
-            base + 5 < 0x8000,
+            base + 5 < crate::target::UREG_FIXED_TAG,
             "function uses too many vregs to fit FDiv scratch slots; \
              max_ir_vreg={max_ir_vreg}",
         );
-        base as u16
+        base as u32
     };
     // Convenience: scratch_vreg(i) gives the i-th FDiv scratch vreg
     // id, replacing the old hardcoded literals 0..5.
-    let s = |i: u16| -> u16 { fdiv_scratch_base + i };
-    let shift64_scratch_base: u16 = fdiv_scratch_base + 6;
+    let s = |i: u32| -> u32 { fdiv_scratch_base + i };
+    let shift64_scratch_base: u32 = fdiv_scratch_base + 6;
     assert!(
-        shift64_scratch_base + 7 < 0x8000,
+        shift64_scratch_base + 7 < crate::target::UREG_FIXED_TAG,
         "function uses too many vregs to fit 64-bit shift scratch slots; \
          max_ir_vreg={max_ir_vreg}",
     );
@@ -88,9 +88,9 @@ pub fn select_with_name(
     // live IR vregs (e.g. a 64-bit accumulator that is live across the
     // multiply), which the regalloc then maps to the same physical
     // register and the multiply silently clobbers.
-    let mul64_scratch_base: u16 = shift64_scratch_base + 7;
+    let mul64_scratch_base: u32 = shift64_scratch_base + 7;
     assert!(
-        mul64_scratch_base + 7 < 0x8000,
+        mul64_scratch_base + 7 < crate::target::UREG_FIXED_TAG,
         "function uses too many vregs to fit 64-bit multiply scratch slots; \
          max_ir_vreg={max_ir_vreg}",
     );
@@ -125,8 +125,8 @@ pub fn select_with_name(
                         shift_type: 1,
                         sub_op: if *signed { 0x2 } else { 0x0 },
                         imm: (*pos & 0x3F) | ((*len & 0x3) << 6),
-                        rn: *dst as u16,
-                        rx: *src as u16,
+                        rn: *dst as u32,
+                        rx: *src as u32,
                         data_hi: (*len >> 2) & 0x1F,
                         cond: target::COND_TRUE,
                     },
@@ -144,15 +144,15 @@ pub fn select_with_name(
                 // `Rn = Rn OR FDEP Rx` reads its destination, so the
                 // base has to be in `dst` before the deposit runs.
                 if *dst != *base {
-                    instrs.push(MachInstr::compute_pass(*dst as u16, *base as u16));
+                    instrs.push(MachInstr::compute_pass(*dst as u32, *base as u32));
                 }
                 instrs.push(MachInstr {
                     instr: Instruction::ImmShift {
                         shift_type: 1,
                         sub_op: 0x9, // OR FDEP
                         imm: (*pos & 0x3F) | ((*len & 0x3) << 6),
-                        rn: *dst as u16,
-                        rx: *src as u16,
+                        rn: *dst as u32,
+                        rx: *src as u32,
                         data_hi: (*len >> 2) & 0x1F,
                         cond: target::COND_TRUE,
                     },
@@ -171,7 +171,7 @@ pub fn select_with_name(
                 // any high-pressure function.
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
-                        ureg: *dst as u16,
+                        ureg: *dst as u32,
                         value: *val as u32,
                     },
                     reloc: None,
@@ -184,8 +184,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Pass {
-                            rn: *dst as u16,
-                            rx: *src as u16,
+                            rn: *dst as u32,
+                            rx: *src as u32,
                         }),
                     },
                     reloc: None,
@@ -197,9 +197,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Add {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -211,9 +211,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Sub {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -228,9 +228,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Mul(selinstr::encode::MulOp::MulSsi {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -245,8 +245,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Mul(selinstr::encode::MulOp::MrfMulUui {
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -255,7 +255,7 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Mul(selinstr::encode::MulOp::ReadMr1f {
-                            rn: *dst as u16,
+                            rn: *dst as u32,
                         }),
                     },
                     reloc: None,
@@ -318,9 +318,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::And {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -332,9 +332,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Or {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -346,9 +346,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Xor {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -361,9 +361,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Shift(ShiftOp::Lshift {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -379,9 +379,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Shift(ShiftOp::Ashift {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -397,9 +397,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Shift(ShiftOp::Lshift {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -411,8 +411,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Neg {
-                            rn: *dst as u16,
-                            rx: *src as u16,
+                            rn: *dst as u32,
+                            rx: *src as u32,
                         }),
                     },
                     reloc: None,
@@ -424,8 +424,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Not {
-                            rn: *dst as u16,
-                            rx: *src as u16,
+                            rn: *dst as u32,
+                            rx: *src as u32,
                         }),
                     },
                     reloc: None,
@@ -437,8 +437,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Comp {
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -450,8 +450,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::CompU {
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -469,7 +469,7 @@ pub fn select_with_name(
                             cond: target::COND_TRUE,
                             compute: ComputeOp::Alu(AluOp::Pass {
                                 rn: target::RETURN_REG_VREG,
-                                rx: *vreg as u16,
+                                rx: *vreg as u32,
                             }),
                         },
                         reloc: None,
@@ -551,7 +551,7 @@ pub fn select_with_name(
                 // to physical R1) so it survives into a data-vreg the
                 // frontend can then stash in a frame slot.
                 instrs.push(MachInstr::compute_pass(
-                    *dst as u16,
+                    *dst as u32,
                     target::RETURN_REG_HI_VREG,
                 ));
             }
@@ -578,7 +578,7 @@ pub fn select_with_name(
                     // Load word 0 into R0 (ureg_r = 0 -> RETURN_REG_VREG).
                     emit_indirect_access(
                         &mut instrs,
-                        *src_addr as u16,
+                        *src_addr as u32,
                         target::RETURN_REG_VREG,
                         0,
                         false,
@@ -586,7 +586,7 @@ pub fn select_with_name(
                     if *num_words == 2 {
                         emit_indirect_access(
                             &mut instrs,
-                            *src_addr as u16,
+                            *src_addr as u32,
                             target::RETURN_REG_HI_VREG,
                             4,
                             false,
@@ -608,14 +608,14 @@ pub fn select_with_name(
                         // final R0 = dst_vreg pass overwrites it.
                         emit_indirect_access(
                             &mut instrs,
-                            *src_addr as u16,
+                            *src_addr as u32,
                             target::RETURN_REG_VREG,
                             byte_off,
                             false,
                         );
                         emit_indirect_access(
                             &mut instrs,
-                            dst_vreg as u16,
+                            dst_vreg as u32,
                             target::RETURN_REG_VREG,
                             byte_off,
                             true,
@@ -623,7 +623,7 @@ pub fn select_with_name(
                     }
                     instrs.push(MachInstr::compute_pass(
                         target::RETURN_REG_VREG,
-                        dst_vreg as u16,
+                        dst_vreg as u32,
                     ));
                 }
 
@@ -713,7 +713,7 @@ pub fn select_with_name(
                                 instr: Instruction::UregDagMove {
                                     pm: false,
                                     write: true,
-                                    ureg: *arg as u16,
+                                    ureg: *arg as u32,
                                     i_reg: target::STACK_PTR,
                                     m_reg: 7, // M7 = -1
                                     cond: target::COND_TRUE,
@@ -730,8 +730,8 @@ pub fn select_with_name(
                         }
                         let phys = target::ARG_REGS[i];
                         instrs.push(MachInstr::compute_pass(
-                            0xC000u16 | phys as u16,
-                            *arg as u16,
+                            0xC000_0000u32 | phys as u32,
+                            *arg as u32,
                         ));
                     }
                     stack_arg_count
@@ -755,7 +755,7 @@ pub fn select_with_name(
                                 instr: Instruction::UregDagMove {
                                     pm: false,
                                     write: true,
-                                    ureg: *arg as u16,
+                                    ureg: *arg as u32,
                                     i_reg: target::STACK_PTR,
                                     m_reg: 7, // M7 = -1
                                     cond: target::COND_TRUE,
@@ -775,8 +775,8 @@ pub fn select_with_name(
                         }
                         let phys = target::ARG_REGS[i];
                         instrs.push(MachInstr::compute_pass(
-                            0xC000u16 | phys as u16,
-                            *arg as u16,
+                            0xC000_0000u32 | phys as u32,
+                            *arg as u32,
                         ));
                     }
                     stack_arg_count
@@ -863,7 +863,7 @@ pub fn select_with_name(
                 // the callee placed the value) instead of whatever
                 // vreg happens to have the number `RETURN_REG` in it.
                 instrs.push(MachInstr::compute_pass(
-                    *dst as u16,
+                    *dst as u32,
                     target::RETURN_REG_VREG,
                 ));
             }
@@ -907,7 +907,7 @@ pub fn select_with_name(
                             instr: Instruction::UregDagMove {
                                 pm: false,
                                 write: true,
-                                ureg: *arg as u16,
+                                ureg: *arg as u32,
                                 i_reg: target::STACK_PTR,
                                 m_reg: 7, // M7 = -1
                                 cond: target::COND_TRUE,
@@ -919,7 +919,7 @@ pub fn select_with_name(
                     }
                 }
                 // Register arguments (args 0-2). Tag the destination
-                // ureg with `(0xC000u16 | phys as u16)` (UREG_FIXED_TAG | phys) so
+                // ureg with `(0xC000_0000u32 | phys as u32)` (UREG_FIXED_TAG | phys) so
                 // regalloc treats it as a fixed physical register
                 // instead of a raw vreg id; without the tag, regalloc
                 // remaps the phys number (e.g. 4) through its pinning
@@ -931,8 +931,8 @@ pub fn select_with_name(
                     }
                     let phys = target::ARG_REGS[i];
                     instrs.push(MachInstr::compute_pass(
-                        0xC000u16 | phys as u16,
-                        *arg as u16,
+                        0xC000_0000u32 | phys as u32,
+                        *arg as u32,
                     ));
                 }
                 // Move the function address (held in a data-register
@@ -943,7 +943,7 @@ pub fn select_with_name(
                 instrs.push(MachInstr {
                     instr: Instruction::URegMove {
                         dest: target::ureg_i_pre(12),
-                        src: *addr as u16,
+                        src: *addr as u32,
                     },
                     reloc: None,
                 });
@@ -1043,7 +1043,7 @@ pub fn select_with_name(
                 }
                 // Result in R0, via the pinned `RETURN_REG_VREG`.
                 instrs.push(MachInstr::compute_pass(
-                    *dst as u16,
+                    *dst as u32,
                     target::RETURN_REG_VREG,
                 ));
             }
@@ -1095,7 +1095,7 @@ pub fn select_with_name(
                             instr: Instruction::UregDagMove {
                                 pm: false,
                                 write: true,
-                                ureg: *arg as u16,
+                                ureg: *arg as u32,
                                 i_reg: target::STACK_PTR,
                                 m_reg: 7,
                                 cond: target::COND_TRUE,
@@ -1113,8 +1113,8 @@ pub fn select_with_name(
                     }
                     let phys = target::ARG_REGS[i];
                     instrs.push(MachInstr::compute_pass(
-                        0xC000u16 | phys as u16,
-                        *arg as u16,
+                        0xC000_0000u32 | phys as u32,
+                        *arg as u32,
                     ));
                 }
                 // Hidden ret-pointer in R1 for the large-struct path.
@@ -1126,7 +1126,7 @@ pub fn select_with_name(
                 if is_hidden_ptr {
                     instrs.push(MachInstr::compute_pass(
                         target::RETURN_REG_HI_VREG,
-                        *dst_addr as u16,
+                        *dst_addr as u32,
                     ));
                 }
                 // CJUMP to callee: identical to IrOp::Call.
@@ -1188,7 +1188,7 @@ pub fn select_with_name(
                     // Read R0 into mem[dst_addr + 0].
                     emit_indirect_access(
                         &mut instrs,
-                        *dst_addr as u16,
+                        *dst_addr as u32,
                         target::RETURN_REG_VREG,
                         0,
                         true,
@@ -1196,7 +1196,7 @@ pub fn select_with_name(
                     if *num_words == 2 {
                         emit_indirect_access(
                             &mut instrs,
-                            *dst_addr as u16,
+                            *dst_addr as u32,
                             target::RETURN_REG_HI_VREG,
                             4,
                             true,
@@ -1227,7 +1227,7 @@ pub fn select_with_name(
                             instr: Instruction::UregDagMove {
                                 pm: false,
                                 write: true,
-                                ureg: *arg as u16,
+                                ureg: *arg as u32,
                                 i_reg: target::STACK_PTR,
                                 m_reg: 7,
                                 cond: target::COND_TRUE,
@@ -1244,20 +1244,20 @@ pub fn select_with_name(
                     }
                     let phys = target::ARG_REGS[i];
                     instrs.push(MachInstr::compute_pass(
-                        0xC000u16 | phys as u16,
-                        *arg as u16,
+                        0xC000_0000u32 | phys as u32,
+                        *arg as u32,
                     ));
                 }
                 if is_hidden_ptr {
                     instrs.push(MachInstr::compute_pass(
                         target::RETURN_REG_HI_VREG,
-                        *dst_addr as u16,
+                        *dst_addr as u32,
                     ));
                 }
                 instrs.push(MachInstr {
                     instr: Instruction::URegMove {
                         dest: target::ureg_i_pre(12),
-                        src: *addr as u16,
+                        src: *addr as u32,
                     },
                     reloc: None,
                 });
@@ -1332,7 +1332,7 @@ pub fn select_with_name(
                 if !is_hidden_ptr {
                     emit_indirect_access(
                         &mut instrs,
-                        *dst_addr as u16,
+                        *dst_addr as u32,
                         target::RETURN_REG_VREG,
                         0,
                         true,
@@ -1340,7 +1340,7 @@ pub fn select_with_name(
                     if *num_words == 2 {
                         emit_indirect_access(
                             &mut instrs,
-                            *dst_addr as u16,
+                            *dst_addr as u32,
                             target::RETURN_REG_HI_VREG,
                             4,
                             true,
@@ -1382,8 +1382,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: ir_cond_to_sharc(*cond),
                         compute: ComputeOp::Alu(AluOp::Pass {
-                            rn: *dst as u16,
-                            rx: *src as u16,
+                            rn: *dst as u32,
+                            rx: *src as u32,
                         }),
                     },
                     reloc: None,
@@ -1403,15 +1403,15 @@ pub fn select_with_name(
                     emit_frame_access(
                         &mut instrs,
                         frame_offset,
-                        *dst as u16,
+                        *dst as u32,
                         false, // read
                     );
                 } else {
                     // Indirect load through pointer in a data register.
                     emit_indirect_access(
                         &mut instrs,
-                        *base as u16,
-                        *dst as u16,
+                        *base as u32,
+                        *dst as u32,
                         *offset as i8,
                         false,
                     );
@@ -1425,15 +1425,15 @@ pub fn select_with_name(
                     emit_frame_access(
                         &mut instrs,
                         frame_offset,
-                        *val as u16,
+                        *val as u32,
                         true, // write
                     );
                 } else {
                     // Indirect store through pointer in a data register.
                     emit_indirect_access(
                         &mut instrs,
-                        *base as u16,
-                        *val as u16,
+                        *base as u32,
+                        *val as u32,
                         *offset as i8,
                         true,
                     );
@@ -1448,7 +1448,7 @@ pub fn select_with_name(
                 // collapse vregs above 15 onto their low-nibble twins.
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
-                        ureg: *dst as u16,
+                        ureg: *dst as u32,
                         value: 0,
                     },
                     reloc: Some(Reloc {
@@ -1465,7 +1465,7 @@ pub fn select_with_name(
                     instr: Instruction::UregAbsAccess {
                         pm: false,
                         write: true,
-                        ureg: *val as u16,
+                        ureg: *val as u32,
                         addr: 0,
                         lw: false,
                     },
@@ -1482,7 +1482,7 @@ pub fn select_with_name(
                     instr: Instruction::UregAbsAccess {
                         pm: false,
                         write: false,
-                        ureg: *dst as u16,
+                        ureg: *dst as u32,
                         addr: 0,
                         lw: false,
                     },
@@ -1496,8 +1496,8 @@ pub fn select_with_name(
             IrOp::ReadGlobal64(dst, name) => {
                 // Read a 64-bit value from a global symbol. Two words:
                 // lo at address, hi at address+1.
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
                         ureg: target::ureg_i_pre(target::SCRATCH_I),
@@ -1535,8 +1535,8 @@ pub fn select_with_name(
             IrOp::WriteGlobal64(src, name) => {
                 // Write a 64-bit value to a global symbol. Two words:
                 // lo at address, hi at address+1.
-                let src_lo = *src as u16;
-                let src_hi = (*src + 1) as u16;
+                let src_lo = *src as u32;
+                let src_hi = (*src + 1) as u32;
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
                         ureg: target::ureg_i_pre(target::SCRATCH_I),
@@ -1582,7 +1582,7 @@ pub fn select_with_name(
                 // ever appeared on hardware.
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
-                        ureg: *dst as u16,
+                        ureg: *dst as u32,
                         value: 0,
                     },
                     reloc: Some(Reloc {
@@ -1595,7 +1595,7 @@ pub fn select_with_name(
             IrOp::LoadWideString(dst, idx) => {
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
-                        ureg: *dst as u16,
+                        ureg: *dst as u32,
                         value: 0,
                     },
                     reloc: Some(Reloc {
@@ -1610,9 +1610,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Falu(FaluOp::Add {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -1624,9 +1624,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Falu(FaluOp::Sub {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -1638,9 +1638,9 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: *dst as u16,
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rn: *dst as u32,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -1708,11 +1708,11 @@ pub fn select_with_name(
                 let s_y = s(3);
                 let s_t = s(4);
                 let s_a_save = s(5);
-                if *lhs as u16 != s_a {
-                    instrs.push(MachInstr::compute_pass(s_a, *lhs as u16));
+                if *lhs as u32 != s_a {
+                    instrs.push(MachInstr::compute_pass(s_a, *lhs as u32));
                 }
-                if *rhs as u16 != s_b {
-                    instrs.push(MachInstr::compute_pass(s_b, *rhs as u16));
+                if *rhs as u32 != s_b {
+                    instrs.push(MachInstr::compute_pass(s_b, *rhs as u32));
                 }
                 // s_two = 2.0f (IEEE single-precision bit pattern).
                 instrs.push(MachInstr {
@@ -1864,8 +1864,8 @@ pub fn select_with_name(
                     },
                     reloc: None,
                 });
-                if *dst as u16 != s_a {
-                    instrs.push(MachInstr::compute_pass(*dst as u16, s_a));
+                if *dst as u32 != s_a {
+                    instrs.push(MachInstr::compute_pass(*dst as u32, s_a));
                 }
             }
 
@@ -1874,8 +1874,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Falu(FaluOp::Neg {
-                            rn: *dst as u16,
-                            rx: *src as u16,
+                            rn: *dst as u32,
+                            rx: *src as u32,
                         }),
                     },
                     reloc: None,
@@ -1887,8 +1887,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Falu(FaluOp::Float {
-                            rn: *dst as u16,
-                            rx: *src as u16,
+                            rn: *dst as u32,
+                            rx: *src as u32,
                         }),
                     },
                     reloc: None,
@@ -1905,8 +1905,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Falu(FaluOp::Trunc {
-                            rn: *dst as u16,
-                            rx: *src as u16,
+                            rn: *dst as u32,
+                            rx: *src as u32,
                         }),
                     },
                     reloc: None,
@@ -1940,8 +1940,8 @@ pub fn select_with_name(
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Falu(FaluOp::Comp {
-                            rx: *lhs as u16,
-                            ry: *rhs as u16,
+                            rx: *lhs as u32,
+                            ry: *rhs as u32,
                         }),
                     },
                     reloc: None,
@@ -1955,7 +1955,7 @@ pub fn select_with_name(
                 // alias vregs > 15 onto their low-nibble twins.
                 instrs.push(MachInstr {
                     instr: Instruction::URegMove {
-                        dest: *dst as u16,
+                        dest: *dst as u32,
                         src: target::ureg_i_pre(target::STACK_PTR),
                     },
                     reloc: None,
@@ -1967,7 +1967,7 @@ pub fn select_with_name(
                 instrs.push(MachInstr {
                     instr: Instruction::URegMove {
                         dest: target::ureg_i_pre(target::STACK_PTR),
-                        src: *src as u16,
+                        src: *src as u32,
                     },
                     reloc: None,
                 });
@@ -1979,7 +1979,7 @@ pub fn select_with_name(
                 //   Rn = I7        (UReg transfer)
                 //   Rn = Rn - Ry   (ALU subtract)
                 //   I7 = Rn        (UReg transfer)
-                let tmp = *dst as u16;
+                let tmp = *dst as u32;
 
                 // Rn = I7
                 instrs.push(MachInstr {
@@ -1996,7 +1996,7 @@ pub fn select_with_name(
                         compute: ComputeOp::Alu(AluOp::Sub {
                             rn: tmp,
                             rx: tmp,
-                            ry: *count as u16,
+                            ry: *count as u32,
                         }),
                     },
                     reloc: None,
@@ -2031,7 +2031,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::UregTransfer {
                             src_ureg: target::ureg_i_pre(target::FRAME_PTR),
-                            dst_ureg: *dst as u16,
+                            dst_ureg: *dst as u32,
                             cond: 31,
                             compute: None,
                         },
@@ -2053,7 +2053,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::UregTransfer {
                             src_ureg: target::ureg_i_pre(target::FRAME_PTR),
-                            dst_ureg: *dst as u16,
+                            dst_ureg: *dst as u32,
                             cond: 31,
                             compute: None,
                         },
@@ -2105,7 +2105,7 @@ pub fn select_with_name(
                 instrs.push(MachInstr {
                     instr: Instruction::UregTransfer {
                         src_ureg: target::ureg_i_pre(target::SCRATCH_I),
-                        dst_ureg: *dst as u16,
+                        dst_ureg: *dst as u32,
                         cond: 31,
                         compute: None,
                     },
@@ -2156,7 +2156,7 @@ pub fn select_with_name(
                     instr: Instruction::UregDagMove {
                         pm: false,
                         write: false,
-                        ureg: *dst as u16,
+                        ureg: *dst as u32,
                         i_reg: target::SCRATCH_I,
                         m_reg: 5,
                         cond: target::COND_TRUE,
@@ -2170,8 +2170,8 @@ pub fn select_with_name(
             // ---- 64-bit instruction selection ----
             // Each 64-bit vreg V occupies two physical registers: V (lo) and V+1 (hi).
             IrOp::LoadImm64(dst, val) => {
-                let lo = *dst as u16;
-                let hi = (*dst + 1) as u16;
+                let lo = *dst as u32;
+                let hi = (*dst + 1) as u32;
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
                         ureg: lo,
@@ -2189,10 +2189,10 @@ pub fn select_with_name(
             }
 
             IrOp::Copy64(dst, src) => {
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let src_lo = *src as u16;
-                let src_hi = (*src + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let src_lo = *src as u32;
+                let src_hi = (*src + 1) as u32;
                 instrs.push(MachInstr::compute_pass(dst_lo, src_lo));
                 instrs.push(MachInstr::compute_pass(dst_hi, src_hi));
             }
@@ -2201,12 +2201,12 @@ pub fn select_with_name(
                 // 64-bit add: lo = lhs_lo + rhs_lo, then
                 // hi = lhs_hi + rhs_hi + carry.
                 // SHARC ADD sets the carry flag (AC bit in ASTAT).
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let lhs_lo = *lhs as u16;
-                let lhs_hi = (*lhs + 1) as u16;
-                let rhs_lo = *rhs as u16;
-                let rhs_hi = (*rhs + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let lhs_lo = *lhs as u32;
+                let lhs_hi = (*lhs + 1) as u32;
+                let rhs_lo = *rhs as u32;
+                let rhs_hi = (*rhs + 1) as u32;
                 // dst_lo = lhs_lo + rhs_lo (sets carry)
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
@@ -2236,12 +2236,12 @@ pub fn select_with_name(
             IrOp::Sub64(dst, lhs, rhs) => {
                 // 64-bit subtract: lo = lhs_lo - rhs_lo, then
                 // hi = lhs_hi - rhs_hi - borrow.
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let lhs_lo = *lhs as u16;
-                let lhs_hi = (*lhs + 1) as u16;
-                let rhs_lo = *rhs as u16;
-                let rhs_hi = (*rhs + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let lhs_lo = *lhs as u32;
+                let lhs_hi = (*lhs + 1) as u32;
+                let rhs_lo = *rhs as u32;
+                let rhs_hi = (*rhs + 1) as u32;
                 // dst_lo = lhs_lo - rhs_lo (sets borrow)
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
@@ -2310,12 +2310,12 @@ pub fn select_with_name(
             }
 
             IrOp::BitAnd64(dst, lhs, rhs) => {
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let lhs_lo = *lhs as u16;
-                let lhs_hi = (*lhs + 1) as u16;
-                let rhs_lo = *rhs as u16;
-                let rhs_hi = (*rhs + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let lhs_lo = *lhs as u32;
+                let lhs_hi = (*lhs + 1) as u32;
+                let rhs_lo = *rhs as u32;
+                let rhs_hi = (*rhs + 1) as u32;
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
@@ -2341,12 +2341,12 @@ pub fn select_with_name(
             }
 
             IrOp::BitOr64(dst, lhs, rhs) => {
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let lhs_lo = *lhs as u16;
-                let lhs_hi = (*lhs + 1) as u16;
-                let rhs_lo = *rhs as u16;
-                let rhs_hi = (*rhs + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let lhs_lo = *lhs as u32;
+                let lhs_hi = (*lhs + 1) as u32;
+                let rhs_lo = *rhs as u32;
+                let rhs_hi = (*rhs + 1) as u32;
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
@@ -2372,12 +2372,12 @@ pub fn select_with_name(
             }
 
             IrOp::BitXor64(dst, lhs, rhs) => {
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let lhs_lo = *lhs as u16;
-                let lhs_hi = (*lhs + 1) as u16;
-                let rhs_lo = *rhs as u16;
-                let rhs_hi = (*rhs + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let lhs_lo = *lhs as u32;
+                let lhs_hi = (*lhs + 1) as u32;
+                let rhs_lo = *rhs as u32;
+                let rhs_hi = (*rhs + 1) as u32;
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
@@ -2471,10 +2471,10 @@ pub fn select_with_name(
 
             IrOp::Neg64(dst, src) => {
                 // -x = ~x + 1 for 64-bit.
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let src_lo = *src as u16;
-                let src_hi = (*src + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let src_lo = *src as u32;
+                let src_hi = (*src + 1) as u32;
                 // NOT lo, NOT hi
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
@@ -2523,10 +2523,10 @@ pub fn select_with_name(
             }
 
             IrOp::BitNot64(dst, src) => {
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let src_lo = *src as u16;
-                let src_hi = (*src + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let src_lo = *src as u32;
+                let src_hi = (*src + 1) as u32;
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
@@ -2572,10 +2572,10 @@ pub fn select_with_name(
                 // through `label_map`, so a literal `PcRelative(2)` would
                 // be resolved as a reference to IR label `2` and silently
                 // rerouted to whatever block carries that id.
-                let lhs_hi = (*lhs + 1) as u16;
-                let rhs_hi = (*rhs + 1) as u16;
-                let lhs_lo = *lhs as u16;
-                let rhs_lo = *rhs as u16;
+                let lhs_hi = (*lhs + 1) as u32;
+                let rhs_hi = (*rhs + 1) as u32;
+                let lhs_lo = *lhs as u32;
+                let rhs_lo = *rhs as u32;
                 let signed = matches!(op, IrOp::Cmp64(..));
                 let hi_alu = if signed {
                     AluOp::Comp {
@@ -2624,8 +2624,8 @@ pub fn select_with_name(
             }
 
             IrOp::Load64(dst, base, offset) => {
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
                 // Load lo word at [base + offset].
                 if *base == 0 {
                     // Frame-relative load.  Every producer of a 64-bit
@@ -2645,7 +2645,7 @@ pub fn select_with_name(
                     // Transfer address from data register to I4.
                     instrs.push(MachInstr {
                         instr: Instruction::UregTransfer {
-                            src_ureg: *base as u16,
+                            src_ureg: *base as u32,
                             dst_ureg: target::ureg_i_pre(target::SCRATCH_I),
                             cond: 31,
                             compute: None,
@@ -2686,8 +2686,8 @@ pub fn select_with_name(
             }
 
             IrOp::Store64(src, base, offset) => {
-                let src_lo = *src as u16;
-                let src_hi = (*src + 1) as u16;
+                let src_lo = *src as u32;
+                let src_hi = (*src + 1) as u32;
                 if *base == 0 {
                     // Frame-relative store: the hi half goes one slot
                     // shallower, one word higher in memory.  See the
@@ -2701,7 +2701,7 @@ pub fn select_with_name(
                     // Transfer address from data register to I4.
                     instrs.push(MachInstr {
                         instr: Instruction::UregTransfer {
-                            src_ureg: *base as u16,
+                            src_ureg: *base as u32,
                             dst_ureg: target::ureg_i_pre(target::SCRATCH_I),
                             cond: 31,
                             compute: None,
@@ -2741,9 +2741,9 @@ pub fn select_with_name(
 
             IrOp::IntToLongLong(dst, src) => {
                 // Zero-extend: lo = src, hi = 0.
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                instrs.push(MachInstr::compute_pass(dst_lo, *src as u16));
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                instrs.push(MachInstr::compute_pass(dst_lo, *src as u32));
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
                         ureg: dst_hi,
@@ -2755,9 +2755,9 @@ pub fn select_with_name(
 
             IrOp::SExtToLongLong(dst, src) => {
                 // Sign-extend: lo = src, hi = src >> 31 (arithmetic).
-                let dst_lo = *dst as u16;
-                let dst_hi = (*dst + 1) as u16;
-                let src_r = *src as u16;
+                let dst_lo = *dst as u32;
+                let dst_hi = (*dst + 1) as u32;
+                let src_r = *src as u32;
                 instrs.push(MachInstr::compute_pass(dst_lo, src_r));
                 // Load shift amount -31 for arithmetic right shift by 31.
                 // SHARC ASHIFT uses negative values for right shift.
@@ -2784,7 +2784,7 @@ pub fn select_with_name(
 
             IrOp::LongLongToInt(dst, src) => {
                 // Truncate: just take the lo word.
-                instrs.push(MachInstr::compute_pass(*dst as u16, *src as u16));
+                instrs.push(MachInstr::compute_pass(*dst as u32, *src as u32));
             }
         }
     }
@@ -2800,7 +2800,7 @@ pub fn select_with_name(
 /// range (-32..31) of the Type 4 instruction, emit a single instruction.
 /// Otherwise, use a three-instruction sequence: MODIFY I6 to reach the slot,
 /// access at offset 0, then MODIFY I6 back.
-fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u16, write: bool) {
+fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write: bool) {
     if (-32..=31).contains(&offset) {
         instrs.push(MachInstr {
             instr: Instruction::ComputeLoadStore {
@@ -2860,8 +2860,8 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u16, write:
 /// DM(I4, offset).
 fn emit_indirect_access(
     instrs: &mut Vec<MachInstr>,
-    base: u16,
-    dreg: u16,
+    base: u32,
+    dreg: u32,
     offset: i8,
     write: bool,
 ) {
@@ -2958,14 +2958,14 @@ fn emit_inline_mul_64(
     dst: u32,
     lhs: u32,
     rhs: u32,
-    scratch_base: u16,
+    scratch_base: u32,
 ) {
-    let dst_lo = dst as u16;
-    let dst_hi = (dst + 1) as u16;
-    let lhs_lo = lhs as u16;
-    let lhs_hi = (lhs + 1) as u16;
-    let rhs_lo = rhs as u16;
-    let rhs_hi = (rhs + 1) as u16;
+    let dst_lo = dst as u32;
+    let dst_hi = (dst + 1) as u32;
+    let lhs_lo = lhs as u32;
+    let lhs_hi = (lhs + 1) as u32;
+    let rhs_lo = rhs as u32;
+    let rhs_hi = (rhs + 1) as u32;
     // Reserved scratch registers (above the function's max vreg) so the
     // multiply cannot alias a live IR vreg. r0:r1 hold the result.
     let r0 = scratch_base;
@@ -3078,12 +3078,12 @@ fn emit_extract_byte_64(
     dst: u32,
     src: u32,
     byte_index: u32,
-    scratch_base: u16,
+    scratch_base: u32,
 ) {
-    let dst = dst as u16;
-    let src_lo = src as u16;
-    let src_hi = (src + 1) as u16;
-    let byte_index = byte_index as u16;
+    let dst = dst as u32;
+    let src_lo = src as u32;
+    let src_hi = (src + 1) as u32;
+    let byte_index = byte_index as u32;
     let high = scratch_base;
     let sel_mask = scratch_base + 1;
     let inv_mask = scratch_base + 2;
@@ -3287,14 +3287,14 @@ fn emit_inline_shr_64(
     dst: u32,
     lhs: u32,
     rhs: u32,
-    scratch_base: u16,
+    scratch_base: u32,
     signed: bool,
 ) {
-    let dst_lo = dst as u16;
-    let dst_hi = (dst + 1) as u16;
-    let lhs_lo = lhs as u16;
-    let lhs_hi = (lhs + 1) as u16;
-    let rhs_lo = rhs as u16;
+    let dst_lo = dst as u32;
+    let dst_hi = (dst + 1) as u32;
+    let lhs_lo = lhs as u32;
+    let lhs_hi = (lhs + 1) as u32;
+    let rhs_lo = rhs as u32;
     let r0 = scratch_base;
     let r1 = scratch_base + 1;
     let r2 = scratch_base + 2;
@@ -3434,13 +3434,13 @@ fn emit_inline_shr_64_const(
     dst: u32,
     lhs: u32,
     shift: u32,
-    scratch_base: u16,
+    scratch_base: u32,
     signed: bool,
 ) {
-    let dst_lo = dst as u16;
-    let dst_hi = (dst + 1) as u16;
-    let lhs_lo = lhs as u16;
-    let lhs_hi = (lhs + 1) as u16;
+    let dst_lo = dst as u32;
+    let dst_hi = (dst + 1) as u32;
+    let lhs_lo = lhs as u32;
+    let lhs_hi = (lhs + 1) as u32;
     let r0 = scratch_base;
     let r1 = scratch_base + 1;
     let r2 = scratch_base + 2;
@@ -3637,25 +3637,25 @@ fn emit_inline_shl_64_const(
     dst: u32,
     lhs: u32,
     shift: u32,
-    scratch_base: u16,
+    scratch_base: u32,
 ) {
-    let dst_lo = dst as u16;
-    let dst_hi = (dst + 1) as u16;
-    let lhs_lo = lhs as u16;
-    let lhs_hi = (lhs + 1) as u16;
+    let dst_lo = dst as u32;
+    let dst_hi = (dst + 1) as u32;
+    let lhs_lo = lhs as u32;
+    let lhs_hi = (lhs + 1) as u32;
     let r0 = scratch_base;
     let r1 = scratch_base + 1;
     let r2 = scratch_base + 2;
     let r3 = scratch_base + 3;
     let r4 = scratch_base + 4;
 
-    let load_imm = |instrs: &mut Vec<MachInstr>, ureg: u16, value: u32| {
+    let load_imm = |instrs: &mut Vec<MachInstr>, ureg: u32, value: u32| {
         instrs.push(MachInstr {
             instr: Instruction::LoadImm { ureg, value },
             reloc: None,
         });
     };
-    let lshift = |instrs: &mut Vec<MachInstr>, rn: u16, rx: u16, ry: u16| {
+    let lshift = |instrs: &mut Vec<MachInstr>, rn: u32, rx: u32, ry: u32| {
         instrs.push(MachInstr {
             instr: Instruction::Compute {
                 cond: target::COND_TRUE,
@@ -3743,13 +3743,13 @@ fn emit_inline_shl_64(
     dst: u32,
     lhs: u32,
     rhs: u32,
-    scratch_base: u16,
+    scratch_base: u32,
 ) {
-    let dst_lo = dst as u16;
-    let dst_hi = (dst + 1) as u16;
-    let lhs_lo = lhs as u16;
-    let lhs_hi = (lhs + 1) as u16;
-    let rhs_lo = rhs as u16;
+    let dst_lo = dst as u32;
+    let dst_hi = (dst + 1) as u32;
+    let lhs_lo = lhs as u32;
+    let lhs_hi = (lhs + 1) as u32;
+    let rhs_lo = rhs as u32;
     let r0 = scratch_base;
     let r1 = scratch_base + 1;
     let r2 = scratch_base + 2;
@@ -3885,13 +3885,13 @@ fn emit_runtime_call_64_divmod(
     ctx: &mut CallSiteCtx<'_>,
 ) {
     // Forced-physical arg setup: R4 = lhs_lo, R5 = lhs_hi,
-    // R8 = rhs_lo, R9 = rhs_hi. The `0xC000u16 | phys` tag (==
+    // R8 = rhs_lo, R9 = rhs_hi. The `0xC000_0000u32 | phys` tag (==
     // UREG_FIXED_TAG | phys) tells regalloc to pin these copies to the
     // listed physical registers across spill and copy-elimination.
-    instrs.push(MachInstr::compute_pass(0xC000u16 | 4u16, lhs as u16));
-    instrs.push(MachInstr::compute_pass(0xC000u16 | 5u16, (lhs + 1) as u16));
-    instrs.push(MachInstr::compute_pass(0xC000u16 | 8u16, rhs as u16));
-    instrs.push(MachInstr::compute_pass(0xC000u16 | 9u16, (rhs + 1) as u16));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | 4u32, lhs as u32));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | 5u32, (lhs + 1) as u32));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | 8u32, rhs as u32));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | 9u32, (rhs + 1) as u32));
     // CJUMP (DB) to the helper.
     emit_frame_link_save(instrs);
     instrs.push(MachInstr {
@@ -3942,9 +3942,9 @@ fn emit_runtime_call_64_divmod(
     // RETURN_REG_VREG / RETURN_REG_HI_VREG so regalloc reads the
     // physical R0/R1 the wrapper left the result in, even when the
     // dst vreg id happens to equal 0 or 1.
-    instrs.push(MachInstr::compute_pass(dst as u16, target::RETURN_REG_VREG));
+    instrs.push(MachInstr::compute_pass(dst as u32, target::RETURN_REG_VREG));
     instrs.push(MachInstr::compute_pass(
-        (dst + 1) as u16,
+        (dst + 1) as u32,
         target::RETURN_REG_HI_VREG,
     ));
 }
@@ -3963,7 +3963,7 @@ fn emit_runtime_call_64_c_abi(
         instr: Instruction::UregDagMove {
             pm: false,
             write: true,
-            ureg: (rhs + 1) as u16,
+            ureg: (rhs + 1) as u32,
             i_reg: target::STACK_PTR,
             m_reg: 7,
             cond: target::COND_TRUE,
@@ -3972,9 +3972,9 @@ fn emit_runtime_call_64_c_abi(
         },
         reloc: None,
     });
-    instrs.push(MachInstr::compute_pass(0xC000u16 | 4u16, lhs as u16));
-    instrs.push(MachInstr::compute_pass(0xC000u16 | 8u16, (lhs + 1) as u16));
-    instrs.push(MachInstr::compute_pass(0xC000u16 | 12u16, rhs as u16));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | 4u32, lhs as u32));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | 8u32, (lhs + 1) as u32));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | 12u32, rhs as u32));
     emit_frame_link_save(instrs);
     instrs.push(MachInstr {
         instr: Instruction::CJump {
@@ -4032,9 +4032,9 @@ fn emit_runtime_call_64_c_abi(
         },
         reloc: None,
     });
-    instrs.push(MachInstr::compute_pass(dst as u16, target::RETURN_REG_VREG));
+    instrs.push(MachInstr::compute_pass(dst as u32, target::RETURN_REG_VREG));
     instrs.push(MachInstr::compute_pass(
-        (dst + 1) as u16,
+        (dst + 1) as u32,
         target::RETURN_REG_HI_VREG,
     ));
 }
@@ -4069,16 +4069,16 @@ fn emit_runtime_call_32_divmod(
     ctx: &mut CallSiteCtx<'_>,
 ) {
     // Forced-physical arg setup: R4 = lhs, R8 = rhs. Matches the
-    // IrOp::Call lowering's use of `(0xC000u16 | phys as u16)` so regalloc pins
+    // IrOp::Call lowering's use of `(0xC000_0000u32 | phys as u32)` so regalloc pins
     // ARG_REGS[0] and ARG_REGS[1] to the correct physical registers
     // across spill and copy-elimination.
     instrs.push(MachInstr::compute_pass(
-        0xC000u16 | target::ARG_REGS[0] as u16,
-        lhs as u16,
+        0xC000_0000u32 | target::ARG_REGS[0] as u32,
+        lhs as u32,
     ));
     instrs.push(MachInstr::compute_pass(
-        0xC000u16 | target::ARG_REGS[1] as u16,
-        rhs as u16,
+        0xC000_0000u32 | target::ARG_REGS[1] as u32,
+        rhs as u32,
     ));
     // CJUMP (DB) to the helper: two delay slots push R2 and the return
     // address, mirroring the ordinary SHARC+ C call.
@@ -4127,7 +4127,7 @@ fn emit_runtime_call_32_divmod(
     ctx.return_labels.push((instrs.len(), ret_label_name));
     // Pick up the result from R0 via the `RETURN_REG_VREG` pinned
     // source so regalloc reads physical R0 after the call.
-    instrs.push(MachInstr::compute_pass(dst as u16, target::RETURN_REG_VREG));
+    instrs.push(MachInstr::compute_pass(dst as u32, target::RETURN_REG_VREG));
 }
 
 /// Map IR condition to SHARC condition code.

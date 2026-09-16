@@ -49,7 +49,7 @@ const DAG_M_ZERO: u8 = 5;
 /// merge location across control flow.
 pub fn allocate(
     instrs: &[MachInstr],
-    num_params: u16,
+    num_params: u32,
     reserves_r1: bool,
     label_positions: &[(u32, usize)],
 ) -> (Vec<MachInstr>, u32, Vec<usize>) {
@@ -140,9 +140,9 @@ pub fn allocate(
 
 struct Allocator {
     /// Mapping from virtual register to physical register.
-    vreg_to_phys: BTreeMap<u16, u8>,
+    vreg_to_phys: BTreeMap<u32, u8>,
     /// Reverse: physical register to virtual register.
-    phys_to_vreg: BTreeMap<u8, u16>,
+    phys_to_vreg: BTreeMap<u8, u32>,
     /// Physical registers that must not be evicted. Vreg 0 is always in
     /// this set and pinned to physical R0, so that both the call-return
     /// reload (`dst = PASS R0`) and the function-return move
@@ -157,7 +157,7 @@ struct Allocator {
     /// stored to a spill slot, so a flush followed by a reload-on-use
     /// would read garbage. Any vreg outside this set lives in memory
     /// across BB boundaries via its spill slot.
-    permanent_vregs: BTreeSet<u16>,
+    permanent_vregs: BTreeSet<u32>,
     /// Physical registers pinned for the duration of the current mach
     /// instruction's rewrite. Cleared at the start of every `rewrite`
     /// call. This prevents a later operand lookup inside the same op
@@ -175,13 +175,13 @@ struct Allocator {
     /// Number of spill stack slots allocated.
     spill_slots: u32,
     /// Spill map: virtual register -> spill slot offset.
-    spill_map: BTreeMap<u16, u32>,
+    spill_map: BTreeMap<u32, u32>,
     /// Liveness across the boundary currently being rewritten: the set
     /// of vregs live-out of the instruction `allocate` is about to hand
     /// to `rewrite`. The Branch jump-source flush stores only vregs in
     /// this set --- a mapped vreg dead after the branch needs no spill
     /// store, since nothing reloads it.
-    live_at_branch: BTreeSet<u16>,
+    live_at_branch: BTreeSet<u32>,
     /// Whether `live_at_branch` carries a valid liveness set for the
     /// current instruction. `allocate` sets it before every `rewrite`;
     /// callers that drive `rewrite` directly (the unit tests) leave it
@@ -195,7 +195,7 @@ struct Allocator {
     /// furthest in the future, or which has no remaining use at all (dead).
     /// Empty when `allocate` did not populate it (direct-`rewrite` tests),
     /// in which case the picker falls back to round-robin.
-    use_positions: BTreeMap<u16, Vec<usize>>,
+    use_positions: BTreeMap<u32, Vec<usize>>,
     /// The source-instruction index currently being rewritten, set by
     /// `allocate` before each `rewrite` call. Used together with
     /// `use_positions` to score eviction candidates by next-use distance.
@@ -210,7 +210,7 @@ fn spill_mem_access(write: bool) -> MemAccess {
     }
 }
 
-fn emit_spill_access(out: &mut Vec<MachInstr>, slot: u32, dreg: u16, write: bool) {
+fn emit_spill_access(out: &mut Vec<MachInstr>, slot: u32, dreg: u32, write: bool) {
     if slot <= i8::MAX as u32 {
         out.push(MachInstr {
             instr: Instruction::ComputeLoadStore {
@@ -260,34 +260,34 @@ fn emit_spill_access(out: &mut Vec<MachInstr>, slot: u32, dreg: u16, write: bool
 
 #[derive(Default)]
 struct VRegRefs {
-    uses: BTreeSet<u16>,
-    defs: BTreeSet<u16>,
+    uses: BTreeSet<u32>,
+    defs: BTreeSet<u32>,
 }
 
-fn is_fixed_ureg_ref(ureg: u16) -> bool {
+fn is_fixed_ureg_ref(ureg: u32) -> bool {
     ureg & target::UREG_FIXED_TAG != 0 && matches!(ureg & 0x70, 0x00 | 0x10 | 0x20)
 }
 
-fn is_forced_arg_dest(ureg: u16) -> bool {
-    (0xC000..0xC010).contains(&ureg)
+fn is_forced_arg_dest(ureg: u32) -> bool {
+    (0xC000_0000..0xC000_0010).contains(&ureg)
 }
 
-fn add_vreg_ref(set: &mut BTreeSet<u16>, vreg: u16) {
+fn add_vreg_ref(set: &mut BTreeSet<u32>, vreg: u32) {
     if !is_fixed_ureg_ref(vreg) && !is_forced_arg_dest(vreg) {
         set.insert(vreg);
     }
 }
 
-fn add_vreg_use(refs: &mut VRegRefs, vreg: u16) {
+fn add_vreg_use(refs: &mut VRegRefs, vreg: u32) {
     add_vreg_ref(&mut refs.uses, vreg);
 }
 
-fn add_vreg_def(refs: &mut VRegRefs, vreg: u16) {
+fn add_vreg_def(refs: &mut VRegRefs, vreg: u32) {
     add_vreg_ref(&mut refs.defs, vreg);
 }
 
 fn preserve_conditional_defs(refs: &mut VRegRefs) {
-    let defs: Vec<u16> = refs.defs.iter().copied().collect();
+    let defs: Vec<u32> = refs.defs.iter().copied().collect();
     for vreg in defs {
         add_vreg_use(refs, vreg);
     }
@@ -345,12 +345,12 @@ fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
 /// allocator did: a second, hand-kept list of destinations is a list that
 /// will one day miss one, and a missed destination reads as "nothing
 /// clobbered this" to whoever asks.
-pub fn instr_defs(instr: &Instruction) -> Vec<u16> {
+pub fn instr_defs(instr: &Instruction) -> Vec<u32> {
     collect_instr_refs(instr).defs.into_iter().collect()
 }
 
 /// The registers a compute op writes; see [`instr_defs`].
-pub fn compute_defs(compute: &ComputeOp) -> Vec<u16> {
+pub fn compute_defs(compute: &ComputeOp) -> Vec<u32> {
     let mut refs = VRegRefs::default();
     collect_compute_refs(compute, &mut refs);
     refs.defs.into_iter().collect()
@@ -359,7 +359,7 @@ pub fn compute_defs(compute: &ComputeOp) -> Vec<u16> {
 /// The registers a compute op reads; see [`instr_defs`].  The same
 /// reasoning applies: a pass that misses a read will happily delete the
 /// instruction that produced the value.
-pub fn compute_uses(compute: &ComputeOp) -> Vec<u16> {
+pub fn compute_uses(compute: &ComputeOp) -> Vec<u32> {
     let mut refs = VRegRefs::default();
     collect_compute_refs(compute, &mut refs);
     refs.uses.into_iter().collect()
@@ -622,7 +622,7 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
         Instruction::DoLoop {
             counter: LoopCounter::Ureg(ureg),
             ..
-        } => add_vreg_use(&mut refs, *ureg as u16),
+        } => add_vreg_use(&mut refs, *ureg as u32),
         Instruction::BranchCompute { compute, .. } => {
             collect_compute_refs(&compute.op, &mut refs)
         }
@@ -816,7 +816,7 @@ fn compute_successors(instrs: &[MachInstr], label_positions: &[(u32, usize)]) ->
 fn compute_liveness(
     instrs: &[MachInstr],
     label_positions: &[(u32, usize)],
-) -> (Vec<BTreeSet<u16>>, Vec<BTreeSet<u16>>) {
+) -> (Vec<BTreeSet<u32>>, Vec<BTreeSet<u32>>) {
     let refs: Vec<VRegRefs> = instrs
         .iter()
         .map(|mi| collect_instr_refs(&mi.instr))
@@ -862,8 +862,8 @@ fn compute_liveness(
 /// register is needed again exactly when something reads it, and a pending
 /// def would overwrite it anyway. Fixed/forced-arg pseudo-regs are filtered
 /// out by `collect_instr_refs`, so they never appear here.
-fn compute_use_positions(instrs: &[MachInstr]) -> BTreeMap<u16, Vec<usize>> {
-    let mut positions: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+fn compute_use_positions(instrs: &[MachInstr]) -> BTreeMap<u32, Vec<usize>> {
+    let mut positions: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (i, mi) in instrs.iter().enumerate() {
         let refs = collect_instr_refs(&mi.instr);
         for &vreg in &refs.uses {
@@ -876,7 +876,7 @@ fn compute_use_positions(instrs: &[MachInstr]) -> BTreeMap<u16, Vec<usize>> {
 }
 
 impl Allocator {
-    fn new(num_params: u16, reserves_r0: bool, reserves_r1: bool) -> Self {
+    fn new(num_params: u32, reserves_r0: bool, reserves_r1: bool) -> Self {
         let mut vreg_to_phys = BTreeMap::new();
         let mut phys_to_vreg = BTreeMap::new();
         let mut pinned = BTreeSet::new();
@@ -888,10 +888,10 @@ impl Allocator {
         let arg_count = (num_params as usize).min(target::ARG_REGS.len());
         let mut permanent_vregs = BTreeSet::new();
         for (i, &phys) in target::ARG_REGS.iter().take(arg_count).enumerate() {
-            vreg_to_phys.insert(i as u16, phys);
-            phys_to_vreg.insert(phys, i as u16);
+            vreg_to_phys.insert(i as u32, phys);
+            phys_to_vreg.insert(phys, i as u32);
             pinned.insert(phys);
-            permanent_vregs.insert(i as u16);
+            permanent_vregs.insert(i as u32);
         }
         // Pin the return-value pseudo-vreg to physical R0 so isel's
         // `Pass { rn: RETURN_REG_VREG, rx: ... }` always resolves to
@@ -952,7 +952,7 @@ impl Allocator {
         slot
     }
 
-    fn spill_slot_for(&mut self, vreg: u16) -> u32 {
+    fn spill_slot_for(&mut self, vreg: u32) -> u32 {
         if let Some(&slot) = self.spill_map.get(&vreg) {
             slot
         } else {
@@ -962,8 +962,8 @@ impl Allocator {
         }
     }
 
-    fn release_dead_vregs(&mut self, live_out: &BTreeSet<u16>) {
-        let dead_mapped: Vec<u16> = self
+    fn release_dead_vregs(&mut self, live_out: &BTreeSet<u32>) {
+        let dead_mapped: Vec<u32> = self
             .vreg_to_phys
             .keys()
             .copied()
@@ -1012,7 +1012,7 @@ impl Allocator {
     /// use of the vreg resolves to the new location via `get_phys` →
     /// either the new physical mapping or the `emit_reload` path.
     fn spill_caller_saved(&mut self, spill: &mut Vec<MachInstr>) {
-        let to_handle: Vec<(u16, u8)> = self
+        let to_handle: Vec<(u32, u8)> = self
             .vreg_to_phys
             .iter()
             .filter(|(&vreg, &phys)| {
@@ -1030,8 +1030,8 @@ impl Allocator {
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
                         compute: ComputeOp::Alu(AluOp::Pass {
-                            rn: callee_phys as u16,
-                            rx: phys as u16,
+                            rn: callee_phys as u32,
+                            rx: phys as u32,
                         }),
                     },
                     reloc: None,
@@ -1054,7 +1054,7 @@ impl Allocator {
             // (positive evict + negative reload, or vice versa) lands
             // the spill on top of an unrelated local and the program
             // reads back the local instead of the spilled value.
-            emit_spill_access(spill, slot, phys as u16, true);
+            emit_spill_access(spill, slot, phys as u32, true);
             // Remove from register maps so get_phys will reload.
             self.phys_to_vreg.remove(&phys);
             self.vreg_to_phys.remove(&vreg);
@@ -1092,8 +1092,8 @@ impl Allocator {
     /// the next basic block reloads from spill slots, and a dead vreg's
     /// register must be freed for the next block rather than lingering as
     /// occupied.
-    fn flush_vregs(&mut self, spill: &mut Vec<MachInstr>, live: Option<&BTreeSet<u16>>) {
-        let to_flush: Vec<(u16, u8)> = self
+    fn flush_vregs(&mut self, spill: &mut Vec<MachInstr>, live: Option<&BTreeSet<u32>>) {
+        let to_flush: Vec<(u32, u8)> = self
             .vreg_to_phys
             .iter()
             .filter(|(&vreg, _)| !self.permanent_vregs.contains(&vreg))
@@ -1109,7 +1109,7 @@ impl Allocator {
                 // Use a positive offset so `adjust_frame_offsets` reroutes
                 // the slot into the spill region (matching the convention
                 // in `spill_caller_saved` and `get_phys`).
-                emit_spill_access(spill, slot, phys as u16, true);
+                emit_spill_access(spill, slot, phys as u32, true);
             }
             self.vreg_to_phys.remove(&vreg);
             self.phys_to_vreg.remove(&phys);
@@ -1127,7 +1127,7 @@ impl Allocator {
     }
 
     fn clear_vregs(&mut self) {
-        let to_clear: Vec<(u16, u8)> = self
+        let to_clear: Vec<(u32, u8)> = self
             .vreg_to_phys
             .iter()
             .filter(|(&vreg, _)| !self.permanent_vregs.contains(&vreg))
@@ -1170,9 +1170,9 @@ impl Allocator {
     /// Emit a spill reload instruction for `vreg` into `phys`, if it was
     /// previously spilled. Uses positive offsets to match the spill
     /// store convention (see `spill_caller_saved` for the rationale).
-    fn emit_reload(&self, vreg: u16, phys: u8, spill_instrs: &mut Vec<MachInstr>) {
+    fn emit_reload(&self, vreg: u32, phys: u8, spill_instrs: &mut Vec<MachInstr>) {
         if let Some(&slot) = self.spill_map.get(&vreg) {
-            emit_spill_access(spill_instrs, slot, phys as u16, false);
+            emit_spill_access(spill_instrs, slot, phys as u32, false);
         }
     }
 
@@ -1188,14 +1188,14 @@ impl Allocator {
     /// duration of the current `rewrite` call, so a later `get_phys` in
     /// the same multi-operand op cannot evict it and leave a stale
     /// physical in the op's earlier operand slot.
-    /// Convenience wrapper returning the physical register as u16, since
+    /// Convenience wrapper returning the physical register as u32, since
     /// every `MachInstr` register field carries u16 vreg ids pre-regalloc
     /// and u16-encoded machine codes post-regalloc.
-    fn get_phys(&mut self, vreg: u16, spill_instrs: &mut Vec<MachInstr>) -> u16 {
-        self.get_phys_u8(vreg, spill_instrs) as u16
+    fn get_phys(&mut self, vreg: u32, spill_instrs: &mut Vec<MachInstr>) -> u32 {
+        self.get_phys_u8(vreg, spill_instrs) as u32
     }
 
-    fn get_phys_u8(&mut self, vreg: u16, spill_instrs: &mut Vec<MachInstr>) -> u8 {
+    fn get_phys_u8(&mut self, vreg: u32, spill_instrs: &mut Vec<MachInstr>) -> u8 {
         if let Some(&phys) = self.vreg_to_phys.get(&vreg) {
             self.transient_pin(phys);
             return phys;
@@ -1246,7 +1246,7 @@ impl Allocator {
         // region (negative offsets). The matching reload in
         // `emit_reload` uses the same positive convention, so the
         // store and load address the same memory cell.
-        emit_spill_access(spill_instrs, slot, evict_phys as u16, true);
+        emit_spill_access(spill_instrs, slot, evict_phys as u32, true);
 
         // Remove old mapping.
         self.vreg_to_phys.remove(&evicted_vreg);
@@ -1270,7 +1270,7 @@ impl Allocator {
     /// `use_positions` is empty (direct-`rewrite` callers) every vreg scores
     /// as "next use at cur_index", collapsing the tie-break to the caller's
     /// register-class preference + round-robin fallback.
-    fn next_use_distance(&self, vreg: u16) -> Option<usize> {
+    fn next_use_distance(&self, vreg: u32) -> Option<usize> {
         let uses = self.use_positions.get(&vreg)?;
         // First recorded use index >= cur_index. The vectors are built in
         // ascending order by `compute_use_positions`, so a binary search is
@@ -1433,7 +1433,7 @@ impl Allocator {
                 // drives the rewrite; direct-`rewrite` callers leave
                 // `branch_liveness_valid` false and fall back to flushing
                 // every mapped vreg.
-                let live: Option<&BTreeSet<u16>> = if self.branch_liveness_valid {
+                let live: Option<&BTreeSet<u32>> = if self.branch_liveness_valid {
                     Some(&self.live_at_branch)
                 } else {
                     None
@@ -1526,7 +1526,7 @@ impl Allocator {
                 // register vreg 2 lives in, so the delay-slot push
                 // `DM(I7,M7) = R2` stores an unrelated value and the
                 // callee's RFRAME restores the wrong frame pointer.
-                let is_fixed = |u: u16| {
+                let is_fixed = |u: u32| {
                     u & target::UREG_FIXED_TAG != 0
                         && ((u & 0x70) == 0x00 || (u & 0x70) == 0x10 || (u & 0x70) == 0x20)
                 };
@@ -1628,7 +1628,7 @@ impl Allocator {
                 counter: LoopCounter::Ureg(ureg),
                 end_pc,
             } => {
-                let phys = self.get_phys(ureg as u16, &mut spill_pre);
+                let phys = self.get_phys(ureg as u32, &mut spill_pre);
                 Instruction::DoLoop {
                     counter: LoopCounter::Ureg(phys as u8),
                     end_pc,
@@ -1700,7 +1700,7 @@ impl Allocator {
                 addr,
                 lw,
             } => {
-                let is_fixed = |u: u16| {
+                let is_fixed = |u: u32| {
                     u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
                 };
                 if is_fixed(ureg) {
@@ -1731,7 +1731,7 @@ impl Allocator {
                 ureg,
                 offset,
             } => {
-                let is_fixed = |u: u16| {
+                let is_fixed = |u: u32| {
                     u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
                 };
                 if is_fixed(ureg) {
@@ -1763,7 +1763,7 @@ impl Allocator {
                 compute,
             } => {
                 let new_compute = compute.map(|c| self.rewrite_compute(&c, &mut spill_pre));
-                let is_fixed = |u: u16| {
+                let is_fixed = |u: u32| {
                     u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
                 };
                 let new_src = if is_fixed(src_ureg) {
@@ -1874,13 +1874,13 @@ impl Allocator {
                 ry: self.get_phys(ry, spill),
             },
             Pass { rn, rx } => {
-                // Forced-physical arg setup: rn = 0xC000 | phys (phys < 16).
-                // The 0xC000 prefix uniquely identifies arg-setup copies
+                // Forced-physical arg setup: rn = 0xC000_0000 | phys (phys < 16).
+                // The 0xC000_0000 prefix uniquely identifies arg-setup copies
                 // without colliding with RETURN_REG_VREG (0xFF), with any
                 // raw vreg id (capped at 0x7FFF), or with the
                 // UREG_FIXED_TAG-tagged fixed encodings (which set bit
                 // 0x8000 plus a low-nibble I/M/R group).
-                if (0xC000..0xC010).contains(&rn) {
+                if (0xC000_0000..0xC000_0010).contains(&rn) {
                     let dest_phys = (rn & 0x0F) as u8;
                     let src_phys = self.get_phys_u8(rx, spill);
                     // If the destination physical already holds a
@@ -1898,7 +1898,7 @@ impl Allocator {
                             && self.vreg_to_phys.get(&v).copied() == Some(dest_phys)
                         {
                             let slot = self.spill_slot_for(v);
-                            emit_spill_access(spill, slot, dest_phys as u16, true);
+                            emit_spill_access(spill, slot, dest_phys as u32, true);
                             self.vreg_to_phys.remove(&v);
                             self.phys_to_vreg.remove(&dest_phys);
                         }
@@ -1921,8 +1921,8 @@ impl Allocator {
                         self.arg_setup_pins.push(dest_phys);
                     }
                     Pass {
-                        rn: dest_phys as u16,
-                        rx: src_phys as u16,
+                        rn: dest_phys as u32,
+                        rx: src_phys as u32,
                     }
                 } else {
                     Pass {
@@ -2492,7 +2492,7 @@ mod tests {
         // The same stream with a Branch added that targets the label turns it
         // into a >= 2-predecessor merge, which MUST still flush (one spill
         // store), proving the gate is not blanket-disabling the flush.
-        let mk_loadimm = |vreg: u16, value: u32| MachInstr {
+        let mk_loadimm = |vreg: u32, value: u32| MachInstr {
             instr: Instruction::LoadImm {
                 ureg: target::ureg_r(vreg),
                 value,
@@ -2638,9 +2638,9 @@ mod tests {
                 ..
             } = mi.instr
             {
-                assert!(rn < target::NUM_REGS as u16);
-                assert!(rx < target::NUM_REGS as u16);
-                assert!(ry < target::NUM_REGS as u16);
+                assert!(rn < target::NUM_REGS as u32);
+                assert!(rx < target::NUM_REGS as u32);
+                assert!(ry < target::NUM_REGS as u32);
             }
         }
     }
@@ -2650,7 +2650,7 @@ mod tests {
         // Allocate several vregs and verify that caller-saved registers
         // (R0-R7) are used before any callee-saved register (R8-R15).
         let mut instrs = Vec::new();
-        for i in 0..9u16 {
+        for i in 0..9u32 {
             instrs.push(MachInstr {
                 instr: Instruction::LoadImm {
                     ureg: target::ureg_r(i),
@@ -2683,8 +2683,8 @@ mod tests {
         // With 9 simultaneously live vregs and 7 caller-saved
         // registers (R0-R1, R3-R7; R2 reserved), at most 7 can land
         // in the caller-saved pool. The majority should be caller-saved.
-        let caller_set: std::collections::HashSet<u16> =
-            target::CALLER_SAVED.iter().map(|&r| r as u16).collect();
+        let caller_set: std::collections::HashSet<u32> =
+            target::CALLER_SAVED.iter().map(|&r| r as u32).collect();
         let n_caller = assigned.iter().filter(|r| caller_set.contains(r)).count();
         let n_callee = assigned.iter().filter(|r| !caller_set.contains(r)).count();
         assert!(
@@ -2707,7 +2707,7 @@ mod tests {
                 instr: Instruction::Compute {
                     cond: target::COND_TRUE,
                     compute: ComputeOp::Alu(AluOp::Pass {
-                        rn: 0xC000 | target::ARG_REGS[1] as u16,
+                        rn: 0xC000_0000 | target::ARG_REGS[1] as u32,
                         rx: 20,
                     }),
                 },
@@ -2859,7 +2859,7 @@ mod tests {
         let mut expected_phys = target::CALLER_SAVED[0];
         let mut max_use = 0usize;
         for (k, &phys) in target::CALLER_SAVED.iter().enumerate() {
-            let vreg = 1000 + k as u16;
+            let vreg = 1000 + k as u32;
             alloc.vreg_to_phys.insert(vreg, phys);
             alloc.phys_to_vreg.insert(phys, vreg);
             // Use index increases with k, so CALLER_SAVED[0] is soonest and

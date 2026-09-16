@@ -301,7 +301,7 @@ pub enum IrOp {
 }
 
 /// Compress the live virtual-register set in `ir` into the tag-bit-safe
-/// u8 range 0..0x80, returning the renumbered op stream.
+/// range below `UREG_FIXED_TAG`, returning the renumbered op stream.
 ///
 /// Background. `MachInstr` carries register operands as `u8` and uses
 /// bit 7 (0x80, `UREG_FIXED_TAG`) plus a low-nibble group code
@@ -321,7 +321,7 @@ pub enum IrOp {
 /// This pass is the structural fix: it walks the IR, collects every
 /// vreg id actually referenced (plus the implicit `lo+1` mate of every
 /// 64-bit pair anchor so the 64-bit lo/hi adjacency survives the
-/// renumbering), and assigns each a fresh dense id in 0..0x80. Vregs
+/// renumbering), and assigns each a fresh dense id below the tag bit. Vregs
 /// in the parameter range (0..num_params) are kept identity-mapped so
 /// the ARG_REGS pinning installed by `regalloc::Allocator::new`
 /// continues to resolve correctly.
@@ -537,22 +537,25 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
     // for every anchor, then in singles for every non-anchor id.
     let mut map: BTreeMap<VReg, VReg> = BTreeMap::new();
     let mut next: VReg = num_params;
-    // Vreg ids that, when truncated to `u16`, collide with regalloc's
-    // return-pseudo-vreg sentinels (`target::RETURN_REG_VREG` = 0xFF,
-    // `target::RETURN_REG_HI_VREG` = 0xFE). The dense numbering must
-    // skip these — otherwise a real vreg shares its id with the
-    // return-pseudo-vreg, regalloc's `spill_caller_saved` excludes it
-    // from the across-CJUMP spill set, and the value silently survives
-    // in physical R0/R1 only to be clobbered by the callee's return.
+    // Vreg ids that collide with regalloc's return-pseudo-vreg sentinels
+    // (`target::RETURN_REG_VREG` = 0xFF, `target::RETURN_REG_HI_VREG` =
+    // 0xFE). The dense numbering must skip these — otherwise a real vreg
+    // shares its id with the return-pseudo-vreg, regalloc's
+    // `spill_caller_saved` excludes it from the across-CJUMP spill set,
+    // and the value silently survives in physical R0/R1 only to be
+    // clobbered by the callee's return.
     // Reproduces in csmith 5203b3a4 func_10 (well past 254 vregs) where
     // a `safe_sub_func_uint64_t_u_u` return-slot address pinned to vreg
     // 254 lives across the CJUMP in R1 and corrupts the long-long
     // return.  Closure over the helper centralises the rule for
     // `bump_past_reserved` below.
+    //
+    // This compared `v as u16` while the register fields were 16 bits
+    // wide, because 0x1FF and 0xFF were then the same field value. They
+    // no longer are, so the comparison is on the id itself.
     let is_reserved = |v: VReg| -> bool {
-        let truncated = v as u16;
-        truncated == crate::target::RETURN_REG_VREG
-            || truncated == crate::target::RETURN_REG_HI_VREG
+        v == crate::target::RETURN_REG_VREG
+            || v == crate::target::RETURN_REG_HI_VREG
     };
     let bump_past_reserved = |next: &mut VReg| {
         while is_reserved(*next) {
@@ -599,8 +602,8 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             // The lo half is already pinned (parameter slot or the
             // vreg-0 sentinel). The hi half must still land at
             // `map[a] + 1` to preserve the 64-bit pair-adjacency
-            // invariant that isel relies on (`*lo as u16` and `*lo +
-            // 1 as u16` must address the two consecutive halves of
+            // invariant that isel relies on (`*lo as u32` and `*lo +
+            // 1 as u32` must address the two consecutive halves of
             // the same pair after renumbering). Without this, a
             // 64-bit anchor that happens to use vreg 0 as its lo
             // half (e.g. a no-arg function whose first body value is
@@ -646,16 +649,18 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
         next += 1;
     }
 
-    // Hard cap: 0x8000 keeps every renumbered id below the
-    // UREG_FIXED_TAG bit (now widened to u16's bit 15), so no `as u16`
-    // cast collides with the tagged-fixed-encoding range that the
-    // regalloc rewrite uses. A function past the cap is one selcc
-    // cannot compile, which is a diagnostic rather than a panic.
-    if next > 0x8000 {
+    // Hard cap: keep every renumbered id below the UREG_FIXED_TAG bit,
+    // so no id collides with the tagged-fixed-encoding range the regalloc
+    // rewrite uses. With the register fields widened to u32 the tag is
+    // bit 31, which puts the cap at 0x8000_0000 -- past the number of
+    // vregs any C function can ask for, since each one costs IR to
+    // produce. A function past it is one selcc cannot compile, which is
+    // a diagnostic rather than a panic.
+    if next >= crate::target::UREG_FIXED_TAG {
         return Err(crate::error::Error::NotImplemented(format!(
             "function needs {next} virtual registers, past the {} \
              selcc can number",
-            0x8000
+            crate::target::UREG_FIXED_TAG
         )));
     }
 
@@ -938,22 +943,22 @@ mod tests {
                 let lo = *lo;
                 let hi = lo + 1;
                 assert_ne!(
-                    lo as u16,
+                    lo as u32,
                     crate::target::RETURN_REG_VREG,
                     "pair lo collides with RETURN_REG_VREG: lo={lo}"
                 );
                 assert_ne!(
-                    lo as u16,
+                    lo as u32,
                     crate::target::RETURN_REG_HI_VREG,
                     "pair lo collides with RETURN_REG_HI_VREG: lo={lo}"
                 );
                 assert_ne!(
-                    hi as u16,
+                    hi as u32,
                     crate::target::RETURN_REG_VREG,
                     "pair hi collides with RETURN_REG_VREG: hi={hi}"
                 );
                 assert_ne!(
-                    hi as u16,
+                    hi as u32,
                     crate::target::RETURN_REG_HI_VREG,
                     "pair hi collides with RETURN_REG_HI_VREG: hi={hi}"
                 );
@@ -975,16 +980,32 @@ mod tests {
     }
 
     #[test]
-    fn renumber_vregs_reports_past_the_tag_bit_cap() {
-        // A function with more live vregs than the tag-bit-safe range
-        // used to abort the process with a Rust panic. selcc cannot
-        // compile it either way, but it has to say so as a diagnostic:
-        // a 12358-line csmith root reached 169207 vregs.
+    fn a_function_can_have_more_vregs_than_a_16_bit_field_holds() {
+        // The register fields carried vreg ids in a u16 with the tag in
+        // bit 15, so a function needing more than 0x8000 of them was
+        // refused outright -- three of 250 csmith cases were, and a
+        // 12358-line root reached 169207 vregs. The fields are u32 now
+        // and the tag is bit 31, so these numbers are ordinary.
         let ir: Vec<IrOp> = (0..0x9000u32).map(|v| IrOp::LoadImm(v, 1)).collect();
-        let err = renumber_vregs(&ir, 0).unwrap_err();
+        let out = renumber_vregs(&ir, 0).expect("0x9000 vregs must renumber");
+        assert_eq!(out.len(), ir.len());
+        let highest = out
+            .iter()
+            .map(|op| match op {
+                IrOp::LoadImm(v, _) => *v,
+                other => panic!("unexpected op {other:?}"),
+            })
+            .max()
+            .expect("non-empty");
         assert!(
-            format!("{err}").contains("virtual registers"),
-            "expected a vreg-count diagnostic, got {err}"
+            highest > 0x8000,
+            "the renumbering should have had to go past the old cap, \
+             but the highest id is {highest:#x}"
+        );
+        assert!(
+            highest < crate::target::UREG_FIXED_TAG,
+            "every id must stay clear of the tag bit, but {highest:#x} \
+             is not"
         );
     }
 

@@ -10,7 +10,7 @@
 use crate::error::{Error, Result};
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, FaluOp, Instruction, LoopCounter, MemAccess,
-    MemWidth, MulOp, MultiOp, ShiftOp,
+    MemWidth, MulOp, MultiOp, ShiftOp, Ureg,
 };
 
 // ---------------------------------------------------------------------------
@@ -1077,7 +1077,7 @@ fn parse_register_swap(text: &str, line: u32) -> Result<Instruction> {
     let right = swap_text[arrow_pos + 3..].trim();
 
     let dreg = parse_dreg(left, line)?;
-    let cdreg = parse_reg_index(right, 'S', line)? as u16;
+    let cdreg = parse_reg_index(right, 'S', line)? as Ureg;
     if cdreg > 15 {
         return Err(Error::Parse {
             line,
@@ -2396,7 +2396,7 @@ fn parse_ireg_and_offset(op1: &str, op2: &str, line: u32) -> Result<(u8, i32)> {
 }
 
 /// Parse a ureg name, falling back to dreg (R0-R15/F0-F15) codes.
-fn parse_ureg_or_dreg(name: &str, line: u32) -> Result<u16> {
+fn parse_ureg_or_dreg(name: &str, line: u32) -> Result<Ureg> {
     ureg_code(name).ok_or_else(|| Error::UnknownRegister {
         line,
         name: name.to_string(),
@@ -2919,7 +2919,7 @@ fn try_parse_multifunction(text: &str, line: u32) -> Result<Option<ComputeOp>> {
 /// Parse the MUL part of a multifunction instruction.
 /// Returns (fp, mul_sel, rm, rxm, rym).
 ///   mul_sel: 0=Rm=Rxm*Rym, 1=MRF+=Rxm*Rym, 2=Rm=MRF+Rxm*Rym, 3=MRF-=Rxm*Rym
-fn parse_mf_mul_part(text: &str, line: u32) -> Result<(bool, u8, u16, u16, u16)> {
+fn parse_mf_mul_part(text: &str, line: u32) -> Result<(bool, u8, Ureg, Ureg, Ureg)> {
     let eq = text.find('=').ok_or_else(|| Error::Parse {
         line,
         msg: format!("expected '=' in multiply part: {text}"),
@@ -2971,7 +2971,7 @@ fn parse_mf_mul_part(text: &str, line: u32) -> Result<(bool, u8, u16, u16, u16)>
 
 /// Parse "Rxm * Rym (SSF)" and return (rxm_2bit, rym_2bit).
 /// Rxm is from range R0-R3/F0-F3, Rym from R4-R7/F4-F7.
-fn parse_mf_mul_operands(text: &str, fp: bool, line: u32) -> Result<(u16, u16)> {
+fn parse_mf_mul_operands(text: &str, fp: bool, line: u32) -> Result<(Ureg, Ureg)> {
     let star = text.find('*').ok_or_else(|| Error::Parse {
         line,
         msg: format!("expected '*' in multiply: {text}"),
@@ -3014,7 +3014,7 @@ fn parse_mf_mul_operands(text: &str, fp: bool, line: u32) -> Result<(u16, u16)> 
 
 /// Parse the ALU part of a two-part multifunction: "Ra = Rxa + Rya" etc.
 /// Returns (alu_sel, ra, rxa_2bit, rya_2bit).
-fn parse_mf_alu_part(text: &str, fp: bool, line: u32) -> Result<(u8, u16, u16, u16)> {
+fn parse_mf_alu_part(text: &str, fp: bool, line: u32) -> Result<(u8, Ureg, Ureg, Ureg)> {
     let eq = text.find('=').ok_or_else(|| Error::Parse {
         line,
         msg: format!("expected '=' in ALU part: {text}"),
@@ -3068,7 +3068,7 @@ fn parse_mf_alu_part(text: &str, fp: bool, line: u32) -> Result<(u8, u16, u16, u
 
 /// Validate multifunction ALU register ranges: Rxa in R8-R11, Rya in R12-R15.
 /// Returns 2-bit encoded values.
-fn check_mf_alu_regs(rxa: u16, rya: u16, fp: bool, line: u32) -> Result<(u16, u16)> {
+fn check_mf_alu_regs(rxa: Ureg, rya: Ureg, fp: bool, line: u32) -> Result<(Ureg, Ureg)> {
     if !(8..=11).contains(&rxa) {
         return Err(Error::Parse {
             line,
@@ -3376,8 +3376,8 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
 /// Parsed fields from an immediate FEXT/FDEP expression.
 struct ImmFextFields {
     sub_op: u8,
-    rn: u16,
-    rx: u16,
+    rn: Ureg,
+    rx: Ureg,
     imm: u8,
     len_hi: u8,
 }
@@ -4124,7 +4124,7 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
     })
 }
 
-fn parse_float_unary(rn: u16, rhs: &str, line: u32) -> Result<ComputeOp> {
+fn parse_float_unary(rn: Ureg, rhs: &str, line: u32) -> Result<ComputeOp> {
     // Float unary operations that use F-register destination
 
     // PASS, ABS — check BEFORE binary ops so "ABS (F1 - F2)" isn't
@@ -4302,7 +4302,7 @@ fn parse_float_unary(rn: u16, rhs: &str, line: u32) -> Result<ComputeOp> {
 }
 
 fn parse_alu_binary(
-    rn: u16,
+    rn: Ureg,
     rhs: &str,
     plus_pos: usize,
     is_float: bool,
@@ -4353,7 +4353,7 @@ fn parse_alu_binary(
 }
 
 fn parse_shift_op(
-    rn: u16,
+    rn: Ureg,
     rhs: &str,
     keyword: &str,
     _base_opcode: u8,
@@ -4382,7 +4382,7 @@ fn parse_shift_op(
     }
 }
 
-fn parse_or_shift(rn: u16, rhs: &str, shift_kind: &str, line: u32) -> Result<ComputeOp> {
+fn parse_or_shift(rn: Ureg, rhs: &str, shift_kind: &str, line: u32) -> Result<ComputeOp> {
     // "Rn OR LSHIFT Rx BY Ry"
     let kw = format!("OR {shift_kind}");
     let start = rhs.find(&kw).unwrap() + kw.len();
@@ -4404,7 +4404,7 @@ fn parse_or_shift(rn: u16, rhs: &str, shift_kind: &str, line: u32) -> Result<Com
     }
 }
 
-fn parse_or_fext_fdep(rn: u16, rhs: &str, kind: &str, line: u32) -> Result<ComputeOp> {
+fn parse_or_fext_fdep(rn: Ureg, rhs: &str, kind: &str, line: u32) -> Result<ComputeOp> {
     let kw = format!("OR {kind}");
     let start = rhs.find(&kw).unwrap() + kw.len();
     let rest = rhs[start..].trim();
@@ -4431,7 +4431,7 @@ fn parse_or_fext_fdep(rn: u16, rhs: &str, kind: &str, line: u32) -> Result<Compu
     }
 }
 
-fn parse_bit_shift(rn: u16, rest: &str, kind: &str, line: u32) -> Result<ComputeOp> {
+fn parse_bit_shift(rn: Ureg, rest: &str, kind: &str, line: u32) -> Result<ComputeOp> {
     let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
         msg: "expected 'BY' in bit shift".into(),
@@ -4449,7 +4449,7 @@ fn parse_bit_shift(rn: u16, rest: &str, kind: &str, line: u32) -> Result<Compute
     }
 }
 
-fn parse_fext_fdep(rn: u16, rest: &str, kind: &str, line: u32) -> Result<ComputeOp> {
+fn parse_fext_fdep(rn: Ureg, rest: &str, kind: &str, line: u32) -> Result<ComputeOp> {
     let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
         msg: "expected 'BY' in FEXT/FDEP".into(),
@@ -4484,7 +4484,7 @@ fn parse_fext_fdep(rn: u16, rest: &str, kind: &str, line: u32) -> Result<Compute
     }
 }
 
-fn parse_reg_mul(rn: u16, rhs: &str, is_float: bool, line: u32) -> Result<ComputeOp> {
+fn parse_reg_mul(rn: Ureg, rhs: &str, is_float: bool, line: u32) -> Result<ComputeOp> {
     let star = rhs.find('*').unwrap();
     let rx_str = rhs[..star].trim();
     let after_star = rhs[star + 1..].trim();
@@ -4513,7 +4513,7 @@ fn parse_reg_mul(rn: u16, rhs: &str, is_float: bool, line: u32) -> Result<Comput
 }
 
 fn parse_min_max_clip(
-    rn: u16,
+    rn: Ureg,
     rhs: &str,
     kind: &str,
     is_float: bool,
@@ -4548,7 +4548,7 @@ fn parse_min_max_clip(
     }
 }
 
-fn parse_clip(rn: u16, rhs: &str, is_float: bool, line: u32) -> Result<ComputeOp> {
+fn parse_clip(rn: Ureg, rhs: &str, is_float: bool, line: u32) -> Result<ComputeOp> {
     // "CLIP Rx BY Ry"
     let rest = rhs.strip_prefix("CLIP ").unwrap().trim();
     let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
@@ -4943,19 +4943,19 @@ fn find_eq_outside_parens(text: &str) -> Option<usize> {
     None
 }
 
-fn parse_dreg(name: &str, line: u32) -> Result<u16> {
+fn parse_dreg(name: &str, line: u32) -> Result<Ureg> {
     let name = name.trim();
     if let Some(rest) = name.strip_prefix('R') {
         if let Ok(n) = rest.parse::<u8>() {
             if n <= 15 {
-                return Ok(n as u16);
+                return Ok(n as Ureg);
             }
         }
     }
     if let Some(rest) = name.strip_prefix('F') {
         if let Ok(n) = rest.parse::<u8>() {
             if n <= 15 {
-                return Ok(n as u16);
+                return Ok(n as Ureg);
             }
         }
     }
@@ -5307,7 +5307,7 @@ fn parse_address_or_label(s: &str, line: u32) -> Result<(u32, Option<String>)> {
 
 /// Map a universal register name string to its 8-bit ureg code.
 /// This mirrors the inverse of `disasm::ureg_name`.
-fn ureg_code(name: &str) -> Option<u16> {
+fn ureg_code(name: &str) -> Option<Ureg> {
     // Check named special registers first, before prefix-based matching,
     // since names like MODE1 start with M which would otherwise match
     // modify registers.
@@ -5366,16 +5366,16 @@ fn ureg_code(name: &str) -> Option<u16> {
     }
     // Data registers: R0-R15
     if let Some(rest) = name.strip_prefix('R') {
-        return rest.parse::<u16>().ok().filter(|&n| n <= 15);
+        return rest.parse::<Ureg>().ok().filter(|&n| n <= 15);
     }
     // F-alias for data registers: F0-F15
     if let Some(rest) = name.strip_prefix('F') {
-        return rest.parse::<u16>().ok().filter(|&n| n <= 15);
+        return rest.parse::<Ureg>().ok().filter(|&n| n <= 15);
     }
     // Index registers: I0-I15
     if let Some(rest) = name.strip_prefix('I') {
         return rest
-            .parse::<u16>()
+            .parse::<Ureg>()
             .ok()
             .filter(|&n| n <= 15)
             .map(|n| 0x10 + n);
@@ -5383,7 +5383,7 @@ fn ureg_code(name: &str) -> Option<u16> {
     // Modify registers: M0-M15
     if let Some(rest) = name.strip_prefix('M') {
         return rest
-            .parse::<u16>()
+            .parse::<Ureg>()
             .ok()
             .filter(|&n| n <= 15)
             .map(|n| 0x20 + n);
@@ -5391,7 +5391,7 @@ fn ureg_code(name: &str) -> Option<u16> {
     // Length registers: L0-L15
     if let Some(rest) = name.strip_prefix('L') {
         return rest
-            .parse::<u16>()
+            .parse::<Ureg>()
             .ok()
             .filter(|&n| n <= 15)
             .map(|n| 0x30 + n);
@@ -5399,7 +5399,7 @@ fn ureg_code(name: &str) -> Option<u16> {
     // Base registers: B0-B15
     if let Some(rest) = name.strip_prefix('B') {
         return rest
-            .parse::<u16>()
+            .parse::<Ureg>()
             .ok()
             .filter(|&n| n <= 15)
             .map(|n| 0x40 + n);
@@ -5407,14 +5407,14 @@ fn ureg_code(name: &str) -> Option<u16> {
     // Shadow/complementary registers: S0-S15 and SF0-SF15 (float alias)
     if let Some(rest) = name.strip_prefix("SF") {
         return rest
-            .parse::<u16>()
+            .parse::<Ureg>()
             .ok()
             .filter(|&n| n <= 15)
             .map(|n| 0x50 + n);
     }
     if let Some(rest) = name.strip_prefix('S') {
         return rest
-            .parse::<u16>()
+            .parse::<Ureg>()
             .ok()
             .filter(|&n| n <= 15)
             .map(|n| 0x50 + n);
@@ -5455,7 +5455,7 @@ mod tests {
     #[test]
     fn ureg_codes_match_the_vendor_assembler() {
         for (name, want) in [
-            ("FADDR", 0x60u16),
+            ("FADDR", 0x60u32),
             ("PC", 0x63),
             ("LCNTR", 0x68),
             ("PX", 0x6B),

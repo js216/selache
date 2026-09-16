@@ -11,7 +11,7 @@
 //! The encoding strategy reuses the proven ISA encoder and works backward
 //! from the VISA decoder's bit layouts in `visa.rs`.
 
-use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MulOp, ShiftOp};
+use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MulOp, ShiftOp, Ureg};
 
 // Type 2c short-compute is a 16-bit `Rn = Rn OP Ry` family. The 5-bit
 // opcode field at bits[12:8] selects which compute operation runs on
@@ -101,9 +101,9 @@ impl VisaEncoded {
 /// which is a loop, not this -- so no object changed either time.
 ///
 /// Codes above 0x7F do not exist: the field is seven bits.
-fn visa_ureg_code(ureg: u16) -> Option<u16> {
+fn visa_ureg_code(ureg: Ureg) -> Option<u16> {
     if ureg <= 0x7F {
-        Some(ureg)
+        Some(ureg as u16)
     } else {
         None
     }
@@ -206,7 +206,7 @@ fn try_type2c(compute: &ComputeOp) -> Option<u16> {
         }
         _ => return None,
     };
-    Some(0b110u16 << 13 | (op as u16) << 8 | rn << 4 | ry)
+    Some(0b110u16 << 13 | (op as u16) << 8 | (rn as u16) << 4 | ry as u16)
 }
 
 /// Type 3c: 16-bit short data move (dreg <-> DM with DAG1 register addressing).
@@ -218,7 +218,7 @@ fn try_type2c(compute: &ComputeOp) -> Option<u16> {
 ///         bit[4]=1(fixed), bits[3:0]=dreg.
 fn try_type3c(
     write: bool,
-    ureg: u16,
+    ureg: Ureg,
     i_reg: u8,
     m_reg: u8,
     post_modify: bool,
@@ -250,7 +250,7 @@ fn try_type3c(
             | (m_reg as u16 & 7) << 6
             | d << 5
             | 1u16 << 4
-            | dreg,
+            | dreg as u16,
     )
 }
 
@@ -398,14 +398,14 @@ fn try_type7b(pm: bool, i_reg: u8, m_reg: u8, cond: u8) -> Option<u32> {
 ///
 /// Layout: p1[15:13]=000, p1[12:8]=01111, p1[7]=1 (32-bit flag),
 ///         p1[6:0]=ureg code, p2=imm16.
-fn try_type17b(ureg: u16, value: u32) -> Option<u32> {
+fn try_type17b(ureg: Ureg, value: u32) -> Option<u32> {
     // Value must fit in signed 16-bit range
     let v = value as i32;
     if !(-32768..=32767).contains(&v) {
         return None;
     }
     let ureg = visa_ureg_code(ureg)?;
-    let p1 = 0x0F80u16 | (ureg & 0x7F);
+    let p1 = 0x0F80u16 | (ureg & 0x7F) as u16;
     let p2 = value as u16;
     Some((p1 as u32) << 16 | p2 as u32)
 }
@@ -420,7 +420,7 @@ fn try_type17b(ureg: u16, value: u32) -> Option<u32> {
 ///   p2[14]   = short-word flag
 ///   p2[13:7] = ureg code
 ///   p2[1:0]  = access width (11=NW normal)
-fn try_type3b(write: bool, ureg: u16, i_reg: u8, m_reg: u8, cond: u8) -> Option<u32> {
+fn try_type3b(write: bool, ureg: Ureg, i_reg: u8, m_reg: u8, cond: u8) -> Option<u32> {
     // M register must be M4-M7 for Type 3b
     if !(4..=7).contains(&m_reg) {
         return None;
@@ -454,7 +454,7 @@ fn try_type3b(write: bool, ureg: u16, i_reg: u8, m_reg: u8, cond: u8) -> Option<
 ///   {p1[0], p2[15:11]} = 6-bit signed offset
 ///   p2[10:7] = dreg
 ///   p2[1:0]  = 11 (normal word)
-fn try_type4b(write: bool, i_reg: u8, dreg: u16, offset: i8, cond: u8) -> Option<u32> {
+fn try_type4b(write: bool, i_reg: u8, dreg: Ureg, offset: i8, cond: u8) -> Option<u32> {
     if i_reg > 15 || dreg > 15 {
         return None;
     }
@@ -474,7 +474,7 @@ fn try_type4b(write: bool, i_reg: u8, dreg: u16, offset: i8, cond: u8) -> Option
         | (d << 10)
         | ((cond as u16 & 0x1F) << 1)
         | off_hi;
-    let p2 = (off_lo << 11) | ((dreg & 0xF) << 7) | 0b11u16; // normal word
+    let p2 = (off_lo << 11) | (((dreg & 0xF) as u16) << 7) | 0b11u16; // normal word
     Some((p1 as u32) << 16 | p2 as u32)
 }
 
@@ -488,7 +488,7 @@ fn try_type4b(write: bool, i_reg: u8, dreg: u16, offset: i8, cond: u8) -> Option
 /// standard ureg-mem path. p1 bits 3:0 are fixed to 0x8 to match
 /// easm21k's encoding -- the ADSP-21569 ROM rejects forms with
 /// other lower-nibble values for this access type.
-fn try_type15b(write: bool, lw: bool, i_reg: u8, ureg: u16, offset: i32) -> Option<u32> {
+fn try_type15b(write: bool, lw: bool, i_reg: u8, ureg: Ureg, offset: i32) -> Option<u32> {
     if i_reg > 7 {
         return None;
     }
@@ -537,7 +537,7 @@ fn try_type15b(write: bool, lw: bool, i_reg: u8, ureg: u16, offset: i32) -> Opti
 ///               the marker the assembled bytes decode on hardware as
 ///               a 48-bit Type 5a parallel compute + ureg move, which
 ///               clobbers a dreg adjacent to the move).
-fn try_type5b_move(dest: u16, src: u16) -> Option<u32> {
+fn try_type5b_move(dest: Ureg, src: Ureg) -> Option<u32> {
     let dest = visa_ureg_code(dest)?;
     let src = visa_ureg_code(src)?;
     let src_group = (src >> 4) & 7;
@@ -580,7 +580,7 @@ fn compute_to_23bit(compute: &ComputeOp) -> Option<u32> {
 }
 
 fn alu_to_23bit(alu: &AluOp) -> Option<u32> {
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *alu {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *alu {
         AluOp::Add { rn, rx, ry } => (0x01, rn, rx, ry),
         AluOp::Sub { rn, rx, ry } => (0x02, rn, rx, ry),
         AluOp::AddCi { rn, rx, ry } => (0x05, rn, rx, ry),
@@ -611,7 +611,7 @@ fn alu_to_23bit(alu: &AluOp) -> Option<u32> {
 }
 
 fn falu_to_23bit(falu: &FaluOp) -> Option<u32> {
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *falu {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *falu {
         FaluOp::Add { rn, rx, ry } => (0x81, rn, rx, ry),
         FaluOp::Sub { rn, rx, ry } => (0x82, rn, rx, ry),
         FaluOp::Avg { rn, rx, ry } => (0x89, rn, rx, ry),
@@ -663,7 +663,7 @@ fn mul_to_23bit(mul: &MulOp) -> Option<u32> {
     // Opcodes match the 48-bit `encode_mul`; the 32-bit VISA
     // short-compute form shares the full 8-bit opcode field with
     // the 48-bit form.
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *mul {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *mul {
         MulOp::MulSsi { rn, rx, ry } => (0x70, rn, rx, ry),
         MulOp::MulSsf { rn, rx, ry } => (0x78, rn, rx, ry),
         MulOp::MrfMulSsi { rx, ry } => (0x74, 0, rx, ry),
@@ -695,7 +695,7 @@ fn mul_to_23bit(mul: &MulOp) -> Option<u32> {
 /// `t = 1` means write Rn -> MR; `ai` is the MR-register selector
 /// (0=MR0F, 1=MR1F, 2=MR2F, 4=MR0B, 5=MR1B, 6=MR2B); `rk` is the
 /// data register.
-fn mr_transfer_fields(mul: &MulOp) -> Option<(u8, u8, u16)> {
+fn mr_transfer_fields(mul: &MulOp) -> Option<(u8, u8, Ureg)> {
     let triple = match *mul {
         MulOp::ReadMr0f { rn } => (0u8, 0u8, rn),
         MulOp::ReadMr1f { rn } => (0, 1, rn),
@@ -716,7 +716,7 @@ fn mr_transfer_fields(mul: &MulOp) -> Option<(u8, u8, u16)> {
 
 fn shift_to_23bit(shift: &ShiftOp) -> Option<u32> {
     // Opcodes match the 48-bit `encode_shift`.
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *shift {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *shift {
         ShiftOp::Lshift { rn, rx, ry } => (0x00, rn, rx, ry),
         ShiftOp::Ashift { rn, rx, ry } => (0x04, rn, rx, ry),
         ShiftOp::Rot { rn, rx, ry } => (0x08, rn, rx, ry),

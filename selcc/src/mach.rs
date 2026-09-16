@@ -19,7 +19,7 @@ pub struct MachInstr {
 
 impl MachInstr {
     /// Create a PASS Rx -> Rn copy instruction (unconditional).
-    pub fn compute_pass(dst: u16, src: u16) -> Self {
+    pub fn compute_pass(dst: u32, src: u32) -> Self {
         MachInstr {
             instr: Instruction::Compute {
                 cond: crate::target::COND_TRUE,

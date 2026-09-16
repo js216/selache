@@ -226,29 +226,3 @@ itself, so it emits no section for them).
 Nothing depends on this: the build never crosses the two toolchains,
 and each links its own objects correctly.  It is recorded so the
 elimination above does not have to be redone.
-
-## a function past 32768 virtual registers is refused
-
-`selcc: test_main: error: function needs 44203 virtual registers, past the
-32768 selcc can number`.
-
-Three of 250 csmith cases hit this in a batch run 2026-09-16, all from the
-widest generator profile, all in the single `test_main` csmith folds its
-whole program into.  Reproduce the first with
-
-    python3 xtest/new_csmith.py --report --seed $((0x6bf185e7)) --profile max
-
-which is a 3906-line case; `selcc -proc ADSP-21565 -char-size-8` then
-refuses it.
-
-The cap is selcc's own, not the part's -- `renumber` in `selcc/src/ir.rs`
-packs a vreg id into a `u16` beside `UREG_FIXED_TAG` in bit 15, so 0x8000
-is where an id would collide with the tagged-fixed encoding the regalloc
-rewrite uses.  The diagnostic used to say "this target can encode", which
-sent one reading of it looking for a hardware limit that does not exist.
-
-It is a refusal, not a wrong answer: the compiler stops rather than emitting
-something bad, and nothing in the firmware comes close -- the DSP's largest
-function is orders of magnitude under it.  Carrying it means widening the
-vreg id past `u16` or moving the fixed-register tag out of the id, and
-neither is worth doing for a generated program no one will run.

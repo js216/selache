@@ -9,6 +9,18 @@
 
 use std::fmt;
 
+/// A universal-register field as the compiler carries it before register
+/// allocation: either a raw virtual-register id, or a fixed machine
+/// encoding tagged with `UREG_FIXED_TAG`.
+///
+/// The hardware field is four bits.  This is wider than the hardware
+/// because selcc routes pre-allocation vreg ids through these same
+/// fields, and the width is what caps how many virtual registers a
+/// function may have: u8 capped it at 128, u16 at 32768, and both caps
+/// were reached by real programs.  u32 puts the ceiling at 2^31, past
+/// anything a C function can produce.
+pub type Ureg = u32;
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -17,132 +29,132 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AluOp {
     /// Rn = Rx + Ry
-    Add { rn: u16, rx: u16, ry: u16 },
+    Add { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rx - Ry
-    Sub { rn: u16, rx: u16, ry: u16 },
+    Sub { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rx + Ry + CI
-    AddCi { rn: u16, rx: u16, ry: u16 },
+    AddCi { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rx - Ry + CI - 1
-    SubCi { rn: u16, rx: u16, ry: u16 },
+    SubCi { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = (Rx + Ry)/2
-    Avg { rn: u16, rx: u16, ry: u16 },
+    Avg { rn: Ureg, rx: Ureg, ry: Ureg },
     /// COMP(Rx, Ry)
-    Comp { rx: u16, ry: u16 },
+    Comp { rx: Ureg, ry: Ureg },
     /// COMPU(Rx, Ry) -- always integer
-    CompU { rx: u16, ry: u16 },
+    CompU { rx: Ureg, ry: Ureg },
     /// Rn = PASS Rx
-    Pass { rn: u16, rx: u16 },
+    Pass { rn: Ureg, rx: Ureg },
     /// Rn = -Rx
-    Neg { rn: u16, rx: u16 },
+    Neg { rn: Ureg, rx: Ureg },
     /// Rn = Rx + CI
-    PassCi { rn: u16, rx: u16 },
+    PassCi { rn: Ureg, rx: Ureg },
     /// Rn = Rx + CI - 1
-    PassCiMinus1 { rn: u16, rx: u16 },
+    PassCiMinus1 { rn: Ureg, rx: Ureg },
     /// Rn = Rx + 1
-    Inc { rn: u16, rx: u16 },
+    Inc { rn: Ureg, rx: Ureg },
     /// Rn = Rx - 1
-    Dec { rn: u16, rx: u16 },
+    Dec { rn: Ureg, rx: Ureg },
     /// Rn = ABS Rx
-    Abs { rn: u16, rx: u16 },
+    Abs { rn: Ureg, rx: Ureg },
     /// Rn = Rx AND Ry
-    And { rn: u16, rx: u16, ry: u16 },
+    And { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rx OR Ry
-    Or { rn: u16, rx: u16, ry: u16 },
+    Or { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rx XOR Ry
-    Xor { rn: u16, rx: u16, ry: u16 },
+    Xor { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = NOT Rx
-    Not { rn: u16, rx: u16 },
+    Not { rn: Ureg, rx: Ureg },
     /// Rn = MIN(Rx, Ry)
-    Min { rn: u16, rx: u16, ry: u16 },
+    Min { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = MAX(Rx, Ry)
-    Max { rn: u16, rx: u16, ry: u16 },
+    Max { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = CLIP Rx BY Ry
-    Clip { rn: u16, rx: u16, ry: u16 },
+    Clip { rn: Ureg, rx: Ureg, ry: Ureg },
 }
 
 /// Floating-point ALU operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaluOp {
     /// Fn = Fx + Fy
-    Add { rn: u16, rx: u16, ry: u16 },
+    Add { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = Fx - Fy
-    Sub { rn: u16, rx: u16, ry: u16 },
+    Sub { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = (Fx + Fy)/2
-    Avg { rn: u16, rx: u16, ry: u16 },
+    Avg { rn: Ureg, rx: Ureg, ry: Ureg },
     /// COMP(Fx, Fy)
-    Comp { rx: u16, ry: u16 },
+    Comp { rx: Ureg, ry: Ureg },
     /// Fn = ABS(Fx + Fy)
-    AbsAdd { rn: u16, rx: u16, ry: u16 },
+    AbsAdd { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = ABS(Fx - Fy)
-    AbsSub { rn: u16, rx: u16, ry: u16 },
+    AbsSub { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = PASS Fx
-    Pass { rn: u16, rx: u16 },
+    Pass { rn: Ureg, rx: Ureg },
     /// Fn = -Fx
-    Neg { rn: u16, rx: u16 },
+    Neg { rn: Ureg, rx: Ureg },
     /// Fn = RND Fx
-    Rnd { rn: u16, rx: u16 },
+    Rnd { rn: Ureg, rx: Ureg },
     /// Rn = MANT Fx (result is integer)
-    Mant { rn: u16, rx: u16 },
+    Mant { rn: Ureg, rx: Ureg },
     /// Fn = ABS Fx
-    Abs { rn: u16, rx: u16 },
+    Abs { rn: Ureg, rx: Ureg },
     /// Fn = SCALB Fx BY Ry (Ry is integer)
-    Scalb { rn: u16, rx: u16, ry: u16 },
+    Scalb { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = LOGB Fx (result is integer)
-    Logb { rn: u16, rx: u16 },
+    Logb { rn: Ureg, rx: Ureg },
     /// Fn = RECIPS Fx
-    Recips { rn: u16, rx: u16 },
+    Recips { rn: Ureg, rx: Ureg },
     /// Fn = RSQRTS Fx
-    Rsqrts { rn: u16, rx: u16 },
+    Rsqrts { rn: Ureg, rx: Ureg },
     /// Rn = FIX Fx (result is integer)
-    Fix { rn: u16, rx: u16 },
+    Fix { rn: Ureg, rx: Ureg },
     /// Fn = FLOAT Rx (input is integer)
-    Float { rn: u16, rx: u16 },
+    Float { rn: Ureg, rx: Ureg },
     /// Rn = TRUNC Fx (result is integer)
-    Trunc { rn: u16, rx: u16 },
+    Trunc { rn: Ureg, rx: Ureg },
     /// Rn = FIX Fx BY Ry
-    FixBy { rn: u16, rx: u16, ry: u16 },
+    FixBy { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = FLOAT Rx BY Ry
-    FloatBy { rn: u16, rx: u16, ry: u16 },
+    FloatBy { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = TRUNC Fx BY Ry
-    TruncBy { rn: u16, rx: u16, ry: u16 },
+    TruncBy { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = Fx COPYSIGN Fy
-    Copysign { rn: u16, rx: u16, ry: u16 },
+    Copysign { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = MIN(Fx, Fy)
-    Min { rn: u16, rx: u16, ry: u16 },
+    Min { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = MAX(Fx, Fy)
-    Max { rn: u16, rx: u16, ry: u16 },
+    Max { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Fn = CLIP Fx BY Fy
-    Clip { rn: u16, rx: u16, ry: u16 },
+    Clip { rn: Ureg, rx: Ureg, ry: Ureg },
 }
 
 /// Multiplier operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MulOp {
     /// MRF = Rx * Ry (SSF)
-    MrfMulSsf { rx: u16, ry: u16 },
+    MrfMulSsf { rx: Ureg, ry: Ureg },
     /// MRB = Rx * Ry (SSF)
-    MrbMulSsf { rx: u16, ry: u16 },
+    MrbMulSsf { rx: Ureg, ry: Ureg },
     /// Rn = Rx * Ry (SSF)
-    MulSsf { rn: u16, rx: u16, ry: u16 },
+    MulSsf { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rx * Ry (SSI) — signed-integer multiply, 32-bit result
-    MulSsi { rn: u16, rx: u16, ry: u16 },
+    MulSsi { rn: Ureg, rx: Ureg, ry: Ureg },
     /// MRF = Rx * Ry (SSI) — signed-integer multiply, full 64-bit
     /// product available in MR0F (low 32) and MR1F (high 32).
-    MrfMulSsi { rx: u16, ry: u16 },
+    MrfMulSsi { rx: Ureg, ry: Ureg },
     /// MRF = MRF + Rx * Ry (SSF)
-    MrfMacSsf { rx: u16, ry: u16 },
+    MrfMacSsf { rx: Ureg, ry: Ureg },
     /// MRB = MRB + Rx * Ry (SSF)
-    MrbMacSsf { rx: u16, ry: u16 },
+    MrbMacSsf { rx: Ureg, ry: Ureg },
     /// Rn = MRF + Rx * Ry (SSF)
-    MacSsf { rn: u16, rx: u16, ry: u16 },
+    MacSsf { rn: Ureg, rx: Ureg, ry: Ureg },
     /// MRF = MRF - Rx * Ry (SSF)
-    MrfMsubSsf { rx: u16, ry: u16 },
+    MrfMsubSsf { rx: Ureg, ry: Ureg },
     /// MRB = MRB - Rx * Ry (SSF)
-    MrbMsubSsf { rx: u16, ry: u16 },
+    MrbMsubSsf { rx: Ureg, ry: Ureg },
     /// Rn = SAT MRF
-    SatMrf { rn: u16 },
+    SatMrf { rn: Ureg },
     /// Rn = SAT MRB
-    SatMrb { rn: u16 },
+    SatMrb { rn: Ureg },
     /// `MRF = SAT MRF` / `MRB = SAT MRB`.
     SatMrfDest,
     SatMrbDest,
@@ -155,84 +167,84 @@ pub enum MulOp {
     /// MRB = TRNC MRB
     RndMrb,
     /// Rn = TRNC MRF
-    RndMrfReg { rn: u16 },
+    RndMrfReg { rn: Ureg },
     /// Rn = TRNC MRB
-    RndMrbReg { rn: u16 },
+    RndMrbReg { rn: Ureg },
     /// MRF = Rx * Ry (UUF)
-    MrfMulUuf { rx: u16, ry: u16 },
+    MrfMulUuf { rx: Ureg, ry: Ureg },
     /// MRF = Rx * Ry (UUI, unsigned integer)
-    MrfMulUui { rx: u16, ry: u16 },
+    MrfMulUui { rx: Ureg, ry: Ureg },
     /// Fn = Fx * Fy (floating-point multiply)
-    FMul { rn: u16, rx: u16, ry: u16 },
+    FMul { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = MR0F (read MR register field)
-    ReadMr0f { rn: u16 },
+    ReadMr0f { rn: Ureg },
     /// Rn = MR1F
-    ReadMr1f { rn: u16 },
+    ReadMr1f { rn: Ureg },
     /// Rn = MR2F
-    ReadMr2f { rn: u16 },
+    ReadMr2f { rn: Ureg },
     /// Rn = MR0B
-    ReadMr0b { rn: u16 },
+    ReadMr0b { rn: Ureg },
     /// Rn = MR1B
-    ReadMr1b { rn: u16 },
+    ReadMr1b { rn: Ureg },
     /// Rn = MR2B
-    ReadMr2b { rn: u16 },
+    ReadMr2b { rn: Ureg },
     /// MR0F = Rn (write MR register field)
-    WriteMr0f { rn: u16 },
+    WriteMr0f { rn: Ureg },
     /// MR1F = Rn
-    WriteMr1f { rn: u16 },
+    WriteMr1f { rn: Ureg },
     /// MR2F = Rn
-    WriteMr2f { rn: u16 },
+    WriteMr2f { rn: Ureg },
     /// MR0B = Rn
-    WriteMr0b { rn: u16 },
+    WriteMr0b { rn: Ureg },
     /// MR1B = Rn
-    WriteMr1b { rn: u16 },
+    WriteMr1b { rn: Ureg },
     /// MR2B = Rn
-    WriteMr2b { rn: u16 },
+    WriteMr2b { rn: Ureg },
 }
 
 /// Shifter operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShiftOp {
     /// Rn = LSHIFT Rx BY Ry
-    Lshift { rn: u16, rx: u16, ry: u16 },
+    Lshift { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rn OR LSHIFT Rx BY Ry
-    OrLshift { rn: u16, rx: u16, ry: u16 },
+    OrLshift { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = ASHIFT Rx BY Ry
-    Ashift { rn: u16, rx: u16, ry: u16 },
+    Ashift { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rn OR ASHIFT Rx BY Ry
-    OrAshift { rn: u16, rx: u16, ry: u16 },
+    OrAshift { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = ROT Rx BY Ry
-    Rot { rn: u16, rx: u16, ry: u16 },
+    Rot { rn: Ureg, rx: Ureg, ry: Ureg },
     /// BTST Rx BY Ry
-    Btst { rx: u16, ry: u16 },
+    Btst { rx: Ureg, ry: Ureg },
     /// Rn = BCLR Rx BY Ry
-    Bclr { rn: u16, rx: u16, ry: u16 },
+    Bclr { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = BSET Rx BY Ry
-    Bset { rn: u16, rx: u16, ry: u16 },
+    Bset { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = BTGL Rx BY Ry
-    Btgl { rn: u16, rx: u16, ry: u16 },
+    Btgl { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = FEXT Rx BY Ry
-    Fext { rn: u16, rx: u16, ry: u16 },
+    Fext { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = FDEP Rx BY Ry
-    Fdep { rn: u16, rx: u16, ry: u16 },
+    Fdep { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rn OR FEXT Rx BY Ry (SE)
-    FextSe { rn: u16, rx: u16, ry: u16 },
+    FextSe { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rn OR FDEP Rx BY Ry
-    OrFdep { rn: u16, rx: u16, ry: u16 },
+    OrFdep { rn: Ureg, rx: Ureg, ry: Ureg },
     /// `Rn = FDEP Rx BY Ry (SE)`, shift opcode 0x4C.
-    FdepSe { rn: u16, rx: u16, ry: u16 },
+    FdepSe { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = EXP Rx
-    Exp { rn: u16, rx: u16 },
+    Exp { rn: Ureg, rx: Ureg },
     /// Rn = EXP Rx (EX)
-    ExpEx { rn: u16, rx: u16 },
+    ExpEx { rn: Ureg, rx: Ureg },
     /// Rn = LEFTZ Rx
-    Leftz { rn: u16, rx: u16 },
+    Leftz { rn: Ureg, rx: Ureg },
     /// Rn = LEFTO Rx
-    Lefto { rn: u16, rx: u16 },
+    Lefto { rn: Ureg, rx: Ureg },
     /// Rn = FPACK Fx
-    Fpack { rn: u16, rx: u16 },
+    Fpack { rn: Ureg, rx: Ureg },
     /// Fn = FUNPACK Rx
-    Funpack { rn: u16, rx: u16 },
+    Funpack { rn: Ureg, rx: Ureg },
 }
 
 /// Multifunction compute: MUL + ALU in a single cycle.
@@ -245,24 +257,24 @@ pub enum MultiOp {
         fp: bool,
         mul_sel: u8,
         alu_sel: u8,
-        rm: u16,
-        ra: u16,
-        rxm: u16,
-        rym: u16,
-        rxa: u16,
-        rya: u16,
+        rm: Ureg,
+        ra: Ureg,
+        rxm: Ureg,
+        rym: Ureg,
+        rxa: Ureg,
+        rya: Ureg,
     },
     /// MUL + Dual Add/Subtract (32-bit fixed or 32/40-bit float).
     /// Ra = Rxa + Rya , Rs = Rxa - Rya
     MulDualAddSub {
         fp: bool,
-        rm: u16,
-        ra: u16,
-        rs: u16,
-        rxm: u16,
-        rym: u16,
-        rxa: u16,
-        rya: u16,
+        rm: Ureg,
+        ra: Ureg,
+        rs: Ureg,
+        rxm: Ureg,
+        rym: Ureg,
+        rxa: Ureg,
+        rya: Ureg,
     },
 }
 
@@ -328,7 +340,7 @@ pub struct DagAccess {
     /// M register index within DAG (0-7)
     pub m_reg: u8,
     /// Data register index (0-15)
-    pub dreg: u16,
+    pub dreg: Ureg,
 }
 
 /// Memory access descriptor for Type 4.
@@ -359,7 +371,7 @@ pub enum Instruction {
     /// is what a `.NOCOMPRESS` region or a non-VISA section gets.
     Rframe,
     /// Type 17: ureg = immediate32.
-    LoadImm { ureg: u16, value: u32 },
+    LoadImm { ureg: Ureg, value: u32 },
     /// Type 11a: RTS / RTI, optional compute.
     Return {
         interrupt: bool,
@@ -394,7 +406,7 @@ pub enum Instruction {
     ComputeLoadStore {
         compute: Option<ComputeOp>,
         access: MemAccess,
-        dreg: u16,
+        dreg: Ureg,
         offset: i8,
         cond: u8,
     },
@@ -453,7 +465,7 @@ pub enum Instruction {
         /// true=write (mem=ureg), false=read (ureg=mem)
         write: bool,
         /// Universal register code (8-bit)
-        ureg: u16,
+        ureg: Ureg,
         /// I register index within DAG (0-7)
         i_reg: u8,
         /// M register index within DAG (0-3 for Type 3)
@@ -482,9 +494,9 @@ pub enum Instruction {
     /// Type 5b: Compute, dreg<->cdreg (SIMD register swap).
     RegisterSwap {
         /// Data register index (0-15, R0-R15)
-        dreg: u16,
+        dreg: Ureg,
         /// Complementary data register index (0-15, S0-S15)
-        cdreg: u16,
+        cdreg: Ureg,
         /// Condition code (31 = TRUE = unconditional)
         cond: u8,
         /// Optional compute
@@ -493,9 +505,9 @@ pub enum Instruction {
     /// Type 5a: Compute, ureg<->ureg transfer.
     UregTransfer {
         /// Source universal register code
-        src_ureg: u16,
+        src_ureg: Ureg,
         /// Destination universal register code
-        dst_ureg: u16,
+        dst_ureg: Ureg,
         /// Condition code (31 = TRUE for unconditional).  The SHARC+
         /// Tools dialect lets the body of a hardware DO loop guard a
         /// commit-on-borrow with `IF AC R1 = R12;`; before this field
@@ -506,7 +518,7 @@ pub enum Instruction {
         compute: Option<ComputeOp>,
     },
     /// Type 5a: Universal register transfer (dest = src), no compute.
-    URegMove { dest: u16, src: u16 },
+    URegMove { dest: Ureg, src: Ureg },
     /// Type 15: ureg <-> DM/PM with 32-bit offset.
     UregMemAccess {
         /// 0=DM, 1=PM
@@ -518,7 +530,7 @@ pub enum Instruction {
         /// Long-word access flag (bit 39)
         lw: bool,
         /// Universal register code (7-bit)
-        ureg: u16,
+        ureg: Ureg,
         /// 32-bit signed offset
         offset: i32,
     },
@@ -532,9 +544,9 @@ pub enum Instruction {
         /// 8-bit immediate (signed for LSHIFT/ASHIFT; pos|len_lo for FEXT/FDEP)
         imm: u8,
         /// Destination register (0-15)
-        rn: u16,
+        rn: Ureg,
         /// Source register (0-15)
-        rx: u16,
+        rx: Ureg,
         /// Extra data for bits[31:27] (FEXT/FDEP length high bits)
         data_hi: u8,
         /// Condition code (31 = TRUE = unconditional), at bits[37:33]
@@ -550,9 +562,9 @@ pub enum Instruction {
         /// 8-bit immediate (pos[5:0] | len_lo[1:0]<<6)
         imm: u8,
         /// Shift destination register (0-15)
-        rn: u16,
+        rn: Ureg,
         /// Shift source register (0-15)
-        rx: u16,
+        rx: Ureg,
         /// High 4 bits of length (bits[30:27])
         len_hi: u8,
         /// I-register index (0-7)
@@ -562,7 +574,7 @@ pub enum Instruction {
         /// true = store (DM=dreg), false = load (dreg=DM)
         write: bool,
         /// Data register for memory access (0-15)
-        dreg: u16,
+        dreg: Ureg,
         /// Condition code (31 = TRUE = unconditional)
         cond: u8,
     },
@@ -588,7 +600,7 @@ pub enum Instruction {
         /// true = write (mem = ureg), false = read (ureg = mem)
         write: bool,
         /// Universal register code (8-bit)
-        ureg: u16,
+        ureg: Ureg,
         /// 32-bit absolute address
         addr: u32,
         /// `(LW)`: a long-word (64-bit) access.  The register codes for
@@ -884,7 +896,7 @@ fn encode_compute_opt(op: &Option<ComputeOp>) -> Result<u32, EncodeError> {
 }
 
 /// Build compute field: multi=0, cu, opcode, rn, rx, ry.
-fn compute_field(cu: u32, opcode: u8, rn: u16, rx: u16, ry: u16) -> u32 {
+fn compute_field(cu: u32, opcode: u8, rn: Ureg, rx: Ureg, ry: Ureg) -> u32 {
     // bit22 = 0 (single function)
     // bits[21:20] = cu
     // bits[19:12] = opcode
@@ -898,7 +910,7 @@ fn compute_field(cu: u32, opcode: u8, rn: u16, rx: u16, ry: u16) -> u32 {
         | ((ry as u32) & 0xF)
 }
 
-fn check_reg4(name: &str, val: u16) -> Result<(), EncodeError> {
+fn check_reg4(name: &str, val: Ureg) -> Result<(), EncodeError> {
     if val > 15 {
         return Err(EncodeError {
             msg: format!("{name} register index {val} out of range (0-15)"),
@@ -908,7 +920,7 @@ fn check_reg4(name: &str, val: u16) -> Result<(), EncodeError> {
 }
 
 fn encode_alu(op: &AluOp) -> Result<u32, EncodeError> {
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *op {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *op {
         AluOp::Add { rn, rx, ry } => (0x01, rn, rx, ry),
         AluOp::Sub { rn, rx, ry } => (0x02, rn, rx, ry),
         AluOp::AddCi { rn, rx, ry } => (0x05, rn, rx, ry),
@@ -939,7 +951,7 @@ fn encode_alu(op: &AluOp) -> Result<u32, EncodeError> {
 }
 
 fn encode_falu(op: &FaluOp) -> Result<u32, EncodeError> {
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *op {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *op {
         FaluOp::Add { rn, rx, ry } => (0x81, rn, rx, ry),
         FaluOp::Sub { rn, rx, ry } => (0x82, rn, rx, ry),
         FaluOp::Avg { rn, rx, ry } => (0x89, rn, rx, ry),
@@ -1018,7 +1030,7 @@ fn encode_mul(op: &MulOp) -> Result<u32, EncodeError> {
     //   Fn   = Fx * Fy           0011 0000
     //
     // (SSF) => y=1 x=1 f=1 r=0.  (SSI) => y=1 x=1 f=0 r=0.
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *op {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *op {
         // Rn = Rx * Ry family.
         MulOp::MulSsi { rn, rx, ry } => (0x70, rn, rx, ry),
         MulOp::MulSsf { rn, rx, ry } => (0x78, rn, rx, ry),
@@ -1097,7 +1109,7 @@ fn encode_mul(op: &MulOp) -> Result<u32, EncodeError> {
 /// `Ai` selects the MR register (0=MR0F, 1=MR1F, 2=MR2F, 4=MR0B,
 /// 5=MR1B, 6=MR2B).
 fn encode_mr_transfer(op: &MulOp) -> Result<Option<u32>, EncodeError> {
-    let (t, ai, rk): (u32, u32, u16) = match *op {
+    let (t, ai, rk): (u32, u32, Ureg) = match *op {
         MulOp::ReadMr0f { rn } => (0, 0, rn),
         MulOp::ReadMr1f { rn } => (0, 1, rn),
         MulOp::ReadMr2f { rn } => (0, 2, rn),
@@ -1122,7 +1134,7 @@ fn encode_shift(op: &ShiftOp) -> Result<u32, EncodeError> {
     // register-count form lives here; the immediate-count
     // (shiftimm) form is encoded by `encode_type6b` and sits in
     // a separate 6-bit sub-opcode space.
-    let (opcode, rn, rx, ry): (u8, u16, u16, u16) = match *op {
+    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *op {
         ShiftOp::Lshift { rn, rx, ry } => (0x00, rn, rx, ry),
         ShiftOp::Ashift { rn, rx, ry } => (0x04, rn, rx, ry),
         ShiftOp::Rot { rn, rx, ry } => (0x08, rn, rx, ry),
@@ -1226,7 +1238,7 @@ fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
 // bits[31:0] = imm32
 // ---------------------------------------------------------------------------
 
-fn encode_type17(ureg: u16, value: u32) -> Result<u64, EncodeError> {
+fn encode_type17(ureg: Ureg, value: u32) -> Result<u64, EncodeError> {
     let word = (0x0Fu64 << 40) | ((ureg as u64) << 32) | (value as u64);
     Ok(word)
 }
@@ -1421,7 +1433,7 @@ fn encode_type9a(
 struct UregDagMoveArgs {
     _pm: bool,
     write: bool,
-    ureg: u16,
+    ureg: Ureg,
     i_reg: u8,
     m_reg: u8,
     cond: u8,
@@ -1461,7 +1473,7 @@ fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64,
 fn encode_type4(
     compute: Option<ComputeOp>,
     access: MemAccess,
-    dreg: u16,
+    dreg: Ureg,
     offset: i8,
     cond: u8,
 ) -> Result<u64, EncodeError> {
@@ -1681,7 +1693,7 @@ fn encode_type16(pm: bool, i_reg: u8, m_reg: u8, value: u32) -> Result<u64, Enco
 fn encode_type14(
     pm: bool,
     write: bool,
-    ureg: u16,
+    ureg: Ureg,
     addr: u32,
     lw: bool,
 ) -> Result<u64, EncodeError> {
@@ -1711,7 +1723,7 @@ fn encode_type14(
 // bits[22:0] = compute (0 = no compute)
 // ---------------------------------------------------------------------------
 
-fn encode_type5a(dest: u16, src: u16) -> Result<u64, EncodeError> {
+fn encode_type5a(dest: Ureg, src: Ureg) -> Result<u64, EncodeError> {
     // Type 5a layout (see `decode_type5a` for the bit-field split):
     //   bits[47:45] = 011, bit[44]=1
     //   bits[42:38] = src_ureg[6:2]
@@ -1757,8 +1769,8 @@ fn encode_type5a(dest: u16, src: u16) -> Result<u64, EncodeError> {
 // ---------------------------------------------------------------------------
 
 fn encode_type5b(
-    dreg: u16,
-    cdreg: u16,
+    dreg: Ureg,
+    cdreg: Ureg,
     cond: u8,
     compute: &Option<ComputeOp>,
 ) -> Result<u64, EncodeError> {
@@ -1789,7 +1801,7 @@ fn encode_type15(
     i_reg: u8,
     write: bool,
     lw: bool,
-    ureg: u16,
+    ureg: Ureg,
     offset: i32,
 ) -> Result<u64, EncodeError> {
     let g = if pm { 1u64 } else { 0 };
@@ -1808,12 +1820,12 @@ fn encode_type15(
     Ok(word)
 }
 
-fn type15_ureg_code(ureg: u16) -> Option<u16> {
+fn type15_ureg_code(ureg: Ureg) -> Option<u16> {
     // Same field, same codes as everywhere else.  This translated for
     // the same reason visa_ureg_code did -- the ISA table it read from
     // was wrong before e121d8f -- and was left behind in the same way.
     if ureg <= 0x7F {
-        Some(ureg)
+        Some(ureg as u16)
     } else {
         None
     }
@@ -1853,8 +1865,8 @@ fn encode_type6b(
     shift_type: u8,
     sub_op: u8,
     imm: u8,
-    rn: u16,
-    rx: u16,
+    rn: Ureg,
+    rx: Ureg,
     data_hi: u8,
     cond: u8,
 ) -> Result<u64, EncodeError> {

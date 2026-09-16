@@ -4873,7 +4873,7 @@ fn emit_function_instrs(
     // trailing struct words unpinned — regalloc then assigns those
     // vregs to arbitrary registers and reads uninitialised data for
     // every field past the first ABI slot of a multi-word struct.
-    let num_params = (lower_result.arg_slots as usize).min(target::ARG_REGS.len()) as u16;
+    let num_params = (lower_result.arg_slots as usize).min(target::ARG_REGS.len()) as u32;
 
     // Renumber IR virtual registers into a tag-bit-safe u8 range
     // *before* instruction selection truncates `VReg` (u32) to `u8`
@@ -4886,7 +4886,7 @@ fn emit_function_instrs(
     // the regalloc rewrite in `regalloc::allocate` mistakes the vreg
     // for an I-register and `LoadImm { ureg }` prints `I0 = imm`
     // instead of allocating a data register. Renumbering compresses
-    // the live vreg set into 0..0x80, eliminating the collision.
+    // the live vreg set below the tag bit, eliminating the collision.
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
     let ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
@@ -5212,10 +5212,10 @@ fn splice_epilogues(
 // final encode step.
 // --------------------------------------------------------------------
 
-fn callee_saved_used(instrs: &[MachInstr]) -> Vec<u16> {
+fn callee_saved_used(instrs: &[MachInstr]) -> Vec<u32> {
     let mut used = Vec::new();
     for &reg in target::CALLEE_SAVED {
-        let reg = reg as u16;
+        let reg = reg as u32;
         if instrs
             .iter()
             .any(|mi| instr_writes_reg(&mi.instr, reg) || runtime_helper_clobbers_reg(mi, reg))
@@ -5226,7 +5226,7 @@ fn callee_saved_used(instrs: &[MachInstr]) -> Vec<u16> {
     used
 }
 
-fn runtime_helper_clobbers_reg(mi: &MachInstr, reg: u16) -> bool {
+fn runtime_helper_clobbers_reg(mi: &MachInstr, reg: u32) -> bool {
     let Some(reloc) = &mi.reloc else {
         return false;
     };
@@ -5240,8 +5240,8 @@ fn runtime_helper_clobbers_reg(mi: &MachInstr, reg: u16) -> bool {
 }
 
 #[allow(dead_code)]
-fn instr_uses_reg(instr: &Instruction, reg: u16) -> bool {
-    fn ureg_is_data_reg(ureg: u16, reg: u16) -> bool {
+fn instr_uses_reg(instr: &Instruction, reg: u32) -> bool {
+    fn ureg_is_data_reg(ureg: u32, reg: u32) -> bool {
         (ureg & 0x70) == 0 && (ureg & 0xF) == reg
     }
 
@@ -5263,7 +5263,7 @@ fn instr_uses_reg(instr: &Instruction, reg: u16) -> bool {
         Instruction::DoLoop {
             counter: encode::LoopCounter::Ureg(ureg),
             ..
-        } => ureg_is_data_reg(ureg as u16, reg),
+        } => ureg_is_data_reg(ureg as u32, reg),
         Instruction::DoLoop { .. } => false,
         Instruction::Return { compute, .. } => compute.is_some_and(|c| compute_uses_reg(&c, reg)),
         Instruction::UregDagMove { ureg, compute, .. } => {
@@ -5296,8 +5296,8 @@ fn instr_uses_reg(instr: &Instruction, reg: u16) -> bool {
     }
 }
 
-fn instr_writes_reg(instr: &Instruction, reg: u16) -> bool {
-    fn ureg_is_data_reg(ureg: u16, reg: u16) -> bool {
+fn instr_writes_reg(instr: &Instruction, reg: u32) -> bool {
+    fn ureg_is_data_reg(ureg: u32, reg: u32) -> bool {
         (ureg & 0x70) == 0 && (ureg & 0xF) == reg
     }
 
@@ -5346,7 +5346,7 @@ fn instr_writes_reg(instr: &Instruction, reg: u16) -> bool {
     }
 }
 
-fn compute_writes_reg(op: &selinstr::encode::ComputeOp, reg: u16) -> bool {
+fn compute_writes_reg(op: &selinstr::encode::ComputeOp, reg: u32) -> bool {
     use selinstr::encode::ComputeOp;
     match *op {
         ComputeOp::Alu(ref a) => alu_writes_reg(a, reg),
@@ -5357,7 +5357,7 @@ fn compute_writes_reg(op: &selinstr::encode::ComputeOp, reg: u16) -> bool {
     }
 }
 
-fn alu_writes_reg(op: &selinstr::encode::AluOp, reg: u16) -> bool {
+fn alu_writes_reg(op: &selinstr::encode::AluOp, reg: u32) -> bool {
     use selinstr::encode::AluOp::*;
     match *op {
         Add { rn, .. }
@@ -5383,7 +5383,7 @@ fn alu_writes_reg(op: &selinstr::encode::AluOp, reg: u16) -> bool {
     }
 }
 
-fn mul_writes_reg(op: &selinstr::encode::MulOp, reg: u16) -> bool {
+fn mul_writes_reg(op: &selinstr::encode::MulOp, reg: u32) -> bool {
     use selinstr::encode::MulOp::*;
     match *op {
         MulSsf { rn, .. }
@@ -5404,7 +5404,7 @@ fn mul_writes_reg(op: &selinstr::encode::MulOp, reg: u16) -> bool {
     }
 }
 
-fn shift_writes_reg(op: &selinstr::encode::ShiftOp, reg: u16) -> bool {
+fn shift_writes_reg(op: &selinstr::encode::ShiftOp, reg: u32) -> bool {
     use selinstr::encode::ShiftOp::*;
     match *op {
         Lshift { rn, .. }
@@ -5430,7 +5430,7 @@ fn shift_writes_reg(op: &selinstr::encode::ShiftOp, reg: u16) -> bool {
     }
 }
 
-fn multi_writes_reg(op: &selinstr::encode::MultiOp, reg: u16) -> bool {
+fn multi_writes_reg(op: &selinstr::encode::MultiOp, reg: u32) -> bool {
     use selinstr::encode::MultiOp::*;
     match *op {
         MulAlu { rm, ra, .. } => rm == reg || ra == reg,
@@ -5438,7 +5438,7 @@ fn multi_writes_reg(op: &selinstr::encode::MultiOp, reg: u16) -> bool {
     }
 }
 
-fn falu_writes_reg(op: &selinstr::encode::FaluOp, reg: u16) -> bool {
+fn falu_writes_reg(op: &selinstr::encode::FaluOp, reg: u32) -> bool {
     use selinstr::encode::FaluOp::*;
     match *op {
         Add { rn, .. }
@@ -5470,7 +5470,7 @@ fn falu_writes_reg(op: &selinstr::encode::FaluOp, reg: u16) -> bool {
 }
 
 #[allow(dead_code)]
-fn compute_uses_reg(op: &selinstr::encode::ComputeOp, reg: u16) -> bool {
+fn compute_uses_reg(op: &selinstr::encode::ComputeOp, reg: u32) -> bool {
     use selinstr::encode::ComputeOp;
     match *op {
         ComputeOp::Alu(ref a) => alu_uses_reg(a, reg),
@@ -5482,7 +5482,7 @@ fn compute_uses_reg(op: &selinstr::encode::ComputeOp, reg: u16) -> bool {
 }
 
 #[allow(dead_code)]
-fn alu_uses_reg(op: &selinstr::encode::AluOp, reg: u16) -> bool {
+fn alu_uses_reg(op: &selinstr::encode::AluOp, reg: u32) -> bool {
     use selinstr::encode::AluOp::*;
     match *op {
         Add { rn, rx, ry }
@@ -5509,7 +5509,7 @@ fn alu_uses_reg(op: &selinstr::encode::AluOp, reg: u16) -> bool {
 }
 
 #[allow(dead_code)]
-fn mul_uses_reg(op: &selinstr::encode::MulOp, reg: u16) -> bool {
+fn mul_uses_reg(op: &selinstr::encode::MulOp, reg: u32) -> bool {
     use selinstr::encode::MulOp::*;
     match *op {
         MulSsf { rn, rx, ry } | MulSsi { rn, rx, ry } | FMul { rn, rx, ry } => {
@@ -5520,7 +5520,7 @@ fn mul_uses_reg(op: &selinstr::encode::MulOp, reg: u16) -> bool {
 }
 
 #[allow(dead_code)]
-fn shift_uses_reg(op: &selinstr::encode::ShiftOp, reg: u16) -> bool {
+fn shift_uses_reg(op: &selinstr::encode::ShiftOp, reg: u32) -> bool {
     use selinstr::encode::ShiftOp::*;
     match *op {
         Lshift { rn, rx, ry } | Ashift { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
@@ -5529,7 +5529,7 @@ fn shift_uses_reg(op: &selinstr::encode::ShiftOp, reg: u16) -> bool {
 }
 
 #[allow(dead_code)]
-fn multi_uses_reg(op: &selinstr::encode::MultiOp, reg: u16) -> bool {
+fn multi_uses_reg(op: &selinstr::encode::MultiOp, reg: u32) -> bool {
     use selinstr::encode::MultiOp::*;
     match *op {
         MulAlu {
@@ -5570,7 +5570,7 @@ fn multi_uses_reg(op: &selinstr::encode::MultiOp, reg: u16) -> bool {
 }
 
 #[allow(dead_code)]
-fn falu_uses_reg(op: &selinstr::encode::FaluOp, reg: u16) -> bool {
+fn falu_uses_reg(op: &selinstr::encode::FaluOp, reg: u32) -> bool {
     use selinstr::encode::FaluOp::*;
     match *op {
         Add { rn, rx, ry } | Sub { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
@@ -5637,7 +5637,7 @@ fn outgoing_push_reserve(has_calls: bool, outgoing_stack_args: u32) -> i32 {
 
 fn build_prologue(
     frame_size: u32,
-    callee_saved: &[u16],
+    callee_saved: &[u32],
     has_calls: bool,
     outgoing_stack_args: u32,
 ) -> Vec<MachInstr> {
@@ -5645,7 +5645,7 @@ fn build_prologue(
     debug_assert!(
         callee_saved
             .iter()
-            .all(|r| target::CALLER_SAVED.iter().all(|c| (*c as u16) != *r)),
+            .all(|r| target::CALLER_SAVED.iter().all(|c| (*c as u32) != *r)),
         "callee-saved register overlaps with caller-saved set"
     );
     if frame_size == 0 && extra == 0 && callee_saved.is_empty() {
@@ -5697,7 +5697,7 @@ fn build_prologue(
 
 fn build_epilogue(
     frame_size: u32,
-    callee_saved: &[u16],
+    callee_saved: &[u32],
     has_calls: bool,
     outgoing_stack_args: u32,
 ) -> Vec<MachInstr> {
@@ -6058,7 +6058,7 @@ fn emit_adjusted_access(
     out: &mut Vec<MachInstr>,
     compute: Option<selinstr::encode::ComputeOp>,
     access: selinstr::encode::MemAccess,
-    dreg: u16,
+    dreg: u32,
     new_offset: i32,
     cond: u8,
     reloc: Option<Reloc>,
@@ -6235,7 +6235,7 @@ fn eliminate_fallthrough_frame_reload(
         // basic-block boundary nothing spilled across one: `R3 = 0x1F`
         // landed between the copy and the load it replaced and went to
         // ___div32. as the divisor.
-        let busy = |range: std::ops::Range<usize>, reg: u16| {
+        let busy = |range: std::ops::Range<usize>, reg: u32| {
             instrs[range].iter().any(|mi| {
                 dest_regs(&mi.instr).contains(&reg) || source_regs(&mi.instr).contains(&reg)
             })
@@ -6345,7 +6345,7 @@ fn eliminate_fallthrough_frame_reload(
     instrs.to_vec()
 }
 
-fn frame_store(instr: &Instruction) -> Option<(u16, i8)> {
+fn frame_store(instr: &Instruction) -> Option<(u32, i8)> {
     match *instr {
         Instruction::ComputeLoadStore {
             compute: None,
@@ -6365,7 +6365,7 @@ fn frame_store(instr: &Instruction) -> Option<(u16, i8)> {
     }
 }
 
-fn frame_load(instr: &Instruction) -> Option<(u16, i8)> {
+fn frame_load(instr: &Instruction) -> Option<(u32, i8)> {
     match *instr {
         Instruction::ComputeLoadStore {
             compute: None,
@@ -6397,7 +6397,7 @@ fn frame_load_count(instrs: &[MachInstr], slot: i8) -> usize {
         .count()
 }
 
-fn rewrite_frame_load_dreg(mi: &MachInstr, new_dreg: u16) -> MachInstr {
+fn rewrite_frame_load_dreg(mi: &MachInstr, new_dreg: u32) -> MachInstr {
     match mi.instr {
         Instruction::ComputeLoadStore {
             compute,
@@ -6419,7 +6419,7 @@ fn rewrite_frame_load_dreg(mi: &MachInstr, new_dreg: u16) -> MachInstr {
     }
 }
 
-fn swap_sources(mi: &MachInstr, a: u16, b: u16) -> Option<MachInstr> {
+fn swap_sources(mi: &MachInstr, a: u32, b: u32) -> Option<MachInstr> {
     let new_instr = match mi.instr {
         Instruction::Compute { cond, compute } => Instruction::Compute {
             cond,
@@ -6459,11 +6459,11 @@ fn swap_sources(mi: &MachInstr, a: u16, b: u16) -> Option<MachInstr> {
 
 fn swap_compute_sources_raw(
     op: &selinstr::encode::ComputeOp,
-    a: u16,
-    b: u16,
+    a: u32,
+    b: u32,
 ) -> selinstr::encode::ComputeOp {
     use selinstr::encode::{AluOp, ComputeOp, FaluOp, MulOp, ShiftOp};
-    let r = |reg: u16| swap_reg(reg, a, b);
+    let r = |reg: u32| swap_reg(reg, a, b);
     match *op {
         ComputeOp::Alu(ref alu) => ComputeOp::Alu(match *alu {
             AluOp::Add { rn, rx, ry } => AluOp::Add {
@@ -6574,20 +6574,20 @@ fn swap_compute_sources_raw(
 /// source has to come back exchanged, or there is no swap to return.
 fn swap_compute_sources(
     op: &selinstr::encode::ComputeOp,
-    a: u16,
-    b: u16,
+    a: u32,
+    b: u32,
 ) -> Option<selinstr::encode::ComputeOp> {
     let swapped = swap_compute_sources_raw(op, a, b);
-    let want: std::collections::BTreeSet<u16> = crate::regalloc::compute_uses(op)
+    let want: std::collections::BTreeSet<u32> = crate::regalloc::compute_uses(op)
         .into_iter()
         .map(|r| swap_reg(r, a, b))
         .collect();
-    let got: std::collections::BTreeSet<u16> =
+    let got: std::collections::BTreeSet<u32> =
         crate::regalloc::compute_uses(&swapped).into_iter().collect();
     (want == got).then_some(swapped)
 }
 
-fn swap_reg(reg: u16, a: u16, b: u16) -> u16 {
+fn swap_reg(reg: u32, a: u32, b: u32) -> u32 {
     if reg == a {
         b
     } else if reg == b {
@@ -6670,16 +6670,16 @@ fn is_control_boundary(instr: &Instruction) -> bool {
 /// `eliminate_fallthrough_frame_reload` could not see that `F3 = FLOAT
 /// R1` had overwritten the `i` it was about to read back out of R3, and
 /// deleted the spill that was keeping it.
-fn dest_regs(instr: &Instruction) -> Vec<u16> {
+fn dest_regs(instr: &Instruction) -> Vec<u32> {
     crate::regalloc::instr_defs(instr)
 }
 
 /// The registers a compute op writes; see [`dest_regs`].
-fn compute_dest_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u16>) {
+fn compute_dest_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u32>) {
     regs.extend(crate::regalloc::compute_defs(op));
 }
 
-fn pass_instr(dst: u16, src: u16) -> MachInstr {
+fn pass_instr(dst: u32, src: u32) -> MachInstr {
     MachInstr {
         instr: Instruction::Compute {
             cond: target::COND_TRUE,
@@ -6766,7 +6766,7 @@ fn try_fuse_multifunction(a: &Instruction, b: &Instruction) -> Option<Instructio
     let mut c_src = Vec::new();
     compute_source_regs(&compute, &mut c_src);
     let (m_wr, m_rd) = mf_mem_data_regs(mem);
-    let disjoint = |x: &[u16], y: &[u16]| x.iter().all(|r| !y.contains(r));
+    let disjoint = |x: &[u32], y: &[u32]| x.iter().all(|r| !y.contains(r));
     if !(disjoint(&c_dst, &m_wr) && disjoint(&c_dst, &m_rd) && disjoint(&m_wr, &c_src)) {
         return None;
     }
@@ -6848,7 +6848,7 @@ fn mf_is_fusable_mem(instr: &Instruction) -> bool {
 /// Data registers (R0-R15) a memory move writes / reads. DAG I/M registers
 /// live in a separate file and never alias an ALU compute's operands, so they
 /// are excluded from the hazard sets.
-fn mf_mem_data_regs(instr: &Instruction) -> (Vec<u16>, Vec<u16>) {
+fn mf_mem_data_regs(instr: &Instruction) -> (Vec<u32>, Vec<u32>) {
     match *instr {
         Instruction::UregDagMove { write, ureg, .. } if ureg < 0x10 => {
             if write {
@@ -6919,7 +6919,7 @@ fn eliminate_dead_adjacent_load_imms(
 fn reg_dead_after(
     instrs: &[MachInstr],
     start: usize,
-    reg: u16,
+    reg: u32,
     branch_targets: &std::collections::HashSet<usize>,
 ) -> bool {
     for (idx, mi) in instrs.iter().enumerate().skip(start) {
@@ -7198,7 +7198,7 @@ fn eliminate_dead_copies(
 }
 
 fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
-    let mut use_count: HashMap<u16, u32> = HashMap::new();
+    let mut use_count: HashMap<u32, u32> = HashMap::new();
     for mi in instrs {
         for reg in source_regs(&mi.instr) {
             *use_count.entry(reg).or_insert(0) += 1;
@@ -7216,7 +7216,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
 
     let mut removed = Vec::new();
     let mut result = Vec::with_capacity(instrs.len());
-    let mut skip_next_remap: Option<(u16, u16)> = None;
+    let mut skip_next_remap: Option<(u32, u32)> = None;
     let mut i = 0;
 
     while i < instrs.len() {
@@ -7297,7 +7297,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
             }
 
             let src_count = use_count.get(&src).copied().unwrap_or(0);
-            let dst_is_return_reg = dst == target::RETURN_REG as u16;
+            let dst_is_return_reg = dst == target::RETURN_REG as u32;
             if dst != src
                 && src_count == 1
                 && !result.is_empty()
@@ -7348,7 +7348,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
     result
 }
 
-fn rewrite_dest(mi: &MachInstr, old_dst: u16, new_dst: u16) -> Option<MachInstr> {
+fn rewrite_dest(mi: &MachInstr, old_dst: u32, new_dst: u32) -> Option<MachInstr> {
     use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
     let new_instr = match mi.instr {
         Instruction::Compute { cond, compute } => {
@@ -7448,7 +7448,7 @@ fn rewrite_dest(mi: &MachInstr, old_dst: u16, new_dst: u16) -> Option<MachInstr>
     })
 }
 
-fn is_pass_copy(instr: &Instruction) -> Option<(u16, u16)> {
+fn is_pass_copy(instr: &Instruction) -> Option<(u32, u32)> {
     match *instr {
         Instruction::Compute {
             compute: selinstr::encode::ComputeOp::Alu(selinstr::encode::AluOp::Pass { rn, rx }),
@@ -7458,7 +7458,7 @@ fn is_pass_copy(instr: &Instruction) -> Option<(u16, u16)> {
     }
 }
 
-fn source_regs(instr: &Instruction) -> Vec<u16> {
+fn source_regs(instr: &Instruction) -> Vec<u32> {
     let mut regs = Vec::new();
     match *instr {
         Instruction::Compute { compute, cond } => {
@@ -7599,20 +7599,20 @@ fn source_regs(instr: &Instruction) -> Vec<u16> {
             // the call site. The callee then dereferences whatever
             // garbage was in R4 and faults.
             for &r in target::ARG_REGS {
-                regs.push(r as u16);
+                regs.push(r as u32);
             }
-            regs.push(target::RETURN_REG as u16);
+            regs.push(target::RETURN_REG as u32);
         }
         Instruction::IndirectBranch { call: true, .. } => {
             for &r in target::ARG_REGS {
-                regs.push(r as u16);
+                regs.push(r as u32);
             }
-            regs.push(target::RETURN_REG as u16);
+            regs.push(target::RETURN_REG as u32);
         }
         Instruction::DoLoop {
             counter: selinstr::encode::LoopCounter::Ureg(ureg),
             ..
-        } => regs.push(ureg as u16),
+        } => regs.push(ureg as u32),
         _ => {}
     }
     regs
@@ -7622,7 +7622,7 @@ fn source_regs(instr: &Instruction) -> Vec<u16> {
 /// accounting, for the reason given on [`dest_regs`]: this list
 /// reported nothing for a float compute, so a pass could take a value a
 /// float instruction still reads for dead.
-fn compute_source_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u16>) {
+fn compute_source_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u32>) {
     regs.extend(crate::regalloc::compute_uses(op));
 }
 
@@ -7634,8 +7634,8 @@ fn compute_source_regs(op: &selinstr::encode::ComputeOp, regs: &mut Vec<u16>) {
 /// trap, found one shape at a time; comparing the rename against the
 /// allocator's account of what the instruction reads catches every
 /// shape, including a float compare.
-fn remap_sources_is_faithful(mi: &MachInstr, from: u16, to: u16) -> bool {
-    let want: Vec<u16> = source_regs(&mi.instr)
+fn remap_sources_is_faithful(mi: &MachInstr, from: u32, to: u32) -> bool {
+    let want: Vec<u32> = source_regs(&mi.instr)
         .into_iter()
         .map(|r| if r == from { to } else { r })
         .collect();
@@ -7648,7 +7648,7 @@ fn remap_sources_is_faithful(mi: &MachInstr, from: u16, to: u16) -> bool {
         && !got.contains(&from)
 }
 
-fn remap_sources(mi: &MachInstr, from: u16, to: u16) -> MachInstr {
+fn remap_sources(mi: &MachInstr, from: u32, to: u32) -> MachInstr {
     let new_instr = match mi.instr {
         Instruction::Compute { cond, compute } => Instruction::Compute {
             cond,
@@ -7716,11 +7716,11 @@ fn remap_sources(mi: &MachInstr, from: u16, to: u16) -> MachInstr {
 
 fn remap_compute_sources(
     op: &selinstr::encode::ComputeOp,
-    from: u16,
-    to: u16,
+    from: u32,
+    to: u32,
 ) -> selinstr::encode::ComputeOp {
     use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
-    let r = |reg: u16| if reg == from { to } else { reg };
+    let r = |reg: u32| if reg == from { to } else { reg };
     match *op {
         ComputeOp::Alu(ref a) => ComputeOp::Alu(match *a {
             AluOp::Add { rn, rx, ry } => AluOp::Add {
@@ -8208,7 +8208,7 @@ mod tests {
         ];
         let mut label_map = HashMap::new();
         let out = eliminate_dead_copies(&instrs, &mut label_map);
-        let pass_pairs: Vec<(u16, u16)> = out
+        let pass_pairs: Vec<(u32, u32)> = out
             .iter()
             .filter_map(|mi| is_pass_copy(&mi.instr))
             .collect();
