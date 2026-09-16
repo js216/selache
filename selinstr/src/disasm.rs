@@ -947,12 +947,21 @@ fn decode_type6a(word: u64) -> String {
     let rn = bits(word, 7, 4);
     let rx = bits(word, 3, 0);
 
-    let shift_type = (shift_op >> 4) & 0x7;
     let shift_len = len_field * 4;
 
-    let shift_str = match shift_type {
-        1 => format!("R{rn}=FEXT R{rx} BY 0x{shift_pos:X}:0x{shift_len:X}"),
-        _ => format!("R{rn}=SHIFT(0x{shift_op:02X}) R{rx} BY 0x{shift_pos:X}:0x{shift_len:X}"),
+    // Same four-bit variant field as Type 6b.
+    let shift_str = if (0x10..=0x1F).contains(&shift_op) && !(shift_op & 0x08 != 0 && shift_op & 1 == 0)
+    {
+        let name = if shift_op & 1 != 0 { "FDEP" } else { "FEXT" };
+        let se = if shift_op & 2 != 0 { " (SE)" } else { "" };
+        let lhs = if shift_op & 0x08 != 0 {
+            format!("R{rn}=R{rn} OR ")
+        } else {
+            format!("R{rn}=")
+        };
+        format!("{lhs}{name} R{rx} BY 0x{shift_pos:X}:0x{shift_len:X}{se}")
+    } else {
+        format!("R{rn}=SHIFT(0x{shift_op:02X}) R{rx} BY 0x{shift_pos:X}:0x{shift_len:X}")
     };
 
     let mem = "DM";
@@ -979,57 +988,58 @@ fn decode_type6b(word: u64) -> String {
     let rn = bits(word, 7, 4);
     let rx = bits(word, 3, 0);
     let imm8 = bits(word, 15, 8) as u8;
-    let op_field = bits(word, 23, 16);
-    let shift_type = (op_field >> 4) & 0xF;
-    let sub_op = op_field & 3;
+    let op_field = bits(word, 23, 16) as u8;
 
-    match shift_type {
-        0 => {
-            // LSHIFT/ASHIFT with immediate
-            let imm = imm8 as i8;
-            if imm < 0 {
-                format!("R{rn}=LSHIFT R{rx} BY -0x{:X}", -(imm as i32))
-            } else {
-                format!("R{rn}=LSHIFT R{rx} BY 0x{imm:X}")
-            }
+    // The variant is four bits wide, not two: bit 3 is the `Rn OR`
+    // prefix, bit 1 the sign-extending form, bit 0 picks ASHIFT over
+    // LSHIFT and FDEP over FEXT.  Reading only two bits printed every
+    // OR-prefixed instruction as its plain form and every immediate
+    // ASHIFT as an LSHIFT.  See `imm_shift_op_field` in `encode`.
+    let or_prefix = op_field & 0x08 != 0;
+    let pfx = |rn: u32| {
+        if or_prefix {
+            format!("R{rn}=R{rn} OR ")
+        } else {
+            format!("R{rn}=")
         }
-        1 => {
-            // FEXT/FDEP with immediate bit position
-            // Position is in bits[13:8] (low 6 bits of imm8)
-            // Length is split across bits[31:27] (high 5) and bits[15:14] (low 2)
+    };
+
+    match op_field {
+        0x30..=0x33 => match op_field & 3 {
+            0 => format!("R{rn}=BSET R{rx} BY 0x{imm8:X}"),
+            1 => format!("R{rn}=BCLR R{rx} BY 0x{imm8:X}"),
+            2 => format!("R{rn}=BTGL R{rx} BY 0x{imm8:X}"),
+            _ => format!("BTST R{rx} BY 0x{imm8:X}"),
+        },
+        0x10..=0x1F => {
+            // Position is the low 6 bits of the immediate; the length
+            // is split across bits[31:27] and bits[15:14].
             let pos = imm8 & 0x3F;
-            let len_hi = bits(word, 31, 27);
-            let len_lo = (imm8 >> 6) & 3;
-            let len = (len_hi << 2) | (len_lo as u32);
-            // sub_op encoding:
-            //   0 = FEXT (plain)
-            //   1 = FDEP with OR prefix
-            //   2 = FEXT with OR prefix
-            //   3 = FDEP (plain)
-            match sub_op {
-                0 => format!("R{rn}=FEXT R{rx} BY 0x{pos:X}:0x{len:X}"),
-                1 => format!("R{rn}=R{rn} OR FDEP R{rx} BY 0x{pos:X}:0x{len:X}"),
-                2 => format!("R{rn}=R{rn} OR FEXT R{rx} BY 0x{pos:X}:0x{len:X}"),
-                3 => format!("R{rn}=FDEP R{rx} BY 0x{pos:X}:0x{len:X}"),
-                _ => unreachable!(),
+            let len = (bits(word, 31, 27) << 2) | ((imm8 >> 6) & 3) as u32;
+            let name = if op_field & 1 != 0 { "FDEP" } else { "FEXT" };
+            let se = if op_field & 2 != 0 { " (SE)" } else { "" };
+            // easm21k refuses `Rn = Rn OR FEXT`, so an OR prefix on the
+            // extract form is not an instruction; say so rather than
+            // print a spelling that will not reassemble.
+            if or_prefix && op_field & 1 == 0 {
+                return format!("SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{pos:X}:0x{len:X}");
             }
-        }
-        3 => {
-            // BIT ops: BSET/BCLR/BTGL/BTST
-            match sub_op {
-                0 => format!("R{rn}=BSET R{rx} BY 0x{imm8:X}"),
-                1 => format!("R{rn}=BCLR R{rx} BY 0x{imm8:X}"),
-                2 => format!("R{rn}=BTGL R{rx} BY 0x{imm8:X}"),
-                3 => format!("BTST R{rx} BY 0x{imm8:X}"),
-                _ => unreachable!(),
-            }
+            format!("{}{name} R{rx} BY 0x{pos:X}:0x{len:X}{se}", pfx(rn))
         }
         _ => {
+            // easm21k refuses `Rn = Rn OR ROT`, so only LSHIFT and
+            // ASHIFT have an OR form here.
+            let name = match (op_field & 0x7, or_prefix) {
+                (0, _) => "LSHIFT",
+                (1, _) => "ASHIFT",
+                (2, false) => "ROT",
+                _ => return format!("SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{imm8:X}"),
+            };
             let imm = imm8 as i8;
             if imm < 0 {
-                format!("R{rn}=ASHIFT R{rx} BY -0x{:X}", -(imm as i32))
+                format!("{}{name} R{rx} BY -0x{:X}", pfx(rn), -(imm as i32))
             } else {
-                format!("R{rn}=ASHIFT R{rx} BY 0x{imm:X}")
+                format!("{}{name} R{rx} BY 0x{imm:X}", pfx(rn))
             }
         }
     }

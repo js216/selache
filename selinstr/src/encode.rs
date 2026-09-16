@@ -526,7 +526,8 @@ pub enum Instruction {
     ImmShift {
         /// Shift type: 0=LSHIFT, 1=FEXT/FDEP, 2=ASHIFT, 3=BSET/BCLR/BTGL/BTST
         shift_type: u8,
-        /// Sub-operation code
+        /// Sub-operation code: the low four bits of the op field,
+        /// so bit 3 is the `Rn OR` prefix
         sub_op: u8,
         /// 8-bit immediate (signed for LSHIFT/ASHIFT; pos|len_lo for FEXT/FDEP)
         imm: u8,
@@ -543,7 +544,8 @@ pub enum Instruction {
     ImmShiftMem {
         /// Shift type (1=FEXT/FDEP)
         shift_type: u8,
-        /// Sub-operation code (0=FEXT, 1=OR FDEP, 2=OR FEXT, 3=FDEP)
+        /// Sub-operation code (0=FEXT, 1=FDEP, 2=FEXT SE, 3=FDEP SE,
+        /// 9=OR FDEP, 11=OR FDEP SE); there is no OR FEXT
         sub_op: u8,
         /// 8-bit immediate (pos[5:0] | len_lo[1:0]<<6)
         imm: u8,
@@ -810,7 +812,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             dreg,
             cond,
         } => {
-            let op_field = ((shift_type as u64 & 0x7) << 4) | (sub_op as u64 & 3);
+            let op_field = imm_shift_op_field(shift_type, sub_op);
             let d = if write { 1u64 } else { 0 };
             Ok((0b100u64 << 45)
                 | ((i_reg as u64 & 0xF) << 41)
@@ -1826,6 +1828,27 @@ fn type15_ureg_code(ureg: u16) -> Option<u16> {
 // bits[3:0]   = Rx
 // ---------------------------------------------------------------------------
 
+/// Op field (bits 23:16) of an immediate shift.
+///
+/// Measured against easm21k 3.1.0, which assembles `LSHIFT` to 0x00,
+/// `ASHIFT` to 0x01, `FEXT` to 0x10, `FDEP` to 0x11, the `(SE)` forms
+/// to 0x12/0x13, `ROT` to 0x02, `Rn = Rn OR LSHIFT` to 0x08, `OR
+/// ASHIFT` to 0x09 and `OR FDEP` to 0x19/0x1B; it refuses `OR ROT` and
+/// `OR FEXT`.  So the variant occupies all four low bits
+/// -- bit 3 is the `Rn OR` prefix, bit 1 the sign-extending form, bit
+/// 0 picks ASHIFT over LSHIFT and FDEP over FEXT -- and masking it to
+/// two dropped every OR prefix.
+pub(crate) fn imm_shift_op_field(shift_type: u8, sub_op: u8) -> u64 {
+    let base: u8 = match shift_type {
+        0 => 0x00, // LSHIFT
+        1 => 0x10, // FEXT / FDEP
+        2 => 0x01, // ASHIFT: the same group as LSHIFT, not one of its own
+        4 => 0x02, // ROT, likewise
+        _ => 0x30, // BSET / BCLR / BTGL / BTST
+    };
+    (base | (sub_op & 0x0F)) as u64
+}
+
 fn encode_type6b(
     shift_type: u8,
     sub_op: u8,
@@ -1835,7 +1858,7 @@ fn encode_type6b(
     data_hi: u8,
     cond: u8,
 ) -> Result<u64, EncodeError> {
-    let op_field = ((shift_type as u64 & 0xF) << 4) | (sub_op as u64 & 3);
+    let op_field = imm_shift_op_field(shift_type, sub_op);
     let word = (0x02u64 << 40)
         | ((cond as u64 & 0x1F) << 33)
         | ((data_hi as u64 & 0x1F) << 27)
@@ -1854,6 +1877,70 @@ fn encode_type6b(
 mod tests {
     use super::*;
     use crate::disasm;
+
+    /// Every immediate shift spelling, with the word easm21k 3.1.0
+    /// assembles it to.  The op field is four bits wide, so masking it
+    /// to two dropped the `Rn OR` prefix from three instructions and
+    /// confused FDEP with its sign-extending form.
+    #[test]
+    fn immediate_shifts_encode_the_way_easm21k_does() {
+        // (shift_type, sub_op, imm, data_hi, expected op field)
+        let cases: &[(u8, u8, u8, u8, u64)] = &[
+            (0, 0x0, 5, 0x00, 0x00),    // LSHIFT Rx BY 5
+            (0, 0x0, 0xFB, 0x0F, 0x00), // LSHIFT Rx BY -5
+            (2, 0x0, 5, 0x00, 0x01),    // ASHIFT Rx BY 5
+            (2, 0x0, 0xFB, 0x0F, 0x01), // ASHIFT Rx BY -5
+            (0, 0x8, 5, 0x00, 0x08),    // Rn = Rn OR LSHIFT Rx BY 5
+            (2, 0x8, 5, 0x00, 0x09),    // Rn = Rn OR ASHIFT Rx BY 5
+            (1, 0x0, 0xC5, 0x02, 0x10), // FEXT Rx BY 5:11
+            (1, 0x1, 0xC5, 0x02, 0x11), // FDEP Rx BY 5:11
+            (1, 0x2, 0xC5, 0x02, 0x12), // FEXT Rx BY 5:11 (SE)
+            (1, 0x3, 0xC5, 0x02, 0x13), // FDEP Rx BY 5:11 (SE)
+            (1, 0x9, 0xC5, 0x02, 0x19), // Rn = Rn OR FDEP Rx BY 5:11
+            (1, 0xB, 0xC5, 0x02, 0x1B), // Rn = Rn OR FDEP Rx BY 5:11 (SE)
+            (3, 0x0, 5, 0x00, 0x30),    // BSET
+            (3, 0x1, 5, 0x00, 0x31),    // BCLR
+            (3, 0x2, 5, 0x00, 0x32),    // BTGL
+            (3, 0x3, 5, 0x00, 0x33),    // BTST
+        ];
+        for &(shift_type, sub_op, imm, data_hi, want) in cases {
+            let word = encode_word(&Instruction::ImmShift {
+                shift_type,
+                sub_op,
+                imm,
+                rn: 3,
+                rx: 4,
+                data_hi,
+                cond: 31,
+            })
+            .unwrap();
+            let got = (word >> 16) & 0xFF;
+            assert_eq!(
+                got, want,
+                "op field for shift_type={shift_type} sub_op={sub_op:#x}",
+            );
+        }
+    }
+
+    /// `Rn = Rn OR FEXT` is not an instruction -- easm21k refuses the
+    /// spelling -- and 0x12 is the sign-extending extract.
+    #[test]
+    fn a_sign_extending_extract_is_not_an_or_extract() {
+        let text = roundtrip(&Instruction::ImmShift {
+            shift_type: 1,
+            sub_op: 0x2,
+            imm: 0xC5,
+            rn: 12,
+            rx: 12,
+            data_hi: 0x02,
+            cond: 31,
+        })
+        .to_uppercase();
+        assert!(
+            text.contains("FEXT") && text.contains("(SE)") && !text.contains("OR "),
+            "0x12 disassembled as `{text}`",
+        );
+    }
 
     /// Encode, then disassemble, return the text.
     fn roundtrip(instr: &Instruction) -> String {

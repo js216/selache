@@ -3303,13 +3303,15 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
     // Check for LSHIFT, ASHIFT, BSET, BCLR, BTGL with BY
     // Also handle OR LSHIFT / OR ASHIFT immediate forms
     let (shift_type, sub_op, keyword) = if text.contains("OR LSHIFT") && text.contains(" BY ") {
-        (0u8, 4u8, "LSHIFT") // sub_op=4 for OR LSHIFT
+        (0u8, 8u8, "LSHIFT") // the OR prefix is bit 3 of the op field
     } else if text.contains("OR ASHIFT") && text.contains(" BY ") {
-        (2u8, 4u8, "ASHIFT") // sub_op=4 for OR ASHIFT
+        (2u8, 8u8, "ASHIFT") // the OR prefix is bit 3 of the op field
     } else if text.contains("LSHIFT") && text.contains(" BY ") {
         (0u8, 0u8, "LSHIFT")
     } else if text.contains("ASHIFT") && text.contains(" BY ") {
         (2u8, 0u8, "ASHIFT")
+    } else if text.contains("ROT") && text.contains(" BY ") {
+        (4u8, 0u8, "ROT")
     } else if text.contains("BSET") && text.contains(" BY ") {
         (3u8, 0u8, "BSET")
     } else if text.contains("BCLR") && text.contains(" BY ") {
@@ -3351,13 +3353,18 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
 
     // Try to parse as immediate
     if let Some(imm_val) = parse_signed_number(by_trimmed) {
+        // The shift count is a 12-bit signed field split across
+        // bits[30:27] and bits[15:8]; easm21k fills the high nibble
+        // with the sign, so a right shift written `BY -5` assembles to
+        // 0x0F:0xFB and not 0x00:0xFB.
+        let data_hi = if imm_val < 0 { 0x0F } else { 0x00 };
         return Ok(Some(Instruction::ImmShift {
             shift_type,
             sub_op,
             imm: imm_val as u8,
             rn,
             rx,
-            data_hi: 0,
+            data_hi,
             cond: 31,
         }));
     }
@@ -3385,14 +3392,20 @@ fn try_parse_imm_fext_fields(text: &str, line: u32) -> Result<Option<ImmFextFiel
     let dst = text[..eq].trim();
     let rhs = text[eq + 1..].trim();
 
+    // Bit 0 picks FDEP over FEXT, bit 1 the (SE) form, bit 3 the `Rn
+    // OR` prefix; easm21k refuses `Rn = Rn OR FEXT`, so that
+    // combination is not an instruction.
     let (keyword, sub_op) = if rhs.contains("OR FEXT") {
-        ("FEXT", 2u8)
+        return Err(Error::Parse {
+            line,
+            msg: "no OR FEXT instruction; `Rn = FEXT Rx BY pos:len (SE)` is opcode 0x12".into(),
+        });
     } else if rhs.contains("OR FDEP") {
-        ("FDEP", 1u8)
+        ("FDEP", 0x9u8)
     } else if rhs.contains("FEXT") {
-        ("FEXT", 0u8)
+        ("FEXT", 0x0u8)
     } else if rhs.contains("FDEP") {
-        ("FDEP", 3u8)
+        ("FDEP", 0x1u8)
     } else {
         return Ok(None);
     };
@@ -3436,8 +3449,8 @@ fn try_parse_imm_fext_fields(text: &str, line: u32) -> Result<Option<ImmFextFiel
         Some(v) => v as u8,
         None => return Ok(None),
     };
-    // (SE) forces sub_op=2 (sign-extending FEXT)
-    let sub_op = if se_suffix { 2 } else { sub_op };
+    // (SE) sets the sign-extending bit; it does not replace the code.
+    let sub_op = if se_suffix { sub_op | 0x2 } else { sub_op };
 
     let imm = (pos & 0x3F) | ((len & 0x3) << 6);
     let len_hi = (len >> 2) & 0x1F;
