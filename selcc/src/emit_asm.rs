@@ -9391,6 +9391,37 @@ mod tests {
     }
 
     #[test]
+    fn a_member_of_a_volatile_struct_is_volatile() {
+        // C99 6.5.2.3 p3: a member of a qualified struct has the
+        // so-qualified type.  Without that `vs.a` typed as plain `int`,
+        // a discarded read of it was not a volatile access and dead
+        // code elimination took it -- cc21k emits the load for all four
+        // of these.
+        let src = "struct S { int a; char c[4]; };\n\
+                   volatile struct S vs;\n\
+                   volatile int vi;\n\
+                   volatile int varr[4];\n\
+                   void f1(void){ (void)vs.a; }\n\
+                   void f2(void){ (void)vi; }\n\
+                   void f3(void){ (void)varr[2]; }\n\
+                   void f4(void){ (void)vs.c[1]; }";
+        let asm = crate::compile_to_asm(src, "vq.c", &Default::default()).unwrap();
+        for f in ["f1", "f2", "f3", "f4"] {
+            let body: String = asm
+                .lines()
+                .skip_while(|l| !l.starts_with(&format!("{f}.:")))
+                .take_while(|l| !l.contains("JUMP (M14"))
+                .filter(|l| !l.contains("DM (M7,I6)"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                body.contains("=DM ("),
+                "the discarded volatile read in {f} was elided:\n{body}",
+            );
+        }
+    }
+
+    #[test]
     fn a_vla_row_is_strided_by_the_inner_dimension() {
         // `int a[n][m]` was refused outright: the parser folded the two
         // run-time bounds into one product, so `m` was gone and the

@@ -2341,6 +2341,24 @@ fn lower_discarded_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<()> {
 /// one (`(void)x`), a parenthesised/comma chain, and the lvalue reads
 /// themselves.  Assignments are excluded -- the store is already a side effect
 /// that survives on its own.
+/// C99 6.5.2.3 p3: a member of a qualified struct or union has the
+/// so-qualified version of its own type.
+///
+/// Without this `vs.a` on a `volatile struct` came back as plain `int`,
+/// so a discarded read of it was not recognised as a volatile access
+/// and dead-code elimination took it -- cc21k emits the load.
+fn qualify_member_from_base(base: &Type, member: Type, ctx: &LowerCtx) -> Type {
+    let resolved = resolve_type_chain(base, ctx);
+    let mut out = member;
+    if resolved.is_volatile() && !out.is_volatile() {
+        out = Type::Volatile(Box::new(out));
+    }
+    if resolved.is_const() && !out.is_const() {
+        out = Type::Const(Box::new(out));
+    }
+    out
+}
+
 fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
     match expr {
         Expr::Cast(_, inner) => discarded_expr_reads_volatile(inner, ctx),
@@ -4284,20 +4302,30 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             // See Deref above for why typedef resolution is required.
             let resolved = resolve_type_chain(&base_ty, ctx);
             match resolved.unqualified() {
-                Type::Pointer(elem) | Type::Array(elem, _) => Some(*elem.clone()),
+                // An element of a qualified *array* carries the array's
+                // qualifier -- `vs.c[1]` on a volatile struct is a
+                // volatile char.  A qualified *pointer* is a different
+                // thing: `int *volatile p` says the pointer is
+                // volatile, not what it points at, so only the array
+                // case propagates.
+                Type::Array(elem, _) => {
+                    Some(qualify_member_from_base(&resolved, *elem.clone(), ctx))
+                }
+                Type::Pointer(elem) => Some(*elem.clone()),
                 _ => None,
             }
         }
         Expr::Member(base, field) => {
             let base_ty = expr_type(base, ctx)?;
             let fields = resolve_struct_fields(&base_ty, ctx)?;
-            if is_union_type(&base_ty) {
-                union_field_type(fields, field, ctx)
+            let fty = if is_union_type(&base_ty) {
+                union_field_type(fields, field, ctx)?
             } else {
                 let (_, fty) =
                     struct_field_offset(fields, field, aggregate_pack(&base_ty, ctx), ctx)?;
-                Some(fty)
-            }
+                fty
+            };
+            Some(qualify_member_from_base(&base_ty, fty, ctx))
         }
         Expr::Arrow(base, field) => {
             let base_ty = expr_type(base, ctx)?;
