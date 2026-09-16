@@ -38,7 +38,7 @@ fn run(args: &[String]) -> error::Result<()> {
     let mut w = BufWriter::new(file);
 
     match opts.format {
-        OutputFormat::StripHex => srec::write_binary(&records, &mut w)?,
+        OutputFormat::StripHex => srec::write_striphex(&records, &mut w)?,
         OutputFormat::S1 => srec::write_s1(&records, &mut w)?,
         OutputFormat::S2 => srec::write_s2(&records, &mut w)?,
         OutputFormat::S3 => srec::write_s3(&records, &mut w)?,

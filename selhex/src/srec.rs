@@ -72,7 +72,8 @@ pub fn write_s3(records: &[DataRecord], w: &mut dyn Write) -> Result<()> {
 }
 
 fn write_srec(records: &[DataRecord], w: &mut dyn Write, width: AddrWidth) -> Result<()> {
-    write_header(w)?;
+    // No S0 header: hexutil does not write one, and the point of this
+    // output is to be the file hexutil would have produced.
 
     let mut addr_buf = [0u8; 4];
     for record in records {
@@ -90,11 +91,6 @@ fn write_srec(records: &[DataRecord], w: &mut dyn Write, width: AddrWidth) -> Re
     Ok(())
 }
 
-/// Write an S0 header record.
-fn write_header(w: &mut dyn Write) -> Result<()> {
-    write_line(w, b"S0", &[0x00, 0x00], &[])?;
-    Ok(())
-}
 
 /// Write a single S-record line: TTLLAAAA[DD...]CC
 fn write_line(
@@ -130,26 +126,23 @@ fn write_line(
 /// Write raw binary data (StripHex mode).
 ///
 /// Records are sorted by address. Gaps between records are filled with 0xFF.
-pub fn write_binary(records: &[DataRecord], w: &mut dyn Write) -> Result<()> {
-    if records.is_empty() {
-        return Ok(());
-    }
-
-    let mut sorted: Vec<&DataRecord> = records.iter().collect();
-    sorted.sort_by_key(|r| r.address);
-
-    let mut current_addr = sorted[0].address;
-    let fill_byte = [0xFFu8];
-
-    for record in &sorted {
-        if record.address > current_addr {
-            let gap = (record.address - current_addr) as usize;
-            for _ in 0..gap {
-                w.write_all(&fill_byte)?;
-            }
+pub fn write_striphex(records: &[DataRecord], w: &mut dyn Write) -> Result<()> {
+    // hexutil's `-striphex` strips the Intel HEX framing and leaves the
+    // data as hex digits, one line per data record, in the order the
+    // records arrive: no address sorting, no gap filling, and nothing
+    // at all for the EOF and extended-address records.  Measured
+    // against hexutil 3.1.0 on a 450-record image.
+    for record in records {
+        let mut line = String::with_capacity(record.data.len() * 2 + 1);
+        for byte in &record.data {
+            line.push_str(&format!("{byte:02X}"));
         }
-        w.write_all(&record.data)?;
-        current_addr = record.address + record.data.len() as u32;
+        line.push('\n');
+        w.write_all(line.as_bytes())?;
+    }
+    if !records.is_empty() {
+        // hexutil closes the file with a blank line.
+        w.write_all(b"\n")?;
     }
 
     Ok(())
@@ -174,14 +167,12 @@ mod tests {
         let output = String::from_utf8(buf).unwrap();
         let lines: Vec<&str> = output.lines().collect();
 
-        assert!(lines[0].starts_with("S0"));
-        assert!(lines[1].starts_with("S3"));
-        assert!(lines[2].starts_with("S7"));
+        assert!(lines[0].starts_with("S3"));
+        assert!(lines[1].starts_with("S7"));
 
         // byte_count=09, addr=00010000, data=DEADBEEF
         // sum = 09+00+01+00+00+DE+AD+BE+EF = 0x342, low=0x42, cksum=0xBD
-        assert_eq!(&lines[1][..2], "S3");
-        assert!(lines[1].starts_with("S30900010000DEADBEEFBD"));
+        assert!(lines[0].starts_with("S30900010000DEADBEEFBD"));
     }
 
     #[test]
@@ -192,13 +183,12 @@ mod tests {
         let output = String::from_utf8(buf).unwrap();
         let lines: Vec<&str> = output.lines().collect();
 
-        assert!(lines[0].starts_with("S0"));
-        assert!(lines[1].starts_with("S1"));
-        assert!(lines[2].starts_with("S9"));
+        assert!(lines[0].starts_with("S1"));
+        assert!(lines[1].starts_with("S9"));
 
         // byte_count=05, addr=0100, data=AABB
         // sum = 05+01+00+AA+BB = 0x16B, low=0x6B, cksum=0x94
-        assert!(lines[1].starts_with("S1050100AABB94"));
+        assert!(lines[0].starts_with("S1050100AABB94"));
     }
 
     #[test]
@@ -209,25 +199,27 @@ mod tests {
         let output = String::from_utf8(buf).unwrap();
         let lines: Vec<&str> = output.lines().collect();
 
-        assert!(lines[0].starts_with("S0"));
-        assert!(lines[1].starts_with("S2"));
-        assert!(lines[2].starts_with("S8"));
+        assert!(lines[0].starts_with("S2"));
+        assert!(lines[1].starts_with("S8"));
 
         // byte_count=05, addr=010203, data=FF
         // sum = 05+01+02+03+FF = 0x10A, low=0x0A, cksum=0xF5
-        assert!(lines[1].starts_with("S205010203FFF5"));
+        assert!(lines[0].starts_with("S205010203FFF5"));
     }
 
     #[test]
-    fn test_s0_header_checksum() {
+    fn no_s0_header_record() {
+        // hexutil 3.1.0 writes none, and an extra one made every file
+        // this produces differ from the file it is meant to be.
         let records = vec![make_record(0, &[0x42])];
         let mut buf = Vec::new();
         write_s3(&records, &mut buf).unwrap();
         let output = String::from_utf8(buf).unwrap();
-        let s0 = output.lines().next().unwrap();
 
-        // byte_count=03, addr=0000, sum=03, cksum=FC
-        assert_eq!(s0, "S0030000FC");
+        assert!(
+            !output.contains("S0"),
+            "unexpected S0 header record:\n{output}",
+        );
     }
 
     #[test]
@@ -243,26 +235,30 @@ mod tests {
     }
 
     #[test]
-    fn test_binary_simple() {
+    fn striphex_is_hex_digits_not_a_binary_image() {
+        // `-striphex` strips the record framing and leaves the data as
+        // hex; it does not decode it.  hexutil closes with a blank line.
         let records = vec![make_record(0, &[0xAA, 0xBB, 0xCC])];
         let mut buf = Vec::new();
-        write_binary(&records, &mut buf).unwrap();
-        assert_eq!(buf, vec![0xAA, 0xBB, 0xCC]);
+        write_striphex(&records, &mut buf).unwrap();
+        assert_eq!(String::from_utf8(buf).unwrap(), "AABBCC\n\n");
     }
 
     #[test]
-    fn test_binary_with_gap() {
-        let records = vec![make_record(0, &[0xAA]), make_record(3, &[0xBB])];
+    fn striphex_keeps_record_order_and_fills_no_gap() {
+        // One line per record, in the order they arrive: hexutil
+        // neither sorts by address nor pads the space between.
+        let records = vec![make_record(3, &[0xBB]), make_record(0, &[0xAA])];
         let mut buf = Vec::new();
-        write_binary(&records, &mut buf).unwrap();
-        assert_eq!(buf, vec![0xAA, 0xFF, 0xFF, 0xBB]);
+        write_striphex(&records, &mut buf).unwrap();
+        assert_eq!(String::from_utf8(buf).unwrap(), "BB\nAA\n\n");
     }
 
     #[test]
-    fn test_binary_empty() {
+    fn striphex_empty() {
         let records: Vec<DataRecord> = vec![];
         let mut buf = Vec::new();
-        write_binary(&records, &mut buf).unwrap();
+        write_striphex(&records, &mut buf).unwrap();
         assert!(buf.is_empty());
     }
 
