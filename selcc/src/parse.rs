@@ -2,7 +2,7 @@
 // parse.rs --- Recursive-descent C parser with Pratt expression parsing
 // Copyright (c) 2026 Jakob Kastelic
 
-use crate::ast::{BinaryOp, Expr, Function, GlobalDecl, SizeofArg, Stmt, TranslationUnit, UnaryOp};
+use crate::ast::{BinaryOp, Expr, Function, GlobalDecl, SizeofArg, Stmt, TranslationUnit, UnaryOp, VlaDims};
 use crate::error::Error;
 use crate::lex::Lexer;
 use crate::token::Token;
@@ -1807,7 +1807,7 @@ impl<'a> Parser<'a> {
     /// dimension first: `int m[2][3]` -> `Array(Array(Int, Some(3)), Some(2))`.
     /// Returns `(type, vla_dim_expr)` where `vla_dim_expr` is `Some` when
     /// the outermost dimension is a runtime expression (VLA).
-    fn parse_array_dimensions(&mut self, base: Type) -> Result<(Type, Option<Expr>), Error> {
+    fn parse_array_dimensions(&mut self, base: Type) -> Result<(Type, Option<VlaDims>), Error> {
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
         while self.current == Token::LBracket {
             self.advance()?;
@@ -1833,14 +1833,20 @@ impl<'a> Parser<'a> {
         // int m[2][3] -> dims = [Some(2), Some(3)]
         // Result: Array(Array(Int, Some(3)), Some(2))
         //
-        let vla_dim = dims
-            .iter()
-            .filter_map(|(_, expr)| expr.clone())
-            .reduce(|lhs, rhs| Expr::Binary {
-                op: BinaryOp::Mul,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            });
+        // Keep the dimensions as well as their product.  The product
+        // is the element count the allocation and `sizeof` want; the
+        // list is what indexing needs, because the stride of the row
+        // `a[i]` selects is the product of the dimensions after it.
+        let runtime: Vec<Expr> = dims.iter().filter_map(|(_, e)| e.clone()).collect();
+        let vla_dim = runtime.iter().cloned().reduce(|lhs, rhs| Expr::Binary {
+            op: BinaryOp::Mul,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        });
+        let vla_dim = vla_dim.map(|total| VlaDims {
+            total,
+            dims: runtime,
+        });
         let mut ty = base;
         for (size, _) in dims.into_iter().rev() {
             ty = self.array_of(ty, size)?;
@@ -3083,7 +3089,7 @@ impl<'a> Parser<'a> {
                             };
                             return Ok(Expr::Binary {
                                 op: BinaryOp::Mul,
-                                lhs: Box::new(dim),
+                                lhs: Box::new(dim.total),
                                 rhs: Box::new(Expr::IntLit(
                                     elem_size as i64,
                                     crate::token::IntSuffix::None,
@@ -4993,7 +4999,9 @@ mod tests {
                 assert_eq!(name, "a");
                 assert_eq!(*ty, Type::Array(Box::new(Type::Int), None));
                 assert!(vla_dim.is_some());
-                assert_eq!(vla_dim.as_ref().unwrap(), &Expr::Ident("n".into()));
+                let vd = vla_dim.as_ref().unwrap();
+                assert_eq!(vd.total, Expr::Ident("n".into()));
+                assert_eq!(vd.dims, vec![Expr::Ident("n".into())]);
             }
             other => panic!("expected VLA var decl, got {other:?}"),
         }

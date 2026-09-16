@@ -9391,6 +9391,36 @@ mod tests {
     }
 
     #[test]
+    fn a_vla_row_is_strided_by_the_inner_dimension() {
+        // `int a[n][m]` was refused outright: the parser folded the two
+        // run-time bounds into one product, so `m` was gone and the
+        // stride of the row `a[i]` selects could not be formed.  With
+        // both dimensions kept, the object's element count and its row
+        // stride are different values, and the code has to use both --
+        // a single multiply by the count would step a whole array.
+        let src = "volatile int sv;\n\
+                   int f(void) { int n = sv, m = sv; int a[n][m];\n\
+                                 a[1][0] = 7; return (int)sizeof(a[0]); }";
+        let asm = crate::compile_to_asm(src, "vla.c", &Default::default()).unwrap();
+        assert!(
+            asm.contains("f.:"),
+            "a two-dimensional VLA should compile:\n{asm}",
+        );
+        let body: String = asm
+            .lines()
+            .skip_while(|l| !l.starts_with("f.:"))
+            .take_while(|l| !l.contains("RFRAME"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Both bounds have to be read: one sizes the object, the other
+        // strides its rows.
+        assert!(
+            body.matches("DM (sv.)").count() >= 2,
+            "both dimensions should be evaluated:\n{body}",
+        );
+    }
+
+    #[test]
     fn a_copy_whose_destination_dies_is_folded_into_its_consumer() {
         // `eliminate_copies` gated forward substitution on a
         // whole-function use count of a *physical* register, which

@@ -108,6 +108,34 @@ pub enum Expr {
     ImagPart(Box<Expr>),
 }
 
+/// The run-time dimensions of a variable-length array.
+///
+/// `total` is their product -- the element count the stack allocation
+/// and `sizeof` want.  Folding the dimensions into that product was all
+/// the parser used to keep, which left `int a[n][m]` with no record of
+/// `m`: indexing needs the stride of the row `a[i]` selects, and that
+/// is the product of every dimension *after* the one being indexed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VlaDims {
+    pub total: Expr,
+    /// Outermost first, one entry per run-time dimension.
+    pub dims: Vec<Expr>,
+}
+
+impl VlaDims {
+    /// Every expression here, the product and the dimensions it was
+    /// built from.  A pass that rewrites one and not the others leaves
+    /// them disagreeing about the same array.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        std::iter::once(&self.total).chain(self.dims.iter())
+    }
+
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        std::iter::once(&mut self.total).chain(self.dims.iter_mut())
+    }
+}
+
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Return(Option<Expr>),
@@ -117,8 +145,8 @@ pub enum Stmt {
         ty: Type,
         init: Option<Expr>,
         is_static: bool,
-        /// For VLAs, the runtime dimension expression (e.g. `n` in `int a[n]`).
-        vla_dim: Option<Expr>,
+        /// For VLAs, the run-time dimensions (e.g. `n` in `int a[n]`).
+        vla_dim: Option<VlaDims>,
     },
     If {
         cond: Expr,
@@ -153,7 +181,7 @@ pub enum Stmt {
     Typedef {
         name: String,
         ty: Type,
-        vla_dim: Option<Expr>,
+        vla_dim: Option<VlaDims>,
     },
     Switch {
         expr: Expr,

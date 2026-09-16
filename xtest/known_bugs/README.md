@@ -116,25 +116,24 @@ which is a compare and a branch inside a ten-instruction sequence, and
 it would put selcc's answer at odds with the reference toolchain's.
 Recorded rather than changed.
 
-## cctest_vla_multidim_dynamic.c -- an inner dimension that is also variable
+## a variable-length array with three variable dimensions
 
-`int a[n][m]` with both bounds known only at run time is refused:
-"the row stride is not recorded".  `int a[n][4]` is unaffected -- a
-fixed inner dimension carries its own size -- and so is `int a[n]`.
+`int a[n][m]` works; `int b[n][m][k]` is still refused with "the row
+stride is not recorded".
 
-`parse_array_dimensions` folds every run-time dimension into one product
-expression and keeps only that, so `m` is nowhere by the time lowering
-runs.  `vla_dims` holds `n * m`, which is the element count `sizeof(a)`
-needs and not the row stride `a[i]` needs;
-`scale_index_for_base` used it for the stride, so measured on the board
-`&a[1][0] - &a[0][0]` came back 36 where it is 12 -- the size of the
-whole object -- and `sizeof(a[0])` came back 0.  Writing across such an
-array crashed the DSP.
+`parse_array_dimensions` now keeps the dimensions as well as their
+product, so the outermost stride is available and two dimensions are
+handled.  A third needs a stride per level: `b[i]` steps by `m*k` and
+`b[i][j]` by `k`, and `scale_index_for_base` cannot supply the second
+because its base is an `Expr::Index` rather than the array's name, so
+it has nothing to look the array up by.  `sizeof(b[0][0])` has the same
+shape of problem.
 
-Carrying it needs the parser to keep the dimensions separately rather
-than their product, which is an AST change: `vla_dim: Option<Expr>`
-becomes a list, and every consumer of it follows.  Until then it is a
-refusal, not a wrong answer.
+Carrying it means keying the run-time strides on the indexing
+expression rather than on the variable, or giving the lowering a way to
+ask "how many dimensions of this object have already been indexed".
+Until then it is a refusal, not a wrong answer -- which is what the
+two-dimensional case was until the dimensions were kept.
 
 ## cctest_addr_before_object.c -- an address before the start of an object
 

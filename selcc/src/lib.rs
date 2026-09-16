@@ -304,7 +304,9 @@ fn fold_const_div_family_inits_in_stmt(stmt: &mut ast::Stmt) {
             ..
         } => {
             if let Some(dim) = vla_dim {
-                fold_expr_constants(dim);
+                for e in dim.exprs_mut() {
+                    fold_expr_constants(e);
+                }
             }
         }
         Stmt::Return(None)
@@ -2901,8 +2903,10 @@ fn collect_addr_taken_roots_in_stmts(stmts: &[ast::Stmt], out: &mut HashSet<Stri
                 if let Some(e) = init {
                     collect_addr_taken_roots(e, out);
                 }
-                if let Some(e) = vla_dim {
-                    collect_addr_taken_roots(e, out);
+                if let Some(v) = vla_dim {
+                    for e in v.exprs() {
+                        collect_addr_taken_roots(e, out);
+                    }
                 }
             }
             Stmt::If {
@@ -3111,9 +3115,7 @@ fn stmt_writes_lvalue_alias(stmt: &ast::Stmt, target: &ast::Expr) -> bool {
         Stmt::VarDecl { init, vla_dim, .. } => {
             init.as_ref()
                 .is_some_and(|e| expr_writes_lvalue_alias(e, target))
-                || vla_dim
-                    .as_ref()
-                    .is_some_and(|e| expr_writes_lvalue_alias(e, target))
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(|e| expr_writes_lvalue_alias(e, target)))
         }
         Stmt::If {
             cond,
@@ -3236,7 +3238,7 @@ fn stmt_has_pointer_store(stmt: &ast::Stmt) -> bool {
         Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => expr_has_pointer_store(e),
         Stmt::VarDecl { init, vla_dim, .. } => {
             init.as_ref().is_some_and(expr_has_pointer_store)
-                || vla_dim.as_ref().is_some_and(expr_has_pointer_store)
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(expr_has_pointer_store))
         }
         Stmt::If {
             cond,
@@ -3340,7 +3342,7 @@ fn stmt_contains_call(stmt: &ast::Stmt) -> bool {
         Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => expr_contains_call(e),
         Stmt::VarDecl { init, vla_dim, .. } => {
             init.as_ref().is_some_and(expr_contains_call)
-                || vla_dim.as_ref().is_some_and(expr_contains_call)
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(expr_contains_call))
         }
         Stmt::If {
             cond,
@@ -3384,9 +3386,7 @@ fn stmt_mentions_lvalue(stmt: &ast::Stmt, target: &ast::Expr) -> bool {
         Stmt::VarDecl { init, vla_dim, .. } => {
             init.as_ref()
                 .is_some_and(|e| expr_mentions_lvalue(e, target))
-                || vla_dim
-                    .as_ref()
-                    .is_some_and(|e| expr_mentions_lvalue(e, target))
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(|e| expr_mentions_lvalue(e, target)))
         }
         Stmt::If {
             cond,
@@ -3779,8 +3779,10 @@ fn strip_transparent_crc_call_args_stmt(stmt: &mut ast::Stmt) {
             if let Some(expr) = init {
                 strip_transparent_crc_call_args(expr);
             }
-            if let Some(expr) = vla_dim {
-                strip_transparent_crc_call_args(expr);
+            if let Some(v) = vla_dim {
+                for e in v.exprs_mut() {
+                    strip_transparent_crc_call_args(e);
+                }
             }
         }
         If {
@@ -4014,8 +4016,10 @@ fn fold_stmt_constants(stmt: &mut ast::Stmt) {
             if let Some(e) = init {
                 fold_expr_constants(e);
             }
-            if let Some(e) = vla_dim {
-                fold_expr_constants(e);
+            if let Some(v) = vla_dim {
+                for e in v.exprs_mut() {
+                    fold_expr_constants(e);
+                }
             }
         }
         If {
@@ -7304,9 +7308,7 @@ fn stmt_contains_call_name(stmt: &ast::Stmt, name: &str) -> bool {
         Stmt::VarDecl { init, vla_dim, .. } => {
             init.as_ref()
                 .is_some_and(|expr| expr_contains_call_name(expr, name))
-                || vla_dim
-                    .as_ref()
-                    .is_some_and(|expr| expr_contains_call_name(expr, name))
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(|e| expr_contains_call_name(e, name)))
         }
         Stmt::If {
             cond,
@@ -7332,10 +7334,10 @@ fn stmt_contains_call_name(stmt: &ast::Stmt, name: &str) -> bool {
                 .is_some_and(|init| stmt_contains_call_name(init, name))
                 || cond
                     .as_ref()
-                    .is_some_and(|expr| expr_contains_call_name(expr, name))
+                    .is_some_and(|e| expr_contains_call_name(e, name))
                 || step
                     .as_ref()
-                    .is_some_and(|expr| expr_contains_call_name(expr, name))
+                    .is_some_and(|e| expr_contains_call_name(e, name))
                 || stmts_contain_call_name(body, name)
         }
         Stmt::Block(body) | Stmt::DeclGroup(body) => stmts_contain_call_name(body, name),
@@ -7972,7 +7974,8 @@ fn eval_const_scalar_block_stmt(
         ast::Stmt::Typedef { name, ty, vla_dim } => {
             let mut resolved = resolve_scoped_const_type(ty, scopes, ctx);
             if let Some(dim) = vla_dim {
-                resolved = materialize_vla_type_from_dim_expr(&resolved, dim, scopes, ctx)?;
+                resolved =
+                    materialize_vla_type_from_dim_expr(&resolved, &dim.total, scopes, ctx)?;
             }
             scopes
                 .last_mut()?
@@ -7992,7 +7995,8 @@ fn eval_const_scalar_block_stmt(
         {
             let mut resolved = resolve_scoped_const_type(ty, scopes, ctx);
             if let Some(dim) = vla_dim {
-                resolved = materialize_vla_type_from_dim_expr(&resolved, dim, scopes, ctx)?;
+                resolved =
+                    materialize_vla_type_from_dim_expr(&resolved, &dim.total, scopes, ctx)?;
             }
             let types::Type::Array(elem_ty, Some(len)) = resolved.unqualified() else {
                 return None;
@@ -12557,8 +12561,10 @@ fn collect_decayed_array_idents_in_stmt(
             if let Some(expr) = init {
                 collect_decayed_array_idents(expr, decayable, out);
             }
-            if let Some(expr) = vla_dim {
-                collect_decayed_array_idents(expr, decayable, out);
+            if let Some(v) = vla_dim {
+                for e in v.exprs() {
+                    collect_decayed_array_idents(e, decayable, out);
+                }
             }
         }
         Stmt::If {
@@ -12778,8 +12784,10 @@ fn substitute_const_global_aggregate_reads_in_stmts(
                 if let Some(expr) = init {
                     substitute_const_global_aggregate_reads_in_expr(expr, arrays);
                 }
-                if let Some(expr) = vla_dim {
-                    substitute_const_global_aggregate_reads_in_expr(expr, arrays);
+                if let Some(v) = vla_dim {
+                    for e in v.exprs_mut() {
+                        substitute_const_global_aggregate_reads_in_expr(e, arrays);
+                    }
                 }
             }
             Stmt::If {
@@ -13135,8 +13143,10 @@ fn substitute_const_global_fnptr_array_calls_in_stmts(
                 if let Some(expr) = init {
                     substitute_const_global_fnptr_array_calls_in_expr(expr, arrays);
                 }
-                if let Some(expr) = vla_dim {
-                    substitute_const_global_fnptr_array_calls_in_expr(expr, arrays);
+                if let Some(v) = vla_dim {
+                    for e in v.exprs_mut() {
+                        substitute_const_global_fnptr_array_calls_in_expr(e, arrays);
+                    }
                 }
             }
             Stmt::If {
@@ -13471,8 +13481,10 @@ fn substitute_const_string_array_indices_in_stmts(
                 vla_dim,
                 ..
             } => {
-                if let Some(expr) = vla_dim {
-                    substitute_const_string_array_indices_in_expr(expr, env);
+                if let Some(v) = vla_dim {
+                    for e in v.exprs_mut() {
+                        substitute_const_string_array_indices_in_expr(e, env);
+                    }
                 }
                 if let Some(expr) = init {
                     substitute_const_string_array_indices_in_expr(expr, env);
@@ -13686,7 +13698,7 @@ fn stmt_contains_call_expr(stmt: &ast::Stmt) -> bool {
         }
         Stmt::VarDecl { init, vla_dim, .. } => {
             init.as_ref().is_some_and(expr_contains_call_expr)
-                || vla_dim.as_ref().is_some_and(expr_contains_call_expr)
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(expr_contains_call_expr))
         }
         Stmt::If {
             cond,
@@ -14138,8 +14150,10 @@ fn simplify_const_local_conditions_in_stmts(
                 // before recording the declared name.
                 let mut assigned = Vec::new();
                 collect_expr_assigned_names(init, &mut assigned);
-                if let Some(vexpr) = vla_dim {
-                    collect_expr_assigned_names(vexpr, &mut assigned);
+                if let Some(v) = vla_dim {
+                    for e in v.exprs_mut() {
+                        collect_expr_assigned_names(e, &mut assigned);
+                    }
                 }
                 clear_changed_const_env(env, assigned);
                 if let Some(replacement) = const_local_replacement_expr(ty, init, typedefs) {
@@ -14509,8 +14523,10 @@ fn replace_expr_in_stmts(stmts: &mut [ast::Stmt], needle: &ast::Expr, replacemen
                 if let Some(expr) = init {
                     replace_expr(expr, needle, replacement);
                 }
-                if let Some(expr) = vla_dim {
-                    replace_expr(expr, needle, replacement);
+                if let Some(v) = vla_dim {
+                    for e in v.exprs_mut() {
+                        replace_expr(e, needle, replacement);
+                    }
                 }
             }
             Stmt::If {
@@ -14991,8 +15007,10 @@ fn rewrite_self_assigns_stmt(stmt: &mut ast::Stmt, vol: &std::collections::HashS
             if let Some(e) = init {
                 rewrite_self_assigns_expr(e, vol);
             }
-            if let Some(e) = vla_dim {
-                rewrite_self_assigns_expr(e, vol);
+            if let Some(v) = vla_dim {
+                for e in v.exprs_mut() {
+                    rewrite_self_assigns_expr(e, vol);
+                }
             }
         }
         Stmt::If {
@@ -15160,8 +15178,10 @@ fn collect_unsafe_aggregate_local_names_stmt(
             if let Some(e) = init {
                 collect_unsafe_aggregate_names_expr(e, out);
             }
-            if let Some(e) = vla_dim {
-                collect_unsafe_aggregate_names_expr(e, out);
+            if let Some(v) = vla_dim {
+                for e in v.exprs() {
+                    collect_unsafe_aggregate_names_expr(e, out);
+                }
             }
         }
         Stmt::If {
@@ -15586,8 +15606,10 @@ fn collect_stmt_address_taken_idents(
             if let Some(expr) = init {
                 collect_address_taken_idents(expr, address_taken);
             }
-            if let Some(expr) = vla_dim {
-                collect_address_taken_idents(expr, address_taken);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    collect_address_taken_idents(e, address_taken);
+                }
             }
         }
         ast::Stmt::If {
@@ -15787,8 +15809,10 @@ fn count_stmt_ident_uses(stmt: &ast::Stmt, uses: &mut HashMap<String, u32>) {
             if let Some(expr) = init {
                 count_expr_ident_uses(expr, uses);
             }
-            if let Some(expr) = vla_dim {
-                count_expr_ident_uses(expr, uses);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    count_expr_ident_uses(e, uses);
+                }
             }
         }
         _ => collect_same_level_local_facts(
@@ -16184,7 +16208,7 @@ fn stmt_contains_pointer_store(stmt: &ast::Stmt) -> bool {
         }
         Stmt::VarDecl { init, vla_dim, .. } => {
             init.as_ref().is_some_and(expr_contains_pointer_store)
-                || vla_dim.as_ref().is_some_and(expr_contains_pointer_store)
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(expr_contains_pointer_store))
         }
         Stmt::If {
             cond,
@@ -16397,10 +16421,12 @@ fn collect_same_level_local_facts(
                 collect_expr_assigned_name_set(expr, assigned);
                 collect_address_taken_idents(expr, address_taken);
             }
-            if let Some(expr) = vla_dim {
-                count_expr_ident_uses(expr, uses);
-                collect_expr_assigned_name_set(expr, assigned);
-                collect_address_taken_idents(expr, address_taken);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    count_expr_ident_uses(e, uses);
+                    collect_expr_assigned_name_set(e, assigned);
+                    collect_address_taken_idents(e, address_taken);
+                }
             }
         }
         ast::Stmt::If {
@@ -16499,7 +16525,9 @@ fn collect_unreachable_mentions(stmt: &ast::Stmt, out: &mut std::collections::Ha
             vla_dim: Some(dim), ..
         } => {
             let mut m: HashMap<String, u32> = HashMap::new();
-            count_expr_ident_uses(dim, &mut m);
+            for e in dim.exprs() {
+                count_expr_ident_uses(e, &mut m);
+            }
             for name in m.into_keys() {
                 out.insert(name);
             }
@@ -16564,8 +16592,10 @@ fn collect_stmt_all_ident_mentions(stmt: &ast::Stmt, out: &mut std::collections:
             if let Some(expr) = init {
                 mention(expr, out);
             }
-            if let Some(expr) = vla_dim {
-                mention(expr, out);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    mention(e, out);
+                }
             }
         }
         ast::Stmt::If {
@@ -16647,8 +16677,10 @@ fn substitute_single_use_pure_locals_in_stmt_header(
             if let Some(expr) = init {
                 substitute_single_use_pure_locals_in_expr(expr, stmt_idx, candidates, substituted);
             }
-            if let Some(expr) = vla_dim {
-                substitute_single_use_pure_locals_in_expr(expr, stmt_idx, candidates, substituted);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs_mut() {
+                    substitute_single_use_pure_locals_in_expr(e, stmt_idx, candidates, substituted);
+                }
             }
         }
         ast::Stmt::If { cond, .. }
@@ -16971,8 +17003,10 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 if let Some(expr) = init {
                     simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
                 }
-                if let Some(expr) = vla_dim {
-                    simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
+                if let Some(vd) = vla_dim {
+                    for e in vd.exprs_mut() {
+                        simplify_signed_char_unsigned_range_compares_in_expr(e, env);
+                    }
                 }
                 track_var_decl_unsigned_range(stmt, env, address_taken);
             }
@@ -17511,8 +17545,10 @@ fn collect_stmt_address_taken_names(stmt: &ast::Stmt, out: &mut std::collections
             if let Some(expr) = init {
                 collect_address_taken_idents(expr, out);
             }
-            if let Some(expr) = vla_dim {
-                collect_address_taken_idents(expr, out);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    collect_address_taken_idents(e, out);
+                }
             }
         }
         Stmt::If {
@@ -17912,8 +17948,10 @@ fn collect_stmt_ident_uses(stmt: &ast::Stmt, out: &mut HashMap<String, ()>) {
             if let Some(expr) = init {
                 collect_expr_ident_uses(expr, out);
             }
-            if let Some(expr) = vla_dim {
-                collect_expr_ident_uses(expr, out);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    collect_expr_ident_uses(e, out);
+                }
             }
         }
         Stmt::If {
@@ -18953,8 +18991,10 @@ fn fold_const_switch_calls_in_stmt(
             if let Some(e) = init {
                 fold_const_switch_calls_in_expr(e, helpers);
             }
-            if let Some(e) = vla_dim {
-                fold_const_switch_calls_in_expr(e, helpers);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs_mut() {
+                    fold_const_switch_calls_in_expr(e, helpers);
+                }
             }
         }
         If {
@@ -19196,9 +19236,7 @@ fn unused_static_param_call_args_are_safe_in_stmt(
         VarDecl { init, vla_dim, .. } => {
             init.as_ref()
                 .is_none_or(|e| unused_static_param_call_args_are_safe_in_expr(e, candidates))
-                && vla_dim
-                    .as_ref()
-                    .is_none_or(|e| unused_static_param_call_args_are_safe_in_expr(e, candidates))
+                && vla_dim.as_ref().is_none_or(|vd| vd.exprs().all(|e| unused_static_param_call_args_are_safe_in_expr(e, candidates)))
         }
         If {
             cond,
@@ -19348,8 +19386,10 @@ fn truncate_static_call_args_in_stmt(
             if let Some(e) = init {
                 truncate_static_call_args_in_expr(e, candidates);
             }
-            if let Some(e) = vla_dim {
-                truncate_static_call_args_in_expr(e, candidates);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs_mut() {
+                    truncate_static_call_args_in_expr(e, candidates);
+                }
             }
         }
         ast::Stmt::If {
@@ -19500,8 +19540,10 @@ fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections:
             if let Some(e) = init {
                 collect_all_ident_uses_in_expr(e, uses);
             }
-            if let Some(e) = vla_dim {
-                collect_all_ident_uses_in_expr(e, uses);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    collect_all_ident_uses_in_expr(e, uses);
+                }
             }
         }
         ast::Stmt::If {
@@ -19906,8 +19948,10 @@ fn transform_guarded_stmt(
             if let Some(e) = init {
                 transform_guarded_expr(e, helpers, gen);
             }
-            if let Some(e) = vla_dim {
-                transform_guarded_expr(e, helpers, gen);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs_mut() {
+                    transform_guarded_expr(e, helpers, gen);
+                }
             }
         }
         If {
@@ -20483,8 +20527,10 @@ fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut std::collections::HashMap<Str
             if let Some(e) = init {
                 count_expr_calls(e, counts);
             }
-            if let Some(e) = vla_dim {
-                count_expr_calls(e, counts);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    count_expr_calls(e, counts);
+                }
             }
         }
         If {
@@ -20638,8 +20684,10 @@ fn inline_stmt(
             if let Some(e) = init {
                 inline_expr(e, inline_fns, inline_indirect_fns, function_names);
             }
-            if let Some(e) = vla_dim {
-                inline_expr(e, inline_fns, inline_indirect_fns, function_names);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs_mut() {
+                    inline_expr(e, inline_fns, inline_indirect_fns, function_names);
+                }
             }
         }
         If {
@@ -21623,9 +21671,7 @@ fn inlineable_no_call_void_stmt(stmt: &ast::Stmt) -> bool {
         } => {
             !*is_static
                 && init.as_ref().is_none_or(|expr| !expr_contains_call(expr))
-                && vla_dim
-                    .as_ref()
-                    .is_none_or(|expr| !expr_contains_call(expr))
+                && vla_dim.as_ref().is_none_or(|vd| vd.exprs().all(|e| !expr_contains_call(e)))
         }
         ast::Stmt::If {
             cond,
@@ -22547,7 +22593,7 @@ fn prune_unused_byte_pointer_alias_inits_in_stmts(
                 vla_dim,
             } => {
                 if !uses.contains_key(name)
-                    && is_byte_pointer_alias_init(ty, init.as_ref(), *is_static, vla_dim)
+                    && is_byte_pointer_alias_init(ty, init.as_ref(), *is_static, &vla_dim.as_ref().map(|v| v.total.clone()))
                 {
                     *init = None;
                 }
@@ -22842,7 +22888,14 @@ fn substitute_inline_stmt(
             ty: ty.clone(),
             init: init.as_ref().map(|e| substitute_inline_expr(e, subst)),
             is_static: *is_static,
-            vla_dim: vla_dim.as_ref().map(|e| substitute_inline_expr(e, subst)),
+            vla_dim: vla_dim.as_ref().map(|v| ast::VlaDims {
+                total: substitute_inline_expr(&v.total, subst),
+                dims: v
+                    .dims
+                    .iter()
+                    .map(|e| substitute_inline_expr(e, subst))
+                    .collect(),
+            }),
         },
         If {
             cond,
@@ -22916,7 +22969,14 @@ fn substitute_inline_stmt(
         Typedef { name, ty, vla_dim } => Typedef {
             name: name.clone(),
             ty: ty.clone(),
-            vla_dim: vla_dim.as_ref().map(|e| substitute_inline_expr(e, subst)),
+            vla_dim: vla_dim.as_ref().map(|v| ast::VlaDims {
+                total: substitute_inline_expr(&v.total, subst),
+                dims: v
+                    .dims
+                    .iter()
+                    .map(|e| substitute_inline_expr(e, subst))
+                    .collect(),
+            }),
         },
         DefaultLabel => DefaultLabel,
         Break => Break,
@@ -23159,9 +23219,7 @@ fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
         | Typedef { .. } => false,
         VarDecl { init, vla_dim, .. } => {
             init.as_ref().is_some_and(|e| expr_mentions_name(e, name))
-                || vla_dim
-                    .as_ref()
-                    .is_some_and(|e| expr_mentions_name(e, name))
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(|e| expr_mentions_name(e, name)))
         }
         If {
             cond,
@@ -23262,8 +23320,10 @@ fn collect_stmt_refs(
             if let Some(e) = init {
                 collect_expr_refs(e, fns, out);
             }
-            if let Some(e) = vla_dim {
-                collect_expr_refs(e, fns, out);
+            if let Some(vd) = vla_dim {
+                for e in vd.exprs() {
+                    collect_expr_refs(e, fns, out);
+                }
             }
         }
         If {
