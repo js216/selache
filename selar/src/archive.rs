@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use selelf::archive::{Archive, Member, MEMBER_HDR_SIZE};
@@ -117,8 +118,15 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
     // Magic
     out.extend_from_slice(selelf::archive::ELFA_MAGIC);
 
-    // Symbol table member
+    // Symbol table member.  elfar pads the index to an even length
+    // with a NUL *inside* the member and declares the padded size,
+    // where an external `\n` pad would leave the size odd.  The layout
+    // is the same either way; the bytes are not.
     let now = current_timestamp();
+    let mut symtab_content = symtab_content;
+    if !symtab_content.len().is_multiple_of(2) {
+        symtab_content.push(0);
+    }
     write_member_header(&mut out, "/", now, 0, 1, 1, symtab_content.len());
     out.extend_from_slice(&symtab_content);
     pad_to_even(&mut out);
@@ -384,11 +392,24 @@ pub fn load_members_from_files(paths: &[String]) -> Result<Vec<Member>> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| p.clone());
-            // Always use 100666 (rw-rw-rw-) regardless of filesystem.
-            let mode = MEMBER_FILE_MODE;
+            // elfar records the file's own modification time and
+            // mode.  Stamping the current time instead loses the dates
+            // and makes the same inputs produce a different archive
+            // every run; a fixed 0o100666 loses the permissions.
+            let meta = fs::metadata(path).ok();
+            let timestamp = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(now);
+            let mode = meta
+                .as_ref()
+                .map(|m| 0o100000 | (m.permissions().mode() & 0o7777))
+                .unwrap_or(MEMBER_FILE_MODE);
             members.push(Member {
                 name,
-                timestamp: now,
+                timestamp,
                 uid: 0,
                 gid: 0,
                 mode,
