@@ -189,6 +189,7 @@ $(BUILD)/cces/%.ldr: cases/%.c $(CCES_ARCHIVE) | $(BUILD)/cces
 	$(Q)$(ELFLOADER) $(CCES_ELFLOADER_FLAGS) \
 	    $(BUILD)/cces/$*.dxe -o $@ > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
+	    [ -n "$$expect" ] || { echo "$<: no @expect; refusing to assume 0" >&2; exit 1; }; \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
 	    rm -f $(BUILD)/cces/$*.0x*.ldr; \
 	    cp $@ $(BUILD)/cces/$*.$$hex.ldr; \
@@ -203,6 +204,7 @@ $(BUILD)/sel/%.ldr: cases/%.c $(SEL_ARCHIVE) $(SELCC) $(SELAS) $(SELD) $(SELLOAD
 	$(Q)$(SELLOAD) -proc $(SEL_PROC) -b UARTHOST -f ascii -Width 8 \
 	    -o $@ $(BUILD)/sel/$*.dxe > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
+	    [ -n "$$expect" ] || { echo "$<: no @expect; refusing to assume 0" >&2; exit 1; }; \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
 	    rm -f $(BUILD)/sel/$*.0x*.ldr; \
 	    cp $@ $(BUILD)/sel/$*.$$hex.ldr; \
@@ -255,6 +257,7 @@ $(BUILD)/drafts/cces/%.ldr: draft_cases/%.c $(CCES_ARCHIVE) | $(BUILD)/drafts/cc
 	$(Q)$(ELFLOADER) $(CCES_ELFLOADER_FLAGS) \
 	    $(BUILD)/drafts/cces/$*.dxe -o $@ > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
+	    [ -n "$$expect" ] || { echo "$<: no @expect; refusing to assume 0" >&2; exit 1; }; \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
 	    rm -f $(BUILD)/drafts/cces/$*.0x*.ldr; \
 	    cp $@ $(BUILD)/drafts/cces/$*.$$hex.ldr; \
@@ -268,6 +271,7 @@ $(BUILD)/drafts/sel/%.ldr: draft_cases/%.c $(SEL_ARCHIVE) $(SELCC) $(SELAS) $(SE
 	$(Q)$(SELLOAD) -proc $(SEL_PROC) -b UARTHOST -f ascii -Width 8 \
 	    -o $@ $(BUILD)/drafts/sel/$*.dxe > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
+	    [ -n "$$expect" ] || { echo "$<: no @expect; refusing to assume 0" >&2; exit 1; }; \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
 	    rm -f $(BUILD)/drafts/sel/$*.0x*.ldr; \
 	    cp $@ $(BUILD)/drafts/sel/$*.$$hex.ldr; \
@@ -285,6 +289,7 @@ $(BUILD)/drafts/$(subst x,ces,cx)/%.ldr: cases/%.c $(CCES_ARCHIVE) $(MAKEFILE_DE
 	$(Q)$(ELFLOADER) $(CCES_ELFLOADER_FLAGS) \
 	    $(BUILD)/drafts/$(subst x,ces,cx)/$*.dxe -o $@ > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
+	    [ -n "$$expect" ] || { echo "$<: no @expect; refusing to assume 0" >&2; exit 1; }; \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
 	    rm -f $(BUILD)/drafts/$(subst x,ces,cx)/$*.0x*.ldr; \
 	    cp $@ $(BUILD)/drafts/$(subst x,ces,cx)/$*.$$hex.ldr; \
@@ -298,6 +303,7 @@ $(BUILD)/drafts/sel/%.ldr: cases/%.c $(SEL_ARCHIVE) $(SELCC) $(SELAS) $(SELD) $(
 	$(Q)$(SELLOAD) -proc $(SEL_PROC) -b UARTHOST -f ascii -Width 8 \
 	    -o $@ $(BUILD)/drafts/sel/$*.dxe > /dev/null
 	$(Q)expect=$$(awk '$(EXPECT_AWK)' $<); \
+	    [ -n "$$expect" ] || { echo "$<: no @expect; refusing to assume 0" >&2; exit 1; }; \
 	    hex=$$(printf '0x%x' $$(($$expect))); \
 	    rm -f $(BUILD)/drafts/sel/$*.0x*.ldr; \
 	    cp $@ $(BUILD)/drafts/sel/$*.$$hex.ldr; \
