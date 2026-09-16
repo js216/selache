@@ -88,6 +88,11 @@ note() { printf '%s\n' "$*" >> "$LOG"; }
 # Everything needed to pick the failure up later, in one directory.
 keep_failure()
 {
+   # A child killed by Ctrl-C exits non-zero and reads as a failure of the
+   # stage it was running. Every failure path arrives here, so checking once
+   # more at the door catches whatever the per-stage checks do not.
+   stop_if_interrupted
+
    local stem=$1 seed=$2 profile=$3 reason=$4 argv=$5
    local d=$FAILED/$stem
    mkdir -p "$d"
@@ -218,10 +223,12 @@ print(r["status"],
 
    # --- build it for the part with our own toolchain
    t0=$(date +%s.%N)
+   (ulimit -v "$SELCC_VM_KB"; \
+    make -s drafts-sel SEL_PROC="$SEL_PROC" BAUD_DIV="$BAUD_DIV" \
+         DRAFT_NAMES="$name") >> "$LOG" 2>&1
+   build_rc=$?
    stop_if_interrupted
-   if ! (ulimit -v "$SELCC_VM_KB"; \
-         make -s drafts-sel SEL_PROC="$SEL_PROC" BAUD_DIV="$BAUD_DIV" \
-              DRAFT_NAMES="$name") >> "$LOG" 2>&1; then
+   if [ "$build_rc" -ne 0 ]; then
       say "$tag ${lines}L BUILDFAIL selcc/selas/seld/selload -- see the log"
       keep_failure "$stem" "$seed" "$profile" "build failed" "$argv"
       exit 1
@@ -238,8 +245,10 @@ print(r["status"],
 
    # --- ship it, atomically: the board must never see a partial transfer
    base=$(basename "$ldr")
+   ssh_board "cat > $SPOOL/in/.incoming && mv $SPOOL/in/.incoming $SPOOL/in/$base" < "$ldr"
+   ship_rc=$?
    stop_if_interrupted
-   if ! ssh_board "cat > $SPOOL/in/.incoming && mv $SPOOL/in/.incoming $SPOOL/in/$base" < "$ldr"; then
+   if [ "$ship_rc" -ne 0 ]; then
       say "$tag ${lines}L SHIPFAIL could not transfer to $BOARD"
       keep_failure "$stem" "$seed" "$profile" "transfer failed" "$argv"
       exit 1
