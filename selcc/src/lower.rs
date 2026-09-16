@@ -2038,33 +2038,8 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     // The array's element count came from the literal's
                     // length (including the trailing NUL), so we always
                     // have room to walk one slot per byte.
-                    if let (Expr::StringLit(s), Type::Array(elem_ty, n)) = (init_expr, ty) {
-                        if crate::types::size_bytes_ctx(elem_ty, ctx) == 1 {
-                            // Char-element arrays are byte-packed: four
-                            // bytes per word, little-endian.  The
-                            // initializer fills the declared length and
-                            // zero-pads the rest of the containing word
-                            // so byte reads past the NUL see zero.
-                            let declared = n.unwrap_or(0);
-                            let bytes = s.as_bytes();
-                            let total = declared.max(bytes.len());
-                            let packed_words = total.div_ceil(4).max(1);
-                            for wi in 0..packed_words {
-                                let mut w: u32 = 0;
-                                for b in 0..4 {
-                                    let bi = wi * 4 + b;
-                                    if bi < total {
-                                        let byte = bytes.get(bi).copied().unwrap_or(0);
-                                        w |= (byte as u32) << (b * 8);
-                                    }
-                                }
-                                let val = ctx.alloc_vreg();
-                                ctx.emit(IrOp::LoadImm(val, w as i64));
-                                let elem_slot = slot_offset + num_words - 1 - (wi as u32);
-                                emit_frame_slot_store_indirect(ctx, elem_slot, val);
-                            }
-                            return Ok(());
-                        }
+                    if emit_string_into_byte_array(ctx, init_expr, ty, slot_offset, num_words) {
+                        return Ok(());
                     }
                     if is_struct_type(ty, ctx) && num_words > 1 {
                         if !lower_struct_return_call_into_frame(
@@ -9742,6 +9717,63 @@ fn lower_compound_assign_64(
 /// keeps the single slot at `slot_base`.
 ///
 /// Holes between designators are zero-filled to match C99 semantics.
+/// Pack a string literal into a byte-element array in the frame.
+///
+/// Char arrays are byte-packed, four to a word, little-endian: the
+/// literal fills the declared length and zero-pads the rest of the
+/// containing word so a byte read past the NUL sees zero.  Returns
+/// false when this is not a string initializing a byte array, so the
+/// caller can carry on.
+///
+/// This lived in the declaration path alone, which is why only the
+/// outermost form worked: `char q[4] = "ab"` packed, while `{"ab"}`,
+/// `.c = "ab"` on a struct member and the same through a union
+/// designator all fell through to the scalar store and left everything
+/// past the first word unwritten.
+fn emit_string_into_byte_array(
+    ctx: &mut LowerCtx,
+    init: &Expr,
+    ty: &Type,
+    slot_base: u32,
+    num_words: u32,
+) -> bool {
+    let inner = match init {
+        Expr::InitList(items) if items.len() == 1 => &items[0],
+        other => other,
+    };
+    let Expr::StringLit(s) = inner else {
+        return false;
+    };
+    let resolved = resolve_type(ty, ctx);
+    let Type::Array(elem_ty, n) = resolved.unqualified() else {
+        return false;
+    };
+    if crate::types::size_bytes_ctx(elem_ty, ctx) != 1 {
+        return false;
+    }
+    let declared = n.unwrap_or(0);
+    let bytes = s.as_bytes();
+    let total = declared.max(bytes.len());
+    let packed_words = total.div_ceil(4).max(1);
+    for wi in 0..packed_words {
+        if wi as u32 >= num_words {
+            break;
+        }
+        let mut w: u32 = 0;
+        for b in 0..4 {
+            let bi = wi * 4 + b;
+            if bi < total {
+                w |= (bytes.get(bi).copied().unwrap_or(0) as u32) << (b * 8);
+            }
+        }
+        let val = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(val, w as i64));
+        let elem_slot = slot_base + num_words - 1 - (wi as u32);
+        emit_frame_slot_store_indirect(ctx, elem_slot, val);
+    }
+    true
+}
+
 fn lower_aggregate_init(
     ctx: &mut LowerCtx,
     items: &[Expr],
@@ -9750,6 +9782,15 @@ fn lower_aggregate_init(
     num_words: u32,
     is_aggregate: bool,
 ) -> Result<()> {
+    // A string initializing a byte array packs whatever wraps it: the
+    // brace around `char q[4] = {"ab"}` is allowed (C99 6.7.8 p14) and
+    // changes nothing.  This has to come before the byte-stride routing
+    // below, which stores each item as a value and so stored the low
+    // byte of the literal's *address*.
+    if items.len() == 1 && emit_string_into_byte_array(ctx, &items[0], ty, slot_base, num_words) {
+        return Ok(());
+    }
+
     // Non-aggregate degenerate case: `int x = {5};` — single slot, ignore
     // anything past the first item.  No zero-fill needed.
     if !is_aggregate {
@@ -9955,6 +9996,33 @@ fn lower_aggregate_init(
             }
         }
 
+        // A bare string initializing a union's byte-array member,
+        // designated or as the first member.  It is not an init list,
+        // so the branch below cannot see it, and the scalar store it
+        // fell through to wrote the low byte of the literal's address.
+        if is_union_type(&resolved_ty) && matches!(inner_expr, Expr::StringLit(_)) {
+            if let Some(union_fields) = resolve_struct_fields(&resolved_ty, ctx) {
+                let chosen = match item {
+                    Expr::DesignatedInit { field, .. } => union_fields
+                        .iter()
+                        .find(|(n, _)| n == field)
+                        .map(|(_, t)| t.clone()),
+                    _ if cursor == 0 => union_fields.first().map(|(_, t)| t.clone()),
+                    _ => None,
+                };
+                if let Some(fty) = chosen {
+                    let inner_words = crate::types::size_words_ctx(&fty, ctx).max(1);
+                    let inner_base = slot_base + num_words - inner_words;
+                    if emit_string_into_byte_array(ctx, inner_expr, &fty, inner_base, inner_words)
+                    {
+                        cursor = next_cursor;
+                        i += consumed;
+                        continue;
+                    }
+                }
+            }
+        }
+
         // Brace-enclosed initializer for a union: the inner brace runs
         // against the first union member (C99 6.7.8 -- the first named
         // member receives the initializer when no designator is used).
@@ -9966,9 +10034,22 @@ fn lower_aggregate_init(
         // member is a `struct S0` with 64-bit fields.
         if let (Some(inner_items), Type::Union { .. }) = (nested_items, resolved_ty.unqualified()) {
             if let Some(union_fields) = resolve_struct_fields(&resolved_ty, ctx) {
-                if let Some((_, fty)) = union_fields.first() {
-                    let fty = fty.clone();
+                // A designator names the member the brace initializes;
+                // only without one is it the first (C99 6.7.8 p8).
+                // Taking the first either way ran `.c = {'a','b'}` on a
+                // `union { int i; char c[4]; }` into `i`, so `c[0]`
+                // came back as the low byte of 'a' and the rest as
+                // zero.
+                let chosen = match item {
+                    Expr::DesignatedInit { field, .. } => union_fields
+                        .iter()
+                        .find(|(n, _)| n == field)
+                        .map(|(_, t)| t.clone()),
+                    _ => union_fields.first().map(|(_, t)| t.clone()),
+                };
+                if let Some(fty) = chosen {
                     let inner_words = crate::types::size_words_ctx(&fty, ctx).max(1);
+                    let _ = &inner_words;
                     // Union members all start at byte offset 0, so the
                     // first member's deepest slot coincides with the
                     // union's deepest slot.
@@ -10712,6 +10793,23 @@ fn lower_struct_init(
         // sibling fields entirely.  A nested compound literal
         // `(type){...}` for the same field is equivalent at the
         // initializer level (C99 6.5.2.5 makes `{...}` and
+        // A string initializing a byte-array member -- `.name = "ab"`
+        // -- is not an init list and so never reached the recursion
+        // below; it went to the scalar store, which wrote the low byte
+        // of the literal's address and left the rest of the member
+        // untouched.
+        if matches!(inner, Expr::StringLit(_)) && byte_off % 4 == 0 {
+            let resolved_fty = resolve_type(fty, ctx);
+            if matches!(resolved_fty.unqualified(), Type::Array(..)) {
+                let inner_words = crate::types::size_words_ctx(&resolved_fty, ctx).max(1);
+                let inner_base = elem_slot + 1 - inner_words;
+                if emit_string_into_byte_array(ctx, inner, fty, inner_base, inner_words) {
+                    cursor = fidx + 1;
+                    continue;
+                }
+            }
+        }
+
         // `(T){...}` interchangeable in initializer context); peel
         // its `Expr::Cast` wrapper so the same recursion applies.
         let init_list = match inner {
