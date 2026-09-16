@@ -1782,12 +1782,13 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Each run-time dimension in its own vreg: an index
                 // steps by the product of the ones after it, so every
                 // level needs its own.
+                // One vreg per array level, so the list and a
+                // subscript's depth stay in step even where a fixed
+                // dimension sits beside a variable one.
                 let mut dim_vregs: Vec<VReg> = Vec::new();
                 if let Some(v) = vla_dim {
-                    if v.dims.len() > 1 {
-                        for d in &v.dims {
-                            dim_vregs.push(lower_expr(ctx, d)?);
-                        }
+                    if let Some(levels) = vla_level_vregs(ctx, ty, &v.dims)? {
+                        dim_vregs = levels;
                     }
                 } else if let Some(dims) = typedef_vla_dims(ctx, ty) {
                     // `typedef int m_t[n][m]; m_t x;` -- the bounds were
@@ -1795,6 +1796,14 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     // there rather than re-reading `n` and `m` now.
                     dim_vregs = dims;
                 }
+                // With every level known, the object's element count is
+                // their product, counted in the scalar at the bottom --
+                // `v.total` is only the run-time bounds and misses the
+                // fixed ones.
+                let count_vreg = match vla_levels_product(ctx, &dim_vregs) {
+                    Some(total) if vla_dim.is_some() => total,
+                    _ => count_vreg,
+                };
                 if type_has_unsized_array(&resolve_type(ty, ctx)) && dim_vregs.is_empty() {
                     return Err(Error::Compile {
                         msg: format!(
@@ -1803,6 +1812,10 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         ),
                     });
                 }
+                debug_assert!(
+                    dim_vregs.is_empty() || dim_vregs.len() >= 2,
+                    "a level list should cover every dimension or be absent",
+                );
                 let ty = &resolve_type(ty, ctx);
 
                 // The object is indexed like any other pointer, in the
@@ -1815,7 +1828,13 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     Type::Array(elem, _) => elem,
                     _ => unreachable!("VLA must be Array type"),
                 };
-                let elem_bytes = vla_scalar_elem_bytes(elem_ty, ctx);
+                let elem_bytes = if dim_vregs.is_empty() || vla_dim.is_none() {
+                    vla_scalar_elem_bytes(elem_ty, ctx)
+                } else {
+                    // Every level is in the count now, so what it counts
+                    // is the scalar below all of them.
+                    vla_innermost_elem_bytes(elem_ty, ctx)
+                };
                 let total_vreg = if elem_bytes == 1 {
                     count_vreg
                 } else {
@@ -2174,18 +2193,27 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             // Evaluate the bound here, not where a variable of this type is
             // declared: C99 6.7.5.2 p2 fixes it at the typedef.
             if let Some(v) = vla_dim {
-                let count = lower_expr(ctx, &v.total)?;
-                ctx.vla_typedefs.insert(name.clone(), count);
                 // The dimensions are fixed here too, and a variable
-                // declared from this typedef strides by them.
-                if v.dims.len() > 1 {
-                    let mut dims = Vec::with_capacity(v.dims.len());
-                    for d in &v.dims {
-                        dims.push(lower_expr(ctx, d)?);
+                // declared from this typedef strides by them.  Where
+                // every level is known the count is their product, so
+                // that it counts the same scalar the declarator path
+                // counts.
+                let levels = vla_level_vregs(ctx, ty, &v.dims)?;
+                let count = match levels
+                    .as_ref()
+                    .and_then(|l| vla_levels_product(ctx, &l.clone()))
+                {
+                    Some(total) => total,
+                    None => lower_expr(ctx, &v.total)?,
+                };
+                ctx.vla_typedefs.insert(name.clone(), count);
+                match levels {
+                    Some(l) => {
+                        ctx.vla_typedef_dims.insert(name.clone(), l);
                     }
-                    ctx.vla_typedef_dims.insert(name.clone(), dims);
-                } else {
-                    ctx.vla_typedef_dims.remove(name.as_str());
+                    None => {
+                        ctx.vla_typedef_dims.remove(name.as_str());
+                    }
                 }
             }
         }
@@ -3859,6 +3887,66 @@ fn scale_index_by_elem(ctx: &mut LowerCtx, index: VReg, elem_ty: &Type) -> VReg 
     dst
 }
 
+/// One vreg per array level, outermost first, pairing the type's
+/// dimensions with the run-time bounds recorded for them.
+///
+/// Recording only the run-time bounds made the list disagree with the
+/// levels the moment a fixed dimension sat beside a variable one:
+/// `int a[4][n]` has two levels and one bound, so a subscript at depth
+/// 0 looked past the `4` it should have stepped over.  A fixed level
+/// contributes its own size as a constant, which keeps the list and
+/// the subscript depth in step and lets one product serve both the
+/// stride and the object's element count.
+fn vla_level_vregs(
+    ctx: &mut LowerCtx,
+    ty: &Type,
+    dims: &[Expr],
+) -> Result<Option<Vec<VReg>>> {
+    let mut levels: Vec<VReg> = Vec::new();
+    let mut next_dim = 0usize;
+    let mut cur = resolve_type(ty, ctx);
+    let mut any_dynamic = false;
+    loop {
+        let (inner, size) = match cur.unqualified() {
+            Type::Array(inner, size) => (inner.clone(), *size),
+            _ => break,
+        };
+        match size {
+            Some(n) => {
+                let v = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadImm(v, n as i64));
+                levels.push(v);
+            }
+            None => {
+                let Some(expr) = dims.get(next_dim) else {
+                    return Ok(None);
+                };
+                next_dim += 1;
+                any_dynamic = true;
+                levels.push(lower_expr(ctx, expr)?);
+            }
+        }
+        cur = resolve_type(&inner, ctx);
+    }
+    if !any_dynamic || levels.len() < 2 || next_dim != dims.len() {
+        return Ok(None);
+    }
+    Ok(Some(levels))
+}
+
+/// Product of every level: the object's element count, counted in the
+/// scalar at the bottom.
+fn vla_levels_product(ctx: &mut LowerCtx, levels: &[VReg]) -> Option<VReg> {
+    let (first, rest) = levels.split_first()?;
+    let mut acc = *first;
+    for v in rest {
+        let prod = ctx.alloc_vreg();
+        ctx.emit(IrOp::Mul(prod, acc, *v));
+        acc = prod;
+    }
+    Some(acc)
+}
+
 /// The element count captured for a VLA typedef, when `ty` names one.
 fn typedef_vla_count(ctx: &LowerCtx, ty: &Type) -> Option<VReg> {
     match ty {
@@ -3873,6 +3961,15 @@ fn typedef_vla_dims(ctx: &LowerCtx, ty: &Type) -> Option<Vec<VReg>> {
     match ty {
         Type::Typedef(name) => ctx.vla_typedef_dims.get(name).cloned(),
         _ => None,
+    }
+}
+
+/// Byte size of the scalar below every array level.
+fn vla_innermost_elem_bytes(ty: &Type, ctx: &LowerCtx) -> u32 {
+    let resolved = resolve_type(ty, ctx);
+    match resolved.unqualified() {
+        Type::Array(inner, _) => vla_innermost_elem_bytes(inner, ctx),
+        other => crate::types::size_bytes_ctx(other, ctx).max(1),
     }
 }
 
@@ -3955,11 +4052,13 @@ fn scale_index_for_base(ctx: &mut LowerCtx, index: VReg, base: &Expr, elem_ty: &
         // out the size of the entire array.
         if let Some(dim_vreg) = vla_stride_elems(ctx, root, depth) {
             if let Type::Array(inner, None) = resolve_type(elem_ty, ctx).unqualified() {
-                // The row below may itself be unsized -- three
-                // dimensions deep, `b[i]` selects rows of rows -- and
-                // `size_bytes_ctx` answers 0 for those, which left the
-                // step counted in elements where it has to be bytes.
-                let inner_size = vla_scalar_elem_bytes(inner, ctx);
+                // The stride is counted in the scalar at the bottom,
+                // because the level product it multiplies already
+                // covers every dimension below this one -- fixed ones
+                // included.  Using the row's own byte size counted a
+                // fixed inner dimension twice and `int b[2][n][3]`
+                // stepped three times too far.
+                let inner_size = vla_innermost_elem_bytes(inner, ctx);
                 let row_elems = if inner_size == 1 {
                     dim_vreg
                 } else {
@@ -5660,7 +5759,15 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             // that multiplies it is the scalar's: the
                             // pointee of a multi-dimensional VLA is an
                             // unsized array and has none of its own.
+                            // With every level recorded the count
+                            // counts the innermost scalar; without them
+                            // it counts whatever sits below the
+                            // run-time bounds.
+                            let leveled = ctx.vla_dim_vregs.contains_key(name.as_str());
                             let elem_bytes = match ctx.local_types.get(name.as_str()) {
+                                Some(Type::Pointer(elem)) if leveled => {
+                                    vla_innermost_elem_bytes(elem, ctx)
+                                }
                                 Some(Type::Pointer(elem)) => vla_scalar_elem_bytes(elem, ctx),
                                 _ => 4,
                             };
@@ -5686,7 +5793,9 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             let root = root.to_string();
                             if let Some(rest) = vla_product_from(ctx, &root, depth) {
                                 let elem_bytes = match ctx.local_types.get(root.as_str()) {
-                                    Some(Type::Pointer(elem)) => vla_scalar_elem_bytes(elem, ctx),
+                                    Some(Type::Pointer(elem)) => {
+                                        vla_innermost_elem_bytes(elem, ctx)
+                                    }
                                     _ => 4,
                                 };
                                 let dst = ctx.alloc_vreg();

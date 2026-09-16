@@ -116,28 +116,24 @@ which is a compare and a branch inside a ten-instruction sequence, and
 it would put selcc's answer at odds with the reference toolchain's.
 Recorded rather than changed.
 
-## a variable-length array with a fixed dimension beside a variable one
+## an array whose element type is a variable-length array
 
-`int a[n][m]`, `int b[n][m][k]` and the same shapes through a typedef
-all work.  Two forms are still refused:
+Every shape of variable-length array the declarator or a typedef can
+spell now works -- run-time bounds in any position, fixed ones beside
+them, any depth -- with one exception:
 
-    int a[4][n];              /* fixed outer, run-time inner */
-    typedef int r[n]; r a[3]; /* an array of a VLA type      */
+    typedef int r[n];
+    r a[3];                 /* an array of a variable-length type */
 
-The dimensions are recorded as a list of the *run-time* bounds, while
-the stride is found by counting how many subscripts have already been
-applied.  Those two agree only when every dimension is a run-time one:
-`int a[n][m]` records `[n, m]` and `a[i]` at depth 0 strides by `m`,
-but `int a[4][n]` records just `[n]`, and `a[i]` at depth 0 looks past
-it and finds nothing.  A fixed dimension occupies a level in the type
-and no place in the list.
+The dimensions are recorded where the object is declared, by walking
+its own array levels.  Here the levels belong to two declarations: the
+`3` is on `a` and the `n` came from `r`, whose bound was fixed at the
+typedef.  Nothing joins the two lists, so `a[i]` has no stride.
 
-Carrying it means recording one entry per array level rather than per
-run-time bound, with the fixed levels holding their compile-time size,
-so that a subscript depth indexes the list directly.
-
-`int a[n][4]` is unaffected -- the run-time bound is the outermost, so
-the list and the levels still line up -- and so is a single `int a[n]`.
+Carrying it means the element type's recorded levels being spliced
+below the declarator's own, which is a different join from the one
+`typedef int m_t[n][m]; m_t x;` needed -- there the typedef supplied
+*every* level and the declarator none.
 
 Until then it is a refusal, not a wrong answer.
 
