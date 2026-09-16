@@ -128,6 +128,9 @@ struct LowerCtx {
     /// C99 6.7.5.2 p2 fixes a VLA's size where the declaration is, so a
     /// later assignment to `n` must not change it.
     vla_typedefs: HashMap<String, VReg>,
+    /// The same typedef's run-time dimensions, outermost first, for
+    /// striding a variable declared from it.
+    vla_typedef_dims: HashMap<String, Vec<VReg>>,
     /// Set of known function names (from declarations and definitions).
     known_functions: HashSet<String>,
     /// Return type of the current function (for implicit return warning).
@@ -190,6 +193,7 @@ struct ScopeSnapshot {
     /// C99 6.7.5.2 p2 fixes a VLA's size where the declaration is, so a
     /// later assignment to `n` must not change it.
     vla_typedefs: HashMap<String, VReg>,
+    vla_typedef_dims: HashMap<String, Vec<VReg>>,
     /// Number of typedef entries at scope entry. Inner-block typedefs
     /// are discarded by truncating back to this length (C99 6.2.1).
     typedefs_len: usize,
@@ -247,6 +251,7 @@ impl LowerCtx {
             vla_dims: HashMap::new(),
             vla_dim_vregs: HashMap::new(),
             vla_typedefs: HashMap::new(),
+            vla_typedef_dims: HashMap::new(),
             known_functions: HashSet::new(),
             return_type: Type::Void,
             switch_labels: Vec::new(),
@@ -348,6 +353,7 @@ impl LowerCtx {
             vla_dims: self.vla_dims.clone(),
             vla_dim_vregs: self.vla_dim_vregs.clone(),
             vla_typedefs: self.vla_typedefs.clone(),
+            vla_typedef_dims: self.vla_typedef_dims.clone(),
             typedefs_len: self.typedefs.len(),
             enum_constants: self.enum_constants.clone(),
         }
@@ -373,6 +379,7 @@ impl LowerCtx {
         self.vla_dims = snap.vla_dims;
         self.vla_dim_vregs = snap.vla_dim_vregs;
         self.vla_typedefs = snap.vla_typedefs;
+        self.vla_typedef_dims = snap.vla_typedef_dims;
         self.typedefs.truncate(snap.typedefs_len);
         self.enum_constants = snap.enum_constants;
     }
@@ -1782,6 +1789,11 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                             dim_vregs.push(lower_expr(ctx, d)?);
                         }
                     }
+                } else if let Some(dims) = typedef_vla_dims(ctx, ty) {
+                    // `typedef int m_t[n][m]; m_t x;` -- the bounds were
+                    // fixed at the typedef, so reuse the vregs taken
+                    // there rather than re-reading `n` and `m` now.
+                    dim_vregs = dims;
                 }
                 if type_has_unsized_array(&resolve_type(ty, ctx)) && dim_vregs.is_empty() {
                     return Err(Error::Compile {
@@ -2164,6 +2176,17 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             if let Some(v) = vla_dim {
                 let count = lower_expr(ctx, &v.total)?;
                 ctx.vla_typedefs.insert(name.clone(), count);
+                // The dimensions are fixed here too, and a variable
+                // declared from this typedef strides by them.
+                if v.dims.len() > 1 {
+                    let mut dims = Vec::with_capacity(v.dims.len());
+                    for d in &v.dims {
+                        dims.push(lower_expr(ctx, d)?);
+                    }
+                    ctx.vla_typedef_dims.insert(name.clone(), dims);
+                } else {
+                    ctx.vla_typedef_dims.remove(name.as_str());
+                }
             }
         }
         Stmt::Switch { expr, body } => {
@@ -3840,6 +3863,15 @@ fn scale_index_by_elem(ctx: &mut LowerCtx, index: VReg, elem_ty: &Type) -> VReg 
 fn typedef_vla_count(ctx: &LowerCtx, ty: &Type) -> Option<VReg> {
     match ty {
         Type::Typedef(name) => ctx.vla_typedefs.get(name).copied(),
+        _ => None,
+    }
+}
+
+/// The run-time dimensions captured for a VLA typedef, when `ty` names
+/// one with more than a single bound.
+fn typedef_vla_dims(ctx: &LowerCtx, ty: &Type) -> Option<Vec<VReg>> {
+    match ty {
+        Type::Typedef(name) => ctx.vla_typedef_dims.get(name).cloned(),
         _ => None,
     }
 }

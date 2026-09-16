@@ -116,24 +116,28 @@ which is a compare and a branch inside a ten-instruction sequence, and
 it would put selcc's answer at odds with the reference toolchain's.
 Recorded rather than changed.
 
-## a variable-length array reached through a typedef, twice variable
+## a variable-length array with a fixed dimension beside a variable one
 
-`int a[n][m]` and deeper now work when the declarator carries the
-bounds.  Through a typedef they do not:
+`int a[n][m]`, `int b[n][m][k]` and the same shapes through a typedef
+all work.  Two forms are still refused:
 
-    typedef int m_t[n][m];
-    m_t x;                  /* refused: the row stride is not recorded */
+    int a[4][n];              /* fixed outer, run-time inner */
+    typedef int r[n]; r a[3]; /* an array of a VLA type      */
 
-The bounds of a typedef'd VLA are captured where the *typedef* is, per
-C99 6.7.5.2 p2, and what `vla_typedefs` keeps from that point is a
-single element count -- the same shape of loss the declarator path had
-before its dimensions were kept.  A variable declared from such a
-typedef therefore has no per-dimension vregs to stride by.
+The dimensions are recorded as a list of the *run-time* bounds, while
+the stride is found by counting how many subscripts have already been
+applied.  Those two agree only when every dimension is a run-time one:
+`int a[n][m]` records `[n, m]` and `a[i]` at depth 0 strides by `m`,
+but `int a[4][n]` records just `[n]`, and `a[i]` at depth 0 looks past
+it and finds nothing.  A fixed dimension occupies a level in the type
+and no place in the list.
 
-`typedef int row_t[n]; row_t a;` is unaffected, and so is
-`typedef int m_t[n][3];`: one run-time dimension needs no stride of its
-own.  Carrying the rest means `vla_typedefs` holding the dimension list
-that `vla_dim_vregs` already holds for declarators.
+Carrying it means recording one entry per array level rather than per
+run-time bound, with the fixed levels holding their compile-time size,
+so that a subscript depth indexes the list directly.
+
+`int a[n][4]` is unaffected -- the run-time bound is the outermost, so
+the list and the levels still line up -- and so is a single `int a[n]`.
 
 Until then it is a refusal, not a wrong answer.
 
