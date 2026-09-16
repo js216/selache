@@ -6634,6 +6634,24 @@ fn is_unconditional_or_call_branch(instr: &Instruction) -> bool {
     )
 }
 
+/// True when the instruction always writes what it writes.  A
+/// predicated write leaves the old value when the condition is false,
+/// so it does not end a register's live range.
+fn instr_is_unconditional(instr: &Instruction) -> bool {
+    let cond = match *instr {
+        Instruction::Compute { cond, .. }
+        | Instruction::ComputeLoadStore { cond, .. }
+        | Instruction::UregTransfer { cond, .. }
+        | Instruction::UregDagMove { cond, .. }
+        | Instruction::ImmShift { cond, .. }
+        | Instruction::ImmShiftMem { cond, .. }
+        | Instruction::Branch { cond, .. }
+        | Instruction::IndirectBranch { cond, .. } => cond,
+        _ => target::COND_TRUE,
+    };
+    cond == target::COND_TRUE
+}
+
 fn is_control_boundary(instr: &Instruction) -> bool {
     matches!(
         *instr,
@@ -6920,7 +6938,9 @@ fn reg_dead_after(
         ) {
             return false;
         }
-        if dest_regs(&mi.instr).contains(&reg) {
+        // A predicated write keeps the old value when the condition is
+        // false, so it does not end the live range.
+        if dest_regs(&mi.instr).contains(&reg) && instr_is_unconditional(&mi.instr) {
             return true;
         }
     }
@@ -7253,9 +7273,16 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
                     }),
             );
 
+            // A whole-function count of a *physical* register is almost
+            // never 1 after allocation, so this only ever fired for a
+            // register used once in the entire body.  What the rewrite
+            // actually needs is that nothing reads `dst` after the
+            // instruction being remapped.
             let dst_count = use_count.get(&dst).copied().unwrap_or(0);
+            let dst_dead_after =
+                dst_count == 1 || reg_dead_after(instrs, i + 2, dst, &branch_targets);
             if dst != src
-                && dst_count == 1
+                && dst_dead_after
                 && i + 1 < instrs.len()
                 && source_regs(&instrs[i + 1].instr).contains(&dst)
                 && remap_sources_is_faithful(&instrs[i + 1], dst, src)
@@ -9360,6 +9387,37 @@ mod tests {
         assert!(
             body.matches(" AND ").count() >= 3,
             "each of the three field writes needs its own clear:\n{body}",
+        );
+    }
+
+    #[test]
+    fn a_copy_whose_destination_dies_is_folded_into_its_consumer() {
+        // `eliminate_copies` gated forward substitution on a
+        // whole-function use count of a *physical* register, which
+        // after allocation is almost never 1.  What the rewrite needs
+        // is only that nothing reads the destination afterwards, so a
+        // call result spilled to its frame slot went `R1 = PASS R0;
+        // DM (n,I6) = R1` where `DM (n,I6) = R0` says the same thing.
+        let src = "extern int g(int); extern void h(int);\n\
+                   int f(int a) { int t = g(a); h(a); return t; }";
+        let asm = crate::compile_to_asm(src, "pk.c", &Default::default()).unwrap();
+        let body: Vec<&str> = asm
+            .lines()
+            .skip_while(|l| !l.starts_with("f.:"))
+            .take_while(|l| !l.contains("RFRAME"))
+            .collect();
+        let spills_through_a_copy = body.windows(2).any(|w| {
+            w[0].trim().starts_with("R1 = PASS R0") && w[1].trim().starts_with("DM (")
+        });
+        assert!(
+            !spills_through_a_copy,
+            "the call result should be stored straight from R0:\n{}",
+            body.join("\n"),
+        );
+        assert!(
+            body.iter().any(|l| l.contains("I6)=R0")),
+            "expected the return register stored directly:\n{}",
+            body.join("\n"),
         );
     }
 
