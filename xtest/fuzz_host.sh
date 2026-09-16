@@ -129,6 +129,44 @@ profiles=(aggregate hard max)
 ok=0
 rj=0
 i=$INDEX
+started=$(date +%s)
+
+# Ctrl-C (or SIGTERM) prints where the run got to; SIGUSR1 prints it and
+# carries on, for a look inside a run without stopping it:  kill -USR1 <pid>
+summary()
+{
+   local now el rate
+   now=$(date +%s); el=$(( now - started ))
+   [ "$el" -gt 0 ] || el=1
+   rate=$(awk -v n="$((ok + rj))" -v s="$el" 'BEGIN{printf "%.1f", n*60/s}')
+   echo
+   printf 'fuzz_host: %d cases in %dm%02ds (%s/min) from master seed %d\n' \
+      "$((ok + rj))" "$((el / 60))" "$((el % 60))" "$rate" "$SEED"
+   printf 'fuzz_host: %d passed, %d rejected before the board, next index %d\n' \
+      "$ok" "$rj" "$i"
+}
+# A Ctrl-C reaches the whole process group, so whatever child is in flight
+# dies with it.  Handling the signal alone is not enough: bash defers the trap
+# until the current command finishes, by which time the child's non-zero exit
+# has been read as a build or transfer failure and the run has stopped with a
+# repro directory for a case that was never wrong -- the board had answered
+# PASS.  So record the interrupt and check for it between stages.
+#
+# The record is a file, not a variable.  Every long stage runs inside a
+# command substitution, the trap fires in that subshell, and an assignment
+# made there dies with it; a file outlives the subshell.
+INTERRUPTED=$WORK/.interrupted
+rm -f "$INTERRUPTED"
+trap 'touch "$INTERRUPTED"' INT TERM
+trap 'summary' USR1
+
+stop_if_interrupted()
+{
+   [ -e "$INTERRUPTED" ] || return 0
+   rm -f "$INTERRUPTED"
+   summary
+   exit 0
+}
 
 while :; do
    # Knuth's multiplicative constant spreads consecutive indices across the
@@ -148,6 +186,7 @@ while :; do
    rep=$( (ulimit -v "$SELCC_VM_KB"; \
            python3 new_csmith.py --report --seed "$seed" --profile "$profile" \
                                  --out-dir draft_cases) 2>>"$LOG" )
+   stop_if_interrupted
    if [ -z "$rep" ]; then
       say "$tag GENFAIL new_csmith.py produced no report"
       keep_failure "$stem" "$seed" "$profile" "generator produced no report" ""
@@ -179,6 +218,7 @@ print(r["status"],
 
    # --- build it for the part with our own toolchain
    t0=$(date +%s.%N)
+   stop_if_interrupted
    if ! (ulimit -v "$SELCC_VM_KB"; \
          make -s drafts-sel SEL_PROC="$SEL_PROC" BAUD_DIV="$BAUD_DIV" \
               DRAFT_NAMES="$name") >> "$LOG" 2>&1; then
@@ -198,6 +238,7 @@ print(r["status"],
 
    # --- ship it, atomically: the board must never see a partial transfer
    base=$(basename "$ldr")
+   stop_if_interrupted
    if ! ssh_board "cat > $SPOOL/in/.incoming && mv $SPOOL/in/.incoming $SPOOL/in/$base" < "$ldr"; then
       say "$tag ${lines}L SHIPFAIL could not transfer to $BOARD"
       keep_failure "$stem" "$seed" "$profile" "transfer failed" "$argv"
@@ -210,6 +251,7 @@ print(r["status"],
    t3=$(date +%s.%N)
    dsp_s=$(awk -v a="$t2" -v b="$t3" 'BEGIN{printf "%.2f", b-a}')
 
+   stop_if_interrupted
    note "board: $res"
    bstatus=$(printf '%s' "$res" | sed -n 's/.*status=\([A-Z]*\).*/\1/p')
 
@@ -241,6 +283,6 @@ print(r["status"],
    [ "$ONE" = 1 ] && break
 done
 
-echo "fuzz_host: $ok passed, $rj rejected before generation"
+summary
 
 # end file fuzz_host.sh

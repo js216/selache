@@ -78,6 +78,21 @@ say()
 
 n=0
 pass=0
+started=$(date +%s)
+
+# Ctrl-C (or SIGTERM) prints where the run got to; SIGUSR1 prints it and
+# carries on:  kill -USR1 <pid>
+summary()
+{
+   now=$(date +%s)
+   el=$(( now - started ))
+   echo
+   printf 'fuzz_board: %d cases run, %d passed, over %dm%02ds\n' \
+      "$n" "$pass" "$((el / 60))" "$((el % 60))"
+}
+trap 'summary; exit 0' INT TERM
+trap 'summary' USR1
+
 echo "fuzz_board: spool $SPOOL, loader $loader, $cmd, waiting for cases"
 # Names the fields of every case line below, in order.
 say "# idx case wall_ms dsp_us cycles got verdict [why]"
