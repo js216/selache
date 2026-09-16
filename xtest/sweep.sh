@@ -11,7 +11,7 @@
 #
 # The board's /tmp is a 245 MB tmpfs and the corpus is larger than that, so
 # the cases go over in batches: each batch is unpacked into /tmp/batch, run
-# by the board's own dsp_xtest.sh, and deleted before the next one.
+# by the board's own fuzz_board.sh, and deleted before the next one.
 #
 # The board is configured first, per the firmware README: the DSP boots over
 # SPI2 through the FPGA and its SCLK comes from the LMX, so `fpga_load load`
@@ -36,7 +36,7 @@ DIR=${1:-build/sel}
 BATCH=${2:-120}
 LOG=${3:-build/sweep.log}
 BOARD=${BOARD:-192.168.0.104}
-# Where the board keeps dsp_xtest.sh and dsp_load.  A board booted from the
+# Where the board keeps fuzz_board.sh and dsp_load.  A board booted from the
 # read-only rootfs has neither, and the firmware README deploys them to /tmp
 # instead; point BOARD_BIN there rather than editing this script.
 BOARD_BIN=${BOARD_BIN:-/mnt/bin}
@@ -59,13 +59,13 @@ while [ $i -lt "$total" ]; do
    printf '%s\n' "${chunk[@]}" | tar czf - -T - |
       $SSH 'gzip -d | tar xf - -C /tmp/batch' ||
       { echo "transfer failed at $i" >> "$LOG"; exit 1; }
-   out=$($SSH "NO_COLOR=1 DSP_LOAD=$BOARD_BIN/dsp_load $BOARD_BIN/dsp_xtest.sh /tmp/batch" 2>&1)
+   out=$($SSH "NO_COLOR=1 DSP_LOAD=$BOARD_BIN/dsp_load $BOARD_BIN/fuzz_board.sh -b /tmp/batch" 2>&1)
 
    # A batch that reports nothing is a batch that never ran -- the wrong
    # BOARD_BIN, a board that went away, a transfer that failed.  Counting
    # it as zero passed and zero failed reads exactly like success at the
    # end of a sweep of thousands, which is the one thing it must not do.
-   if ! printf '%s\n' "$out" | grep -q '^dsp_xtest: [0-9]* passed'; then
+   if ! printf '%s\n' "$out" | grep -q '^fuzz_board: [0-9]* passed'; then
       echo "sweep: batch $i/$total produced no verdict; the board said:" >&2
       printf '%s\n' "$out" | tail -5 >&2
       exit 1
@@ -73,12 +73,12 @@ while [ $i -lt "$total" ]; do
    rc=$?
    printf '%s\n' "$out" >> "$LOG.raw"
    printf '%s\n' "$out" | grep ' FAIL ' >> "$LOG"
-   p=$(printf '%s\n' "$out" | sed -n 's/^dsp_xtest: \([0-9]*\) passed.*/\1/p' | tail -1)
-   f=$(printf '%s\n' "$out" | sed -n 's/^dsp_xtest: [0-9]* passed, \([0-9]*\) failed.*/\1/p' | tail -1)
+   p=$(printf '%s\n' "$out" | sed -n 's/^fuzz_board: \([0-9]*\) passed.*/\1/p' | tail -1)
+   f=$(printf '%s\n' "$out" | sed -n 's/^fuzz_board: [0-9]* passed, \([0-9]*\) failed.*/\1/p' | tail -1)
    pass=$((pass + ${p:-0})); fail=$((fail + ${f:-0}))
    i=$(( i + BATCH )); [ $i -gt "$total" ] && i=$total
    echo "progress: $i/$total  pass=$pass fail=$fail" >> "$LOG"
-   # dsp_xtest.sh exits 2 the moment ~SYS_FAULT asserts; a faulted DSP
+   # fuzz_board.sh exits 2 the moment ~SYS_FAULT asserts; a faulted DSP
    # poisons every later case, so stop and let the fault be debugged.
    if [ $rc -eq 2 ]; then echo "ABORTED: DSP fault" >> "$LOG"; exit 2; fi
 done

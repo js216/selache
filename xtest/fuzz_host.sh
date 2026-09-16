@@ -65,7 +65,7 @@ export SSHPASS=${BOARD_PW:-root}
 SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10"
 ssh_board() { sshpass -e ssh $SSHOPT "root@$BOARD" "$@"; }
 
-# Colour the verdict the way dsp_xtest.sh does, honouring $NO_COLOR, and
+# Colour the verdict, honouring $NO_COLOR, and
 # skip it when stdout is not a terminal so escapes never land in a pipe.
 if [ -n "${NO_COLOR:-}" ] || [ ! -t 1 ]; then
    verdict_colour='cat'
