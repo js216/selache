@@ -118,24 +118,33 @@ Recorded rather than changed.
 
 ## an array whose element type is a variable-length array
 
-Every shape of variable-length array the declarator or a typedef can
+Every shape of variable-length array a declarator or a typedef can
 spell now works -- run-time bounds in any position, fixed ones beside
 them, any depth -- with one exception:
 
     typedef int r[n];
     r a[3];                 /* an array of a variable-length type */
 
-The dimensions are recorded where the object is declared, by walking
-its own array levels.  Here the levels belong to two declarations: the
-`3` is on `a` and the `n` came from `r`, whose bound was fixed at the
-typedef.  Nothing joins the two lists, so `a[i]` has no stride.
+It was noted here that carrying this meant splicing the element type's
+recorded levels below the declarator's own.  That was tried on
+2026-09-16 and it is not enough: the declaration never reaches the
+code that walks the levels.  Lowering picks the variable-length path on
+`vla_dim.is_some() || typedef_vla_count(ty).is_some()`, and `r a[3]`
+satisfies neither -- its declarator carries no run-time bound, and its
+type is an `Array` of a typedef rather than the typedef itself -- so it
+falls through to the fixed-array path, which sees the unsized element
+and refuses.
 
-Carrying it means the element type's recorded levels being spliced
-below the declarator's own, which is a different join from the one
-`typedef int m_t[n][m]; m_t x;` needed -- there the typedef supplied
-*every* level and the declarator none.
+Carrying it therefore means the *branch* as well as the walk: a test
+for an element type that is transitively a VLA typedef, an element
+count taken from the spliced levels rather than from
+`typedef_vla_count`, which is not there to be taken, and the element
+type, `local_types` pointee and `sizeof` paths following from that.
+The splice itself is the small half.
 
-Until then it is a refusal, not a wrong answer.
+Nothing in the tree declares such an object, and every other shape is
+handled, so this is a refusal on a construct with no user rather than a
+gap in the middle of a working feature.
 
 ## cctest_addr_before_object.c -- an address before the start of an object
 
