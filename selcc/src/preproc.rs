@@ -52,6 +52,32 @@ impl Default for Preprocessor {
     }
 }
 
+/// True when the parenthesis at `open` is closed within `b`.
+fn parens_close(b: &[u8], open: usize) -> bool {
+    let mut depth = 0i32;
+    let mut k = open;
+    while k < b.len() {
+        match b[k] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return true;
+                }
+            }
+            q @ (b'"' | b'\'') => {
+                k += 1;
+                while k < b.len() && b[k] != q {
+                    k += if b[k] == b'\\' { 2 } else { 1 };
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    false
+}
+
 impl Preprocessor {
     pub fn new() -> Self {
         let now = std::time::SystemTime::now();
@@ -232,7 +258,13 @@ impl Preprocessor {
             let mut joined = 0usize;
 
             if !line.trim_start().starts_with('#') {
-                while self.call_left_open(&line) && idx < raw_lines.len() {
+                while self.call_left_open(&line)
+                    && idx < raw_lines.len()
+                    // A directive is never part of an argument list, and
+                    // `call_left_open` now says "open" for a line ending
+                    // in a macro name, which an ordinary line often does.
+                    && !raw_lines[idx].trim_start().starts_with('#')
+                {
                     let more = strip_comments(raw_lines[idx], &mut in_block_comment);
 
                     line.push(' ');
@@ -789,6 +821,55 @@ impl Preprocessor {
     /// True when the line opens a function-like macro's argument list and
     /// does not close it.  Only a macro this preprocessor knows counts, so an
     /// ordinary call written across lines is left alone.
+
+    /// C99 6.10.3.4p1: an expansion is rescanned together with the
+    /// source tokens that follow it, so when the expansion ends with a
+    /// function-like macro name the arguments come from the source.
+    /// Without this `#define ID(x) x` with `ID(ADD)(1,2)` left
+    /// `ADD(1,2)` standing, which reads as a call to a function of that
+    /// name -- a different program from the one both cc21k and gcc
+    /// compile, and a silent one wherever such a function exists.
+    #[allow(clippy::too_many_arguments)]
+    fn take_args_from_source(
+        &self,
+        expanded: String,
+        text: &str,
+        i: &mut usize,
+        filename: &str,
+        line_num: u32,
+        expanding: &HashSet<String>,
+        depth: u32,
+    ) -> Result<String> {
+        let trimmed = expanded.trim_end();
+        let start = match trimmed.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            Some(p) => p + 1,
+            None => 0,
+        };
+        let name = &trimmed[start..];
+        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+            return Ok(expanded);
+        }
+        if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
+            return Ok(expanded);
+        }
+        if expanding.contains(name) {
+            return Ok(expanded);
+        }
+        let bytes = text.as_bytes();
+        let mut j = *i;
+        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'(' {
+            return Ok(expanded);
+        }
+        let (_, end) = collect_macro_args(text, j)?;
+        let call = format!("{name}{}", &text[j..end]);
+        *i = end;
+        let call = self.expand_macros_inner(&call, filename, line_num, expanding, depth + 1)?;
+        Ok(format!("{}{call}", &trimmed[..start]))
+    }
+
     fn call_left_open(&self, line: &str) -> bool {
         let b = line.as_bytes();
         let mut i = 0usize;
@@ -827,11 +908,18 @@ impl Preprocessor {
                 j += 1;
             }
 
-            if j >= b.len() || b[j] != b'(' {
+            if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
                 continue;
             }
 
-            if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
+            // C99 6.10.3p10 lets any white space, a newline included,
+            // separate the name from its `(`.  The caller only joins
+            // when the next line actually opens with one.
+            if j >= b.len() {
+                return true;
+            }
+
+            if b[j] != b'(' {
                 continue;
             }
 
@@ -864,6 +952,19 @@ impl Preprocessor {
             }
 
             if depth > 0 {
+                return true;
+            }
+
+            // The expansion of this call may itself end with a
+            // function-like macro name, which then takes the next `(`
+            // as its argument list -- see `take_args_from_source`.  So
+            // an argument list opening right after this call and not
+            // closing on this line leaves the line open too.
+            let mut n = k + 1;
+            while n < b.len() && (b[n] as char).is_whitespace() {
+                n += 1;
+            }
+            if n < b.len() && b[n] == b'(' && !parens_close(b, n) {
                 return true;
             }
 
@@ -1020,6 +1121,15 @@ impl Preprocessor {
                                 &new_expanding,
                                 depth + 1,
                             )?;
+                            let expanded = self.take_args_from_source(
+                                expanded,
+                                text,
+                                &mut i,
+                                filename,
+                                line_num,
+                                &new_expanding,
+                                depth,
+                            )?;
                             result.push_str(&expanded);
                         }
                         MacroDef::Function(params, body, variadic) => {
@@ -1032,6 +1142,37 @@ impl Preprocessor {
                                 // Collect arguments.
                                 let (args, end) = collect_macro_args(text, j)?;
                                 i = end;
+                                // C99 6.10.3p4: the argument count has
+                                // to match, and for a variadic macro
+                                // exceed the named parameters -- both
+                                // cc21k and gcc accept exactly the
+                                // named count with `__VA_ARGS__` empty.
+                                // `collect_macro_args` reports `F()` as
+                                // no arguments; for a one-parameter
+                                // macro that is the one empty argument
+                                // C99 says it is.
+                                let given = if args.is_empty() && params.len() == 1 {
+                                    1
+                                } else {
+                                    args.len()
+                                };
+                                let arity_ok = if variadic {
+                                    given >= params.len()
+                                } else {
+                                    given == params.len()
+                                };
+                                if !arity_ok {
+                                    let want = params.len();
+                                    return Err(Error::Preprocess {
+                                        file: filename.to_string(),
+                                        line: line_num,
+                                        msg: format!(
+                                            "macro \"{ident}\" takes {want} argument{}, \
+                                             but {given} given",
+                                            if want == 1 { "" } else { "s" },
+                                        ),
+                                    });
+                                }
                                 // Pre-expand arguments for use in
                                 // parameter positions that are not
                                 // adjacent to # or ## (C99 6.10.3.1:
@@ -1064,6 +1205,15 @@ impl Preprocessor {
                                     line_num,
                                     &new_expanding,
                                     depth + 1,
+                                )?;
+                                let expanded = self.take_args_from_source(
+                                    expanded,
+                                    text,
+                                    &mut i,
+                                    filename,
+                                    line_num,
+                                    &new_expanding,
+                                    depth,
                                 )?;
                                 result.push_str(&expanded);
                             } else {
