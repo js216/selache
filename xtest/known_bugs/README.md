@@ -171,3 +171,48 @@ address-plus-offset work, where every in-range form -- `arr + 2`,
 `2 + arr`, `&arr[3] - 1`, `&arr[1] + 2`, `&s.a + 1`, `(char *)arr + 8`,
 `buf + 5`, and an enum-constant displacement -- folds and agrees with
 both references on the board.
+
+## the CCES linker places nothing from our startup object
+
+`seld` and the CCES linker read each other's input in every combination
+but one.  Measured 2026-09-15 with `libsel/link.ldf`, which both lanes
+already share:
+
+ * `seld` linking cc21k-built objects and a cc21k-built archive
+   produces an image that runs on the board and returns the right
+   answer.
+ * The CCES linker (`cc21k -T link.ldf`) linking a selas-built case
+   object and a selar-built archive **also** runs on the board and
+   returns the right answer -- as long as the startup object comes from
+   the cces lane.
+ * Substitute our own `lib_support_startup.doj` and the link still
+   succeeds, but `mem_iv_code` reports `words_used='0x0'` in the link
+   map, `start` is absent from the output's symbol table, `e_entry` is
+   0, and elfloader then says "There is no entry address in the ELF
+   file header".  The image does nothing.
+
+So our object format, relocations and archive are all consumable by the
+vendor linker; the startup object alone is not.  What is *not* the
+cause, each checked:
+
+ * Not the archive.  Passing the object on the command line, outside
+   any library, gives the same result.
+ * Not the symbol.  `start` is STB_GLOBAL, STT_FUNC, in a real section
+   in both objects; `.symtab`'s `sh_link` points at `.strtab` and its
+   `sh_info` equals the index of the first global in both.
+ * Not the section name.  Both put `start` in `seg_l1_block0_pmco` and
+   both carry an `iv_code`.
+ * Not the `Encoding` attribute.  selas writes `FuncName start /
+   Encoding SW / Content Code` into `.attributes` for a function in a
+   *PM* section, which reads wrong, but patching those two bytes to
+   `PM` -- the length is the same, so the file layout does not move --
+   changes nothing.
+
+Left to try: the `.adi.attributes` block selas emits and the CCES
+startup object does not have at all, the `.align.*` sections, and the
+missing `.rela.seg_l1_block0_pmco` (selas resolves those relocations
+itself, so it emits no section for them).
+
+Nothing depends on this: the build never crosses the two toolchains,
+and each links its own objects correctly.  It is recorded so the
+elimination above does not have to be redone.
