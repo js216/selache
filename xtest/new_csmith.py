@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import pathlib
+import random
 import re
 import subprocess
 import sys
@@ -57,7 +58,6 @@ CSMITH_FLAGS = [
     "--concise",
     "--no-pointers",
     "--no-bitfields",
-    "--max-funcs", "4",
     "--max-block-size", "3",
     "--max-block-depth", "3",
     "--max-expr-complexity", "5",
@@ -79,7 +79,6 @@ CSMITH_FLAGS = [
 CSMITH_HARD_FLAGS = [
     "--concise",
     "--no-bitfields",
-    "--max-funcs", "8",
     "--max-block-size", "5",
     "--max-block-depth", "4",
     "--max-expr-complexity", "8",
@@ -100,7 +99,6 @@ CSMITH_HARD_FLAGS = [
 CSMITH_MAX_FLAGS = [
     "--concise",
     "--no-bitfields",
-    "--max-funcs", "10",
     "--max-block-size", "6",
     "--max-block-depth", "4",
     "--max-expr-complexity", "10",
@@ -110,6 +108,29 @@ CSMITH_MAX_FLAGS = [
     "--max-union-fields", "8",
     "--max-pointer-depth", "3",
 ]
+
+# How many functions each lane generates, drawn per case from these ranges.
+#
+# --max-funcs is the only knob that grows a program roughly linearly; the
+# others multiply out and stall the generator long before they produce a
+# large program.  Csmith's authors measured bug-finding peaking at about
+# 81 KB of unpreprocessed source and falling off above it, blaming
+# superlinear algorithms in both the generator and the compilers under test
+# (Yang et al., PLDI 2011, sec 3.3).  Measured here, a lane's size is near
+# enough linear in this count:
+#
+#     aggregate   30 -> 61 KB    40 ->  75 KB    60 -> 105 KB
+#     hard         3 -> 31 KB     6 ->  68 KB    12 -> 134 KB
+#     max          3 -> 51 KB     6 ->  68 KB    14 -> 182 KB
+#
+# So each range brackets 81 KB rather than sitting on it: a run covers a
+# spread of sizes, and the draw is a function of the seed alone, so a case
+# still reproduces from its seed.
+PROFILE_FUNCS = {
+    "aggregate": (30, 62),
+    "hard": (4, 12),
+    "max": (3, 12),
+}
 
 # A self-contained replacement for csmith.h: just the CRC32 hash, the
 # `transparent_crc` accumulator over uint64_t values, and no-op
@@ -405,10 +426,16 @@ def insert_expect(case_text, expect):
 
 def csmith_argv(seed, profile):
     """The exact csmith command line a given (seed, profile) uses, so a
-    failure can be reproduced without this script."""
+    failure can be reproduced without this script.
+
+    The function count is drawn here rather than by the caller, so the line
+    printed for reproduction is the line that was run.
+    """
     flags = {"hard": CSMITH_HARD_FLAGS,
              "max": CSMITH_MAX_FLAGS}.get(profile, CSMITH_FLAGS)
-    return ["csmith", "-s", str(seed), *flags]
+    lo, hi = PROFILE_FUNCS.get(profile, PROFILE_FUNCS["aggregate"])
+    funcs = random.Random(seed).randint(lo, hi)
+    return ["csmith", "-s", str(seed), *flags, "--max-funcs", str(funcs)]
 
 
 def report_one(args):
@@ -510,15 +537,14 @@ def main():
         stem = args.name if args.name else f"{seed:08x}"
         with tempfile.TemporaryDirectory(prefix="csmith_gen_") as tmp:
             raw_path = pathlib.Path(tmp) / "csmith.c"
-            flags = {"hard": CSMITH_HARD_FLAGS,
-                     "max": CSMITH_MAX_FLAGS}.get(args.profile,
-                                                  CSMITH_FLAGS)
+
             # csmith drops a platform.info in its working directory and
             # honours -o only for the program, so run it inside the temp
             # directory that is about to be thrown away.
             try:
                 subprocess.run(
-                    ["csmith", "-s", str(seed), "-o", str(raw_path), *flags],
+                    [*csmith_argv(seed, args.profile),
+                     "-o", str(raw_path)],
                     cwd=tmp, capture_output=True, text=True, timeout=60,
                     check=True)
             except (subprocess.TimeoutExpired,
