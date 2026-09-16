@@ -116,24 +116,26 @@ which is a compare and a branch inside a ten-instruction sequence, and
 it would put selcc's answer at odds with the reference toolchain's.
 Recorded rather than changed.
 
-## a variable-length array with three variable dimensions
+## a variable-length array reached through a typedef, twice variable
 
-`int a[n][m]` works; `int b[n][m][k]` is still refused with "the row
-stride is not recorded".
+`int a[n][m]` and deeper now work when the declarator carries the
+bounds.  Through a typedef they do not:
 
-`parse_array_dimensions` now keeps the dimensions as well as their
-product, so the outermost stride is available and two dimensions are
-handled.  A third needs a stride per level: `b[i]` steps by `m*k` and
-`b[i][j]` by `k`, and `scale_index_for_base` cannot supply the second
-because its base is an `Expr::Index` rather than the array's name, so
-it has nothing to look the array up by.  `sizeof(b[0][0])` has the same
-shape of problem.
+    typedef int m_t[n][m];
+    m_t x;                  /* refused: the row stride is not recorded */
 
-Carrying it means keying the run-time strides on the indexing
-expression rather than on the variable, or giving the lowering a way to
-ask "how many dimensions of this object have already been indexed".
-Until then it is a refusal, not a wrong answer -- which is what the
-two-dimensional case was until the dimensions were kept.
+The bounds of a typedef'd VLA are captured where the *typedef* is, per
+C99 6.7.5.2 p2, and what `vla_typedefs` keeps from that point is a
+single element count -- the same shape of loss the declarator path had
+before its dimensions were kept.  A variable declared from such a
+typedef therefore has no per-dimension vregs to stride by.
+
+`typedef int row_t[n]; row_t a;` is unaffected, and so is
+`typedef int m_t[n][3];`: one run-time dimension needs no stride of its
+own.  Carrying the rest means `vla_typedefs` holding the dimension list
+that `vla_dim_vregs` already holds for declarators.
+
+Until then it is a refusal, not a wrong answer.
 
 ## cctest_addr_before_object.c -- an address before the start of an object
 

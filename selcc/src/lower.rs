@@ -118,12 +118,12 @@ struct LowerCtx {
     /// VLA dimension vregs: map from VLA variable name to the vreg that
     /// holds its runtime element count (needed for runtime sizeof).
     vla_dims: HashMap<String, VReg>,
-    /// For a VLA with more than one run-time dimension, the element
-    /// count of one row -- the product of every dimension after the
-    /// outermost.  `a[i]` steps by this many elements, where
-    /// `vla_dims` (the whole object's count) would step by the size of
-    /// the entire array.
-    vla_row_elems: HashMap<String, VReg>,
+    /// Every run-time dimension of a VLA, outermost first.  An index
+    /// steps by the product of the dimensions *after* the one it
+    /// selects, so `a[i]` needs all but the first and `b[i][j]` all but
+    /// the first two; `vla_dims` (the whole object's count) would step
+    /// by the size of the entire array.
+    vla_dim_vregs: HashMap<String, Vec<VReg>>,
     /// Element count captured when a `typedef T name[n];` was reached.
     /// C99 6.7.5.2 p2 fixes a VLA's size where the declaration is, so a
     /// later assignment to `n` must not change it.
@@ -185,7 +185,7 @@ struct ScopeSnapshot {
     const_scalar_ptr_values: HashMap<String, (i64, Type)>,
     const_array_literal_ptrs: HashMap<String, (Vec<Expr>, Type, HashSet<String>)>,
     vla_dims: HashMap<String, VReg>,
-    vla_row_elems: HashMap<String, VReg>,
+    vla_dim_vregs: HashMap<String, Vec<VReg>>,
     /// Element count captured when a `typedef T name[n];` was reached.
     /// C99 6.7.5.2 p2 fixes a VLA's size where the declaration is, so a
     /// later assignment to `n` must not change it.
@@ -245,7 +245,7 @@ impl LowerCtx {
             pending_gotos: Vec::new(),
             func_goto_counts: HashMap::new(),
             vla_dims: HashMap::new(),
-            vla_row_elems: HashMap::new(),
+            vla_dim_vregs: HashMap::new(),
             vla_typedefs: HashMap::new(),
             known_functions: HashSet::new(),
             return_type: Type::Void,
@@ -346,7 +346,7 @@ impl LowerCtx {
             const_scalar_ptr_values: self.const_scalar_ptr_values.clone(),
             const_array_literal_ptrs: self.const_array_literal_ptrs.clone(),
             vla_dims: self.vla_dims.clone(),
-            vla_row_elems: self.vla_row_elems.clone(),
+            vla_dim_vregs: self.vla_dim_vregs.clone(),
             vla_typedefs: self.vla_typedefs.clone(),
             typedefs_len: self.typedefs.len(),
             enum_constants: self.enum_constants.clone(),
@@ -371,7 +371,7 @@ impl LowerCtx {
         self.const_scalar_ptr_values = snap.const_scalar_ptr_values;
         self.const_array_literal_ptrs = snap.const_array_literal_ptrs;
         self.vla_dims = snap.vla_dims;
-        self.vla_row_elems = snap.vla_row_elems;
+        self.vla_dim_vregs = snap.vla_dim_vregs;
         self.vla_typedefs = snap.vla_typedefs;
         self.typedefs.truncate(snap.typedefs_len);
         self.enum_constants = snap.enum_constants;
@@ -1772,16 +1772,18 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // count is not the stride of a row: `a[i]` steps over
                 // the dimensions *after* the first, so their product is
                 // what indexing and `sizeof(a[0])` need.
-                // Two dimensions only.  A third needs a stride per
-                // level -- `b[i][j]` steps by the innermost dimension,
-                // which `scale_index_for_base` cannot see because its
-                // base is an `Index`, not the array's name -- and
-                // answering that wrongly is worse than refusing it.
-                let row_elems_vreg = match vla_dim {
-                    Some(v) if v.dims.len() == 2 => Some(lower_expr(ctx, &v.dims[1])?),
-                    _ => None,
-                };
-                if type_has_unsized_array(&resolve_type(ty, ctx)) && row_elems_vreg.is_none() {
+                // Each run-time dimension in its own vreg: an index
+                // steps by the product of the ones after it, so every
+                // level needs its own.
+                let mut dim_vregs: Vec<VReg> = Vec::new();
+                if let Some(v) = vla_dim {
+                    if v.dims.len() > 1 {
+                        for d in &v.dims {
+                            dim_vregs.push(lower_expr(ctx, d)?);
+                        }
+                    }
+                }
+                if type_has_unsized_array(&resolve_type(ty, ctx)) && dim_vregs.is_empty() {
                     return Err(Error::Compile {
                         msg: format!(
                             "{name}: a variable-length array whose inner dimension is also \
@@ -1844,10 +1846,10 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
 
                 // Record the dimension vreg for runtime sizeof.
                 ctx.vla_dims.insert(name.clone(), count_vreg);
-                if let Some(row) = row_elems_vreg {
-                    ctx.vla_row_elems.insert(name.clone(), row);
+                if dim_vregs.is_empty() {
+                    ctx.vla_dim_vregs.remove(name.as_str());
                 } else {
-                    ctx.vla_row_elems.remove(name.as_str());
+                    ctx.vla_dim_vregs.insert(name.clone(), dim_vregs);
                 }
 
                 // Track VLA depth for goto checking.
@@ -3860,15 +3862,72 @@ fn vla_scalar_elem_bytes(ty: &Type, ctx: &LowerCtx) -> u32 {
     }
 }
 
+/// The array a subscript chain is rooted at, and how many of its
+/// dimensions the chain has already selected.
+///
+/// `b[i]` has selected none of `b`'s dimensions when its stride is
+/// computed, `b[i][j]` has selected one.  The stride is the product of
+/// the dimensions after that, which is why the count matters and why
+/// the base expression rather than the variable name is what has to be
+/// examined.
+fn vla_subscript_root(base: &Expr) -> Option<(&str, usize)> {
+    let mut depth = 0usize;
+    let mut cur = base;
+    loop {
+        match cur {
+            Expr::Index(inner, _) => {
+                depth += 1;
+                cur = inner;
+            }
+            Expr::Ident(name) => return Some((name.as_str(), depth)),
+            _ => return None,
+        }
+    }
+}
+
+/// Product of the run-time dimensions from `start` onwards, or `None`
+/// when there are none left.
+fn vla_product_from(ctx: &mut LowerCtx, name: &str, start: usize) -> Option<VReg> {
+    let dims = ctx.vla_dim_vregs.get(name)?.clone();
+    let rest = dims.get(start..)?;
+    let (first, more) = rest.split_first()?;
+    let mut acc = *first;
+    for d in more {
+        let prod = ctx.alloc_vreg();
+        ctx.emit(IrOp::Mul(prod, acc, *d));
+        acc = prod;
+    }
+    Some(acc)
+}
+
+/// Element count of one step at `depth`: the dimensions *below* the one
+/// being selected.  `None` when none are left, in which case the step
+/// is a single element and the ordinary element-size path applies.
+fn vla_stride_elems(ctx: &mut LowerCtx, name: &str, depth: usize) -> Option<VReg> {
+    if ctx.vla_dim_vregs.contains_key(name) {
+        return vla_product_from(ctx, name, depth + 1);
+    }
+    // A VLA *parameter* has already decayed to a pointer to its row --
+    // `int a[n][n]` is `int (*a)[n]` -- so the one bound recorded for it
+    // is the row length itself, with no outer dimension to step past.
+    if depth == 0 {
+        return ctx.vla_dims.get(name).copied();
+    }
+    None
+}
+
 fn scale_index_for_base(ctx: &mut LowerCtx, index: VReg, base: &Expr, elem_ty: &Type) -> VReg {
-    if let Expr::Ident(name) = base {
-        if let Some(&dim_vreg) = ctx.vla_dims.get(name) {
-            // A second run-time dimension makes the row shorter than
-            // the object: step by the row, or `&a[1][0] - &a[0][0]`
-            // comes out the size of the whole array.
-            let dim_vreg = ctx.vla_row_elems.get(name).copied().unwrap_or(dim_vreg);
+    if let Some((root, depth)) = vla_subscript_root(base) {
+        // A run-time dimension below this one makes the step shorter
+        // than the whole object: without it `&a[1][0] - &a[0][0]` comes
+        // out the size of the entire array.
+        if let Some(dim_vreg) = vla_stride_elems(ctx, root, depth) {
             if let Type::Array(inner, None) = resolve_type(elem_ty, ctx).unqualified() {
-                let inner_size = crate::types::size_bytes_ctx(inner, ctx).max(1);
+                // The row below may itself be unsized -- three
+                // dimensions deep, `b[i]` selects rows of rows -- and
+                // `size_bytes_ctx` answers 0 for those, which left the
+                // step counted in elements where it has to be bytes.
+                let inner_size = vla_scalar_elem_bytes(inner, ctx);
                 let row_elems = if inner_size == 1 {
                     dim_vreg
                 } else {
@@ -5584,24 +5643,27 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             return Ok(dst);
                         }
                     }
-                    // `sizeof(a[0])` on a VLA whose rows are also
-                    // run-time sized: the row's byte size is the stride
-                    // recorded for indexing.  `size_bytes_ctx` answers 0
-                    // for the `Array(_, None)` this has as its type.
-                    if let Expr::Index(base, _) = inner {
-                        if let Expr::Ident(name) = base.as_ref() {
-                            if let Some(&row) = ctx.vla_row_elems.get(name.as_str()) {
-                                let elem_bytes = match ctx.local_types.get(name.as_str()) {
+                    // `sizeof` of a subscript into a VLA whose rows
+                    // are themselves run-time sized: the size left is
+                    // the dimensions the subscript has not selected,
+                    // times the scalar.  `size_bytes_ctx` answers 0 for
+                    // the `Array(_, None)` such an expression has as its
+                    // type.
+                    if matches!(inner, Expr::Index(..)) {
+                        if let Some((root, depth)) = vla_subscript_root(inner) {
+                            let root = root.to_string();
+                            if let Some(rest) = vla_product_from(ctx, &root, depth) {
+                                let elem_bytes = match ctx.local_types.get(root.as_str()) {
                                     Some(Type::Pointer(elem)) => vla_scalar_elem_bytes(elem, ctx),
                                     _ => 4,
                                 };
                                 let dst = ctx.alloc_vreg();
                                 if elem_bytes == 1 {
-                                    ctx.emit(IrOp::Copy(dst, row));
+                                    ctx.emit(IrOp::Copy(dst, rest));
                                 } else {
                                     let esz = ctx.alloc_vreg();
                                     ctx.emit(IrOp::LoadImm(esz, elem_bytes as i64));
-                                    ctx.emit(IrOp::Mul(dst, row, esz));
+                                    ctx.emit(IrOp::Mul(dst, rest, esz));
                                 }
                                 return Ok(dst);
                             }
