@@ -90,6 +90,17 @@ fn print_symbols(data: &[u8], opts: &cli::Options, w: &mut dyn Write) -> error::
                 continue;
             }
 
+            // An undefined symbol is a reference, not a definition: it
+            // has no address, and its st_value is zero because of that.
+            // This output goes into a linker description file, so
+            // printing one there defines the name at address 0 -- every
+            // call to a library function an object had not yet been
+            // linked against would resolve to the bottom of memory.
+            // elfsyms prints only what the file defines.
+            if sym.st_shndx == elf::SHN_UNDEF {
+                continue;
+            }
+
             let name = elf::read_string_at(&strtab, sym.st_name);
             if name.is_empty() {
                 continue;
@@ -254,11 +265,14 @@ mod tests {
         let mut buf = Vec::new();
         print_symbols(&data, &opts, &mut buf).unwrap();
         let out = String::from_utf8(buf).unwrap();
-        // Undefined symbols still have FUNC type, they just have SHN_UNDEF.
-        // But selsyms prints all global/weak FUNC/OBJECT regardless of section.
-        // Undefined symbols ARE printed (value 0x0).
-        // The filter is only on binding+type.
+        // An undefined symbol has FUNC type like any other; what
+        // makes it a reference rather than a definition is SHN_UNDEF,
+        // and elfsyms leaves those out.
         assert!(out.contains("_defined = 0x0;"));
+        assert!(
+            !out.contains("_extern"),
+            "an undefined symbol is a reference, not a definition:\n{out}",
+        );
     }
 
     #[test]
