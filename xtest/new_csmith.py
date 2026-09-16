@@ -90,15 +90,13 @@ CSMITH_HARD_FLAGS = [
 ]
 
 # The widest lane: the hard lane's limits opened up, for programs of a few
-# thousand lines rather than a few hundred.
+# thousand lines rather than a few hundred, at about 2.8 s a case.
 #
-# The knobs are not independent in csmith's generator.  Each one of
-# --max-funcs 12, --max-block-size 8, --max-block-depth 5 and
-# --max-expr-complexity 12 costs well under a second on its own, but all
-# four together do not terminate inside twenty seconds on any seed tried
-# (1, 2, 3, 5, 7, measured 2026-09-16); --max-block-depth is the steepest
-# of them.  The values below are the widest combination that still
-# generated on all of ten seeds, averaging 2.8 s each.
+# Do not raise these together.  The knobs are not independent in csmith's
+# generator: --max-funcs 12, --max-block-size 8, --max-block-depth 5 and
+# --max-expr-complexity 12 each cost well under a second alone, but all
+# four at once do not terminate inside twenty seconds on any seed.
+# --max-block-depth is the steepest.
 CSMITH_MAX_FLAGS = [
     "--concise",
     "--no-bitfields",
@@ -269,9 +267,9 @@ def transform_csmith(src):
 SAFE_MATH_PATH = SCRIPT_DIR / "csmith_safe_math.h.inc"
 
 # Seconds a generated case may take on the host before it is discarded as a
-# UB-induced loop.  It was 10, which spent ten seconds of wall clock on each
-# case it then threw away -- 26 of them in a 250-case batch.  The board has
-# to run the same program, so a case this slow is unwanted regardless.
+# UB-induced loop.  Every second here is spent on a case that is then thrown
+# away, and the board would have to run the same program, so a case this slow
+# is unwanted regardless.
 HOST_RUN_TIMEOUT = 2
 
 
@@ -372,15 +370,10 @@ def accepts(src, profile):
     implementation-defined, so a selcc/host divergence there is not a bug
     we can fix.
 
-    Nothing else is refused.  The aggregate lane used to insist a case
-    contain a struct *and* a union *and* a nested initializer *and* a
-    member access; that gate came in with one regeneration pass and
-    stayed, and it threw away 370 of 407 attempts in a 250-case batch
-    measured 2026-09-16.  Its own reasoning is the argument against it,
-    already written down for the hard lane: filtering on shape after
-    generation just costs a csmith run per rejection and narrows the
-    coverage the lane exists to provide.  The --max-struct-fields and
-    --max-union-fields flags already bias csmith toward aggregates.
+    Nothing else is refused.  Filtering on shape after generation costs a
+    csmith run per rejection -- it once discarded nine attempts in ten --
+    and narrows the coverage the lane exists to provide; --max-struct-fields
+    and --max-union-fields already bias csmith toward aggregates.
     """
     del profile
     if re.search(r":\s*\d+\s*;", src) is not None:

@@ -550,9 +550,6 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
     // return.  Closure over the helper centralises the rule for
     // `bump_past_reserved` below.
     //
-    // This compared `v as u16` while the register fields were 16 bits
-    // wide, because 0x1FF and 0xFF were then the same field value. They
-    // no longer are, so the comparison is on the id itself.
     let is_reserved = |v: VReg| -> bool {
         v == crate::target::RETURN_REG_VREG
             || v == crate::target::RETURN_REG_HI_VREG
@@ -649,13 +646,9 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
         next += 1;
     }
 
-    // Hard cap: keep every renumbered id below the UREG_FIXED_TAG bit,
-    // so no id collides with the tagged-fixed-encoding range the regalloc
-    // rewrite uses. With the register fields widened to u32 the tag is
-    // bit 31, which puts the cap at 0x8000_0000 -- past the number of
-    // vregs any C function can ask for, since each one costs IR to
-    // produce. A function past it is one selcc cannot compile, which is
-    // a diagnostic rather than a panic.
+    // Every renumbered id stays below UREG_FIXED_TAG, or it collides with
+    // the tagged-fixed encoding the regalloc rewrite reads. A function past
+    // the cap is one selcc cannot compile: a diagnostic, not a panic.
     if next >= crate::target::UREG_FIXED_TAG {
         return Err(crate::error::Error::NotImplemented(format!(
             "function needs {next} virtual registers, past the {} \

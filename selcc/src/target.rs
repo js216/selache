@@ -127,9 +127,8 @@ pub const fn ureg_r(index: Ureg) -> Ureg {
 /// raw R-vreg id. Without the tag, vreg numbers above 0x7FFF would alias
 /// the tagged-fixed encoding, and the allocator would silently treat the
 /// I-register encoding as a vreg id (or vice versa), producing
-/// stale-register reads in indirect loads/stores. Each widening of the
-/// representation lifts that cap: u8 gave 0x80, u16 gave 0x8000, and the
-/// u32 field these now use gives 0x8000_0000.
+/// stale-register reads in indirect loads/stores. The field width is what
+/// caps the vreg count, so the cap is `UREG_FIXED_TAG`.
 pub const fn ureg_i(index: u8) -> Ureg {
     0x10 | ((index & 0xF) as Ureg)
 }

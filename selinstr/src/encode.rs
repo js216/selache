@@ -13,12 +13,9 @@ use std::fmt;
 /// allocation: either a raw virtual-register id, or a fixed machine
 /// encoding tagged with `UREG_FIXED_TAG`.
 ///
-/// The hardware field is four bits.  This is wider than the hardware
-/// because selcc routes pre-allocation vreg ids through these same
-/// fields, and the width is what caps how many virtual registers a
-/// function may have: u8 capped it at 128, u16 at 32768, and both caps
-/// were reached by real programs.  u32 puts the ceiling at 2^31, past
-/// anything a C function can produce.
+/// The hardware field is four bits.  This is wider because selcc routes
+/// pre-allocation vreg ids through the same fields, so the width is what
+/// caps how many virtual registers a function may have -- at 2^31 here.
 pub type Ureg = u32;
 
 // ---------------------------------------------------------------------------
