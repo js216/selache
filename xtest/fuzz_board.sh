@@ -1,0 +1,140 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# fuzz_board.sh -- board half of the csmith fuzz harness: run what arrives
+# Copyright (c) 2026 Jakob Kastelic
+#
+# usage: fuzz_board.sh [spool]            (default spool /tmp/fuzz)
+#
+# Runs forever.  fuzz_host.sh drops a boot stream named
+# cctest_<name>.0x<expect>.ldr into <spool>/in and this boots it, reads the
+# harness's "got <hex> ticks <hex>" line back, compares against the expect
+# that travelled in the filename, and writes <spool>/out/<name>.res for the
+# host to collect.
+#
+# It stops at the first case that does not pass -- a wrong answer, no answer,
+# or ~SYS_FAULT -- leaving that .ldr in <spool>/failed and a .res saying why.
+# A faulted DSP poisons every case after it, so continuing would only produce
+# thousands of meaningless failures.
+#
+# Set BOARD_BIN if dsp_load is not in /tmp (a board booted from the read-only
+# rootfs has no /mnt/bin; the firmware README deploys to /tmp).
+
+set -u
+
+SPOOL=${1:-/tmp/fuzz}
+BOARD_BIN=${BOARD_BIN:-/tmp}
+loader=${DSP_LOAD:-$BOARD_BIN/dsp_load}
+wait_ms=${DSP_WAIT_MS:-2000}
+# spirun boots over SPI2 through the FPGA, an order of magnitude quicker than
+# UART, and the boot is what each case spends its time on.
+cmd=${DSP_CMD:-spirun}
+
+# SCLK0 is SYS_CLKIN0 * 60 / 16 = 106.875 MHz, so this many ticks per ms.
+ticks_per_ms=106875
+
+# The board serialises on GPIO claims -- two loads at once have made a
+# passing case report a wrong answer -- so every DSP touch goes through the
+# same lock sweep.sh takes.  Per case, not for the whole run: this program
+# never exits on its own, and holding the lock for the run would shut every
+# sweep out forever.
+BOARD_LOCK=${BOARD_LOCK:-/tmp/sr835-board.lock}
+locked() { flock "$BOARD_LOCK" "$@"; }
+
+if [ ! -x "$loader" ]; then
+   echo "fuzz_board: $loader is not executable; set DSP_LOAD or BOARD_BIN" >&2
+   exit 2
+fi
+
+mkdir -p "$SPOOL/in" "$SPOOL/out" "$SPOOL/failed" || exit 2
+
+fault_clear()
+{
+   locked "$loader" status 2>&1 | grep -q 'no fault is asserted'
+}
+
+now_cs()
+{
+   read -r up _ < /proc/uptime
+   echo "${up%.*}${up#*.}"
+}
+
+# One line per case, capped at 80 columns.  `cut` rather than a fixed format
+# so a long case name truncates instead of pushing the verdict off the end.
+say()
+{
+   printf '%s\n' "$*" | cut -c1-80
+}
+
+n=0
+pass=0
+echo "fuzz_board: spool $SPOOL, loader $loader, $cmd, waiting for cases"
+
+while :; do
+   # Oldest first, so the host's order is preserved.
+   f=$(ls -1 "$SPOOL"/in/*.0x*.ldr 2>/dev/null | head -1)
+   if [ -z "$f" ]; then
+      sleep 0.2
+      continue
+   fi
+
+   n=$((n + 1))
+   base=$(basename "$f" .ldr)
+   exp=$(echo "$base" | sed 's/.*\.\(0x[0-9a-fA-F]*\)$/\1/')
+   name=$(echo "$base" | sed 's/\.0x[0-9a-fA-F]*$//')
+   res=$SPOOL/out/$name.res
+
+   if ! fault_clear; then
+      printf 'status=fault when=before got= ticks= ms=0\n' > "$res"
+      cp "$f" "$SPOOL/failed/" 2>/dev/null
+      rm -f "$f"
+      say "#$n $name FAULT ~SYS_FAULT asserted before the case"
+      echo "fuzz_board: stopping at the first fault; $pass passed before it"
+      exit 2
+   fi
+
+   t0=$(now_cs)
+   out=$(locked "$loader" "$cmd" "$f" "$wait_ms" 2>/dev/null)
+   t1=$(now_cs)
+   ms=$(((t1 - t0) * 10))
+
+   got=$(echo "$out" | awk '/^got /{print $2; exit}')
+   ticks=$(echo "$out" | awk '/^got /{print $4; exit}')
+   if [ -n "$ticks" ]; then
+      cyc=$((0x$ticks))
+      us=$((cyc * 1000 / ticks_per_ms))
+   else
+      cyc=0
+      us=0
+   fi
+
+   if ! fault_clear; then
+      verdict=FAULT
+      why="~SYS_FAULT asserted after the case"
+   elif [ -z "$got" ]; then
+      verdict=NORESULT
+      why="no 'got' line in $wait_ms ms"
+   elif [ $((0x$got)) -eq $((exp)) ]; then
+      verdict=PASS
+      why=
+   else
+      verdict=MISMATCH
+      why="expect $exp got 0x$got"
+   fi
+
+   printf 'status=%s got=0x%s exp=%s cyc=%d us=%d ms=%d\n' \
+      "$verdict" "${got:-0}" "$exp" "$cyc" "$us" "$ms" > "$res"
+
+   say "#$n $name ${ms}ms ${us}us ${cyc}cyc got=0x${got:-?} $verdict $why"
+
+   if [ "$verdict" = PASS ]; then
+      pass=$((pass + 1))
+      rm -f "$f"
+   else
+      mv "$f" "$SPOOL/failed/" 2>/dev/null
+      echo "fuzz_board: stopping on $verdict; $pass passed before it"
+      echo "fuzz_board: the case is $SPOOL/failed/$base.ldr"
+      exit 1
+   fi
+done
+
+# end file fuzz_board.sh
