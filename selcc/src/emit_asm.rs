@@ -9398,15 +9398,22 @@ mod tests {
         // code elimination took it -- cc21k emits the load for all four
         // of these.
         let src = "struct S { int a; char c[4]; };\n\
+                   typedef struct S ST;\n\
                    volatile struct S vs;\n\
+                   volatile struct S *vp;\n\
+                   volatile ST vst;\n\
                    volatile int vi;\n\
                    volatile int varr[4];\n\
                    void f1(void){ (void)vs.a; }\n\
                    void f2(void){ (void)vi; }\n\
                    void f3(void){ (void)varr[2]; }\n\
-                   void f4(void){ (void)vs.c[1]; }";
+                   void f4(void){ (void)vs.c[1]; }\n\
+                   void f5(void){ (void)vp->a; }\n\
+                   void f6(void){ (void)vp->c[1]; }\n\
+                   void f7(void){ (void)vst.a; }\n\
+                   void f8(void){ (void)(*vp).a; }";
         let asm = crate::compile_to_asm(src, "vq.c", &Default::default()).unwrap();
-        for f in ["f1", "f2", "f3", "f4"] {
+        for f in ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"] {
             let body: String = asm
                 .lines()
                 .skip_while(|l| !l.starts_with(&format!("{f}.:")))

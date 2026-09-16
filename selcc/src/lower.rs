@@ -2705,6 +2705,13 @@ fn pointee_type_resolved<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a Type
 fn resolve_type_chain(ty: &Type, ctx: &LowerCtx) -> Type {
     let mut cur: Type = ty.clone();
     loop {
+        // The qualifiers wrapping this level have to survive the
+        // resolution: `volatile ST x` with `typedef struct S ST` is a
+        // volatile struct, and unwrapping to find the typedef and not
+        // putting the qualifier back made it a plain one everywhere the
+        // chain is resolved.
+        let was_volatile = cur.is_volatile();
+        let was_const = cur.is_const();
         let next = match cur.unqualified() {
             Type::Typedef(name) => match ctx.resolve_typedef(name) {
                 Some(target) => target.clone(),
@@ -2712,6 +2719,13 @@ fn resolve_type_chain(ty: &Type, ctx: &LowerCtx) -> Type {
             },
             _ => return cur,
         };
+        let mut next = next;
+        if was_volatile && !next.is_volatile() {
+            next = Type::Volatile(Box::new(next));
+        }
+        if was_const && !next.is_const() {
+            next = Type::Const(Box::new(next));
+        }
         cur = next;
     }
 }
@@ -4334,13 +4348,19 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             let base_ty = resolve_type_chain(&base_ty, ctx);
             if let Some(pointee) = strip_to_pointer(&base_ty) {
                 let fields = resolve_struct_fields(pointee, ctx)?;
-                if is_union_type(pointee) {
-                    union_field_type(fields, field, ctx)
+                let fty = if is_union_type(pointee) {
+                    union_field_type(fields, field, ctx)?
                 } else {
                     let (_, fty) =
                         struct_field_offset(fields, field, aggregate_pack(pointee, ctx), ctx)?;
-                    Some(fty)
-                }
+                    fty
+                };
+                // The qualifier belongs to the pointee, and `p->f` is
+                // `(*p).f`: the two spellings have to agree about it.
+                // They did not, so a discarded `vp->a` on a pointer to
+                // a volatile struct was elided where `(*vp).a` was
+                // kept.
+                Some(qualify_member_from_base(pointee, fty, ctx))
             } else {
                 None
             }
