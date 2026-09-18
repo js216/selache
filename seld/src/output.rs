@@ -549,13 +549,21 @@ fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
             );
             let is_sw = matches!(ps.qualifier, SectionQualifier::Sw);
 
+            // NO_INIT in the LDF says the region is not to be loaded: what
+            // lands there is DMA buffers and heaps that are written before
+            // they are read.  It has to win over what the input sections
+            // claim to be, because the compiler has no way to say NOBITS --
+            // otherwise the qualifier is decoration and the boot image
+            // carries every zero of a bss region literally.
+            let is_noinit = matches!(ps.qualifier, SectionQualifier::NoInit);
+
             let idx = sections.len();
             sections.push(MergedSection {
                 name: ps.output_name.clone(),
                 address: ps.address,
                 size: 0,
                 data: Vec::new(),
-                is_nobits: ps.is_nobits,
+                is_nobits: ps.is_nobits || is_noinit,
                 is_executable: is_exec,
                 is_writable: is_write,
                 is_short_word: is_sw,
@@ -568,7 +576,7 @@ fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
         let merged = &mut sections[idx];
 
         // Pad to reach this section's address
-        if !ps.is_nobits {
+        if !ps.is_nobits && !merged.is_nobits {
             let expected_offset = (ps.address - merged.address) as usize;
             if expected_offset > merged.data.len() {
                 // Code sections use FILL(0x1) = big-endian 16-bit
