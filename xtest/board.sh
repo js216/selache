@@ -34,6 +34,11 @@ board_serving() { board_ssh "test -d $SPOOL/in" 2>/dev/null; }
 # Run one case: <boot stream> <case name>.  Prints the `status=... got=...`
 # line fuzz_board.sh wrote for it, or nothing if the board never answered.
 #
+# The poll budget has to outlast the server's own decision: fuzz_board.sh
+# waits `wait_ms` and then retries a silent case with `slow_wait_ms` before
+# calling it a hang.  Giving up here first turns the server's verdict into a
+# missing line, which reads as a dead board.
+#
 # The stream is written under a temporary name and moved into place, because
 # fuzz_board.sh takes any *.0x*.ldr the moment it appears and half a file is
 # not a boot stream.  Shipping and waiting share the one connection.
@@ -43,7 +48,7 @@ board_run_case()
    base=$(basename "$ldr")
    board_ssh "cat > $SPOOL/in/.incoming && mv $SPOOL/in/.incoming $SPOOL/in/$base
 n=0
-while [ ! -f $SPOOL/out/$name.res ] && [ \$n -lt 600 ]; do sleep 0.1; n=\$((n+1)); done
+while [ ! -f $SPOOL/out/$name.res ] && [ \$n -lt ${BOARD_POLLS:-3000} ]; do sleep 0.1; n=\$((n+1)); done
 cat $SPOOL/out/$name.res 2>/dev/null
 rm -f $SPOOL/out/$name.res" < "$ldr" 2>/dev/null
 }

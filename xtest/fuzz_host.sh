@@ -10,6 +10,9 @@
 #   -1         run exactly one case and exit (with -s/-n, reproduces one)
 #   -b BOARD   board address (default 192.168.0.104, or $BOARD)
 #   -p PROFILE pin the csmith profile instead of cycling the three
+#   -e N       EMI variants to derive from each passing case.  Default 0:
+#              measured over ~7500 variants it found nothing, and it costs
+#              independent programs -- see the note at the EMI block.
 #
 # Runs forever.  Each case is generated from a seed derived from the master
 # seed and the case index, so the whole run is reproducible from the one
@@ -36,14 +39,16 @@ ONE=0
 INDEX=0
 SEED=
 
-while getopts "s:n:1b:p:h" opt; do
+EMI_N=${FUZZ_EMI:-0}
+while getopts "s:n:1b:p:e:h" opt; do
    case $opt in
       s) SEED=$OPTARG ;;
       n) INDEX=$OPTARG ;;
       1) ONE=1 ;;
       b) BOARD=$OPTARG ;;
       p) PROFILE=$OPTARG ;;
-      h) sed -n '3,25p' "$0"; exit 0 ;;
+      e) EMI_N=$OPTARG ;;
+      h) sed -n '3,29p' "$0"; exit 0 ;;
       *) exit 2 ;;
    esac
 done
@@ -230,6 +235,18 @@ print(r["status"],
    build_rc=$?
    stop_if_interrupted
    if [ "$build_rc" -ne 0 ]; then
+      # A program larger than the part's memory is not a compiler fault --
+      # cc21k refuses the same ones.  `fits_part.py` separates that from an
+      # overflow better placement would have avoided, which is a real bug
+      # and still stops the run.
+      if reason=$(python3 fits_part.py "$LOG" 2>/dev/null); then
+         rj=$((rj + 1))
+         say "$tag ${lines}L g$csmith_s REJECT too big for the part: $reason"
+         rm -f "draft_cases/$name.c" build/drafts/sel/"$name".*
+         i=$((i + 1))
+         [ "$ONE" = 1 ] && break
+         continue
+      fi
       say "$tag ${lines}L BUILDFAIL selcc/selas/seld/selload -- see the log"
       keep_failure "$stem" "$seed" "$profile" "build failed" "$argv"
       exit 1
@@ -254,10 +271,25 @@ print(r["status"],
    note "board: $res"
    bstatus=$(printf '%s' "$res" | sed -n 's/.*status=\([A-Z]*\).*/\1/p')
 
+   # An empty answer is usually the transport, not the board.  One case
+   # came back blank after 0.38 s -- a single ssh round trip, nowhere near
+   # the poll budget -- while the board's own log showed it had run the case
+   # and recorded PASS.  The multiplexed connection had dropped.  Retry once
+   # before blaming anything: a dropped ssh must not end a run of thousands,
+   # and a board that is really gone will not answer the second time either.
+   if [ -z "$bstatus" ]; then
+      note "board: empty answer for $name, retrying once"
+      board_close
+      res=$(board_run_case "$ldr" "$name")
+      stop_if_interrupted
+      note "board (retry): $res"
+      bstatus=$(printf '%s' "$res" | sed -n 's/.*status=\([A-Z]*\).*/\1/p')
+   fi
+
    if [ -z "$bstatus" ]; then
       say "$tag ${lines}L g$csmith_s b$build_s d$dsp_s e=$expect NORESPONSE"
       keep_failure "$stem" "$seed" "$profile" \
-         "board never answered (is fuzz_board.sh running?)" "$argv"
+         "board never answered twice (is fuzz_board.sh running?)" "$argv"
       exit 1
    fi
 
@@ -273,6 +305,68 @@ print(r["status"],
 
    ok=$((ok + 1))
    say "$line"
+
+   # --- EMI: another program out of the one csmith already paid for
+   #
+   # A variant with some never-executed, nothing-assigning statements
+   # removed must still print the same checksum, so each one is a fresh
+   # program for the compiler without generating a new one.
+   #
+   # Off by default, on this evidence: variants are cheap in cases and
+   # expensive in what actually finds bugs.
+   #
+   #   without EMI   16.7 cases/min, 13.6 INDEPENDENT programs/min
+   #   with EMI=10   22.9 cases/min,  2.5 independent programs/min
+   #
+   # Generation is only 2-25% of a cycle, so skipping it wins little, while
+   # ~89% of the run goes to variants of a program already tested.  Over
+   # ~7500 variants it found no compiler bug; csmith found four in ~9000
+   # independent cases, a rate at which those variants should have yielded
+   # about three.  It also stopped two runs on faults of its own.
+   #
+   # Kept because the idea is sound and the implementation is now careful --
+   # a deeper compiler, or an insertion-based variant rather than this
+   # deletion-only one, may earn its place.  Turn it on with -e N.
+   #
+   # The expectation is inherited rather than recomputed: the cut cannot
+   # change the answer, so a host compile per variant would be pure cost.
+   # That trust is checked where it matters -- if a variant fails, the host
+   # is asked before the run stops, and a cut that turns out to have moved
+   # the answer is the generator's bug, not the compiler's.
+   for ev in $(python3 emi_fuzz.py --from "draft_cases/$name.c" \
+                  -n "$EMI_N" -s "$seed" -o draft_cases 2>>"$LOG" \
+               | awk '{print $1}'); do
+      stop_if_interrupted
+      etag=$(printf '#%05d %-18s emi ' "$i" "${ev#cctest_emi_}")
+      (ulimit -v "$SELCC_VM_KB"; \
+       make -s drafts-sel SEL_PROC="$SEL_PROC" BAUD_DIV="$BAUD_DIV" \
+            DRAFT_NAMES="$ev") >> "$LOG" 2>&1
+      if [ $? -ne 0 ]; then
+         say "$etag BUILDFAIL selcc/selas/seld/selload -- see the log"
+         keep_failure "$stem" "$seed" "$profile" "EMI variant $ev failed to build" "$argv"
+         exit 1
+      fi
+      eldr=$(ls build/drafts/sel/"$ev".0x*.ldr 2>/dev/null | head -1)
+      [ -n "$eldr" ] || { rm -f "draft_cases/$ev.c"; continue; }
+      eres=$(board_run_case "$eldr" "$ev")
+      stop_if_interrupted
+      estatus=$(printf '%s' "$eres" | sed -n 's/.*status=\([A-Z]*\).*/\1/p')
+      if [ "$estatus" = PASS ]; then
+         ok=$((ok + 1))
+         say "$etag e=$expect PASS ${ok}ok/${rj}rj"
+      elif python3 emi_fuzz.py --verify "draft_cases/$ev.c" "0x$expect" \
+              >>"$LOG" 2>&1; then
+         # The host still answers what the parent did, so the board is wrong.
+         note "board: $eres"
+         say "$etag e=$expect ${estatus:-NORESPONSE} (host agrees with parent)"
+         keep_failure "$stem" "$seed" "$profile" "EMI variant $ev: $eres" "$argv"
+         exit 1
+      else
+         rj=$((rj + 1))
+         say "$etag SKIP cut moved the host answer -- emi_fuzz.py bug, not selcc"
+      fi
+      rm -f "draft_cases/$ev.c" build/drafts/sel/"$ev".*
+   done
 
    # A passing case has served its purpose; keep the tree from growing
    # without bound over a run of thousands.

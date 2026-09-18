@@ -424,6 +424,66 @@ def insert_expect(case_text, expect):
     return "".join(lines)
 
 
+# Features a case may switch off, one flag each.  Swarm testing: instead of
+# every case carrying every feature, each draws a random subset to suppress.
+#
+# The point is not to make programs simpler.  A feature that appears in
+# every program crowds out the rarer ones -- with unions everywhere, few
+# programs are a clean test of, say, pointer arithmetic against bitfields.
+# Suppressing a random subset per case lets the survivors interact, and
+# Groce et al. found that this finds bugs the all-features-on configuration
+# misses, despite each individual program covering less.
+#
+# Drawn from the seed alone, so a case still reproduces from its seed.
+SWARM_FEATURES = [
+    "--no-bitfields",
+    "--no-comma-operators",
+    "--no-compound-assignment",
+    "--no-consts",
+    "--no-divs",
+    "--no-embedded-assigns",
+    "--no-jumps",
+    "--no-longlong",
+    "--no-muls",
+    "--no-packed-struct",
+    "--no-pointers",
+    "--no-structs",
+    "--no-unions",
+    "--no-volatiles",
+    "--no-pre-incr-operator",
+    "--no-pre-decr-operator",
+    "--no-post-incr-operator",
+    "--no-post-decr-operator",
+    "--no-unary-plus-operator",
+    "--no-float",
+]
+
+# Fraction of cases that get a swarm draw at all, and how much of the
+# feature list a draw may suppress.  Most cases stay full-featured: the
+# profiles are tuned for size and turning half the language off shrinks
+# them.  $CSMITH_SWARM=0 disables it, =1 forces it on every case.
+SWARM_RATE = float(os.environ.get("CSMITH_SWARM", "0.35"))
+SWARM_MAX_OFF = 6
+
+
+def swarm_flags(seed, profile):
+    """The features this seed suppresses, or [] for a full-featured case."""
+    # Seed from a string, not `hash()`: Python randomises string hashing per
+    # process, so a tuple hash gave a different draw every run and the same
+    # seed stopped reproducing the same program.  `random.Random(str)` is
+    # stable across processes.
+    rng = random.Random(f"swarm:{seed}:{profile}")
+    if rng.random() >= SWARM_RATE:
+        return []
+    # A profile that already names a feature flag keeps its own choice.
+    fixed = set(
+        {"hard": CSMITH_HARD_FLAGS, "max": CSMITH_MAX_FLAGS}.get(
+            profile, CSMITH_FLAGS)
+    )
+    pool = [f for f in SWARM_FEATURES if f not in fixed]
+    return rng.sample(pool, k=rng.randint(1, min(SWARM_MAX_OFF, len(pool))))
+
+
 def csmith_argv(seed, profile):
     """The exact csmith command line a given (seed, profile) uses, so a
     failure can be reproduced without this script.
@@ -435,7 +495,8 @@ def csmith_argv(seed, profile):
              "max": CSMITH_MAX_FLAGS}.get(profile, CSMITH_FLAGS)
     lo, hi = PROFILE_FUNCS.get(profile, PROFILE_FUNCS["aggregate"])
     funcs = random.Random(seed).randint(lo, hi)
-    return ["csmith", "-s", str(seed), *flags, "--max-funcs", str(funcs)]
+    return ["csmith", "-s", str(seed), *flags, *swarm_flags(seed, profile),
+            "--max-funcs", str(funcs)]
 
 
 def report_one(args):
