@@ -88,11 +88,17 @@ PROCESSOR p0
          INPUT_SECTIONS( $OBJECTS(seg_l2) )
       } > mem_l2
 
-      l2_bss NO_INIT BW
+      // ZERO_INIT rather than NO_INIT: the boot image carries none of it,
+      // and the runtime clears it before main so that a static really does
+      // start at zero the way C says it does.  startup.s reads these two.
+      l2_bss ZERO_INIT BW
       {
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_l2_bss) )
       } > mem_l2
+
+      ldf_l2_bss_space  = SECTION_START(l2_bss);
+      ldf_l2_bss_length = SECTION_LENGTH(l2_bss);
 
       l2_sw_code SW
       {

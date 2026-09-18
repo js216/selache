@@ -223,6 +223,32 @@ fn eval_call(
                 .map(|(_, l)| *l)
                 .ok_or_else(|| EvalErr::Unresolved(format!("reserve:{region}")))
         }
+        // An output section's extent, so that a runtime can clear a region
+        // the loader no longer writes.  A ZERO_INIT section carries no bytes
+        // in the boot image, and nothing but the linker knows where the
+        // sections that fed it ended up.
+        "SECTION_START" | "SECTION_LENGTH" => {
+            let want = region_arg()?;
+            let mut lo = u32::MAX;
+            let mut hi = 0u32;
+
+            for ps in layout.placed.iter().filter(|ps| ps.output_name == want) {
+                lo = lo.min(ps.address);
+                hi = hi.max(ps.address.saturating_add(ps.size));
+            }
+
+            if lo == u32::MAX {
+                // An empty section is not an error: a program that puts
+                // nothing there still links, and a zero length says so.
+                return Ok(0);
+            }
+
+            Ok(if name == "SECTION_START" {
+                lo
+            } else {
+                hi.saturating_sub(lo)
+            })
+        }
         _ => {
             // A fixed-point pass cannot resolve an unknown function;
             // there is no reason to retry. Fail hard so the operator

@@ -797,6 +797,16 @@ pub fn emit_module_sections(
         .map(str::to_string)
         .collect();
 
+    // An uninitialised global that spills out of L1 belongs in the region
+    // the runtime clears, not the one the boot image carries: every byte of
+    // it is zero, and sending those over the boot link is time spent on
+    // nothing.  L1 is left alone -- it is small, and nothing clears it.
+    for section in &mut bss_sections {
+        if section == "seg_l2" {
+            "seg_l2_bss".clone_into(section);
+        }
+    }
+
     for (i, (name, _, _)) in bss_entries.iter().enumerate() {
         if let Some(want) = pragma_sections.get(name) {
             bss_sections[i] = want.clone();
