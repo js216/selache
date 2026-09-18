@@ -74,6 +74,17 @@ pub fn allocate(
     let mut out = Vec::new();
     let mut index_map = Vec::with_capacity(instrs.len());
 
+    // `SELCC_VERIFY` records the register map on entry to and exit from
+    // every instruction so the confluence check below can run.  The map is
+    // the allocator's claim about where each vreg lives; the claim is only
+    // sound if control flow cannot reach a point by a path that leaves a
+    // different map.  Nothing checked that until a hardware loop -- whose
+    // back edge is not a branch in the stream -- carried a stale map into
+    // its own body and a spill landed inside it.
+    let verifying = std::env::var("SELCC_VERIFY").is_ok();
+    let mut map_in: Vec<BTreeMap<u32, u8>> = Vec::new();
+    let mut map_out: Vec<BTreeMap<u32, u8>> = Vec::new();
+
     for (i, mi) in instrs.iter().enumerate() {
         // Set the current source index before the label-landing flush so the
         // Belady next-use scoring in `pick_evict_candidate` is correct.
@@ -120,6 +131,21 @@ pub fn allocate(
                 alloc.release_arg_setup_pins();
             }
         }
+        // A hardware loop's body repeats with no branch in the instruction
+        // stream, so the back edge lands on the instruction after the `DO`
+        // rather than on a label -- the merge flush above never sees it.
+        // Carrying the register map into the body is then unsound: the
+        // allocator may evict a value defined before the loop and place the
+        // spill store inside the body, where it re-runs on the next
+        // iteration with a register the body has already redefined, saving
+        // garbage over the good copy.  Flush to memory and clear the map so
+        // the body reloads what it needs on every iteration.
+        if matches!(
+            mi.instr,
+            Instruction::DoLoop { .. } | Instruction::DoUntil { .. }
+        ) {
+            alloc.flush_vregs(&mut out, None);
+        }
         index_map.push(out.len());
         // The Branch jump-source flush stores only vregs that are live
         // across the outgoing edge (`live_out[i]`); a vreg sitting in a
@@ -131,8 +157,18 @@ pub fn allocate(
         // conditional branch regardless of whether it is still needed.
         alloc.live_at_branch.clone_from(&live_out[i]);
         alloc.branch_liveness_valid = true;
+        if verifying {
+            map_in.push(alloc.vreg_to_phys.clone());
+        }
         alloc.rewrite(mi, &mut out);
         alloc.release_dead_vregs(&live_out[i]);
+        if verifying {
+            map_out.push(alloc.vreg_to_phys.clone());
+        }
+    }
+
+    if verifying {
+        verify_map_confluence(instrs, label_positions, &map_in, &map_out, &live_in);
     }
 
     (out, alloc.spill_slots, index_map)
@@ -633,6 +669,58 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
         _ => {}
     }
     refs
+}
+
+/// Check the allocator's own claim: the register map it carries out of an
+/// instruction must be the map it carries into every successor.  Where the
+/// two differ, some vreg is believed resident in a register on one path and
+/// somewhere else on another, and whichever instruction reads it next is
+/// right on at most one of those paths.
+///
+/// Only vregs live on entry to the successor matter -- a vreg the successor
+/// never reads again may sit anywhere.  Panics on the first violation with
+/// the edge and the disagreeing vregs, because a build that keeps going
+/// after this produces wrong code silently.
+fn verify_map_confluence(
+    instrs: &[MachInstr],
+    label_positions: &[(u32, usize)],
+    map_in: &[BTreeMap<u32, u8>],
+    map_out: &[BTreeMap<u32, u8>],
+    live_in: &[BTreeSet<u32>],
+) {
+    let successors = compute_successors(instrs, label_positions);
+    for (u, succs) in successors.iter().enumerate() {
+        for &v in succs {
+            if v >= map_in.len() || u >= map_out.len() {
+                continue;
+            }
+            // Only one direction is unsound.  If the successor expects a
+            // vreg in a register, every predecessor has to leave it in that
+            // same register.  If the successor expects nothing, it will
+            // reload from the spill slot, which a flush has already filled --
+            // so a predecessor still holding the value in a register is fine.
+            let disagree: Vec<String> = live_in[v]
+                .iter()
+                .filter_map(|vreg| {
+                    let want = map_in[v].get(vreg)?;
+                    let have = map_out[u].get(vreg);
+                    (have != Some(want)).then(|| {
+                        format!(
+                            "v{vreg}: entering {v} expects R{want}, leaving {u} has {have:?}"
+                        )
+                    })
+                })
+                .collect();
+            assert!(
+                disagree.is_empty(),
+                "regalloc: register map disagrees across edge {u} -> {v}\n  {}\n\
+                 (edge {u} -> {v} is {}; a merge must leave every live vreg in \
+                 its spill slot)",
+                disagree.join("\n  "),
+                if v == u + 1 { "fall-through" } else { "a jump or loop back edge" },
+            );
+        }
+    }
 }
 
 /// Per-label merge classification used to gate the fall-through flush in

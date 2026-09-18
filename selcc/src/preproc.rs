@@ -485,12 +485,9 @@ impl Preprocessor {
                         // `#pragma pack(pop)`.  Surface the new
                         // effective pack value to the parser as a
                         // standalone marker statement that compiles
-                        // away.  Csmith only emits push / pack(1) /
-                        // pop, so the encoder only needs to cover the
-                        // common forms; unknown variants leave pack
-                        // state unchanged (silently ignored, matching
-                        // the prior behaviour for anything we don't
-                        // understand).
+                        // away.  Limitation: only these forms are
+                        // decoded; an unrecognised variant leaves the
+                        // pack state unchanged rather than erroring.
                         let body = after.trim();
                         // Strip surrounding parens, if any.
                         let inner = body

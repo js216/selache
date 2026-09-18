@@ -1576,10 +1576,8 @@ pub fn select_with_name(
                 // string payload is emitted in the data section during
                 // module emission; the link-time relocation patches this
                 // LoadImm with the resolved address. Without the reloc
-                // selcc used to leave the register holding 0 and the
-                // downstream call would hand printf a bogus format
-                // pointer — the DSP silently faulted and no UART output
-                // ever appeared on hardware.
+                // the register holds 0 and the downstream call hands
+                // printf a null format pointer.
                 instrs.push(MachInstr {
                     instr: Instruction::LoadImm {
                         ureg: *dst as u32,
@@ -3428,7 +3426,6 @@ fn emit_inline_shr_64(
     }
 }
 
-#[allow(dead_code)]
 fn emit_inline_shr_64_const(
     instrs: &mut Vec<MachInstr>,
     dst: u32,
@@ -4130,8 +4127,6 @@ fn emit_runtime_call_32_divmod(
     instrs.push(MachInstr::compute_pass(dst as u32, target::RETURN_REG_VREG));
 }
 
-/// Map IR condition to SHARC condition code.
-#[allow(dead_code)]
 /// Shift distance for a 64-bit shift whose count comes from a nearby
 /// `LoadImm`, or `None` if it is not known or is out of range. C99
 /// 6.5.7p3 leaves a count of 64 or more undefined, and the constant

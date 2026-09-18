@@ -544,10 +544,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
     // `spill_caller_saved` excludes it from the across-CJUMP spill set,
     // and the value silently survives in physical R0/R1 only to be
     // clobbered by the callee's return.
-    // Reproduces in csmith 5203b3a4 func_10 (well past 254 vregs) where
-    // a `safe_sub_func_uint64_t_u_u` return-slot address pinned to vreg
-    // 254 lives across the CJUMP in R1 and corrupts the long-long
-    // return.  Closure over the helper centralises the rule for
+    // Closure over the helper centralises the rule for
     // `bump_past_reserved` below.
     //
     let is_reserved = |v: VReg| -> bool {
@@ -837,11 +834,6 @@ mod tests {
     /// physical R0/R1 only to be clobbered by the callee's return
     /// value.
     ///
-    /// Reproduces in csmith 5203b3a4 func_10 (well past 254 vregs):
-    /// the `safe_sub_func_uint64_t_u_u` return-slot address was
-    /// pinned to vreg 254 = RETURN_REG_HI_VREG, lived across the
-    /// CJUMP in R1, and corrupted g_65 / the test CRC.
-    ///
     /// This test stitches a synthetic IR stream with enough used
     /// single-slot vregs (plus a vreg 0 sentinel and one parameter)
     /// to push the dense renumbering through the 254/255 window, then
@@ -976,9 +968,8 @@ mod tests {
     fn a_function_can_have_more_vregs_than_a_16_bit_field_holds() {
         // The register fields carried vreg ids in a u16 with the tag in
         // bit 15, so a function needing more than 0x8000 of them was
-        // refused outright -- three of 250 csmith cases were, and a
-        // 12358-line root reached 169207 vregs. The fields are u32 now
-        // and the tag is bit 31, so these numbers are ordinary.
+        // refused outright.  The fields are u32 now and the tag is
+        // bit 31, so a function needing this many is ordinary.
         let ir: Vec<IrOp> = (0..0x9000u32).map(|v| IrOp::LoadImm(v, 1)).collect();
         let out = renumber_vregs(&ir, 0).expect("0x9000 vregs must renumber");
         assert_eq!(out.len(), ir.len());

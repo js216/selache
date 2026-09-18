@@ -41,8 +41,8 @@
 // `dm(i7,m7) = r2` push, but that is the CALLER saving its own R2
 // for its own reasons; our spill lands one slot below it.)
 //
-// Division-by-zero is undefined in C11 and the csmith harness never
-// divides by zero, so no zero-divisor case is coded.
+// Division by zero is undefined in C11, so no zero-divisor case is
+// coded: the loop's result for a zero divisor is whatever it computes.
 
 .FILE_ATTR libName="libruntime";
 

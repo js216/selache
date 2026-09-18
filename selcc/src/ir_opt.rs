@@ -2608,7 +2608,7 @@ fn is_block_boundary(op: &IrOp) -> bool {
 
 /// Intra-block constant-load CSE.
 ///
-/// The byte-gather idioms produced by csmith (mask/shift/or chains) reload
+/// Byte-gather idioms (mask/shift/or chains) reload
 /// the same small immediate constants — `0x3`, `0xFF`, `-0x4`, shift counts,
 /// etc. — into fresh registers on essentially every use. `constant_fold`
 /// only removes a `LoadImm` when it can fold the constant into a fully
@@ -3090,8 +3090,8 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             // A `return` is the same hazard from the other side: the
             // `DO` pushed the loop stack and only running to LCE pops
             // it, so leaving the function from inside the body walks
-            // away with that entry still on the stack.  A csmith case
-            // whose body ended in a return hung the DSP outright.
+            // away with that entry still on the stack, which hangs the
+            // part.
             let has_unsafe_body_op = body.iter().any(|op| {
                 matches!(
                     op,
@@ -3109,19 +3109,24 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                 continue;
             }
 
-            // If the body references the loop counter slot, keep the
-            // C-level increment sequence inside the hardware-loop body.
-            // LCNTR controls the trip count, while the ordinary stack
-            // counter still provides the value read by C expressions.
+            // If anything still reads the counter slot, keep the C-level
+            // init and increment: LCNTR carries the trip count, and the
+            // ordinary stack counter carries the value C expressions read.
+            // "Anything" includes the code after the loop -- C99 6.8.5.3
+            // leaves the counter of a `for` live on exit, so scanning only
+            // the body drops the init of a counter that the next statement
+            // goes on to read.
+            let touches_counter_slot = |op: &IrOp| match op {
+                IrOp::Load(_, _, slot)
+                | IrOp::Store(_, _, slot)
+                | IrOp::Load64(_, _, slot)
+                | IrOp::Store64(_, _, slot)
+                | IrOp::FrameAddr(_, slot) => *slot == info.counter_slot,
+                _ => false,
+            };
             let body_uses_counter = info.keep_counter_state
-                || body.iter().any(|op| match op {
-                    IrOp::Load(_, _, slot)
-                    | IrOp::Store(_, _, slot)
-                    | IrOp::Load64(_, _, slot)
-                    | IrOp::Store64(_, _, slot)
-                    | IrOp::FrameAddr(_, slot) => *slot == info.counter_slot,
-                    _ => false,
-                });
+                || body.iter().any(&touches_counter_slot)
+                || ops[back_edge_idx + 1..].iter().any(&touches_counter_slot);
 
             // Reject loops with an empty body. SHARC+ hardware DO
             // requires the body to span at least one instruction so

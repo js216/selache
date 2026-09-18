@@ -3057,11 +3057,10 @@ fn is_short_scalar(ty: &Type, ctx: &LowerCtx) -> bool {
 /// (`.VAR g_x. = 0x000000E1`) while later writes go through
 /// `narrow_int_to_dst`, which sign-extends signed narrow types to fill
 /// the word.  Without this normalisation the very first load of a
-/// negative `int8_t = 0xE1` reports +225 instead of -31, so any
-/// `char -> int -> long long` widening (e.g.
-/// `transparent_crc((unsigned long long)g_23)`) sees the wrong sign and
-/// fails the CSmith CRC.  Mirrors `narrow_int_to_dst` (used on the
-/// store side) so the post-load and post-store representations match.
+/// negative `int8_t = 0xE1` reports +225 instead of -31, and every
+/// `char -> int -> long long` widening of it carries that wrong sign.
+/// Mirrors `narrow_int_to_dst` (used on the store side) so the post-load
+/// and post-store representations match.
 fn narrow_normalize_load(ctx: &mut LowerCtx, val: VReg, ty: &Type) -> VReg {
     let resolved = resolve_type_chain(ty, ctx);
     // Floats, pointers, aggregates, longlong, anything int-sized: nothing to do.
@@ -4107,9 +4106,9 @@ fn int_literal_type(val: i64, suffix: IntSuffix) -> Type {
         IntSuffix::L => {
             // On SHARC long == int (32 bits).  Hex/octal `L` literals whose
             // value does not fit signed long but does fit unsigned long have
-            // type unsigned long; the lexer does not currently preserve the
-            // base, but csmith emits these boundary values in hexadecimal and
-            // expects the 32-bit unsigned interpretation.
+            // type unsigned long; the lexer does not currently preserve
+            // the base, so take the 32-bit unsigned interpretation for any
+            // value that does not fit signed long.
             if val >= i32::MIN as i64 && val <= i32::MAX as i64 {
                 Type::Int
             } else if val as u64 <= u32::MAX as u64 {
@@ -5079,13 +5078,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // `double` lands in a non-float vreg, and any downstream
             // arithmetic (`q1 - pi/4.0`) sees `is_float_vreg(l) == false`
             // and inserts a bogus IntToFloat that reinterprets the IEEE-754
-            // bit pattern as a signed integer. The single-call test
-            // `cctest_atan2_fn` accidentally compares two values that both
-            // suffer the same FLOAT mis-conversion (the static PI_2 constant
-            // is also reinterpreted as int via FLOAT) and so the bug
-            // cancels; the four-quadrant test compares against runtime
-            // expressions like `pi / 4.0` that do not, so the score stays
-            // 0.
+            // bit pattern as a signed integer.
             // Resolve the callee's return type so we can mark the
             // destination vreg as float-class when appropriate. Three
             // possible sources, in priority order:
@@ -6758,7 +6751,7 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
             // and Lshr (LSHIFT, zero-fills) follows the C signedness
             // of the operands. Using ASHIFT for `uint32_t crc >>= 1`
             // would smear the sign bit into the high half, producing
-            // wrong CRC table entries (and ultimately the csmith
+            // wrong CRC table entries (and ultimately the
             // checksum mismatch that masked an early hang).
             let neg = ctx.alloc_vreg();
             ctx.emit(IrOp::Neg(neg, r));
@@ -10093,9 +10086,8 @@ fn lower_aggregate_init(
         // Without this branch the InitList falls through to
         // `lower_expr` below, which treats it like a scalar and stores
         // only the first sub-expression at offset 0, leaving the rest
-        // of the member zeroed -- exactly what csmith 4f88006f
-        // exposed for `union U1 v = {{a, b, c}}` where the first
-        // member is a `struct S0` with 64-bit fields.
+        // of the member zeroed, as for `union U1 v = {{a, b, c}}` whose
+        // first member is a `struct S0` with 64-bit fields.
         if let (Some(inner_items), Type::Union { .. }) = (nested_items, resolved_ty.unqualified()) {
             if let Some(union_fields) = resolve_struct_fields(&resolved_ty, ctx) {
                 // A designator names the member the brace initializes;
@@ -10251,8 +10243,7 @@ fn lower_aggregate_init(
         // element type before it is stored.  `const int64_t a[5] = {-1L}`
         // lowers `-1L` to one 32-bit word; without the coercion only the
         // low half is written and the zero-fill leaves the element at
-        // 0x00000000FFFFFFFF.  Csmith case 9821bcfe read such an element
-        // back and compared it against an int.
+        // 0x00000000FFFFFFFF, which then reads back wrong.
         let val = match resolved_ty.unqualified() {
             Type::Array(elem_ty, _) => {
                 let elem_ty = elem_ty.as_ref().clone();
@@ -10266,8 +10257,7 @@ fn lower_aggregate_init(
         // where U is two words wide), store the high half too --
         // otherwise the second word stays zero from the initial
         // zero-fill, and subsequent reads of the 64-bit field see
-        // truncated data.  Csmith case 5203b3a4 exposed this via
-        // `union U1 l_184 = {0xFFA272E7E9FB3AEFLL};` inside func_10.
+        // truncated data, as for `union U1 v = {0xFFA272E7E9FB3AEFLL};`.
         if ctx.is_64bit_vreg(val) && word_off + 1 < num_words {
             emit_frame_slot_store_indirect(ctx, elem_slot - 1, val + 1);
         }
@@ -13835,8 +13825,8 @@ mod tests {
         // `const long long a[2] = {-1L, -1L};` -- `-1L` is a 32-bit long,
         // and an element initializer converts as if by assignment, so each
         // element takes two stores.  Writing only the low word left the
-        // element at 0x00000000FFFFFFFF, which csmith case 9821bcfe then
-        // compared against an int and got the opposite answer.
+        // element at 0x00000000FFFFFFFF, which compares against an int
+        // the opposite way round.
         let src = "long long f(int i) { const long long a[2] = {(-1L), (-1L)}; return a[i]; }";
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
@@ -13942,8 +13932,7 @@ mod tests {
         // the 8-byte value) and a second store at slot_base + 0 must
         // write the high half.  Without that, reads of v.f0 truncate
         // to the low 32 bits and the high half stays zero from the
-        // zero-fill.  Csmith case 5203b3a4 exposed this pattern via
-        // `union U1 l_184 = {0xFFA272E7E9FB3AEFLL};`.
+        // zero-fill.
         let src = "union u { long long f0; int f1; };
                    long long f(void) { union u v = {0xFFA272E7E9FB3AEFLL}; return v.f0; }";
         let unit = parse::parse(src).unwrap();
@@ -14009,9 +13998,7 @@ mod tests {
         // lower_aggregate_init the inner InitList would fall through
         // to `lower_expr`, which lowers it as a scalar and stores
         // only the first sub-expression -- leaving the second 64-bit
-        // field (and everything past it) at zero.  Csmith case
-        // 4f88006f exposed this when func_26's parameter `union U1
-        // p_30` was initialized from `l_37 = {{...}}`.
+        // field (and everything past it) at zero.
         let src = "struct s { long long a; long long b; };
                    union u { struct s f0; int f1; };
                    long long f(void) { union u v = {{0x1122334455667788LL, 0x99AABBCCDDEEFF00LL}}; return v.f0.b; }";
@@ -14048,8 +14035,7 @@ mod tests {
         // f1 at byte 2 -- both in the same 32-bit storage word.  The
         // f1 initializer must merge its halfword value into the high
         // half of the word; a plain word Store at the struct base
-        // would clobber f0 with the LOW byte of f1, which is what
-        // csmith case 1632700f exposed.
+        // would clobber f0 with the LOW byte of f1.
         let src = "struct s { signed char f0; unsigned short f1; };
                    int f(void) { struct s v = { 0xE3, 0x3705 }; return v.f0; }";
         let unit = parse::parse(src).unwrap();

@@ -204,9 +204,9 @@ pub fn emit_module_sections(
     let mut skipped_functions: Vec<String> = Vec::new();
     // A global whose initializer cannot be built falls back to zero below so
     // the symbol is still defined and the rest of the module can be emitted
-    // and reported on; the names are collected so the run still fails.  It
-    // used to print the error and exit 0, and a build that checks the exit
-    // code would then link a program with a silently zeroed global.
+    // and reported on; the names are collected so the run still fails.
+    // Exiting 0 here would let a build that checks the exit code link a
+    // program with a silently zeroed global.
     let mut failed_globals: Vec<String> = Vec::new();
 
     let unit_ctx = UnitCtx {
@@ -295,12 +295,10 @@ pub fn emit_module_sections(
     //
     // C11 6.2.2p3: a `static` function has internal linkage and is
     // invisible outside its translation unit, so if nothing in this TU
-    // references it the function is unreachable and need not be
-    // emitted. selcc previously did
-    // not, which caused headers like csmith's safe_math.h — full of
-    // unused `static` wrappers around `fabs`/`fabsf` — to drag
-    // unresolved libm symbols into every object that `#include`s
-    // them.
+    // references it the function is unreachable and need not be emitted.
+    // Emitting it anyway drags the externs it names -- a header full of
+    // unused `static` wrappers around `fabs`/`fabsf`, say -- into every
+    // object that includes the header.
     //
     // Reachability starts from every non-static (externally linked)
     // function and closes over call / address-taken relocs. Any
@@ -400,118 +398,56 @@ pub fn emit_module_sections(
         out.push('\n');
     }
 
-    // Code sections: generated csmith code is split across block0 and block1
-    // based on the compiled root-body size. Small roots leave room for helper
-    // and one useful non-root spill in block0; very large roots move to block1 and
-    // push the larger helper/non-root bodies into block0. Ordinary code stays
-    // in block2. Large draft cases can otherwise exhaust one L1 block before
-    // the runtime/archive code is placed.
+    // Code sections: every body prefers block0, and the byte budgets below
+    // move out whatever does not fit -- to block1, then block2, then L2.
+    //
     // Encoded bytes of everything routed to `seg_l1_block1_swco`.
     // `mem_l1_block1` holds block1's code and its data, so what the code
     // takes decides what is left for `seg_dmda`; the data pass below reads
     // this after the routing loop has filled it in.
     let mut block1_bytes_used: usize = 0;
     if !compiled.is_empty() {
-        let root_instrs = compiled
+        // Externally linked bodies cannot be spilled as freely as the rest:
+        // `main` has to stay within reach of startup's `JUMP main.`, and the
+        // others keep public symbols.  So decide up front whether they fit in
+        // block0 together; if they do not, route them out and let the static
+        // bodies have block0 to themselves.
+        let external_bytes: usize = compiled
             .iter()
-            .find(|cf| cf.is_static && cf.name == "func_1")
-            .map(|cf| cf.instrs.len())
-            .unwrap_or(0);
-        let nonroot_funcs: Vec<&CompiledFunction> = compiled
-            .iter()
-            .filter(|cf| cf.is_static && cf.name != "func_1" && cf.name.starts_with("func_"))
-            .collect();
-        let root_is_small = root_instrs <= 10_000;
-        let spill_nonroot_func = nonroot_funcs
-            .iter()
-            .copied()
-            .find(|cf| cf.instrs.len() > 5_000)
-            .or_else(|| nonroot_funcs.first().copied())
-            .map(|cf| cf.name.as_str());
-        let spill_small_helpers_to_block0 = root_is_small && spill_nonroot_func.is_none();
-        let root_bytes = compiled
-            .iter()
-            .find(|cf| cf.is_static && cf.name == "func_1")
-            .map(|cf| estimated_sw_bytes(&cf.instrs, &cf.label_insertions))
-            .unwrap_or(0);
-        let entry_bytes: usize = compiled
-            .iter()
-            .filter(|cf| matches!(cf.name.as_str(), "main" | "test_main"))
+            .filter(|cf| !cf.is_static)
             .map(|cf| estimated_sw_bytes(&cf.instrs, &cf.label_insertions))
             .sum();
-        // csmith's `test_main` ends by checksumming every global, so with
-        // enough globals the entry alone outgrows block0 -- moving the
-        // helpers out cannot save a link that the entry overflows on its
-        // own. Let it take the L2 thunk path instead: the public symbol
-        // stays in block0 within reach of startup's `JUMP main.`, and only
-        // the body moves.
-        let entry_too_large_for_block0 = entry_bytes > BLOCK0_BYTE_BUDGET;
-        let block0_entry_bytes_reserved: usize = if entry_too_large_for_block0 {
+        let externals_too_large_for_block0 = external_bytes > BLOCK0_BYTE_BUDGET;
+        let mut block0_bytes_used: usize = if externals_too_large_for_block0 {
             0
         } else {
-            entry_bytes
+            external_bytes
         };
-        let root_too_large_for_block0 = root_instrs > 24_000
-            || root_and_entry_exceed_block0_budget(
-                root_bytes,
-                block0_entry_bytes_reserved,
-                BLOCK0_BYTE_BUDGET,
-            );
-        let mut block0_bytes_used: usize = block0_entry_bytes_reserved;
-        let mut block1_instrs_used: usize = if root_too_large_for_block0 {
-            root_instrs
-        } else {
-            0
-        };
-        block1_bytes_used = if root_too_large_for_block0 { root_bytes } else { 0 };
         let mut block2_bytes_used: usize = 0;
         let mut current_code_section: Option<&'static str> = None;
         for cf in &compiled {
             let sw_bytes = estimated_sw_bytes(&cf.instrs, &cf.label_insertions);
-            let initial_section = if should_emit_in_block0_code(
-                cf.is_static,
-                &cf.name,
-                root_too_large_for_block0,
-                root_is_small,
-                spill_nonroot_func,
-                spill_small_helpers_to_block0,
-                entry_too_large_for_block0,
-            ) {
-                "seg_l1_block0_swco"
-            } else if should_emit_in_block1_code(
-                cf.is_static,
-                &cf.name,
-                root_too_large_for_block0,
-                root_is_small,
-                spill_nonroot_func,
-                spill_small_helpers_to_block0,
-                entry_too_large_for_block0,
-            ) {
-                "seg_l1_block1_swco"
-            } else {
+            let initial_section = if externals_too_large_for_block0 && !cf.is_static {
                 split_runtime_code_section(&cf.name).unwrap_or("seg_swco")
+            } else {
+                "seg_l1_block0_swco"
             };
             let code_section = apply_block0_budget_cap(
                 initial_section,
-                cf.is_static,
                 &cf.name,
                 sw_bytes,
-                root_too_large_for_block0,
                 block0_bytes_used,
                 BLOCK0_BYTE_BUDGET,
             );
             let code_section = apply_block1_budget_cap(
                 code_section,
-                cf.is_static,
                 &cf.name,
-                cf.instrs.len(),
-                root_too_large_for_block0,
-                block1_instrs_used,
-                BLOCK1_INSTR_BUDGET,
+                sw_bytes,
+                block1_bytes_used,
+                BLOCK1_CODE_BYTE_BUDGET,
             );
             let code_section = apply_block2_budget_cap(
                 code_section,
-                cf.is_static,
                 &cf.name,
                 sw_bytes,
                 block2_bytes_used,
@@ -520,10 +456,7 @@ pub fn emit_module_sections(
             if code_section == "seg_l1_block0_swco" {
                 block0_bytes_used = block0_bytes_used.saturating_add(sw_bytes);
             }
-            if code_section == "seg_l1_block1_swco"
-                && !(root_too_large_for_block0 && cf.name == "func_1")
-            {
-                block1_instrs_used = block1_instrs_used.saturating_add(cf.instrs.len());
+            if code_section == "seg_l1_block1_swco" {
                 block1_bytes_used = block1_bytes_used.saturating_add(sw_bytes);
             }
             if code_section == "seg_swco" {
@@ -811,9 +744,8 @@ pub fn emit_module_sections(
         }
     }
     // Every interior label must belong to something the emitter will
-    // declare.  A request whose target is neither initialised data nor
-    // zero-filled used to be dropped in silence, and the reference only
-    // surfaced as `unresolved symbol` at link time.
+    // declare.  Dropping a request whose target is neither initialised data
+    // nor zero-filled only surfaces as `unresolved symbol` at link time.
     {
         let bss_names: std::collections::HashSet<&str> =
             bss_entries.iter().map(|(name, _, _)| name.as_str()).collect();
@@ -871,6 +803,15 @@ pub fn emit_module_sections(
         }
     }
 
+    dmda_budget = dmda_budget.saturating_sub(
+        bss_sections
+            .iter()
+            .zip(&bss_words_each)
+            .filter(|(section, _)| *section == "seg_dmda")
+            .map(|(_, words)| words.saturating_mul(4))
+            .sum::<usize>(),
+    );
+
     let mut bss_used: Vec<String> = bss_sections.clone();
     bss_used.sort();
     bss_used.dedup();
@@ -926,39 +867,51 @@ pub fn emit_module_sections(
     // both work with the same access pattern.  Wide strings (`L"..."`)
     // are already 32-bit per character and remain unpacked.
     //
-    if !all_strings.is_empty() || !all_wide_strings.is_empty() {
-        out.push_str(".SECTION/DOUBLE32 seg_dmda;\n");
-        // C99 6.4.5: string literals have static storage duration, but no
-        // external linkage — they are anonymous and private to the
-        // translation unit. Emitting `.GLOBAL .strN.` would expose them
-        // and produce "multiply defined symbol" errors at link time when
-        // two object files each contain a `.str0.`. Internal references
-        // within the same .s file resolve fine without `.GLOBAL`.
-        for (i, s) in all_strings.iter().enumerate() {
-            let name = with_abi_suffix(&format!(".str{i}"));
-            let mut bytes: Vec<u8> = crate::lex::literal_bytes(s);
-            bytes.push(0);
-            let words: Vec<InitWord> = pack_bytes_le(&bytes)
-                .into_iter()
-                .map(InitWord::Num)
-                .collect();
-            emit_var_bytes(&mut out, &name, &words, &[], &[]);
+    let mut literals: Vec<(String, Vec<InitWord>)> = Vec::new();
+    for (i, s) in all_strings.iter().enumerate() {
+        let mut bytes: Vec<u8> = crate::lex::literal_bytes(s);
+        bytes.push(0);
+        literals.push((
+            with_abi_suffix(&format!(".str{i}")),
+            pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
+        ));
+    }
+    for (i, ws) in all_wide_strings.iter().enumerate() {
+        let mut words: Vec<u32> = ws.clone();
+        words.push(0);
+        literals.push((
+            with_abi_suffix(&format!(".wstr{i}")),
+            words.into_iter().map(InitWord::Num).collect(),
+        ));
+    }
+    if !literals.is_empty() {
+        let preferred: Vec<&'static str> = vec!["seg_dmda"; literals.len()];
+        let words_each: Vec<usize> = literals.iter().map(|(_, w)| w.len()).collect();
+        let sections = assign_data_sections(&preferred, &words_each, dmda_budget);
+        for section in ["seg_dmda", "seg_l2"] {
+            if !sections.iter().any(|s| *s == section) {
+                continue;
+            }
+            let _ = writeln!(out, ".SECTION/DOUBLE32 {section};");
+            // C99 6.4.5: string literals have static storage duration, but no
+            // external linkage — they are anonymous and private to the
+            // translation unit. Emitting `.GLOBAL .strN.` would expose them
+            // and produce "multiply defined symbol" errors at link time when
+            // two object files each contain a `.str0.`. Internal references
+            // within the same .s file resolve fine without `.GLOBAL`.
+            for ((name, words), assigned) in literals.iter().zip(&sections) {
+                if *assigned != section {
+                    continue;
+                }
+                emit_var_bytes(&mut out, name, words, &[], &[]);
+            }
+            out.push_str(".ENDSEG;\n");
         }
-        for (i, ws) in all_wide_strings.iter().enumerate() {
-            let name = with_abi_suffix(&format!(".wstr{i}"));
-            let mut words: Vec<u32> = ws.clone();
-            words.push(0);
-            let words: Vec<InitWord> = words.into_iter().map(InitWord::Num).collect();
-            emit_var_bytes(&mut out, &name, &words, &[], &[]);
-        }
-        out.push_str(".ENDSEG;\n");
     }
 
-    // A function we could not compile used to be replaced by a stub that
-    // returned 0xDEAD and used RTS instead of the frame-based return, while
-    // the compile still reported success: the build linked and produced wrong
-    // answers, or hung, with nothing but a line on stderr to say so.  Refuse
-    // to emit a module that is missing a function.
+    // Refuse to emit a module that is missing a function: a stub in its
+    // place links and then returns a wrong answer or hangs, with nothing
+    // but a line on stderr to say so.
     if !skipped_functions.is_empty() {
         return Err(Error::NotImplemented(format!(
             "could not compile: {}",
@@ -975,86 +928,71 @@ pub fn emit_module_sections(
     Ok(AsmModule { text: out })
 }
 
+/// Byte span of `mem_l1_block0` in `libsel/link.ldf`
+/// (0x002403f0..=0x0026ffff).
+const MEM_L1_BLOCK0_BYTES: usize = 0x0027_0000 - 0x0024_03f0;
+
+/// The `stack_reserve` RESERVE at the top of `mem_l1_block0`
+/// (`ldf_stack_length` in `libsel/link.ldf`).  Code gets what is left.
+const BLOCK0_STACK_RESERVE_BYTES: usize = 98304;
+
+/// Held back from the `block0_sw_code` budget for what this module cannot
+/// measure: the harness and archive objects that land in the same output
+/// section, and the fill seld inserts at every `INPUT_SECTION_ALIGN(2)`
+/// boundary.  Those came to about 4 KB on the link that overflowed; the
+/// rest is headroom, and code that does not fit lands in block1, which is
+/// L1 as well.
+const BLOCK0_CODE_MARGIN: usize = 16 * 1024;
+
 /// Cap on cumulative estimated encoded bytes routed to
-/// `seg_l1_block0_swco` during a single `emit_module` run, used to avoid
-/// the seld layout overflow that dense csmith roots produce. seld budgets
+/// `seg_l1_block0_swco` during a single `emit_module` run. seld budgets
 /// `block0_sw_code` in bytes, so budget in bytes here too: counting IR
 /// instructions and assuming an average encoded width understates dense
 /// packed-field code badly enough to turn a slower program into a fatal
-/// link error (`cctest_csmith_fd91e6f6` asked for 112644 bytes where
-/// 97296 remained). Keep this below what seld reports as available so
-/// the alignment fill it places at section boundaries still fits.
-const BLOCK0_BYTE_BUDGET: usize = 88 * 1024;
-
-/// Cap on cumulative `cf.instrs.len()` routed to `seg_l1_block1_swco`.
-/// `func_1` is reserved up front when it is the large root that forced
-/// block1 routing. Excess generated csmith helpers/bodies, including
-/// checksum support helpers when the root already consumes the budget,
-/// can execute from the default block2 code segment without changing
-/// semantics. This avoids `block1_sw_code` overflows in both large-root
-/// cases and medium-root drafts where `func_1` fits in block0 but every
-/// other generated body would otherwise accumulate in block1.
-const BLOCK1_INSTR_BUDGET: usize = 33_400;
-/// Very large roots need additional slack because block1 also carries
-/// linker fill/alignment and IR instruction count underestimates final
-/// encoded SW bytes for dense generated expressions.
-const BLOCK1_ROOT_HEADROOM: usize = 2_000;
+/// link error.
+const BLOCK0_BYTE_BUDGET: usize =
+    MEM_L1_BLOCK0_BYTES - BLOCK0_STACK_RESERVE_BYTES - BLOCK0_CODE_MARGIN;
 
 /// Byte span of `mem_l1_block1` in `libsel/link.ldf`
 /// (0x002c0000..=0x002ebfff). `block1_sw_code` and `block1_data` share it,
 /// so the room left for data depends on how much code was routed there.
 const MEM_L1_BLOCK1_BYTES: usize = 0x2_c000;
 
+/// Code's share of `mem_l1_block1`, leaving `BLOCK1_DATA_MARGIN` and room
+/// for the data that segment also carries.
+const BLOCK1_CODE_BYTE_BUDGET: usize = MEM_L1_BLOCK1_BYTES - 2 * BLOCK1_DATA_MARGIN;
+
 /// Held back from the `seg_dmda` budget for what this module cannot
 /// measure: archive and runtime objects that also land in `block1_sw_code`,
 /// the zero-filled bss this module appends to `seg_dmda`, and the
-/// section alignment seld inserts. A csmith case with many globals
-/// otherwise overflows `block1_data` (`cctest_csmith_0688671b` needed
-/// 27644 bytes where 26328 remained), which is a fatal link error.
+/// section alignment seld inserts. Without the margin a program with many
+/// globals overflows `block1_data`, which is a fatal link error.
 const BLOCK1_DATA_MARGIN: usize = 8 * 1024;
 
 /// Cap on cumulative estimated encoded bytes routed to the default
 /// `seg_swco` block2 code section. Archive/runtime inputs also land in
-/// `block2_sw_code`, so generated csmith bodies need a byte budget below
-/// the raw 128 KiB L1 span. Counting IR instructions here is too coarse:
+/// `block2_sw_code`, so this needs a byte budget below the raw 128 KiB
+/// L1 span. Counting IR instructions here is too coarse:
 /// relocated branches/loads and hardware-loop bodies force 48-bit ISA
 /// encodings and can expand one generated function to well over 110 KiB.
 const BLOCK2_BYTE_BUDGET: usize = 96 * 1024;
 
-fn root_and_entry_exceed_block0_budget(
-    root_bytes: usize,
-    entry_bytes: usize,
-    budget: usize,
-) -> bool {
-    root_bytes.saturating_add(entry_bytes) > budget
+/// A body the placer may move to a further-out section when a block's
+/// budget is spent.  A symbol that lands in L2 keeps a thunk in block0, so
+/// callers still reach it; `main` is the exception, because startup's
+/// `JUMP main.` has to find it directly.
+fn is_spillable(name: &str) -> bool {
+    name != "main"
 }
 
-/// Apply the block0 cumulative-size cap to a routing decision. When
-/// the root is too large for block0, selcc otherwise spills every
-/// "large csmith helper" body to `seg_l1_block0_swco`; for drafts
-/// with many such helpers, the cumulative size can exceed seld's
-/// `block0_sw_code` budget. Redirect overflow large helpers to the
-/// other L1 code block first; the block1 cap runs next and can still
-/// move them out if block1 is also full. Entry symbols (`main`,
-/// `test_main`) and the small-helper / `func_1` spill paths stay in
-/// block0 unconditionally; generated large-body spills are candidates
-/// for redirection for both large-root and small-root placement.
 fn apply_block0_budget_cap(
     initial_section: &'static str,
-    is_static: bool,
     name: &str,
     sw_bytes: usize,
-    _root_too_large_for_block0: bool,
     block0_bytes_used: usize,
     budget: usize,
 ) -> &'static str {
-    if initial_section != "seg_l1_block0_swco"
-        || !is_static
-        || name == "main"
-        || name == "test_main"
-        || name == "func_1"
-        || !is_large_csmith_generated_body(name)
-    {
+    if initial_section != "seg_l1_block0_swco" || !is_spillable(name) {
         return initial_section;
     }
     if block0_bytes_used.saturating_add(sw_bytes) > budget {
@@ -1066,25 +1004,17 @@ fn apply_block0_budget_cap(
 
 fn apply_block1_budget_cap(
     initial_section: &'static str,
-    is_static: bool,
     name: &str,
-    instrs: usize,
-    _root_too_large_for_block0: bool,
-    block1_instrs_used: usize,
+    sw_bytes: usize,
+    block1_bytes_used: usize,
     budget: usize,
 ) -> &'static str {
-    if initial_section != "seg_l1_block1_swco" || !is_static {
+    if initial_section != "seg_l1_block1_swco" || !is_spillable(name) {
         return initial_section;
     }
-    if name == "func_1" {
-        if instrs > budget.saturating_sub(BLOCK1_ROOT_HEADROOM) {
-            "seg_l2_swco"
-        } else {
-            initial_section
-        }
-    } else if !is_block1_budget_spillable(name) {
-        initial_section
-    } else if block1_instrs_used.saturating_add(instrs) > budget {
+    if sw_bytes > budget {
+        "seg_l2_swco"
+    } else if block1_bytes_used.saturating_add(sw_bytes) > budget {
         split_runtime_code_section(name).unwrap_or("seg_swco")
     } else {
         initial_section
@@ -1093,13 +1023,12 @@ fn apply_block1_budget_cap(
 
 fn apply_block2_budget_cap(
     initial_section: &'static str,
-    is_static: bool,
     name: &str,
     sw_bytes: usize,
     block2_bytes_used: usize,
     budget: usize,
 ) -> &'static str {
-    if initial_section != "seg_swco" || !is_block2_l2_spillable(is_static, name) {
+    if initial_section != "seg_swco" || !is_spillable(name) {
         return initial_section;
     }
     if block2_bytes_used.saturating_add(sw_bytes) > budget {
@@ -1107,87 +1036,6 @@ fn apply_block2_budget_cap(
     } else {
         initial_section
     }
-}
-
-fn should_emit_in_block0_code(
-    is_static: bool,
-    name: &str,
-    root_too_large_for_block0: bool,
-    root_is_small: bool,
-    spill_nonroot_func: Option<&str>,
-    spill_small_helpers_to_block0: bool,
-    entry_too_large_for_block0: bool,
-) -> bool {
-    (!entry_too_large_for_block0 && (name == "main" || name == "test_main"))
-        || (is_static
-            && if root_too_large_for_block0 {
-                name != "func_1" && is_large_csmith_generated_body(name)
-            } else {
-                name == "func_1"
-                    || (root_is_small
-                        && ((spill_small_helpers_to_block0
-                            && (matches!(
-                                name,
-                                "crc32_gentab" | "crc32_byte" | "transparent_crc"
-                            ) || is_csmith_small_safe_helper(name)))
-                            || (name != "func_1"
-                                && name.starts_with("func_")
-                                && spill_nonroot_func == Some(name))))
-            })
-}
-
-fn should_emit_in_block1_code(
-    is_static: bool,
-    name: &str,
-    root_too_large_for_block0: bool,
-    root_is_small: bool,
-    spill_nonroot_func: Option<&str>,
-    spill_small_helpers_to_block0: bool,
-    entry_too_large_for_block0: bool,
-) -> bool {
-    is_static
-        && is_csmith_generated_body(name)
-        && !should_emit_in_block0_code(
-            is_static,
-            name,
-            root_too_large_for_block0,
-            root_is_small,
-            spill_nonroot_func,
-            spill_small_helpers_to_block0,
-            entry_too_large_for_block0,
-        )
-}
-
-fn is_csmith_small_safe_helper(name: &str) -> bool {
-    name.starts_with("safe_") && (name.contains("_int8_t_") || name.contains("_int16_t_"))
-}
-
-fn is_block1_budget_spillable(name: &str) -> bool {
-    is_csmith_generated_body(name) && name != "platform_main_begin"
-}
-
-fn is_block2_l2_spillable(is_static: bool, name: &str) -> bool {
-    match name {
-        // The entry has external linkage but still runs from L2 behind
-        // the block0 thunk that keeps its symbol within reach of
-        // startup's `JUMP main.`, so the `static` test does not apply.
-        "main" | "test_main" => true,
-        _ => is_static && (name.starts_with("func_") || name.starts_with("safe_")),
-    }
-}
-
-fn is_csmith_generated_body(name: &str) -> bool {
-    matches!(
-        name,
-        "crc32_gentab" | "crc32_byte" | "platform_main_begin" | "transparent_crc"
-    ) || name.starts_with("safe_")
-        || name.starts_with("func_")
-}
-
-fn is_large_csmith_generated_body(name: &str) -> bool {
-    is_csmith_generated_body(name)
-        && !matches!(name, "crc32_gentab" | "crc32_byte" | "transparent_crc")
-        && !is_csmith_small_safe_helper(name)
 }
 
 fn split_runtime_code_section(name: &str) -> Option<&'static str> {
@@ -1662,6 +1510,12 @@ struct DataEntry {
     is_static: bool,
 }
 
+/// A `static` object this size or larger prefers L2 over `mem_l1_block1`.
+/// Internal linkage means every reference is in this translation unit, so
+/// the compiler can see that a large table is walked rather than accessed
+/// at random, and the L1 block is worth more to the rest of the module.
+/// A cost preference, not a limit: the byte budgets below spill anything
+/// that does not fit regardless.
 const L2_STATIC_DATA_WORD_THRESHOLD: usize = 64;
 
 fn data_words(size_bytes: u32) -> usize {
@@ -1669,27 +1523,6 @@ fn data_words(size_bytes: u32) -> usize {
 }
 
 fn data_section_for_entry(entry: &DataEntry) -> &'static str {
-    if entry.is_static && entry.name == "crc32_tab" && entry.values.len() == 256 {
-        return "seg_dmda";
-    }
-    if entry.is_static
-        && entry.name.starts_with("g_")
-        && (entry.values.len() == 70 || (90..128).contains(&entry.values.len()))
-        && entry
-            .values
-            .iter()
-            .all(|word| matches!(word, InitWord::Num(_)))
-    {
-        return "seg_dmda";
-    }
-    if entry.is_static
-        && entry.name.starts_with("__selcc_init_func_")
-        && ((80..91).contains(&entry.values.len())
-            || (100..112).contains(&entry.values.len())
-            || (192..224).contains(&entry.values.len()))
-    {
-        return "seg_dmda";
-    }
     data_section_for_static_words(entry.is_static, entry.values.len())
 }
 
@@ -3892,9 +3725,9 @@ fn eval_init_word(
         // C99 6.7.8p4: a file-scope initializer must be a constant
         // expression, and a bare object name is not one -- gcc says
         // "initializer element is not constant", cc21k "expression must
-        // have a constant value".  It used to become a symbol
-        // reference, so `int xy = 5; int probe = xy;` compiled quietly
-        // and planted xy's *address* in probe.  An array name is
+        // have a constant value".  Treating it as a symbol reference
+        // instead compiles `int xy = 5; int probe = xy;` quietly and
+        // plants xy's *address* in probe.  An array name is
         // different: it decays to its address, which is a constant, and
         // a name this translation unit cannot type (a function, an
         // extern declared elsewhere) is left alone rather than guessed
@@ -4173,7 +4006,7 @@ fn const_i64_words(expr: &Expr) -> Option<(u32, u32)> {
 /// Evaluate a constant-expression in 64-bit precision.  Mirrors the
 /// 32-bit `eval_const_expr` but keeps the full long-long range so a
 /// single literal `0x1021F5EB7F464F61LL` survives word splitting.
-/// Only the operations actually exercised by csmith-style file-scope
+/// Only the operations that appear in file-scope
 /// initialisers are implemented; extending the set is mechanical.
 fn eval_const_expr_i64(expr: &Expr) -> Option<i64> {
     match expr {
@@ -4267,8 +4100,8 @@ fn is_floating_const_expr(expr: &Expr) -> bool {
 /// Evaluate a constant expression whose value is floating.  The arithmetic
 /// has to happen in floating point: `eval_const_expr` carries a float as
 /// the `i32` of its bit pattern, and negating or adding those bits is not
-/// the same operation.  `float a = -0.5f;` used to two's-complement the
-/// bits of `0.5f` and store -8.0f.
+/// the same operation: two's-complementing the bits of `0.5f` stores
+/// -8.0f, not -0.5f.
 /// Evaluate a constant expression of complex type to its (real,
 /// imaginary) parts.  `eval_const_float` cannot carry the imaginary half
 /// -- it has nowhere to put it -- so `static float _Complex z = 3.0f +
@@ -4756,12 +4589,9 @@ fn emit_function_instrs(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    // A name that is not a pass skips nothing.  This variable exists to
-    // find the pass behind a miscompile, so a name gone stale -- or
-    // mistyped -- would leave the guilty pass running and clear it of
-    // suspicion.  `SELCC_SKIP_PASSES` says so for the AST passes; this
-    // one accepted anything in silence, and a bisect run against it read
-    // as "the pass is innocent" for every name that did not exist.
+    // A name that is not a pass skips nothing.  Say so: this variable
+    // exists to find the pass behind a miscompile, and a stale or mistyped
+    // name would leave the guilty pass running and clear it of suspicion.
     let ir_pass_names: &[&str] = &IR_PASS_NAMES;
     let skip_all_ir = skip_ir.contains(&"all");
     for name in &skip_ir {
@@ -4791,18 +4621,6 @@ fn emit_function_instrs(
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
     }
     let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
-    // Hoist loop-invariant frame-slot address computations (the
-    // `I6=MODIFY/dst=I6/I6=MODIFY` triples) out of software loops before
-    // hardware-loop detection, then collapse the dedup copies and dead
-    // defs the hoist leaves behind. Runs while loops are still in
-    // software form so the `Label(top) ... Branch(top)` shape is intact.
-    // `hoist_loop_invariant_frame_addr` used to run here, lifting a loop's
-    // invariant frame-address computations into its pre-header.  Measured
-    // on the DSP it cost 3.16% more cycles across the whole corpus and
-    // about 3% more instructions -- the live ranges it lengthened spilled
-    // for more than the address computations it saved -- and it caused
-    // three miscompiles: an `&local != NULL` fold, a hang, and a wrong
-    // checksum.  Removed rather than guarded a third time.
     let mut ir = ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops);
     ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
@@ -4875,23 +4693,18 @@ fn emit_function_instrs(
     // every field past the first ABI slot of a multi-word struct.
     let num_params = (lower_result.arg_slots as usize).min(target::ARG_REGS.len()) as u32;
 
-    // Renumber IR virtual registers into a tag-bit-safe u8 range
-    // *before* instruction selection truncates `VReg` (u32) to `u8`
-    // for the mach-instruction stream. The ureg fields in `MachInstr`
-    // overload bit 7 (0x80) as `UREG_FIXED_TAG` plus a low-nibble
-    // group code (0x10 = I-reg, 0x20 = M-reg) to distinguish a fixed
-    // register encoding from a raw vreg id awaiting allocation. Once
-    // the lowering vreg counter passes 128 the truncated id has
-    // bit 7 set and may collide with that tagged form, after which
-    // the regalloc rewrite in `regalloc::allocate` mistakes the vreg
-    // for an I-register and `LoadImm { ureg }` prints `I0 = imm`
-    // instead of allocating a data register. Renumbering compresses
-    // the live vreg set below the tag bit, eliminating the collision.
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
     let ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
     let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
 
+    // Compress the live vreg set below bit 7 before instruction selection
+    // truncates `VReg` (u32) to `u8`.  The ureg fields in `MachInstr`
+    // overload bit 7 (0x80) as `UREG_FIXED_TAG` plus a low-nibble group code
+    // (0x10 = I-reg, 0x20 = M-reg), so a raw vreg id past 128 truncates into
+    // the tagged form: `regalloc::allocate` then reads the vreg as an
+    // I-register and `LoadImm { ureg }` prints `I0 = imm` instead of
+    // allocating a data register.
     let ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
 
     let isel_result = isel::select_with_name(
@@ -5238,64 +5051,6 @@ fn runtime_helper_clobbers_reg(mi: &MachInstr, reg: u32) -> bool {
         "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__divrem_s32" | "__divrem_u32"
     ) && reg == 12
 }
-
-#[allow(dead_code)]
-fn instr_uses_reg(instr: &Instruction, reg: u32) -> bool {
-    fn ureg_is_data_reg(ureg: u32, reg: u32) -> bool {
-        (ureg & 0x70) == 0 && (ureg & 0xF) == reg
-    }
-
-    match *instr {
-        Instruction::LoadImm { ureg, .. } => ureg_is_data_reg(ureg, reg),
-        Instruction::Compute { compute, .. } => compute_uses_reg(&compute, reg),
-        Instruction::DualMove { compute, dm, pm } => {
-            dm.dreg == reg || pm.dreg == reg || compute.is_some_and(|c| compute_uses_reg(&c, reg))
-        }
-        Instruction::ComputeLoadStore { dreg, compute, .. } => {
-            dreg == reg || compute.is_some_and(|c| compute_uses_reg(&c, reg))
-        }
-        Instruction::IndirectBranch { compute, .. } => {
-            compute.is_some_and(|c| compute_uses_reg(&c.op, reg))
-        }
-        Instruction::DagModify { compute, .. } => {
-            compute.is_some_and(|c| compute_uses_reg(&c, reg))
-        }
-        Instruction::DoLoop {
-            counter: encode::LoopCounter::Ureg(ureg),
-            ..
-        } => ureg_is_data_reg(ureg as u32, reg),
-        Instruction::DoLoop { .. } => false,
-        Instruction::Return { compute, .. } => compute.is_some_and(|c| compute_uses_reg(&c, reg)),
-        Instruction::UregDagMove { ureg, compute, .. } => {
-            ureg_is_data_reg(ureg, reg) || compute.is_some_and(|c| compute_uses_reg(&c, reg))
-        }
-        Instruction::RegisterSwap {
-            dreg,
-            cdreg,
-            compute,
-            ..
-        } => dreg == reg || cdreg == reg || compute.is_some_and(|c| compute_uses_reg(&c, reg)),
-        Instruction::UregTransfer {
-            src_ureg,
-            dst_ureg,
-            compute,
-            ..
-        } => {
-            ureg_is_data_reg(src_ureg, reg)
-                || ureg_is_data_reg(dst_ureg, reg)
-                || compute.is_some_and(|c| compute_uses_reg(&c, reg))
-        }
-        Instruction::URegMove { dest, src } => {
-            ureg_is_data_reg(dest, reg) || ureg_is_data_reg(src, reg)
-        }
-        Instruction::UregMemAccess { ureg, .. } => ureg_is_data_reg(ureg, reg),
-        Instruction::ImmShift { rn, rx, .. } => rn == reg || rx == reg,
-        Instruction::ImmShiftMem { rn, rx, dreg, .. } => rn == reg || rx == reg || dreg == reg,
-        Instruction::Modify { .. } => false,
-        _ => false,
-    }
-}
-
 fn instr_writes_reg(instr: &Instruction, reg: u32) -> bool {
     fn ureg_is_data_reg(ureg: u32, reg: u32) -> bool {
         (ureg & 0x70) == 0 && (ureg & 0xF) == reg
@@ -5466,135 +5221,6 @@ fn falu_writes_reg(op: &selinstr::encode::FaluOp, reg: u32) -> bool {
         | Rsqrts { rn, .. }
         | Trunc { rn, .. } => rn == reg,
         Comp { .. } => false,
-    }
-}
-
-#[allow(dead_code)]
-fn compute_uses_reg(op: &selinstr::encode::ComputeOp, reg: u32) -> bool {
-    use selinstr::encode::ComputeOp;
-    match *op {
-        ComputeOp::Alu(ref a) => alu_uses_reg(a, reg),
-        ComputeOp::Mul(ref m) => mul_uses_reg(m, reg),
-        ComputeOp::Shift(ref s) => shift_uses_reg(s, reg),
-        ComputeOp::Falu(ref f) => falu_uses_reg(f, reg),
-        ComputeOp::Multi(ref mf) => multi_uses_reg(mf, reg),
-    }
-}
-
-#[allow(dead_code)]
-fn alu_uses_reg(op: &selinstr::encode::AluOp, reg: u32) -> bool {
-    use selinstr::encode::AluOp::*;
-    match *op {
-        Add { rn, rx, ry }
-        | Sub { rn, rx, ry }
-        | AddCi { rn, rx, ry }
-        | SubCi { rn, rx, ry }
-        | Avg { rn, rx, ry }
-        | And { rn, rx, ry }
-        | Or { rn, rx, ry }
-        | Xor { rn, rx, ry }
-        | Min { rn, rx, ry }
-        | Max { rn, rx, ry }
-        | Clip { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
-        Pass { rn, rx }
-        | Neg { rn, rx }
-        | Not { rn, rx }
-        | PassCi { rn, rx }
-        | PassCiMinus1 { rn, rx }
-        | Inc { rn, rx }
-        | Dec { rn, rx }
-        | Abs { rn, rx } => rn == reg || rx == reg,
-        Comp { rx, ry } | CompU { rx, ry } => rx == reg || ry == reg,
-    }
-}
-
-#[allow(dead_code)]
-fn mul_uses_reg(op: &selinstr::encode::MulOp, reg: u32) -> bool {
-    use selinstr::encode::MulOp::*;
-    match *op {
-        MulSsf { rn, rx, ry } | MulSsi { rn, rx, ry } | FMul { rn, rx, ry } => {
-            rn == reg || rx == reg || ry == reg
-        }
-        _ => false,
-    }
-}
-
-#[allow(dead_code)]
-fn shift_uses_reg(op: &selinstr::encode::ShiftOp, reg: u32) -> bool {
-    use selinstr::encode::ShiftOp::*;
-    match *op {
-        Lshift { rn, rx, ry } | Ashift { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
-        _ => false,
-    }
-}
-
-#[allow(dead_code)]
-fn multi_uses_reg(op: &selinstr::encode::MultiOp, reg: u32) -> bool {
-    use selinstr::encode::MultiOp::*;
-    match *op {
-        MulAlu {
-            rm,
-            ra,
-            rxm,
-            rym,
-            rxa,
-            rya,
-            ..
-        } => {
-            rm == reg
-                || ra == reg
-                || rxm == reg
-                || (rym + 4) == reg
-                || (rxa + 8) == reg
-                || (rya + 12) == reg
-        }
-        MulDualAddSub {
-            rm,
-            ra,
-            rs,
-            rxm,
-            rym,
-            rxa,
-            rya,
-            ..
-        } => {
-            rm == reg
-                || ra == reg
-                || rs == reg
-                || rxm == reg
-                || (rym + 4) == reg
-                || (rxa + 8) == reg
-                || (rya + 12) == reg
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn falu_uses_reg(op: &selinstr::encode::FaluOp, reg: u32) -> bool {
-    use selinstr::encode::FaluOp::*;
-    match *op {
-        Add { rn, rx, ry } | Sub { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
-        Pass { rn, rx }
-        | Neg { rn, rx }
-        | Abs { rn, rx }
-        | Float { rn, rx }
-        | Fix { rn, rx }
-        | Rnd { rn, rx }
-        | Mant { rn, rx }
-        | Logb { rn, rx }
-        | Recips { rn, rx }
-        | Rsqrts { rn, rx }
-        | Trunc { rn, rx } => rn == reg || rx == reg,
-        AbsAdd { rn, rx, ry }
-        | AbsSub { rn, rx, ry }
-        | Avg { rn, rx, ry }
-        | Scalb { rn, rx, ry }
-        | FixBy { rn, rx, ry }
-        | FloatBy { rn, rx, ry } => rn == reg || rx == reg || ry == reg,
-        Comp { rx, ry } => rx == reg || ry == reg,
-        // Anything left reports no use, which is only safe while every op
-        // that reads a register is named above.
-        _ => false,
     }
 }
 
@@ -6565,11 +6191,7 @@ fn swap_compute_sources_raw(
 /// Rewrite `op` with registers `a` and `b` exchanged, or `None` if that
 /// cannot be done.  The rewrite above is a hand-kept mirror of the
 /// instruction set and returns anything it does not know unchanged --
-/// which reads to a caller as a swap that happened.  It used to leave
-/// every float op alone, and `eliminate_fallthrough_frame_reload` only
-/// stopped short of acting on that because its other list reported no
-/// sources for a float op either; with that list fixed, the silent
-/// no-op became wrong code for `creal` and `cimag`.  So the result is
+/// which reads to a caller as a swap that happened.  So the result is
 /// checked against the allocator's account of what the op reads: every
 /// source has to come back exchanged, or there is no swap to return.
 fn swap_compute_sources(
@@ -6615,8 +6237,7 @@ fn is_conditional_branch(instr: &Instruction) -> bool {
 /// delete the spill of an incoming stack parameter, on the reasoning
 /// that its one reload came later on the same fall-through path -- but
 /// the callee clobbers every caller-saved register, so the value the
-/// reload was replaced by no longer existed.  A five-parameter function
-/// that called anything and then recursed read a wrong fifth argument.
+/// reload would be replaced by is already gone.
 fn is_unconditional_or_call_branch(instr: &Instruction) -> bool {
     matches!(
         *instr,
@@ -7483,6 +7104,17 @@ fn source_regs(instr: &Instruction) -> Vec<u32> {
             }
         }
         Instruction::UregMemAccess {
+            write: true, ureg, ..
+        } if ureg < 0x10 => {
+            regs.push(ureg & 0xF);
+        }
+        // `DM(symbol) = Rn` -- how a scalar global is written -- reads Rn.
+        // Missing this arm made a stored register look dead, and
+        // eliminate_copies fused the `Rn = PASS Rm` that produced its
+        // value: the store was then left reading whatever the register
+        // held before.  A 64-bit value narrowed to `int` lost its low
+        // half that way and the global took the high half instead.
+        Instruction::UregAbsAccess {
             write: true, ureg, ..
         } if ureg < 0x10 => {
             regs.push(ureg & 0xF);
@@ -8402,8 +8034,8 @@ mod tests {
     /// Both the file-scope flattener (`flatten_narrow_array_init`) and
     /// the local-scope twin (`flatten_narrow_array_local`) must peel
     /// the single-element `InitList` rather than reject it as a non-
-    /// constant initializer.  Regression for the csmith `g_56` trip
-    /// in selache-csmith-tests.
+    /// constant initializer.  Regression for the `g_56` trip
+    /// in selache-tests.
     #[test]
     fn narrow_array_brace_elided_scalar_init() {
         let src_global = "signed char arr[3] = { 0, {1}, 2 };
@@ -8897,10 +8529,7 @@ mod tests {
     ///
     /// `pad` lands at byte 0, `inner.a` at byte 1, `inner.b` at byte 2,
     /// `tail` at byte 3, so the packed first word reads
-    /// `0x78563412` little-endian.  Regression for csmith drafts
-    /// `cctest_csmith_3bc5e01c`, `cctest_csmith_63d3a9b0`, and
-    /// `cctest_csmith_9350e486`, which mix sub-word packed fields with
-    /// nested-aggregate initializers.
+    /// `0x78563412` little-endian.
     #[test]
     fn nested_aggregate_subword_struct_field_global_init() {
         let src = "struct Inner { signed char a; signed char b; };
@@ -8929,7 +8558,7 @@ mod tests {
     /// addend into the alias's symbol-table value at link time. Before
     /// this fix selcc rejected the address with a hard error and
     /// continued compilation, leaving the pointer slot uninitialised;
-    /// csmith drafts that took the address of a sub-word interior of a
+    /// drafts that took the address of a sub-word interior of a
     /// packed aggregate therefore produced wrong code.
     #[test]
     fn sub_word_interior_addr_global_init() {
@@ -9060,7 +8689,7 @@ mod tests {
                 ..Default::default()
             },
         )
-        .expect("compile csmith-style aggregate after zero-width bitfield");
+        .expect("compile style aggregate after zero-width bitfield");
         // The words cc21k lays this out as: B7 26 12 00, 04 00 00 00,
         // 1E D1 7A FA, 08 41 D3 D8.  f2 takes the ten bits after the two
         // chars rather than starting a fresh word of its own.
@@ -9173,196 +8802,6 @@ mod tests {
         );
         assert!(m.text.contains(".VAR g. = 0xD48D0EE8;"), "asm:\n{}", m.text);
         assert!(m.text.contains(".VAR h. = 0x000000FF;"), "asm:\n{}", m.text);
-    }
-
-    #[test]
-    fn csmith_generated_code_splits_across_l1_sections() {
-        let m = compile(
-            "static void crc32_byte(unsigned char b) { (void)b; }
-             static void transparent_crc(unsigned long long v, const char *n, int f) { (void)v; (void)n; (void)f; }
-             static int safe_add_func_int8_t_s_s(int a, int b) { return a + b; }
-             static int safe_helper(void) { return 3; }
-             static int func_1(void) { return 5; }
-             static int func_2(void) { return 6; }
-             static int func_3(void) { return 7; }
-             static int helper(void) { return 4; }
-             int test_main(void) { crc32_byte(1); transparent_crc(1, 0, 0); return safe_add_func_int8_t_s_s(1, 2) + safe_helper() + func_1() + func_2() + func_3() + helper(); }
-             int main(void) { return test_main(); }",
-        );
-        let block1 = m
-            .text
-            .find(".SECTION/SW seg_l1_block1_swco;")
-            .expect("missing block1 generated-helper section");
-        let crc32_byte = m.text.find("crc32_byte.:").expect("missing crc32 label");
-        let transparent_crc = m
-            .text
-            .find("transparent_crc.:")
-            .expect("missing transparent_crc label");
-        let safe_helper = m
-            .text
-            .find("safe_helper.:")
-            .expect("missing safe_helper label");
-        let safe_int8 = m
-            .text
-            .find("safe_add_func_int8_t_s_s.:")
-            .expect("missing int8 safe helper label");
-        let func_1 = m.text.find("func_1.:").expect("missing func_1 label");
-        let func_2 = m.text.find("func_2.:").expect("missing func_2 label");
-        let func_3 = m.text.find("func_3.:").expect("missing func_3 label");
-        let root_section = m.text[..func_1]
-            .rfind(".SECTION/SW seg_l1_block0_swco;")
-            .expect("missing root code section");
-        let block1_after_root = m.text[func_1..]
-            .find(".SECTION/SW seg_l1_block1_swco;")
-            .map(|off| func_1 + off)
-            .expect("missing reopened block1 section");
-        let helper_section = m.text[func_3..]
-            .find(".SECTION/SW seg_swco;")
-            .map(|off| func_3 + off)
-            .expect("missing helper code section");
-        let helper = m.text.find("\nhelper.:").expect("missing helper label");
-        let main = m.text.find(".GLOBAL main.;").expect("missing main global");
-        let test_main = m
-            .text
-            .find(".GLOBAL test_main.;")
-            .expect("missing test_main global");
-        let entry_section = m.text[..test_main]
-            .rfind(".SECTION/SW seg_l1_block0_swco;")
-            .expect("missing reopened block0 entry section");
-        assert!(
-            block1 < crc32_byte && crc32_byte < transparent_crc && transparent_crc < safe_int8,
-            "crc32/int8 support should stay in block1 when a non-root body spills:\n{}",
-            m.text
-        );
-        assert!(
-            safe_int8 < safe_helper && safe_helper < root_section,
-            "safe_helper should be in block1 section:\n{}",
-            m.text
-        );
-        assert!(
-            root_section < func_2 && func_2 < block1_after_root,
-            "useful generated non-root body should spill into block0 for small roots:\n{}",
-            m.text
-        );
-        assert!(
-            block1_after_root < func_3 && func_3 < helper_section,
-            "remaining generated non-root body should stay in block1:\n{}",
-            m.text
-        );
-        assert!(
-            root_section < func_1 && func_1 < block1_after_root,
-            "generated root func_1 should remain in main code section:\n{}",
-            m.text
-        );
-        assert!(
-            helper_section < helper,
-            "ordinary static helper should remain in main code section:\n{}",
-            m.text
-        );
-        assert!(
-            entry_section < test_main && test_main < main,
-            "test_main and main should be in the reopened block0 section:\n{}",
-            m.text
-        );
-    }
-
-    #[test]
-    fn block0_helper_spill_overflow_tries_block1() {
-        // Pure-function check on the budget cap: when the root is too
-        // large for block0 and cumulative block0 spills already exceed
-        // the budget, large csmith helpers must try the other L1 code
-        // block instead of continuing to pile into `seg_l1_block0_swco`.
-        //
-        // First helper just under the budget: lands in block0.
-        let s1 = apply_block0_budget_cap(
-            "seg_l1_block0_swco",
-            true,
-            "func_2",
-            5_000,
-            true,
-            BLOCK0_BYTE_BUDGET / 2,
-            BLOCK0_BYTE_BUDGET,
-        );
-        assert_eq!(
-            s1, "seg_l1_block0_swco",
-            "helper that fits in the block0 budget must stay in block0"
-        );
-        // Same helper after enough cumulative use to push over: spills.
-        let s2 = apply_block0_budget_cap(
-            "seg_l1_block0_swco",
-            true,
-            "func_2",
-            5_000,
-            true,
-            BLOCK0_BYTE_BUDGET - 100,
-            BLOCK0_BYTE_BUDGET,
-        );
-        assert_eq!(
-            s2, "seg_l1_block1_swco",
-            "helper that would push past the block0 budget must spill to block1"
-        );
-        // Entry symbols and func_1 are never redirected, even when
-        // cumulative use is far past the budget — they remain pinned
-        // to the entry / root sections regardless.
-        for entry in ["main", "test_main", "func_1"] {
-            let s = apply_block0_budget_cap(
-                "seg_l1_block0_swco",
-                entry != "main" && entry != "test_main",
-                entry,
-                10_000,
-                true,
-                BLOCK0_BYTE_BUDGET * 10,
-                BLOCK0_BYTE_BUDGET,
-            );
-            assert_eq!(
-                s, "seg_l1_block0_swco",
-                "{entry} must never be redirected by the block0 budget cap"
-            );
-        }
-        // Small-root large-body spills also obey the cap; this catches
-        // drafts where the root is small but the chosen non-root body
-        // plus the pinned entry code still overfills block0.
-        let s3 = apply_block0_budget_cap(
-            "seg_l1_block0_swco",
-            true,
-            "func_2",
-            10_000,
-            false,
-            BLOCK0_BYTE_BUDGET * 10,
-            BLOCK0_BYTE_BUDGET,
-        );
-        assert_eq!(
-            s3, "seg_l1_block1_swco",
-            "small-root large body spill must obey the block0 budget cap"
-        );
-        let s3_fit = apply_block0_budget_cap(
-            "seg_l1_block0_swco",
-            true,
-            "func_2",
-            1_000,
-            false,
-            BLOCK0_BYTE_BUDGET - 2_000,
-            BLOCK0_BYTE_BUDGET,
-        );
-        assert_eq!(
-            s3_fit, "seg_l1_block0_swco",
-            "small-root large body spill that fits must remain in block0"
-        );
-        // Runtime helpers with their own dedicated section are still
-        // routed to that section (split_runtime_code_section result),
-        // not the generic seg_swco fallback.
-        let s4 = apply_block0_budget_cap(
-            "seg_l1_block0_swco",
-            true,
-            "udivmod32",
-            10_000,
-            true,
-            BLOCK0_BYTE_BUDGET,
-            BLOCK0_BYTE_BUDGET,
-        );
-        // `udivmod32` is not "large csmith generated", so the cap
-        // never applies; it stays where the prior decision put it.
-        assert_eq!(s4, "seg_l1_block0_swco");
     }
 
     #[test]
@@ -9709,10 +9148,9 @@ mod tests {
 
     #[test]
     fn block1_data_spills_to_l2_once_block1_code_fills_the_block() {
-        // `mem_l1_block1` holds block1's code and its data. Routing data
-        // without accounting for the code overflowed `block1_data`
-        // (`cctest_csmith_0688671b` needed 27644 bytes where 26328
-        // remained), which seld reports as a fatal error.
+        // `mem_l1_block1` holds block1's code and its data, so routing
+        // data without accounting for the code overflows it, which seld
+        // reports as a fatal error.
         let roomy = block1_data_budget(0);
         let cramped = block1_data_budget(150 * 1024);
         assert!(cramped < roomy, "block1 code has to shrink the data budget");
@@ -9730,228 +9168,6 @@ mod tests {
         assert_eq!(
             assign_data_sections(&preferred, &words, 64_000),
             vec!["seg_dmda", "seg_dmda", "seg_l2", "seg_dmda"]
-        );
-    }
-
-    #[test]
-    fn block0_root_moves_when_entry_code_fills_budget() {
-        assert!(!root_and_entry_exceed_block0_budget(
-            40_000,
-            40_000,
-            BLOCK0_BYTE_BUDGET
-        ));
-        assert!(root_and_entry_exceed_block0_budget(
-            60_000,
-            40_000,
-            BLOCK0_BYTE_BUDGET
-        ));
-    }
-
-    #[test]
-    fn oversized_entry_leaves_block0_for_the_l2_thunk() {
-        // csmith's `test_main` checksums every global, so with enough of
-        // them the entry alone outgrows `block0_sw_code`
-        // (`cctest_csmith_c8c6a361` needed 121488 bytes where 97296
-        // remained). Moving helpers out cannot save that link; the entry
-        // itself has to go, and `is_block2_l2_spillable` then lets it
-        // reach L2 behind the thunk that keeps the symbol in block0.
-        for entry in ["main", "test_main"] {
-            assert!(
-                should_emit_in_block0_code(false, entry, false, true, None, false, false),
-                "{entry} belongs in block0 while it fits"
-            );
-            assert!(
-                !should_emit_in_block0_code(false, entry, false, true, None, false, true),
-                "{entry} must leave block0 once it alone overfills it"
-            );
-            assert!(
-                is_block2_l2_spillable(false, entry),
-                "{entry} must reach L2 even though it is not static"
-            );
-        }
-    }
-
-    #[test]
-    fn block0_budget_counts_encoded_bytes_not_instructions() {
-        // `cctest_csmith_fd91e6f6` fits the old 18000-instruction
-        // budget while its encoded form asks seld for 112644 bytes of
-        // `block0_sw_code` against 97296 available, so the routing
-        // decision has to be made on bytes.
-        let dense_root_instrs = 17_000;
-        let dense_root_bytes = 112_644;
-        assert!(dense_root_instrs < 18_000);
-        assert!(root_and_entry_exceed_block0_budget(
-            dense_root_bytes,
-            0,
-            BLOCK0_BYTE_BUDGET
-        ));
-        assert_eq!(
-            apply_block0_budget_cap(
-                "seg_l1_block0_swco",
-                true,
-                "func_2",
-                dense_root_bytes,
-                true,
-                0,
-                BLOCK0_BYTE_BUDGET,
-            ),
-            "seg_l1_block1_swco",
-            "a body whose encoded size alone overfills block0 must spill"
-        );
-    }
-
-    #[test]
-    fn block1_generated_body_overflow_falls_back_to_seg_swco() {
-        // Excess generated csmith bodies should spill to block2 once
-        // block1 is full. A moderate root still stays put, but an
-        // oversized root uses the same L2 thunk path as other bodies.
-        let s1 = apply_block1_budget_cap(
-            "seg_l1_block1_swco",
-            true,
-            "safe_lshift_func_int16_t_s_s",
-            500,
-            true,
-            BLOCK1_INSTR_BUDGET - 1_000,
-            BLOCK1_INSTR_BUDGET,
-        );
-        assert_eq!(s1, "seg_l1_block1_swco");
-
-        let s2 = apply_block1_budget_cap(
-            "seg_l1_block1_swco",
-            true,
-            "safe_lshift_func_int16_t_s_s",
-            500,
-            true,
-            BLOCK1_INSTR_BUDGET - 100,
-            BLOCK1_INSTR_BUDGET,
-        );
-        assert_eq!(s2, "seg_swco");
-
-        for name in ["func_1", "platform_main_begin"] {
-            let s = apply_block1_budget_cap(
-                "seg_l1_block1_swco",
-                true,
-                name,
-                10_000,
-                true,
-                BLOCK1_INSTR_BUDGET,
-                BLOCK1_INSTR_BUDGET,
-            );
-            assert_eq!(s, "seg_l1_block1_swco");
-        }
-
-        let huge_root = apply_block1_budget_cap(
-            "seg_l1_block1_swco",
-            true,
-            "func_1",
-            BLOCK1_INSTR_BUDGET - BLOCK1_ROOT_HEADROOM + 1,
-            true,
-            BLOCK1_INSTR_BUDGET,
-            BLOCK1_INSTR_BUDGET,
-        );
-        assert_eq!(
-            huge_root, "seg_l2_swco",
-            "root that leaves no encoded-size headroom should use an L2 thunk"
-        );
-
-        for name in ["crc32_gentab", "crc32_byte", "transparent_crc"] {
-            let s = apply_block1_budget_cap(
-                "seg_l1_block1_swco",
-                true,
-                name,
-                500,
-                true,
-                BLOCK1_INSTR_BUDGET,
-                BLOCK1_INSTR_BUDGET,
-            );
-            assert_eq!(
-                s, "seg_swco",
-                "{name} should spill when the root already fills block1"
-            );
-        }
-
-        let s3 = apply_block1_budget_cap(
-            "seg_l1_block1_swco",
-            true,
-            "safe_lshift_func_int16_t_s_s",
-            10_000,
-            false,
-            BLOCK1_INSTR_BUDGET,
-            BLOCK1_INSTR_BUDGET,
-        );
-        assert_eq!(s3, "seg_swco");
-
-        let s4 = apply_block1_budget_cap(
-            "seg_l1_block1_swco",
-            true,
-            "func_18",
-            5_000,
-            false,
-            BLOCK1_INSTR_BUDGET - 100,
-            BLOCK1_INSTR_BUDGET,
-        );
-        assert_eq!(s4, "seg_swco");
-    }
-
-    #[test]
-    fn block2_generated_body_overflow_uses_l2_thunk() {
-        let s1 = apply_block2_budget_cap(
-            "seg_swco",
-            true,
-            "func_4",
-            2_000,
-            BLOCK2_BYTE_BUDGET - 3_000,
-            BLOCK2_BYTE_BUDGET,
-        );
-        assert_eq!(s1, "seg_swco");
-
-        let s2 = apply_block2_budget_cap(
-            "seg_swco",
-            true,
-            "func_4",
-            5_000,
-            BLOCK2_BYTE_BUDGET - 100,
-            BLOCK2_BYTE_BUDGET,
-        );
-        assert_eq!(s2, "seg_l2_swco");
-
-        let s3 = apply_block2_budget_cap(
-            "seg_swco",
-            true,
-            "helper",
-            5_000,
-            BLOCK2_BYTE_BUDGET,
-            BLOCK2_BYTE_BUDGET,
-        );
-        assert_eq!(s3, "seg_swco");
-
-        let reloc_instrs = vec![MachInstr {
-            instr: Instruction::LoadImm { ureg: 12, value: 0 },
-            reloc: Some(Reloc {
-                symbol: "target".into(),
-                kind: RelocKind::Addr24,
-            }),
-        }];
-        assert_eq!(
-            estimated_sw_bytes(&reloc_instrs, &HashMap::new()),
-            6,
-            "relocated SW instructions must be budgeted as full 48-bit encodings"
-        );
-
-        let mut out = String::new();
-        let mut current = Some("seg_l1_block1_swco");
-        emit_l2_entry_thunk(&mut out, &mut current, "func_4.", ".L_sel_l2_func_4");
-        assert_eq!(current, Some("seg_l1_block0_swco"));
-        assert_eq!(
-            out,
-            concat!(
-                ".SECTION/SW seg_l1_block0_swco;\n",
-                "func_4.:\n",
-                "    I12 = .L_sel_l2_func_4;\n",
-                "    NOP;\n",
-                "    NOP;\n",
-                "    JUMP (M13,I12);\n"
-            )
         );
     }
 
@@ -10157,49 +9373,7 @@ mod tests {
     }
 
     #[test]
-    fn csmith_crc_table_stays_in_l1_data() {
-        let m = compile(
-            "static unsigned int crc32_tab[256] = {1};
-             static unsigned int crc32_context;
-             static void crc32_gentab(void) {}
-             static void crc32_byte(unsigned char b) { (void)b; }
-             int f(void) { return (int)crc32_tab[0]; }",
-        );
-        let dmda = m
-            .text
-            .find(".SECTION/DOUBLE32 seg_dmda;")
-            .expect("missing L1 data section");
-        let crc = m
-            .text
-            .find(".VAR crc32_tab. = 0x00000001;")
-            .expect("missing crc table");
-        assert!(
-            dmda < crc,
-            "csmith CRC lookup table should stay in L1 data:\n{}",
-            m.text
-        );
-    }
-
-    #[test]
-    fn csmith_medium_globals_stay_in_l1_data() {
-        let m = compile("static int g_hot[94] = {1};\nint f() { return g_hot[0]; }");
-        let dmda = m
-            .text
-            .find(".SECTION/DOUBLE32 seg_dmda;")
-            .expect("missing L1 data section");
-        let hot = m
-            .text
-            .find(".VAR g_hot. = 0x00000001;")
-            .expect("missing csmith global");
-        assert!(
-            dmda < hot,
-            "medium CSmith globals should stay in L1 data:\n{}",
-            m.text
-        );
-    }
-
-    #[test]
-    fn pointer_heavy_csmith_globals_remain_in_l2_data() {
+    fn pointer_heavy__globals_remain_in_l2_data() {
         let m = compile(
             "static int target;
              static int *g_ptrs[70] = {&target};
@@ -10212,36 +9386,12 @@ mod tests {
         let ptrs = m
             .text
             .find(".VAR g_ptrs. = target.;")
-            .expect("missing csmith pointer table");
+            .expect("missing pointer table");
         assert!(
             l2 < ptrs,
-            "medium pointer-heavy CSmith globals should remain in L2 data:\n{}",
+            "medium pointer-heavy globals should remain in L2 data:\n{}",
             m.text
         );
-    }
-
-    #[test]
-    fn selected_generated_init_ranges_stay_in_l1_data() {
-        for words in [84, 105, 108, 210] {
-            let src = format!(
-                "static int __selcc_init_func_1_0[{words}] = {{1}};\n\
-                 int f() {{ return __selcc_init_func_1_0[0]; }}"
-            );
-            let m = compile(&src);
-            let dmda = m
-                .text
-                .find(".SECTION/DOUBLE32 seg_dmda;")
-                .expect("missing L1 data section");
-            let init = m
-                .text
-                .find(".VAR __selcc_init_func_1_0. = 0x00000001;")
-                .expect("missing generated init blob");
-            assert!(
-                dmda < init,
-                "{words}-word generated init blob should stay in L1 data:\n{}",
-                m.text
-            );
-        }
     }
 
     #[test]
@@ -11004,6 +10154,39 @@ mod tests {
             m.text
         );
         let _ = selas::assemble_text(&m.text, None, &[], &[], false).unwrap();
+    }
+
+    #[test]
+    fn abs_store_reports_the_register_it_stores() {
+        // `DM(symbol) = Rn` reads Rn.  When `source_regs` did not say so,
+        // `reg_dead_after` called the register dead and `eliminate_copies`
+        // fused the `Rn = PASS Rm` that had put the value there, leaving the
+        // store to read whatever the register held before -- for a 64-bit
+        // value narrowed to `int`, the high half instead of the low.
+        let store = MachInstr {
+            instr: Instruction::UregAbsAccess {
+                pm: false,
+                write: true,
+                ureg: 5,
+                addr: 0,
+                lw: false,
+            },
+            reloc: None,
+        };
+        assert!(
+            source_regs(&store.instr).contains(&5),
+            "a store to an absolute address reads its register: {:?}",
+            source_regs(&store.instr)
+        );
+        // With the register live, the copy feeding it must survive.
+        let instrs = vec![pass_instr(5, 3), store];
+        let mut label_map = HashMap::new();
+        let out = eliminate_copies(&instrs, &mut label_map);
+        assert_eq!(
+            out.len(),
+            2,
+            "the copy feeding a live absolute store must not be fused: {out:?}"
+        );
     }
 
     #[test]

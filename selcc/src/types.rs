@@ -112,11 +112,9 @@ pub fn array_bytes_checked(elem: &Type, n: usize, ctx: &dyn TypeCtx) -> Option<u
 /// The largest object selcc will lay out.  The part has about 1.5 MB of
 /// data memory all told, so nothing anywhere near this can link -- but
 /// fitting a u32 was the only bound before, and the emitter materialises
-/// an image proportional to the object.  A csmith case grown a 4 MB
-/// member and then declared `struct S0 l_576[2][7][7]` of it asked for a
-/// 392 MB automatic object, and selcc went to 2 GB before the address-
-/// space cap stopped it; without the cap that is the OOM killer, which
-/// has taken a session twice.
+/// an image proportional to the object -- so a declaration asking for
+/// hundreds of megabytes takes the compiler to the OOM killer rather than
+/// to a diagnostic.
 pub const MAX_OBJECT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Size in bytes, resolving tag-only struct/union references and

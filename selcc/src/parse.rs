@@ -123,9 +123,7 @@ struct Parser<'a> {
     pending_weak_attr: bool,
     pending_packed_attr: bool,
     /// Effective `#pragma pack(N)` for the next struct/union declared
-    /// at file scope.  `0` means natural alignment; csmith inputs use
-    /// `1` exclusively today (`#pragma pack(push)` / `pack(1)` /
-    /// `pack(pop)` wrapping a single struct).  The preprocessor
+    /// at file scope.  `0` means natural alignment.  The preprocessor
     /// surfaces pack state through a synthetic identifier line that
     /// `try_consume_pack_marker` decodes; see
     /// `selcc/src/preproc.rs::PRAGMA_PACK_MARKER_PREFIX`.

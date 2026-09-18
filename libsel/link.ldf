@@ -36,21 +36,16 @@ PROCESSOR p0
 
       // 96 KB stack reservation. startup.s reads ldf_stack_space
       // and ldf_stack_length out of this RESERVE to seed B7/I7/L7.
-      // Bumped from 64 KiB (iter-3 recovery): csmith cases with deep
-      // crc32 + transform pipelines (e.g. e8d32466) exhausted the 64K
-      // reserve when nested-struct outer-offset spills compounded with
-      // 1-min budget runs, then jumped into the heap region and went
-      // silent. 96K keeps the same alignment but adds margin.
+      // A program that overruns it runs into the heap and goes silent,
+      // so the reserve is generous rather than tight.
       stack_reserve NO_INIT BW
       {
          RESERVE(ldf_stack_space, ldf_stack_length = 98304, 8)
       } > mem_l1_block0
 
-      // Cold/generated helper code can execute from block0 below the
-      // high-end stack reserve. selcc uses this for selected generated
-      // csmith support helpers so large cases do not consume all of L1
-      // block2, while still staying within the 24-bit direct-call range
-      // used by CJUMP.
+      // Code placed below the high-end stack reserve. selcc's first
+      // choice for every function body: it is in L1 and within the
+      // 24-bit direct-call range CJUMP uses.
       block0_sw_code SW
       {
          INPUT_SECTION_ALIGN(2)
