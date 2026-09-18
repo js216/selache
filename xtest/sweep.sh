@@ -7,11 +7,15 @@
 #
 # Every argument has a default, so the whole corpus is just `sweep.sh`.
 #
-# It builds the cases and then feeds them, one at a time, to the
+# Each case is built immediately before it is run, and fed to the
 # fuzz_board.sh already running on the board -- the same program, the same
 # spool and the same one-case-at-a-time loop the fuzz harness uses.  Only one
 # boot stream is ever on the board, so the corpus being larger than its
 # 245 MB /tmp does not matter.
+#
+# Given `ldr_dir`, the boot streams there are taken as already built and used
+# as found; that is the mode for running a tree someone else filled with
+# `make sel`.
 #
 # The board is configured first, per the firmware README: the DSP boots over
 # SPI2 through the FPGA and its SCLK comes from the LMX, so `fpga_load load`
@@ -42,7 +46,14 @@ ORIG=$PWD
 abspath() { case $1 in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$ORIG/$1" ;; esac; }
 cd "$HERE" || exit 1
 
-DIR=${1:+$(abspath "$1")}; DIR=${DIR:-$HERE/build/sel}
+# With no directory given, sweep builds each case itself into the default
+# tree.  A directory named on the command line is taken as boot streams that
+# are already built, and is used as found.
+DIR=${1:+$(abspath "$1")}
+if [ -n "$DIR" ]; then BUILD_EACH=0; else DIR=$HERE/build/sel; BUILD_EACH=1; fi
+# make matches its pattern rules on the relative path, so name the target the
+# way the Makefile spells it.
+MAKE_DIR=build/sel
 LOG=${2:+$(abspath "$2")}; LOG=${LOG:-$HERE/build/sweep.log}
 SEL_PROC=${SEL_PROC:-ADSP-21565}
 BAUD_DIV=${BAUD_DIV:-928}
@@ -71,20 +82,20 @@ LOG=$(cd "$(dirname "$LOG")" && pwd)/$(basename "$LOG")
 : > "$LOG"; : > "$LOG.raw"
 
 note() { printf '%s\n' "$*"; printf '%s\n' "$*" >> "$LOG"; }
-# Build the cases first, the way fuzz_host.sh builds each one it ships, so a
-# sweep is one command.  make does nothing when they are already current.
-note "sweep: building cases (make does nothing if they are current)..."
-if ! make -s sel SEL_PROC="$SEL_PROC" BAUD_DIV="$BAUD_DIV" \
-        -j"$(nproc 2>/dev/null || echo 4)" >> "$LOG" 2>&1; then
-   note "sweep: the cases did not build; the last of it:"
-   tail -15 "$LOG"
-   exit 1
-fi
 
-cd "$DIR" || exit 1
-mapfile -t ALL < <(ls *.0x*.ldr 2>/dev/null)
+# Each case is built immediately before it is run, not all of them up front.
+# Building the whole corpus first means a long silence -- tens of minutes
+# with nothing on screen -- and an interrupt in the middle throws the lot
+# away.  Built one at a time, the first verdict arrives in seconds and every
+# case already run stays run.  `make sel` still builds them all, for filling
+# the tree in advance or for testing with no board attached.
+if [ "$BUILD_EACH" = 1 ]; then
+   mapfile -t ALL < <(cd "$HERE/cases" && ls *.c 2>/dev/null | sed 's/\.c$//')
+else
+   mapfile -t ALL < <(cd "$DIR" && ls *.0x*.ldr 2>/dev/null | sed 's/\.0x[0-9a-fA-F]*\.ldr$//')
+fi
 total=${#ALL[@]}
-[ "$total" -gt 0 ] || { echo "no cases in $DIR -- run make sel first" >> "$LOG"; exit 1; }
+[ "$total" -gt 0 ] || { note "sweep: no cases to run"; exit 1; }
 
 note "sweep: $total cases on $BOARD; log $LOG"
 note "# idx case wall_ms dsp_us cycles got verdict [why]"
@@ -136,10 +147,33 @@ progbar()
 
 
 seen=0
-for f in "${ALL[@]}"; do
+for name in "${ALL[@]}"; do
    seen=$((seen + 1))
-   base=${f%.ldr}
-   name=${base%.0x*}
+
+   # The first case also builds libsel, so it takes noticeably longer than
+   # the rest; after that `make` has almost nothing to do per case.
+   if [ "$BUILD_EACH" = 1 ]; then
+      if ! make -s "$MAKE_DIR/$name.ldr" SEL_PROC="$SEL_PROC" \
+              BAUD_DIV="$BAUD_DIV" >> "$LOG" 2>&1; then
+         [ -t 1 ] && printf '\r%*s\r' 72 ''
+         note "#$seen $name BUILDFAIL -- see $LOG"
+         fail=$((fail + 1))
+         progbar "$seen" "$total"
+         continue
+      fi
+      stop_if_interrupted
+   fi
+
+   # The expected answer is encoded in the sibling's name, so the runner
+   # never has to be told what to expect.
+   f=$(ls "$DIR/$name".0x*.ldr 2>/dev/null | head -1)
+   if [ -z "$f" ]; then
+      [ -t 1 ] && printf '\r%*s\r' 72 ''
+      note "#$seen $name BUILDFAIL -- no boot stream produced"
+      fail=$((fail + 1))
+      progbar "$seen" "$total"
+      continue
+   fi
 
    res=$(board_run_case "$f" "$name")
    stop_if_interrupted
