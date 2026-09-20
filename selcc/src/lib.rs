@@ -2495,8 +2495,10 @@ fn simple_inc_dec_counted_loop_replacement(
     let init = init?;
     let cond = cond?;
     let step = step?;
-    let (target, start) = loop_init_assignment(init)?;
-    let (iterations, final_value) = constant_loop_trip_count(&target, start, cond, step)?;
+    let (target, start, declared_ty) = loop_init_assignment(init)?;
+    let counter_ty = loop_counter_type(&target, declared_ty, ctx, visible_locals)?;
+    let (iterations, final_value) =
+        constant_loop_trip_count(&target, start, cond, step, &counter_ty, ctx)?;
     if iterations == 0 || iterations > 4096 {
         return None;
     }
@@ -2520,6 +2522,18 @@ fn simple_inc_dec_counted_loop_replacement(
     {
         return None;
     }
+    // Collapsing the body into one `+= N` keeps a single designator where the
+    // source re-evaluates it each time round.  That is only the same object
+    // when the designator cannot move: `a[i]++` walks the array, and the
+    // replacement below restores the counter after the compound assignment,
+    // so the fold would put all N increments on the element the counter
+    // started at.
+    if !effects
+        .iter()
+        .all(|(effect_target, _)| lvalue_designates_fixed_object(effect_target))
+    {
+        return None;
+    }
 
     let mut replacement = Vec::with_capacity(effects.len() + 2);
     replacement.push(init.clone());
@@ -2539,23 +2553,110 @@ fn simple_inc_dec_counted_loop_replacement(
     Some(ast::Stmt::Block(replacement))
 }
 
-fn loop_init_assignment(init: &ast::Stmt) -> Option<(ast::Expr, i64)> {
+/// True for an lvalue whose address is the same on every iteration: a named
+/// object, or a `.` member selection reaching one.  Indexing and indirection
+/// read values that the loop may change, so they are not fixed.
+fn lvalue_designates_fixed_object(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::Ident(_) => true,
+        ast::Expr::Member(base, _) => lvalue_designates_fixed_object(base),
+        _ => false,
+    }
+}
+
+fn loop_init_assignment(init: &ast::Stmt) -> Option<(ast::Expr, i64, Option<types::Type>)> {
     match init {
         ast::Stmt::Expr(ast::Expr::Assign { target, value }) => {
-            Some((target.as_ref().clone(), eval_const_int_expr(value)?))
+            Some((target.as_ref().clone(), eval_const_int_expr(value)?, None))
         }
         ast::Stmt::VarDecl {
             name,
+            ty,
             init,
             is_static: false,
             vla_dim: None,
-            ..
         } => Some((
             ast::Expr::Ident(name.clone()),
             init.as_ref().map_or(Some(0), eval_const_int_expr)?,
+            Some(ty.clone()),
         )),
         _ => None,
     }
+}
+
+/// The counter's declared type: from the `for` init when it declares one,
+/// otherwise from the object it names.
+fn loop_counter_type(
+    target: &ast::Expr,
+    declared: Option<types::Type>,
+    ctx: &LocalObjectCtx<'_>,
+    visible_locals: &HashMap<String, types::Type>,
+) -> Option<types::Type> {
+    if declared.is_some() {
+        return declared;
+    }
+    match target {
+        ast::Expr::Ident(name) => visible_locals
+            .get(name)
+            .or_else(|| ctx.global_objects.get(name))
+            .cloned(),
+        ast::Expr::Member(..) | ast::Expr::Arrow(..) => {
+            member_chain_selected_type(target, ctx, visible_locals)
+        }
+        _ => None,
+    }
+}
+
+/// The values the counter may take while an `i64` simulation still matches
+/// what the target does.  Outside this range the two disagree: the counter
+/// wraps where `i64` does not, and an unsigned counter compares unsigned
+/// where `i64` compares signed.
+fn loop_counter_sim_range(ty: &types::Type, ctx: &LocalObjectCtx<'_>) -> Option<(i64, i64)> {
+    let mut ty = ty;
+    // A counter reached through a typedef chain has the width and signedness
+    // of what it names, and both decide the range below.
+    for _ in 0..16 {
+        let types::Type::Typedef(name) = ty.unqualified() else {
+            break;
+        };
+        ty = ctx.typedefs.get(name)?;
+    }
+    if matches!(ty.unqualified(), types::Type::Typedef(_)) {
+        return None;
+    }
+    if !ty.unqualified().is_integer() {
+        return None;
+    }
+    let bits = u32::from(ty.unqualified().size_bytes()) * 8;
+    if bits == 0 || bits > 64 {
+        return None;
+    }
+    if ty.is_unsigned() {
+        // Below 2^31 every value is representable in both signednesses, so
+        // the comparison in the condition orders them the same way.
+        let top = if bits >= 32 {
+            i64::from(i32::MAX)
+        } else {
+            (1i64 << bits) - 1
+        };
+        Some((0, top))
+    } else if bits >= 64 {
+        Some((i64::MIN, i64::MAX))
+    } else {
+        Some((-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1))
+    }
+}
+
+/// The constant the counter is compared against, for the same shapes
+/// `eval_loop_cond_for_target` accepts.
+fn loop_cond_rhs_const(cond: &ast::Expr, target: &ast::Expr) -> Option<i64> {
+    let ast::Expr::Binary { lhs, rhs, .. } = cond else {
+        return None;
+    };
+    if lhs.as_ref() != target {
+        return None;
+    }
+    eval_const_int_expr(rhs)
 }
 
 fn constant_loop_trip_count(
@@ -2563,10 +2664,23 @@ fn constant_loop_trip_count(
     start: i64,
     cond: &ast::Expr,
     step: &ast::Expr,
+    counter_ty: &types::Type,
+    ctx: &LocalObjectCtx<'_>,
 ) -> Option<(i64, i64)> {
+    let (lo, hi) = loop_counter_sim_range(counter_ty, ctx)?;
+    let in_range = |v: i64| v >= lo && v <= hi;
+    if !in_range(loop_cond_rhs_const(cond, target)?) {
+        return None;
+    }
     let mut value = start;
     let mut iterations = 0_i64;
-    while eval_loop_cond_for_target(cond, target, value)? {
+    loop {
+        if !in_range(value) {
+            return None;
+        }
+        if !eval_loop_cond_for_target(cond, target, value)? {
+            break;
+        }
         iterations += 1;
         if iterations > 4096 {
             return None;
