@@ -124,9 +124,11 @@ run_case()
    fi
 
    t0=$(now_cs)
-   out=$(locked "$loader" "$cmd" "$f" "$wait_ms" 2>/dev/null)
+   : > "$LOADER_LOG"
+   out=$(locked "$loader" "$cmd" "$f" "$wait_ms" 2>> "$LOADER_LOG")
    t1=$(now_cs)
    ms=$(((t1 - t0) * 10))
+   printf '== try 1, %s ms ==\n%s\n' "$wait_ms" "$out" >> "$LOADER_LOG"
 
    got=$(echo "$out" | awk '/^got /{print $2; exit}')
    # No answer yet: give it the long wait once.  If it answers now it was
@@ -134,7 +136,8 @@ run_case()
    # it prints has wrapped and is not reported.
    slow=
    if [ -z "$got" ]; then
-      out=$(locked "$loader" "$cmd" "$f" "$slow_wait_ms" 2>/dev/null)
+      out=$(locked "$loader" "$cmd" "$f" "$slow_wait_ms" 2>> "$LOADER_LOG")
+      printf '== try 2, %s ms ==\n%s\n' "$slow_wait_ms" "$out" >> "$LOADER_LOG"
       got=$(echo "$out" | awk '/^got /{print $2; exit}')
       [ -n "$got" ] && slow=1
       t1=$(now_cs)
@@ -177,6 +180,7 @@ trap 'summary' USR1
 HEADER="# idx case wall_ms dsp_us cycles got verdict [why]"
 
 mkdir -p "$SPOOL/in" "$SPOOL/out" "$SPOOL/failed" || exit 2
+LOADER_LOG=$SPOOL/.loader
 
 # One server per spool.  Two of them race for the same case: both see it,
 # one boots it and deletes it, and the other calls the loader on a file that
@@ -220,6 +224,7 @@ while :; do
       # poisons every case after it, so nothing else here is worth running.
       fail=$((fail + 1))
       mv "$f" "$SPOOL/failed/" 2>/dev/null
+      cp "$LOADER_LOG" "$SPOOL/failed/$name.loader" 2>/dev/null
       if [ "$verdict" = FAULT ]; then
          echo "fuzz_board: stopping on the fault; $pass passed before it"
          exit 2
