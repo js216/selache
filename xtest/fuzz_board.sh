@@ -204,8 +204,12 @@ while :; do
    run_case "$f"
    ok=$?
    res=$SPOOL/out/$name.res
+   # Written under a temporary name and moved into place: the driver polls
+   # for $res with `test -f`, which is true the moment the shell creates it,
+   # and an empty answer reads as a board that never replied.
    printf 'status=%s got=0x%s exp=%s cyc=%d us=%d ms=%d\n' \
-      "$verdict" "${got:-0}" "$exp" "$cyc" "$us" "$ms" > "$res"
+      "$verdict" "${got:-0}" "$exp" "$cyc" "$us" "$ms" > "$res.part"
+   mv "$res.part" "$res"
 
    if [ $ok -eq 0 ]; then
       rm -f "$f"
