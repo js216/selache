@@ -2261,9 +2261,23 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
 
-    fn kill(aliases: &mut HashMap<VReg, VReg>, dst: VReg) {
+    /// An alias still naming `dst` as its source has not been given the value
+    /// yet, and `dst` is about to take a new one, so the copy has to happen
+    /// here or the value is gone and the alias reads a register nothing wrote.
+    fn kill(aliases: &mut HashMap<VReg, VReg>, out: &mut Vec<IrOp>, dst: VReg) {
         aliases.remove(&dst);
-        aliases.retain(|_, src| *src != dst);
+
+        let mut stranded: Vec<VReg> = aliases
+            .iter()
+            .filter(|(_, src)| **src == dst)
+            .map(|(d, _)| *d)
+            .collect();
+        stranded.sort_unstable();
+
+        for d in stranded {
+            out.push(IrOp::Copy(d, dst));
+            aliases.remove(&d);
+        }
     }
 
     fn flush_aliases(aliases: &mut HashMap<VReg, VReg>, out: &mut Vec<IrOp>) {
@@ -2281,7 +2295,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
         match op {
             IrOp::Copy(dst, src) => {
                 let src = resolve(&aliases, *src);
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 if at_block_start {
                     out.push(IrOp::Copy(*dst, src));
                 } else if *dst != src {
@@ -2290,12 +2304,12 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::LoadImm(dst, val) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::LoadImm(*dst, *val));
                 at_block_start = false;
             }
             IrOp::Add(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Add(
                     *dst,
                     resolve(&aliases, *a),
@@ -2304,7 +2318,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::Sub(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Sub(
                     *dst,
                     resolve(&aliases, *a),
@@ -2313,7 +2327,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::Mul(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Mul(
                     *dst,
                     resolve(&aliases, *a),
@@ -2328,7 +2342,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 len,
                 signed,
             } => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::BitFieldExtract {
                     dst: *dst,
                     src: resolve(&aliases, *src),
@@ -2349,7 +2363,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 // kill takes the destination's alias away.
                 let base = resolve(&aliases, *base);
                 let src = resolve(&aliases, *src);
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::BitFieldDeposit {
                     dst: *dst,
                     base,
@@ -2360,7 +2374,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::BitAnd(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::BitAnd(
                     *dst,
                     resolve(&aliases, *a),
@@ -2369,7 +2383,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::BitOr(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::BitOr(
                     *dst,
                     resolve(&aliases, *a),
@@ -2378,7 +2392,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::BitXor(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::BitXor(
                     *dst,
                     resolve(&aliases, *a),
@@ -2387,7 +2401,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::Shl(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Shl(
                     *dst,
                     resolve(&aliases, *a),
@@ -2396,7 +2410,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::Shr(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Shr(
                     *dst,
                     resolve(&aliases, *a),
@@ -2405,7 +2419,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::Lshr(dst, a, b) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Lshr(
                     *dst,
                     resolve(&aliases, *a),
@@ -2414,12 +2428,12 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 at_block_start = false;
             }
             IrOp::Neg(dst, src) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Neg(*dst, resolve(&aliases, *src)));
                 at_block_start = false;
             }
             IrOp::BitNot(dst, src) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::BitNot(*dst, resolve(&aliases, *src)));
                 at_block_start = false;
             }
@@ -2447,12 +2461,12 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 // (the compare already flushed), so nothing clobbers ASTAT
                 // between the compare and this move.
                 let src = resolve(&aliases, *src);
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::CondMove(*dst, src, *cond));
                 at_block_start = false;
             }
             IrOp::Load(dst, base, slot) => {
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 let base = resolve_pointer_base(&mut aliases, &mut out, *base);
                 out.push(IrOp::Load(*dst, base, *slot));
                 at_block_start = false;
@@ -2465,7 +2479,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
             IrOp::Call(dst, name, args) => {
                 let args = args.iter().map(|v| resolve(&aliases, *v)).collect();
                 flush_aliases(&mut aliases, &mut out);
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::Call(*dst, name.clone(), args));
                 at_block_start = false;
             }
@@ -2473,7 +2487,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 let addr = resolve(&aliases, *addr);
                 let args = args.iter().map(|v| resolve(&aliases, *v)).collect();
                 flush_aliases(&mut aliases, &mut out);
-                kill(&mut aliases, *dst);
+                kill(&mut aliases, &mut out, *dst);
                 out.push(IrOp::CallIndirect(*dst, addr, args, *va));
                 at_block_start = false;
             }
@@ -4807,6 +4821,43 @@ mod tests {
         assert!(
             forwarded.iter().any(|op| matches!(op, IrOp::Load(5, 0, 2))),
             "post-loop load must not be forwarded from loop-body state: {forwarded:?}"
+        );
+    }
+
+    #[test]
+    fn propagate_copy_materializes_alias_before_its_source_is_redefined() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0x11),
+            IrOp::Copy(2, 1),
+            IrOp::LoadImm(1, 0x22),
+            IrOp::Add(3, 2, 1),
+            IrOp::Ret(Some(3)),
+        ];
+        let propagated = propagate_copies(&ops);
+
+        let copy = propagated
+            .iter()
+            .position(|op| matches!(op, IrOp::Copy(2, 1)))
+            .expect("the alias must be given the value it was promised");
+        let redef = propagated
+            .iter()
+            .position(|op| matches!(op, IrOp::LoadImm(1, 0x22)))
+            .expect("the redefinition must survive");
+        assert!(
+            copy < redef,
+            "the copy must happen while the source still holds the old value, got: {propagated:?}"
+        );
+
+        let defined: Vec<VReg> = propagated
+            .iter()
+            .filter_map(|op| match op {
+                IrOp::LoadImm(d, _) | IrOp::Copy(d, _) | IrOp::Add(d, _, _) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            defined.contains(&2),
+            "vreg 2 is read by the Add and nothing writes it, got: {propagated:?}"
         );
     }
 
