@@ -128,7 +128,9 @@ run_case()
    out=$(locked "$loader" "$cmd" "$f" "$wait_ms" 2>> "$LOADER_LOG")
    t1=$(now_cs)
    ms=$(((t1 - t0) * 10))
-   printf '== try 1, %s ms ==\n%s\n' "$wait_ms" "$out" >> "$LOADER_LOG"
+   try1_ms=$ms
+   printf '== try 1, %s ms budget, %s ms elapsed ==\n%s\n' \
+      "$wait_ms" "$try1_ms" "$out" >> "$LOADER_LOG"
 
    got=$(echo "$out" | awk '/^got /{print $2; exit}')
    # No answer yet: give it the long wait once.  If it answers now it was
@@ -137,7 +139,7 @@ run_case()
    slow=
    if [ -z "$got" ]; then
       out=$(locked "$loader" "$cmd" "$f" "$slow_wait_ms" 2>> "$LOADER_LOG")
-      printf '== try 2, %s ms ==\n%s\n' "$slow_wait_ms" "$out" >> "$LOADER_LOG"
+      printf '== try 2, %s ms budget ==\n%s\n' "$slow_wait_ms" "$out" >> "$LOADER_LOG"
       got=$(echo "$out" | awk '/^got /{print $2; exit}')
       [ -n "$got" ] && slow=1
       t1=$(now_cs)
@@ -157,15 +159,20 @@ run_case()
    if ! fault_clear; then
       verdict=FAULT; why="~SYS_FAULT asserted after the case"
    elif [ -z "$got" ]; then
-      verdict=NORESULT; why="no 'got' line in $slow_wait_ms ms"
+      verdict=NORESULT; why="no 'got' line in ${ms} ms over two tries"
    elif [ $((0x$got)) -eq $((exp)) ]; then
       verdict=PASS; pass=$((pass + 1))
-      [ -n "$slow" ] && why="slow: over $wait_ms ms, cycle count wrapped"
+      [ -n "$slow" ] && why="answered only on the retry, ${try1_ms} ms into a ${wait_ms} ms first try; cycle count wrapped"
    else
       verdict=MISMATCH; why="expect $exp got 0x$got"
    fi
 
    say "#$n $name ${ms}ms ${us}us ${cyc}cyc got=0x${got:-?} $verdict $why"
+
+   # A first try that gave up before its budget is the same fault a NORESULT
+   # is, caught on a case that answered second time round.  Nothing else
+   # keeps what the loader said about it.
+   [ -n "$slow" ] && cp "$LOADER_LOG" "$SPOOL/failed/$name.slow.loader" 2>/dev/null
 
    # A driver reading this file gets each result as it happens, without
    # having to poll the spool for it.
