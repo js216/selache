@@ -4609,7 +4609,18 @@ fn emit_function_instrs(
             eprintln!("selcc: SELCC_SKIP_IR_PASSES: no pass named {name}");
         }
     }
-    let run = |name: &str| !skip_all_ir && !skip_ir.contains(&name);
+    // SELCC_SKIP_IR_ONLY_FNS narrows the skip list to named functions, so a
+    // miscompile in a program of hundreds can be attributed to one of them by
+    // halving the set instead of reducing the source.  Empty means every
+    // function, which is what the plain skip list does.
+    let only_fns = std::env::var("SELCC_SKIP_IR_ONLY_FNS").unwrap_or_default();
+    let only_fns: Vec<&str> = only_fns
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let skip_here = only_fns.is_empty() || only_fns.contains(&func.name.as_str());
+    let run = |name: &str| !skip_here || (!skip_all_ir && !skip_ir.contains(&name));
     macro_rules! ir_pass {
         ($ir:expr, $name:literal, $f:path) => {
             if run($name) { $f(&$ir) } else { $ir }
@@ -5796,6 +5807,48 @@ fn eliminate_fallthrough_frame_reload(
     instrs: &[MachInstr],
     label_map: &mut HashMap<Label, usize>,
 ) -> Vec<MachInstr> {
+    // A slot whose address is taken is also read through that pointer, and
+    // those reads are not frame loads, so the single-load test below does not
+    // see them and the store looks dead when it is not.  A union parameter is
+    // stored to its slot and then reached by address for every member access:
+    // one frame load, eleven address-taken reads, and the store deleted.
+    //
+    // The address of a slot leaves in a transfer out of the frame pointer,
+    // which `FrameAddr` wraps in `Modify(I6, off)` / transfer / `Modify(I6,
+    // -off)`, or emits bare at offset zero.  An offset too wide for the
+    // access field names no single slot, so nothing can be shown dead then.
+    let frame_ureg_i = target::ureg_i(target::FRAME_PTR);
+    let frame_ureg_pre = target::ureg_i_pre(target::FRAME_PTR);
+    let mut addr_taken: std::collections::HashSet<i8> = std::collections::HashSet::new();
+    let mut addr_taken_unknown = false;
+
+    for (idx, mi) in instrs.iter().enumerate() {
+        let takes_frame_addr = matches!(
+            mi.instr,
+            Instruction::UregTransfer { src_ureg, .. }
+                if src_ureg == frame_ureg_i || src_ureg == frame_ureg_pre
+        );
+        if !takes_frame_addr {
+            continue;
+        }
+        match idx.checked_sub(1).map(|prev| &instrs[prev].instr) {
+            Some(Instruction::Modify { i_reg, value, .. }) if *i_reg == target::FRAME_PTR => {
+                match i8::try_from(*value) {
+                    Ok(off) => {
+                        addr_taken.insert(off);
+                    }
+                    Err(_) => addr_taken_unknown = true,
+                }
+            }
+            _ => {
+                addr_taken.insert(0);
+            }
+        }
+    }
+    if addr_taken_unknown {
+        return instrs.to_vec();
+    }
+
     let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
 
     for store_idx in 0..instrs.len() {
@@ -5805,6 +5858,9 @@ fn eliminate_fallthrough_frame_reload(
         let Some((stored_reg, slot)) = frame_store(&instrs[store_idx].instr) else {
             continue;
         };
+        if addr_taken.contains(&slot) {
+            continue;
+        }
         if frame_load_count(instrs, slot) != 1 {
             continue;
         }
