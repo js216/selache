@@ -13,6 +13,13 @@ caller pushed itself has to come back off at the return label, and the
 stack pointer walking down through the frames below, or frees words that
 are still live.
 
+When the call is the last thing a function does, the `I7=MODIFY (I7,+k)`
+after the return label is the epilogue releasing the frame, not the
+call's pop -- the `I12=DM (M7,I6)` on the next line is what says so. Read
+that k as the call's own and every such call looks unbalanced by the
+whole frame, so it is read as a pop of zero instead, which still flags a
+call that pushed arguments and never took them off.
+
 Like pushchk.py, savechk.py and framechk.py this needs no board:
 
     python3 stackchk.py build/sel/*.s
@@ -29,6 +36,7 @@ IMMPUSH = re.compile(r"^\s+DM \(I7,M7\)=\S+-1;")
 CJUMP = re.compile(r"^\s+CJUMP (\S+) \(DB\);")
 RETLBL = re.compile(r"^\.L_ret_")
 POP = re.compile(r"^\s+I7=MODIFY \(I7,0x([0-9A-F]+)\)\(NW\);")
+RELOAD = re.compile(r"^\s+I12=DM \(M7,I6\);")
 OTHER = re.compile(r"^\s+\S")
 
 
@@ -38,8 +46,9 @@ def check(path):
     pushes = 0
     pending = None          # (lineno, name, count) waiting for its pop
 
-    for lineno, line in enumerate(open(path), 1):
-        line = line.rstrip("\n")
+    lines = open(path).read().splitlines()
+
+    for lineno, line in enumerate(lines, 1):
         m = FUNC.match(line)
         if m:
             fn, pushes, pending = m.group(1), 0, None
@@ -54,7 +63,8 @@ def check(path):
                 continue
             m = POP.match(line)
             if m:
-                got = int(m.group(1), 16)
+                nxt = lines[lineno] if lineno < len(lines) else ""
+                got = 0 if RELOAD.match(nxt) else int(m.group(1), 16)
                 if got != pending[2]:
                     bad.append((fn, pending[0], pending[1], pending[2], got))
                 pending = None
