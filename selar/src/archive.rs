@@ -24,7 +24,14 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
 
     // Collect member names for extended names table
     let names: Vec<&str> = archive.members.iter().map(|m| m.name.as_str()).collect();
-    let ext_table = extnames::build(&names);
+    let mut ext_table = extnames::build(&names);
+    // elfar declares the padded size and keeps the NUL *inside* the member,
+    // the same convention as the symbol index below.  Padding here rather
+    // than at the write keeps the offset arithmetic and the member header
+    // quoting one length.
+    if !ext_table.data.len().is_multiple_of(2) {
+        ext_table.data.push(0);
+    }
 
     // Synthesize __version.doj only if there is version data to store
     let version_elf = if archive.version_info.has_version_data() {
@@ -134,9 +141,8 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
     // Extended names member
     if !ext_table.data.is_empty() {
         debug_assert_eq!(out.len(), extnames_member_start);
-        write_member_header(&mut out, "//", now, 0, 1, 1, ext_table.data.len());
+        write_member_header(&mut out, "//", now, 0, 0, 0, ext_table.data.len());
         out.extend_from_slice(&ext_table.data);
-        pad_to_even(&mut out);
     }
 
     // __version.doj member (only if version data exists)
