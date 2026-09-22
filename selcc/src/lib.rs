@@ -7919,7 +7919,16 @@ fn const_scalar_array_is_word_packed(
     let Some(elem_ty) = scoped_const_array_elem_ty(array, scopes) else {
         return false;
     };
-    let elem_ty = resolve_const_scalar_typedefs(&elem_ty, ctx);
+    let mut elem_ty = resolve_const_scalar_typedefs(&elem_ty, ctx);
+    // A multidimensional array's element type is the row, not the scalar the
+    // model stores one of per slot, so the integer test below never saw a
+    // narrow element and fell through to "packed".  `uint8_t a[4][1]` then
+    // took byte offsets 0..3 as bit shifts into one word and every store
+    // landed in element 0.  Look through the rows to the scalar first.
+    while let types::Type::Array(inner, _) = elem_ty.unqualified() {
+        let inner = inner.as_ref().clone();
+        elem_ty = resolve_const_scalar_typedefs(&inner, ctx);
+    }
     if const_scalar_integer_type(&elem_ty, ctx).is_some() {
         return types::size_bytes_ctx(&elem_ty, ctx) == 4;
     }
