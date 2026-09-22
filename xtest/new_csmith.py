@@ -289,10 +289,10 @@ SAFE_MATH_PATH = SCRIPT_DIR / "csmith_safe_math.h.inc"
 
 # Seconds a generated case may run on the host before it is discarded.
 #
-# This is a hang catch, not a complexity limit: the board is the tighter
-# constraint either way, since it waits DSP_WAIT_MS (2 s) for a result while
-# running at a fraction of the host's speed.  A case the host cannot finish
-# in seconds has no chance there.
+# A hang catch, not a complexity limit, and it cannot be derived from the
+# board's own wait: DSP_WAIT_MS is 39 s, where the cycle counter wraps, but
+# the DSP:host ratio measured over real cases ran 15x to 92x, so at the top
+# of that range a 0.42 s host case already reaches the wrap.
 #
 # Raise it with $CSMITH_RUN_TIMEOUT to admit genuinely long-running cases --
 # and raise DSP_WAIT_MS on the board to match, or they will be built and
