@@ -33,17 +33,20 @@ fn run(args: &[String]) -> error::Result<()> {
     let input = fs::read_to_string(&opts.input_file)?;
     let records = ihex::parse_ihex(&input)?;
 
-    let output_path = opts.output_path();
-    let file = fs::File::create(&output_path)?;
-    let mut w = BufWriter::new(file);
-
+    // Convert before touching the output.  Creating the file first means a
+    // refusal leaves an empty one behind -- and truncates a good file that
+    // was already there -- where hexutil leaves the filesystem alone.
+    let mut buf: Vec<u8> = Vec::new();
     match opts.format {
-        OutputFormat::StripHex => srec::write_striphex(&records, &mut w)?,
-        OutputFormat::S1 => srec::write_s1(&records, &mut w)?,
-        OutputFormat::S2 => srec::write_s2(&records, &mut w)?,
-        OutputFormat::S3 => srec::write_s3(&records, &mut w)?,
+        OutputFormat::StripHex => srec::write_striphex(&records, &mut buf)?,
+        OutputFormat::S1 => srec::write_s1(&records, &mut buf)?,
+        OutputFormat::S2 => srec::write_s2(&records, &mut buf)?,
+        OutputFormat::S3 => srec::write_s3(&records, &mut buf)?,
     }
 
+    let output_path = opts.output_path();
+    let mut w = BufWriter::new(fs::File::create(&output_path)?);
+    w.write_all(&buf)?;
     w.flush()?;
     Ok(())
 }
@@ -65,6 +68,13 @@ fn format_error(err: &error::Error) {
         }
         error::Error::Usage(msg) => {
             eprintln!("[Error ut1004]   {msg}");
+        }
+        // Wording and code taken from hexutil, which refuses the same input.
+        error::Error::AddressTooWide { addr, .. } => {
+            eprintln!(
+                "[Error ut1003]  hex address '{addr:X}' is larger than the \
+                 capacity of current S format,\n\t\tselect other S format."
+            );
         }
     }
 }

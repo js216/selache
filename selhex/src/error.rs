@@ -12,6 +12,7 @@ pub enum Error {
     Parse { line: usize, msg: String },
     InvalidChecksum { line: usize },
     Usage(String),
+    AddressTooWide { addr: u32, tag: &'static str },
 }
 
 impl fmt::Display for Error {
@@ -22,6 +23,11 @@ impl fmt::Display for Error {
             Error::Parse { line, msg } => write!(f, "line {line}: {msg}"),
             Error::InvalidChecksum { line } => write!(f, "line {line}: invalid checksum"),
             Error::Usage(msg) => write!(f, "{msg}"),
+            Error::AddressTooWide { addr, tag } => write!(
+                f,
+                "address 0x{addr:X} does not fit the {tag} address field; \
+                 select a wider S format"
+            ),
         }
     }
 }

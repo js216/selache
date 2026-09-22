@@ -4,7 +4,7 @@
 
 use std::io::Write;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::ihex::DataRecord;
 
 /// Maximum data bytes per S-record line.
@@ -32,6 +32,17 @@ impl AddrWidth {
             AddrWidth::Two => b"S9",
             AddrWidth::Three => b"S8",
             AddrWidth::Four => b"S7",
+        }
+    }
+
+    /// Widest address this format's field can carry.  An address past it
+    /// cannot be written at all: the field is fixed by the record type, so
+    /// narrowing to fit would put the data somewhere else entirely.
+    fn max_addr(self) -> u32 {
+        match self {
+            AddrWidth::Two => 0xFFFF,
+            AddrWidth::Three => 0x00FF_FFFF,
+            AddrWidth::Four => u32::MAX,
         }
     }
 
@@ -80,6 +91,12 @@ fn write_srec(records: &[DataRecord], w: &mut dyn Write, width: AddrWidth) -> Re
         let mut offset: u32 = 0;
         for chunk in record.data.chunks(MAX_DATA_PER_LINE) {
             let addr = record.address.wrapping_add(offset);
+            if addr > width.max_addr() {
+                return Err(Error::AddressTooWide {
+                    addr,
+                    tag: std::str::from_utf8(width.data_tag()).unwrap_or("S?"),
+                });
+            }
             let addr_bytes = width.encode(addr, &mut addr_buf);
             write_line(w, width.data_tag(), addr_bytes, chunk)?;
             offset += chunk.len() as u32;
@@ -173,6 +190,36 @@ mod tests {
         // byte_count=09, addr=00010000, data=DEADBEEF
         // sum = 09+00+01+00+00+DE+AD+BE+EF = 0x342, low=0x42, cksum=0xBD
         assert!(lines[0].starts_with("S30900010000DEADBEEFBD"));
+    }
+
+    #[test]
+    fn s1_refuses_an_address_its_field_cannot_carry() {
+        // 0x0001_0000 needs 17 bits; the S1 field holds 16.  Truncating put
+        // this record at 0x0000, on top of whatever was already there.
+        let records = vec![make_record(0x0001_0000, &[0xCA, 0xFE])];
+        let mut buf = Vec::new();
+        let err = write_s1(&records, &mut buf).unwrap_err();
+        assert!(
+            matches!(err, Error::AddressTooWide { addr: 0x0001_0000, tag: "S1" }),
+            "expected AddressTooWide, got {err:?}"
+        );
+
+        // The same address is inside an S2 field, so that one still writes.
+        let mut buf = Vec::new();
+        write_s2(&records, &mut buf).unwrap();
+        assert!(String::from_utf8(buf).unwrap().starts_with("S2"));
+    }
+
+    #[test]
+    fn s2_refuses_an_address_its_field_cannot_carry() {
+        let records = vec![make_record(0x0100_0000, &[0x01])];
+        let mut buf = Vec::new();
+        let err = write_s2(&records, &mut buf).unwrap_err();
+        assert!(matches!(err, Error::AddressTooWide { tag: "S2", .. }));
+
+        let mut buf = Vec::new();
+        write_s3(&records, &mut buf).unwrap();
+        assert!(String::from_utf8(buf).unwrap().starts_with("S3"));
     }
 
     #[test]
