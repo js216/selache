@@ -22,9 +22,20 @@ CCES=${CCES:-/opt/analog/cces/3.1.0}
 SELAR=${SELAR:-$(dirname "$0")/../target/release/selar}
 [ $# -gt 1 ] || { echo "usage: archk.sh <file.doj> <file.doj>..." >&2; exit 2; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# Both tools stamp the `/` symbol index and the `//` long-name table with
+# their own run time, so those two race across a second boundary and say
+# nothing about correctness.  Every other member carries its source file's
+# mtime, which is a real check -- selar once stamped those "now" too -- so
+# only the two specials are blanked.
 blank() { python3 -c 'import sys
 d = bytearray(open(sys.argv[1], "rb").read())
-d[24:36] = b" " * 12          # the index member mtime
+off = 8
+while off + 60 <= len(d) and bytes(d[off + 58:off + 60]) == b"`\n":
+    name = bytes(d[off:off + 16]).decode("latin1").rstrip()
+    size = int(bytes(d[off + 48:off + 58]).decode().strip())
+    if name in ("/", "//"):
+        d[off + 16:off + 28] = b" " * 12
+    off += 60 + size + (size & 1)
 open(sys.argv[2], "wb").write(d)' "$1" "$2"; }
 n=0; bad=0
 same() {

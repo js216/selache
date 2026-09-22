@@ -26,13 +26,26 @@ for dxe in "$@"; do
       "$CCES/elfloader" -proc "$PROC" -si-revision any -b "$boot" -f HEX \
          -width 8 -o "$tmp/in.hex" "$dxe" >/dev/null 2>&1 || continue
       for mode in -s1 -s2 -s3 -striphex; do
+         rm -f "$tmp/a" "$tmp/b"
          "$SELHEX" "$tmp/in.hex" "$mode" -o "$tmp/a" >/dev/null 2>&1
          "$CCES/hexutil" "$tmp/in.hex" "$mode" -o "$tmp/b" >/dev/null 2>&1
          n=$((n + 1))
-         if ! cmp -s "$tmp/a" "$tmp/b"; then
+         # An image whose addresses do not fit the requested S format is
+         # refused by both, and refusing together is agreement.  Comparing
+         # the files alone reports that as a difference and reads like a
+         # harness fault, which is how the truncation bug stayed hidden.
+         if [ -f "$tmp/a" ] && [ -f "$tmp/b" ]; then
+            if ! cmp -s "$tmp/a" "$tmp/b"; then
+               bad=$((bad + 1))
+               printf 'DIFFER %s %s %s\n' "$(basename "$dxe")" "$boot" "$mode"
+               cmp "$tmp/a" "$tmp/b" 2>&1 | head -1
+            fi
+         elif [ -f "$tmp/a" ] || [ -f "$tmp/b" ]; then
             bad=$((bad + 1))
-            printf 'DIFFER %s %s %s\n' "$(basename "$dxe")" "$boot" "$mode"
-            cmp "$tmp/a" "$tmp/b" 2>&1 | head -1
+            if [ -f "$tmp/a" ]; then who="selhex wrote one, hexutil refused"
+            else who="hexutil wrote one, selhex refused"; fi
+            printf 'DIFFER %s %s %s -- %s\n' \
+                   "$(basename "$dxe")" "$boot" "$mode" "$who"
          fi
          rm -f "$tmp/a" "$tmp/b"
       done
