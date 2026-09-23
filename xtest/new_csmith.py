@@ -581,7 +581,8 @@ def main():
             sys.exit("--report needs --seed: its point is reproducibility")
         return report_one(args)
 
-    DRAFT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = pathlib.Path(args.out_dir) if args.out_dir else DRAFT_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     # When the user pins --seed, do exactly one attempt and surface
     # any UB to them; csmith --safe-math-wrappers 0 means a fixed seed
@@ -615,7 +616,7 @@ def main():
                 continue
             raw = raw_path.read_text()
             if args.keep_csmith:
-                (DRAFT_DIR / f"cctest_csmith_{stem}.csmith.c").write_text(raw)
+                (out_dir / f"cctest_csmith_{stem}.csmith.c").write_text(raw)
         ok, why = accepts(raw, args.profile)
         if not ok:
             last_reason = f"seed {seed:#x}: {why}"
@@ -630,7 +631,7 @@ def main():
             print(f"reject {last_reason}", file=sys.stderr)
             continue
         case_text = insert_expect(case_text, expect)
-        out_path = DRAFT_DIR / f"cctest_csmith_{stem}.c"
+        out_path = out_dir / f"cctest_csmith_{stem}.c"
         out_path.write_text(case_text)
         print(f"wrote {out_path}  (@expect 0x{expect:x})")
         return
