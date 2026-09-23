@@ -3829,6 +3829,7 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
 pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
         IrOp::KeepAlive(_) => Vec::new(),
+        IrOp::AsmOut(d, _) => vec![*d],
         IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
         IrOp::LoadImm(d, _)
         | IrOp::Copy(d, _)
@@ -3923,6 +3924,7 @@ fn source_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::BitFieldExtract { src, .. } => vec![*src],
         // The deposit ORs into `base`, so it reads it as well.
         IrOp::BitFieldDeposit { base, src, .. } => vec![*base, *src],
+        IrOp::AsmOut(..) => Vec::new(),
         IrOp::LoadImm(..)
         | IrOp::Label(_)
         | IrOp::Branch(_)
@@ -4043,6 +4045,9 @@ fn has_side_effects(op: &IrOp) -> bool {
             | IrOp::StackRestore(_)
             | IrOp::StackAlloc(..)
             | IrOp::KeepAlive(_)
+            // Each output's copy has to run: the allocator holds its
+            // register until it does.
+            | IrOp::AsmOut(..)
     )
 }
 

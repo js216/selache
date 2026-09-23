@@ -39,6 +39,7 @@ pub fn select(ir: &[IrOp]) -> IselResult {
         &std::collections::HashSet::new(),
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
+        &[],
     )
 }
 
@@ -48,6 +49,7 @@ pub fn select_with_name(
     variadic_callees: &std::collections::HashSet<String>,
     variadic_named_counts: &std::collections::HashMap<String, usize>,
     complex_arg_callees: &std::collections::HashMap<String, usize>,
+    asm_blocks: &[crate::ir::AsmBlock],
 ) -> IselResult {
     let mut instrs = Vec::new();
     let mut label_positions = Vec::new();
@@ -110,6 +112,13 @@ pub fn select_with_name(
         match op {
             // A DCE anchor only: the load it pins was already emitted.
             IrOp::KeepAlive(_) => {}
+
+            IrOp::AsmOut(dst, reg) => {
+                instrs.push(MachInstr::compute_pass(
+                    *dst,
+                    target::ASM_OUT_SRC | *reg as u32,
+                ));
+            }
 
             IrOp::BitFieldExtract {
                 dst,
@@ -662,6 +671,36 @@ pub fn select_with_name(
                     instr: Instruction::Nop,
                     reloc: None,
                 });
+            }
+
+            IrOp::Call(_, name, args) if name.starts_with(crate::ast::ASM_CALL_PREFIX) => {
+                let block = name[crate::ast::ASM_CALL_PREFIX.len()..]
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|k| asm_blocks.get(k))
+                    .expect("asm statement without its lowered block");
+                for (&reg, &arg) in block.inputs.iter().zip(args) {
+                    instrs.push(MachInstr::compute_pass(0xC000_0000 | reg as u32, arg));
+                }
+                let outputs = block.outputs.iter().fold(0u16, |m, &r| m | 1 << r);
+                let body = if block.body.is_empty() {
+                    std::slice::from_ref(&Instruction::Nop)
+                } else {
+                    &block.body[..]
+                };
+                for (k, instr) in body.iter().enumerate() {
+                    instrs.push(MachInstr {
+                        instr: *instr,
+                        reloc: Some(Reloc {
+                            symbol: crate::mach::ASM_MARKER_SYMBOL.to_string(),
+                            kind: RelocKind::Asm {
+                                first: k == 0,
+                                clobbers: block.clobbers,
+                                outputs,
+                            },
+                        }),
+                    });
+                }
             }
 
             IrOp::Call(dst, name, args) => {
@@ -4175,6 +4214,7 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
     };
     for op in ir {
         match op {
+            IrOp::AsmOut(d, _) => bump(*d),
             IrOp::BitFieldExtract { dst, src, .. } => {
                 bump(*dst);
                 bump(*src);
@@ -4446,7 +4486,7 @@ mod tests {
     #[test]
     fn direct_call_pops_stack_passed_args() {
         let ir = vec![IrOp::Call(10, "g".to_string(), vec![0, 1, 2, 3])];
-        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new());
+        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new(), &[]);
         let cjump_idx = result
             .instrs
             .iter()
@@ -4471,7 +4511,7 @@ mod tests {
             args: vec![0, 1, 2, 3],
             num_words: 2,
         }];
-        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new());
+        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new(), &[]);
         let cjump_idx = result
             .instrs
             .iter()

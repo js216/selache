@@ -40,6 +40,20 @@ impl fmt::Display for Error {
     }
 }
 
+impl Error {
+    /// The same diagnostic for text that has no line of its own.
+    #[must_use]
+    pub fn without_line(self) -> Error {
+        match self {
+            Error::Parse { msg, .. } => Error::Assemble(msg),
+            Error::UnknownMnemonic { text, .. } => Error::Assemble(format!("unknown mnemonic: {text}")),
+            Error::UnknownRegister { name, .. } => Error::Assemble(format!("unknown register: {name}")),
+            Error::UnknownCondition { name, .. } => Error::Assemble(format!("unknown condition: {name}")),
+            other => other,
+        }
+    }
+}
+
 impl std::error::Error for Error {}
 
 impl From<io::Error> for Error {

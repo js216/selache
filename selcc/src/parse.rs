@@ -118,6 +118,8 @@ struct Parser<'a> {
     pending_block_extern_variadic_named: std::collections::HashMap<String, usize>,
     /// Current function name for __func__ (C99 6.4.2.2).
     current_function: String,
+    /// The `asm` statements parsed so far; see `ast::ASM_CALL_PREFIX`.
+    asm_specs: Vec<crate::ast::AsmSpec>,
     known_struct_defs: std::collections::HashMap<String, Vec<(String, Type)>>,
     known_struct_packs: std::collections::HashMap<String, u8>,
     pending_weak_attr: bool,
@@ -149,6 +151,7 @@ impl<'a> Parser<'a> {
             pending_block_extern_variadic: std::collections::HashSet::new(),
             pending_block_extern_variadic_named: std::collections::HashMap::new(),
             current_function: String::new(),
+            asm_specs: Vec::new(),
             known_struct_defs: std::collections::HashMap::new(),
             known_struct_packs: std::collections::HashMap::new(),
             pending_weak_attr: false,
@@ -1357,7 +1360,115 @@ impl<'a> Parser<'a> {
             complex_arg_callees,
             declared_functions,
             declared_param_types,
+            asm_specs: std::mem::take(&mut self.asm_specs),
         })
+    }
+
+    /// `asm [volatile] ( template [: outputs [: inputs [: clobbers]]] ) ;`
+    ///
+    /// Becomes a call to `ASM_CALL_PREFIX` + index, whose arguments are the
+    /// address of each output and then each input expression.  `volatile`
+    /// is accepted and changes nothing: every asm is kept, in place.
+    fn parse_asm_stmt(&mut self) -> Result<Stmt, Error> {
+        self.advance()?;
+        if matches!(&self.current, Token::Volatile)
+            || matches!(&self.current, Token::Ident(kw) if kw == "__volatile__" || kw == "__volatile")
+        {
+            self.advance()?;
+        }
+        self.expect(&Token::LParen)?;
+        let template = self.parse_asm_string()?;
+        let mut outputs = Vec::new();
+        let mut inputs = Vec::new();
+        let mut clobbers = Vec::new();
+        let mut args = Vec::new();
+
+        if self.current == Token::Colon {
+            self.advance()?;
+            for (op, expr) in self.parse_asm_operands()? {
+                outputs.push(op);
+                args.push(Expr::AddrOf(Box::new(expr)));
+            }
+        }
+        if self.current == Token::Colon {
+            self.advance()?;
+            for (op, expr) in self.parse_asm_operands()? {
+                inputs.push(op);
+                args.push(expr);
+            }
+        }
+        if self.current == Token::Colon {
+            self.advance()?;
+            while matches!(self.current, Token::StringLit(_)) {
+                clobbers.push(self.parse_asm_string()?);
+                if self.current != Token::Comma {
+                    break;
+                }
+                self.advance()?;
+            }
+        }
+        self.expect(&Token::RParen)?;
+        self.expect(&Token::Semicolon)?;
+
+        let name = format!("{}{}", crate::ast::ASM_CALL_PREFIX, self.asm_specs.len());
+        self.asm_specs.push(crate::ast::AsmSpec {
+            template,
+            outputs,
+            inputs,
+            clobbers,
+        });
+        Ok(Stmt::Expr(Expr::Call { name, args }))
+    }
+
+    /// Adjacent string literals, concatenated.
+    fn parse_asm_string(&mut self) -> Result<String, Error> {
+        let mut out = String::new();
+        let mut any = false;
+        while let Token::StringLit(s) = &self.current {
+            out.push_str(s);
+            any = true;
+            self.advance()?;
+        }
+        if !any {
+            return Err(self.err(format!(
+                "asm: expected a string literal, found {:?}",
+                self.current
+            )));
+        }
+        Ok(out)
+    }
+
+    /// `[name] "constraint" (expr)`, comma separated; empty before a `:`
+    /// or `)`.
+    fn parse_asm_operands(&mut self) -> Result<Vec<(crate::ast::AsmOperand, Expr)>, Error> {
+        let mut ops = Vec::new();
+        while matches!(self.current, Token::StringLit(_) | Token::LBracket) {
+            let name = if self.current == Token::LBracket {
+                self.advance()?;
+                let Token::Ident(n) = &self.current else {
+                    return Err(self.err(format!(
+                        "asm: expected an operand name after '[', found {:?}",
+                        self.current
+                    )));
+                };
+                let n = n.clone();
+                self.advance()?;
+                self.expect(&Token::RBracket)?;
+                Some(n)
+            } else {
+                None
+            };
+            let constraint = self.parse_asm_string()?;
+            self.expect(&Token::LParen)?;
+            let expr = self.parse_expr()?;
+            self.expect(&Token::RParen)?;
+            ops.push((crate::ast::AsmOperand { name, constraint }, expr));
+            if self.current != Token::Comma {
+                break;
+            }
+            self.advance()?;
+        }
+        Ok(ops)
     }
 
     /// Parse struct or union type after the `struct`/`union` keyword.
@@ -1990,44 +2101,7 @@ impl<'a> Parser<'a> {
                 self.expect(&Token::Semicolon)?;
                 Ok(Stmt::Goto(label))
             }
-            Token::Asm => {
-                self.advance()?;
-                // Skip optional 'volatile' / '__volatile__' after asm keyword
-                if matches!(&self.current, Token::Volatile)
-                    || matches!(&self.current, Token::Ident(kw) if kw == "__volatile__")
-                {
-                    self.advance()?;
-                }
-                self.expect(&Token::LParen)?;
-                // Parse asm template: concatenate adjacent string literals
-                let mut asm_str = String::new();
-                while let Token::StringLit(s) = &self.current {
-                    asm_str.push_str(s);
-                    self.advance()?;
-                }
-                // Skip GCC-style operand sections: : outputs : inputs : clobbers
-                // Must track parenthesis depth since operands contain nested parens.
-                while self.current == Token::Colon {
-                    self.advance()?;
-                    let mut depth = 0i32;
-                    loop {
-                        if self.current == Token::LParen {
-                            depth += 1;
-                        } else if self.current == Token::RParen {
-                            if depth == 0 {
-                                break;
-                            } // outer RParen
-                            depth -= 1;
-                        } else if self.current == Token::Colon && depth == 0 {
-                            break; // next operand section
-                        }
-                        self.advance()?;
-                    }
-                }
-                self.expect(&Token::RParen)?;
-                self.expect(&Token::Semicolon)?;
-                Ok(Stmt::Asm(asm_str))
-            }
+            Token::Asm => self.parse_asm_stmt(),
             Token::Ident(_) if self.is_label_stmt() => {
                 let Token::Ident(label) = self.advance()? else {
                     unreachable!()
@@ -4727,25 +4801,101 @@ mod tests {
         }
     }
 
-    #[test]
-    fn parse_asm_statement() {
-        let src = r#"void f() { asm("NOP;"); }"#;
-        let unit = parse(src).unwrap();
-        match &unit.functions[0].body[0] {
-            Stmt::Asm(s) => assert_eq!(s, "NOP;"),
-            other => panic!("expected asm, got {other:?}"),
+    fn asm_call(stmt: &Stmt) -> (&str, &[Expr]) {
+        match stmt {
+            Stmt::Expr(Expr::Call { name, args }) => (name.as_str(), args.as_slice()),
+            other => panic!("expected an asm call, got {other:?}"),
         }
     }
 
     #[test]
-    fn parse_asm_variants() {
-        let src1 = r#"void f() { __asm("NOP;"); }"#;
-        let unit1 = parse(src1).unwrap();
-        assert!(matches!(&unit1.functions[0].body[0], Stmt::Asm(_)));
+    fn parse_asm_statement() {
+        let unit = parse(r#"void f() { asm("NOP;"); }"#).unwrap();
+        let (name, args) = asm_call(&unit.functions[0].body[0]);
+        assert_eq!(name, format!("{}0", crate::ast::ASM_CALL_PREFIX));
+        assert!(args.is_empty());
+        let spec = &unit.asm_specs[0];
+        assert_eq!(spec.template, "NOP;");
+        assert!(spec.outputs.is_empty() && spec.inputs.is_empty() && spec.clobbers.is_empty());
+    }
 
-        let src2 = r#"void f() { __asm__("NOP;"); }"#;
-        let unit2 = parse(src2).unwrap();
-        assert!(matches!(&unit2.functions[0].body[0], Stmt::Asm(_)));
+    #[test]
+    fn parse_asm_variants() {
+        for src in [
+            r#"void f() { __asm("NOP;"); }"#,
+            r#"void f() { __asm__("NOP;"); }"#,
+            r#"void f() { asm volatile("NOP;"); }"#,
+            r#"void f() { __asm__ __volatile__("NOP;"); }"#,
+            r#"void f() { asm __volatile("NOP;"); }"#,
+            r#"void f() { asm("NO" "P;"); }"#,
+        ] {
+            let unit = parse(src).unwrap();
+            asm_call(&unit.functions[0].body[0]);
+            assert_eq!(unit.asm_specs[0].template, "NOP;", "{src}");
+        }
+    }
+
+    #[test]
+    fn parse_asm_operand_lists() {
+        let src = r#"
+            void f(int a, int *p) {
+                int r, s;
+                asm("%0 = %2 + %[b]" : "=r"(r), [t] "+d"(s)
+                                     : "r"(a), [b] "d"(p[1]), "0"(a)
+                                     : "r0", "memory");
+            }"#;
+        let unit = parse(src).unwrap();
+        let (_, args) = asm_call(&unit.functions[0].body[1]);
+        assert_eq!(args.len(), 5);
+        assert!(matches!(&args[0], Expr::AddrOf(e) if **e == Expr::Ident("r".into())));
+        assert!(matches!(&args[1], Expr::AddrOf(e) if **e == Expr::Ident("s".into())));
+        assert_eq!(args[2], Expr::Ident("a".into()));
+        assert!(matches!(&args[3], Expr::Index(..)));
+        let spec = &unit.asm_specs[0];
+        let constraints = |ops: &[crate::ast::AsmOperand]| {
+            ops.iter().map(|o| (o.name.clone(), o.constraint.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            constraints(&spec.outputs),
+            [(None, "=r".into()), (Some("t".into()), "+d".into())]
+        );
+        assert_eq!(
+            constraints(&spec.inputs),
+            [(None, "r".into()), (Some("b".into()), "d".into()), (None, "0".into())]
+        );
+        assert_eq!(spec.clobbers, ["r0", "memory"]);
+    }
+
+    #[test]
+    fn parse_asm_empty_sections() {
+        let unit = parse(
+            r#"void f(int a) { asm("" : : "r"(a)); asm("NOP;" : : : "r5"); asm("NOP;" :); }"#,
+        )
+        .unwrap();
+        let [a, b, c] = &unit.asm_specs[..] else {
+            panic!("expected three asm statements");
+        };
+        assert!(a.outputs.is_empty() && a.inputs.len() == 1);
+        assert!(b.outputs.is_empty() && b.inputs.is_empty() && b.clobbers == ["r5"]);
+        assert!(c.outputs.is_empty() && c.inputs.is_empty());
+        let names: Vec<&str> =
+            unit.functions[0].body.iter().map(|s| asm_call(s).0).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names[0] != names[1] && names[1] != names[2]);
+    }
+
+    #[test]
+    fn parse_asm_rejects_malformed() {
+        for src in [
+            r#"void f() { asm(); }"#,
+            r#"void f() { asm(x); }"#,
+            r#"void f(int a) { asm("" : : [1] "r"(a)); }"#,
+            r#"void f(int a) { asm("" : : "r" a); }"#,
+            r#"void f() { asm("NOP;") }"#,
+            r#"void f() { asm goto("NOP;"); }"#,
+        ] {
+            assert!(parse(src).is_err(), "{src}");
+        }
     }
 
     #[test]

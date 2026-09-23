@@ -141,6 +141,11 @@ pub const fn ureg_i(index: u8) -> Ureg {
 /// it -- past anything a C function can produce.
 pub const UREG_FIXED_TAG: Ureg = 0x8000_0000;
 
+/// A data register read as it is, not as a vreg: `ASM_OUT_SRC | n` names
+/// Rn, where an inline asm left an output.  The allocator reserves Rn from
+/// the asm's first instruction until the copy that reads it.
+pub const ASM_OUT_SRC: u32 = 0xD000_0000;
+
 /// Pre-regalloc form of an I-register reference: the machine encoding
 /// 0x10..0x1F OR'd with `UREG_FIXED_TAG`.
 pub const fn ureg_i_pre(index: u8) -> Ureg {

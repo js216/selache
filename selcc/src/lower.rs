@@ -39,6 +39,8 @@ struct LoopContext {
 /// State maintained while lowering a single function.
 struct LowerCtx {
     ops: Vec<IrOp>,
+    asm_specs: Vec<crate::ast::AsmSpec>,
+    asm_blocks: Vec<crate::ir::AsmBlock>,
     next_vreg: VReg,
     next_label: Label,
     /// Map from variable name to its storage location.
@@ -217,6 +219,8 @@ impl LowerCtx {
     fn new() -> Self {
         Self {
             ops: Vec::new(),
+            asm_specs: Vec::new(),
+            asm_blocks: Vec::new(),
             next_vreg: 0,
             next_label: 0,
             locals: HashMap::new(),
@@ -491,7 +495,6 @@ fn stmt_contains_call(stmt: &Stmt) -> bool {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => false,
     }
@@ -635,7 +638,6 @@ fn collect_assigned(stmt: &Stmt, set: &mut HashSet<String>) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
         Stmt::Label(_, inner) => collect_assigned(inner, set),
@@ -899,7 +901,6 @@ fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
@@ -1058,6 +1059,8 @@ pub struct LowerResult {
     /// the count whenever a multi-word struct precedes another
     /// parameter, leaving trailing struct words unpinned.
     pub arg_slots: u32,
+    /// This function's `asm` statements, indexed by their pseudo-calls.
+    pub asm_blocks: Vec<crate::ir::AsmBlock>,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -1079,6 +1082,7 @@ pub fn lower_function(
         function_return_types: &returns,
         function_param_types: &params,
         struct_packs: &[],
+        asm_specs: &[],
     };
     lower_function_with_known(
         func,
@@ -1097,6 +1101,8 @@ pub fn lower_function(
 /// implement the C99 prototype-driven argument-conversion rules.
 pub struct LowerUnitCtx<'a> {
     pub known_functions: &'a HashSet<String>,
+    /// The unit's `asm` statements; see `ast::ASM_CALL_PREFIX`.
+    pub asm_specs: &'a [crate::ast::AsmSpec],
     pub function_return_types: &'a HashMap<String, Type>,
     pub function_param_types: &'a HashMap<String, Vec<Type>>,
     pub struct_packs: &'a [(String, u8)],
@@ -1121,6 +1127,7 @@ pub fn lower_function_with_known(
     ctx.func_name = func.name.clone();
     ctx.return_type = func.return_type.clone();
     ctx.known_functions = unit.known_functions.clone();
+    ctx.asm_specs = unit.asm_specs.to_vec();
     ctx.function_return_types = unit.function_return_types.clone();
     ctx.function_param_types = unit.function_param_types.clone();
     for (name, val) in enum_constants {
@@ -1599,7 +1606,341 @@ pub fn lower_function_with_known(
         wide_strings: ctx.wide_strings,
         static_locals: ctx.static_locals,
         arg_slots: reported_arg_slots,
+        asm_blocks: ctx.asm_blocks,
     })
+}
+
+/// The data registers an `asm` operand can be given, in order.  R0 and R1
+/// carry return values and R2 the frame link across a call, so none of them
+/// is handed to an operand; a template may still name them, and list them
+/// as clobbered.
+const ASM_OPERAND_REGS: [u8; 13] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// What `%N` in a template stands for: a data register, named `F` when
+/// its operand is a float and `R` otherwise, or a constant.
+#[derive(Clone, Copy)]
+enum AsmOperandValue {
+    Reg(u8, bool),
+    Imm(i64),
+}
+
+fn asm_error(msg: String) -> Error {
+    Error::Compile {
+        msg: format!("asm: {msg}"),
+    }
+}
+
+/// An operand's C type has to fit a data register: a scalar of at most 32
+/// bits.
+fn check_asm_operand_type(ctx: &LowerCtx, expr: &Expr, which: &str) -> Result<Type> {
+    let ty = expr_type(expr, ctx)
+        .ok_or_else(|| asm_error(format!("cannot tell the type of {which}")))?;
+    let fits = !is_struct_type(&ty, ctx)
+        && !ty.is_complex()
+        && !matches!(ty.unqualified(), Type::Array(..) | Type::Void)
+        && crate::types::size_bytes_ctx(&ty, ctx) <= 4;
+    if !fits {
+        return Err(asm_error(format!(
+            "{which} has type {ty:?}, which does not fit a 32-bit data register"
+        )));
+    }
+    Ok(ty)
+}
+
+/// An `"i"` or `"n"` input: an integer constant expression.
+fn asm_constant(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
+    const_i64_expr(expr).or_else(|| match expr {
+        Expr::Ident(name) => ctx.enum_constants.get(name).copied(),
+        _ => None,
+    })
+}
+
+/// The register names and constants the operands stand for, spliced into
+/// the template: `%N`, `%[name]` and `%%`.
+fn asm_substitute(
+    spec: &crate::ast::AsmSpec,
+    values: &[AsmOperandValue],
+) -> Result<String> {
+    let names: Vec<Option<&str>> = spec
+        .outputs
+        .iter()
+        .chain(spec.inputs.iter())
+        .map(|op| op.name.as_deref())
+        .collect();
+    let mut out = String::new();
+    let mut chars = spec.template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let index = match chars.peek() {
+            Some('%') => {
+                chars.next();
+                out.push('%');
+                continue;
+            }
+            Some('[') => {
+                chars.next();
+                let name: String = chars.by_ref().take_while(|&c| c != ']').collect();
+                names
+                    .iter()
+                    .position(|n| *n == Some(name.as_str()))
+                    .ok_or_else(|| asm_error(format!("no operand named [{name}]")))?
+            }
+            Some(d) if d.is_ascii_digit() => {
+                let mut n = 0usize;
+                while let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
+                    n = n * 10 + d as usize;
+                    chars.next();
+                }
+                n
+            }
+            other => {
+                return Err(asm_error(format!(
+                    "'%{}' in the template is not %N, %[name] or %%",
+                    other.map_or(String::new(), |c| c.to_string())
+                )))
+            }
+        };
+        match values.get(index) {
+            Some(AsmOperandValue::Reg(r, float)) => {
+                out.push_str(&format!("{}{r}", if *float { 'F' } else { 'R' }))
+            }
+            Some(AsmOperandValue::Imm(v)) => out.push_str(&v.to_string()),
+            None => {
+                return Err(asm_error(format!(
+                    "%{index} names no operand; there are {}",
+                    values.len()
+                )))
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn asm_transfers_control(instr: &selinstr::encode::Instruction) -> bool {
+    use selinstr::encode::Instruction as I;
+    matches!(
+        instr,
+        I::Branch { .. }
+            | I::BranchCompute { .. }
+            | I::CJump { .. }
+            | I::IndirectBranch { .. }
+            | I::Return { .. }
+            | I::DoLoop { .. }
+            | I::DoUntil { .. }
+            | I::Rframe
+    )
+}
+
+/// `asm (template : outputs : inputs : clobbers)`, GCC style, as the parser
+/// left it: a call whose arguments are the outputs' addresses and then the
+/// inputs (`ast::ASM_CALL_PREFIX`).
+///
+/// Every register operand gets its own data register from
+/// `ASM_OPERAND_REGS`, none of them clobbered, so an output never shares a
+/// register with an input unless it is tied to it (`"+r"`, or an input
+/// constrained `"N"`), and `"=&r"` asks nothing more.  The template is
+/// assembled here, so a mistake in it is reported against the C source.
+/// The statement is kept where it is and treated as reading and writing
+/// memory, as `volatile` and a `"memory"` clobber would ask.
+fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
+    let spec = index
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| ctx.asm_specs.get(i))
+        .cloned()
+        .ok_or_else(|| asm_error(format!("no statement numbered {index}")))?;
+    let n_out = spec.outputs.len();
+    if args.len() != n_out + spec.inputs.len() {
+        return Err(asm_error("operand count does not match the statement".into()));
+    }
+
+    let mut clobbers = 0u16;
+    for c in &spec.clobbers {
+        let lower = c.trim().to_ascii_lowercase();
+        if lower == "memory" || lower == "cc" {
+            continue;
+        }
+        match lower.strip_prefix('r').and_then(|n| n.parse::<u8>().ok()) {
+            Some(n) if n < target::NUM_REGS => clobbers |= 1 << n,
+            _ => {
+                return Err(asm_error(format!(
+                    "clobber \"{c}\" is not a data register R0-R15, \"memory\" or \"cc\""
+                )))
+            }
+        }
+    }
+    let mut free = ASM_OPERAND_REGS
+        .iter()
+        .copied()
+        .filter(|r| clobbers & (1 << r) == 0);
+    let mut take_reg = |which: &str| {
+        free.next()
+            .ok_or_else(|| asm_error(format!("no data register left for {which}")))
+    };
+
+    let mut values = Vec::new();
+    let mut out_regs = Vec::new();
+    let mut out_types = Vec::new();
+    let mut out_targets = Vec::new();
+    let mut bound = Vec::new();
+    let mut in_regs: Vec<u8> = Vec::new();
+    let mut in_vregs = Vec::new();
+
+    for (i, op) in spec.outputs.iter().enumerate() {
+        let which = format!("output {i}");
+        let c = op.constraint.as_str();
+        let (read, kind) = match (c.strip_prefix('='), c.strip_prefix('+')) {
+            (Some(k), _) => (false, k),
+            (_, Some(k)) => (true, k),
+            _ => {
+                return Err(asm_error(format!(
+                    "{which}: constraint \"{c}\" must start with '=' or '+'"
+                )))
+            }
+        };
+        if !matches!(kind.strip_prefix('&').unwrap_or(kind), "r" | "d") {
+            return Err(asm_error(format!(
+                "{which}: constraint \"{c}\" is not a data register (r or d)"
+            )));
+        }
+        let Expr::AddrOf(target) = &args[i] else {
+            return Err(asm_error(format!("{which} is not an lvalue")));
+        };
+        let ty = check_asm_operand_type(ctx, target, &which)?;
+        let float = ty.is_float();
+        // An lvalue other than a variable is found once, through its
+        // address, however often it is read and written.
+        let target = if matches!(**target, Expr::Ident(_)) {
+            (**target).clone()
+        } else {
+            let addr = lower_expr(ctx, &args[i])?;
+            let ptr = format!("{}{}.ptr{i}", crate::ast::ASM_CALL_PREFIX, ctx.asm_blocks.len());
+            ctx.locals.insert(ptr.clone(), LocalStorage::Reg(addr));
+            ctx.local_types.insert(ptr.clone(), Type::Pointer(Box::new(ty.clone())));
+            bound.push(ptr.clone());
+            Expr::Deref(Box::new(Expr::Ident(ptr)))
+        };
+        out_types.push(ty);
+        let reg = take_reg(&which)?;
+        if read {
+            let v = lower_expr(ctx, &target)?;
+            in_vregs.push(v);
+            in_regs.push(reg);
+        }
+        out_targets.push(target);
+        out_regs.push(reg);
+        values.push(AsmOperandValue::Reg(reg, float));
+    }
+
+    for (j, op) in spec.inputs.iter().enumerate() {
+        let which = format!("input {}", n_out + j);
+        let expr = &args[n_out + j];
+        let c = op.constraint.as_str();
+        let (reg, ty) = match c {
+            "r" | "d" => {
+                let ty = check_asm_operand_type(ctx, expr, &which)?;
+                (take_reg(&which)?, ty)
+            }
+            "i" | "n" => {
+                let v = asm_constant(ctx, expr).ok_or_else(|| {
+                    asm_error(format!("{which}: \"{c}\" needs an integer constant"))
+                })?;
+                values.push(AsmOperandValue::Imm(v));
+                continue;
+            }
+            tie if !tie.is_empty() && tie.bytes().all(|b| b.is_ascii_digit()) => {
+                let k: usize = tie.parse().unwrap_or(usize::MAX);
+                let reg = *out_regs.get(k).ok_or_else(|| {
+                    asm_error(format!("{which}: \"{c}\" names no output"))
+                })?;
+                (reg, check_asm_operand_type(ctx, expr, &which)?)
+            }
+            _ => {
+                return Err(asm_error(format!(
+                    "{which}: constraint \"{c}\" is not r, d, i, n or an output number"
+                )))
+            }
+        };
+        if in_regs.contains(&reg) {
+            return Err(asm_error(format!(
+                "{which} would share R{reg} with another input"
+            )));
+        }
+        let v = lower_expr(ctx, expr)?;
+        in_vregs.push(v);
+        in_regs.push(reg);
+        values.push(AsmOperandValue::Reg(reg, ty.is_float()));
+    }
+
+    let text = asm_substitute(&spec, &values)?;
+    let mut body = Vec::new();
+    for stmt in text.split([';', '\n']) {
+        let stmt = stmt.trim();
+        if stmt.is_empty() {
+            continue;
+        }
+        let instr = selas::asmparse::parse_standalone(stmt)
+            .map_err(|e| asm_error(format!("\"{stmt}\": {e}")))?;
+        if asm_transfers_control(&instr) {
+            return Err(asm_error(format!(
+                "\"{stmt}\" transfers control, which the compiler cannot follow"
+            )));
+        }
+        body.push(instr);
+    }
+
+    for &r in &out_regs {
+        clobbers |= 1 << r;
+    }
+    let block = ctx.asm_blocks.len();
+    ctx.asm_blocks.push(crate::ir::AsmBlock {
+        body,
+        inputs: in_regs,
+        outputs: out_regs.clone(),
+        clobbers,
+    });
+    let dummy = ctx.alloc_vreg();
+    ctx.emit(IrOp::Call(
+        dummy,
+        format!("{}{block}", crate::ast::ASM_CALL_PREFIX),
+        in_vregs,
+    ));
+
+    // Every output is copied out before any is stored: a store can need a
+    // register, and the ones still holding outputs are reserved until then.
+    let mut outs = Vec::new();
+    for (i, &reg) in out_regs.iter().enumerate() {
+        let v = if out_types[i].is_float() {
+            ctx.alloc_vreg_float()
+        } else {
+            ctx.alloc_vreg()
+        };
+        ctx.emit(IrOp::AsmOut(v, reg));
+        outs.push(v);
+    }
+    let mut result = Ok(dummy);
+    for (i, v) in outs.into_iter().enumerate() {
+        let tmp = format!("{}{block}.out{i}", crate::ast::ASM_CALL_PREFIX);
+        ctx.locals.insert(tmp.clone(), LocalStorage::Reg(v));
+        ctx.local_types.insert(tmp.clone(), out_types[i].clone());
+        bound.push(tmp.clone());
+        let assign = Expr::Assign {
+            target: Box::new(out_targets[i].clone()),
+            value: Box::new(Expr::Ident(tmp)),
+        };
+        if let Err(e) = lower_expr(ctx, &assign) {
+            result = Err(e);
+            break;
+        }
+    }
+    for name in bound {
+        ctx.locals.remove(&name);
+        ctx.local_types.remove(&name);
+    }
+    result
 }
 
 fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
@@ -2269,16 +2610,6 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             let lbl = ctx.goto_label(name);
             ctx.emit(IrOp::Label(lbl));
             lower_stmt(ctx, inner)?;
-        }
-        Stmt::Asm(asm_str) => {
-            // Emitting the text is not supported, and dropping it silently
-            // gives a program that does not do what it says: a probe
-            // written as asm("R1 = MODE1; DM (probe.)=R1;") compiled to a
-            // pair of NOPs and read back the variable's initializer.  Say
-            // so instead.
-            return Err(Error::NotImplemented(format!(
-                "inline asm is not emitted: asm(\"{asm_str}\")"
-            )));
         }
     }
     Ok(())
@@ -5030,6 +5361,9 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         }
         Expr::Binary { op, lhs, rhs } => lower_binary(ctx, *op, lhs, rhs),
         Expr::Call { name, args } => {
+            if let Some(index) = name.strip_prefix(crate::ast::ASM_CALL_PREFIX) {
+                return lower_asm(ctx, index, args);
+            }
             // Recognised compiler builtins: lowered inline rather than
             // emitted as real call instructions.
             if let Some(component) = lower_complex_accessor_call(ctx, name, args)? {
@@ -8043,8 +8377,7 @@ fn stmt_uses_alias_only_as_const_index(name: &str, stmt: &Stmt) -> bool {
         | Stmt::Continue
         | Stmt::Goto(_)
         | Stmt::EnumDecl(_)
-        | Stmt::Typedef { .. }
-        | Stmt::Asm(_) => true,
+        | Stmt::Typedef { .. } => true,
     }
 }
 
@@ -12777,6 +13110,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         lower_function_with_known(
             &unit.functions[0],
@@ -14393,6 +14727,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let f = unit.functions.iter().find(|f| f.name == "f").unwrap();
         let ops = lower_function_with_known(
@@ -14979,6 +15314,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let ops = lower_function_with_known(
             unit.functions
@@ -15274,6 +15610,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let ops = lower_function_with_known(
             func,
@@ -15410,6 +15747,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let ops = lower_function(
             func,
@@ -15526,6 +15864,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let ops = lower_function_with_known(
             func,
@@ -16158,6 +16497,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let f = unit.functions.iter().find(|f| f.name == "f").unwrap();
         let ops = lower_function_with_known(
@@ -16202,6 +16542,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let test_main = unit
             .functions
@@ -16260,6 +16601,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let test_main = unit
             .functions
@@ -16314,6 +16656,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let sum = unit.functions.iter().find(|f| f.name == "sum").unwrap();
         let ops = lower_function_with_known(
@@ -16379,6 +16722,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let ops = lower_function_with_known(
             &unit.functions[0],
@@ -16426,6 +16770,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let ops = lower_function_with_known(
             &unit.functions[0],
@@ -16457,6 +16802,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let result = lower_function_with_known(
             &unit.functions[0],
@@ -16492,6 +16838,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
+            asm_specs: &[],
         };
         let result = lower_function_with_known(
             &unit.functions[0],
@@ -16521,5 +16868,213 @@ mod tests {
         // The last op should be Ret(None) (implicit return).
         let ops = result.unwrap().ops;
         assert!(matches!(ops.last(), Some(IrOp::Ret(None))));
+    }
+
+    fn lower_with_asm(src: &str) -> Result<LowerResult> {
+        let unit = parse::parse(src).unwrap();
+        let known = HashSet::new();
+        let returns = HashMap::new();
+        let params = HashMap::new();
+        let unit_ctx = LowerUnitCtx {
+            known_functions: &known,
+            function_return_types: &returns,
+            function_param_types: &params,
+            struct_packs: &unit.struct_packs,
+            asm_specs: &unit.asm_specs,
+        };
+        lower_function_with_known(
+            unit.functions.last().unwrap(),
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+            &unit_ctx,
+        )
+    }
+
+    fn asm_error_of(src: &str) -> String {
+        match lower_with_asm(src) {
+            Ok(_) => panic!("expected an asm error for {src}"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    fn asm_body_text(block: &crate::ir::AsmBlock) -> Vec<String> {
+        block
+            .body
+            .iter()
+            .map(|i| selinstr::instruction_to_text(i).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn asm_operands_take_registers_in_order() {
+        let r = lower_with_asm(
+            r#"int f(int a, int b) {
+                   int r;
+                   asm("%0 = %1 + %2" : "=r"(r) : "r"(a), "r"(b));
+                   return r;
+               }"#,
+        )
+        .unwrap();
+        let [block] = &r.asm_blocks[..] else { panic!("one block") };
+        assert_eq!(block.outputs, [3]);
+        assert_eq!(block.inputs, [4, 5]);
+        assert_eq!(block.clobbers, 1 << 3);
+        assert_eq!(asm_body_text(block), ["R3 = R4 + R5"]);
+        let call = r.ops.iter().find_map(|op| match op {
+            IrOp::Call(_, name, args) if name.starts_with(crate::ast::ASM_CALL_PREFIX) => {
+                Some(args.len())
+            }
+            _ => None,
+        });
+        assert_eq!(call, Some(2));
+        assert_eq!(r.ops.iter().filter(|op| matches!(op, IrOp::AsmOut(_, 3))).count(), 1);
+    }
+
+    #[test]
+    fn asm_template_splits_statements_and_names_operands() {
+        let r = lower_with_asm(
+            r#"enum { K = 3 };
+               int f(int a) {
+                   int v = a, w;
+                   asm("%[w] = LSHIFT %[v] BY %2;\n%[v] = %[v] + %[w]; %[w] = LSHIFT %[w] BY %3"
+                       : [v] "+d"(v), [w] "=&r"(w)
+                       : "i"(K), "n"(-2));
+                   return v + w;
+               }"#,
+        )
+        .unwrap();
+        let [block] = &r.asm_blocks[..] else { panic!("one block") };
+        assert_eq!(block.outputs, [3, 4]);
+        assert_eq!(block.inputs, [3]);
+        assert_eq!(
+            asm_body_text(block),
+            ["R4=LSHIFT R3 BY 0x3", "R3 = R3 + R4", "R4=LSHIFT R4 BY -0x2"]
+        );
+    }
+
+    #[test]
+    fn asm_float_operands_are_f_registers() {
+        let r = lower_with_asm(
+            r#"float f(float x) {
+                   float r;
+                   asm("%0 = %1 * %1" : "=r"(r) : "r"(x));
+                   return r;
+               }"#,
+        )
+        .unwrap();
+        assert_eq!(asm_body_text(&r.asm_blocks[0]), ["F3 = F4 * F4"]);
+    }
+
+    #[test]
+    fn asm_tied_input_shares_the_output_register() {
+        let r = lower_with_asm(
+            r#"int f(int a) {
+                   int r;
+                   asm("%0 = %0 + %0" : "=r"(r) : "0"(a));
+                   return r;
+               }"#,
+        )
+        .unwrap();
+        let block = &r.asm_blocks[0];
+        assert_eq!(block.outputs, [3]);
+        assert_eq!(block.inputs, [3]);
+    }
+
+    #[test]
+    fn asm_clobbers_are_skipped_and_recorded() {
+        let r = lower_with_asm(
+            r#"int f(int a) {
+                   int r;
+                   asm("R3 = 0; %0 = %1" : "=r"(r) : "r"(a) : "R3", "r5", "memory", "cc");
+                   return r;
+               }"#,
+        )
+        .unwrap();
+        let block = &r.asm_blocks[0];
+        assert_eq!(block.outputs, [4]);
+        assert_eq!(block.inputs, [6]);
+        assert_eq!(block.clobbers, 1 << 3 | 1 << 5 | 1 << 4);
+    }
+
+    #[test]
+    fn asm_without_operands_or_body() {
+        let r = lower_with_asm(r#"void f(void) { asm(""); asm("NOP; ; NOP"); }"#).unwrap();
+        assert!(r.asm_blocks[0].body.is_empty());
+        assert_eq!(r.asm_blocks[1].body.len(), 2);
+    }
+
+    #[test]
+    fn asm_percent_percent_is_a_literal_percent() {
+        let spec = crate::ast::AsmSpec {
+            template: "a%%b %0".into(),
+            outputs: vec![crate::ast::AsmOperand { name: None, constraint: "=r".into() }],
+            inputs: Vec::new(),
+            clobbers: Vec::new(),
+        };
+        let text = asm_substitute(&spec, &[AsmOperandValue::Reg(7, false)]).unwrap();
+        assert_eq!(text, "a%b R7");
+    }
+
+    #[test]
+    fn asm_output_through_a_pointer_is_found_once() {
+        let r = lower_with_asm(
+            r#"void f(int *q) {
+                   asm("%0 = 5" : "=r"(*q++));
+               }"#,
+        )
+        .unwrap();
+        let adds = r
+            .ops
+            .iter()
+            .filter(|op| matches!(op, IrOp::Add(..)))
+            .count();
+        assert_eq!(adds, 1, "{:#?}", r.ops);
+    }
+
+    #[test]
+    fn asm_rejects_what_it_cannot_honour() {
+        let cases: &[(&str, &str)] = &[
+            (r#"void f(void) { int r; asm("" : "=m"(r)); }"#, "not a data register"),
+            (r#"void f(void) { int r; asm("" : "r"(r)); }"#, "must start with '=' or '+'"),
+            (r#"void f(int a) { asm("" : : "m"(a)); }"#, "is not r, d, i, n"),
+            (r#"void f(void) { asm("NOP" : : : "i4"); }"#, "is not a data register"),
+            (r#"void f(void) { asm("NOP" : : : "r16"); }"#, "is not a data register"),
+            (r#"void f(int a) { asm("R3 = %1" : : "r"(a)); }"#, "%1 names no operand"),
+            (r#"void f(int a) { asm("R3 = %[x]" : : [y] "r"(a)); }"#, "no operand named [x]"),
+            (r#"void f(int a) { asm("R3 = %c0" : : "r"(a)); }"#, "is not %N, %[name] or %%"),
+            (r#"void f(void) { asm("JUMP (PC, 2)"); }"#, "transfers control"),
+            (r#"void f(void) { asm("RTS"); }"#, "transfers control"),
+            (r#"void f(void) { asm("R3 = R3 + 7"); }"#, "unknown register"),
+            (r#"void f(void) { asm("BOGUS R3"); }"#, "BOGUS R3"),
+            (r#"void f(int a) { asm("" : : "i"(a)); }"#, "needs an integer constant"),
+            (r#"void f(int a) { asm("" : : "1"(a)); }"#, "names no output"),
+            (
+                r#"void f(int a) { int r; asm("" : "=r"(r) : "0"(a), "0"(a)); }"#,
+                "would share R3",
+            ),
+            (
+                r#"struct s { int x; }; void f(struct s v) { asm("" : : "r"(v)); }"#,
+                "does not fit",
+            ),
+            (r#"void f(long long v) { asm("" : : "r"(v)); }"#, "does not fit"),
+            (
+                r#"void f(int a) {
+                       asm("" : : "r"(a), "r"(a), "r"(a), "r"(a), "r"(a), "r"(a), "r"(a),
+                                  "r"(a), "r"(a), "r"(a), "r"(a), "r"(a), "r"(a), "r"(a));
+                   }"#,
+                "no data register left for input 13",
+            ),
+            (
+                r#"void f(int a) { asm("" : : "r"(a) : "r3", "r4", "r5", "r6", "r7", "r8",
+                                   "r9", "r10", "r11", "r12", "r13", "r14", "r15"); }"#,
+                "no data register left for input 0",
+            ),
+        ];
+        for (src, want) in cases {
+            let got = asm_error_of(src);
+            assert!(got.contains(want), "{src}\nwant: {want}\ngot:  {got}");
+        }
     }
 }

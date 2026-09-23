@@ -193,7 +193,30 @@ pub enum Stmt {
     Continue,
     Goto(String),
     Label(String, Box<Stmt>),
-    Asm(String),
+}
+
+/// The name an `asm` statement's call is given: `ASM_CALL_PREFIX` and its
+/// index in `TranslationUnit::asm_specs`.  The parser turns the statement
+/// into that call, with the outputs' addresses and then the inputs as its
+/// arguments, so every pass that understands a call to an unknown function
+/// sees what the asm reads and writes and leaves it where it is.  The
+/// leading control character keeps it out of the space of C names.
+pub const ASM_CALL_PREFIX: &str = "\u{1}asm";
+
+/// One `asm` statement: its template and operand constraints, GCC style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsmSpec {
+    pub template: String,
+    pub outputs: Vec<AsmOperand>,
+    pub inputs: Vec<AsmOperand>,
+    pub clobbers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsmOperand {
+    /// `[name]`, for `%[name]` in the template.
+    pub name: Option<String>,
+    pub constraint: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -266,4 +289,6 @@ pub struct TranslationUnit {
     /// the integer 3, and `extern void g(long long); g(3);` passed one
     /// word where the callee reads two.
     pub declared_param_types: std::collections::HashMap<String, Vec<Type>>,
+    /// Every `asm` statement in the unit, indexed by its call's name.
+    pub asm_specs: Vec<AsmSpec>,
 }

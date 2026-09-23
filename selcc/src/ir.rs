@@ -30,11 +30,31 @@ pub enum Cond {
     NonZero,
 }
 
+/// One `asm` statement as instruction selection sees it: the assembled
+/// body, with its operands already in physical registers.  The statement
+/// is an `IrOp::Call` to `ast::ASM_CALL_PREFIX` + the block's index, whose
+/// arguments are the input values in the order of `inputs`, followed by an
+/// `IrOp::AsmOut` for each output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsmBlock {
+    pub body: Vec<selinstr::encode::Instruction>,
+    /// The data register each input is placed in.
+    pub inputs: Vec<u8>,
+    /// The data register each output is read from.
+    pub outputs: Vec<u8>,
+    /// Data registers the body may change: the clobber list and the
+    /// outputs, as a bit per register.
+    pub clobbers: u16,
+}
+
 /// A single IR operation in three-address code form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IrOp {
     /// vreg = constant
     LoadImm(VReg, i64),
+    /// dst = the data register an inline asm left an output in; see
+    /// `AsmBlock`.
+    AsmOut(VReg, u8),
     /// dst = src
     Copy(VReg, VReg),
     /// dst = lhs + rhs
@@ -356,6 +376,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             IrOp::KeepAlive(v) => {
                 used.insert(*v);
             }
+            IrOp::AsmOut(d, _) => record_used(*d, &mut used),
             IrOp::BitFieldExtract { dst, src, .. } => {
                 record_used(*dst, &mut used);
                 record_used(*src, &mut used);
@@ -664,6 +685,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
         .iter()
         .map(|op| match op {
             IrOp::KeepAlive(v) => IrOp::KeepAlive(apply(*v)),
+            IrOp::AsmOut(d, r) => IrOp::AsmOut(apply(*d), *r),
             IrOp::BitFieldExtract {
                 dst,
                 src,

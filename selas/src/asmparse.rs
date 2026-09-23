@@ -414,6 +414,20 @@ impl<'a> AsmParser<'a> {
 // Standalone instruction parser (also used by round-trip tests)
 // ---------------------------------------------------------------------------
 
+/// Parse one statement of a C `asm` template, without its `;`.  A symbol
+/// or label reference is refused: nothing downstream would relocate it,
+/// and the placeholder address would assemble without complaint.
+pub fn parse_standalone(text: &str) -> Result<Instruction> {
+    let (instr, label_ref, extra) =
+        parse_instruction_at_line(text, 0).map_err(Error::without_line)?;
+    if let Some(sym) = label_ref.or_else(|| extra.first().map(|(s, _)| s.clone())) {
+        return Err(Error::Assemble(format!(
+            "refers to symbol '{sym}', which cannot be relocated here"
+        )));
+    }
+    Ok(instr)
+}
+
 /// Parse a single instruction mnemonic string. Returns the instruction.
 #[cfg(test)]
 pub fn parse_instruction(text: &str) -> Result<Instruction> {

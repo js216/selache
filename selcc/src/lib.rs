@@ -289,7 +289,6 @@ fn fold_const_div_family_inits_in_stmt(stmt: &mut ast::Stmt, tu_functions: &Hash
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
@@ -1582,7 +1581,6 @@ fn fold_stmt_constants(stmt: &mut ast::Stmt, tu_functions: &HashSet<String>) {
         | Break
         | Continue
         | Goto(_)
-        | Asm(_)
         | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
@@ -2477,7 +2475,6 @@ fn fold_simple_inc_dec_counted_loops_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -2862,7 +2859,6 @@ fn fold_const_switch_returns_in_stmts(stmts: &mut [ast::Stmt], enum_env: &HashMa
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -3005,7 +3001,6 @@ fn collect_const_scalar_local_struct_defs(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::Asm(_)
             | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
@@ -3128,7 +3123,6 @@ fn collect_local_decl_counts_stmt(stmt: &ast::Stmt, counts: &mut HashMap<String,
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -3645,7 +3639,7 @@ fn eval_const_scalar_goto_stmt(
             bind_const_scalar_enum_decl(items, scopes)?;
             Some(ConstScalarControl::Next)
         }
-        ast::Stmt::Return(None) | ast::Stmt::DefaultLabel | ast::Stmt::Asm(_) => None,
+        ast::Stmt::Return(None) | ast::Stmt::DefaultLabel => None,
         _ => {
             if let Some(value) = eval_const_scalar_block_stmt(stmt, scopes, ctx)? {
                 Some(ConstScalarControl::Return(value))
@@ -6748,8 +6742,7 @@ fn eval_const_struct_block_stmt(
         | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
-        | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_) => None,
+        | ast::Stmt::Goto(_) => None,
         _ => {
             eval_const_scalar_block_stmt(stmt, scopes, ctx)?;
             Some(None)
@@ -8358,7 +8351,6 @@ fn collect_decayed_array_idents_in_stmt(
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
@@ -8579,7 +8571,6 @@ fn substitute_const_global_aggregate_reads_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -8938,7 +8929,6 @@ fn substitute_const_global_fnptr_array_calls_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -9285,7 +9275,6 @@ fn substitute_const_string_array_indices_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -9460,7 +9449,6 @@ fn stmt_contains_call_expr(stmt: &ast::Stmt) -> bool {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => false,
     }
@@ -9676,7 +9664,6 @@ fn substitute_const_char_pointer_aliases_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -9990,7 +9977,6 @@ fn simplify_const_local_conditions_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -10186,7 +10172,6 @@ fn simplify_loop_body_known_conditions_in_stmts(stmts: &mut [ast::Stmt]) {
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -10301,7 +10286,6 @@ fn replace_expr_in_stmts(stmts: &mut [ast::Stmt], needle: &ast::Expr, replacemen
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -10394,7 +10378,6 @@ fn substitute_bool_locals_in_stmts(stmts: &mut [ast::Stmt], env: &mut HashMap<St
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
             Stmt::VarDecl { name, ty, init, .. } => {
@@ -10623,7 +10606,6 @@ fn substitute_single_use_pure_locals_in_stmts(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::Asm(_)
             | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
@@ -11282,7 +11264,6 @@ fn collect_local_decl_names(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::Asm(_)
             | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
@@ -11392,7 +11373,6 @@ fn collect_stmt_address_taken_idents(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -11517,7 +11497,6 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -11745,7 +11724,6 @@ fn collect_nested_local_decl_names(stmt: &ast::Stmt, out: &mut std::collections:
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -11798,7 +11776,6 @@ fn collect_shadowing_local_decl_names(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -11968,7 +11945,6 @@ fn stmt_contains_pointer_store(stmt: &ast::Stmt) -> bool {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => false,
     }
@@ -12221,7 +12197,6 @@ fn collect_same_level_local_facts(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -12380,7 +12355,6 @@ fn collect_stmt_all_ident_mentions(stmt: &ast::Stmt, out: &mut std::collections:
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -12447,7 +12421,6 @@ fn substitute_single_use_pure_locals_in_stmt_header(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -12803,7 +12776,6 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::Asm(_)
             | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
@@ -13345,7 +13317,6 @@ fn collect_stmt_address_taken_names(stmt: &ast::Stmt, out: &mut std::collections
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
@@ -13414,7 +13385,6 @@ fn collect_stmt_assigned_names(stmt: &ast::Stmt, out: &mut Vec<String>) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
@@ -13605,7 +13575,6 @@ fn prune_unused_side_effect_free_local_inits_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::Asm(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
@@ -13763,7 +13732,6 @@ fn collect_stmt_ident_uses(stmt: &ast::Stmt, out: &mut HashMap<String, ()>) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::Asm(_)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
@@ -14741,7 +14709,6 @@ fn fold_const_switch_calls_in_stmt(
         | Break
         | Continue
         | Goto(_)
-        | Asm(_)
         | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
@@ -14978,7 +14945,6 @@ fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections:
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
@@ -15333,8 +15299,7 @@ fn transform_guarded_stmt(
         | Goto(_)
         | DefaultLabel
         | EnumDecl(_)
-        | Typedef { .. }
-        | Asm(_) => {}
+        | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
             if let Some(e) = init {
                 transform_guarded_expr(e, helpers, gen);
@@ -15737,7 +15702,6 @@ fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut std::collections::HashMap<Str
         | Break
         | Continue
         | Goto(_)
-        | Asm(_)
         | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
@@ -16005,7 +15969,7 @@ fn inline_stmt(
             inline_void_fns,
             function_names,
         ),
-        DefaultLabel | Break | Continue | Goto(_) | Asm(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 
@@ -16449,7 +16413,6 @@ fn inlineable_no_call_void_stmt(stmt: &ast::Stmt) -> bool {
         | ast::Stmt::Return(Some(_))
         | ast::Stmt::Goto(_)
         | ast::Stmt::Label(_, _)
-        | ast::Stmt::Asm(_)
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => false,
         ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => !expr_contains_call(expr),
@@ -16686,7 +16649,6 @@ fn prune_unused_byte_pointer_alias_inits_in_stmts(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::Asm(_)
             | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
@@ -16922,7 +16884,6 @@ fn substitute_inline_stmt(
         Break => Break,
         Continue => Continue,
         Goto(label) => Goto(label.clone()),
-        Asm(text) => Asm(text.clone()),
     }
 }
 
@@ -17081,7 +17042,6 @@ fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
         | Break
         | Continue
         | Goto(_)
-        | Asm(_)
         | EnumDecl(_)
         | Typedef { .. } => false,
         VarDecl { init, vla_dim, .. } => {
@@ -17246,7 +17206,7 @@ fn collect_stmt_refs(
         }
         CaseLabel(e) => collect_expr_refs(e, fns, out),
         Label(_, inner) => collect_stmt_refs(inner, fns, out),
-        DefaultLabel | Break | Continue | Goto(_) | Asm(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 

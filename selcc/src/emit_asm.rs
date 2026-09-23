@@ -220,6 +220,7 @@ pub fn emit_module_sections(
         complex_arg_callees: &complex_arg_reg_slots,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
+        asm_specs: &unit.asm_specs,
     };
     for func in &unit.functions {
         let mut func_global_types = global_types.clone();
@@ -923,16 +924,14 @@ pub fn emit_module_sections(
     // place links and then returns a wrong answer or hangs, with nothing
     // but a line on stderr to say so.
     if !skipped_functions.is_empty() {
-        return Err(Error::NotImplemented(format!(
-            "could not compile: {}",
-            skipped_functions.join(", ")
-        )));
+        return Err(Error::Compile {
+            msg: format!("could not compile: {}", skipped_functions.join(", ")),
+        });
     }
     if !failed_globals.is_empty() {
-        return Err(Error::NotImplemented(format!(
-            "could not build the initializer of: {}",
-            failed_globals.join(", ")
-        )));
+        return Err(Error::Compile {
+            msg: format!("could not build the initializer of: {}", failed_globals.join(", ")),
+        });
     }
 
     Ok(AsmModule { text: out })
@@ -4440,7 +4439,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
 /// numeric placeholder which we rewrite to reference the symbol name.
 fn emit_instr_line(mi: &MachInstr) -> std::result::Result<String, encode::EncodeError> {
     let base = selinstr::instruction_to_text(&mi.instr)?;
-    let Some(reloc) = &mi.reloc else {
+    let Some(reloc) = mi.reloc.as_ref().filter(|_| !mi.is_asm()) else {
         return Ok(base);
     };
     // Local labels (synthesised internal references like the
@@ -4543,6 +4542,7 @@ struct UnitCtx<'a> {
     complex_arg_callees: &'a HashMap<String, usize>,
     function_return_types: &'a HashMap<String, crate::types::Type>,
     function_param_types: &'a HashMap<String, Vec<crate::types::Type>>,
+    asm_specs: &'a [crate::ast::AsmSpec],
 }
 
 /// Run the per-function pipeline and return the final machine-instruction
@@ -4575,6 +4575,7 @@ fn emit_function_instrs(
         function_return_types: unit.function_return_types,
         function_param_types: unit.function_param_types,
         struct_packs: unit.struct_packs,
+        asm_specs: unit.asm_specs,
     };
     let lower_result = lower::lower_function_with_known(
         func,
@@ -4587,6 +4588,7 @@ fn emit_function_instrs(
     let strings = lower_result.strings;
     let wide_strings = lower_result.wide_strings;
     let static_locals = lower_result.static_locals;
+    let lower_result_asm_blocks = lower_result.asm_blocks;
 
     // SELCC_SKIP_IR_PASSES withholds named IR passes, the way
     // SELCC_SKIP_PASSES does for the AST optimizer.  A miscompile that
@@ -4734,6 +4736,7 @@ fn emit_function_instrs(
         unit.variadic_callees,
         unit.variadic_named_counts,
         unit.complex_arg_callees,
+        &lower_result_asm_blocks,
     );
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} num_params={} ===", func.name, num_params);
@@ -4769,6 +4772,19 @@ fn emit_function_instrs(
         let alloc_idx = alloc_map.get(old_idx).copied().unwrap_or(allocated.len());
         let adj_idx = adjust_map.get(alloc_idx).copied().unwrap_or(adjusted.len());
         label_map.insert(label, adj_idx);
+    }
+
+    // The peepholes below never rewrite or reach across an instruction a
+    // label lands on, so each `asm` instruction, and the one after the
+    // statement, is given a label no branch names.
+    let mut asm_label = Label::MAX;
+    for (i, mi) in adjusted.iter().enumerate() {
+        if mi.is_asm() {
+            for at in [i, i + 1] {
+                label_map.insert(asm_label, at);
+                asm_label -= 1;
+            }
+        }
     }
 
     // Each post-regalloc peephole rewrites machine code under a
@@ -5052,7 +5068,11 @@ fn callee_saved_used(instrs: &[MachInstr]) -> Vec<u32> {
         let reg = reg as u32;
         if instrs
             .iter()
-            .any(|mi| instr_writes_reg(&mi.instr, reg) || runtime_helper_clobbers_reg(mi, reg))
+            .any(|mi| {
+            instr_writes_reg(&mi.instr, reg)
+                || runtime_helper_clobbers_reg(mi, reg)
+                || mi.asm_marker().is_some_and(|(_, clobbers, _)| clobbers & (1 << reg) != 0)
+        })
         {
             used.push(reg);
         }
@@ -5431,6 +5451,10 @@ fn count_local_slots(instrs: &[MachInstr]) -> u32 {
     let mut deepest: i32 = 0;
     let mut i = 0;
     while i < instrs.len() {
+        if instrs[i].is_asm() {
+            i += 1;
+            continue;
+        }
         match instrs[i].instr {
             Instruction::ComputeLoadStore { access, offset, .. }
                 if access.i_reg == target::FRAME_PTR && !access.pm =>
@@ -5493,6 +5517,11 @@ fn adjust_frame_offsets(
     while i < instrs.len() {
         let mi = &instrs[i];
         idx_map.push(result.len());
+        if mi.is_asm() {
+            result.push(mi.clone());
+            i += 1;
+            continue;
+        }
         if let (
             Instruction::Modify { i_reg, value, .. },
             Some(MachInstr {
@@ -5521,6 +5550,7 @@ fn adjust_frame_offsets(
                 && *restore_i_reg == target::FRAME_PTR
                 && value != 0
                 && *restore_value == -value
+                && !instrs[i + 1].is_asm()
                 && access.i_reg == target::FRAME_PTR
                 && !access.pm
             {
@@ -5580,6 +5610,7 @@ fn adjust_frame_offsets(
                 && *restore_i_reg == target::FRAME_PTR
                 && value != 0
                 && *restore_value == -value
+                && !instrs[i + 1].is_asm()
                 && *access_i_reg == target::FRAME_PTR
                 && !*pm
             {
@@ -5776,6 +5807,10 @@ fn emit_adjusted_access(
 fn expand_large_frame_offsets(instrs: &[MachInstr]) -> Vec<MachInstr> {
     let mut result = Vec::with_capacity(instrs.len());
     for mi in instrs {
+        if mi.is_asm() {
+            result.push(mi.clone());
+            continue;
+        }
         if let Instruction::ComputeLoadStore {
             compute,
             access,
@@ -6827,7 +6862,7 @@ fn eliminate_dead_copies(
 
     let mut removed = Vec::new();
     for (i, mi) in instrs.iter().enumerate() {
-        let Some((dst, src)) = is_pass_copy(&mi.instr) else {
+        let Some((dst, src)) = is_pass_copy(&mi.instr).filter(|_| !mi.is_asm()) else {
             continue;
         };
         if dst == src {
@@ -6914,7 +6949,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
             continue;
         }
 
-        if let Some((dst, src)) = is_pass_copy(&instrs[i].instr) {
+        if let Some((dst, src)) = is_pass_copy(&instrs[i].instr).filter(|_| !instrs[i].is_asm()) {
             if dst == src {
                 removed.push(i);
                 i += 1;
@@ -7012,7 +7047,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
 
     let mut self_copy_indices = Vec::new();
     for (i, mi) in result.iter().enumerate() {
-        if let Some((dst, src)) = is_pass_copy(&mi.instr) {
+        if let Some((dst, src)) = is_pass_copy(&mi.instr).filter(|_| !mi.is_asm()) {
             if dst == src {
                 self_copy_indices.push(i);
             }
@@ -9911,24 +9946,116 @@ mod tests {
 
     /// Emitting the text is not supported; dropping it quietly gave a
     /// program that did not do what it said.
-    #[test]
-    fn inline_asm_is_refused() {
-        let err = crate::compile_to_asm(
-            "int f(void) { asm(\"NOP;\"); return 0; }",
+    fn compile_c(src: &str) -> crate::error::Result<String> {
+        crate::compile_to_asm(
+            src,
             "inline_asm.c",
             &crate::cli::Options {
                 char_size: 8,
                 ..Default::default()
             },
         )
-        .expect_err("inline asm must not compile to nothing");
+    }
 
-        // The detail goes to stderr; what the error carries is that the
-        // function did not compile, which is what stops the build.
+    /// The lines of `text` from the first containing `from` to the first
+    /// after it containing `to`.
+    fn lines_between<'a>(text: &'a str, from: &str, to: &str) -> Vec<&'a str> {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let start = lines.iter().position(|l| l.contains(from)).expect(from);
+        let end = start + lines[start..].iter().position(|l| l.contains(to)).expect(to);
+        lines[start..=end].to_vec()
+    }
+
+    #[test]
+    fn a_rejected_asm_statement_fails_the_build() {
+        let err = compile_c("int f(void) { asm(\"R3 = R3 + 7\"); return 0; }")
+            .expect_err("a bad asm template must not compile to nothing");
         assert!(
             format!("{err:?}").contains("could not compile: f"),
             "expected the function to fail to compile, got: {err:?}"
         );
+    }
+
+    #[test]
+    fn asm_is_emitted_in_place_and_kept() {
+        let text = compile_c(
+            r#"extern int g(int);
+               int f(int a) {
+                   unsigned unused;
+                   g(1);
+                   asm("NOP; %0 = EMUCLK" : "=r"(unused));
+                   asm("");
+                   return g(a);
+               }"#,
+        )
+        .unwrap();
+        let body = lines_between(&text, "EMUCLK", "CJUMP");
+        assert!(text.contains("NOP;\n    R3=EMUCLK;"), "{text}");
+        assert!(body.len() > 1, "{text}");
+        assert!(lines_between(&text, "CJUMP", "EMUCLK").len() > 1, "{text}");
+    }
+
+    #[test]
+    fn asm_body_reassembles() {
+        let lines = round_trip_disasm(
+            r#"float f(float x, int a) {
+                   float r;
+                   int s;
+                   asm("%0 = %2 * %2; %1 = LSHIFT %3 BY -4; %1 = %1 OR %3; %1 = EMUCLK2"
+                       : "=r"(r), "=&r"(s) : "r"(x), "r"(a));
+                   return r + (float)s;
+               }"#,
+        );
+        let text = lines.join("\n");
+        for want in ["F3 = F5 * F5", "LSHIFT R6 BY", "EMUCLK2"] {
+            assert!(text.contains(want), "{want} missing from\n{text}");
+        }
+    }
+
+    #[test]
+    fn asm_callee_saved_clobber_is_saved_and_restored() {
+        let text = compile_c(r#"void f(void) { asm("R9 = 0; R13 = 1" : : : "r9", "r13"); }"#).unwrap();
+        for reg in ["R9", "R13"] {
+            let mentions = text.lines().filter(|l| l.contains(reg)).count();
+            assert!(mentions >= 3, "{reg} not saved and restored:\n{text}");
+        }
+    }
+
+    #[test]
+    fn asm_output_register_saved_when_callee_saved() {
+        let text = compile_c(
+            r#"int f(int a) {
+                   int r;
+                   asm("%0 = PASS %1; R8 = 0" : "=r"(r) : "r"(a)
+                       : "r3", "r4", "r5", "r6", "r7", "r8");
+                   return r;
+               }"#,
+        )
+        .unwrap();
+        assert!(text.contains("R9 = PASS R10"), "{text}");
+        let mentions = |reg: &str| text.lines().filter(|l| l.contains(reg)).count();
+        assert!(mentions("R8") >= 3 && mentions("R9") >= 3, "{text}");
+    }
+
+    #[test]
+    fn a_value_in_a_clobbered_register_survives_the_asm() {
+        let text = compile_c(
+            r#"int f(int a, int b) {
+                   int t = a * b;
+                   asm volatile("R0 = 0; R1 = 0; R3 = 0; R4 = 0; R5 = 0; R6 = 0; R7 = 0;
+                                 R8 = 0; R9 = 0; R10 = 0; R11 = 0; R12 = 0; R13 = 0;
+                                 R14 = 0; R15 = 0"
+                                : : : "r0", "r1", "r3", "r4", "r5", "r6", "r7", "r8",
+                                      "r9", "r10", "r11", "r12", "r13", "r14", "r15");
+                   return t + a;
+               }"#,
+        )
+        .unwrap();
+        let before = lines_between(&text, "f.:", "R0 = 0x0");
+        let after = lines_between(&text, "R15 = 0x0", "RFRAME");
+        let stores = before.iter().filter(|l| l.contains("DM (") && l.contains(")=R")).count();
+        let loads = after.iter().filter(|l| l.contains("=DM (")).count();
+        assert!(stores >= 2 && loads >= 2, "{text}");
     }
 
     /// A cast in a bitfield width used to reach `const_eval`'s fallback

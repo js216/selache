@@ -54,7 +54,7 @@ pub fn allocate(
     label_positions: &[(u32, usize)],
 ) -> (Vec<MachInstr>, u32, Vec<usize>) {
     let reserves_r0 = instrs.iter().any(|mi| {
-        let refs = collect_instr_refs(&mi.instr);
+        let refs = collect_mach_refs(mi);
         refs.uses.contains(&target::RETURN_REG_VREG) || refs.defs.contains(&target::RETURN_REG_VREG)
     });
     let (live_in, live_out) = compute_liveness(instrs, label_positions);
@@ -206,6 +206,9 @@ struct Allocator {
     /// ABI-mandated argument value and must not be re-allocated
     /// before the CJUMP consumes it. Cleared at every CJUMP.
     arg_setup_pins: Vec<u8>,
+    /// Output registers of the `asm` statement just rewritten, reserved
+    /// until each is copied out.
+    asm_out_pins: Vec<u8>,
     /// Round-robin index within the caller-saved range for eviction.
     next_evict: u8,
     /// Number of spill stack slots allocated.
@@ -308,8 +311,12 @@ fn is_forced_arg_dest(ureg: u32) -> bool {
     (0xC000_0000..0xC000_0010).contains(&ureg)
 }
 
+fn is_asm_out_src(ureg: u32) -> bool {
+    (target::ASM_OUT_SRC..target::ASM_OUT_SRC + 16).contains(&ureg)
+}
+
 fn add_vreg_ref(set: &mut BTreeSet<u32>, vreg: u32) {
-    if !is_fixed_ureg_ref(vreg) && !is_forced_arg_dest(vreg) {
+    if !is_fixed_ureg_ref(vreg) && !is_forced_arg_dest(vreg) && !is_asm_out_src(vreg) {
         set.insert(vreg);
     }
 }
@@ -556,6 +563,15 @@ fn collect_shift_refs(shift: &ShiftOp, refs: &mut VRegRefs) {
             add_vreg_def(refs, rn);
             add_vreg_use(refs, rx);
         }
+    }
+}
+
+/// An `asm` instruction names physical registers only.
+fn collect_mach_refs(mi: &MachInstr) -> VRegRefs {
+    if mi.is_asm() {
+        VRegRefs::default()
+    } else {
+        collect_instr_refs(&mi.instr)
     }
 }
 
@@ -907,7 +923,7 @@ fn compute_liveness(
 ) -> (Vec<BTreeSet<u32>>, Vec<BTreeSet<u32>>) {
     let refs: Vec<VRegRefs> = instrs
         .iter()
-        .map(|mi| collect_instr_refs(&mi.instr))
+        .map(collect_mach_refs)
         .collect();
     let successors = compute_successors(instrs, label_positions);
     let mut live_in = vec![BTreeSet::new(); instrs.len()];
@@ -953,7 +969,7 @@ fn compute_liveness(
 fn compute_use_positions(instrs: &[MachInstr]) -> BTreeMap<u32, Vec<usize>> {
     let mut positions: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (i, mi) in instrs.iter().enumerate() {
-        let refs = collect_instr_refs(&mi.instr);
+        let refs = collect_mach_refs(mi);
         for &vreg in &refs.uses {
             positions.entry(vreg).or_default().push(i);
         }
@@ -1024,6 +1040,7 @@ impl Allocator {
             permanent_vregs,
             transient_pins: Vec::new(),
             arg_setup_pins: Vec::new(),
+            asm_out_pins: Vec::new(),
             next_evict: 0,
             spill_slots: 0,
             spill_map: BTreeMap::new(),
@@ -1438,9 +1455,65 @@ impl Allocator {
         best.map(|(phys, _)| phys).unwrap_or(0)
     }
 
+    /// Ahead of an `asm` statement's first instruction: its inputs are in
+    /// place, so their reservations end; every value held in a register the
+    /// statement changes moves to a free register it leaves alone, or to
+    /// its spill slot; and the output registers are reserved until copied.
+    fn enter_asm(&mut self, clobbers: u16, outputs: u16, spill: &mut Vec<MachInstr>) {
+        self.release_arg_setup_pins();
+        let clobbered = |phys: u8| clobbers & (1 << phys) != 0;
+        let resident: Vec<(u32, u8)> = self
+            .vreg_to_phys
+            .iter()
+            .filter(|(&vreg, &phys)| {
+                clobbered(phys)
+                    && vreg != target::RETURN_REG_VREG
+                    && vreg != target::RETURN_REG_HI_VREG
+            })
+            .map(|(&vreg, &phys)| (vreg, phys))
+            .collect();
+        for (vreg, phys) in resident {
+            self.vreg_to_phys.remove(&vreg);
+            self.phys_to_vreg.remove(&phys);
+            self.pinned.remove(&phys);
+            if self.branch_liveness_valid && !self.live_at_branch.contains(&vreg) {
+                continue;
+            }
+            let refuge = target::CALLER_SAVED
+                .iter()
+                .chain(target::CALLEE_SAVED)
+                .copied()
+                .find(|&r| {
+                    !clobbered(r) && !self.phys_to_vreg.contains_key(&r) && !self.pinned.contains(&r)
+                });
+            if let Some(r) = refuge {
+                spill.push(MachInstr::compute_pass(r as u32, phys as u32));
+                self.vreg_to_phys.insert(vreg, r);
+                self.phys_to_vreg.insert(r, vreg);
+            } else {
+                let slot = self.spill_slot_for(vreg);
+                emit_spill_access(spill, slot, phys as u32, true);
+            }
+        }
+        for r in 0..target::NUM_REGS {
+            if outputs & (1 << r) != 0 && self.pinned.insert(r) {
+                self.asm_out_pins.push(r);
+            }
+        }
+    }
+
     fn rewrite(&mut self, mi: &MachInstr, out: &mut Vec<MachInstr>) {
         self.clear_transient_pins();
         let mut spill_pre = Vec::new();
+
+        if let Some((first, clobbers, outputs)) = mi.asm_marker() {
+            if first {
+                self.enter_asm(clobbers, outputs, &mut spill_pre);
+            }
+            out.extend(spill_pre);
+            out.push(mi.clone());
+            return;
+        }
 
         let new_instr = match mi.instr {
             Instruction::LoadImm { ureg, value } => {
@@ -1968,7 +2041,17 @@ impl Allocator {
                 // raw vreg id (capped at 0x7FFF), or with the
                 // UREG_FIXED_TAG-tagged fixed encodings (which set bit
                 // 0x8000 plus a low-nibble I/M/R group).
-                if (0xC000_0000..0xC000_0010).contains(&rn) {
+                if is_asm_out_src(rx) {
+                    let src_phys = (rx & 0x0F) as u8;
+                    if let Some(pos) = self.asm_out_pins.iter().position(|&p| p == src_phys) {
+                        self.asm_out_pins.swap_remove(pos);
+                        self.pinned.remove(&src_phys);
+                    }
+                    Pass {
+                        rn: self.get_phys(rn, spill),
+                        rx: src_phys as u32,
+                    }
+                } else if (0xC000_0000..0xC000_0010).contains(&rn) {
                     let dest_phys = (rn & 0x0F) as u8;
                     let src_phys = self.get_phys_u8(rx, spill);
                     // If the destination physical already holds a
@@ -3002,5 +3085,146 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn plain(instr: Instruction) -> MachInstr {
+        MachInstr { instr, reloc: None }
+    }
+
+    fn load(ureg: u32, value: u32) -> MachInstr {
+        plain(Instruction::LoadImm { ureg, value })
+    }
+
+    fn alu(op: AluOp) -> Instruction {
+        Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Alu(op),
+        }
+    }
+
+    fn asm(instr: Instruction, first: bool, clobbers: u16, outputs: u16) -> MachInstr {
+        MachInstr {
+            instr,
+            reloc: Some(crate::mach::Reloc {
+                symbol: crate::mach::ASM_MARKER_SYMBOL.to_string(),
+                kind: crate::mach::RelocKind::Asm { first, clobbers, outputs },
+            }),
+        }
+    }
+
+    fn ret() -> MachInstr {
+        plain(Instruction::Return {
+            interrupt: false,
+            cond: target::COND_TRUE,
+            delayed: false,
+            lr: false,
+            compute: None,
+        })
+    }
+
+    /// Runs allocated straight-line code and returns R0.  A register an
+    /// `asm` statement clobbers holds nothing until written again.
+    fn run(out: &[MachInstr]) -> Option<u32> {
+        let mut regs: [Option<u32>; 16] = [None; 16];
+        let mut frame: BTreeMap<i8, Option<u32>> = BTreeMap::new();
+        for mi in out {
+            if let Some((true, clobbers, _)) = mi.asm_marker() {
+                for (r, reg) in regs.iter_mut().enumerate() {
+                    if clobbers & (1 << r) != 0 {
+                        *reg = None;
+                    }
+                }
+            }
+            match mi.instr {
+                Instruction::LoadImm { ureg, value } if ureg < 16 => regs[ureg as usize] = Some(value),
+                Instruction::Compute { compute: ComputeOp::Alu(op), .. } => match op {
+                    AluOp::Pass { rn, rx } => regs[rn as usize] = regs[rx as usize],
+                    AluOp::Add { rn, rx, ry } => {
+                        regs[rn as usize] = regs[rx as usize]
+                            .zip(regs[ry as usize])
+                            .map(|(a, b)| a.wrapping_add(b))
+                    }
+                    AluOp::Sub { rn, rx, ry } => {
+                        regs[rn as usize] = regs[rx as usize]
+                            .zip(regs[ry as usize])
+                            .map(|(a, b)| a.wrapping_sub(b))
+                    }
+                    other => panic!("unexpected {other:?}"),
+                },
+                Instruction::ComputeLoadStore { access, dreg, offset, compute: None, .. }
+                    if access.i_reg == target::FRAME_PTR =>
+                {
+                    if access.write {
+                        frame.insert(offset, regs[dreg as usize]);
+                    } else {
+                        regs[dreg as usize] = frame.get(&offset).copied().flatten();
+                    }
+                }
+                Instruction::Return { .. } => {}
+                ref other => panic!("unexpected {other:?}"),
+            }
+        }
+        regs[0]
+    }
+
+    #[test]
+    fn values_in_registers_an_asm_clobbers_survive_it() {
+        let mut instrs: Vec<MachInstr> = (0..10).map(|k| load(20 + k, 1 << k)).collect();
+        instrs.push(asm(Instruction::LoadImm { ureg: 3, value: 0 }, true, 0xFFFB, 0));
+        instrs.push(asm(Instruction::LoadImm { ureg: 9, value: 0 }, false, 0xFFFB, 0));
+        let mut acc = 20;
+        for k in 1..10 {
+            instrs.push(plain(alu(AluOp::Add { rn: 40 + k, rx: acc, ry: 20 + k })));
+            acc = 40 + k;
+        }
+        instrs.push(plain(alu(AluOp::Pass { rn: target::RETURN_REG_VREG, rx: acc })));
+        instrs.push(ret());
+        let (out, _, _) = allocate(&instrs, 0, false, &[]);
+        assert_eq!(run(&out), Some(0x3FF), "{out:#?}");
+    }
+
+    #[test]
+    fn asm_inputs_arrive_and_outputs_leave_in_their_registers() {
+        let instrs = vec![
+            load(20, 5),
+            load(21, 6),
+            load(22, 100),
+            plain(alu(AluOp::Pass { rn: 0xC000_0000 | 3, rx: 20 })),
+            plain(alu(AluOp::Pass { rn: 0xC000_0000 | 4, rx: 21 })),
+            asm(alu(AluOp::Add { rn: 5, rx: 3, ry: 4 }), true, 1 << 5 | 1 << 6, 1 << 5 | 1 << 6),
+            asm(alu(AluOp::Sub { rn: 6, rx: 3, ry: 4 }), false, 1 << 5 | 1 << 6, 1 << 5 | 1 << 6),
+            plain(alu(AluOp::Pass { rn: 30, rx: target::ASM_OUT_SRC | 5 })),
+            plain(alu(AluOp::Pass { rn: 31, rx: target::ASM_OUT_SRC | 6 })),
+            plain(alu(AluOp::Add { rn: 32, rx: 30, ry: 31 })),
+            plain(alu(AluOp::Add { rn: 33, rx: 32, ry: 22 })),
+            plain(alu(AluOp::Pass { rn: target::RETURN_REG_VREG, rx: 33 })),
+            ret(),
+        ];
+        let (out, _, _) = allocate(&instrs, 0, false, &[]);
+        assert_eq!(run(&out), Some(110), "{out:#?}");
+    }
+
+    #[test]
+    fn an_asm_output_is_not_overwritten_before_it_is_copied() {
+        // Twelve live values leave only the two output registers free, and
+        // the outputs are copied in the order that would hand R14 to the
+        // first copy if it were not reserved.
+        let mut instrs: Vec<MachInstr> = (0..12).map(|k| load(20 + k, 1 << k)).collect();
+        let outs = 1 << 14 | 1 << 15;
+        instrs.push(asm(Instruction::LoadImm { ureg: 14, value: 0x1000 }, true, outs, outs));
+        instrs.push(asm(Instruction::LoadImm { ureg: 15, value: 0x3000 }, false, outs, outs));
+        instrs.push(plain(alu(AluOp::Pass { rn: 60, rx: target::ASM_OUT_SRC | 15 })));
+        instrs.push(plain(alu(AluOp::Pass { rn: 61, rx: target::ASM_OUT_SRC | 14 })));
+        let mut acc = 20;
+        for k in 1..12 {
+            instrs.push(plain(alu(AluOp::Add { rn: 40 + k, rx: acc, ry: 20 + k })));
+            acc = 40 + k;
+        }
+        instrs.push(plain(alu(AluOp::Add { rn: 62, rx: acc, ry: 60 })));
+        instrs.push(plain(alu(AluOp::Sub { rn: 63, rx: 62, ry: 61 })));
+        instrs.push(plain(alu(AluOp::Pass { rn: target::RETURN_REG_VREG, rx: 63 })));
+        instrs.push(ret());
+        let (out, _, _) = allocate(&instrs, 0, false, &[]);
+        assert_eq!(run(&out), Some(0xFFF + 0x2000), "{out:#?}");
     }
 }

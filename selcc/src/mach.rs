@@ -42,11 +42,29 @@ pub struct Reloc {
 pub enum RelocKind {
     /// Absolute 24-bit address (for CALL/JUMP targets).
     Addr24,
+    /// Not a relocation: marks an instruction written in an `asm`
+    /// statement, whose registers are physical and which no pass may
+    /// rewrite, move or delete.  `first` is set on the statement's first
+    /// instruction, where the allocator frees the data registers in
+    /// `clobbers` (a bit per register, outputs included) and reserves
+    /// `outputs` until each has been copied out.
+    Asm { first: bool, clobbers: u16, outputs: u16 },
 }
 
-/// Map a relocation kind to its ELF relocation type constant.
-pub fn rela_type(kind: RelocKind) -> u8 {
-    match kind {
-        RelocKind::Addr24 => 0x01,
+impl MachInstr {
+    /// An instruction from an `asm` statement.
+    pub fn asm_marker(&self) -> Option<(bool, u16, u16)> {
+        match self.reloc.as_ref()?.kind {
+            RelocKind::Asm { first, clobbers, outputs } => Some((first, clobbers, outputs)),
+            RelocKind::Addr24 => None,
+        }
+    }
+
+    pub fn is_asm(&self) -> bool {
+        self.asm_marker().is_some()
     }
 }
+
+/// The symbol an `asm` instruction's marker carries.  It starts with
+/// `.L`, so it is never taken for an external symbol.
+pub const ASM_MARKER_SYMBOL: &str = ".L_asm";
