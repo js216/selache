@@ -9849,6 +9849,16 @@ fn simplify_const_local_conditions_in_stmts(
     for stmt in stmts {
         clear_changed_const_env(env, stmt_address_taken_names(stmt));
         match stmt {
+            // A static's initializer is applied once, before the program
+            // starts, not here: at its declaration it holds whatever the
+            // last call left.
+            Stmt::VarDecl {
+                name,
+                is_static: true,
+                ..
+            } => {
+                env.remove(name);
+            }
             Stmt::VarDecl {
                 name,
                 init: Some(init),
@@ -10380,6 +10390,14 @@ fn substitute_bool_locals_in_stmts(stmts: &mut [ast::Stmt], env: &mut HashMap<St
             | Stmt::Goto(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
+            // A static's initializer is not its value on a later call.
+            Stmt::VarDecl {
+                name,
+                is_static: true,
+                ..
+            } => {
+                env.remove(name);
+            }
             Stmt::VarDecl { name, ty, init, .. } => {
                 if let Some(expr) = init {
                     substitute_bool_locals_in_expr(expr, env);
@@ -11215,6 +11233,11 @@ fn collect_local_decl_names(
 ) {
     for stmt in stmts {
         match stmt {
+            // A static is one object for the life of the program, which a
+            // store to outlives the call it is made in: not a local.
+            ast::Stmt::VarDecl {
+                is_static: true, ..
+            } => {}
             ast::Stmt::VarDecl { name, ty, .. } => {
                 locals.insert(name.clone());
                 if type_is_volatile(ty, typedefs) {
@@ -17548,6 +17571,97 @@ mod tests {
         assert!(
             !stmts_mention_ident(body, "t"),
             "after substitution the use of `t` must be replaced by its init `a + b`"
+        );
+    }
+
+    /// A store to a static outlives the call, so it is never a dead local
+    /// assignment: `last = x` is what the next call returns.
+    #[test]
+    fn a_store_to_a_static_local_is_not_dead() {
+        let src = "int keep(int x) {
+                       static int last = 7;
+                       int r = last;
+                       last = x;
+                       return r;
+                   }";
+        let mut unit = crate::parse::parse(src).expect("parse static keep");
+        crate::prune_dead_local_assignments(&mut unit);
+        let f = unit
+            .functions
+            .iter()
+            .find(|fun| fun.name == "keep")
+            .expect("function keep");
+        let stores = f
+            .body
+            .iter()
+            .filter(|s| match s {
+                crate::ast::Stmt::Expr(e) => crate::expr_mentions_name(e, "last"),
+                _ => false,
+            })
+            .count();
+        assert_eq!(stores, 1, "`last = x` was pruned as a dead local store");
+    }
+
+    /// A static bool's initializer is not its value on a later call: a
+    /// toggle read its initial false every time.
+    #[test]
+    fn a_static_bool_local_is_not_substituted() {
+        let src = "_Bool toggle(void) {
+                       static _Bool b = 0;
+                       b = !b;
+                       return b;
+                   }";
+        let mut unit = crate::parse::parse(src).expect("parse static toggle");
+        crate::substitute_bool_locals(&mut unit);
+        let f = unit
+            .functions
+            .iter()
+            .find(|fun| fun.name == "toggle")
+            .expect("function toggle");
+        let read = f
+            .body
+            .iter()
+            .find_map(|s| match s {
+                crate::ast::Stmt::Expr(crate::ast::Expr::Assign { value, .. }) => Some(value),
+                _ => None,
+            })
+            .expect("b = !b");
+        assert!(
+            crate::expr_mentions_name(read, "b"),
+            "the right of `b = !b` must still read b, not its initializer"
+        );
+    }
+
+    /// A static's initializer is not its value on a later call, so a
+    /// condition on it cannot be folded to the initializer: a running
+    /// minimum compared every sample against the initial 0xFFFFFFFF.
+    #[test]
+    fn a_static_local_initializer_is_not_a_known_value() {
+        let src = "unsigned lowest(unsigned x) {
+                       static unsigned low = 0xFFFFFFFFu;
+                       if (x < low)
+                          low = x;
+                       return low;
+                   }";
+        let mut unit = crate::parse::parse(src).expect("parse static running minimum");
+        crate::simplify_const_local_conditions(&mut unit);
+        let f = unit
+            .functions
+            .iter()
+            .find(|fun| fun.name == "lowest")
+            .expect("function lowest");
+        let cond = f
+            .body
+            .iter()
+            .find_map(|s| match s {
+                crate::ast::Stmt::If { cond, .. } => Some(cond),
+                _ => None,
+            })
+            .expect("the if");
+        assert!(
+            crate::expr_mentions_name(cond, "low"),
+            "`x < low` must still read `low`: its initializer is not its value \
+             on a later call, and folding it made a running minimum forget"
         );
     }
 
