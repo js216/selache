@@ -569,8 +569,12 @@ impl Preprocessor {
             // to the chosen link-time name. Blank lines and lines
             // without a candidate skip the scan so the pragma rides
             // forward to the next candidate line.
+            // A function takes the section too: its body goes there, which
+            // is how cold code is kept out of L1.
             if pending_section.is_some() && !line.trim().is_empty() {
-                if let Some(name) = scan_object_decl_ident(&line) {
+                if let Some(name) =
+                    scan_object_decl_ident(&line).or_else(|| scan_function_decl_ident(&line))
+                {
                     let section = pending_section.take().unwrap();
 
                     self.sections.insert(name, section);
@@ -1497,7 +1501,7 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
 /// can leave the pragma pending for the next candidate line.
 /// The object being defined on this line: the last identifier before the
 /// `[`, `=` or `;` that ends the declarator.  A line that declares a
-/// function instead yields nothing, since `#pragma section` names data.
+/// function yields nothing here; scan_function_decl_ident takes it.
 fn scan_object_decl_ident(line: &str) -> Option<String> {
     let text = line.trim();
 
@@ -2669,14 +2673,17 @@ mod tests {
         assert_eq!(pp.sections().get("tab").map(String::as_str), Some("seg_l2"));
     }
 
+    /// A pragma before a function names the function, and is used up
+    /// there rather than riding on to the next object.
     #[test]
-    fn pragma_section_does_not_take_a_function() {
+    fn pragma_section_names_a_function() {
         let mut pp = Preprocessor::new();
-        let src = "#pragma section(\"seg_l2\")\nint f(void) { return 0; }\nint later;\n";
+        let src = "#pragma section(\"seg_l2_swco\")\nstatic void f(int a) { (void)a; }\nint later;\n";
 
         pp.process(src, "t.c").unwrap();
 
-        assert!(!pp.sections().contains_key("f"));
+        assert_eq!(pp.sections().get("f").map(String::as_str), Some("seg_l2_swco"));
+        assert!(!pp.sections().contains_key("later"));
     }
 
     #[test]

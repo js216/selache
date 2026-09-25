@@ -17318,6 +17318,27 @@ fn collect_expr_refs(
 
 #[cfg(test)]
 mod tests {
+    /// `#pragma section` on a function puts its body there: in L2 behind a
+    /// block0 thunk, which is how cold code is kept out of L1.  A data
+    /// section cannot hold code, and main stays where startup jumps.
+    #[test]
+    fn pragma_section_places_a_function() {
+        let src = "#pragma section(\"seg_l2_swco\")\nint cold(int a) { return a + 1; }\nint hot(int a) { return cold(a) * 2; }\n";
+        let asm = crate::compile_to_asm(src, "place.c", &Default::default()).unwrap();
+        let l2 = asm.find(".SECTION/SW seg_l2_swco;").expect("an L2 code section");
+        let rest = &asm[l2 + 1..];
+        let l2_text = &rest[..rest.find(".SECTION").unwrap_or(rest.len())];
+
+        assert!(l2_text.contains(".L_sel_l2_cold:"), "{asm}");
+        assert!(!l2_text.contains("hot.:"), "hot followed cold into L2: {asm}");
+
+        let bad = "#pragma section(\"seg_l2_bss\")\nint f(void) { return 0; }\n";
+        assert!(crate::compile_to_asm(bad, "bad.c", &Default::default()).is_err());
+
+        let main_out = "#pragma section(\"seg_l2_swco\")\nint main(void) { return 0; }\n";
+        assert!(crate::compile_to_asm(main_out, "main.c", &Default::default()).is_err());
+    }
+
     // C99 6.3.1.8: `int16 ^ uint32` has type uint32, so widening the folded
     // result to uint64 must zero-extend.  `eval_const_int_expr` works in i64
     // and left the value negative, which promoted the folded literal to

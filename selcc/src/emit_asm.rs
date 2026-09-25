@@ -428,6 +428,22 @@ pub fn emit_module_sections(
         let mut current_code_section: Option<&'static str> = None;
         for cf in &compiled {
             let sw_bytes = estimated_sw_bytes(&cf.instrs, &cf.label_insertions);
+            // A section the source asked for wins over the budgets.
+            if let Some(want) = pragma_sections.get(&cf.name) {
+                let Some(section) = CODE_SECTIONS.iter().find(|s| **s == want.as_str()) else {
+                    return Err(Error::NotImplemented(format!(
+                        "#pragma section(\"{want}\") on function `{}`: code goes in one of {}",
+                        cf.name,
+                        CODE_SECTIONS.join(", ")
+                    )));
+                };
+                if !is_spillable(&cf.name) && *section != "seg_l1_block0_swco" {
+                    return Err(Error::NotImplemented(format!(
+                        "#pragma section(\"{want}\") on `{}`: startup jumps to it directly, so it stays in block0",
+                        cf.name
+                    )));
+                }
+            }
             let initial_section = if externals_too_large_for_block0 && !cf.is_static {
                 split_runtime_code_section(&cf.name).unwrap_or("seg_swco")
             } else {
@@ -454,6 +470,10 @@ pub fn emit_module_sections(
                 block2_bytes_used,
                 BLOCK2_BYTE_BUDGET,
             );
+            let code_section = pragma_sections
+                .get(&cf.name)
+                .and_then(|want| CODE_SECTIONS.iter().copied().find(|s| *s == want.as_str()))
+                .unwrap_or(code_section);
             if code_section == "seg_l1_block0_swco" {
                 block0_bytes_used = block0_bytes_used.saturating_add(sw_bytes);
             }
@@ -985,6 +1005,9 @@ const BLOCK1_DATA_MARGIN: usize = 8 * 1024;
 /// relocated branches/loads and hardware-loop bodies force 48-bit ISA
 /// encodings and can expand one generated function to well over 110 KiB.
 const BLOCK2_BYTE_BUDGET: usize = 96 * 1024;
+
+/// The sections a function body may be put in by `#pragma section`.
+const CODE_SECTIONS: [&str; 4] = ["seg_l1_block0_swco", "seg_l1_block1_swco", "seg_swco", "seg_l2_swco"];
 
 /// A body the placer may move to a further-out section when a block's
 /// budget is spent.  A symbol that lands in L2 keeps a thunk in block0, so
