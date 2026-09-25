@@ -2638,7 +2638,7 @@ impl<'a> Parser<'a> {
         let init = if self.current == Token::Semicolon {
             self.advance()?;
             None
-        } else if is_type_start(&self.current)
+        } else if self.is_type_token()
             || matches!(self.current, Token::Register | Token::Auto)
         {
             if matches!(self.current, Token::Register | Token::Auto) {
@@ -3739,6 +3739,20 @@ mod tests {
                 assert_eq!(body.len(), 1);
             }
             other => panic!("expected for, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_for_typedef_init() {
+        let src = "typedef unsigned int u32; unsigned f(unsigned n) { unsigned s = 0; \
+                   for (u32 p = 0; p != n; p++) s += p; return s; }";
+        let unit = parse(src).unwrap();
+        let body = &unit.functions[0].body;
+        match body.iter().find(|s| matches!(s, Stmt::For { .. })) {
+            Some(Stmt::For { init: Some(init), .. }) => {
+                assert!(!matches!(**init, Stmt::Expr(_)), "init parsed as an expression: {init:?}");
+            }
+            other => panic!("expected for with a declaration, got {other:?}"),
         }
     }
 
