@@ -12745,6 +12745,10 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
             ast::Stmt::While { cond, body } | ast::Stmt::DoWhile { cond, body } => {
+                // The condition is tested again after every pass of the
+                // body, so what the loop assigns is unknown there too, as
+                // the `for` arm below already has it.
+                clear_changed_unsigned_range_env(env, stmt_changed.clone());
                 simplify_signed_char_unsigned_range_compares_in_expr(cond, env);
                 clear_changed_unsigned_range_env(env, expr_assigned_names(cond));
                 let mut body_env = env.clone();
@@ -22083,6 +22087,24 @@ mod tests {
             "range compare should not materialize mask branches or sign-extension shifts:\n{}",
             asm
         );
+    }
+
+    /// A `while` condition is tested after every pass of its body, so what
+    /// the body assigns cannot be taken at its value before the loop: the
+    /// test of `fed` survives even though `fed` starts at zero.
+    #[test]
+    fn keeps_while_condition_on_a_variable_the_body_assigns() {
+        for src in [
+            "unsigned room(void); unsigned f(void) { unsigned fed = 0U; unsigned laps = 0U;
+                 while (fed < 3000U) { if (++laps > 20000U) return 1U; fed += room(); }
+                 return fed; }",
+            "unsigned room(void); unsigned f(void) { unsigned fed = 0U;
+                 do { if (room() == 7U) return 1U; fed += room(); } while (fed < 3000U);
+                 return fed; }",
+        ] {
+            let asm = crate::compile_to_asm(src, "while-cond.c", &Default::default()).expect("compile");
+            assert!(asm.contains("0xBB8"), "the loop test against 3000 was folded away:\n{asm}");
+        }
     }
 
     #[test]
