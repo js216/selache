@@ -2180,68 +2180,76 @@ impl<'a> Parser<'a> {
                 if let Token::StringLit(_) = &self.current {
                     self.advance()?;
                 }
-                let ret_ty = self.parse_type()?;
-                let ret_ty = self.parse_pointer_type(ret_ty);
-                let name = self.expect_ident()?;
-                if self.current == Token::LParen {
-                    self.advance()?;
-                    let mut params: Vec<Type> = Vec::new();
-                    let mut is_variadic = false;
-                    if self.current != Token::RParen {
-                        loop {
-                            if self.current == Token::Ellipsis {
-                                self.advance()?;
-                                is_variadic = true;
-                                break;
-                            }
-                            if matches!(self.current, Token::Register | Token::Auto) {
-                                self.advance()?;
-                            }
-                            let pty = self.parse_type()?;
-                            let pty = self.parse_pointer_type(pty);
-                            self.skip_qualifiers_and_attrs()?;
-                            if let Token::Ident(n) = &self.current {
-                                if !self.typedef_names.contains(n) {
+                // Each declarator of `extern T a, *b, f(void);` in turn,
+                // with the specifiers once for all of them.
+                let base_ty = self.parse_type()?;
+                loop {
+                    let ret_ty = self.parse_pointer_type(base_ty.clone());
+                    let name = self.expect_ident()?;
+                    if self.current == Token::LParen {
+                        self.advance()?;
+                        let mut params: Vec<Type> = Vec::new();
+                        let mut is_variadic = false;
+                        if self.current != Token::RParen {
+                            loop {
+                                if self.current == Token::Ellipsis {
+                                    self.advance()?;
+                                    is_variadic = true;
+                                    break;
+                                }
+                                if matches!(self.current, Token::Register | Token::Auto) {
                                     self.advance()?;
                                 }
-                            }
-                            if self.current == Token::LBracket {
-                                self.advance()?;
-                                if self.current != Token::RBracket {
-                                    self.parse_expr()?;
+                                let pty = self.parse_type()?;
+                                let pty = self.parse_pointer_type(pty);
+                                self.skip_qualifiers_and_attrs()?;
+                                if let Token::Ident(n) = &self.current {
+                                    if !self.typedef_names.contains(n) {
+                                        self.advance()?;
+                                    }
                                 }
-                                self.expect(&Token::RBracket)?;
-                            }
-                            params.push(pty);
-                            if self.current == Token::Comma {
-                                self.advance()?;
-                            } else {
-                                break;
+                                if self.current == Token::LBracket {
+                                    self.advance()?;
+                                    if self.current != Token::RBracket {
+                                        self.parse_expr()?;
+                                    }
+                                    self.expect(&Token::RBracket)?;
+                                }
+                                params.push(pty);
+                                if self.current == Token::Comma {
+                                    self.advance()?;
+                                } else {
+                                    break;
+                                }
                             }
                         }
+                        self.expect(&Token::RParen)?;
+                        if is_variadic {
+                            self.pending_block_extern_variadic.insert(name.clone());
+                            self.pending_block_extern_variadic_named
+                                .insert(name.clone(), params.len());
+                        }
+                        self.pending_block_extern_decls.push(GlobalDecl {
+                            name,
+                            ty: ret_ty,
+                            init: None,
+                            is_static: false,
+                            is_extern: true,
+                        });
+                    } else {
+                        let (decl_ty, _) = self.parse_array_dimensions(ret_ty)?;
+                        self.pending_block_extern_decls.push(GlobalDecl {
+                            name,
+                            ty: decl_ty,
+                            init: None,
+                            is_static: false,
+                            is_extern: true,
+                        });
                     }
-                    self.expect(&Token::RParen)?;
-                    if is_variadic {
-                        self.pending_block_extern_variadic.insert(name.clone());
-                        self.pending_block_extern_variadic_named
-                            .insert(name.clone(), params.len());
+                    if self.current != Token::Comma {
+                        break;
                     }
-                    self.pending_block_extern_decls.push(GlobalDecl {
-                        name,
-                        ty: ret_ty,
-                        init: None,
-                        is_static: false,
-                        is_extern: true,
-                    });
-                } else {
-                    let (decl_ty, _) = self.parse_array_dimensions(ret_ty)?;
-                    self.pending_block_extern_decls.push(GlobalDecl {
-                        name,
-                        ty: decl_ty,
-                        init: None,
-                        is_static: false,
-                        is_extern: true,
-                    });
+                    self.advance()?;
                 }
                 self.expect(&Token::Semicolon)?;
                 Ok(Stmt::Block(Vec::new()))
@@ -3740,6 +3748,18 @@ mod tests {
             }
             other => panic!("expected for, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_block_extern_declarator_list() {
+        let src = "int g(void) { extern int a, *b, f(void); return a + *b + f(); }";
+        let unit = parse(src).unwrap();
+        let find = |n: &str| unit.globals.iter().find(|g| g.name == n);
+        for n in ["a", "b", "f"] {
+            assert!(find(n).is_some_and(|g| g.is_extern), "{n} not declared extern: {:?}", unit.globals);
+        }
+        assert!(matches!(find("b").unwrap().ty, Type::Pointer(_)), "b is {:?}", find("b").unwrap().ty);
+        assert!(!matches!(find("a").unwrap().ty, Type::Pointer(_)), "a is {:?}", find("a").unwrap().ty);
     }
 
     #[test]
