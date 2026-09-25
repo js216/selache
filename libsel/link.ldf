@@ -18,6 +18,7 @@ MEMORY
    mem_l1_block0 { TYPE(BW RAM) START(0x002403f0) END(0x0026ffff) WIDTH(8)  }
    mem_l1_block1 { TYPE(BW RAM) START(0x002c0000) END(0x002ebfff) WIDTH(8)  }
    mem_l1_block2 { TYPE(BW RAM) START(0x00300000) END(0x0031ffff) WIDTH(8)  }
+   mem_l1_block3 { TYPE(BW RAM) START(0x00380000) END(0x0039ffff) WIDTH(8)  }
    mem_l2        { TYPE(BW RAM) START(0x20000000) END(0x200f9fff) WIDTH(8)  }
 }
 
@@ -130,5 +131,21 @@ PROCESSOR p0
                                   seg_pmco_udiv32 seg_pmco_umod32
                                   seg_pmco_fdiv) )
       } > mem_l1_block2
+
+      // Buffers a DMA engine or the FIR accelerator streams through, in
+      // L1 where they reach it at twice the rate L2 allows; they see it at
+      // 0x28000000 plus the core's address (datasheet Table 4).  Not
+      // cleared: whatever is placed here is written before it is read.
+      block2_bss NO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_l1_block2_bss) )
+      } > mem_l1_block2
+
+      block3_bss NO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_l1_block3_bss) )
+      } > mem_l1_block3
    }
 }
