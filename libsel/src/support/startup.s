@@ -14,6 +14,7 @@
 #define BIT_MODE1_NESTM  0x00000800
 #define BIT_MODE1_RND32  0x00010000
 #define BIT_MODE1_CBUFEN 0x01000000
+#define BIT_MODE2_CADIS  0x00000010
 
 // ============================================================
 // Interrupt Vector Table (PRM chapter 17, Table 17-3)
@@ -114,6 +115,17 @@ start:
       BIT SET MODE1 (BIT_MODE1_CBUFEN | BIT_MODE1_RND32 | BIT_MODE1_NESTM);
       NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP;
       NOP; NOP; NOP;
+
+      // The instruction-conflict cache, which supplies the instruction
+      // whose fetch an access to data over the PM bus displaces: the boot
+      // ROM leaves it disabled (MODE2.CADIS), and every instruction that
+      // reads data over the PM bus then takes an extra cycle.  Invalidated
+      // and enabled as the CCES runtime does (set_c.asm); no PM data
+      // access may follow a cache enable directly (PRM, Cache Restrictions).
+      BIT SET MODE2 BIT_MODE2_CADIS;
+      FLUSH CACHE;
+      BIT CLR MODE2 BIT_MODE2_CADIS;
+      NOP;
 
       // argc = 0, argv = NULL for main().
       R4 = 0;
