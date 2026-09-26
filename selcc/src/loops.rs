@@ -1050,10 +1050,10 @@ fn trace_walk(
                 w.dropped.push(i);
             }
             IrOp::Load(_, a, k) if reads == [*a] && *a != 0 && !writes_alias => {
-                w.accesses.push((i, at[a].plus(Offset { bytes: 4 * *k as i64, steps: 0 })));
+                w.accesses.push((i, at[a].plus(Offset { bytes: *k as i64, steps: 0 })));
             }
             IrOp::Store(v, a, k) if reads == [*a] && *a != 0 && *v != *a => {
-                w.accesses.push((i, at[a].plus(Offset { bytes: 4 * *k as i64, steps: 0 })));
+                w.accesses.push((i, at[a].plus(Offset { bytes: *k as i64, steps: 0 })));
             }
             _ => {
                 if !reads.is_empty() || writes_alias {
@@ -1636,6 +1636,33 @@ mod tests {
             IrOp::Ret(None),
         ];
         assert_eq!(forward_copies(&pair), pair);
+    }
+
+    /// A load's offset counts bytes: `p[0]` and `p[1]` of an int walk,
+    /// stepped by two, are the next word each time.
+    #[test]
+    fn a_walk_reads_offsets_in_bytes() {
+        let ops = vec![
+            IrOp::LoadImm(13, 8),
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::Load(10, 1, 0),
+            IrOp::Load(11, 1, 4),
+            IrOp::Add(12, 10, 11),
+            IrOp::StoreGlobal(12, "g".into()),
+            IrOp::Add(14, 1, 13),
+            IrOp::Copy(1, 14),
+            IrOp::Label(9),
+            IrOp::Ret(None),
+        ];
+        let out = dag_walks(&ops);
+        let loads: Vec<_> = out
+            .iter()
+            .filter_map(|op| match op {
+                IrOp::Dag(crate::ir::DagOp::Load { m, off, .. }) => Some((*m, *off)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(loads, vec![(Some(6), 0), (Some(6), 0)], "{out:?}");
     }
 
     #[test]
