@@ -168,6 +168,8 @@ pub struct Machine<'p> {
     pub watch: Option<Box<dyn FnMut(u32, u64) + 'p>>,
     /// Report every store to this address on stderr.
     pub watch_store: Option<u32>,
+    /// Report every store on stderr.
+    pub log_stores: bool,
 }
 
 /// The value unwritten memory reads as.  Not zero, so a program that
@@ -217,6 +219,7 @@ impl<'p> Machine<'p> {
             trace: false,
             watch: None,
             watch_store: None,
+            log_stores: false,
         };
         for img in &prog.data {
             for (k, &b) in img.bytes.iter().enumerate() {
@@ -286,6 +289,9 @@ impl<'p> Machine<'p> {
     }
 
     pub fn write32(&mut self, a: u32, v: u32) -> Result<(), String> {
+        if self.log_stores {
+            eprintln!("store {a:08x} {v:08x} pc {:x}", self.pc);
+        }
         if let Some(w) = self.watch_store {
             if a <= w + 3 && w <= a + 3 {
                 eprintln!("store 0x{v:08x} to 0x{a:08x} by instruction {}", self.instret);
@@ -833,7 +839,24 @@ impl<'p> Machine<'p> {
                     _ => 0,
                 };
                 let x = self.rf(rx) as i32 as f64 * 2f64.powi(scale.clamp(-400, 400));
-                self.set_float(rn, x, false, 31);
+                // The PRM says FLOAT rounds to a 40-bit boundary.  The
+                // part does not: measured 2026-09-11 (xtest known_bugs,
+                // int_to_float_rounding), `(float)2147483647` comes back
+                // 0x4EFFFFFF and an `RND` after it changes nothing, so
+                // the value is already truncated to 32 bits.
+                let (r, fl) = fp::from_f64(x, 23, true);
+                self.set_r40(rn, r);
+                self.astat.az = fl.zero;
+                self.astat.an = r >> 39 != 0;
+                self.astat.av = false;
+                self.astat.ai = false;
+                self.astat.ac = false;
+                self.astat.as_ = false;
+                self.astat.af = true;
+                self.producers[(rn & 15) as usize] = Producer {
+                    at: self.instret,
+                    fp_compute: true,
+                };
             }
             Copysign { rn, rx, ry } => {
                 let x = fx(self, rx).abs();
@@ -2107,6 +2130,15 @@ mod tests {
         ]);
         assert_eq!((m.rf(0), m.rf(5)), (2, 7));
         assert!(m.loops.is_empty());
+    }
+
+    /// FLOAT truncates to 32 bits on the part (xtest known_bugs,
+    /// int_to_float_rounding: 0x4EFFFFFF for 2147483647).
+    #[test]
+    fn float_truncates_as_the_part_does() {
+        let m = run(&["R1 = 0x7FFFFFFF", "F0 = FLOAT R1"]);
+        assert_eq!(m.rf(0), 0x4EFF_FFFF);
+        assert_eq!(m.r[0] & 0xFF, 0);
     }
 
     #[test]
