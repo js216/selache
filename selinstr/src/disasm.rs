@@ -1401,10 +1401,16 @@ fn decode_type11b(word: u64) -> String {
 // Type 12a: LCNTR = imm16, DO addr UNTIL LCE
 // ---------------------------------------------------------------------------
 
+/// Type 12's bit 23 picks an F1-active loop, written `(F)` after the
+/// termination; the address is the 23 bits below it.
+fn do_mode(word: u64) -> (u32, &'static str) {
+    (bits(word, 22, 0), if bits(word, 23, 23) != 0 { " (F)" } else { "" })
+}
+
 fn decode_type12a(word: u64) -> String {
     let imm16 = bits(word, 39, 24);
-    let addr24 = bits(word, 23, 0);
-    format!("LCNTR = 0x{imm16:X} , DO (PC,0x{addr24:X})UNTIL LCE")
+    let (addr, f) = do_mode(word);
+    format!("LCNTR = 0x{imm16:X} , DO (PC,0x{addr:X})UNTIL LCE{f}")
 }
 
 // ---------------------------------------------------------------------------
@@ -1413,9 +1419,9 @@ fn decode_type12a(word: u64) -> String {
 
 fn decode_type12b(word: u64) -> String {
     let ureg_field = bits(word, 39, 32);
-    let addr24 = bits(word, 23, 0);
+    let (addr, f) = do_mode(word);
     format!(
-        "LCNTR = {}, DO 0x{addr24:06X} UNTIL LCE",
+        "LCNTR = {}, DO 0x{addr:06X} UNTIL LCE{f}",
         ureg_name(ureg_field)
     )
 }
@@ -1959,6 +1965,15 @@ mod tests {
         // LCNTR = R5 (ureg code 0x05), DO 0x003000 UNTIL LCE
         let word: u64 = (0x0Du64 << 40) | (0x05u64 << 32) | 0x003000;
         assert_eq!(dis(word), "LCNTR = R5, DO 0x003000 UNTIL LCE");
+    }
+
+    /// Bit 23 is the F1-active mode, not part of the address.
+    #[test]
+    fn type12_f1_active_mode() {
+        let word: u64 = (0x0D << 40) | (0x0B << 32) | (1 << 23) | 0x1E;
+        assert_eq!(dis(word), "LCNTR = R11, DO 0x00001E UNTIL LCE (F)");
+        let word: u64 = (0x0C << 40) | (5 << 24) | (1 << 23) | 3;
+        assert_eq!(dis(word), "LCNTR = 0x5 , DO (PC,0x3)UNTIL LCE (F)");
     }
 
     #[test]

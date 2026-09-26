@@ -1732,7 +1732,13 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
         addr_str = do_part[..until_pos].trim().to_string();
     }
 
-    let (end_pc, label_ref) = parse_address_or_label(addr_str.trim(), line)?;
+    let (mut end_pc, label_ref) = parse_address_or_label(addr_str.trim(), line)?;
+
+    // `(F)` after the termination is an F1-active loop (Type 12 bit 23);
+    // for a loop that names its end label the assembler chooses.
+    if do_part.trim_end().ends_with("(F)") && label_ref.is_none() {
+        end_pc |= 1 << 23;
+    }
 
     // Counter is either a number or a register name
     let counter_str = counter_str.trim();
