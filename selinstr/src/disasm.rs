@@ -734,8 +734,10 @@ fn decode_type3(word: u64) -> String {
     // VISA 48-bit Type 3: compute + ureg<->DM/PM with DAG register modify
     // Matches 32-bit Type 3b field layout in p1:
     //   bits[44:41] = i_addr (4-bit I register index, I0-I15)
-    //   bit[40]     = 1 (fixed)
-    //   bits[39:38] = m_offset (M register = m_offset + 4)
+    //   bits[40:38] = M register (M0-M7): bit 40 is its top bit, set for
+    //                 M4-M7, not a fixed bit; reading only 39:38 plus 4
+    //                 made M0-M3 print as M4-M7, and selcc, which prints
+    //                 its code through this, then assembled them so
     //   bits[37:33] = cond (31 = TRUE)
     //   bit[31]     = direction (0=read, 1=write)
     //   bits[29:23] = ureg code (7 bits)
@@ -746,13 +748,12 @@ fn decode_type3(word: u64) -> String {
     } else {
         bits(word, 44, 41) // 4-bit I0-I15 when bit44=0
     };
-    let m_offset = bits(word, 39, 38);
+    let m_reg = bits(word, 40, 38);
     let cond = bits(word, 37, 33);
     let d = bit(word, 31);
     let ureg_code = bits(word, 29, 23);
     let compute = bits(word, 22, 0);
 
-    let m_reg = m_offset + 4;
     let ur = ureg_name(ureg_code);
 
     // Operand order: bit44=1 (DAG1) uses (I,M), bit44=0 (DAG2) uses (M,I)

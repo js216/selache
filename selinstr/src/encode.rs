@@ -2626,6 +2626,26 @@ mod tests {
 
     // -- Type 4: Compute + LoadStore --
 
+    /// A data move through a DAG register names any of M0-M7 and reads
+    /// back as encoded: the decoder took bit 40 for a fixed bit and made
+    /// M0-M3 into M4-M7.
+    #[test]
+    fn roundtrip_dag_move_every_m() {
+        for m in 0u8..8 {
+            let text = roundtrip(&Instruction::UregDagMove {
+                pm: false,
+                write: false,
+                ureg: 3,
+                i_reg: 2,
+                m_reg: m,
+                cond: 31,
+                compute: None,
+                post_modify: true,
+            });
+            assert_eq!(text, format!("R3=DM (I2,M{m})"));
+        }
+    }
+
     #[test]
     fn roundtrip_dm_load_imm_offset() {
         let text = roundtrip(&Instruction::ComputeLoadStore {
