@@ -12,6 +12,7 @@ members = [
     "selinit",
     "selmem",
     "selpatch",
+    "selsim",
     "selsyms",
 ]
 resolver = "2"

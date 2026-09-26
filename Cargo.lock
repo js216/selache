@@ -87,6 +87,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "selsim"
+version = "0.1.0"
+dependencies = [
+ "selas",
+ "selelf",
+ "selinstr",
+]
+
+[[package]]
 name = "selsyms"
 version = "0.1.0"
 dependencies = [
