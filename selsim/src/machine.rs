@@ -117,6 +117,9 @@ struct HwLoop {
     /// Frame pointer when the DO ran: leaving that function with the
     /// loop still on the stack is a fault.
     frame: u32,
+    /// Terminates with no pipeline flush: an F1-active loop whose
+    /// unrolled length reaches eleven instructions.
+    no_flush: bool,
 }
 
 /// Where each register was last written, for the stall model.
@@ -1399,7 +1402,9 @@ impl<'p> Machine<'p> {
                     }
                     self.pcstk.pop();
                     // E2-active termination flushes the pipeline.
-                    self.cycles += 11;
+                    if !lp.no_flush {
+                        self.cycles += 11;
+                    }
                 } else {
                     self.pc = lp.start;
                 }
@@ -1544,8 +1549,18 @@ impl<'p> Machine<'p> {
                     LoopCounter::Immediate(c) => c as u32,
                     LoopCounter::Ureg(u) => self.ureg(u as u32)?,
                 };
-                let end = (pc as i64 + sext24(end_pc) as i64) as u32;
+                // Bit 23 is the F1-active mode; the offset is below it.
+                let f1 = end_pc & (1 << 23) != 0;
+                let rel = ((end_pc << 9) as i32) >> 9;
+                let end = (pc as i64 + rel as i64) as u32;
                 self.push_loop(next, end, 15, Some(count))?;
+                let body = self.body_len(next, end);
+                if let Some(lp) = self.loops.last_mut() {
+                    // Programming Reference, Loop Categorization: a loop
+                    // whose unrolled length is under eleven instructions
+                    // runs E2-active whatever the opcode says.
+                    lp.no_flush = f1 && (body as u64) * (count as u64) >= 11;
+                }
             }
             DoUntil { addr, term } => {
                 let end = (pc as i64 + sext24(addr) as i64) as u32;
@@ -1810,8 +1825,20 @@ impl<'p> Machine<'p> {
             end,
             term,
             frame: self.i[6],
+            no_flush: false,
         });
         Ok(())
+    }
+
+    /// Instructions from `start` through `end`.
+    fn body_len(&self, start: u32, end: u32) -> u32 {
+        let mut n = 0;
+        let mut a = start;
+        while a <= end {
+            n += 1;
+            a += self.prog.code.get(&a).map_or(1, |d| d.len);
+        }
+        n
     }
 
     /// Run until the program halts, faults, or `budget` instructions
