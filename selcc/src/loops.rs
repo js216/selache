@@ -1327,11 +1327,44 @@ fn defined_in_body(ops: &[IrOp], lo: usize, hi: usize, v: VReg) -> bool {
     (lo..hi).any(|i| dest_vregs(&ops[i]).contains(&v))
 }
 
+/// Move loop-invariant pure operations out of hardware loops, to just
+/// before the DO.
+pub fn hoist_from_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
+    each_hardware_loop(ops, &mut |ops, h, e, _| {
+        if h > 0 && flags_live_out(ops)[h - 1] {
+            return None;
+        }
+        let defs = def_counts(ops);
+        let defined_in: HashSet<VReg> = (h + 1..e).flat_map(|i| dest_vregs(&ops[i])).collect();
+        let mut hoisted: HashSet<VReg> = HashSet::new();
+        let mut moved: Vec<usize> = Vec::new();
+        for i in h + 1..e {
+            let op = &ops[i];
+            let ds = dest_vregs(op);
+            if !is_pure(op) || ds.len() != 1 || defs.get(&ds[0]) != Some(&1) {
+                continue;
+            }
+            if source_vregs(op).iter().all(|v| !defined_in.contains(v) || hoisted.contains(v)) {
+                hoisted.insert(ds[0]);
+                moved.push(i);
+            }
+        }
+        if moved.is_empty() {
+            return None;
+        }
+        let mut out = ops[..h].to_vec();
+        out.extend(moved.iter().map(|&i| ops[i].clone()));
+        out.push(ops[h].clone());
+        out.extend((h + 1..ops.len()).filter(|i| !moved.contains(i)).map(|i| ops[i].clone()));
+        Some(out)
+    })
+}
+
 /// Order the straight bodies of hardware loops so that a float result is
 /// not read by the very next instruction, which stalls a cycle
 /// (Programming Reference, table 4-36).  List scheduling on the
-/// dependences: registers read and written, memory in program order
-/// around every store, a DAG register's accesses in their order.
+/// dependences: registers read and written, memory accesses in program
+/// order, a DAG register's accesses in their order.
 pub fn schedule_loops(ops: &[IrOp]) -> Vec<IrOp> {
     each_hardware_loop(ops, &mut |ops, h, e, _| schedule_body(ops, h + 1, e))
 }

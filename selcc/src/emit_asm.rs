@@ -4787,6 +4787,7 @@ fn emit_function_instrs(
     } else {
         ir
     };
+    let ir = if run("hoist_invariants") && graph { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
     let ir = if run("index_walks") && graph {
         crate::loops::remove_dead(&crate::loops::index_walks(&ir))
     } else {

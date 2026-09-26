@@ -20955,8 +20955,9 @@ mod tests {
             &Default::default(),
         )
         .expect("compile volatile array");
+        // Through I4, or walked in a DAG register by a hardware loop.
         assert!(
-            asm.contains("DM (I4,M5)"),
+            asm.contains("=DM (I"),
             "volatile array reads must not be folded:\n{asm}"
         );
     }
