@@ -324,3 +324,95 @@ fn bitfields_and_address_taken_loop_locals() {
         int main(void) { f(); return (sink == -44) + 2 * g() + 4 * (h() == 3); }";
     assert_eq!(exec(src), 7);
 }
+
+/// The DAG registers a function's code writes, other than the ones the
+/// compiler keeps for itself, each restored before it returns.
+fn dag_regs_restored(asm: &str) {
+    for line in asm.lines() {
+        let l = line.trim();
+        let Some((dst, _)) = l.split_once('=') else { continue };
+        let dst = dst.trim();
+        let kept = ["I4", "I6", "I7", "I12", "M5", "M6", "M7", "M13", "M14", "M15"];
+        let dag = dst.len() >= 2
+            && matches!(&dst[..1], "I" | "M" | "B")
+            && dst[1..].chars().all(|c| c.is_ascii_digit());
+        if dag && !kept.contains(&dst) {
+            assert!(
+                asm.contains(&format!("{dst}=DM (")),
+                "{dst} is written and never restored:\n{asm}"
+            );
+        }
+    }
+}
+
+/// Word pointers stepped through a counted loop: several accesses a
+/// pointer, offsets, strides constant and variable, a pointer read after
+/// the loop.  In graph mode they are walked in DAG registers.
+#[test]
+fn pointer_walks() {
+    let src = "int a[40], b[40];
+               static int *copy(int *d, const int *s, unsigned n)
+               { for (unsigned k = 0; k < n; k++) *d++ = *s++; return d; }
+               static int pairs(const int *p, int n)
+               { int t = 0; for (int k = 0; k < n; k++) { t += p[0] * 3 + p[1]; p += 2; } return t; }
+               static int stride(const int *p, int step, int n)
+               { int t = 0; for (int k = 0; k < n; k++) { t = t * 7 + *p; p += step; } return t; }
+               static void back(int *d, const int *s, int n)
+               { d += n; for (int k = 0; k < n; k++) { --d; *d = *s + d[1] * 0; s += 3; } }
+               static int *fill(int *p, int n) { for (int k = 0; k < n; k++) *p++ = k; return p; }
+               int main(void) {
+                 for (int k = 0; k < 40; k++) { a[k] = k * k - 5; b[k] = 0; }
+                 int *e = copy(b, a, 12);
+                 int r = (e - b == 12) && b[11] == 116 && b[12] == 0;
+                 r = r * 2 + (pairs(a, 6) == 3 * (-5 - 1 + 11 + 31 + 59 + 95) + (-4 + 4 + 20 + 44 + 76 + 116));
+                 int want = 0; for (int k = 0; k < 8; k++) want = want * 7 + a[5 * k];
+                 r = r * 2 + (stride(a, 5, 8) == want);
+                 back(b, a, 5);
+                 r = r * 2 + (b[4] == a[0] && b[0] == a[12]);
+                 r = r * 2 + (fill(b, 0) == b && fill(b, 3) == b + 3 && b[2] == 2 && b[3] == a[3]);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0x1F, "{}", run.asm);
+    if graph() {
+        assert!(run.asm.contains("(I0,M6)") || run.asm.contains("(I0,M"), "no DAG walk:\n{}", run.asm);
+        dag_regs_restored(&run.asm);
+    }
+}
+
+/// `__builtin_circptr` moves a pointer round a ring, computed inline or,
+/// in a counted loop, by circular buffering; either way the L register is
+/// zero again after the loop, so a later plain walk is not wrapped.
+#[test]
+fn circular_pointers() {
+    let src = "#include <stdint.h>
+               float ring[8], out[32];
+               int ints[5] = {1, 2, 3, 4, 5};
+               static void turn(float *d, const float *x, unsigned step, unsigned n)
+               { for (unsigned r = 0; r < n; r++) { const float v = *x;
+                   x = __builtin_circptr(x, step * 4U, ring, 8U * 4U); *d++ = v * 2.0F; } }
+               static int back(const int *x, const int *base, int n)
+               { int t = 0; for (int r = 0; r < n; r++) { t = t * 3 + *x;
+                   x = __builtin_circptr(x, -4, base, 20); } return t; }
+               static int stepped(const int *x, int step, int n)
+               { int t = 0; for (int r = 0; r < n; r++) { t += *x; x = __builtin_circptr(x, step * 4, ints, 20); } return t; }
+               static float sum(const float *p, int n)
+               { float t = 0.0F; for (int k = 0; k < n; k++) t += *p++; return t; }
+               int main(void) {
+                 for (int k = 0; k < 8; k++) ring[k] = (float)k;
+                 turn(out, &ring[6], 3, 10);
+                 int r = 1;
+                 for (int k = 0; k < 10; k++) r = r && out[k] == 2.0F * (float)((6 + 3 * k) % 8);
+                 int want = 0; for (int k = 0; k < 7; k++) want = want * 3 + ints[(7 - k) % 5];
+                 r = r * 2 + (back(&ints[2], ints, 7) == want);
+                 r = r * 2 + (sum(out, 20) == 2.0F * (6+1+4+7+2+5+0+3+6+1));
+                 r = r * 2 + (stepped(ints, 3, 6) == 1 + 4 + 2 + 5 + 3 + 1);
+                 const float *q = __builtin_circptr(&ring[7], 4, ring, 32);
+                 r = r * 2 + (q == ring);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0x1F, "{}", run.asm);
+    if graph() {
+        assert!(run.asm.contains("L0 = 0x0") || run.asm.contains("L0=0x0") || run.asm.contains("L0 ="), "no circular walk:\n{}", run.asm);
+        dag_regs_restored(&run.asm);
+    }
+}

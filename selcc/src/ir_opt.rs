@@ -2107,6 +2107,7 @@ pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
             | IrOp::Label(_)
             | IrOp::Nop
             | IrOp::KeepAlive(_)
+            | IrOp::Dag(_)
     )
 }
 
@@ -3283,6 +3284,45 @@ pub(crate) fn fresh_vreg(ops: &[IrOp]) -> VReg {
         + 1
 }
 
+/// Compute each `__builtin_circptr` no DAG took (`lower::CIRCPTR`) inline:
+/// the moved pointer, less the length when it ran past the end, plus the
+/// length when it ran below the base -- the DAG's wraparound
+/// (Programming Reference, Wraparound Addressing).
+pub fn expand_circptr(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut next = fresh_vreg(ops);
+    let mut fresh = || {
+        next += 1;
+        next - 1
+    };
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let IrOp::Call(dst, name, args) = op else {
+            out.push(op.clone());
+            continue;
+        };
+        if name != crate::lower::CIRCPTR {
+            out.push(op.clone());
+            continue;
+        }
+        let [p, incr, base, len] = args[..] else {
+            unreachable!("lowering checks {} has four arguments", crate::lower::CIRCPTR)
+        };
+        let (t, end, less, more) = (fresh(), fresh(), fresh(), fresh());
+        out.extend([
+            IrOp::Add(t, p, incr),
+            IrOp::Add(end, base, len),
+            IrOp::Sub(less, t, len),
+            IrOp::UCmp(t, end),
+            IrOp::CondMove(t, less, Cond::Ge),
+            IrOp::Add(more, t, len),
+            IrOp::UCmp(t, base),
+            IrOp::CondMove(t, more, Cond::Lt),
+            IrOp::Copy(*dst, t),
+        ]);
+    }
+    out
+}
+
 /// Information about a detected for-loop suitable for hardware loop conversion.
 struct LoopInfo {
     /// Index of the Store that initializes the counter to 0.
@@ -3893,6 +3933,7 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
 /// Return the destination vregs of an op.
 pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
+        IrOp::Dag(d) => d.dests(),
         IrOp::KeepAlive(_) => Vec::new(),
         IrOp::AsmOut(d, _) => vec![*d],
         IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
@@ -3985,6 +4026,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
 /// Return all vregs used as source operands.
 pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
+        IrOp::Dag(d) => d.sources(),
         IrOp::KeepAlive(v) => vec![*v],
         IrOp::BitFieldExtract { src, .. } => vec![*src],
         // The deposit ORs into `base`, so it reads it as well.
@@ -4113,7 +4155,7 @@ fn has_side_effects(op: &IrOp) -> bool {
             // Each output's copy has to run: the allocator holds its
             // register until it does.
             | IrOp::AsmOut(..)
-    )
+    ) || matches!(op, IrOp::Dag(d) if !matches!(d, crate::ir::DagOp::Get { .. }))
 }
 
 // ---------------------------------------------------------------------------

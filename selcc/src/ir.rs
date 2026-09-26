@@ -318,6 +318,73 @@ pub enum IrOp {
     SExtToLongLong(VReg, VReg),
     /// Truncate a 64-bit value to 32 bits: dst = src_lo
     LongLongToInt(VReg, VReg),
+    /// A pointer walked in a DAG register through a hardware loop; see
+    /// `loops::dag_walks`.
+    Dag(DagOp),
+}
+
+/// The operations of a DAG walk (`loops::dag_walks`): a pointer held in
+/// the DAG1 index register `Ii` for the length of a hardware loop, its
+/// strides in M registers.  Offsets and M values count 32-bit words, which
+/// the DAG scales to bytes in byte space (Programming Reference, Enhanced
+/// Modify Instruction for Address Scaling).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DagOp {
+    /// `Ii = addr`; with `circ = (base, len)` first `Bi = base` and
+    /// `Li = len`, `len` in words.
+    Init { i: u8, addr: VReg, circ: Option<(VReg, VReg)> },
+    /// `Mm = value`, in words.
+    SetM { m: u8, value: VReg },
+    /// `dst = DM(Ii, Mm)` with `m`, else `dst = DM(off, Ii)`.
+    Load { dst: VReg, i: u8, m: Option<u8>, off: i32 },
+    /// `DM(Ii, Mm) = src` with `m`, else `DM(off, Ii) = src`.
+    Store { src: VReg, i: u8, m: Option<u8>, off: i32 },
+    /// `MODIFY(Ii, Mm)` with `m`, else `MODIFY(Ii, words)`.
+    Modify { i: u8, m: Option<u8>, words: i32 },
+    /// `dst = Ii`.
+    Get { dst: VReg, i: u8 },
+    /// `Li = 0`: the walk was circular and is done.
+    End { i: u8 },
+}
+
+impl DagOp {
+    pub fn dests(&self) -> Vec<VReg> {
+        match self {
+            DagOp::Load { dst, .. } | DagOp::Get { dst, .. } => vec![*dst],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn sources(&self) -> Vec<VReg> {
+        match self {
+            DagOp::Init { addr, circ, .. } => {
+                let mut v = vec![*addr];
+                if let Some((b, l)) = circ {
+                    v.extend([*b, *l]);
+                }
+                v
+            }
+            DagOp::SetM { value, .. } => vec![*value],
+            DagOp::Store { src, .. } => vec![*src],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The same operation with every vreg passed through `f`.
+    pub fn map(&self, f: &mut dyn FnMut(VReg) -> VReg) -> DagOp {
+        match self.clone() {
+            DagOp::Init { i, addr, circ } => DagOp::Init {
+                i,
+                addr: f(addr),
+                circ: circ.map(|(b, l)| (f(b), f(l))),
+            },
+            DagOp::SetM { m, value } => DagOp::SetM { m, value: f(value) },
+            DagOp::Load { dst, i, m, off } => DagOp::Load { dst: f(dst), i, m, off },
+            DagOp::Store { src, i, m, off } => DagOp::Store { src: f(src), i, m, off },
+            DagOp::Get { dst, i } => DagOp::Get { dst: f(dst), i },
+            other => other,
+        }
+    }
 }
 
 /// Compress the live virtual-register set in `ir` into the tag-bit-safe
@@ -493,6 +560,11 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             | IrOp::HardwareLoop { .. }
             | IrOp::Nop => {}
             IrOp::HardwareLoopReg { count, .. } => record_used(*count, &mut used),
+            IrOp::Dag(d) => {
+                for v in d.dests().into_iter().chain(d.sources()) {
+                    record_used(v, &mut used);
+                }
+            }
 
             // ---- 64-bit ops: lo halves are pair anchors. -------
             IrOp::LoadImm64(lo, _) => record_anchor(*lo, &mut anchors, &mut used),
@@ -818,6 +890,7 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::FrameAddr(d, off) => IrOp::FrameAddr(apply(*d), *off),
         IrOp::LoadStackArg(d, k) => IrOp::LoadStackArg(apply(*d), *k),
         IrOp::StackArgAddr(d, k) => IrOp::StackArgAddr(apply(*d), *k),
+        IrOp::Dag(d) => IrOp::Dag(d.map(&mut |v| apply(v))),
         IrOp::LoadImm64(d, x) => IrOp::LoadImm64(apply(*d), *x),
         IrOp::Copy64(a, b) => IrOp::Copy64(apply(*a), apply(*b)),
         IrOp::Add64(a, b, c) => IrOp::Add64(apply(*a), apply(*b), apply(*c)),

@@ -4573,12 +4573,13 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 16] = [
+const IR_PASS_NAMES: [&str; 17] = [
     "canonicalize_frame_indirect_accesses",
     "constant_fold",
     "counted_loops",
     "cse_constant_loads",
     "cse_pure_computations",
+    "dag_walks",
     "dead_code_eliminate",
     "detect_hardware_loops",
     "elide_noop_hardware_loops",
@@ -4762,11 +4763,14 @@ fn emit_function_instrs(
     } else {
         ir
     };
+    let ir = if run("dag_walks") && graph { crate::loops::dag_walks(&ir) } else { ir };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
     let ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
     let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+    // Not an optimisation: no instruction computes it.
+    let ir = ir_opt::expand_circptr(&ir);
 
     // Compress the live vreg set below bit 7 before instruction selection
     // truncates `VReg` (u32) to `u8`.  The ureg fields in `MachInstr`
@@ -4824,7 +4828,8 @@ fn emit_function_instrs(
         }
     }
 
-    let used_callee_saved = callee_saved_used(&allocated);
+    let mut used_callee_saved = callee_saved_used(&allocated);
+    used_callee_saved.extend(dag_regs_used(&allocated));
     let num_saved = used_callee_saved.len() as i8;
 
     let local_slots_pre = count_local_slots(&allocated);
@@ -5416,6 +5421,17 @@ fn build_prologue(
     }
     for (i, &reg) in callee_saved.iter().enumerate() {
         let slot_offset = -(i as i8) - 1 - (FRAME_SKIP as i8);
+        let dreg = if reg >= 0x10 {
+            // A DAG1 register cannot be stored through I6, in the same
+            // DAG, so it goes by way of R0, which holds nothing on entry.
+            instrs.push(MachInstr {
+                instr: Instruction::URegMove { dest: 0, src: reg },
+                reloc: None,
+            });
+            0
+        } else {
+            reg
+        };
         instrs.push(MachInstr {
             instr: Instruction::ComputeLoadStore {
                 compute: None,
@@ -5424,7 +5440,7 @@ fn build_prologue(
                     write: true,
                     i_reg: target::FRAME_PTR,
                 },
-                dreg: reg,
+                dreg,
                 offset: slot_offset,
                 cond: target::COND_TRUE,
             },
@@ -5432,6 +5448,32 @@ fn build_prologue(
         });
     }
     instrs
+}
+
+/// The DAG registers a DAG walk (`loops::dag_walks`) sets, which the
+/// function keeps for its caller: B before I, since loading a B register
+/// loads its I register too.  The L registers go back to zero after each
+/// walk instead.
+fn dag_regs_used(instrs: &[MachInstr]) -> Vec<u32> {
+    let mut used: Vec<u32> = instrs
+        .iter()
+        .filter_map(|mi| match mi.instr {
+            Instruction::URegMove { dest, .. } if matches!(dest & 0x70, 0x10 | 0x20 | 0x40) => {
+                let r = dest & 0x7F;
+                let n = r & 0xF;
+                let scratch = match r & 0x70 {
+                    0x10 => [target::SCRATCH_I, target::FRAME_PTR, target::STACK_PTR, 12].contains(&(n as u8)),
+                    // M5-M7 and M13-M15 hold 0, 1, -1.
+                    _ => matches!(n, 5..=7 | 13..=15) && r & 0x70 == 0x20,
+                };
+                (!scratch).then_some(r)
+            }
+            _ => None,
+        })
+        .collect();
+    used.sort_by_key(|r| (std::cmp::Reverse(r & 0x70 == 0x40), *r));
+    used.dedup();
+    used
 }
 
 fn build_epilogue(
@@ -5445,8 +5487,28 @@ fn build_epilogue(
         return Vec::new();
     }
     let mut instrs = Vec::new();
+    // In the order saved, B before I; a load through I6 may name a
+    // register of its own DAG, a store may not.
+    for (i, &reg) in callee_saved.iter().enumerate() {
+        if reg >= 0x10 {
+            instrs.push(MachInstr {
+                instr: Instruction::UregMemAccess {
+                    pm: false,
+                    i_reg: target::FRAME_PTR,
+                    write: false,
+                    lw: false,
+                    ureg: reg,
+                    offset: -(i as i32) - 1 - FRAME_SKIP,
+                },
+                reloc: None,
+            });
+        }
+    }
     for (i, &reg) in callee_saved.iter().enumerate().rev() {
         let slot_offset = -(i as i8) - 1 - (FRAME_SKIP as i8);
+        if reg >= 0x10 {
+            continue;
+        }
         instrs.push(MachInstr {
             instr: Instruction::ComputeLoadStore {
                 compute: None,

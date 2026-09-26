@@ -457,6 +457,15 @@ impl TypeCtx for LowerCtx {
     }
 }
 
+/// `__builtin_circptr(ptr, incr, base, len)`: `ptr` moved by `incr` bytes
+/// within the circular buffer of `len` bytes at `base`, as the DAGs'
+/// circular buffering moves it.  `ptr` must lie in the buffer and `incr`
+/// be smaller than `len` in magnitude, as the DAGs require of a modify
+/// (Programming Reference, Circular Buffering Mode).  It stays a call to
+/// this name until `loops::dag_walks` puts it on a DAG or
+/// `ir_opt::expand_circptr` computes it inline.
+pub const CIRCPTR: &str = "__builtin_circptr";
+
 /// Collect all variable names that appear on the left side of an assignment.
 fn assigned_vars(stmts: &[Stmt]) -> HashSet<String> {
     let mut set = HashSet::new();
@@ -4768,6 +4777,11 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // conversions on the other side, instead of treating the call's
         // type as unknown and falling back on operand-by-operand vreg
         // inspection.
+        // The pointer it was handed, moved.
+        Expr::Call { name, args } if name == CIRCPTR => match expr_type(args.first()?, ctx)? {
+            Type::Array(elem, _) => Some(Type::Pointer(elem)),
+            t => Some(t),
+        },
         Expr::Call { name, .. } => ctx
             .function_return_types
             .get(name)
@@ -5380,6 +5394,20 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // emitted as real call instructions.
             if let Some(component) = lower_complex_accessor_call(ctx, name, args)? {
                 return Ok(component);
+            }
+            if name == CIRCPTR {
+                if args.len() != 4 {
+                    return Err(Error::Compile {
+                        msg: format!("{CIRCPTR} takes a pointer, an increment, a base and a length"),
+                    });
+                }
+                let mut vs = Vec::with_capacity(4);
+                for a in args {
+                    vs.push(lower_expr(ctx, a)?);
+                }
+                let dst = ctx.alloc_vreg_ptr();
+                ctx.emit(IrOp::Call(dst, CIRCPTR.into(), vs));
+                return Ok(dst);
             }
             if name == "__builtin_va_start_sel" {
                 let named = ctx.va_named_slot_count.ok_or_else(|| Error::Compile {

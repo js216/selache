@@ -113,6 +113,8 @@ pub fn select_with_name(
             // A DCE anchor only: the load it pins was already emitted.
             IrOp::KeepAlive(_) => {}
 
+            IrOp::Dag(d) => select_dag(&mut instrs, d),
+
             IrOp::AsmOut(dst, reg) => {
                 instrs.push(MachInstr::compute_pass(
                     *dst,
@@ -4241,6 +4243,11 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
     };
     for op in ir {
         match op {
+            IrOp::Dag(d) => {
+                for v in d.dests().into_iter().chain(d.sources()) {
+                    bump(v);
+                }
+            }
             IrOp::AsmOut(d, _) => bump(*d),
             IrOp::BitFieldExtract { dst, src, .. } => {
                 bump(*dst);
@@ -4969,5 +4976,77 @@ mod tests {
             lshift_count >= 3,
             "unsigned 64-bit right shift should emit several LSHIFTs, got {lshift_count}",
         );
+    }
+}
+
+/// Machine code for one DAG-walk operation (`loops::dag_walks`).  The
+/// DAG registers are fixed; only the data registers are vregs.
+fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
+    use crate::ir::DagOp;
+    let fixed = |group: u32, n: u8| target::UREG_FIXED_TAG | group | n as u32;
+    let plain = |instr| MachInstr { instr, reloc: None };
+    let access = |write: bool, dreg: u32, i: u8, m: Option<u8>, off: i32| match m {
+        Some(m) => Instruction::UregDagMove {
+            pm: false,
+            write,
+            ureg: dreg,
+            i_reg: i,
+            m_reg: m,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+        },
+        None if (-32..=31).contains(&off) => Instruction::ComputeLoadStore {
+            compute: None,
+            access: MemAccess { pm: false, write, i_reg: i },
+            dreg,
+            offset: off as i8,
+            cond: target::COND_TRUE,
+        },
+        None => Instruction::UregMemAccess {
+            pm: false,
+            i_reg: i,
+            write,
+            lw: false,
+            ureg: dreg,
+            offset: off,
+        },
+    };
+    match *d {
+        DagOp::Init { i, addr, circ } => {
+            // Loading B loads I as well, so I goes after it.
+            if let Some((base, len)) = circ {
+                instrs.push(plain(Instruction::URegMove { dest: fixed(0x40, i), src: base }));
+                instrs.push(plain(Instruction::URegMove { dest: fixed(0x30, i), src: len }));
+            }
+            instrs.push(plain(Instruction::URegMove { dest: fixed(0x10, i), src: addr }));
+        }
+        DagOp::SetM { m, value } => {
+            instrs.push(plain(Instruction::URegMove { dest: fixed(0x20, m), src: value }));
+        }
+        DagOp::Load { dst, i, m, off } => instrs.push(plain(access(false, dst, i, m, off))),
+        DagOp::Store { src, i, m, off } => instrs.push(plain(access(true, src, i, m, off))),
+        DagOp::Modify { i, m: Some(m), .. } => instrs.push(plain(Instruction::DagModify {
+            pm: false,
+            i_reg: i,
+            dst: i,
+            m_reg: m,
+            width: selinstr::encode::MemWidth::Nw,
+            cond: target::COND_TRUE,
+            compute: None,
+        })),
+        DagOp::Modify { i, m: None, words } => instrs.push(plain(Instruction::Modify {
+            i_reg: i,
+            dst: i,
+            value: words,
+            width: selinstr::encode::MemWidth::Nw,
+            bitrev: false,
+        })),
+        DagOp::Get { dst, i } => {
+            instrs.push(plain(Instruction::URegMove { dest: dst, src: fixed(0x10, i) }));
+        }
+        DagOp::End { i } => {
+            instrs.push(plain(Instruction::LoadImm { ureg: fixed(0x30, i), value: 0 }));
+        }
     }
 }
