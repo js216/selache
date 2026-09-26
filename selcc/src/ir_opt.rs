@@ -3066,6 +3066,11 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             let has_body_branch = body.iter().any(|op| match op {
                 // break or continue
                 IrOp::Branch(target) if *target == end_label || *target == top_label => true,
+                // A conditional one leaves the body just the same: `if
+                // (x) break;` jumps past the loop's last instruction, so
+                // the loop ends early with its entry still on the loop
+                // stack.
+                IrOp::BranchCond(_, target) if !body_labels.contains(target) => true,
                 // backward branch to a label inside the body (nested loop)
                 IrOp::Branch(target) if body_labels.contains(target) => true,
                 IrOp::BranchCond(_, target) if body_labels.contains(target) => true,
@@ -5130,6 +5135,41 @@ mod tests {
         assert!(
             result.iter().any(|op| matches!(op, IrOp::Label(2))),
             "branch target label must remain: {result:?}"
+        );
+    }
+
+    /// `for (...) { if (x) break; ... }`: the break is a conditional
+    /// branch past the loop.  Leaving a DO body by a plain jump skips
+    /// the loop end and leaves the loop stack entry behind.
+    #[test]
+    fn hardware_loop_rejects_conditional_break() {
+        let ops = vec![
+            IrOp::LoadImm(0, 0),
+            IrOp::Store(0, 0, 0),
+            IrOp::Label(0),
+            IrOp::Load(1, 0, 0),
+            IrOp::LoadImm(2, 4),
+            IrOp::Cmp(1, 2),
+            IrOp::BranchCond(Cond::Ge, 1),
+            IrOp::ReadGlobal(3, "g".into()),
+            IrOp::LoadImm(4, 0),
+            IrOp::Cmp(3, 4),
+            IrOp::BranchCond(Cond::Ne, 1),
+            IrOp::StoreGlobal(3, "h".into()),
+            IrOp::Load(7, 0, 0),
+            IrOp::LoadImm(8, 1),
+            IrOp::Add(9, 7, 8),
+            IrOp::Store(9, 0, 0),
+            IrOp::Branch(0),
+            IrOp::Label(1),
+            IrOp::Ret(None),
+        ];
+        let result = detect_hardware_loops(&ops);
+        assert!(
+            !result
+                .iter()
+                .any(|op| matches!(op, IrOp::HardwareLoop { .. })),
+            "a loop with a conditional break must stay software: {result:?}"
         );
     }
 
