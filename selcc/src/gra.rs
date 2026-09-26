@@ -808,24 +808,33 @@ fn groups(instrs: &[MachInstr]) -> Vec<(usize, usize)> {
             *s = (lo, hi);
         }
     };
+    // The I6 bracket: spill code addresses its slots through I6, so it
+    // cannot run while I6 is moved.  An opener is a MODIFY of I6 met
+    // outside a bracket; the first MODIFY of I6 after it closes it.
+    let mut i = 0;
+    while i < n {
+        if let Instruction::Modify {
+            i_reg, dst, value, ..
+        } = instrs[i].instr
+        {
+            if i_reg == target::FRAME_PTR && dst == target::FRAME_PTR && value != 0 {
+                let close = (i + 1..n).find(|&j| {
+                    matches!(instrs[j].instr, Instruction::Modify { i_reg: r, .. } if r == target::FRAME_PTR)
+                        || matches!(instrs[j].instr, Instruction::Modify { dst: d, .. } if d == target::FRAME_PTR)
+                });
+                if let Some(j) = close {
+                    join(&mut span, i, j);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
     for i in 0..n {
         let mi = &instrs[i];
         if is_delayed(&mi.instr) {
             join(&mut span, i, i + 2);
-        }
-        if let Instruction::Modify {
-            i_reg, dst, value, ..
-        } = mi.instr
-        {
-            if i_reg == dst && (i_reg == target::FRAME_PTR || i_reg == target::SCRATCH_I) && value != 0 {
-                // Find the matching restore.
-                if let Some(j) = (i + 1..(i + 8).min(n)).find(|&j| {
-                    matches!(instrs[j].instr, Instruction::Modify { i_reg: r, dst: d, value: v, .. }
-                        if r == i_reg && d == i_reg && v == -value)
-                }) {
-                    join(&mut span, i, j);
-                }
-            }
         }
         if mi.is_asm() {
             let mut j = i;
@@ -1167,7 +1176,23 @@ fn spill(
     let mut after: Vec<Vec<MachInstr>> = vec![Vec::new(); n];
     let mut renamed: Vec<MachInstr> = instrs.to_vec();
     let mut temps = Vec::new();
+    // A group reloads before its first instruction and stores after its
+    // last, so a spilled vreg defined inside one cannot be read later in
+    // the same group.
+    let mut defined_in_group: BTreeSet<u32> = BTreeSet::new();
     for i in 0..n {
+        if span[i].0 == i {
+            defined_in_group.clear();
+        }
+        for v in &eff[i].vuses {
+            assert!(
+                !defined_in_group.contains(v),
+                "regalloc: spilled vreg {v} is defined and read inside one group at {i}"
+            );
+        }
+        for v in eff[i].vdefs.iter().filter(|v| spilled.contains_key(v)) {
+            defined_in_group.insert(*v);
+        }
         let e = &eff[i];
         let touched: BTreeSet<u32> = e
             .vuses
@@ -1446,6 +1471,50 @@ mod tests {
             panic!()
         };
         assert!(rn >= 8, "v10 must survive the call, got R{rn}");
+    }
+
+    fn modify_i6(value: i32) -> MachInstr {
+        plain(Instruction::Modify {
+            i_reg: target::FRAME_PTR,
+            dst: target::FRAME_PTR,
+            value,
+            width: selinstr::encode::MemWidth::Nw,
+            bitrev: false,
+        })
+    }
+
+    /// Two I6 brackets back to back with a definition between them: the
+    /// first bracket's closer is not an opener, so the definition stays
+    /// outside both and a spill reload for the second bracket lands after
+    /// it.
+    #[test]
+    fn i6_brackets_pair_opener_with_closer() {
+        let store = |v: u32| {
+            plain(Instruction::ComputeLoadStore {
+                compute: None,
+                access: MemAccess {
+                    pm: false,
+                    write: true,
+                    i_reg: target::FRAME_PTR,
+                },
+                dreg: v,
+                offset: 0,
+                cond: 31,
+            })
+        };
+        let instrs = vec![
+            modify_i6(-48),
+            store(10),
+            modify_i6(48),
+            plain(Instruction::LoadImm { ureg: 11, value: 4 }),
+            modify_i6(-48),
+            store(11),
+            modify_i6(48),
+        ];
+        let g = groups(&instrs);
+        assert_eq!(g[0], (0, 2));
+        assert_eq!(g[3], (3, 3));
+        assert_eq!(g[4], (4, 6));
     }
 
     #[test]
