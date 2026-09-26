@@ -551,72 +551,131 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
 /// definition before the loop, not the updates inside it.
 pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     let n = ops.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    // A conditional move may leave the old value in place: it defines
+    // without killing.
+    let kills = |op: &IrOp| !matches!(op, IrOp::CondMove(..));
     // Definition sites, numbered.
-    let mut sites: Vec<(usize, VReg)> = Vec::new();
-    let mut site_of: HashMap<(usize, VReg), usize> = HashMap::new();
+    let mut sites: Vec<usize> = Vec::new();
     let mut sites_of_vreg: HashMap<VReg, Vec<usize>> = HashMap::new();
     for (i, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
-            site_of.insert((i, d), sites.len());
             sites_of_vreg.entry(d).or_default().push(sites.len());
-            sites.push((i, d));
+            sites.push(i);
         }
     }
-    let words = sites.len().div_ceil(64);
+    let words = sites.len().div_ceil(64).max(1);
+    let site_at = |i: usize, d: VReg| -> usize {
+        *sites_of_vreg[&d].iter().find(|&&k| sites[k] == i).expect("a definition site")
+    };
+    // Basic blocks.
     let succ = successors(ops);
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut leader = vec![false; n];
+    leader[0] = true;
     for (i, ss) in succ.iter().enumerate() {
+        if ss.as_slice() != [i + 1] && i + 1 < n {
+            leader[i + 1] = true;
+        }
         for &t in ss {
-            preds[t].push(i);
+            if t != i + 1 {
+                leader[t] = true;
+            }
         }
     }
-    // Reaching definitions: IN[i] is the union of OUT over predecessors.
-    let mut out_sets = vec![vec![0u64; words]; n];
-    let transfer = |i: usize, inp: &[u64]| -> Vec<u64> {
-        let mut o = inp.to_vec();
-        for d in dest_vregs(&ops[i]) {
-            // A conditional move may leave the old value in place.
-            if !matches!(ops[i], IrOp::CondMove(..)) {
-                for &k in &sites_of_vreg[&d] {
-                    o[k / 64] &= !(1u64 << (k % 64));
+    let starts: Vec<usize> = (0..n).filter(|&i| leader[i]).collect();
+    let mut block_of = vec![0usize; n];
+    for (b, &st) in starts.iter().enumerate() {
+        let end = starts.get(b + 1).copied().unwrap_or(n);
+        for x in block_of.iter_mut().take(end).skip(st) {
+            *x = b;
+        }
+    }
+    let nb = starts.len();
+    let range = |b: usize| starts[b]..starts.get(b + 1).copied().unwrap_or(n);
+    let mut bsucc: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    let mut bpred: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for b in 0..nb {
+        let last = range(b).end - 1;
+        for &t in &succ[last] {
+            let tb = block_of[t];
+            if !bsucc[b].contains(&tb) {
+                bsucc[b].push(tb);
+                bpred[tb].push(b);
+            }
+        }
+    }
+    // GEN and KILL of each block, as bit sets over the sites.
+    let set = |v: &mut Vec<u64>, k: usize| v[k / 64] |= 1u64 << (k % 64);
+    let mut gen = vec![vec![0u64; words]; nb];
+    let mut kill = vec![vec![0u64; words]; nb];
+    for b in 0..nb {
+        for i in range(b) {
+            for d in dest_vregs(&ops[i]) {
+                if kills(&ops[i]) {
+                    for &k in &sites_of_vreg[&d] {
+                        set(&mut kill[b], k);
+                        gen[b][k / 64] &= !(1u64 << (k % 64));
+                    }
+                }
+                set(&mut gen[b], site_at(i, d));
+            }
+        }
+    }
+    // Reaching definitions at each block's entry.
+    let mut inn = vec![vec![0u64; words]; nb];
+    let mut out: Vec<Vec<u64>> = gen.clone();
+    let mut work: Vec<usize> = (0..nb).collect();
+    let mut queued = vec![true; nb];
+    while let Some(b) = work.pop() {
+        queued[b] = false;
+        let mut i_b = vec![0u64; words];
+        for &p in &bpred[b] {
+            for (a, x) in i_b.iter_mut().zip(&out[p]) {
+                *a |= *x;
+            }
+        }
+        let o: Vec<u64> = (0..words).map(|w| gen[b][w] | (i_b[w] & !kill[b][w])).collect();
+        inn[b] = i_b;
+        if o != out[b] {
+            out[b] = o;
+            for &t in &bsucc[b] {
+                if !queued[t] {
+                    queued[t] = true;
+                    work.push(t);
                 }
             }
-            let k = site_of[&(i, d)];
-            o[k / 64] |= 1u64 << (k % 64);
-        }
-        o
-    };
-    let in_of = |i: usize, out_sets: &Vec<Vec<u64>>| -> Vec<u64> {
-        let mut v = vec![0u64; words];
-        for &p in &preds[i] {
-            for (a, b) in v.iter_mut().zip(&out_sets[p]) {
-                *a |= *b;
-            }
-        }
-        v
-    };
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in 0..n {
-            let o = transfer(i, &in_of(i, &out_sets));
-            if o != out_sets[i] {
-                out_sets[i] = o;
-                changed = true;
-            }
         }
     }
+    // Mark from what is observable back through the definitions each
+    // read can see.
     let mut live: Vec<bool> = ops.iter().map(|op| !is_pure(op)).collect();
-    let mut work: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
-    while let Some(i) = work.pop() {
-        let inp = in_of(i, &out_sets);
-        for s in source_vregs(&ops[i]) {
-            for &k in sites_of_vreg.get(&s).map(|v| v.as_slice()).unwrap_or(&[]) {
-                if inp[k / 64] >> (k % 64) & 1 == 1 {
-                    let d = sites[k].0;
-                    if !live[d] {
-                        live[d] = true;
-                        work.push(d);
+    let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
+    while let Some(i) = stack.pop() {
+        let b = block_of[i];
+        let st = range(b).start;
+        for v in source_vregs(&ops[i]) {
+            let reach = |d: usize, live: &mut Vec<bool>, stack: &mut Vec<usize>| {
+                if !live[d] {
+                    live[d] = true;
+                    stack.push(d);
+                }
+            };
+            let mut covered = false;
+            for j in (st..i).rev() {
+                if dest_vregs(&ops[j]).contains(&v) {
+                    reach(j, &mut live, &mut stack);
+                    if kills(&ops[j]) {
+                        covered = true;
+                        break;
+                    }
+                }
+            }
+            if !covered {
+                for &k in sites_of_vreg.get(&v).map(|x| x.as_slice()).unwrap_or(&[]) {
+                    if inn[b][k / 64] >> (k % 64) & 1 == 1 {
+                        reach(sites[k], &mut live, &mut stack);
                     }
                 }
             }
