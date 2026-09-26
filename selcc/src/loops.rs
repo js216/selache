@@ -865,6 +865,34 @@ pub fn fold_bitfields(ops: &[IrOp]) -> Vec<IrOp> {
     out
 }
 
+/// End each hardware loop's body on an instruction of its own.  A body
+/// whose last operation went -- the counter update `remove_dead` found
+/// dead -- can end on a label, where an `if` in the body jumps: the label
+/// then lands after the DO's last instruction, and the jump leaves the
+/// loop with its entry still on the loop stack.
+pub fn seal_loop_ends(ops: &[IrOp]) -> Vec<IrOp> {
+    let labels = label_positions(ops);
+    let mut before: HashSet<usize> = HashSet::new();
+    for (h, op) in ops.iter().enumerate() {
+        let (IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }) = op else {
+            continue;
+        };
+        let Some(&e) = labels.get(end_label) else { continue };
+        let last = (h + 1..e).rev().find(|&i| !matches!(ops[i], IrOp::KeepAlive(_)));
+        if last.is_none_or(|i| matches!(ops[i], IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..))) {
+            before.insert(e);
+        }
+    }
+    let mut out = Vec::with_capacity(ops.len() + before.len());
+    for (i, op) in ops.iter().enumerate() {
+        if before.contains(&i) {
+            out.push(IrOp::Nop);
+        }
+        out.push(op.clone());
+    }
+    out
+}
+
 /// Delete hardware loops left with nothing to run.  `remove_dead` can
 /// empty a body -- a store to a promoted local that nothing reads was all
 /// of it -- and a DO must end on an instruction of its own body.

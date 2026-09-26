@@ -4801,7 +4801,7 @@ fn emit_function_instrs(
     let ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
     let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     // Removing what nothing reads can have emptied a loop body.
-    let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
+    let ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };
     // Not an optimisation: no instruction computes it.
     let ir = ir_opt::expand_circptr(&ir);
 

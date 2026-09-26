@@ -738,3 +738,19 @@ fn asm_control_must_stay_inside() {
     };
     assert!(selcc::compile_to_asm(src, "t.c", &opts).is_ok());
 }
+
+/// A counted loop whose body ends in an `if`: with the counter update
+/// gone, the `if`'s join is the body's end, and the loop must still end
+/// on an instruction of its own for the jump to stay inside it.
+#[test]
+fn a_loop_ending_in_an_if() {
+    let src = "static unsigned udiv(unsigned n, unsigned d)
+               { unsigned q = 0, r = 0; int i;
+                 for (i = 0; i < 32; i++) {
+                   r = (r << 1) | (n >> 31); n <<= 1; q <<= 1;
+                   if (r >= d) { r -= d; q |= 1U; } }
+                 return q; }
+               volatile unsigned a = 1000003, b = 7;
+               int main(void) { return (int)udiv(a, b); }";
+    assert_eq!(exec(src), 1000003 / 7);
+}
