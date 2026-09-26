@@ -1952,6 +1952,24 @@ mod tests {
         );
     }
 
+    /// A conditional immediate shift keeps its condition in the text.
+    /// The divide helpers end their loops on `IF AC R12 = BSET R12 BY
+    /// 0`, which the disassembler printed unconditional.
+    #[test]
+    fn a_conditional_immediate_shift_prints_its_condition() {
+        let text = roundtrip(&Instruction::ImmShift {
+            shift_type: 3,
+            sub_op: 0,
+            imm: 0,
+            rn: 12,
+            rx: 12,
+            data_hi: 0,
+            cond: 3,
+        })
+        .to_uppercase();
+        assert!(text.starts_with("IF AC "), "got `{text}`");
+    }
+
     /// Encode, then disassemble, return the text.
     fn roundtrip(instr: &Instruction) -> String {
         let bytes = encode(instr).expect("encode failed");

@@ -986,6 +986,16 @@ fn decode_type6a(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type6b(word: u64) -> String {
+    let cond = bits(word, 37, 33);
+    let body = decode_type6b_body(word);
+    if cond == 31 {
+        body
+    } else {
+        format!("IF {} {body}", cond_name(cond))
+    }
+}
+
+fn decode_type6b_body(word: u64) -> String {
     let rn = bits(word, 7, 4);
     let rx = bits(word, 3, 0);
     let imm8 = bits(word, 15, 8) as u8;
