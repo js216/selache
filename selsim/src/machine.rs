@@ -117,9 +117,6 @@ struct HwLoop {
     /// Frame pointer when the DO ran: leaving that function with the
     /// loop still on the stack is a fault.
     frame: u32,
-    /// Terminates with no pipeline flush: an F1-active loop whose
-    /// unrolled length reaches eleven instructions.
-    no_flush: bool,
 }
 
 /// Where each register was last written, for the stall model.
@@ -1486,9 +1483,7 @@ impl<'p> Machine<'p> {
                     }
                     self.pcstk.pop();
                     // E2-active termination flushes the pipeline.
-                    if !lp.no_flush {
-                        self.cycles += 11;
-                    }
+                    self.cycles += 11;
                 } else {
                     self.pc = lp.start;
                 }
@@ -1641,18 +1636,16 @@ impl<'p> Machine<'p> {
                     LoopCounter::Immediate(c) => c as u32,
                     LoopCounter::Ureg(u) => self.ureg(u)?,
                 };
-                // Bit 23 is the F1-active mode; the offset is below it.
-                let f1 = end_pc & (1 << 23) != 0;
+                // Bit 23 asks for an F1-active loop.  With F1 loops the
+                // part took loop-stack overflows under DMA load that E2
+                // builds never did (selas 3bb68ee), cause not
+                // established, so what it would do is not modelled.
+                if end_pc & (1 << 23) != 0 {
+                    return Err("F1-active loop (DO bit 23): not modelled, the part overflowed its loop stack with them".into());
+                }
                 let rel = ((end_pc << 9) as i32) >> 9;
                 let end = (pc as i64 + rel as i64) as u32;
                 self.push_loop(next, end, 15, Some(count))?;
-                let body = self.body_len(next, end);
-                if let Some(lp) = self.loops.last_mut() {
-                    // Programming Reference, Loop Categorization: a loop
-                    // whose unrolled length is under eleven instructions
-                    // runs E2-active whatever the opcode says.
-                    lp.no_flush = f1 && (body as u64) * (count as u64) >= 11;
-                }
             }
             DoUntil { addr, term } => {
                 let end = (pc as i64 + sext24(addr) as i64) as u32;
@@ -1734,16 +1727,19 @@ impl<'p> Machine<'p> {
                     _ => return Err(format!("BIT op {op}")),
                 }
             }
+            // Bits as selinstr's StackOp: 0x10 PUSH STS, 0x08 POP STS,
+            // 0x01 FLUSH CACHE.  The instruction-conflict cache holds no
+            // state this model reads, so a flush changes nothing here.
             StackOp { ops } => {
-                if ops & 0x4 != 0 {
+                if ops & 0x10 != 0 {
                     self.sts.push((self.mode1, self.astat_x()));
                 }
-                if ops & 0x8 != 0 {
+                if ops & 0x08 != 0 {
                     let (m1, a) = self.sts.pop().ok_or("POP STS with an empty stack")?;
                     self.mode1 = m1;
                     self.astat = Astat::from_u32(a);
                 }
-                if ops & !0xC != 0 {
+                if ops & !0x19 != 0 {
                     return Err(format!("stack op {ops:#x} is not modelled"));
                 }
             }
@@ -1930,20 +1926,8 @@ impl<'p> Machine<'p> {
             end,
             term,
             frame: self.i[6],
-            no_flush: false,
         });
         Ok(())
-    }
-
-    /// Instructions from `start` through `end`.
-    fn body_len(&self, start: u32, end: u32) -> u32 {
-        let mut n = 0;
-        let mut a = start;
-        while a <= end {
-            n += 1;
-            a += self.prog.code.get(&a).map_or(1, |d| d.len);
-        }
-        n
     }
 
     /// Run until the program halts, faults, or `budget` instructions
@@ -2151,5 +2135,28 @@ mod tests {
         ])));
         let mut m = Machine::new(p);
         assert!(matches!(m.run(100), Stop::Fault(_)));
+    }
+
+    #[test]
+    fn an_f1_active_loop_is_not_run() {
+        let p = Box::leak(Box::new(program(&[
+            "R0 = 0",
+            "LCNTR = 20 , DO (PC, 1) UNTIL LCE (F)",
+            "R0 = R0 + R0",
+        ])));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(100), Stop::Fault(_)));
+    }
+
+    #[test]
+    fn push_and_pop_sts_keep_mode1() {
+        let m = run(&[
+            "BIT SET MODE1 0x10000",
+            "PUSH STS",
+            "BIT CLR MODE1 0x10000",
+            "POP STS",
+            "FLUSH CACHE",
+        ]);
+        assert_ne!(m.mode1 & 0x10000, 0);
     }
 }
