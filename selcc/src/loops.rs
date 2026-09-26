@@ -14,7 +14,7 @@
 //!   feeds only its own update;
 //! * `drop_empty_loops` deletes the hardware loops that leaves empty.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::{Cond, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, fresh_vreg, op_writes_flags, source_vregs};
@@ -63,13 +63,10 @@ fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
         .collect()
 }
 
-/// Whether the flags are still to be read after each operation: a
-/// flag-writing operation placed there would change what a later
-/// conditional sees.
-pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
+/// The operations control can go to from each one.
+fn successors(ops: &[IrOp]) -> Vec<Vec<usize>> {
     let n = ops.len();
     let labels = label_positions(ops);
-    let reads = |op: &IrOp| matches!(op, IrOp::BranchCond(..) | IrOp::CondMove(..));
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, op) in ops.iter().enumerate() {
         let falls = !matches!(op, IrOp::Branch(_) | IrOp::Ret(_) | IrOp::RetStruct { .. });
@@ -92,6 +89,16 @@ pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
             }
         }
     }
+    succ
+}
+
+/// Whether the flags are still to be read after each operation: a
+/// flag-writing operation placed there would change what a later
+/// conditional sees.
+pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
+    let n = ops.len();
+    let reads = |op: &IrOp| matches!(op, IrOp::BranchCond(..) | IrOp::CondMove(..));
+    let succ = successors(ops);
     let mut need_in = vec![false; n];
     let mut need_out = vec![false; n];
     let mut changed = true;
@@ -529,30 +536,77 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
 
 /// Delete pure operations whose results reach nothing observable.  A
 /// value feeding only its own update, as a counter replaced by a
-/// hardware loop does, goes too.
+/// hardware loop does, goes too.  Liveness follows definitions, not
+/// names: the counter's copy taken for the loop count keeps the
+/// definition before the loop, not the updates inside it.
 pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut useful: HashSet<VReg> = HashSet::new();
-    let mut work: Vec<VReg> = Vec::new();
-    let mut producers: BTreeMap<VReg, Vec<usize>> = BTreeMap::new();
+    let n = ops.len();
+    // Definition sites, numbered.
+    let mut sites: Vec<(usize, VReg)> = Vec::new();
+    let mut site_of: HashMap<(usize, VReg), usize> = HashMap::new();
+    let mut sites_of_vreg: HashMap<VReg, Vec<usize>> = HashMap::new();
     for (i, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
-            producers.entry(d).or_default().push(i);
+            site_of.insert((i, d), sites.len());
+            sites_of_vreg.entry(d).or_default().push(sites.len());
+            sites.push((i, d));
         }
-        if !is_pure(op) {
-            for s in source_vregs(op) {
-                if useful.insert(s) {
-                    work.push(s);
+    }
+    let words = sites.len().div_ceil(64);
+    let succ = successors(ops);
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, ss) in succ.iter().enumerate() {
+        for &t in ss {
+            preds[t].push(i);
+        }
+    }
+    // Reaching definitions: IN[i] is the union of OUT over predecessors.
+    let mut out_sets = vec![vec![0u64; words]; n];
+    let transfer = |i: usize, inp: &[u64]| -> Vec<u64> {
+        let mut o = inp.to_vec();
+        for d in dest_vregs(&ops[i]) {
+            // A conditional move may leave the old value in place.
+            if !matches!(ops[i], IrOp::CondMove(..)) {
+                for &k in &sites_of_vreg[&d] {
+                    o[k / 64] &= !(1u64 << (k % 64));
                 }
+            }
+            let k = site_of[&(i, d)];
+            o[k / 64] |= 1u64 << (k % 64);
+        }
+        o
+    };
+    let in_of = |i: usize, out_sets: &Vec<Vec<u64>>| -> Vec<u64> {
+        let mut v = vec![0u64; words];
+        for &p in &preds[i] {
+            for (a, b) in v.iter_mut().zip(&out_sets[p]) {
+                *a |= *b;
+            }
+        }
+        v
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..n {
+            let o = transfer(i, &in_of(i, &out_sets));
+            if o != out_sets[i] {
+                out_sets[i] = o;
+                changed = true;
             }
         }
     }
-    let mut live_ops: BTreeSet<usize> = BTreeSet::new();
-    while let Some(v) = work.pop() {
-        for &i in producers.get(&v).map(|v| v.as_slice()).unwrap_or(&[]) {
-            if live_ops.insert(i) {
-                for s in source_vregs(&ops[i]) {
-                    if useful.insert(s) {
-                        work.push(s);
+    let mut live: Vec<bool> = ops.iter().map(|op| !is_pure(op)).collect();
+    let mut work: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
+    while let Some(i) = work.pop() {
+        let inp = in_of(i, &out_sets);
+        for s in source_vregs(&ops[i]) {
+            for &k in sites_of_vreg.get(&s).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if inp[k / 64] >> (k % 64) & 1 == 1 {
+                    let d = sites[k].0;
+                    if !live[d] {
+                        live[d] = true;
+                        work.push(d);
                     }
                 }
             }
@@ -560,7 +614,7 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     }
     ops.iter()
         .enumerate()
-        .filter(|(i, op)| !is_pure(op) || live_ops.contains(i))
+        .filter(|(i, _)| live[*i])
         .map(|(_, op)| op.clone())
         .collect()
 }
@@ -635,6 +689,26 @@ mod tests {
         let mut entered = ops.clone();
         entered.insert(9, IrOp::Branch(3));
         assert!(find_loops(&entered).is_empty());
+    }
+
+    /// A counter the hardware loop took over is read before the loop, for
+    /// the count, and by its own update inside: the update goes.
+    #[test]
+    fn a_replaced_counter_update_goes() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Copy(9, 1),
+            IrOp::HardwareLoopReg { count: 9, end_label: 8 },
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(3, 1, 2),
+            IrOp::Copy(1, 3),
+            IrOp::StoreGlobal(2, "g".into()),
+            IrOp::Label(8),
+            IrOp::Ret(None),
+        ];
+        let out = remove_dead(&ops);
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Add(..))), "{out:?}");
+        assert!(out.contains(&IrOp::LoadImm(1, 0)));
     }
 
     #[test]
