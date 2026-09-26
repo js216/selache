@@ -1134,8 +1134,36 @@ fn colour(
             Slot::Other => None,
         });
         let pick = hinted.or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
+        let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
         match pick {
             Some(c) => colour[v] = Some(c),
+            // A spill temporary lives from its reload to its one use:
+            // spilling it again frees nothing.  Free a register for it
+            // instead, the cheapest whose holders around it can all go
+            // to memory.
+            None if pinned(v) => {
+                let freeable = ALLOCATABLE
+                    .iter()
+                    .copied()
+                    .filter(|&c| g.forbid[v] & (1 << c) == 0)
+                    .filter_map(|c| {
+                        let holders: Vec<usize> =
+                            g.adj[v].iter().filter(|&x| colour[x] == Some(c)).collect();
+                        (!holders.iter().any(|&x| pinned(x))).then(|| {
+                            let total: f64 = holders.iter().map(|&x| cost[x]).sum();
+                            (total, holders)
+                        })
+                    })
+                    .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                match freeable {
+                    Some((_, holders)) => {
+                        for x in holders {
+                            spills.extend(members[x].iter().map(|&m| vregs[m]));
+                        }
+                    }
+                    None => spills.extend(members[v].iter().map(|&m| vregs[m])),
+                }
+            }
             None => spills.extend(members[v].iter().map(|&m| vregs[m])),
         }
     }
