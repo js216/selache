@@ -1140,8 +1140,12 @@ fn estimated_sw_bytes(
         }
 
         if let Instruction::DoLoop { .. } | Instruction::DoUntil { .. } = mi.instr {
-            if let Some(reloc) = &mi.reloc {
-                no_compress_label = Some(reloc.symbol.clone());
+            let end = match mi.asm_target() {
+                Some(t) => Some(t.to_string()),
+                None => mi.reloc.as_ref().map(|r| r.symbol.clone()),
+            };
+            if let Some(end) = end {
+                no_compress_label = Some(end);
                 end_label_seen = false;
             }
         }
@@ -4461,6 +4465,15 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
 /// symbol, load of a global address), the disassembled text contains a
 /// numeric placeholder which we rewrite to reference the symbol name.
 fn emit_instr_line(mi: &MachInstr) -> std::result::Result<String, encode::EncodeError> {
+    // An `asm` jump or loop names a label of its statement's own.
+    if let Some(target) = mi.asm_target() {
+        let instr = match mi.instr {
+            Instruction::DoLoop { counter, .. } => Instruction::DoLoop { counter, end_pc: 0 },
+            Instruction::DoUntil { term, .. } => Instruction::DoUntil { addr: 0, term },
+            other => other,
+        };
+        return Ok(substitute_reloc_target(&selinstr::instruction_to_text(&instr)?, target));
+    }
     let base = selinstr::instruction_to_text(&mi.instr)?;
     let Some(reloc) = mi.reloc.as_ref().filter(|_| !mi.is_asm()) else {
         return Ok(base);
@@ -7730,7 +7743,18 @@ fn resolve_branches(
     // whatever unit (words or parcels) the output mode needs, and suppresses
     // VISA compression inside the loop body.
     let mut label_insertions: HashMap<usize, Vec<String>> = HashMap::new();
-    for mi in instrs.iter() {
+    for (i, mi) in instrs.iter().enumerate() {
+        // An `asm` statement's labels, and its jumps and loops to them,
+        // are its own.
+        if mi.is_asm() {
+            for (at, names) in [(i, mi.asm_labels_before()), (i + 1, mi.asm_labels_after())] {
+                for name in names {
+                    label_insertions.entry(prologue_len + at).or_default().push(name.to_string());
+                }
+            }
+            out.push(mi.clone());
+            continue;
+        }
         let (new_instr, new_reloc) = match mi.instr {
             Instruction::Branch {
                 call,

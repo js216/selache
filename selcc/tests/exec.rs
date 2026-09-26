@@ -655,3 +655,63 @@ int main(void)
    return (int)(0x100 + bad);
 }
 ";
+
+/// An `asm` statement's own labels: a loop inside it, a jump to its end,
+/// and the same names in two statements of one function, each its own.
+#[test]
+fn asm_local_labels() {
+    let src = r#"
+        static int tri(int n)
+        {
+            int r;
+            asm("R0 = 0; R1 = %1; LCNTR = %1, DO last UNTIL LCE; R0 = R0 + R1; last: R1 = R1 - 1; %0 = PASS R0"
+                : "=r"(r) : "r"(n) : "r0", "r1");
+            return r;
+        }
+        static int max2(int a, int b)
+        {
+            int m, k;
+            asm("%0 = PASS %1; COMP(%0, %2); IF GE JUMP done; %0 = PASS %2; done:" : "=r"(m) : "r"(a), "r"(b));
+            asm("%0 = PASS %1; COMP(%0, %2); IF GE JUMP done; %0 = PASS %2; done:" : "=r"(k) : "r"(m), "r"(7));
+            return k;
+        }
+        volatile int five = 5, three = 3, nine = 9;
+        int main(void)
+        {
+            return tri(five) | max2(three, 2) << 8 | max2(2, nine) << 12 | max2(1, 2) << 16;
+        }"#;
+    let run = run(src);
+    assert_eq!(run.r0, 15 | 7 << 8 | 9 << 12 | 7 << 16, "{}", run.asm);
+    let labels = run.asm.lines().filter(|l| l.trim_start().starts_with(".L_asm") && l.ends_with(':')).count();
+    assert!(labels >= 3, "{}", run.asm);
+}
+
+/// A jump or loop out of an `asm` statement, or to a place given as a
+/// number, is refused: the compiler could not follow it.
+#[test]
+fn asm_control_must_stay_inside() {
+    for body in [
+        "JUMP nowhere",
+        "JUMP (PC, 3)",
+        "CALL here; here: NOP",
+        "LCNTR = 2, DO end UNTIL LCE; end:",
+        "IF EQ JUMP x (DB); x: NOP",
+        "a: NOP; a: NOP",
+    ] {
+        let src = format!("int main(void) {{ asm(\"{body}\"); return 0; }}");
+        let opts = selcc::cli::Options {
+            processor: Some(PROC.into()),
+            char_size: 8,
+            ..Default::default()
+        };
+        assert!(selcc::compile_to_asm(&src, "t.c", &opts).is_err(), "{body} was taken");
+    }
+    // The same shapes kept inside the statement are taken.
+    let src = "int main(void) { asm(\"JUMP x; NOP; x: IF EQ JUMP y (DB); NOP; NOP; y: NOP\"); return 0; }";
+    let opts = selcc::cli::Options {
+        processor: Some(PROC.into()),
+        char_size: 8,
+        ..Default::default()
+    };
+    assert!(selcc::compile_to_asm(src, "t.c", &opts).is_ok());
+}

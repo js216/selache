@@ -1773,6 +1773,28 @@ fn asm_transfers_control(instr: &selinstr::encode::Instruction) -> bool {
     )
 }
 
+/// A jump that is not a call, or a loop: what may go to a label of the
+/// `asm` statement's own, since control then stays in the statement.
+fn asm_branches_within(instr: &selinstr::encode::Instruction) -> bool {
+    use selinstr::encode::Instruction as I;
+    matches!(
+        instr,
+        I::Branch {
+            call: false,
+            target: selinstr::encode::BranchTarget::Absolute(_),
+            ..
+        } | I::DoLoop { .. }
+            | I::DoUntil { .. }
+    )
+}
+
+/// A local label's name in an `asm` template.
+fn is_asm_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && !s.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
 /// `asm (template : outputs : inputs : clobbers)`, GCC style, as the parser
 /// left it: a call whose arguments are the outputs' addresses and then the
 /// inputs (`ast::ASM_CALL_PREFIX`).
@@ -1915,31 +1937,85 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
     }
 
     let text = asm_substitute(&spec, &values)?;
+    let block = ctx.asm_blocks.len();
+    // Local labels, `name:` before a statement, become `.L_asmN_name`:
+    // unique to this expansion of the statement, however often an
+    // inlined function repeats it.
+    let local = |name: &str| format!(".L_asm{block}_{name}");
     let mut body = Vec::new();
+    let mut labels: Vec<(usize, String)> = Vec::new();
+    let mut refs: Vec<(Option<String>, String)> = Vec::new();
     for stmt in text.split([';', '\n']) {
-        let stmt = stmt.trim();
+        let mut stmt = stmt.trim();
+        while let Some((name, rest)) = stmt.split_once(':').filter(|(n, _)| is_asm_label(n.trim())) {
+            let name = name.trim();
+            if labels.iter().any(|(_, n)| *n == local(name)) {
+                return Err(asm_error(format!("label {name} is defined twice")));
+            }
+            labels.push((body.len(), local(name)));
+            stmt = rest.trim();
+        }
         if stmt.is_empty() {
             continue;
         }
-        let instr = selas::asmparse::parse_standalone(stmt)
+        let (instr, target) = selas::asmparse::parse_standalone_with_label(stmt)
             .map_err(|e| asm_error(format!("\"{stmt}\": {e}")))?;
-        if asm_transfers_control(&instr) {
+        let to_label = target.is_some() && asm_branches_within(&instr);
+        if asm_transfers_control(&instr) && !to_label {
             return Err(asm_error(format!(
-                "\"{stmt}\" transfers control, which the compiler cannot follow"
+                "\"{stmt}\" transfers control, which the compiler cannot follow; \
+                 a jump or loop may go only to a label of the statement's own"
             )));
         }
+        if target.is_some() && !to_label {
+            return Err(asm_error(format!("\"{stmt}\" cannot refer to a label")));
+        }
+        refs.push((target, stmt.to_string()));
         body.push(instr);
+    }
+    let mut targets = Vec::with_capacity(body.len());
+    for (k, (target, stmt)) in refs.into_iter().enumerate() {
+        let Some(t) = target else {
+            targets.push(None);
+            continue;
+        };
+        let name = local(&t);
+        let Some(&(at, _)) = labels.iter().find(|(_, n)| *n == name) else {
+            return Err(asm_error(format!(
+                "\"{stmt}\": {t} is not a label of this statement"
+            )));
+        };
+        match body[k] {
+            // The label names the loop's last instruction.
+            selinstr::encode::Instruction::DoLoop { .. } | selinstr::encode::Instruction::DoUntil { .. }
+                if at <= k || at >= body.len() =>
+            {
+                return Err(asm_error(format!(
+                    "\"{stmt}\": the loop must end on an instruction after it"
+                )));
+            }
+            // A delayed branch runs the two instructions after it, which
+            // must be the statement's.
+            selinstr::encode::Instruction::Branch { delayed: true, .. } if k + 2 >= body.len() => {
+                return Err(asm_error(format!(
+                    "\"{stmt}\": a delayed branch needs two instructions of the statement after it"
+                )));
+            }
+            _ => {}
+        }
+        targets.push(Some(name));
     }
 
     for &r in &out_regs {
         clobbers |= 1 << r;
     }
-    let block = ctx.asm_blocks.len();
     ctx.asm_blocks.push(crate::ir::AsmBlock {
         body,
         inputs: in_regs,
         outputs: out_regs.clone(),
         clobbers,
+        labels,
+        targets,
     });
     let dummy = ctx.alloc_vreg();
     ctx.emit(IrOp::Call(

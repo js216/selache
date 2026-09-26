@@ -45,6 +45,11 @@ pub struct AsmBlock {
     /// Data registers the body may change: the clobber list and the
     /// outputs, as a bit per register.
     pub clobbers: u16,
+    /// Local labels: each the index of the instruction it names (the
+    /// body's length for its end) and its name, unique to this block.
+    pub labels: Vec<(usize, String)>,
+    /// The local label each instruction branches or loops to.
+    pub targets: Vec<Option<String>>,
 }
 
 /// A single IR operation in three-address code form.

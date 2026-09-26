@@ -428,6 +428,21 @@ pub fn parse_standalone(text: &str) -> Result<Instruction> {
     Ok(instr)
 }
 
+/// Parse one statement of a C `asm` template that may name a label of
+/// the statement's own as its branch or loop target: the instruction, and
+/// the label.  A symbol anywhere else is refused, as by
+/// `parse_standalone`.
+pub fn parse_standalone_with_label(text: &str) -> Result<(Instruction, Option<String>)> {
+    let (instr, label_ref, extra) =
+        parse_instruction_at_line(text, 0).map_err(Error::without_line)?;
+    if let Some((sym, _)) = extra.first() {
+        return Err(Error::Assemble(format!(
+            "refers to symbol '{sym}', which cannot be relocated here"
+        )));
+    }
+    Ok((instr, label_ref))
+}
+
 /// Parse a single instruction mnemonic string. Returns the instruction.
 #[cfg(test)]
 pub fn parse_instruction(text: &str) -> Result<Instruction> {

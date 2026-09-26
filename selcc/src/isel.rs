@@ -712,10 +712,26 @@ pub fn select_with_name(
                     &block.body[..]
                 };
                 for (k, instr) in body.iter().enumerate() {
+                    let named = |at: usize| -> Vec<String> {
+                        block.labels.iter().filter(|(i, _)| *i == at).map(|(_, n)| n.clone()).collect()
+                    };
+                    let after = if k + 1 == body.len() { named(body.len()) } else { Vec::new() };
+                    let target = block.targets.get(k).cloned().flatten();
+                    let instr = match *instr {
+                        Instruction::DoLoop { counter, .. } if target.is_some() => Instruction::DoLoop {
+                            counter,
+                            end_pc: crate::mach::ASM_LOOP_END,
+                        },
+                        Instruction::DoUntil { term, .. } if target.is_some() => Instruction::DoUntil {
+                            addr: crate::mach::ASM_LOOP_END,
+                            term,
+                        },
+                        other => other,
+                    };
                     instrs.push(MachInstr {
-                        instr: *instr,
+                        instr,
                         reloc: Some(Reloc {
-                            symbol: crate::mach::ASM_MARKER_SYMBOL.to_string(),
+                            symbol: crate::mach::asm_marker_symbol(&named(k), &after, target.as_deref()),
                             kind: RelocKind::Asm {
                                 first: k == 0,
                                 clobbers: block.clobbers,
