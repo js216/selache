@@ -223,8 +223,12 @@ fn is_16bit(parcel: u16) -> bool {
     if parcel >> 13 == 0b110 {
         return true;
     }
-    // Type 3c (short data move): bits[15:12]=1001, bit8=1, bit4=1
-    if (parcel & 0xF110) == 0x9110 {
+    // Type 3c (short data move): bits[15:12]=1001, bit4=1.  Bit 8 is the
+    // top bit of the M field, not a marker: requiring it read M0-M3 as
+    // the start of a 32-bit instruction, and selcc, which disassembles
+    // its own code into the text selas assembles, wrote them as M4-M7.
+    // Every other 1001 form has bit 4 clear.
+    if (parcel & 0xF010) == 0x9010 {
         return true;
     }
     false
@@ -371,7 +375,7 @@ fn decode_16(parcel: u16) -> String {
     if parcel >> 13 == 0b110 {
         return decode_type2c(parcel);
     }
-    if (parcel & 0xF110) == 0x9110 {
+    if (parcel & 0xF010) == 0x9010 {
         return decode_type3c(parcel);
     }
 
@@ -419,22 +423,10 @@ fn decode_short_compute(parcel: u16) -> String {
 }
 
 /// Type 3c: short data move (16-bit).
-/// bits[15:12]=1001, bit[8]=1, bit[4]=1, variable fields between.
+/// bits[15:12]=1001, bit[4]=1, variable fields between.
 fn decode_type3c(parcel: u16) -> String {
     // Bit layout:
-    // bits[15:12] = 1001 (fixed type marker)
-    // bits[11:9]  = i[2:0] (index register: I0-I7 for DM)
-    // bits[8]     = 1 (fixed)
-    // bits[7:5]   = m[2:0] (modify register: M0-M7 for DM)
-    // bit[4]      = 1 (fixed)
-    // bit[3]      = d (0=read from mem, 1=write to mem)
-    // bits[2:0]   = dreg[3:1,0] (register number)
-    //
-    // Note: dreg encoding packs 4 bits across bits[6:3] in the original
-    // Note: dreg encoding packs 4 bits across non-contiguous fields.
-    //
-
-    // Bit layout:
+    //   bits[15:12] = 1001, bit[4] = 1 (fixed)
     //   bits[11:9] = i[2:0] (index register)
     //   bits[8:6]  = m[2:0] (modify register)
     //   bit[5]     = d (0=read, 1=write)

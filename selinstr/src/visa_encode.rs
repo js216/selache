@@ -756,6 +756,36 @@ mod tests {
         encode::encode(instr).expect("ISA encode failed")
     }
 
+    /// A short data move names any of M0-M7, and the disassembler reads
+    /// back the one encoded: it used to take M0-M3 for the start of a
+    /// 32-bit instruction, and selcc, which prints its code through it,
+    /// wrote `R0 = DM(I0,M0)` as `R0=DM (I0,M4)`.
+    #[test]
+    fn short_data_move_round_trips_every_m() {
+        for write in [false, true] {
+            for m in 0u8..8 {
+                let instr = Instruction::UregDagMove {
+                    pm: false,
+                    write,
+                    ureg: 3,
+                    i_reg: 2,
+                    m_reg: m,
+                    cond: 31,
+                    compute: None,
+                    post_modify: true,
+                };
+                let isa = encode_isa(&instr);
+                let VisaEncoded::W16(v) = visa_encode(&instr, &isa) else {
+                    panic!("M{m} did not compress to 16 bits");
+                };
+                let lines = crate::visa::disassemble_visa(&v.to_be_bytes(), 0, crate::disasm::decode_instruction);
+                assert_eq!(lines.len(), 1, "M{m}");
+                let want = if write { format!("dm (i2,m{m})=r3") } else { format!("r3=dm (i2,m{m})") };
+                assert_eq!(lines[0].text, want);
+            }
+        }
+    }
+
     #[test]
     fn nop_compresses_to_16bit() {
         let instr = Instruction::Nop;
