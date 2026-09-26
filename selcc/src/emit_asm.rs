@@ -4760,7 +4760,16 @@ fn emit_function_instrs(
     let ir = if run("hoist_invariants") && graph { crate::loops::hoist_invariants(&ir) } else { ir };
     let ir = if run("counted_loops") && graph { crate::loops::counted_loops(&ir) } else { ir };
     let ir = if run("remove_dead") && graph {
-        crate::loops::drop_empty_loops(&crate::loops::forward_copies(&crate::loops::remove_dead(&ir)))
+        let mut ir = crate::loops::forward_copies(&crate::loops::remove_dead(&ir));
+        // A value numbered makes its users equal in turn.
+        loop {
+            let next = crate::loops::forward_copies(&crate::loops::number_values(&ir));
+            if next == ir {
+                break;
+            }
+            ir = next;
+        }
+        crate::loops::drop_empty_loops(&crate::loops::remove_dead(&crate::loops::fold_bitfields(&ir)))
     } else {
         ir
     };

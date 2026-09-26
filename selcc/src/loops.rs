@@ -12,7 +12,9 @@
 //! * `remove_dead` deletes pure operations nothing observable depends on,
 //!   cycles included -- an induction variable the hardware loop replaced
 //!   feeds only its own update;
+//! * `number_values` computes a repeated pure operation once;
 //! * `forward_copies` reads a copy's source in place of the copy;
+//! * `fold_bitfields` turns masks and shifts into bit-field instructions;
 //! * `drop_empty_loops` deletes the hardware loops that leaves empty;
 //! * `index_walks` turns indexing by a loop counter into stepped
 //!   pointers;
@@ -653,6 +655,128 @@ pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
         .filter(|op| !matches!(op, IrOp::Copy(d, _) if to.contains_key(d)))
         .map(|op| crate::ir::map_vregs(op, &resolve))
         .collect()
+}
+
+/// Compute a pure operation once where a straight run of code does it
+/// twice with the same operands: the second becomes a copy of the first.
+/// An inlined function computes an argument once for every time its
+/// body names it.
+pub fn number_values(ops: &[IrOp]) -> Vec<IrOp> {
+    // Each vreg's definition count so far: a result or an operand
+    // written since the first computation voids the match.
+    let mut version: HashMap<VReg, u32> = HashMap::new();
+    let mut seen: HashMap<String, (VReg, Vec<(VReg, u32)>, u32)> = HashMap::new();
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let starts_block = matches!(
+            op,
+            IrOp::Label(_)
+                | IrOp::HardwareLoop { .. }
+                | IrOp::HardwareLoopReg { .. }
+        );
+        if starts_block {
+            seen.clear();
+        }
+        let ds = dest_vregs(op);
+        let srcs = source_vregs(op);
+        let mut replaced = None;
+        if is_pure(op) && ds.len() == 1 && !srcs.contains(&ds[0]) && !matches!(op, IrOp::Copy(..)) {
+            let d = ds[0];
+            let key = format!("{:?}", crate::ir::map_vregs(op, &|v| if v == d { u32::MAX } else { v }));
+            let current = |v: VReg, version: &HashMap<VReg, u32>| version.get(&v).copied().unwrap_or(0);
+            if let Some((prev, operands, pv)) = seen.get(&key) {
+                if current(*prev, &version) == *pv && operands.iter().all(|&(v, n)| current(v, &version) == n) {
+                    replaced = Some(IrOp::Copy(d, *prev));
+                }
+            }
+            for v in &ds {
+                *version.entry(*v).or_insert(0) += 1;
+            }
+            if replaced.is_none() {
+                let operands = srcs.iter().map(|&v| (v, current(v, &version))).collect();
+                seen.insert(key, (d, operands, current(d, &version)));
+            }
+        } else {
+            for v in &ds {
+                *version.entry(*v).or_insert(0) += 1;
+            }
+        }
+        if matches!(op, IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::Ret(_) | IrOp::RetStruct { .. }) {
+            seen.clear();
+        }
+        out.push(replaced.unwrap_or_else(|| op.clone()));
+    }
+    out
+}
+
+/// Shifts and masks that are a bit field: `(x & m) << k` with `m` keeping
+/// every bit the shift does is `x << k`, and `a | (x << k)` is
+/// `a OR FDEP x BY k:32-k`, one shifter instruction for two.
+pub fn fold_bitfields(ops: &[IrOp]) -> Vec<IrOp> {
+    let defs = def_counts(ops);
+    let mut uses: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for v in source_vregs(op) {
+            *uses.entry(v).or_insert(0) += 1;
+        }
+    }
+    let def_of = |v: VReg| -> Option<&IrOp> {
+        if defs.get(&v) != Some(&1) {
+            return None;
+        }
+        ops.iter().find(|op| dest_vregs(op).contains(&v))
+    };
+    // `x`, or what `x` masks when the mask keeps the low `n` bits.
+    let unmasked = |x: VReg, n: i64| -> VReg {
+        let keeps = |c: VReg| {
+            constant(ops, &defs, c).is_some_and(|c| {
+                let kept = (1u64 << n) - 1;
+                (c as u64) & kept == kept
+            })
+        };
+        match def_of(x) {
+            Some(&IrOp::BitAnd(_, y, c)) if keeps(c) => y,
+            Some(&IrOp::BitAnd(_, c, y)) if keeps(c) => y,
+            _ => x,
+        }
+    };
+    let shift_of = |t: VReg| -> Option<(VReg, u8)> {
+        match *def_of(t)? {
+            IrOp::Shl(_, x, k) => match constant(ops, &defs, k) {
+                Some(k @ 1..=31) => Some((unmasked(x, 32 - k), k as u8)),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let new = match *op {
+            IrOp::Shl(t, m, k) => match constant(ops, &defs, k) {
+                Some(n @ 1..=31) => IrOp::Shl(t, unmasked(m, 32 - n), k),
+                _ => op.clone(),
+            },
+            IrOp::BitOr(r, a, b) => {
+                let pick = [(a, b), (b, a)].into_iter().find_map(|(base, t)| {
+                    if uses.get(&t) != Some(&1) || base == t {
+                        return None;
+                    }
+                    let (x, k) = shift_of(t)?;
+                    Some(IrOp::BitFieldDeposit {
+                        dst: r,
+                        base,
+                        src: x,
+                        pos: k,
+                        len: 32 - k,
+                    })
+                });
+                pick.unwrap_or_else(|| op.clone())
+            }
+            _ => op.clone(),
+        };
+        out.push(new);
+    }
+    out
 }
 
 /// Delete hardware loops left with nothing to run.  `remove_dead` can
@@ -1374,6 +1498,42 @@ mod tests {
         assert!(!out.contains(&IrOp::Copy(2, 1)), "{out:?}");
         assert!(out.contains(&IrOp::Copy(4, 3)), "{out:?}");
         assert!(out.contains(&IrOp::Add(5, 1, 4)), "{out:?}");
+    }
+
+    /// The second of two equal computations reads the first; one after an
+    /// operand changed does not.
+    #[test]
+    fn repeated_computations_are_numbered() {
+        let ops = vec![
+            IrOp::FMul(3, 1, 2),
+            IrOp::FMul(4, 1, 2),
+            IrOp::Copy(1, 5),
+            IrOp::FMul(6, 1, 2),
+            IrOp::FAdd(7, 3, 4),
+            IrOp::FAdd(8, 7, 6),
+            IrOp::Ret(Some(8)),
+        ];
+        let out = number_values(&ops);
+        assert_eq!(out[1], IrOp::Copy(4, 3));
+        assert_eq!(out[3], IrOp::FMul(6, 1, 2));
+    }
+
+    #[test]
+    fn a_packed_pair_is_a_deposit() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0xFFFF),
+            IrOp::LoadImm(2, 16),
+            IrOp::BitAnd(3, 10, 1),
+            IrOp::BitAnd(4, 11, 1),
+            IrOp::Shl(5, 4, 2),
+            IrOp::BitOr(6, 3, 5),
+            IrOp::Ret(Some(6)),
+        ];
+        let out = remove_dead(&fold_bitfields(&ops));
+        assert!(
+            out.contains(&IrOp::BitFieldDeposit { dst: 6, base: 3, src: 11, pos: 16, len: 16 }),
+            "{out:?}"
+        );
     }
 
     #[test]

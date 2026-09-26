@@ -469,3 +469,189 @@ fn float_alu_builtins() {
                  return r; }";
     assert_eq!(exec(src), 0x3F);
 }
+
+/// The instructions between a function's DO and its loop end.
+fn loop_body<'a>(asm: &'a str, func: &str) -> Vec<&'a str> {
+    let f = &asm[asm.find(&format!("{func}.:")).unwrap()..];
+    f.lines()
+        .skip_while(|l| !l.contains("LCNTR"))
+        .skip(1)
+        .take_while(|l| !l.starts_with(".L_branch"))
+        .filter(|l| !l.ends_with(':'))
+        .take_while(|l| !l.trim_start().starts_with('L'))
+        .collect()
+}
+
+/// The stream's X and Y records in C, against the same arithmetic done
+/// record by record: circular rings, turned, as floats and as int16
+/// pairs.  In graph mode the loops match the hand-written ones in
+/// stream_asm.s, 10 and 19 instructions.
+#[test]
+fn stream_records_in_c() {
+    for (src, func, most) in [(XY, "stream_xy", 10), (XY16, "stream_xy16", 19)] {
+        let run = run(src);
+        assert_eq!(run.r0, 0x100, "{func}:\n{}", run.asm);
+        if graph() {
+            let body = loop_body(&run.asm, func);
+            assert!(body.len() <= most, "{func} loop:\n{}", body.join("\n"));
+            dag_regs_restored(&run.asm);
+        }
+    }
+}
+
+const XY: &str = "#include <stdint.h>
+struct xy_args {
+   uint32_t xb, xl, xi;
+   uint32_t yb, yl, yi;
+   uint32_t step;
+   uint32_t dst;
+   uint32_t n;
+   float c, s;
+};
+
+void stream_xy(const struct xy_args *a)
+{
+   const float *x = (const float *)a->xi;
+   const float *y = (const float *)a->yi;
+   const float *const xb = (const float *)a->xb;
+   const float *const yb = (const float *)a->yb;
+   const uint32_t xl = a->xl * 4U;
+   const uint32_t yl = a->yl * 4U;
+   const uint32_t step = a->step * 4U;
+   float *d = (float *)a->dst;
+   const float c = a->c;
+   const float s = a->s;
+   const uint32_t n = a->n;
+
+   for (uint32_t r = 0U; r < n; r++) {
+      const float fa = *x;
+      const float fb = *y;
+
+      x = __builtin_circptr(x, step, xb, xl);
+      y = __builtin_circptr(y, step, yb, yl);
+      *d++ = (c * fa) + (s * fb);
+      *d++ = (c * fb) - (s * fa);
+   }
+}
+
+static float rx_buf[16];
+static float ry_buf[16];
+static uint32_t out[16];
+static struct xy_args xa;
+
+int main(void)
+{
+   const float c = 0.75F, sn = -0.5F;
+   unsigned bad = 0U;
+   for (unsigned k = 0U; k < 16U; k++) {
+      rx_buf[k] = (float)k + 0.25F;
+      ry_buf[k] = 100.0F - (float)k;
+   }
+   for (uint32_t start = 0U; start < 16U; start += 5U) {
+      for (unsigned k = 0U; k < 16U; k++)
+         out[k] = 0xDEADBEEFU;
+      xa.xb = (uint32_t)rx_buf; xa.xl = 16U; xa.xi = (uint32_t)&rx_buf[start & 15U];
+      xa.yb = (uint32_t)ry_buf; xa.yl = 16U; xa.yi = (uint32_t)&ry_buf[start & 15U];
+      xa.step = 3U; xa.dst = (uint32_t)out; xa.n = 8U; xa.c = c; xa.s = sn;
+      stream_xy(&xa);
+      for (unsigned r = 0U; r < 8U; r++) {
+         const uint32_t i = (start + (3U * r)) & 15U;
+         const float a = rx_buf[i], b = ry_buf[i];
+         const float x = (c * a) + (sn * b);
+         const float y = (c * b) - (sn * a);
+         if (out[2U * r] != *(const uint32_t *)(const void *)&x ||
+             out[2U * r + 1U] != *(const uint32_t *)(const void *)&y)
+            bad++;
+      }
+   }
+   return (int)(0x100 + bad);
+}
+";
+
+const XY16: &str = "#include <stdint.h>
+struct xy_args {
+   uint32_t xb, xl, xi;
+   uint32_t yb, yl, yi;
+   uint32_t step;
+   uint32_t dst;
+   uint32_t n;
+   float c, s;
+};
+
+// v as int16 counts: clipped to full scale, rounded half away from zero.
+static inline uint32_t q16(const float v)
+{
+   return (uint32_t)(int32_t)(__builtin_clipf(v, 32767.0F) +
+                              __builtin_copysignf(0.5F, v)) & 0xFFFFU;
+}
+
+void stream_xy16(const struct xy_args *a)
+{
+   const float *x = (const float *)a->xi;
+   const float *y = (const float *)a->yi;
+   const float *const xb = (const float *)a->xb;
+   const float *const yb = (const float *)a->yb;
+   const uint32_t xl = a->xl * 4U;
+   const uint32_t yl = a->yl * 4U;
+   const uint32_t step = a->step * 4U;
+   uint32_t *d = (uint32_t *)a->dst;
+   const float c = a->c;
+   const float s = a->s;
+   const uint32_t n = a->n;
+
+   for (uint32_t r = 0U; r < n; r++) {
+      const float fa = *x;
+      const float fb = *y;
+
+      x = __builtin_circptr(x, step, xb, xl);
+      y = __builtin_circptr(y, step, yb, yl);
+      *d++ = q16((c * fa) + (s * fb)) | (q16((c * fb) - (s * fa)) << 16);
+   }
+}
+
+static uint32_t q16_ref(const float v)
+{
+   float c = v;
+   if (c > 32767.0F)
+      c = 32767.0F;
+   if (c < -32767.0F)
+      c = -32767.0F;
+   const int32_t q = (int32_t)((c < 0.0F) ? (c - 0.5F) : (c + 0.5F));
+   return (uint32_t)q & 0xFFFFU;
+}
+
+static float rx_buf[16];
+static float ry_buf[16];
+static uint32_t out[16];
+static struct xy_args xa;
+
+int main(void)
+{
+   const float c = 0.75F * 401.0F, sn = -0.5F * 401.0F;
+   unsigned bad = 0U;
+   for (unsigned k = 0U; k < 16U; k++) {
+      rx_buf[k] = (float)k + 0.25F;
+      ry_buf[k] = 100.0F - (float)k;
+   }
+   rx_buf[3] = -0.0F; ry_buf[3] = 0.0F;
+   for (uint32_t start = 0U; start < 16U; start += 5U) {
+      for (unsigned k = 0U; k < 16U; k++)
+         out[k] = 0xDEADBEEFU;
+      xa.xb = (uint32_t)rx_buf; xa.xl = 16U; xa.xi = (uint32_t)&rx_buf[start & 15U];
+      xa.yb = (uint32_t)ry_buf; xa.yl = 16U; xa.yi = (uint32_t)&ry_buf[start & 15U];
+      xa.step = 3U; xa.dst = (uint32_t)out; xa.n = 8U; xa.c = c; xa.s = sn;
+      stream_xy16(&xa);
+      for (unsigned r = 0U; r < 8U; r++) {
+         const uint32_t i = (start + (3U * r)) & 15U;
+         const float a = rx_buf[i], b = ry_buf[i];
+         const float x = (c * a) + (sn * b);
+         const float y = (c * b) - (sn * a);
+         if (out[r] != (q16_ref(x) | (q16_ref(y) << 16U)))
+            bad++;
+      }
+      if (out[8] != 0xDEADBEEFU)
+         bad++;
+   }
+   return (int)(0x100 + bad);
+}
+";
