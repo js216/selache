@@ -4589,6 +4589,19 @@ const IR_PASS_NAMES: [&str; 13] = [
     "strength_reduce_nonnegative_divisions",
 ];
 
+/// Whether `name` is allocated by the graph-colouring allocator.
+/// SELCC_GRAPH_ONLY_FNS narrows it to a list of functions, so a
+/// miscompile can be pinned on one of them by halving the list.
+fn graph_allocator_for(name: &str) -> bool {
+    if std::env::var("SELCC_REGALLOC").as_deref() != Ok("graph") {
+        return false;
+    }
+    match std::env::var("SELCC_GRAPH_ONLY_FNS") {
+        Ok(list) if !list.trim().is_empty() => list.split(',').any(|f| f.trim() == name),
+        _ => true,
+    }
+}
+
 fn emit_function_instrs(
     func: &Function,
     global_types: &HashMap<String, crate::types::Type>,
@@ -4743,7 +4756,7 @@ fn emit_function_instrs(
     // Scalar locals whose address is never taken live in vregs from here
     // on.  The graph-colouring allocator is what keeps them in registers;
     // the block-local one would flush them to memory at every label.
-    let ir = if run("promote_frame_slots") && std::env::var("SELCC_REGALLOC").as_deref() == Ok("graph") {
+    let ir = if run("promote_frame_slots") && graph_allocator_for(&func.name) {
         ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects)
     } else {
         ir
@@ -4780,7 +4793,7 @@ fn emit_function_instrs(
     }
     // SELCC_REGALLOC=graph selects the global graph-colouring allocator.
     let allocator: fn(&[MachInstr], u32, bool, &[(u32, usize)]) -> (Vec<MachInstr>, u32, Vec<usize>) =
-        if std::env::var("SELCC_REGALLOC").as_deref() == Ok("graph") {
+        if graph_allocator_for(&func.name) {
             crate::gra::allocate
         } else {
             regalloc::allocate
