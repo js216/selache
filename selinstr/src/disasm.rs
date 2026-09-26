@@ -731,45 +731,35 @@ fn decode_type2(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type3(word: u64) -> String {
-    // VISA 48-bit Type 3: compute + ureg<->DM/PM with DAG register modify
-    // Matches 32-bit Type 3b field layout in p1:
-    //   bits[44:41] = i_addr (4-bit I register index, I0-I15)
-    //   bits[40:38] = M register (M0-M7): bit 40 is its top bit, set for
-    //                 M4-M7, not a fixed bit; reading only 39:38 plus 4
-    //                 made M0-M3 print as M4-M7, and selcc, which prints
-    //                 its code through this, then assembled them so
+    // Type 3a: compute + ureg<->DM/PM with DAG register modify
+    //   bit[44]     = 1 post-modify (I,M), 0 pre-modify (M,I)
+    //   bits[43:41] = I register within the DAG
+    //   bits[40:38] = M register within the DAG
     //   bits[37:33] = cond (31 = TRUE)
+    //   bit[32]     = 0 DM (DAG1), 1 PM (DAG2)
     //   bit[31]     = direction (0=read, 1=write)
     //   bits[29:23] = ureg code (7 bits)
     //   bits[22:0]  = compute
-    let bit44 = bit(word, 44);
-    let i_addr = if bit44 {
-        bits(word, 43, 41) // 3-bit I0-I7 when bit44=1
-    } else {
-        bits(word, 44, 41) // 4-bit I0-I15 when bit44=0
-    };
-    let m_reg = bits(word, 40, 38);
+    // Reading bit 32 as the low bit of a four-bit I field printed every
+    // PM access as a DM one.
+    let post = bit(word, 44);
+    let pm = bit(word, 32);
+    let base = if pm { 8 } else { 0 };
+    let i_addr = bits(word, 43, 41) + base;
+    let m_reg = bits(word, 40, 38) + base;
     let cond = bits(word, 37, 33);
     let d = bit(word, 31);
     let ureg_code = bits(word, 29, 23);
     let compute = bits(word, 22, 0);
 
     let ur = ureg_name(ureg_code);
-
-    // Operand order: bit44=1 (DAG1) uses (I,M), bit44=0 (DAG2) uses (M,I)
-    let xfer = if bit44 {
-        if d {
-            format!("DM (I{i_addr},M{m_reg})={ur}")
-        } else {
-            format!("{ur}=DM (I{i_addr},M{m_reg})")
-        }
+    let mem = if pm { "PM" } else { "DM" };
+    let addr = if post {
+        format!("{mem} (I{i_addr},M{m_reg})")
     } else {
-        if d {
-            format!("DM (M{m_reg},I{i_addr})={ur}")
-        } else {
-            format!("{ur}=DM (M{m_reg},I{i_addr})")
-        }
+        format!("{mem} (M{m_reg},I{i_addr})")
     };
+    let xfer = if d { format!("{addr}={ur}") } else { format!("{ur}={addr}") };
 
     let mut out = String::new();
     if cond != 31 {

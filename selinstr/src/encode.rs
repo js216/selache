@@ -723,7 +723,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             post_modify,
         } => encode_type3(
             &UregDagMoveArgs {
-                _pm: pm,
+                pm,
                 write,
                 ureg,
                 i_reg,
@@ -1429,7 +1429,7 @@ fn encode_type9a(
 // ---------------------------------------------------------------------------
 
 struct UregDagMoveArgs {
-    _pm: bool,
+    pm: bool,
     write: bool,
     ureg: Ureg,
     i_reg: u8,
@@ -1451,15 +1451,18 @@ fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64,
     }
     let comp = encode_compute_opt(compute)?;
     let d = if a.write { 1u64 } else { 0 };
+    let g = if a.pm { 1u64 } else { 0 };
     let m_field = a.m_reg as u64 & 0x7;
 
     // bit44: 0=DM(M,I) pre-modify, 1=DM(I,M) post-modify.
+    // bit32: 0=DM (DAG1), 1=PM (DAG2).
     let im = if a.post_modify { 1u64 } else { 0 };
     let word = (0b010u64 << 45)
         | (im << 44)
         | ((a.i_reg as u64 & 0x7) << 41)
         | (m_field << 38)
         | ((a.cond as u64 & 0x1F) << 33)
+        | (g << 32)
         | (d << 31)
         | ((a.ureg as u64 & 0x7F) << 23)
         | (comp as u64);
@@ -3246,17 +3249,47 @@ mod tests {
 
     #[test]
     fn roundtrip_type15_ureg_store() {
-        // DM(1, I0) = M2
+        // DM(1, I0) = M10: a DAG2 register stored through DAG1.
         let instr = Instruction::UregMemAccess {
             pm: false,
             i_reg: 0,
             write: true,
             lw: false,
-            ureg: 0x22, // M2 = group 2, reg 2
+            ureg: 0x2A, // M10 = group 2, reg 10
             offset: 1,
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "DM (0x1,I0)=M2");
+        assert_eq!(text, "DM (0x1,I0)=M10");
+    }
+
+    fn dag_move(pm: bool, write: bool, ureg: Ureg, post_modify: bool) -> Instruction {
+        Instruction::UregDagMove {
+            pm,
+            write,
+            ureg,
+            i_reg: 4,
+            m_reg: 6,
+            cond: 31,
+            compute: None,
+            post_modify,
+        }
+    }
+
+    /// Type 3 words for PM accesses, as easm21k 3.1.0 assembles them.
+    /// Bit 32 selects PM; without it every PM transfer was a DM one
+    /// through the DAG1 register of the same number.
+    #[test]
+    fn type3_pm_transfers_match_easm21k() {
+        // R5 = PM(M14, I12)
+        assert_eq!(encode_word(&dag_move(true, false, 0x05, false)).unwrap(), 0x49bf_0280_0000);
+        // PM(M14, I12) = R5
+        assert_eq!(encode_word(&dag_move(true, true, 0x05, false)).unwrap(), 0x49bf_8280_0000);
+        // R0 = DM(M6, I4) is unchanged
+        assert_eq!(encode_word(&dag_move(false, false, 0x00, false)).unwrap(), 0x49be_0000_0000);
+        let text = roundtrip(&dag_move(true, false, 0x05, true));
+        assert_eq!(text, "R5=PM (I12,M14)");
+        let text = roundtrip(&dag_move(true, true, 0x05, false));
+        assert_eq!(text, "PM (M14,I12)=R5");
     }
 
     // -- Type 6b: Immediate shift --
