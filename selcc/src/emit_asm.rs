@@ -4586,7 +4586,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 19] = [
+const IR_PASS_NAMES: [&str; 22] = [
     "canonicalize_frame_indirect_accesses",
     "constant_fold",
     "counted_loops",
@@ -4596,9 +4596,12 @@ const IR_PASS_NAMES: [&str; 19] = [
     "dead_code_eliminate",
     "detect_hardware_loops",
     "elide_noop_hardware_loops",
+    "fold_bitfields",
+    "forward_copies",
     "forward_stack_loads",
     "hoist_invariants",
     "index_walks",
+    "number_values",
     "promote_frame_slots",
     "propagate_copies",
     "remove_dead",
@@ -4773,20 +4776,22 @@ fn emit_function_instrs(
     // the loop hardware, and the counters those leave behind removed.
     let ir = if run("hoist_invariants") && graph { crate::loops::hoist_invariants(&ir) } else { ir };
     let ir = if run("counted_loops") && graph { crate::loops::counted_loops(&ir) } else { ir };
-    let ir = if run("remove_dead") && graph {
-        let mut ir = crate::loops::forward_copies(&crate::loops::remove_dead(&ir));
+    let dead = |ir: Vec<crate::ir::IrOp>| if run("remove_dead") && graph { crate::loops::remove_dead(&ir) } else { ir };
+    let fwd = |ir: Vec<crate::ir::IrOp>| if run("forward_copies") && graph { crate::loops::forward_copies(&ir) } else { ir };
+    let mut ir = fwd(dead(ir));
+    if run("number_values") && graph {
         // A value numbered makes its users equal in turn.
         loop {
-            let next = crate::loops::forward_copies(&crate::loops::number_values(&ir));
+            let next = fwd(crate::loops::number_values(&ir));
             if next == ir {
                 break;
             }
             ir = next;
         }
-        crate::loops::drop_empty_loops(&crate::loops::remove_dead(&crate::loops::fold_bitfields(&ir)))
-    } else {
-        ir
-    };
+    }
+    let ir = if run("fold_bitfields") && graph { crate::loops::fold_bitfields(&ir) } else { ir };
+    let ir = dead(ir);
+    let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
     let ir = if run("hoist_invariants") && graph { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
     let ir = if run("index_walks") && graph {
         crate::loops::remove_dead(&crate::loops::index_walks(&ir))
