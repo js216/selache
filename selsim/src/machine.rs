@@ -510,7 +510,8 @@ impl<'p> Machine<'p> {
 
     /// MODIFY(I, v): unscaled unless the (NW)/(SW) form asks, and
     /// circular whatever CBUFEN says.
-    fn modify(&mut self, n: usize, v: i32, width: MemWidth) {
+    /// `Idst = MODIFY(In, v)`: circular per In's B and L.
+    fn modify(&mut self, n: usize, dst: usize, v: i32, width: MemWidth) {
         let addr = self.i[n];
         let s = match width {
             MemWidth::Normal => 1,
@@ -524,7 +525,7 @@ impl<'p> Machine<'p> {
             }
         };
         let len = self.l[n] as i64 * s;
-        self.i[n] = self.wrap(n, addr as i64 + v as i64 * s, len);
+        self.i[dst] = self.wrap(n, addr as i64 + v as i64 * s, len);
     }
 
     fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
@@ -1632,6 +1633,7 @@ impl<'p> Machine<'p> {
             }
             Modify {
                 i_reg,
+                dst,
                 value,
                 width,
                 bitrev,
@@ -1639,7 +1641,7 @@ impl<'p> Machine<'p> {
                 if bitrev {
                     return Err("BITREV is not modelled".into());
                 }
-                self.modify((i_reg & 15) as usize, value, width);
+                self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width);
             }
             IndirectBranch {
                 call,
@@ -1731,17 +1733,21 @@ impl<'p> Machine<'p> {
             DagModify {
                 pm,
                 i_reg,
+                dst,
                 m_reg,
+                width,
                 cond,
                 compute,
             } => {
                 if self.cond(cond)? {
-                    let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
-                    let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
+                    let base = if pm { 8 } else { 0 };
+                    let n = ((i_reg & 7) + base) as usize;
+                    let d = ((dst & 7) + base) as usize;
+                    let mv = self.m[((m_reg & 7) + base) as usize] as i32;
                     if let Some(c) = compute {
                         self.compute(&c)?;
                     }
-                    self.modify(n, mv, MemWidth::Normal);
+                    self.modify(n, d, mv, width);
                 }
             }
             RegisterSwap { .. } => return Err("SIMD register swap is not modelled".into()),

@@ -890,6 +890,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -1073,6 +1074,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -1213,6 +1215,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -1361,6 +1364,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2081,6 +2085,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::FRAME_PTR,
+                            dst: target::FRAME_PTR,
                             value: frame_offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2099,6 +2104,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::FRAME_PTR,
+                            dst: target::FRAME_PTR,
                             value: -frame_offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2132,6 +2138,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::SCRATCH_I,
+                            dst: target::SCRATCH_I,
                             value: offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2177,6 +2184,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::SCRATCH_I,
+                            dst: target::SCRATCH_I,
                             value: offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2860,6 +2868,7 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write:
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: offset,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -2883,6 +2892,7 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write:
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: -offset,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -2931,6 +2941,7 @@ fn emit_indirect_access(
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::SCRATCH_I,
+                dst: target::SCRATCH_I,
                 value: offset as i32,
                 width: MemWidth::Normal,
                 bitrev: false,
@@ -2961,6 +2972,7 @@ fn emit_indirect_access(
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::SCRATCH_I,
+                dst: target::SCRATCH_I,
                 value: -(offset as i32),
                 width: MemWidth::Normal,
                 bitrev: false,
@@ -4062,6 +4074,7 @@ fn emit_runtime_call_64_c_abi(
     instrs.push(MachInstr {
         instr: Instruction::Modify {
             i_reg: target::STACK_PTR,
+            dst: target::STACK_PTR,
             value: 1,
             width: MemWidth::Nw,
             bitrev: false,
@@ -4496,6 +4509,7 @@ mod tests {
             result.instrs.get(cjump_idx + 3).map(|m| m.instr),
             Some(Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: 1,
                 width: MemWidth::Nw,
                 ..
@@ -4521,6 +4535,7 @@ mod tests {
             result.instrs.get(cjump_idx + 3).map(|m| m.instr),
             Some(Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: 1,
                 width: MemWidth::Nw,
                 ..

@@ -498,8 +498,13 @@ pub enum Instruction {
         pm: DagAccess,
     },
     /// Type 19: MODIFY(Ii, immediate32) / BITREV(Ii, immediate32).
+    ///
+    /// `i_reg` is the source, `dst` the destination (`Ia = MODIFY(Ib,
+    /// data32)`), both 0-15 and in the same DAG; a plain `MODIFY(Ii,
+    /// data32)` has `dst == i_reg`.
     Modify {
         i_reg: u8,
+        dst: u8,
         value: i32,
         width: MemWidth,
         bitrev: bool,
@@ -554,14 +559,20 @@ pub enum Instruction {
         /// false=DM(Mm,Ii) pre-modify  (addr=Ii+Mm, Ii unchanged)
         post_modify: bool,
     },
-    /// Type 7: Compute + MODIFY(Ii, Mm) with DAG register.
+    /// Type 7: Compute + `Ia = MODIFY(Ib, Mm)` with DAG registers.
     DagModify {
         /// 0=DAG1, 1=DAG2
         pm: bool,
-        /// I register index within DAG (0-7)
+        /// Source I register index within DAG (0-7)
         i_reg: u8,
+        /// Destination I register index within DAG (0-7); equal to
+        /// `i_reg` for a plain `MODIFY(Ii, Mm)`
+        dst: u8,
         /// M register index within DAG (0-7)
         m_reg: u8,
+        /// `(NW)` / `(SW)`: scale the modifier by the access size when
+        /// the I register addresses byte space
+        width: MemWidth,
         /// Condition code (31=TRUE)
         cond: u8,
         /// Optional compute
@@ -762,10 +773,11 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
         Instruction::DualMove { compute, dm, pm } => encode_type1(compute, dm, pm),
         Instruction::Modify {
             i_reg,
+            dst,
             value,
             width,
             bitrev,
-        } => encode_type19(i_reg, value, width, bitrev),
+        } => encode_type19(i_reg, dst, value, width, bitrev),
         Instruction::IndirectBranch {
             call,
             cond,
@@ -815,22 +827,12 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
         Instruction::DagModify {
             pm,
             i_reg,
+            dst,
             m_reg,
+            width,
             cond,
             compute,
-        } => {
-            let comp = encode_compute_opt(&compute)?;
-            let g = if pm { 1u64 } else { 0 };
-            // Standard Type 7 (bit39=0): g at bit38, i_field at bits[37:35],
-            // m_field at bits[34:32], cond at bits[27:23], compute at bits[22:0]
-            let word = (0x04u64 << 40)
-                | (g << 38)
-                | ((i_reg as u64 & 0x7) << 35)
-                | ((m_reg as u64 & 0x7) << 32)
-                | ((cond as u64 & 0x1F) << 23)
-                | (comp as u64);
-            Ok(word)
-        }
+        } => encode_type7a(pm, i_reg, dst, m_reg, width, cond, &compute),
         Instruction::RegisterSwap {
             dreg,
             cdreg,
@@ -1740,39 +1742,91 @@ fn encode_type1(
 // bits[31:0] = data32 (32-bit immediate, treated as unsigned in encoding)
 // ---------------------------------------------------------------------------
 
-fn encode_type19(i_reg: u8, value: i32, width: MemWidth, bitrev: bool) -> Result<u64, EncodeError> {
-    if i_reg > 15 {
+/// Type 19: `Ia = MODIFY(Ib, data32)` / `Ia = BITREV(Ib, data32)`, as
+/// easm21k 3.1.0 assembles them.
+///
+///   bits[47:40] = 0x16 (unscaled; bit 39 = BITREV) or
+///                 0x15 (scaled; bit 39 = (NW), clear for (SW))
+///   bit[38]     = g (DAG2)
+///   bits[37:35] = destination XOR source, within the DAG
+///   bits[34:32] = source, within the DAG
+///   bits[31:0]  = data32
+fn encode_type19(
+    i_reg: u8,
+    dst: u8,
+    value: i32,
+    width: MemWidth,
+    bitrev: bool,
+) -> Result<u64, EncodeError> {
+    if i_reg > 15 || dst > 15 {
         return Err(EncodeError {
-            msg: format!("I register index {i_reg} out of range (0-15)"),
+            msg: format!("I register index {i_reg}/{dst} out of range (0-15)"),
+        });
+    }
+    if (i_reg >= 8) != (dst >= 8) {
+        return Err(EncodeError {
+            msg: format!("I{dst} = MODIFY(I{i_reg}, ...) crosses DAGs"),
         });
     }
     let g: u64 = if i_reg >= 8 { 1 } else { 0 };
     let i_field = (i_reg & 7) as u64;
+    let dest_xor = ((i_reg ^ dst) & 7) as u64;
     let data32 = (value as u32) as u64;
+    let (op, b39) = match width {
+        MemWidth::Normal => (0x16u64, bitrev as u64),
+        MemWidth::Nw | MemWidth::Sw if bitrev => {
+            return Err(EncodeError {
+                msg: "BITREV has no scaled form".into(),
+            });
+        }
+        MemWidth::Nw => (0x15, 1),
+        MemWidth::Sw => (0x15, 0),
+    };
+    Ok((op << 40) | (b39 << 39) | (g << 38) | (dest_xor << 35) | (i_field << 32) | data32)
+}
 
-    match width {
-        MemWidth::Normal => {
-            // Standard Type 19 (sub=0x16): i_src at bits[34:32]
-            // bit[38] = BREV (1 for BITREV, 0 for MODIFY)
-            let brev = if bitrev { 1u64 } else { 0 };
-            let word = (0x16u64 << 40) | (g << 39) | (brev << 38) | (i_field << 32) | data32;
-            Ok(word)
-        }
-        MemWidth::Nw | MemWidth::Sw => {
-            // Type 19 NW variant (sub=0x15):
-            //   bit[39] = NW flag (1=NW, 0=SW)
-            //   bit[38] = g (DAG select)
-            //   bits[34:32] = i_src
-            //   bits[37:35] = dest_xor (0 = same register)
-            let nw_bit = if matches!(width, MemWidth::Nw) {
-                1u64
-            } else {
-                0
-            };
-            let word = (0x15u64 << 40) | (nw_bit << 39) | (g << 38) | (i_field << 32) | data32;
-            Ok(word)
-        }
+/// Type 7a: `IF cond compute, Ia = MODIFY(Ib, Mc)`, as easm21k 3.1.0
+/// assembles it.
+///
+///   bits[47:40] = 0x04
+///   bit[39]     = (NW)
+///   bit[38]     = g (DAG2)
+///   bits[37:33] = cond
+///   bits[32:30] = source I, within the DAG
+///   bits[29:27] = M, within the DAG
+///   bits[26:24] = destination XOR source
+///   bit[23]     = (SW)
+///   bits[22:0]  = compute
+fn encode_type7a(
+    pm: bool,
+    i_reg: u8,
+    dst: u8,
+    m_reg: u8,
+    width: MemWidth,
+    cond: u8,
+    compute: &Option<ComputeOp>,
+) -> Result<u64, EncodeError> {
+    if i_reg > 7 || dst > 7 || m_reg > 7 {
+        return Err(EncodeError {
+            msg: format!("Type 7 register index out of range (I{i_reg}, I{dst}, M{m_reg})"),
+        });
     }
+    let comp = encode_compute_opt(compute)?;
+    let g = if pm { 1u64 } else { 0 };
+    let (nw, sw) = match width {
+        MemWidth::Normal => (0u64, 0u64),
+        MemWidth::Nw => (1, 0),
+        MemWidth::Sw => (0, 1),
+    };
+    Ok((0x04u64 << 40)
+        | (nw << 39)
+        | (g << 38)
+        | ((cond as u64 & 0x1F) << 33)
+        | ((i_reg as u64) << 30)
+        | ((m_reg as u64) << 27)
+        | (((i_reg ^ dst) as u64) << 24)
+        | (sw << 23)
+        | (comp as u64))
 }
 
 // ---------------------------------------------------------------------------
@@ -3181,6 +3235,7 @@ mod tests {
     fn roundtrip_modify() {
         let instr = Instruction::Modify {
             i_reg: 7,
+            dst: 7,
             value: -4,
             width: MemWidth::Normal,
             bitrev: false,
@@ -3195,6 +3250,7 @@ mod tests {
     fn roundtrip_modify_positive() {
         let instr = Instruction::Modify {
             i_reg: 0,
+            dst: 0,
             value: 16,
             width: MemWidth::Normal,
             bitrev: false,
@@ -3207,6 +3263,7 @@ mod tests {
     fn roundtrip_modify_dag2() {
         let instr = Instruction::Modify {
             i_reg: 10,
+            dst: 10,
             value: 0x100,
             width: MemWidth::Normal,
             bitrev: false,

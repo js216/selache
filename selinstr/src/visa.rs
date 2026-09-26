@@ -270,9 +270,14 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             0b00001 => {
                 if bit7 == 1 { InstrWidth::W32 } else { InstrWidth::W48 }
             }
-            // Type 7: sub5=00100, bit7=0→32b, bit7=1→48b (reversed!)
+            // Type 7: the 32-bit form ends its second parcel in 0x3F
+            // (easm21k writes `043ed83f` for `MODIFY(I3, M3)`, and
+            // `043ed8000000` for the same instruction in 48 bits).  Bit 7
+            // of the first parcel is the (NW) flag, which only the 48-bit
+            // form carries; reading it as the width sized every unscaled
+            // 48-bit MODIFY as 32 bits and lost the stream after it.
             0b00100 => {
-                if bit7 == 0 { InstrWidth::W32 } else { InstrWidth::W48 }
+                if parcel2 & 0x3F >= 0x38 { InstrWidth::W32 } else { InstrWidth::W48 }
             }
             // Type 17: sub5=01111, bit7=1→32b, bit7=0→48b
             0b01111 => {
@@ -1086,6 +1091,17 @@ mod tests {
 
     /// easm21k's 32-bit form of `F8 = F0 * F4, F12 = F8 + F12` read as a
     /// multiply until the short-form decoder learned bit 22.
+    /// easm21k writes `MODIFY(I3, M3)` as `043ed83f` in 32 bits and
+    /// `043ed8000000` in 48; the six low bits of the second parcel tell
+    /// them apart, as for the other two-width types.
+    #[test]
+    fn a_modify_is_sized_by_its_second_parcel() {
+        assert_eq!(visa_width(0x043e, 0xd83f), InstrWidth::W32);
+        assert_eq!(visa_width(0x043e, 0xd800), InstrWidth::W48);
+        assert_eq!(visa_width(0x04be, 0xd900), InstrWidth::W48);
+        assert_eq!(decode_32(0x043e_d93f), "i2=modify (i3,m3)");
+    }
+
     #[test]
     fn a_short_multifunction_decodes_whole() {
         assert_eq!(decode_32(0x01d8_8c00), "f8 = f0 * f4 , f12 = f8 + f12");

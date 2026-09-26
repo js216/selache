@@ -1066,70 +1066,42 @@ fn decode_type6b_body(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type7(word: u64) -> String {
-    let nw_flag = bit(word, 39);
-    if nw_flag {
-        // Enhanced MODIFY with NW suffix: bit39=1
-        // bit38 = g (DAG select), bits[37:33] = cond
-        // {bit32, p2[15:14]} = i_src, p2[13:11] = m_field, p2[10:8] = dest_xor
-        let g = bit(word, 38);
-        let cond = bits(word, 37, 33);
-        let i_src = (bits(word, 32, 32) << 2) | bits(word, 31, 30);
-        let m_field = bits(word, 29, 27);
-        let dest_xor = bits(word, 26, 24);
-        let compute = bits(word, 22, 0);
-        let i_dest = i_src ^ dest_xor;
-        let base = if g { 8u32 } else { 0 };
-        let src = i_src + base;
-        let dst = i_dest + base;
-        let m = m_field + base;
-
-        let modify = format!("I{dst}=MODIFY (I{src},M{m})(NW)");
-        let mut out = String::new();
-        if cond != 31 {
-            write!(out, "IF {} ", cond_name(cond)).unwrap();
-        }
-        append_compute(&mut out, compute);
-        if !out.is_empty() {
-            write!(out, " , {modify}").unwrap();
-        } else {
-            out.push_str(&modify);
-        }
-        out
+    // Type 7a, as easm21k 3.1.0 assembles it:
+    //   bit39 = (NW), bit38 = g, bits[37:33] = cond,
+    //   bits[32:30] = source I, bits[29:27] = M,
+    //   bits[26:24] = destination XOR source, bit23 = (SW),
+    //   bits[22:0] = compute
+    let nw = bit(word, 39);
+    let g = bit(word, 38);
+    let cond = bits(word, 37, 33);
+    let i_src = bits(word, 32, 30);
+    let m_field = bits(word, 29, 27);
+    let dest_xor = bits(word, 26, 24);
+    let sw = bit(word, 23);
+    let compute = bits(word, 22, 0);
+    let base = if g { 8u32 } else { 0 };
+    let src = i_src + base;
+    let dst = (i_src ^ dest_xor) + base;
+    let m = m_field + base;
+    let suffix = if nw {
+        "(NW)"
+    } else if sw {
+        "(SW)"
     } else {
-        // Standard Type 7: bit39=0
-        // bit38 = g, bits[37:35] = i_field, bits[34:32] = m_field
-        // bits[27:23] = cond (5 bits at different position than enhanced)
-        let g = bit(word, 38);
-        let i_field = bits(word, 37, 35);
-        let m_field = bits(word, 34, 32);
-        let cond = bits(word, 27, 23);
-        let compute = bits(word, 22, 0);
+        ""
+    };
 
-        let i_reg = if g {
-            format!("I{}", (i_field & 7) + 8)
-        } else {
-            format!("I{}", i_field & 7)
-        };
-        let m_reg = if g {
-            format!("M{}", (m_field & 7) + 8)
-        } else {
-            format!("M{}", m_field & 7)
-        };
-
-        let modify = format!("MODIFY({i_reg}, {m_reg})");
-
-        let mut out = String::new();
-        if cond != 31 {
-            write!(out, "IF {} ", cond_name(cond)).unwrap();
-        }
-        append_compute(&mut out, compute);
-        if !out.is_empty() {
-            write!(out, " , {modify}").unwrap();
-        } else {
-            out.push_str(&modify);
-        }
-        out
+    let modify = format!("I{dst}=MODIFY (I{src},M{m}){suffix}");
+    let mut out = String::new();
+    if cond != 31 {
+        write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
+    let comp = decode_compute(compute);
+    if !comp.is_empty() {
+        write!(out, "{comp} , ").unwrap();
+    }
+    out.push_str(&modify);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1574,8 +1546,10 @@ fn decode_type18(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type19(word: u64) -> String {
-    let g = bit(word, 39);
-    let brev = bit(word, 38);
+    // bit 39 is BITREV and bit 38 the DAG, as easm21k 3.1.0 assembles
+    // them; the other way round, a DAG2 MODIFY read as a DAG1 BITREV.
+    let brev = bit(word, 39);
+    let g = bit(word, 38);
     let i_src = bits(word, 34, 32);
     let i_dest_off = bits(word, 37, 35);
     let data32 = bits(word, 31, 0);
@@ -2211,11 +2185,13 @@ mod tests {
 
     #[test]
     fn test_type7_compute_modify() {
-        // Type 7 (standard, bit39=0): bits[38]=g, bits[37:35]=i, bits[34:32]=m, bits[27:23]=cond
-        // G=0 (DAG1), I=0 (I0), M=1 (M1), COND=31(TRUE)
-        // compute: R0 = R1 + R2
-        let word: u64 = 0x04010f801012; // pre-computed from layout
-        assert_eq!(dis(word), "R0 = R1 + R2 , MODIFY(I0, M1)");
+        // easm21k 3.1.0: `R0 = R1 + R2, MODIFY(I3, M3)` and the same with
+        // a destination and a condition.  The word this test used to hold
+        // was built from a layout nothing checked against the assembler.
+        assert_eq!(dis(0x043e_d800_1012), "R0 = R1 + R2 , I3=MODIFY (I3,M3)");
+        assert_eq!(dis(0x0400_d900_1012), "IF EQ R0 = R1 + R2 , I2=MODIFY (I3,M3)");
+        assert_eq!(dis(0x0402_d800_0000), "IF LT I3=MODIFY (I3,M3)");
+        assert_eq!(dis(0x043e_d980_0000), "I2=MODIFY (I3,M3)(SW)");
     }
 
     #[test]

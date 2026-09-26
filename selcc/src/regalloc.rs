@@ -270,6 +270,7 @@ fn emit_spill_access(out: &mut Vec<MachInstr>, slot: u32, dreg: u32, write: bool
     out.push(MachInstr {
         instr: Instruction::Modify {
             i_reg: target::FRAME_PTR,
+            dst: target::FRAME_PTR,
             value: slot as i32,
             width: MemWidth::Nw,
             bitrev: false,
@@ -289,6 +290,7 @@ fn emit_spill_access(out: &mut Vec<MachInstr>, slot: u32, dreg: u32, write: bool
     out.push(MachInstr {
         instr: Instruction::Modify {
             i_reg: target::FRAME_PTR,
+            dst: target::FRAME_PTR,
             value: -(slot as i32),
             width: MemWidth::Nw,
             bitrev: false,
@@ -1987,8 +1989,8 @@ impl Allocator {
         let needs_pre_modify_swap = !spill_pre.is_empty()
             && matches!(
                 out.last().map(|m| &m.instr),
-                Some(Instruction::Modify { i_reg, value, .. })
-                    if *i_reg == target::FRAME_PTR && *value != 0
+                Some(Instruction::Modify { i_reg, dst, value, .. })
+                    if *i_reg == target::FRAME_PTR && *dst == target::FRAME_PTR && *value != 0
             )
             && match &new_instr {
                 Instruction::ComputeLoadStore {
@@ -3074,6 +3076,7 @@ mod tests {
             out[0].instr,
             Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: 128,
                 width: MemWidth::Nw,
                 ..
@@ -3092,6 +3095,7 @@ mod tests {
             out[2].instr,
             Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: -128,
                 width: MemWidth::Nw,
                 ..

@@ -678,7 +678,7 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     // Ii=MODIFY (Ii, Mm)(NW) or Ii=BITREV (Ii, data32) — enhanced Type 7/19
     // Match when "=MODIFY" or "=BITREV" appears
     // Also handles compound: "compute , I7=MODIFY (I7,M6)(NW)"
-    if assigns_from(&upper, "MODIFY") || assigns_from(&upper, "BITREV") {
+    if !upper.starts_with("IF ") && (assigns_from(&upper, "MODIFY") || assigns_from(&upper, "BITREV")) {
         let instr = parse_modify_assign(&upper, line)?;
         return Ok((instr, None));
     }
@@ -728,25 +728,7 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
             {
                 let compute = parse_compute_op(before, line)?;
                 let modify = parse_dag_modify(after, line)?;
-                if let Instruction::DagModify {
-                    pm,
-                    i_reg,
-                    m_reg,
-                    cond,
-                    ..
-                } = modify
-                {
-                    return Ok((
-                        Instruction::DagModify {
-                            pm,
-                            i_reg,
-                            m_reg,
-                            cond,
-                            compute: Some(compute),
-                        },
-                        None,
-                    ));
-                }
+                return Ok((modify_with(modify, 31, Some(compute), line)?, None));
             }
         }
     }
@@ -1360,24 +1342,14 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         return Ok((instr, None));
     }
 
-    // IF cond MODIFY(Ii, Mm) — direct conditional MODIFY (no comma, no compute)
+    // IF cond MODIFY(Ii, Mm) / IF cond Ia = MODIFY(Ib, Mm) — no compute
     if rest.starts_with("MODIFY(") || rest.starts_with("MODIFY (") {
         let modify = parse_dag_modify(rest, line)?;
-        if let Instruction::DagModify {
-            pm, i_reg, m_reg, ..
-        } = modify
-        {
-            return Ok((
-                Instruction::DagModify {
-                    pm,
-                    i_reg,
-                    m_reg,
-                    cond: cond_code,
-                    compute: None,
-                },
-                None,
-            ));
-        }
+        return Ok((modify_with(modify, cond_code, None, line)?, None));
+    }
+    if find_comma_outside_parens(rest).is_none() && assigns_from(rest, "MODIFY") {
+        let modify = parse_modify_assign_inner(rest, line)?;
+        return Ok((modify_with(modify, cond_code, None, line)?, None));
     }
 
     // "IF cond , MODIFY(Ii, Mm)" — comma before MODIFY with empty compute
@@ -1385,21 +1357,11 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         let after_comma = stripped.trim();
         if after_comma.starts_with("MODIFY(") || after_comma.starts_with("MODIFY (") {
             let modify = parse_dag_modify(after_comma, line)?;
-            if let Instruction::DagModify {
-                pm, i_reg, m_reg, ..
-            } = modify
-            {
-                return Ok((
-                    Instruction::DagModify {
-                        pm,
-                        i_reg,
-                        m_reg,
-                        cond: cond_code,
-                        compute: None,
-                    },
-                    None,
-                ));
-            }
+            return Ok((modify_with(modify, cond_code, None, line)?, None));
+        }
+        if assigns_from(after_comma, "MODIFY") {
+            let modify = parse_modify_assign_inner(after_comma, line)?;
+            return Ok((modify_with(modify, cond_code, None, line)?, None));
         }
         // "IF cond , ureg=ureg" — conditional transfer with empty compute
         if let Some(eq) = find_eq_outside_parens(after_comma) {
@@ -1419,32 +1381,19 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         }
     }
 
-    // IF cond compute , MODIFY
+    // IF cond compute , MODIFY / IF cond compute , Ia = MODIFY
     if let Some(comma) = find_comma_outside_parens(rest) {
         let before = rest[..comma].trim();
         let after = rest[comma + 1..].trim();
         if after.starts_with("MODIFY(") || after.starts_with("MODIFY (") {
             let modify = parse_dag_modify(after, line)?;
             let compute = parse_compute_op(before, line)?;
-            if let Instruction::DagModify {
-                pm,
-                i_reg,
-                m_reg,
-                cond: _,
-                ..
-            } = modify
-            {
-                return Ok((
-                    Instruction::DagModify {
-                        pm,
-                        i_reg,
-                        m_reg,
-                        cond: cond_code,
-                        compute: Some(compute),
-                    },
-                    None,
-                ));
-            }
+            return Ok((modify_with(modify, cond_code, Some(compute), line)?, None));
+        }
+        if assigns_from(after, "MODIFY") {
+            let modify = parse_modify_assign_inner(after, line)?;
+            let compute = parse_compute_op(before, line)?;
+            return Ok((modify_with(modify, cond_code, Some(compute), line)?, None));
         }
     }
 
@@ -1932,8 +1881,14 @@ fn parse_cjump(text: &str, line: u32) -> Result<(Instruction, Option<String>)> {
 // ---------------------------------------------------------------------------
 
 fn parse_dag_modify(text: &str, line: u32) -> Result<Instruction> {
-    // "MODIFY(I0, M1)" or "MODIFY (I0, M1)" or "MODIFY(I7, -4)" or "BITREV(I14, 0)"
-    // Also handles nested parens: "MODIFY(I4, (4 + 4 + 3)) (NW)"
+    parse_modify_expr(text, None, line)
+}
+
+/// `MODIFY(Ib, Mc)`, `MODIFY(Ib, data32)` or `BITREV(Ib, data32)`, with
+/// an optional `(NW)` / `(SW)` after it, into `dst` (a full I register
+/// number) or back into Ib.
+fn parse_modify_expr(text: &str, dst: Option<u8>, line: u32) -> Result<Instruction> {
+    let text = text.trim();
     let is_bitrev = text.starts_with("BITREV");
     let open = text.find('(').ok_or_else(|| Error::Parse {
         line,
@@ -1948,154 +1903,124 @@ fn parse_dag_modify(text: &str, line: u32) -> Result<Instruction> {
     if parts.len() != 2 {
         return Err(Error::Parse {
             line,
-            msg: format!("expected 'Ii, Mm' in MODIFY: {inner}"),
+            msg: format!("expected two operands in MODIFY: {inner}"),
         });
     }
-    let i_reg_full = parse_reg_index(parts[0], 'I', line)?;
+    let after = text[close + 1..].trim();
+    let width = match after {
+        "" => MemWidth::Normal,
+        "(NW)" => MemWidth::Nw,
+        "(SW)" => MemWidth::Sw,
+        _ if after.contains("NWOPT") => MemWidth::Nw,
+        _ => {
+            return Err(Error::Parse {
+                line,
+                msg: format!("unexpected text after MODIFY: {after}"),
+            })
+        }
+    };
+    let src = parse_reg_index(parts[0], 'I', line)?;
+    let dst = dst.unwrap_or(src);
+    if (src >= 8) != (dst >= 8) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("I{dst} and I{src} are in different DAGs"),
+        });
+    }
 
-    // Check for immediate offset (Type 19): MODIFY(Ii, <number>) or expression
-    let imm_from_expr = parse_signed_number(parts[1]).or_else(|| eval_const_expr(parts[1]));
-    if let Some(imm_val) = imm_from_expr {
-        // Check for (NW) suffix after the closing paren
-        let after_close = text[close + 1..].trim();
-        let width = if after_close.starts_with("(NW)") || after_close.contains("NWOPT") {
-            MemWidth::Nw
-        } else {
-            MemWidth::Normal
-        };
+    // Type 19: an immediate or constant expression.
+    let imm = parse_signed_number(parts[1]).or_else(|| eval_const_expr(parts[1]));
+    if let Some(value) = imm {
         return Ok(Instruction::Modify {
-            i_reg: i_reg_full,
-            value: imm_val as i32,
+            i_reg: src,
+            dst,
+            value: value as i32,
             width,
             bitrev: is_bitrev,
         });
     }
+    if is_bitrev {
+        return Err(Error::Parse {
+            line,
+            msg: "BITREV takes an immediate".into(),
+        });
+    }
 
-    let m_reg_full = parse_reg_index(parts[1], 'M', line)?;
-
-    // Determine DAG: I0-I7/M0-M7 = DAG1, I8-I15/M8-M15 = DAG2
-    let pm = i_reg_full >= 8;
-    let i_reg = if pm { i_reg_full - 8 } else { i_reg_full };
-    let m_reg = if pm { m_reg_full - 8 } else { m_reg_full };
-
+    // Type 7: an M register of the same DAG.
+    let m = parse_reg_index(parts[1], 'M', line)?;
+    let pm = src >= 8;
+    if (m >= 8) != pm {
+        return Err(Error::Parse {
+            line,
+            msg: format!("M{m} is not in the DAG of I{src}"),
+        });
+    }
     Ok(Instruction::DagModify {
         pm,
-        i_reg,
-        m_reg,
+        i_reg: src & 7,
+        dst: dst & 7,
+        m_reg: m & 7,
+        width,
         cond: 31,
         compute: None,
     })
 }
 
-// ---------------------------------------------------------------------------
-// Ii=MODIFY (Ii, Mm) or Ii=MODIFY (Ii,data32) forms
-// ---------------------------------------------------------------------------
+/// A Type 7 MODIFY with its condition and compute set.  A Type 19
+/// MODIFY has room for neither.
+fn modify_with(
+    modify: Instruction,
+    cond: u8,
+    compute: Option<ComputeOp>,
+    line: u32,
+) -> Result<Instruction> {
+    match modify {
+        Instruction::DagModify {
+            pm,
+            i_reg,
+            dst,
+            m_reg,
+            width,
+            ..
+        } => Ok(Instruction::DagModify {
+            pm,
+            i_reg,
+            dst,
+            m_reg,
+            width,
+            cond,
+            compute,
+        }),
+        Instruction::Modify { .. } if cond == 31 && compute.is_none() => Ok(modify),
+        _ => Err(Error::Parse {
+            line,
+            msg: "a MODIFY by an immediate takes no condition and no compute".into(),
+        }),
+    }
+}
 
+/// `Ia = MODIFY(...)`, `Ia = BITREV(...)`, or the same after a compute:
+/// `compute , Ia = MODIFY(...)`.
 fn parse_modify_assign(text: &str, line: u32) -> Result<Instruction> {
-    // "I7=MODIFY (I7,M6)(NW)" or "I4=MODIFY (I4,0x4)"
-    // Also handles compound: "compute , I7=MODIFY (I7,M6)(NW)"
-    // Check for compound with comma
     if let Some(comma) = find_comma_outside_parens(text) {
         let before = text[..comma].trim();
         let after = text[comma + 1..].trim();
-        if after.contains("MODIFY") {
+        if after.contains("MODIFY") || after.contains("BITREV") {
             let compute = parse_compute_op(before, line)?;
             let base = parse_modify_assign_inner(after, line)?;
-            // Add compute to the result
-            return match base {
-                Instruction::DagModify {
-                    pm,
-                    i_reg,
-                    m_reg,
-                    cond,
-                    ..
-                } => Ok(Instruction::DagModify {
-                    pm,
-                    i_reg,
-                    m_reg,
-                    cond,
-                    compute: Some(compute),
-                }),
-                Instruction::Modify { i_reg, value, .. } => {
-                    // Type 19 Modify doesn't have a compute field
-                    let _ = (i_reg, value, compute);
-                    Err(Error::Parse {
-                        line,
-                        msg: "Type 19 MODIFY does not support compute".into(),
-                    })
-                }
-                other => Ok(other),
-            };
+            return modify_with(base, 31, Some(compute), line);
         }
     }
     parse_modify_assign_inner(text, line)
 }
 
 fn parse_modify_assign_inner(text: &str, line: u32) -> Result<Instruction> {
-    // "I4=MODIFY (I4,0x4)" or "I7=MODIFY (I7,M6)(NW)"
     let eq = text.find('=').ok_or_else(|| Error::Parse {
         line,
         msg: "missing '=' in MODIFY assignment".into(),
     })?;
-    let rhs = text[eq + 1..].trim();
-
-    // Find the MODIFY(...) part, skip any trailing (NW) suffix
-    let open = rhs.find('(').ok_or_else(|| Error::Parse {
-        line,
-        msg: "missing '(' in MODIFY".into(),
-    })?;
-    let close = rhs.find(')').ok_or_else(|| Error::Parse {
-        line,
-        msg: "missing ')' in MODIFY".into(),
-    })?;
-    let inner = rhs[open + 1..close].trim();
-
-    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-    if parts.len() != 2 {
-        return Err(Error::Parse {
-            line,
-            msg: format!("expected two operands in MODIFY: {inner}"),
-        });
-    }
-
-    let i_reg_full = parse_reg_index(parts[0], 'I', line)?;
-
-    // Check if second operand is M-register (Type 7) or immediate (Type 19)
-    if parts[1].starts_with('M') {
-        let m_reg_full = parse_reg_index(parts[1], 'M', line)?;
-        let pm = i_reg_full >= 8;
-        let i_reg = if pm { i_reg_full - 8 } else { i_reg_full };
-        let m_reg = if pm { m_reg_full - 8 } else { m_reg_full };
-        Ok(Instruction::DagModify {
-            pm,
-            i_reg,
-            m_reg,
-            cond: 31,
-            compute: None,
-        })
-    } else {
-        // Immediate: "I4=MODIFY (I4,0x4)" or "I4=MODIFY (I4,0x4)(NW)"
-        let value = parse_signed_number(parts[1]).ok_or_else(|| Error::Parse {
-            line,
-            msg: format!("invalid MODIFY offset: {}", parts[1]),
-        })? as i32;
-        // Check for width modifier after the closing parenthesis
-        let after_paren = rhs[close + 1..].trim().to_uppercase();
-        let width = if after_paren.starts_with("(NW)") {
-            MemWidth::Nw
-        } else if after_paren.starts_with("(SW)") {
-            MemWidth::Sw
-        } else {
-            MemWidth::Normal
-        };
-        let bitrev = rhs.starts_with("BITREV");
-        Ok(Instruction::Modify {
-            i_reg: i_reg_full,
-            value,
-            width,
-            bitrev,
-        })
-    }
+    let dst = parse_reg_index(text[..eq].trim(), 'I', line)?;
+    parse_modify_expr(&text[eq + 1..], Some(dst), line)
 }
 
 // ---------------------------------------------------------------------------
@@ -2481,22 +2406,7 @@ fn try_parse_compound_mem(text: &str, line: u32) -> Result<Option<Instruction>> 
     if mem_text.starts_with("MODIFY(") || mem_text.starts_with("MODIFY (") {
         let modify = parse_dag_modify(mem_text, line)?;
         let compute = parse_compute_op(compute_text, line)?;
-        if let Instruction::DagModify {
-            pm,
-            i_reg,
-            m_reg,
-            cond,
-            ..
-        } = modify
-        {
-            return Ok(Some(Instruction::DagModify {
-                pm,
-                i_reg,
-                m_reg,
-                cond,
-                compute: Some(compute),
-            }));
-        }
+        return modify_with(modify, 31, Some(compute), line).map(Some);
     }
 
     // Parse the memory access part
@@ -6263,12 +6173,64 @@ mod tests {
 
     // --- Phase 2: Batch B tests ---
 
+    /// MODIFY in both its forms, with the words easm21k 3.1.0 gives.
+    /// Type 7 had its fields at the wrong bits and dropped the
+    /// destination and the scaling; Type 19 had the DAG and BITREV bits
+    /// swapped and dropped the destination.  Each word also has to come
+    /// back through the disassembler as the same instruction.
+    #[test]
+    fn modify_encodes_as_easm21k_does() {
+        let cases: &[(&str, u64)] = &[
+            ("MODIFY(I3, M3)", 0x043e_d800_0000),
+            ("I3 = MODIFY(I3, M3)", 0x043e_d800_0000),
+            ("MODIFY(I0, M1)", 0x043e_0800_0000),
+            ("MODIFY(I1, M0)", 0x043e_4000_0000),
+            ("MODIFY(I7, M7)", 0x043f_f800_0000),
+            ("MODIFY(I11, M11)", 0x047e_d800_0000),
+            ("MODIFY(I15, M9)", 0x047f_c800_0000),
+            ("I2 = MODIFY(I3, M3)", 0x043e_d900_0000),
+            ("I7 = MODIFY(I3, M3)", 0x043e_dc00_0000),
+            ("I9 = MODIFY(I11, M13)", 0x047e_ea00_0000),
+            ("IF EQ MODIFY(I3, M3)", 0x0400_d800_0000),
+            ("IF LT MODIFY(I3, M3)", 0x0402_d800_0000),
+            ("R0 = R1 + R2, MODIFY(I3, M3)", 0x043e_d800_1012),
+            ("IF EQ R0 = R1 + R2, MODIFY(I3, M3)", 0x0400_d800_1012),
+            ("I2 = MODIFY(I3, M3) (NW)", 0x04be_d900_0000),
+            ("I2 = MODIFY(I3, M3) (SW)", 0x043e_d980_0000),
+            ("R0 = R1 + R2, I2 = MODIFY(I3, M3)", 0x043e_d900_1012),
+            ("F0 = F1 * F2, MODIFY(I11, M12)", 0x047e_e013_0012),
+            ("MODIFY(I3, 0x10)", 0x1603_0000_0010),
+            ("I2 = MODIFY(I3, 0x10)", 0x160b_0000_0010),
+            ("I2 = MODIFY(I3, -0x10)", 0x160b_ffff_fff0),
+            ("MODIFY(I11, 0x12345)", 0x1643_0001_2345),
+            ("I9 = MODIFY(I11, 0x12345)", 0x1653_0001_2345),
+            ("I2 = MODIFY(I3, 0x10) (NW)", 0x158b_0000_0010),
+            ("I2 = MODIFY(I3, 0x10) (SW)", 0x150b_0000_0010),
+            ("BITREV(I3, 0x10)", 0x1683_0000_0010),
+            ("I2 = BITREV(I3, 0x10)", 0x168b_0000_0010),
+            ("I7 = MODIFY(I7, -0x4) (NW)", 0x1587_ffff_fffc),
+        ];
+        for &(text, want) in cases {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let got = selinstr::encode::encode_word(&instr).unwrap();
+            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+            let back = selinstr::disasm::decode_instruction(want);
+            let again = parse_instruction(&back).unwrap_or_else(|e| panic!("{back}: {e}"));
+            assert_eq!(again, instr, "{text} disassembles as `{back}`");
+        }
+        for text in ["I9 = MODIFY(I3, M3)", "MODIFY(I3, M11)", "I2 = MODIFY(I3, M3) (LW)"] {
+            assert!(parse_instruction(text).is_err(), "`{text}` is not an instruction");
+        }
+    }
+
     #[test]
     fn roundtrip_dag_modify() {
         roundtrip(&Instruction::DagModify {
             pm: false,
             i_reg: 0,
+            dst: 0,
             m_reg: 1,
+            width: MemWidth::Normal,
             cond: 31,
             compute: None,
         });
@@ -6279,7 +6241,9 @@ mod tests {
         roundtrip(&Instruction::DagModify {
             pm: true,
             i_reg: 0,
+            dst: 0,
             m_reg: 0,
+            width: MemWidth::Normal,
             cond: 31,
             compute: None,
         });
@@ -6290,7 +6254,9 @@ mod tests {
         roundtrip(&Instruction::DagModify {
             pm: false,
             i_reg: 0,
+            dst: 0,
             m_reg: 1,
+            width: MemWidth::Normal,
             cond: 31,
             compute: Some(ComputeOp::Alu(AluOp::Add {
                 rn: 0,

@@ -5359,6 +5359,7 @@ fn build_prologue(
             // variables, corrupting them across a nested call pair.
             instr: Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: -(frame_size as i32) - extra,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -5421,6 +5422,7 @@ fn build_epilogue(
             // reserved. See build_prologue for full rationale.
             instr: Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: frame_size as i32 + extra,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -5493,8 +5495,8 @@ fn count_local_slots(instrs: &[MachInstr]) -> u32 {
             } if i_reg == target::FRAME_PTR && !pm && offset < deepest => {
                 deepest = offset;
             }
-            Instruction::Modify { i_reg, value, .. }
-                if i_reg == target::FRAME_PTR && value < deepest =>
+            Instruction::Modify { i_reg, dst, value, .. }
+                if i_reg == target::FRAME_PTR && dst == target::FRAME_PTR && value < deepest =>
             {
                 deepest = value;
             }
@@ -5547,7 +5549,7 @@ fn adjust_frame_offsets(
             continue;
         }
         if let (
-            Instruction::Modify { i_reg, value, .. },
+            Instruction::Modify { i_reg, dst, value, .. },
             Some(MachInstr {
                 instr:
                     Instruction::ComputeLoadStore {
@@ -5563,6 +5565,7 @@ fn adjust_frame_offsets(
                 instr:
                     Instruction::Modify {
                         i_reg: restore_i_reg,
+                        dst: restore_dst,
                         value: restore_value,
                         ..
                     },
@@ -5571,7 +5574,9 @@ fn adjust_frame_offsets(
         ) = (mi.instr, instrs.get(i + 1), instrs.get(i + 2))
         {
             if i_reg == target::FRAME_PTR
+                && dst == target::FRAME_PTR
                 && *restore_i_reg == target::FRAME_PTR
+                && *restore_dst == target::FRAME_PTR
                 && value != 0
                 && *restore_value == -value
                 && !instrs[i + 1].is_asm()
@@ -5604,7 +5609,7 @@ fn adjust_frame_offsets(
             }
         }
         if let (
-            Instruction::Modify { i_reg, value, .. },
+            Instruction::Modify { i_reg, dst, value, .. },
             Some(MachInstr {
                 instr:
                     Instruction::UregDagMove {
@@ -5623,6 +5628,7 @@ fn adjust_frame_offsets(
                 instr:
                     Instruction::Modify {
                         i_reg: restore_i_reg,
+                        dst: restore_dst,
                         value: restore_value,
                         ..
                     },
@@ -5631,7 +5637,9 @@ fn adjust_frame_offsets(
         ) = (mi.instr, instrs.get(i + 1), instrs.get(i + 2))
         {
             if i_reg == target::FRAME_PTR
+                && dst == target::FRAME_PTR
                 && *restore_i_reg == target::FRAME_PTR
+                && *restore_dst == target::FRAME_PTR
                 && value != 0
                 && *restore_value == -value
                 && !instrs[i + 1].is_asm()
@@ -5666,6 +5674,7 @@ fn adjust_frame_offsets(
                     result.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::FRAME_PTR,
+                            dst: target::FRAME_PTR,
                             value: new_offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -5688,6 +5697,7 @@ fn adjust_frame_offsets(
                     result.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::FRAME_PTR,
+                            dst: target::FRAME_PTR,
                             value: -new_offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -5725,8 +5735,8 @@ fn adjust_frame_offsets(
                     mi.reloc.clone(),
                 );
             }
-            Instruction::Modify { i_reg, value, .. }
-                if i_reg == target::FRAME_PTR && value != 0 =>
+            Instruction::Modify { i_reg, dst, value, .. }
+                if i_reg == target::FRAME_PTR && dst == target::FRAME_PTR && value != 0 =>
             {
                 let new_value = if value < 0 {
                     value - shift
@@ -5736,6 +5746,7 @@ fn adjust_frame_offsets(
                 result.push(MachInstr {
                     instr: Instruction::Modify {
                         i_reg,
+                        dst,
                         value: new_value,
                         // FRAME_PTR modifies are frame-relative and
                         // must use the same word-scaled unit as the
@@ -5800,6 +5811,7 @@ fn emit_adjusted_access(
         out.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: new_offset,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -5819,6 +5831,7 @@ fn emit_adjusted_access(
         out.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: -new_offset,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -5891,7 +5904,9 @@ fn eliminate_fallthrough_frame_reload(
             continue;
         }
         match idx.checked_sub(1).map(|prev| &instrs[prev].instr) {
-            Some(Instruction::Modify { i_reg, value, .. }) if *i_reg == target::FRAME_PTR => {
+            Some(Instruction::Modify { i_reg, dst, value, .. })
+                if *i_reg == target::FRAME_PTR && *dst == target::FRAME_PTR =>
+            {
                 match i8::try_from(*value) {
                     Ok(off) => {
                         addr_taken.insert(off);
@@ -6719,6 +6734,7 @@ fn forward_frameaddr_spill_to_hidden_arg(
                 (
                     Instruction::Modify {
                         i_reg: m0_reg,
+                        dst: m0_dst,
                         value: m0_value,
                         width: m0_width,
                         bitrev: false,
@@ -6731,6 +6747,7 @@ fn forward_frameaddr_spill_to_hidden_arg(
                     },
                     Instruction::Modify {
                         i_reg: m1_reg,
+                        dst: m1_dst,
                         value: m1_value,
                         width: m1_width,
                         bitrev: false,
@@ -6760,6 +6777,8 @@ fn forward_frameaddr_spill_to_hidden_arg(
                     },
                 ) if *m0_reg == target::FRAME_PTR
                     && *m1_reg == target::FRAME_PTR
+                    && *m0_dst == target::FRAME_PTR
+                    && *m1_dst == target::FRAME_PTR
                     && *m0_value == -*m1_value
                     && *m0_width == MemWidth::Nw
                     && *m1_width == MemWidth::Nw
@@ -7748,6 +7767,7 @@ mod tests {
             MachInstr {
                 instr: Instruction::Modify {
                     i_reg: target::FRAME_PTR,
+                    dst: target::FRAME_PTR,
                     value: 128,
                     width: MemWidth::Nw,
                     bitrev: false,
@@ -7773,6 +7793,7 @@ mod tests {
             MachInstr {
                 instr: Instruction::Modify {
                     i_reg: target::FRAME_PTR,
+                    dst: target::FRAME_PTR,
                     value: -128,
                     width: MemWidth::Nw,
                     bitrev: false,
@@ -7785,6 +7806,7 @@ mod tests {
             adjusted.first().map(|mi| mi.instr),
             Some(Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: -267,
                 width: MemWidth::Nw,
                 ..
@@ -7807,6 +7829,7 @@ mod tests {
             prologue.first().map(|mi| mi.instr),
             Some(Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: -8,
                 width: MemWidth::Nw,
                 ..
@@ -7817,6 +7840,7 @@ mod tests {
             epilogue.last().map(|mi| mi.instr),
             Some(Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: 8,
                 width: MemWidth::Nw,
                 ..
