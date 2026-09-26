@@ -210,6 +210,20 @@ fn a_loop_bound_local_is_read_once() {
     assert_eq!(exec(src), 0x7365);
 }
 
+/// An indirect call pushes below the frame as a direct one does: the
+/// callee-saved registers a function keeps across it survive, with and
+/// without arguments on the stack.
+#[test]
+fn indirect_calls_keep_the_callers_saved_registers() {
+    let src = "static int (*fib_fp)(int);
+               static int fib(int n) { if (n <= 1) return n; return fib_fp(n - 1) + fib_fp(n - 2); }
+               static int (*sum_fp)(int, int, int, int, int);
+               static int sum5(int a, int b, int c, int d, int e) { return a + 2 * b + 3 * c + 4 * d + 5 * e; }
+               static int twice(int k) { return sum_fp(k, 1, 2, 3, 4) + sum_fp(k, k, k, k, k) * k; }
+               int main(void) { fib_fp = fib; sum_fp = sum5; return fib_fp(8) * 1000 + twice(3); }";
+    assert_eq!(exec(src), 21 * 1000 + (3 + 2 + 6 + 12 + 20) + 45 * 3);
+}
+
 /// An inlined helper writes the caller's locals through out-pointers.
 #[test]
 fn inlined_out_pointers_write_the_callers_locals() {

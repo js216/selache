@@ -4902,9 +4902,13 @@ fn emit_function_instrs(
 
     let body_depth = count_local_slots(&optimized);
     let frame_size = body_depth.max(used_callee_saved.len() as u32);
-    let has_calls = optimized
-        .iter()
-        .any(|mi| matches!(mi.instr, Instruction::CJump { .. }));
+    // An indirect call pushes the frame link and its return address as a
+    // CJUMP does, with no CJUMP.
+    let has_calls = optimized.iter().any(|mi| {
+        matches!(mi.instr, Instruction::CJump { .. })
+            || is_stack_post_push(&mi.instr)
+            || is_stack_imm_push(&mi.instr)
+    });
     let outgoing_stack_args = max_outgoing_stack_args(&optimized);
     let prologue = build_prologue(
         frame_size,
@@ -5498,18 +5502,28 @@ fn max_outgoing_stack_args(instrs: &[MachInstr]) -> u32 {
                 max_args = max_args.max(pending_pushes);
                 pending_pushes = 0;
             }
-            Instruction::ImmStore {
-                pm: false,
-                i_reg,
-                m_reg: 7,
-                ..
-            } if *i_reg == target::STACK_PTR => {
+            // The return address an indirect call pushes, after its
+            // frame link: what came before the link were its arguments.
+            instr if is_stack_imm_push(instr) => {
+                max_args = max_args.max(pending_pushes.saturating_sub(1));
                 pending_pushes = 0;
             }
             _ => {}
         }
     }
     max_args
+}
+
+fn is_stack_imm_push(instr: &Instruction) -> bool {
+    matches!(
+        instr,
+        Instruction::ImmStore {
+            pm: false,
+            i_reg,
+            m_reg: 7,
+            ..
+        } if *i_reg == target::STACK_PTR
+    )
 }
 
 fn count_local_slots(instrs: &[MachInstr]) -> u32 {
