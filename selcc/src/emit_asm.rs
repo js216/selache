@@ -5691,6 +5691,11 @@ fn adjust_frame_offsets(
     let spill_base = shift + local_slots as i32;
     let mut result = Vec::with_capacity(instrs.len());
     let mut idx_map = Vec::with_capacity(instrs.len());
+    // How far the I6 brackets passed through have moved I6 and not yet
+    // moved it back.  A MODIFY that brings it back is a bracket's closer:
+    // closer, access, opener of the next bracket reads just like one
+    // large spill slot's MODIFY(+slot) / access(0) / MODIFY(-slot).
+    let mut moved: i32 = 0;
     let mut i = 0;
     while i < instrs.len() {
         let mi = &instrs[i];
@@ -5725,7 +5730,8 @@ fn adjust_frame_offsets(
             }),
         ) = (mi.instr, instrs.get(i + 1), instrs.get(i + 2))
         {
-            if i_reg == target::FRAME_PTR
+            if moved == 0
+                && i_reg == target::FRAME_PTR
                 && dst == target::FRAME_PTR
                 && *restore_i_reg == target::FRAME_PTR
                 && *restore_dst == target::FRAME_PTR
@@ -5788,7 +5794,8 @@ fn adjust_frame_offsets(
             }),
         ) = (mi.instr, instrs.get(i + 1), instrs.get(i + 2))
         {
-            if i_reg == target::FRAME_PTR
+            if moved == 0
+                && i_reg == target::FRAME_PTR
                 && dst == target::FRAME_PTR
                 && *restore_i_reg == target::FRAME_PTR
                 && *restore_dst == target::FRAME_PTR
@@ -5890,6 +5897,7 @@ fn adjust_frame_offsets(
             Instruction::Modify { i_reg, dst, value, .. }
                 if i_reg == target::FRAME_PTR && dst == target::FRAME_PTR && value != 0 =>
             {
+                moved += value;
                 let new_value = if value < 0 {
                     value - shift
                 } else {
@@ -7929,6 +7937,67 @@ mod tests {
     // ----------------------------------------------------------------
     // Static checks on the emitted asm text shape.
     // ----------------------------------------------------------------
+
+    /// A frame address's bracket, a spill to slot 0, and the next
+    /// bracket read closer, access(0), opener: the shape of a large
+    /// spill slot's marker.  They are three things, not one.
+    #[test]
+    fn a_bracket_closer_is_not_a_spill_marker() {
+        let modify = |value| MachInstr {
+            instr: Instruction::Modify {
+                i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
+                value,
+                width: MemWidth::Nw,
+                bitrev: false,
+            },
+            reloc: None,
+        };
+        let access = |write| MachInstr {
+            instr: Instruction::ComputeLoadStore {
+                compute: None,
+                access: encode::MemAccess {
+                    pm: false,
+                    write,
+                    i_reg: target::FRAME_PTR,
+                },
+                dreg: 0,
+                offset: 0,
+                cond: target::COND_TRUE,
+            },
+            reloc: None,
+        };
+        let instrs = vec![
+            modify(-416),
+            MachInstr {
+                instr: Instruction::UregTransfer {
+                    src_ureg: target::ureg_i(target::FRAME_PTR),
+                    dst_ureg: 0,
+                    cond: target::COND_TRUE,
+                    compute: None,
+                },
+                reloc: None,
+            },
+            modify(416),
+            access(true),
+            modify(-416),
+            access(false),
+            modify(416),
+        ];
+        let (adjusted, _) = adjust_frame_offsets(&instrs, 2, 420);
+        // I6 is back where it was before the spill store.
+        let mut moved = 0;
+        for mi in &adjusted {
+            match mi.instr {
+                Instruction::Modify { value, .. } => moved += value,
+                Instruction::ComputeLoadStore { access: encode::MemAccess { write: true, .. }, .. }
+                | Instruction::UregMemAccess { write: true, .. } => {
+                    assert_eq!(moved, 0, "the spill store is inside a bracket: {adjusted:?}")
+                }
+                _ => {}
+            }
+        }
+    }
 
     #[test]
     fn large_spill_modify_sequence_adjusts_to_spill_region() {
