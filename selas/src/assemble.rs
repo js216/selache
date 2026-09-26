@@ -355,11 +355,15 @@ fn resolve_labels(
             cond,
             target: BranchTarget::Absolute(0),
             delayed,
+            la,
+            ci,
         } => Instruction::Branch {
             call,
             cond,
             target: BranchTarget::PcRelative(offset),
             delayed,
+            la,
+            ci,
         },
         Instruction::DoLoop { counter, end_pc: 0 } => Instruction::DoLoop {
             counter,

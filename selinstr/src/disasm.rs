@@ -1104,6 +1104,26 @@ fn decode_type7(word: u64) -> String {
     out
 }
 
+/// `(DB)`, `(LA)` and `(CI)` as one modifier group: bits 26, 38 and 24
+/// of Types 8 and 9.
+fn branch_mods(word: u64) -> String {
+    let mut m = Vec::new();
+    if bit(word, 26) {
+        m.push("DB");
+    }
+    if bit(word, 38) {
+        m.push("LA");
+    }
+    if bit(word, 24) {
+        m.push("CI");
+    }
+    if m.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", m.join(", "))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Type 8a: Direct Jump|Call (absolute)
 // ---------------------------------------------------------------------------
@@ -1111,7 +1131,6 @@ fn decode_type7(word: u64) -> String {
 fn decode_type8a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
-    let db = bit(word, 26);
     let addr24 = bits(word, 23, 0);
 
     let op = if j { "CALL" } else { "JUMP" };
@@ -1120,9 +1139,7 @@ fn decode_type8a(word: u64) -> String {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
     let _ = write!(out, "{op} 0x{addr24:06X}");
-    if db {
-        out.push_str(" (DB)");
-    }
+    out.push_str(&branch_mods(word));
     out
 }
 
@@ -1132,9 +1149,7 @@ fn decode_type8a(word: u64) -> String {
 
 fn decode_type8b(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
-    let la = bit(word, 38); // loop abort flag
     let cond = bits(word, 37, 33);
-    let db = bit(word, 26);
     let offset24 = bits(word, 23, 0);
     let rel = sign_extend(offset24, 24);
 
@@ -1148,12 +1163,7 @@ fn decode_type8b(word: u64) -> String {
     } else {
         let _ = write!(out, "{op} (PC,0x{rel:X})");
     }
-    if db {
-        out.push_str(" (DB)");
-    }
-    if la {
-        out.push_str(" (LA)");
-    }
+    out.push_str(&branch_mods(word));
     out
 }
 
@@ -1164,7 +1174,6 @@ fn decode_type8b(word: u64) -> String {
 fn decode_type9a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
-    let db = bit(word, 26);
     let els = bit(word, 25);
     let pmi = bits(word, 32, 30);
     let pmm = bits(word, 29, 27);
@@ -1176,9 +1185,7 @@ fn decode_type9a(word: u64) -> String {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
     let _ = write!(out, "{op} ({},{})", dag2_m(pmm), dag2_i(pmi));
-    if db {
-        out.push_str(" (DB)");
-    }
+    out.push_str(&branch_mods(word));
     // Bit 25 is the ELSE flag: with it the compute runs when the branch
     // condition is false, without it the compute runs regardless.  This
     // used to append the compute either way, so the two printed alike.

@@ -6366,6 +6366,8 @@ fn is_conditional_branch(instr: &Instruction) -> bool {
             call: false,
             cond,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::PcRelative(_)
         } if cond != target::COND_TRUE
     )
@@ -7598,6 +7600,8 @@ fn resolve_branches(
                 call,
                 cond,
                 delayed: false,
+                la,
+                ci,
                 target: BranchTarget::PcRelative(label_as_i32),
             } if mi.reloc.is_none() => {
                 // Route same-function branches through a synthetic local
@@ -7633,6 +7637,8 @@ fn resolve_branches(
                         call,
                         cond,
                         delayed: false,
+                        la,
+                        ci,
                         target: BranchTarget::Absolute(0),
                     },
                     Some(Reloc {
@@ -8084,6 +8090,8 @@ mod tests {
                     call: false,
                     cond: target::COND_NE,
                     delayed: false,
+                    la: false,
+                    ci: false,
                     target: BranchTarget::PcRelative(2),
                 },
                 reloc: None,
@@ -8144,6 +8152,8 @@ mod tests {
                     call: false,
                     cond: target::COND_NE,
                     delayed: false,
+                    la: false,
+                    ci: false,
                     target: BranchTarget::PcRelative(2),
                 },
                 reloc: None,

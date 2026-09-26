@@ -1346,6 +1346,20 @@ impl<'p> Machine<'p> {
         Stop::Fault(msg.into())
     }
 
+    /// `(LA)`: leave the innermost loop, popping its loop, counter and
+    /// PC stack entries.
+    fn loop_abort(&mut self) -> Result<(), String> {
+        let lp = self.loops.pop().ok_or("(LA) outside a hardware loop")?;
+        if lp.term == 15 {
+            self.curlcntr.pop();
+        }
+        self.pcstk.pop();
+        // Programming Reference table 4-42: a jump with loop abort
+        // stalls four cycles.
+        self.cycles += 4;
+        Ok(())
+    }
+
     fn branch_to(&mut self, target: u32, delayed: bool, next: u32) -> Result<(), String> {
         if let Some(lp) = self.loops.last() {
             if lp.frame == self.i[6] && !(lp.start..=lp.end).contains(&target) && target != next {
@@ -1522,9 +1536,17 @@ impl<'p> Machine<'p> {
                 cond,
                 target,
                 delayed,
+                la,
+                ci,
             } => {
+                if ci {
+                    return Err("(CI) is not modelled".into());
+                }
                 if self.cond(cond)? {
                     let t = Self::resolve(pc, target);
+                    if la {
+                        self.loop_abort()?;
+                    }
                     if t == pc && !call {
                         return Ok(true);
                     }
@@ -1649,9 +1671,17 @@ impl<'p> Machine<'p> {
                 pm_i,
                 pm_m,
                 delayed,
+                la,
+                ci,
                 compute,
             } => {
+                if ci {
+                    return Err("(CI) is not modelled".into());
+                }
                 let taken = self.cond(cond)?;
+                if taken && la {
+                    self.loop_abort()?;
+                }
                 if let Some(c) = compute {
                     if !c.els || !taken {
                         self.compute(&c.op)?;
@@ -2061,6 +2091,22 @@ mod tests {
         assert_eq!((f(&m, 8), f(&m, 12)), (6.0, 11.0));
         assert_eq!((f(&m, 10), f(&m, 11)), (12.0, -2.0));
         assert_eq!((f(&m, 2), f(&m, 15)), (6.0, 7.0));
+    }
+
+    #[test]
+    fn a_loop_abort_leaves_the_loop_cleanly() {
+        let m = run(&[
+            "R0 = 0",
+            "R1 = 1",
+            "LCNTR = 10 , DO (PC, 4) UNTIL LCE",
+            "R0 = R0 + R1",
+            "COMP (R0, R1)",
+            "IF GT JUMP (PC, 2) (LA)",
+            "NOP",
+            "R5 = 7",
+        ]);
+        assert_eq!((m.rf(0), m.rf(5)), (2, 7));
+        assert!(m.loops.is_empty());
     }
 
     #[test]

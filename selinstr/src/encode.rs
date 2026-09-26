@@ -465,6 +465,11 @@ pub enum Instruction {
         cond: u8,
         target: BranchTarget,
         delayed: bool,
+        /// `(LA)`: abort the innermost hardware loop, popping its loop
+        /// and PC stack entries, when the jump is taken.
+        la: bool,
+        /// `(CI)`: clear the interrupt, turning an ISR into a subroutine.
+        ci: bool,
     },
     /// Type 11: PC-relative JUMP/CALL with an ELSE compute, executed
     /// when the condition is false.  Separate from [`Instruction::Branch`]
@@ -516,6 +521,10 @@ pub enum Instruction {
         pm_i: u8,
         pm_m: u8,
         delayed: bool,
+        /// `(LA)`, as for `Branch`.
+        la: bool,
+        /// `(CI)`, as for `Branch`.
+        ci: bool,
         compute: Option<CondCompute>,
     },
     /// EMUIDLE instruction (used by debugger).
@@ -749,7 +758,9 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             cond,
             target,
             delayed,
-        } => encode_branch(call, cond, target, delayed),
+            la,
+            ci,
+        } => encode_branch(call, cond, target, delayed, la, ci),
         Instruction::BranchCompute {
             call,
             cond,
@@ -784,8 +795,10 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             pm_i,
             pm_m,
             delayed,
+            la,
+            ci,
             compute,
-        } => encode_type9a(call, cond, pm_i, pm_m, delayed, &compute),
+        } => encode_type9a(call, cond, pm_i, pm_m, delayed, la, ci, &compute),
         Instruction::EmuIdle => Ok((1u64 << 39) | (1u64 << 38)),
         Instruction::Sync => Ok(1u64 << 38),
         Instruction::BitOp { op, sreg, data } => {
@@ -1388,15 +1401,19 @@ fn encode_type2(cond: u8, compute: ComputeOp) -> Result<u64, EncodeError> {
 //   bits[23:0] = offset24 (signed)
 // ---------------------------------------------------------------------------
 
+/// Type 8a/8b, as easm21k 3.1.0 assembles them: bit 39 CALL, bit 38
+/// (LA), bits[37:33] cond, bit 26 (DB), bit 24 (CI), then the address.
 fn encode_branch(
     call: bool,
     cond: u8,
     target: BranchTarget,
     delayed: bool,
+    la: bool,
+    ci: bool,
 ) -> Result<u64, EncodeError> {
     let j = if call { 1u64 } else { 0u64 };
     let db = if delayed { 1u64 << 26 } else { 0 };
-    let cond_bits = (cond as u64 & 0x1F) << 33;
+    let cond_bits = ((cond as u64 & 0x1F) << 33) | ((la as u64) << 38) | ((ci as u64) << 24);
     match target {
         BranchTarget::Absolute(addr) => {
             if addr > 0xFFFFFF {
@@ -1481,11 +1498,14 @@ fn encode_type9a(
     pm_i: u8,
     pm_m: u8,
     delayed: bool,
+    la: bool,
+    ci: bool,
     compute: &Option<CondCompute>,
 ) -> Result<u64, EncodeError> {
     let j = if call { 1u64 } else { 0u64 };
     let db = if delayed { 1u64 << 26 } else { 0 };
-    let cond_bits = (cond as u64 & 0x1F) << 33;
+    // bit 38 (LA) and bit 24 (CI), as for Type 8.
+    let cond_bits = ((cond as u64 & 0x1F) << 33) | ((la as u64) << 38) | ((ci as u64) << 24);
     let pmi_bits = ((pm_i & 0x07) as u64) << 30;
     let pmm_bits = ((pm_m & 0x07) as u64) << 27;
     let else_bit = if compute.is_some_and(|c| c.els) { 1u64 << 25 } else { 0 };
@@ -2794,6 +2814,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x001234),
         });
         assert_eq!(text, "JUMP 0x001234");
@@ -2805,6 +2827,8 @@ mod tests {
             call: true,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x005678),
         });
         assert_eq!(text, "CALL 0x005678");
@@ -2816,6 +2840,8 @@ mod tests {
             call: false,
             cond: 16, // NE
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x000100),
         });
         assert_eq!(text, "IF NE JUMP 0x000100");
@@ -2827,6 +2853,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::PcRelative(10),
         });
         assert_eq!(text, "JUMP (PC,0xA)");
@@ -2838,6 +2866,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::PcRelative(-5),
         });
         assert_eq!(text, "JUMP (PC,-0x5)");
@@ -3041,6 +3071,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x1000000),
         });
         assert!(result.is_err());
@@ -3767,6 +3799,8 @@ mod tests {
                 pm_i,
                 pm_m,
                 delayed,
+                la: false,
+                ci: false,
                 compute,
             })
             .expect("encode");

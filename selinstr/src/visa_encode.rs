@@ -321,6 +321,8 @@ fn try_32bit(instr: &Instruction) -> Option<u32> {
             pm_i,
             pm_m,
             delayed,
+            la: false,
+            ci: false,
             compute: None,
         } => try_type9a_32bit(call, cond, pm_i, pm_m, delayed),
         _ => None,
@@ -969,6 +971,8 @@ mod tests {
             cond: 31,
             target: BranchTarget::Absolute(0x100),
             delayed: false,
+            la: false,
+            ci: false,
         };
         let isa = encode_isa(&instr);
         let result = visa_encode(&instr, &isa);

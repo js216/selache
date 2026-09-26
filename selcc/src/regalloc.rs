@@ -1594,6 +1594,8 @@ impl Allocator {
                 cond,
                 target,
                 delayed,
+                la,
+                ci,
             } => {
                 // Jump-source flush: a Branch ends the current basic
                 // block, so every vreg live across the outgoing edge
@@ -1639,6 +1641,8 @@ impl Allocator {
                     cond,
                     target,
                     delayed,
+                    la,
+                    ci,
                 }
             }
 
@@ -2600,6 +2604,8 @@ mod tests {
                     cond: 1,
                     target: BranchTarget::PcRelative(99),
                     delayed: false,
+                    la: false,
+                    ci: false,
                 },
                 reloc: None,
             },
@@ -2748,6 +2754,8 @@ mod tests {
                     cond: 1, // conditional: keeps the fall-through edge too
                     target: BranchTarget::PcRelative(7),
                     delayed: false,
+                    la: false,
+                    ci: false,
                 },
                 reloc: None,
             },
@@ -2978,6 +2986,8 @@ mod tests {
                     pm_i: 4,
                     pm_m: DAG_M_ZERO,
                     delayed: true,
+                    la: false,
+                    ci: false,
                     compute: None,
                 },
                 reloc: None,

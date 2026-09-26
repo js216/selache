@@ -1112,10 +1112,16 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                     (p1, p0)
                 };
                 if let (Some(m_code), Some(i_code)) = (ureg_code(m_str), ureg_code(i_str)) {
-                    // Check for (DB) after the closing paren
+                    // (DB), (LA), (CI) after the closing paren
                     let after = rest[close + 1..].trim();
                     let (db_part, else_text) = split_top_level_comma(after);
-                    let delayed = db_part.trim().starts_with("(DB)");
+                    let (leftover, delayed, la, ci) = strip_branch_mods(db_part);
+                    if !leftover.is_empty() {
+                        return Err(Error::Parse {
+                            line,
+                            msg: format!("unexpected text after an indirect branch: {leftover}"),
+                        });
+                    }
                     let compute = match else_text {
                         Some(t) => {
                             let (els, expr) = split_else(t);
@@ -1133,6 +1139,8 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                             pm_i: (i_code & 0xF) as u8,
                             pm_m: (m_code & 0xF) as u8,
                             delayed,
+                            la,
+                            ci,
                             compute,
                         },
                         None,
@@ -1142,11 +1150,19 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
         }
     }
 
-    // PC-relative or absolute — check for (DB) suffix
+    // PC-relative or absolute, then (DB), (LA) and (CI) in one group or
+    // several.  A modifier left in the target text was taken for part
+    // of a label's name.
     let (branch_text, else_text) = split_top_level_comma(rest);
-    let delayed = branch_text.contains("(DB)");
-    let target_text = branch_text.replace("(DB)", "").trim().to_string();
+    let (target_text, delayed, la, ci) = strip_branch_mods(branch_text);
+    let target_text = target_text.to_string();
     let (target, label_ref) = parse_branch_target(&target_text, line)?;
+    if (la || ci) && else_text.is_some() {
+        return Err(Error::Parse {
+            line,
+            msg: "a branch with an ELSE compute takes no (LA) or (CI)".into(),
+        });
+    }
 
     // `IF cond JUMP (PC,n), ELSE compute` runs the compute when the
     // condition is false.  Only the literal `(PC,n)` form can carry one:
@@ -1199,9 +1215,36 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
             cond: 31,
             target,
             delayed,
+            la,
+            ci,
         },
         label_ref,
     ))
+}
+
+/// Peel the modifier groups off the end of a branch: `(DB)`, `(LA)`,
+/// `(CI)`, or several in one group, `(DB, LA)`.  Returns the rest and
+/// (delayed, loop abort, clear interrupt).
+fn strip_branch_mods(text: &str) -> (&str, bool, bool, bool) {
+    let mut rest = text.trim();
+    let (mut db, mut la, mut ci) = (false, false, false);
+    while rest.ends_with(')') {
+        let Some(open) = rest.rfind('(') else { break };
+        let inner = &rest[open + 1..rest.len() - 1];
+        let words: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if !words.iter().all(|w| matches!(*w, "DB" | "LA" | "CI")) {
+            break;
+        }
+        for w in words {
+            match w {
+                "DB" => db = true,
+                "LA" => la = true,
+                _ => ci = true,
+            }
+        }
+        rest = rest[..open].trim_end();
+    }
+    (rest, db, la, ci)
 }
 
 fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<String>)> {
@@ -5853,12 +5896,39 @@ mod tests {
         });
     }
 
+    /// (LA) and (CI) are bits 38 and 24 of Types 8 and 9, with the words
+    /// easm21k 3.1.0 gives, and are not part of a label's name: `JUMP
+    /// .skip (LA)` used to look for a label called `.skip (LA)`.
+    #[test]
+    fn loop_abort_and_clear_interrupt_encode_as_easm21k_does() {
+        let cases: &[(&str, u64)] = &[
+            ("IF NE JUMP 0x123456 (LA)", 0x0660_0012_3456),
+            ("IF NE JUMP 0x123456 (DB, LA)", 0x0660_0412_3456),
+            ("IF NE JUMP 0x123456 (CI)", 0x0620_0112_3456),
+            ("IF NE JUMP (M13, I12) (LA)", 0x0861_2800_0000),
+            ("IF NE JUMP (M13, I12) (DB, LA)", 0x0861_2c00_0000),
+            ("IF NE JUMP (M13, I12) (CI)", 0x0821_2900_0000),
+        ];
+        for &(text, want) in cases {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let got = selinstr::encode::encode_word(&instr).unwrap();
+            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+            let back = selinstr::disasm::decode_instruction(want);
+            assert_eq!(parse_instruction(&back).unwrap(), instr, "{text} reads back as `{back}`");
+        }
+        let (instr, label, _) = parse_instruction_at_line("IF NE JUMP .skip (LA)", 0).unwrap();
+        assert_eq!(label.as_deref(), Some(".skip"));
+        assert!(matches!(instr, Instruction::Branch { la: true, .. }));
+    }
+
     #[test]
     fn roundtrip_jump_absolute() {
         roundtrip(&Instruction::Branch {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x001234),
         });
     }
@@ -5869,6 +5939,8 @@ mod tests {
             call: true,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x005678),
         });
     }
@@ -5879,6 +5951,8 @@ mod tests {
             call: false,
             cond: 16, // NE
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x000100),
         });
     }
@@ -5889,6 +5963,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::PcRelative(10),
         });
     }
@@ -5899,6 +5975,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::PcRelative(-5),
         });
     }
