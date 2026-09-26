@@ -1593,6 +1593,7 @@ fn decode_type20(word: u64) -> String {
     //   bit3 (0x08) = POP STS
     //   bit2 (0x04) = PUSH PCSTK
     //   bit1 (0x02) = POP PCSTK
+    //   bit0 (0x01) = FLUSH CACHE
     let mut ops = Vec::new();
     if sub & 0x40 != 0 {
         ops.push("PUSH LOOP");
@@ -1611,6 +1612,9 @@ fn decode_type20(word: u64) -> String {
     }
     if sub & 0x02 != 0 {
         ops.push("POP PCSTK");
+    }
+    if sub & 0x01 != 0 {
+        ops.push("FLUSH CACHE");
     }
 
     if ops.is_empty() {

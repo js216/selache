@@ -542,8 +542,8 @@ pub enum Instruction {
     },
     /// Type 20: PUSH/POP stack operations.
     StackOp {
-        /// Bitmask: bit0=PUSH LOOP, bit1=POP LOOP, bit2=PUSH STS,
-        /// bit3=POP STS, bit4=PUSH PCSTK, bit5=POP PCSTK, bit6=FLUSH CACHE
+        /// Bitmask: bit6=PUSH LOOP, bit5=POP LOOP, bit4=PUSH STS,
+        /// bit3=POP STS, bit2=PUSH PCSTK, bit1=POP PCSTK, bit0=FLUSH CACHE
         ops: u8,
     },
     /// Type 25a: CJUMP (computed jump) with optional delayed branch.
