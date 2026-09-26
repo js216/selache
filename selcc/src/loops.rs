@@ -635,12 +635,38 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
 /// of a local.
 pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
     let defs = def_counts(ops);
+    // A 64-bit operation names a pair by its low half and reads the high
+    // half at the next vreg: renaming either half would split the pair.
+    let paired: HashSet<VReg> = ops
+        .iter()
+        .filter(|op| {
+            let name = format!("{op:?}");
+            name.split('(').next().is_some_and(|n| n.ends_with("64"))
+        })
+        .flat_map(|op| {
+            let vs: Vec<VReg> = dest_vregs(op).into_iter().chain(source_vregs(op)).collect();
+            vs.iter().flat_map(|&v| [v, v + 1]).collect::<Vec<_>>()
+        })
+        .collect();
     let once = |v: VReg| defs.get(&v).copied().unwrap_or(0) <= 1;
     let mut to: HashMap<VReg, VReg> = HashMap::new();
     for op in ops {
         if let IrOp::Copy(d, s) = *op {
-            // Vreg 0 as an address means the frame, not the value.
-            if d != s && s != 0 && defs.get(&d) == Some(&1) && once(s) {
+            // Vreg 0 as an address means the frame, not the value.  Two
+            // copies of each other, as a read before any write leaves,
+            // would name each other for ever.
+            let mut root = s;
+            while let Some(&r) = to.get(&root) {
+                root = r;
+            }
+            if d != s
+                && root != d
+                && s != 0
+                && !paired.contains(&d)
+                && !paired.contains(&s)
+                && defs.get(&d) == Some(&1)
+                && once(s)
+            {
                 to.insert(d, s);
             }
         }
@@ -1534,6 +1560,23 @@ mod tests {
             out.contains(&IrOp::BitFieldDeposit { dst: 6, base: 3, src: 11, pos: 16, len: 16 }),
             "{out:?}"
         );
+    }
+
+    /// Two copies of each other, as a read before any write leaves, and
+    /// the halves of a 64-bit pair stay as they are.
+    #[test]
+    fn forwarding_leaves_cycles_and_pairs() {
+        let cycle = vec![IrOp::Copy(1, 2), IrOp::Copy(2, 1), IrOp::Ret(Some(2))];
+        assert_eq!(forward_copies(&cycle).len(), 2);
+        let pair = vec![
+            IrOp::LoadImm(1, 5),
+            IrOp::LoadImm(7, 6),
+            IrOp::Copy(3, 1),
+            IrOp::Copy(4, 7),
+            IrOp::Store64(3, 9, 0),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(forward_copies(&pair), pair);
     }
 
     #[test]
