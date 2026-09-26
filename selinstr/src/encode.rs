@@ -1449,6 +1449,12 @@ fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64,
             msg: format!("Type 3 M register {} out of range (0-7)", a.m_reg),
         });
     }
+    // A store, and a post-modify load, take a universal register from
+    // outside the addressing DAG (UREGXDAG1/2 in the Type 3a ACCESS
+    // table); easm21k refuses the rest.
+    if a.write || a.post_modify {
+        refuse_same_dag("Type 3", a.pm, a.ureg)?;
+    }
     let comp = encode_compute_opt(compute)?;
     let d = if a.write { 1u64 } else { 0 };
     let g = if a.pm { 1u64 } else { 0 };
@@ -1467,6 +1473,31 @@ fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64,
         | ((a.ureg as u64 & 0x7F) << 23)
         | (comp as u64);
     Ok(word)
+}
+
+/// The DAG a universal register belongs to: 1 or 2 for the I, M, L and B
+/// registers, `None` for everything else.
+fn ureg_dag(ureg: Ureg) -> Option<u8> {
+    match (ureg >> 4) & 0xF {
+        1..=4 if ureg <= 0x4F => Some(if ureg & 0x8 == 0 { 1 } else { 2 }),
+        _ => None,
+    }
+}
+
+/// Refuse a transfer whose universal register sits in the DAG doing the
+/// addressing: "the Ureg may not be from the same DAG (that is, DAG1 or
+/// DAG2) as Ia/Mb or Ic/Md" (Programming Reference, Types 3 and 15).
+fn refuse_same_dag(kind: &str, pm: bool, ureg: Ureg) -> Result<(), EncodeError> {
+    let dag = if pm { 2 } else { 1 };
+    if ureg_dag(ureg) == Some(dag) {
+        return Err(EncodeError {
+            msg: format!(
+                "{kind}: a DAG{dag} register cannot be moved through a DAG{dag} {} access",
+                if pm { "PM" } else { "DM" }
+            ),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1805,6 +1836,11 @@ fn encode_type15(
     ureg: Ureg,
     offset: i32,
 ) -> Result<u64, EncodeError> {
+    // A store takes a universal register from outside the addressing
+    // DAG (UREGXDAG1/2 in the Type 15a table); a load may name any.
+    if write {
+        refuse_same_dag("Type 15", pm, ureg)?;
+    }
     let g = if pm { 1u64 } else { 0 };
     let d = if write { 1u64 } else { 0 };
     let lw_bit = if lw { 1u64 } else { 0 };
@@ -3290,6 +3326,35 @@ mod tests {
         assert_eq!(text, "R5=PM (I12,M14)");
         let text = roundtrip(&dag_move(true, true, 0x05, false));
         assert_eq!(text, "PM (M14,I12)=R5");
+    }
+
+    /// A store, or a post-modify load, of a register from the DAG that
+    /// forms the address is not an instruction (Programming Reference,
+    /// Types 3 and 15: the Ureg may not be from the same DAG); easm21k
+    /// refuses it.  A pre-modify load may name any register.
+    #[test]
+    fn same_dag_transfers_are_refused() {
+        // DM(M6, I4) = B0, B0 = DM(I4, M6)
+        assert!(encode(&dag_move(false, true, 0x40, false)).is_err());
+        assert!(encode(&dag_move(false, false, 0x40, true)).is_err());
+        // PM(I12, M14) = L9
+        assert!(encode(&dag_move(true, true, 0x39, true)).is_err());
+        // B0 = DM(M6, I4), and B8 through DAG1 either way.
+        assert!(encode(&dag_move(false, false, 0x40, false)).is_ok());
+        assert!(encode(&dag_move(false, true, 0x48, true)).is_ok());
+        let t15 = |write, ureg| Instruction::UregMemAccess {
+            pm: false,
+            i_reg: 4,
+            write,
+            lw: false,
+            ureg,
+            offset: 1,
+        };
+        // DM(1, I4) = I0 is refused; I0 = DM(1, I4) and DM(1, I4) = I8
+        // are instructions.
+        assert!(encode(&t15(true, 0x10)).is_err());
+        assert!(encode(&t15(false, 0x10)).is_ok());
+        assert!(encode(&t15(true, 0x18)).is_ok());
     }
 
     // -- Type 6b: Immediate shift --
