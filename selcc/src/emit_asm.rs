@@ -4586,7 +4586,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 18] = [
+const IR_PASS_NAMES: [&str; 19] = [
     "canonicalize_frame_indirect_accesses",
     "constant_fold",
     "counted_loops",
@@ -4603,6 +4603,7 @@ const IR_PASS_NAMES: [&str; 18] = [
     "propagate_copies",
     "remove_dead",
     "remove_unreferenced_labels",
+    "schedule_loops",
     "strength_reduce_constant_udivmod",
     "strength_reduce_nonnegative_divisions",
 ];
@@ -4792,6 +4793,7 @@ fn emit_function_instrs(
         ir
     };
     let ir = if run("dag_walks") && graph { crate::loops::dag_walks(&ir) } else { ir };
+    let ir = if run("schedule_loops") && graph { crate::loops::schedule_loops(&ir) } else { ir };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).

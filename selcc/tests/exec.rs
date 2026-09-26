@@ -470,6 +470,28 @@ fn float_alu_builtins() {
     assert_eq!(exec(src), 0x3F);
 }
 
+/// Float results read by the very next compute, a stall each
+/// (Programming Reference, table 4-36).
+fn float_stalls(body: &[&str]) -> usize {
+    let dest = |l: &str| -> Option<(String, bool)> {
+        let (lhs, rhs) = l.trim().split_once('=')?;
+        let d = lhs.trim().to_string();
+        let float = d.starts_with('F') || rhs.contains("TRUNC") || rhs.contains("FIX");
+        (d.len() >= 2 && d[1..].chars().all(|c| c.is_ascii_digit())).then_some((d[1..].to_string(), float))
+    };
+    body.windows(2)
+        .filter(|w| {
+            let Some((n, true)) = dest(w[0]) else { return false };
+            let Some((_, rhs)) = w[1].trim().split_once('=') else { return false };
+            if w[1].trim_start().starts_with("DM") {
+                return false;
+            }
+            rhs.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|t| t == format!("R{n}") || t == format!("F{n}"))
+        })
+        .count()
+}
+
 /// The instructions between a function's DO and its loop end.
 fn loop_body<'a>(asm: &'a str, func: &str) -> Vec<&'a str> {
     let f = &asm[asm.find(&format!("{func}.:")).unwrap()..];
@@ -494,6 +516,7 @@ fn stream_records_in_c() {
         if graph() {
             let body = loop_body(&run.asm, func);
             assert!(body.len() <= most, "{func} loop:\n{}", body.join("\n"));
+            assert_eq!(float_stalls(&body), 0, "{func} loop:\n{}", body.join("\n"));
             dag_regs_restored(&run.asm);
         }
     }

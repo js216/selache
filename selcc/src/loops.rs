@@ -18,6 +18,7 @@
 //! * `drop_empty_loops` deletes the hardware loops that leaves empty;
 //! * `index_walks` turns indexing by a loop counter into stepped
 //!   pointers;
+//! * `schedule_loops` orders loop bodies around float stalls;
 //! * `dag_walks` keeps the pointers a hardware loop walks in DAG
 //!   registers.
 
@@ -1324,6 +1325,126 @@ fn walk_loop(
 
 fn defined_in_body(ops: &[IrOp], lo: usize, hi: usize, v: VReg) -> bool {
     (lo..hi).any(|i| dest_vregs(&ops[i]).contains(&v))
+}
+
+/// Order the straight bodies of hardware loops so that a float result is
+/// not read by the very next instruction, which stalls a cycle
+/// (Programming Reference, table 4-36).  List scheduling on the
+/// dependences: registers read and written, memory in program order
+/// around every store, a DAG register's accesses in their order.
+pub fn schedule_loops(ops: &[IrOp]) -> Vec<IrOp> {
+    each_hardware_loop(ops, &mut |ops, h, e, _| schedule_body(ops, h + 1, e))
+}
+
+fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
+    // DAG operations are straight code too.
+    let straight = (lo..hi).all(|i| matches!(ops[i], IrOp::Dag(_)) || straight_body(ops, i, i + 1));
+    if hi <= lo + 2 || !straight {
+        return None;
+    }
+    // Flags pass from a compare to its reader with nothing between; a
+    // label or a call keeps its place.
+    if (lo..hi).any(|i| {
+        matches!(
+            ops[i],
+            IrOp::Cmp(..)
+                | IrOp::UCmp(..)
+                | IrOp::FCmp(..)
+                | IrOp::Cmp64(..)
+                | IrOp::UCmp64(..)
+                | IrOp::CondMove(..)
+                | IrOp::Label(_)
+                | IrOp::Call(..)
+                | IrOp::KeepAlive(_)
+                | IrOp::AsmOut(..)
+        )
+    }) {
+        return None;
+    }
+    let body: Vec<&IrOp> = ops[lo..hi].iter().collect();
+    let n = body.len();
+    let float = |op: &IrOp| {
+        matches!(
+            op,
+            IrOp::FAdd(..)
+                | IrOp::FSub(..)
+                | IrOp::FMul(..)
+                | IrOp::FNeg(..)
+                | IrOp::Falu2(..)
+                | IrOp::FloatToInt(..)
+                | IrOp::IntToFloat(..)
+        )
+    };
+    let mem = |op: &IrOp| -> Option<bool> {
+        match op {
+            IrOp::Load(..) | IrOp::Load64(..) | IrOp::ReadGlobal(..) | IrOp::ReadGlobal64(..) => Some(false),
+            IrOp::Store(..) | IrOp::Store64(..) | IrOp::StoreGlobal(..) | IrOp::WriteGlobal64(..) => Some(true),
+            IrOp::Dag(crate::ir::DagOp::Load { .. }) => Some(false),
+            IrOp::Dag(crate::ir::DagOp::Store { .. }) => Some(true),
+            _ => None,
+        }
+    };
+    let dag_reg = |op: &IrOp| match op {
+        IrOp::Dag(crate::ir::DagOp::Load { i, .. } | crate::ir::DagOp::Store { i, .. } | crate::ir::DagOp::Modify { i, .. }) => {
+            Some(*i)
+        }
+        _ => None,
+    };
+    // Predecessors, each with the cycles the successor waits.
+    let mut preds: Vec<Vec<(usize, u32)>> = vec![Vec::new(); n];
+    for j in 0..n {
+        let (dj, sj) = (dest_vregs(body[j]), source_vregs(body[j]));
+        for i in 0..j {
+            let (di, si) = (dest_vregs(body[i]), source_vregs(body[i]));
+            let raw = di.iter().any(|v| sj.contains(v));
+            let other = di.iter().any(|v| dj.contains(v))
+                || si.iter().any(|v| dj.contains(v))
+                || matches!((mem(body[i]), mem(body[j])), (Some(a), Some(b)) if a || b)
+                || matches!((dag_reg(body[i]), dag_reg(body[j])), (Some(a), Some(b)) if a == b)
+                || matches!(body[j], IrOp::Nop);
+            if raw {
+                preds[j].push((i, if float(body[i]) { 2 } else { 1 }));
+            } else if other {
+                preds[j].push((i, 1));
+            }
+        }
+    }
+    // Priority: the longest wait from each operation to the end.
+    let mut height = vec![0u32; n];
+    for i in (0..n).rev() {
+        for j in i + 1..n {
+            if let Some(&(_, w)) = preds[j].iter().find(|(p, _)| *p == i) {
+                height[i] = height[i].max(height[j] + w);
+            }
+        }
+    }
+    let mut placed_at: Vec<Option<u32>> = vec![None; n];
+    let mut order = Vec::with_capacity(n);
+    let mut cycle = 0u32;
+    while order.len() < n {
+        let ready = |j: usize, placed_at: &Vec<Option<u32>>| -> Option<u32> {
+            let mut t = 0;
+            for &(p, w) in &preds[j] {
+                t = t.max(placed_at[p]? + w);
+            }
+            Some(t)
+        };
+        let pick = (0..n)
+            .filter(|&j| placed_at[j].is_none())
+            .filter_map(|j| ready(j, &placed_at).map(|t| (j, t)))
+            .min_by_key(|&(j, t)| (t.max(cycle), std::cmp::Reverse(height[j]), j))?;
+        let at = pick.1.max(cycle);
+        placed_at[pick.0] = Some(at);
+        order.push(pick.0);
+        cycle = at + 1;
+    }
+    if order.iter().enumerate().all(|(k, &j)| k == j) {
+        return None;
+    }
+    let mut out = ops[..lo].to_vec();
+    out.extend(order.into_iter().map(|j| body[j].clone()));
+    out.extend_from_slice(&ops[hi..]);
+    Some(out)
 }
 
 /// A body with no branch, no call and nothing isel makes a call of:
