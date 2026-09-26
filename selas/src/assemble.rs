@@ -432,17 +432,19 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
     // the loop body: the hardware DO unit steps the PC in 48-bit
     // instruction units, so any parcel-compressed body instruction
     // desynchronises the loop-end compare and the board hangs. While
-    // `no_compress_label` is set, VISA compression is suppressed and
-    // every body instruction is emitted in full 48-bit ISA form. The
-    // flag is armed by `LCNTR = ..., DO end_lbl UNTIL LCE` whose
-    // end-of-loop target is a symbolic label. It is cleared after the
-    // first instruction encoded at-or-after the end label is written,
-    // so the label's own instruction -- whether on the same line as
-    // the label or on a following line, since a standalone label
-    // names the next instruction's address -- is the last one of the
-    // body and is still forced to 48-bit.
-    let mut no_compress_label: Option<String> = None;
-    let mut end_label_seen: bool = false;
+    // any loop is open, VISA compression is suppressed and every body
+    // instruction is emitted in full 48-bit ISA form. A loop opens at
+    // `LCNTR = ..., DO end_lbl UNTIL LCE` whose end-of-loop target is a
+    // symbolic label, and closes after the first instruction encoded
+    // at-or-after its end label is written, so the label's own
+    // instruction -- whether on the same line as the label or on a
+    // following line, since a standalone label names the next
+    // instruction's address -- is the last one of the body and is
+    // still forced to 48-bit.  Loops nest: an inner loop closing
+    // leaves the outer one open, so the rest of the outer body stays
+    // 48-bit too.
+    let mut open_loops: Vec<String> = Vec::new();
+    let mut ends_seen: Vec<String> = Vec::new();
     // Set by `.NOCOMPRESS;`, cleared by `.COMPRESS;`.  While true, every
     // PM-code instruction is emitted in 48-bit ISA form even in a VISA
     // section.  This is required around hardware errata sequences where
@@ -475,7 +477,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
 
         // `.NOCOMPRESS` / `.COMPRESS` toggles affect every subsequent
         // PM-code instruction.  Track them outside `process_directives`
-        // so the flag lives next to the existing `no_compress_label`
+        // so the flag lives next to the `open_loops`
         // tracking that drives the encoder's `force_isa` decision.
         match &line.directive {
             Some(Directive::NoCompress) => no_compress_dir = true,
@@ -497,8 +499,8 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                 sec.word_offset()
             };
             sec.symbols.push((label.clone(), word_off));
-            if no_compress_label.as_deref() == Some(label.as_str()) {
-                end_label_seen = true;
+            if open_loops.iter().any(|l| l == label) {
+                ends_seen.push(label.clone());
             }
         }
 
@@ -540,7 +542,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                 //      future-proof and costs nothing at call sites
                 //      that do not have a reloc.
                 let force_isa =
-                    no_compress_label.is_some() || no_compress_dir || line.label_ref.is_some();
+                    !open_loops.is_empty() || no_compress_dir || line.label_ref.is_some();
                 let encoded = if force_isa {
                     selinstr::visa_encode::VisaEncoded::W48(isa_bytes)
                 } else {
@@ -567,15 +569,13 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
             }
         }
 
-        // Clear the "force 48-bit" flag once the first instruction at-
-        // or-after the end-label has been encoded. `end_label_seen` is
-        // set when the label definition is processed (above); the
-        // instruction belonging to that label is the last body
-        // instruction and has just been written in 48-bit form, so
-        // compression can resume from the next line.
-        if end_label_seen && line.instruction.is_some() {
-            no_compress_label = None;
-            end_label_seen = false;
+        // Close the loops whose end label named the instruction just
+        // encoded: it was the last of their bodies and has been written
+        // in 48-bit form.  `ends_seen` is filled when the label
+        // definition is processed (above).
+        if !ends_seen.is_empty() && line.instruction.is_some() {
+            open_loops.retain(|l| !ends_seen.contains(l));
+            ends_seen.clear();
         }
 
         // Arm the flag after encoding a `DO end_lbl UNTIL LCE` so the
@@ -588,8 +588,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                     | selinstr::encode::Instruction::DoUntil { .. }
             ) {
                 if let Some(lbl) = &line.label_ref {
-                    no_compress_label = Some(lbl.clone());
-                    end_label_seen = false;
+                    open_loops.push(lbl.clone());
                 }
             }
         }
@@ -988,7 +987,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
             // section state, label tables, or symbol kind: they only
             // tell the encoder whether to emit subsequent instructions
             // in compressed (VISA) form or in fixed 48-bit ISA form.
-            // The flag is tracked alongside `no_compress_label` in
+            // The flag is tracked alongside `open_loops` in
             // pass 1 of the main encoding loop.
         }
     }
@@ -1958,6 +1957,34 @@ mod tests {
              48-bit; got section size {} instead of 30",
             shdr.sh_size
         );
+    }
+
+    /// A nested hardware loop closing leaves the outer loop open: the
+    /// outer body after the inner loop's end is still 48-bit, up to and
+    /// including the outer end label's instruction.  Only the RTS
+    /// after both may compress.
+    #[test]
+    fn test_nested_loop_bodies_are_48_bit_in_visa() {
+        let src = ".SECTION/PM seg_pmco;\n\
+                   .GLOBAL nest_test;\n\
+                   nest_test:\n\
+                   LCNTR = 0x4, DO outer_end UNTIL LCE;\n\
+                   R0 = R0 + R1;\n\
+                   LCNTR = 0x3, DO inner_end UNTIL LCE;\n\
+                   inner_end:\n\
+                   R2 = R2 + R1;\n\
+                   R3 = R2 + R1;\n\
+                   outer_end:\n\
+                   R4 = R3 + R1;\n\
+                   R5 = R4 + R1;\n\
+                   .ENDSEG;\n";
+        let data = assemble_source(src, true).expect("assemble");
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let shdr =
+            find_section_by_name(&data, &hdr, "seg_pmco").expect("seg_pmco section not found");
+        // Two DOs and four body instructions at six bytes each, then the
+        // last add after the outer loop, compressed to four.
+        assert_eq!(shdr.sh_size, 6 * 6 + 4, "section size {}", shdr.sh_size);
     }
 
     /// A LoadImm of an external symbol's address has to end up in the
