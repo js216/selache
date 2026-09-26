@@ -161,10 +161,12 @@ fn find_loops(ops: &[IrOp]) -> Vec<Loop> {
         if nested {
             continue;
         }
-        // Nothing outside may jump into the body.
+        // Nothing outside may jump into the body, nor to the top past
+        // what goes before it: the preheader.
         let entered = ops.iter().enumerate().any(|(i, o)| {
             (i <= top || i > back)
-                && matches!(o, IrOp::Branch(l) | IrOp::BranchCond(_, l) if inner_labels.contains(l))
+                && matches!(o, IrOp::Branch(l) | IrOp::BranchCond(_, l)
+                            if inner_labels.contains(l) || (*l == *t && i != back))
         });
         if entered {
             continue;
@@ -611,6 +613,28 @@ mod tests {
             !ops.iter().any(|op| matches!(op, IrOp::HardwareLoop { .. })),
             "{ops:?}"
         );
+    }
+
+    /// A loop whose top is also reached by a jump from outside has no
+    /// preheader: whatever went before the top would be skipped.
+    #[test]
+    fn a_top_entered_from_outside_gets_no_preheader() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(3),
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(1, 1, 2),
+            IrOp::LoadImm(4, 5),
+            IrOp::Cmp(1, 4),
+            IrOp::BranchCond(Cond::Ge, 5),
+            IrOp::Branch(3),
+            IrOp::Label(5),
+            IrOp::Ret(Some(1)),
+        ];
+        assert_eq!(find_loops(&ops).len(), 1);
+        let mut entered = ops.clone();
+        entered.insert(9, IrOp::Branch(3));
+        assert!(find_loops(&entered).is_empty());
     }
 
     #[test]
