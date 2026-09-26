@@ -416,3 +416,39 @@ fn circular_pointers() {
         dag_regs_restored(&run.asm);
     }
 }
+
+/// Arrays indexed by a counted loop's counter: the element addresses
+/// become pointers stepped with the counter, then DAG walks.
+#[test]
+fn indexed_walks() {
+    let src = "int a[20], b[20]; float f[20];
+               void copy(volatile int *d, const int *s, unsigned n)
+               { for (unsigned k = 0; k < n; k++) d[k] = s[k]; }
+               static int dot(const int *x, const int *y, int n)
+               { int t = 0; for (int k = 0; k < n; k++) t += x[k] * y[k + 1]; return t; }
+               static float fsum(int n) { float t = 0.0F; for (int k = 2; k < n; k++) t += f[k]; return t; }
+               static void down(int *d, int n) { for (int k = n - 1; k >= 0; k--) d[k] = k * 3; }
+               int main(void) {
+                 for (int k = 0; k < 20; k++) { a[k] = k + 1; b[k] = 0; f[k] = (float)k; }
+                 copy(b, a, 7);
+                 int r = b[6] == 7 && b[7] == 0;
+                 r = r * 2 + (dot(a, a, 4) == 1*2 + 2*3 + 3*4 + 4*5);
+                 r = r * 2 + (fsum(6) == 2.0F + 3.0F + 4.0F + 5.0F);
+                 down(b, 5);
+                 r = r * 2 + (b[0] == 0 && b[4] == 12 && b[5] == 6);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0xF, "{}", run.asm);
+    if graph() {
+        let copy = &run.asm[run.asm.find("copy.:").unwrap()..];
+        let body: Vec<&str> = copy
+            .lines()
+            .skip_while(|l| !l.contains("LCNTR"))
+            .skip(1)
+            .take_while(|l| !l.starts_with(".L_branch"))
+            .filter(|l| !l.ends_with(':'))
+            .collect();
+        assert_eq!(body.len(), 2, "copy loop:\n{}", body.join("\n"));
+        dag_regs_restored(&run.asm);
+    }
+}

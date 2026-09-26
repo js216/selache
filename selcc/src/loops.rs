@@ -14,6 +14,8 @@
 //!   feeds only its own update;
 //! * `forward_copies` reads a copy's source in place of the copy;
 //! * `drop_empty_loops` deletes the hardware loops that leaves empty;
+//! * `index_walks` turns indexing by a loop counter into stepped
+//!   pointers;
 //! * `dag_walks` keeps the pointers a hardware loop walks in DAG
 //!   registers.
 
@@ -906,27 +908,11 @@ fn trace_walk(
 /// L registers never reach other code; `L` goes back to zero after the
 /// loop.
 pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut ops = ops.to_vec();
     let mut i_free: Vec<u8> = vec![0, 1, 2, 3, 5];
     let mut m_free: Vec<u8> = vec![0, 1, 2, 3, 4];
-    let mut done: HashSet<Label> = HashSet::new();
-    loop {
-        let labels = label_positions(&ops);
-        let found = ops.iter().enumerate().find_map(|(h, op)| match op {
-            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }
-                if !done.contains(end_label) =>
-            {
-                Some((h, *end_label))
-            }
-            _ => None,
-        });
-        let Some((h, end_label)) = found else { return ops };
-        done.insert(end_label);
-        let Some(&e) = labels.get(&end_label) else { continue };
-        if let Some(new) = walk_loop(&ops, h, e, end_label, &mut i_free, &mut m_free) {
-            ops = new;
-        }
-    }
+    each_hardware_loop(ops, &mut |ops, h, e, end_label| {
+        walk_loop(ops, h, e, end_label, &mut i_free, &mut m_free)
+    })
 }
 
 fn walk_loop(
@@ -941,21 +927,7 @@ fn walk_loop(
     if hi <= lo {
         return None;
     }
-    let straight = (lo..hi).all(|i| match &ops[i] {
-        IrOp::Branch(_)
-        | IrOp::BranchCond(..)
-        | IrOp::HardwareLoop { .. }
-        | IrOp::HardwareLoopReg { .. }
-        | IrOp::Ret(_)
-        | IrOp::RetStruct { .. }
-        | IrOp::CallIndirect(..)
-        | IrOp::CallStruct { .. }
-        | IrOp::CallIndirectStruct { .. }
-        | IrOp::Dag(_) => false,
-        IrOp::Call(_, name, _) => name == crate::lower::CIRCPTR,
-        op => !matches!(op, IrOp::Div(..) | IrOp::UDiv(..) | IrOp::Mod(..) | IrOp::UMod(..) | IrOp::FDiv(..))
-            && !op_is_runtime_call(op),
-    });
+    let straight = straight_body(ops, lo, hi);
     if !straight {
         return None;
     }
@@ -1142,6 +1114,176 @@ fn walk_loop(
 
 fn defined_in_body(ops: &[IrOp], lo: usize, hi: usize, v: VReg) -> bool {
     (lo..hi).any(|i| dest_vregs(&ops[i]).contains(&v))
+}
+
+/// A body with no branch, no call and nothing isel makes a call of:
+/// control goes through it top to bottom, and no other code runs while
+/// it does.
+fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
+    (lo..hi).all(|i| match &ops[i] {
+        IrOp::Branch(_)
+        | IrOp::BranchCond(..)
+        | IrOp::HardwareLoop { .. }
+        | IrOp::HardwareLoopReg { .. }
+        | IrOp::Ret(_)
+        | IrOp::RetStruct { .. }
+        | IrOp::CallIndirect(..)
+        | IrOp::CallStruct { .. }
+        | IrOp::CallIndirectStruct { .. }
+        | IrOp::Dag(_) => false,
+        IrOp::Call(_, name, _) => name == crate::lower::CIRCPTR,
+        op => !matches!(op, IrOp::Div(..) | IrOp::UDiv(..) | IrOp::Mod(..) | IrOp::UMod(..) | IrOp::FDiv(..))
+            && !op_is_runtime_call(op),
+    })
+}
+
+/// The hardware loops of `ops`, each once, as `f` rewrites them: `f`
+/// gets the loop op's index, its end label's and the label.
+fn each_hardware_loop(
+    ops: &[IrOp],
+    f: &mut dyn FnMut(&[IrOp], usize, usize, Label) -> Option<Vec<IrOp>>,
+) -> Vec<IrOp> {
+    let mut ops = ops.to_vec();
+    let mut done: HashSet<Label> = HashSet::new();
+    loop {
+        let labels = label_positions(&ops);
+        let found = ops.iter().enumerate().find_map(|(h, op)| match op {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }
+                if !done.contains(end_label) =>
+            {
+                Some((h, *end_label))
+            }
+            _ => None,
+        });
+        let Some((h, end_label)) = found else { return ops };
+        done.insert(end_label);
+        let Some(&e) = labels.get(&end_label) else { continue };
+        if e > h {
+            if let Some(new) = f(&ops, h, e, end_label) {
+                ops = new;
+            }
+        }
+    }
+}
+
+/// Turn array indexing by a hardware loop's counter into pointers that
+/// step with it: `base + (k << s)` becomes a pointer set before the loop
+/// and moved by `step << s` where `k` moves, which `dag_walks` can then
+/// put on a DAG.
+pub fn index_walks(ops: &[IrOp]) -> Vec<IrOp> {
+    each_hardware_loop(ops, &mut |ops, h, e, _| index_loop(ops, h, e))
+}
+
+fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
+    let (lo, hi) = (h + 1, e);
+    if !straight_body(ops, lo, hi) || (h > 0 && flags_live_out(ops)[h - 1]) {
+        return None;
+    }
+    let defs = def_counts(ops);
+    let body_defs = |v: VReg| (lo..hi).filter(|&i| dest_vregs(&ops[i]).contains(&v)).count();
+    let defined_in: HashSet<VReg> = (lo..hi).flat_map(|i| dest_vregs(&ops[i])).collect();
+    // The vreg `v` names at `at`, back through copies in the body, and
+    // where it was read.
+    let root = |v: VReg, at: usize| -> (VReg, usize) {
+        let (mut v, mut at) = (v, at);
+        while let Some((s, c)) = copy_source(ops, lo, at, v) {
+            v = s;
+            at = c;
+        }
+        (v, at)
+    };
+    // Counters: `k = k + c`, once in the body.
+    let mut ivs: HashMap<VReg, (i64, usize)> = HashMap::new();
+    for i in lo..hi {
+        let IrOp::Copy(k, t) = ops[i] else { continue };
+        if body_defs(k) != 1 || k == 0 {
+            continue;
+        }
+        let Some(td) = (lo..i).rev().find(|&j| dest_vregs(&ops[j]).contains(&t)) else { continue };
+        let step = match ops[td] {
+            IrOp::Add(_, x, c) if root(x, td).0 == k => constant(ops, &defs, c),
+            IrOp::Add(_, c, x) if root(x, td).0 == k => constant(ops, &defs, c),
+            IrOp::Sub(_, x, c) if root(x, td).0 == k => constant(ops, &defs, c).map(|c| -c),
+            _ => None,
+        };
+        if let Some(step) = step {
+            ivs.insert(k, (step, i));
+        }
+    }
+    // Addresses `base + (k << s)`, grouped by base, counter and scale.
+    let mut groups: Vec<((VReg, VReg, i64), Vec<usize>)> = Vec::new();
+    for j in lo..hi {
+        let IrOp::Add(a, x, y) = ops[j] else { continue };
+        if defs.get(&a) != Some(&1) {
+            continue;
+        }
+        for (base, t) in [(x, y), (y, x)] {
+            if base == 0 || defined_in.contains(&base) || !defined_in.contains(&t) {
+                continue;
+            }
+            let Some(td) = (lo..j).rev().find(|&i| dest_vregs(&ops[i]).contains(&t)) else { continue };
+            let (kv, factor) = match ops[td] {
+                IrOp::Shl(_, kv, s) => match constant(ops, &defs, s) {
+                    Some(s @ 0..=4) => (kv, 1i64 << s),
+                    _ => continue,
+                },
+                IrOp::Mul(_, kv, m) | IrOp::Mul(_, m, kv) if constant(ops, &defs, m).is_some_and(|m| m > 0 && m <= 64) => {
+                    (kv, constant(ops, &defs, m).unwrap())
+                }
+                _ => continue,
+            };
+            let (k, read) = root(kv, td);
+            let Some(&(_, upd)) = ivs.get(&k) else { continue };
+            // The counter must not move between its read and this add.
+            if (read..j).contains(&upd) {
+                continue;
+            }
+            let key = (base, k, factor);
+            match groups.iter_mut().find(|(g, _)| *g == key) {
+                Some((_, v)) => v.push(j),
+                None => groups.push((key, vec![j])),
+            }
+            break;
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let mut next = fresh_vreg(ops);
+    let mut fresh = || {
+        next += 1;
+        next - 1
+    };
+    let mut pre = Vec::new();
+    let mut replace: HashMap<usize, IrOp> = HashMap::new();
+    let mut after: HashMap<usize, Vec<IrOp>> = HashMap::new();
+    for ((base, k, factor), adds) in &groups {
+        let (step, upd) = ivs[k];
+        let (f, o, p, c, u) = (fresh(), fresh(), fresh(), fresh(), fresh());
+        pre.extend([
+            IrOp::LoadImm(f, *factor),
+            IrOp::Mul(o, *k, f),
+            IrOp::Add(p, *base, o),
+            IrOp::LoadImm(c, step * factor),
+        ]);
+        for &j in adds {
+            let IrOp::Add(a, ..) = ops[j] else { unreachable!() };
+            replace.insert(j, IrOp::Copy(a, p));
+        }
+        after.entry(upd).or_default().extend([IrOp::Add(u, p, c), IrOp::Copy(p, u)]);
+    }
+    let mut out = Vec::with_capacity(ops.len() + pre.len() + 2 * groups.len());
+    out.extend_from_slice(&ops[..h]);
+    out.extend(pre);
+    out.push(ops[h].clone());
+    for i in lo..hi {
+        out.push(replace.remove(&i).unwrap_or_else(|| ops[i].clone()));
+        if let Some(v) = after.remove(&i) {
+            out.extend(v);
+        }
+    }
+    out.extend_from_slice(&ops[hi..]);
+    Some(out)
 }
 
 /// An operation isel turns into a call to a runtime helper.

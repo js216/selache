@@ -4573,7 +4573,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 17] = [
+const IR_PASS_NAMES: [&str; 18] = [
     "canonicalize_frame_indirect_accesses",
     "constant_fold",
     "counted_loops",
@@ -4585,6 +4585,7 @@ const IR_PASS_NAMES: [&str; 17] = [
     "elide_noop_hardware_loops",
     "forward_stack_loads",
     "hoist_invariants",
+    "index_walks",
     "promote_frame_slots",
     "propagate_copies",
     "remove_dead",
@@ -4760,6 +4761,11 @@ fn emit_function_instrs(
     let ir = if run("counted_loops") && graph { crate::loops::counted_loops(&ir) } else { ir };
     let ir = if run("remove_dead") && graph {
         crate::loops::drop_empty_loops(&crate::loops::forward_copies(&crate::loops::remove_dead(&ir)))
+    } else {
+        ir
+    };
+    let ir = if run("index_walks") && graph {
+        crate::loops::remove_dead(&crate::loops::index_walks(&ir))
     } else {
         ir
     };
