@@ -281,6 +281,27 @@ fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
     }
 }
 
+/// Body instructions at a counter loop's end that must hold no change of
+/// flow for it to run F1-active, and the Type 12 bit that selects it.
+const LOOP_F1_WINDOW: usize = 11;
+const LOOP_F1_ACTIVE: u32 = 1 << 23;
+
+/// Whether `instr` changes the flow of control: a jump, call, return or
+/// IDLE, which an F1-active loop's last instructions may not hold.
+fn is_change_of_flow(instr: &selinstr::encode::Instruction) -> bool {
+    use selinstr::encode::Instruction;
+    matches!(
+        instr,
+        Instruction::Branch { .. }
+            | Instruction::BranchCompute { .. }
+            | Instruction::IndirectBranch { .. }
+            | Instruction::CJump { .. }
+            | Instruction::Return { .. }
+            | Instruction::Idle
+            | Instruction::EmuIdle
+    )
+}
+
 /// Resolve a symbolic label reference inside an instruction.
 ///
 /// Returns `Some(new_instr)` when the reference can be rewritten into a
@@ -445,6 +466,14 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
     // 48-bit too.
     let mut open_loops: Vec<String> = Vec::new();
     let mut ends_seen: Vec<String> = Vec::new();
+    // Each open counter loop's body so far, an entry an instruction: true
+    // for a change of flow.  A loop with none in its last eleven body
+    // instructions runs F1-active, which ends it with no flush; one with
+    // a branch or IDLE there has to run E2-active (Programming Reference,
+    // Loop Categorization into F1-Active or E2-Active, and Type 12's Mode
+    // bit 23), as easm21k chooses.
+    let mut loop_flow: Vec<(String, Vec<bool>)> = Vec::new();
+    let mut loop_f1: HashMap<String, bool> = HashMap::new();
     // Set by `.NOCOMPRESS;`, cleared by `.COMPRESS;`.  While true, every
     // PM-code instruction is emitted in 48-bit ISA form even in a VISA
     // section.  This is required around hardware errata sequences where
@@ -573,8 +602,23 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
         // encoded: it was the last of their bodies and has been written
         // in 48-bit form.  `ends_seen` is filled when the label
         // definition is processed (above).
+        if let Some(instr) = &line.instruction {
+            let flow = is_change_of_flow(instr);
+            for (_, body) in loop_flow.iter_mut() {
+                body.push(flow);
+            }
+        }
         if !ends_seen.is_empty() && line.instruction.is_some() {
             open_loops.retain(|l| !ends_seen.contains(l));
+            loop_flow.retain(|(l, body)| {
+                if ends_seen.contains(l) {
+                    let tail = &body[body.len().saturating_sub(LOOP_F1_WINDOW)..];
+                    loop_f1.insert(l.clone(), !tail.iter().any(|&f| f));
+                    false
+                } else {
+                    true
+                }
+            });
             ends_seen.clear();
         }
 
@@ -589,6 +633,9 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
             ) {
                 if let Some(lbl) = &line.label_ref {
                     open_loops.push(lbl.clone());
+                    if matches!(instr, selinstr::encode::Instruction::DoLoop { .. }) {
+                        loop_flow.push((lbl.clone(), Vec::new()));
+                    }
                 }
             }
         }
@@ -616,6 +663,17 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                 pi.word_offset,
             ) {
                 Some(resolved) => {
+                    let resolved = match resolved {
+                        selinstr::encode::Instruction::DoLoop { counter, end_pc }
+                            if loop_f1.get(&pi.label_ref) == Some(&true) =>
+                        {
+                            selinstr::encode::Instruction::DoLoop {
+                                counter,
+                                end_pc: end_pc | LOOP_F1_ACTIVE,
+                            }
+                        }
+                        other => other,
+                    };
                     let sec = &mut sections[pi.section_idx].1;
                     if visa && sec.is_visa {
                         let isa_bytes = selinstr::encode::encode(&resolved)
@@ -1985,6 +2043,40 @@ mod tests {
         // Two DOs and four body instructions at six bytes each, then the
         // last add after the outer loop, compressed to four.
         assert_eq!(shdr.sh_size, 6 * 6 + 4, "section size {}", shdr.sh_size);
+    }
+
+    /// A counter loop runs F1-active (Type 12 bit 23) unless its last
+    /// eleven body instructions hold a change of flow, as easm21k
+    /// chooses: the loop with a conditional jump near its end is
+    /// E2-active, the plain, one-instruction and nested ones F1-active.
+    #[test]
+    fn test_do_loop_f1_active_unless_a_branch_ends_it() {
+        let src = ".SECTION/PM seg_pmco;\n\
+                   .GLOBAL f1_test;\n\
+                   f1_test:\n\
+                   LCNTR = R11, DO d_end UNTIL LCE;\n\
+                   R0 = R0 + R1;\n\
+                   IF EQ JUMP f1_test;\n\
+                   d_end: R2 = R2 + R1;\n\
+                   LCNTR = 5, DO e_end UNTIL LCE;\n\
+                   e_end: R2 = R2 + R1;\n\
+                   LCNTR = R11, DO f_end UNTIL LCE;\n\
+                   LCNTR = R10, DO g_end UNTIL LCE;\n\
+                   g_end: R0 = R0 + R1;\n\
+                   f_end: R2 = R2 + R1;\n\
+                   RTS;\n\
+                   .ENDSEG;\n";
+        let data = assemble_source(src, false).expect("assemble");
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let shdr =
+            find_section_by_name(&data, &hdr, "seg_pmco").expect("seg_pmco section not found");
+        let code = &data[shdr.sh_offset as usize..(shdr.sh_offset + shdr.sh_size) as usize];
+        let mode = |i: usize| code[i * 6 + 3] & 0x80 != 0;
+        // DOs at instructions 0, 4, 6 and 7.
+        assert!(!mode(0), "loop with a jump must be E2-active");
+        assert!(mode(4), "one-instruction loop");
+        assert!(mode(6), "outer loop");
+        assert!(mode(7), "inner loop");
     }
 
     /// A LoadImm of an external symbol's address has to end up in the
