@@ -2035,10 +2035,36 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
 }
 
 fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
+    let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
+    let globals: HashSet<String> = unit.globals.iter().map(|g| g.name.clone()).collect();
     for f in &mut unit.functions {
+        let mut locals = HashSet::new();
+        let mut volatile_locals = HashSet::new();
+        collect_local_decl_names(&f.body, &typedefs, &mut locals, &mut volatile_locals);
+        locals.extend(f.params.iter().map(|(n, _)| n.clone()));
+        let address_taken = address_taken_local_object_names(f);
+        // A value may stand in for the local only while nothing it reads
+        // can change unseen: it reads plain locals, whose every write is
+        // an assignment the walk below sees.
+        let trackable = |e: &ast::Expr| {
+            let mut reads = HashMap::new();
+            count_expr_ident_uses(e, &mut reads);
+            !expr_reads_memory(e)
+                && reads.keys().all(|n| {
+                    locals.contains(n)
+                        && !globals.contains(n)
+                        && !volatile_locals.contains(n)
+                        && !address_taken.contains(n)
+                })
+        };
         let mut env = HashMap::new();
-        substitute_bool_locals_in_stmts(&mut f.body, &mut env);
+        substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &address_taken);
     }
+}
+
+/// Forget the values of `changed` and every value that reads one of them.
+fn invalidate_bool_env(env: &mut HashMap<String, ast::Expr>, changed: &[String]) {
+    env.retain(|k, e| !changed.contains(k) && !changed.iter().any(|c| expr_mentions_name(e, c)));
 }
 
 fn substitute_single_use_pure_locals(unit: &mut ast::TranslationUnit) {
@@ -10378,40 +10404,61 @@ fn replace_expr(expr: &mut ast::Expr, needle: &ast::Expr, replacement: &ast::Exp
     }
 }
 
-fn substitute_bool_locals_in_stmts(stmts: &mut [ast::Stmt], env: &mut HashMap<String, ast::Expr>) {
+fn substitute_bool_locals_in_stmts(
+    stmts: &mut [ast::Stmt],
+    env: &mut HashMap<String, ast::Expr>,
+    trackable: &dyn Fn(&ast::Expr) -> bool,
+    address_taken: &HashSet<String>,
+) {
     use ast::Stmt;
     for stmt in stmts {
+        let changed = stmt_assigned_names(stmt);
         match stmt {
-            Stmt::Return(Some(expr)) | Stmt::Expr(expr) | Stmt::CaseLabel(expr) => {
+            // Somewhere control can arrive from elsewhere, with other values.
+            Stmt::Label(..) | Stmt::CaseLabel(_) | Stmt::DefaultLabel => env.clear(),
+            _ => {}
+        }
+        match stmt {
+            Stmt::Return(Some(expr)) | Stmt::Expr(expr) => {
+                // `x = v` computes v before it stores; anything else that
+                // assigns may do so before a read of the same name.
+                let simple = match expr {
+                    ast::Expr::Assign { target, value } | ast::Expr::CompoundAssign { target, value, .. } => {
+                        matches!(**target, ast::Expr::Ident(_)) && {
+                            let mut inner = Vec::new();
+                            collect_expr_assigned_names(value, &mut inner);
+                            inner.is_empty()
+                        }
+                    }
+                    _ => false,
+                };
+                if !simple {
+                    invalidate_bool_env(env, &changed);
+                }
                 substitute_bool_locals_in_expr(expr, env);
             }
             Stmt::Return(None)
+            | Stmt::CaseLabel(_)
             | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
-            // A static's initializer is not its value on a later call.
-            Stmt::VarDecl {
-                name,
-                is_static: true,
-                ..
-            } => {
-                env.remove(name);
-            }
-            Stmt::VarDecl { name, ty, init, .. } => {
+            Stmt::VarDecl { name, ty, init, is_static, .. } => {
+                invalidate_bool_env(env, &changed);
                 if let Some(expr) = init {
                     substitute_bool_locals_in_expr(expr, env);
-                    if expr_is_boolean_local_value_for_decl(expr, ty) && expr_side_effect_free(expr)
+                    if !*is_static
+                        && !address_taken.contains(name.as_str())
+                        && expr_is_boolean_local_value_for_decl(expr, ty)
+                        && expr_side_effect_free(expr)
+                        && trackable(expr)
                     {
                         env.insert(name.clone(), expr.clone());
-                    } else {
-                        env.remove(name);
                     }
-                } else {
-                    env.remove(name);
                 }
+                continue;
             }
             Stmt::If {
                 cond,
@@ -10420,18 +10467,19 @@ fn substitute_bool_locals_in_stmts(stmts: &mut [ast::Stmt], env: &mut HashMap<St
             } => {
                 substitute_bool_locals_in_expr(cond, env);
                 let mut then_env = env.clone();
-                substitute_bool_locals_in_stmts(then_body, &mut then_env);
+                substitute_bool_locals_in_stmts(then_body, &mut then_env, trackable, address_taken);
                 if let Some(body) = else_body {
                     let mut else_env = env.clone();
-                    substitute_bool_locals_in_stmts(body, &mut else_env);
+                    substitute_bool_locals_in_stmts(body, &mut else_env, trackable, address_taken);
                 }
-                clear_changed_bool_env(env, stmt_assigned_names(stmt));
             }
+            // A loop reads its values again after its body ran: what the
+            // body changes is changed from the first test on.
             Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
+                invalidate_bool_env(env, &changed);
                 substitute_bool_locals_in_expr(cond, env);
                 let mut body_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env);
-                clear_changed_bool_env(env, stmt_assigned_names(stmt));
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken);
             }
             Stmt::For {
                 init,
@@ -10439,38 +10487,39 @@ fn substitute_bool_locals_in_stmts(stmts: &mut [ast::Stmt], env: &mut HashMap<St
                 step,
                 body,
             } => {
+                invalidate_bool_env(env, &changed);
                 let mut loop_env = env.clone();
                 if let Some(init) = init {
                     substitute_bool_locals_in_stmts(
                         std::slice::from_mut(init.as_mut()),
                         &mut loop_env,
+                        trackable,
+                        address_taken,
                     );
                 }
                 if let Some(cond) = cond {
                     substitute_bool_locals_in_expr(cond, &loop_env);
                 }
                 let mut body_env = loop_env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env);
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken);
                 if let Some(step) = step {
                     substitute_bool_locals_in_expr(step, &body_env);
                 }
-                clear_changed_bool_env(env, stmt_assigned_names(stmt));
             }
             Stmt::Block(body) | Stmt::DeclGroup(body) => {
                 let mut block_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut block_env);
-                clear_changed_bool_env(env, stmt_assigned_names(stmt));
+                substitute_bool_locals_in_stmts(body, &mut block_env, trackable, address_taken);
             }
             Stmt::Switch { expr, body } => {
                 substitute_bool_locals_in_expr(expr, env);
                 let mut body_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env);
-                clear_changed_bool_env(env, stmt_assigned_names(stmt));
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken);
             }
             Stmt::Label(_, inner) => {
-                substitute_bool_locals_in_stmts(std::slice::from_mut(inner.as_mut()), env);
+                substitute_bool_locals_in_stmts(std::slice::from_mut(inner.as_mut()), env, trackable, address_taken);
             }
         }
+        invalidate_bool_env(env, &changed);
     }
 }
 
@@ -13286,12 +13335,6 @@ fn expr_is_boolean_local_value_for_decl(expr: &ast::Expr, ty: &crate::types::Typ
                 expr,
                 ast::Expr::IntLit(0 | 1, _) | ast::Expr::CharLit(0 | 1)
             ))
-}
-
-fn clear_changed_bool_env(env: &mut HashMap<String, ast::Expr>, changed: Vec<String>) {
-    for name in changed {
-        env.remove(&name);
-    }
 }
 
 fn stmt_assigned_names(stmt: &ast::Stmt) -> Vec<String> {

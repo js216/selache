@@ -210,6 +210,23 @@ fn a_loop_bound_local_is_read_once() {
     assert_eq!(exec(src), 0x7365);
 }
 
+/// A local set from a comparison is that comparison's value only until
+/// something assigns the local or what the comparison read.
+#[test]
+fn a_boolean_local_keeps_its_own_value() {
+    let src = "int g;
+               static void bump(void) { g = 7; }
+               int main(void) {
+                 int a = 0; int r = (g == 0); int q = (a == 0); int w = (g == 0);
+                 r = r * 2 + 1;
+                 a = 5;
+                 bump();
+                 int s = 0;
+                 for (int k = 0; k < 3; k++) { s += q; a = k; q = (a == 1) * 4; }
+                 return r | q << 4 | w << 8 | s << 12; }";
+    assert_eq!(exec(src), 3 | 0 << 4 | 1 << 8 | 5 << 12);
+}
+
 /// An indirect call pushes below the frame as a direct one does: the
 /// callee-saved registers a function keeps across it survive, with and
 /// without arguments on the stack.
