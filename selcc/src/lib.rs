@@ -17010,6 +17010,10 @@ fn expr_side_effect_free(expr: &ast::Expr) -> bool {
             expr_side_effect_free(base)
         }
         Sizeof(_) => true,
+        // A float ALU function computes from its operands and nothing else.
+        Call { name, args } if lower::FALU_BUILTINS.iter().any(|(n, _)| n == name) => {
+            args.iter().all(expr_side_effect_free)
+        }
         Call { .. }
         | CallIndirect { .. }
         | Assign { .. }

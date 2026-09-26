@@ -452,3 +452,20 @@ fn indexed_walks() {
         dag_regs_restored(&run.asm);
     }
 }
+
+/// The float ALU builtins are the instructions: CLIP limits the magnitude
+/// keeping the sign, COPYSIGN takes the second operand's sign, MIN and MAX
+/// order the two.
+#[test]
+fn float_alu_builtins() {
+    let src = "volatile float a = 40000.0F, b = -2.5F, c = 3.0F;
+               int main(void) {
+                 int r = __builtin_clipf(a, 32767.0F) == 32767.0F;
+                 r = r * 2 + (__builtin_clipf(-a, -32767.0F) == -32767.0F);
+                 r = r * 2 + (__builtin_clipf(b, 4.0F) == -2.5F);
+                 r = r * 2 + (__builtin_copysignf(0.5F, b) == -0.5F && __builtin_copysignf(-c, c) == 3.0F);
+                 r = r * 2 + (__builtin_fminf(b, c) == -2.5F && __builtin_fmaxf(b, c) == 3.0F);
+                 r = r * 2 + ((int)(__builtin_clipf(b, 9.0F) + __builtin_copysignf(0.5F, b)) == -3);
+                 return r; }";
+    assert_eq!(exec(src), 0x3F);
+}

@@ -115,6 +115,23 @@ pub fn select_with_name(
 
             IrOp::Dag(d) => select_dag(&mut instrs, d),
 
+            IrOp::Falu2(f, dst, lhs, rhs) => {
+                let (rn, rx, ry) = (*dst as u32, *lhs as u32, *rhs as u32);
+                let op = match f {
+                    crate::ir::Falu2::Clip => FaluOp::Clip { rn, rx, ry },
+                    crate::ir::Falu2::Copysign => FaluOp::Copysign { rn, rx, ry },
+                    crate::ir::Falu2::Min => FaluOp::Min { rn, rx, ry },
+                    crate::ir::Falu2::Max => FaluOp::Max { rn, rx, ry },
+                };
+                instrs.push(MachInstr {
+                    instr: Instruction::Compute {
+                        cond: target::COND_TRUE,
+                        compute: ComputeOp::Falu(op),
+                    },
+                    reloc: None,
+                });
+            }
+
             IrOp::AsmOut(dst, reg) => {
                 instrs.push(MachInstr::compute_pass(
                     *dst,
@@ -4247,6 +4264,11 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                 for v in d.dests().into_iter().chain(d.sources()) {
                     bump(v);
                 }
+            }
+            IrOp::Falu2(_, a, b, c) => {
+                bump(*a);
+                bump(*b);
+                bump(*c);
             }
             IrOp::AsmOut(d, _) => bump(*d),
             IrOp::BitFieldExtract { dst, src, .. } => {

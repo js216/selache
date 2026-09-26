@@ -321,6 +321,24 @@ pub enum IrOp {
     /// A pointer walked in a DAG register through a hardware loop; see
     /// `loops::dag_walks`.
     Dag(DagOp),
+    /// dst = one of the float ALU's two-operand functions of lhs, rhs;
+    /// `lower::FALU_BUILTINS` names them for C.
+    Falu2(Falu2, VReg, VReg, VReg),
+}
+
+/// Two-operand float ALU functions, with the Programming Reference's
+/// semantics (32-bit and 40-bit Operations): a NaN operand gives all ones
+/// and a denormal is flushed to zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Falu2 {
+    /// `Fx`, or `|Fy|` with the sign of `Fx` where `|Fx|` is not less.
+    Clip,
+    /// `Fx` with the sign of `Fy`.
+    Copysign,
+    /// The smaller; of the zeros, -0.
+    Min,
+    /// The larger; of the zeros, +0.
+    Max,
 }
 
 /// The operations of a DAG walk (`loops::dag_walks`): a pointer held in
@@ -564,6 +582,11 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 for v in d.dests().into_iter().chain(d.sources()) {
                     record_used(v, &mut used);
                 }
+            }
+            IrOp::Falu2(_, a, b, c) => {
+                record_used(*a, &mut used);
+                record_used(*b, &mut used);
+                record_used(*c, &mut used);
             }
 
             // ---- 64-bit ops: lo halves are pair anchors. -------
@@ -891,6 +914,7 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::LoadStackArg(d, k) => IrOp::LoadStackArg(apply(*d), *k),
         IrOp::StackArgAddr(d, k) => IrOp::StackArgAddr(apply(*d), *k),
         IrOp::Dag(d) => IrOp::Dag(d.map(&mut |v| apply(v))),
+        IrOp::Falu2(f, a, b, c) => IrOp::Falu2(*f, apply(*a), apply(*b), apply(*c)),
         IrOp::LoadImm64(d, x) => IrOp::LoadImm64(apply(*d), *x),
         IrOp::Copy64(a, b) => IrOp::Copy64(apply(*a), apply(*b)),
         IrOp::Add64(a, b, c) => IrOp::Add64(apply(*a), apply(*b), apply(*c)),

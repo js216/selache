@@ -466,6 +466,20 @@ impl TypeCtx for LowerCtx {
 /// `ir_opt::expand_circptr` computes it inline.
 pub const CIRCPTR: &str = "__builtin_circptr";
 
+/// Builtins for the float ALU's two-operand functions, `float f(float x,
+/// float y)`: `__builtin_clipf(x, y)` is `x` limited to `±|y|`,
+/// `__builtin_copysignf(x, y)` `x` with the sign of `y`, and
+/// `__builtin_fminf` and `__builtin_fmaxf` the smaller and the larger.
+/// They are the instructions (Programming Reference, 32-bit and 40-bit
+/// Operations): a NaN operand gives all ones, where the C library's
+/// `copysignf`, `fminf` and `fmaxf` would answer otherwise.
+pub const FALU_BUILTINS: [(&str, crate::ir::Falu2); 4] = [
+    ("__builtin_clipf", crate::ir::Falu2::Clip),
+    ("__builtin_copysignf", crate::ir::Falu2::Copysign),
+    ("__builtin_fminf", crate::ir::Falu2::Min),
+    ("__builtin_fmaxf", crate::ir::Falu2::Max),
+];
+
 /// Collect all variable names that appear on the left side of an assignment.
 fn assigned_vars(stmts: &[Stmt]) -> HashSet<String> {
     let mut set = HashSet::new();
@@ -4777,6 +4791,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // conversions on the other side, instead of treating the call's
         // type as unknown and falling back on operand-by-operand vreg
         // inspection.
+        Expr::Call { name, .. } if FALU_BUILTINS.iter().any(|(n, _)| n == name) => Some(Type::Float),
         // The pointer it was handed, moved.
         Expr::Call { name, args } if name == CIRCPTR => match expr_type(args.first()?, ctx)? {
             Type::Array(elem, _) => Some(Type::Pointer(elem)),
@@ -5394,6 +5409,21 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // emitted as real call instructions.
             if let Some(component) = lower_complex_accessor_call(ctx, name, args)? {
                 return Ok(component);
+            }
+            if let Some(&(_, f)) = FALU_BUILTINS.iter().find(|(n, _)| n == name) {
+                if args.len() != 2 {
+                    return Err(Error::Compile {
+                        msg: format!("{name} takes two floats"),
+                    });
+                }
+                let mut vs = Vec::with_capacity(2);
+                for a in args {
+                    let v = lower_expr(ctx, a)?;
+                    vs.push(coerce_vreg_for(ctx, v, a, &Type::Float));
+                }
+                let dst = ctx.alloc_vreg_float();
+                ctx.emit(IrOp::Falu2(f, dst, vs[0], vs[1]));
+                return Ok(dst);
             }
             if name == CIRCPTR {
                 if args.len() != 4 {

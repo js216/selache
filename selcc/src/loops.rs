@@ -55,6 +55,7 @@ fn is_pure(op: &IrOp) -> bool {
             | IrOp::BitFieldExtract { .. }
             | IrOp::BitFieldDeposit { .. }
             | IrOp::FrameAddr(..)
+            | IrOp::Falu2(..)
     )
 }
 
