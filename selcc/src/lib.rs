@@ -11835,7 +11835,31 @@ fn operand_modified_between_decl_and_use(
             return true;
         }
     }
-    false
+    stmts
+        .get(use_idx)
+        .and_then(use_stmt_scope)
+        .is_some_and(|s| stmt_modifies_name(&s, operand))
+}
+
+/// The part of the statement holding a substituted use that can run
+/// before the use is evaluated, or before it is evaluated again: a loop
+/// re-evaluates its condition after its body and step, so the whole
+/// loop; an `if` or `switch` evaluates its expression first, so only the
+/// expression; an assignment to a named variable stores after its value
+/// is computed, so only the value; any other statement is one expression
+/// whose parts are not all sequenced before the use, so all of it.
+fn use_stmt_scope(stmt: &ast::Stmt) -> Option<ast::Stmt> {
+    match stmt {
+        ast::Stmt::If { cond, .. } => Some(ast::Stmt::Expr(cond.clone())),
+        ast::Stmt::Switch { expr, .. } => Some(ast::Stmt::Expr(expr.clone())),
+        ast::Stmt::Expr(ast::Expr::Assign { target, value } | ast::Expr::CompoundAssign { target, value, .. })
+            if matches!(**target, ast::Expr::Ident(_)) =>
+        {
+            Some(ast::Stmt::Expr((**value).clone()))
+        }
+        ast::Stmt::Label(_, inner) => use_stmt_scope(inner),
+        other => Some(other.clone()),
+    }
 }
 
 /// Locate the candidate `name`'s single substitutable use within `stmts` and
@@ -11860,7 +11884,10 @@ fn intervening_call_or_aliasing_store(stmts: &[ast::Stmt], decl_idx: usize, name
             return true;
         }
     }
-    false
+    stmts
+        .get(use_idx)
+        .and_then(use_stmt_scope)
+        .is_some_and(|s| stmt_contains_call_expr(&s) || stmt_contains_pointer_store(&s))
 }
 
 /// True if `expr` reads memory through a pointer (`*p`, `p->m`) or an index
@@ -17775,6 +17802,29 @@ mod tests {
     /// b = t;` reads only plain locals, none modified or aliased between decl
     /// and use, and the intervening `c = d` is neither a call nor a pointer
     /// store, so `t` is folded and its init dropped.
+    /// A local read once from memory is not re-read by a loop condition
+    /// whose loop stores through a pointer, nor after a store sequenced
+    /// before its use in the same expression.
+    #[test]
+    fn a_memory_read_local_is_not_substituted_past_a_store() {
+        for src in [
+            "struct A { unsigned n; unsigned pad; };
+             unsigned f(struct A *a, unsigned *d)
+             { const unsigned n = a->n; unsigned t = 0;
+               for (unsigned r = 0U; r < n; r++) { *d = 1; t++; } return t; }",
+            "unsigned f(unsigned *p) { unsigned n = *p; unsigned t = 0; while (t < n) { *p = 0; t++; } return t; }",
+            "unsigned f(unsigned *p) { unsigned n = *p; unsigned r; *p = 9, r = n; return r; }",
+        ] {
+            let mut unit = crate::parse::parse(src).expect("parse");
+            crate::substitute_single_use_pure_locals(&mut unit);
+            assert_eq!(
+                decl_init_present(&unit.functions[0].body, "n"),
+                Some(true),
+                "n was substituted past a store:\n{src}"
+            );
+        }
+    }
+
     #[test]
     fn substitutes_local_with_safe_intervening_assignment() {
         let src = "int f(int a, int b, int c, int d) {
