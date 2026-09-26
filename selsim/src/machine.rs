@@ -1639,7 +1639,7 @@ impl<'p> Machine<'p> {
             DoLoop { counter, end_pc } => {
                 let count = match counter {
                     LoopCounter::Immediate(c) => c as u32,
-                    LoopCounter::Ureg(u) => self.ureg(u as u32)?,
+                    LoopCounter::Ureg(u) => self.ureg(u)?,
                 };
                 // Bit 23 is the F1-active mode; the offset is below it.
                 let f1 = end_pc & (1 << 23) != 0;

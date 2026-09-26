@@ -403,7 +403,7 @@ pub enum LoopCounter {
     /// Immediate 16-bit count.
     Immediate(u16),
     /// Universal register code.
-    Ureg(u8),
+    Ureg(Ureg),
 }
 
 /// DAG access descriptor for Type 1 dual-move.
@@ -1687,6 +1687,11 @@ fn encode_do_loop(counter: LoopCounter, end_pc: u32) -> Result<u64, EncodeError>
             Ok(word)
         }
         LoopCounter::Ureg(ureg) => {
+            if ureg > 0x7F {
+                return Err(EncodeError {
+                    msg: format!("loop counter register 0x{ureg:X} out of range"),
+                });
+            }
             let word = (0x0Du64 << 40) | ((ureg as u64) << 32) | (end_pc as u64);
             Ok(word)
         }

@@ -1981,7 +1981,7 @@ pub fn select_with_name(
             IrOp::HardwareLoopReg { count, end_label } => {
                 instrs.push(MachInstr {
                     instr: Instruction::DoLoop {
-                        counter: selinstr::encode::LoopCounter::Ureg(*count as u8),
+                        counter: selinstr::encode::LoopCounter::Ureg(*count as u32),
                         end_pc: *end_label,
                     },
                     reloc: None,

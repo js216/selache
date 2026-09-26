@@ -1749,7 +1749,7 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
         })?;
         Ok((
             Instruction::DoLoop {
-                counter: LoopCounter::Ureg(ureg as u8),
+                counter: LoopCounter::Ureg(ureg as Ureg),
                 end_pc,
             },
             label_ref,

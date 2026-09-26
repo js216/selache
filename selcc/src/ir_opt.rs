@@ -2089,7 +2089,7 @@ fn flags_live_after(op: &IrOp, live: bool) -> bool {
 
 /// True for the operations that select to an ALU compute and so overwrite
 /// ASTAT.  A memory access, an immediate load or a label does not.
-fn op_writes_flags(op: &IrOp) -> bool {
+pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
     !matches!(
         op,
         IrOp::Load(_, _, _)
@@ -2774,11 +2774,11 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
         .filter(|(lo, hi)| lo == hi)
         .map(|&(lo, _)| lo as i32)
         .collect();
-    let mut flags_live = false;
-    for op in ops {
+    let flags_live = crate::loops::flags_live_out(ops);
+    for (i, op) in ops.iter().enumerate() {
         match op {
             IrOp::Load(_, 0, slot) | IrOp::Store(_, 0, slot) => {
-                if flags_live {
+                if flags_live[i] {
                     candidates.remove(slot);
                 }
             }
@@ -2792,11 +2792,6 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
             }
             _ => {}
         }
-        flags_live = match op {
-            IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..) | IrOp::Cmp64(..) | IrOp::UCmp64(..) => true,
-            IrOp::BranchCond(..) | IrOp::CondMove(..) | IrOp::Label(_) => flags_live,
-            _ => flags_live && !op_writes_flags(op),
-        };
     }
     if candidates.is_empty() {
         return ops.to_vec();
@@ -3276,7 +3271,7 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
     None
 }
 
-fn fresh_vreg(ops: &[IrOp]) -> VReg {
+pub(crate) fn fresh_vreg(ops: &[IrOp]) -> VReg {
     ops.iter()
         .flat_map(|op| {
             let mut regs = source_vregs(op);
@@ -3988,7 +3983,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
 }
 
 /// Return all vregs used as source operands.
-fn source_vregs(op: &IrOp) -> Vec<VReg> {
+pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
         IrOp::KeepAlive(v) => vec![*v],
         IrOp::BitFieldExtract { src, .. } => vec![*src],

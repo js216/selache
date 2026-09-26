@@ -25,9 +25,21 @@ fn assemble(asm: &str) -> Vec<u8> {
         .unwrap_or_else(|e| panic!("selas: {e}\n{asm}"))
 }
 
+/// What a run gave: R0 at the halt, the cycles it took and the code.
+struct Run {
+    r0: u32,
+    cycles: u64,
+    asm: String,
+}
+
 /// Compile `src`, run it, and return R0 at the halt with the cycle
 /// count.
 fn exec_cycles(src: &str) -> (u32, u64) {
+    let r = run(src);
+    (r.r0, r.cycles)
+}
+
+fn run(src: &str) -> Run {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("selcc_exec_{}_{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -59,9 +71,18 @@ fn exec_cycles(src: &str) -> (u32, u64) {
     let prog = selsim::load::load(&link.image).unwrap();
     let mut m = Machine::new(&prog);
     match m.run(20_000_000) {
-        Stop::Halted => ((m.r[0] >> 8) as u32, m.cycles),
+        Stop::Halted => Run {
+            r0: (m.r[0] >> 8) as u32,
+            cycles: m.cycles,
+            asm,
+        },
         other => panic!("{other:?}\n{asm}"),
     }
+}
+
+/// Whether this run uses the graph allocator and the loop passes.
+fn graph() -> bool {
+    std::env::var("SELCC_REGALLOC").as_deref() == Ok("graph")
 }
 
 fn exec(src: &str) -> u32 {
@@ -198,4 +219,57 @@ fn a_stack_passed_char_is_kept_apart_from_a_pointer_load() {
                }
                int main(void) { char b[4]; int pos = 0; put(b, 4, &pos, 'x'); return b[0] + pos; }";
     assert_eq!(exec(src), 'x' as u32 + 1);
+}
+
+/// Counted loops of the shapes lowering gives, run for counts that
+/// include zero: each becomes a hardware loop and has to run exactly as
+/// often as the C says, leaving its counter as the C leaves it.
+#[test]
+fn counted_loops_run_their_count() {
+    let src = "#include <stdint.h>
+        uint32_t a[40], b[40];
+        void copy1(volatile uint32_t *dst, const uint32_t *src, unsigned n)
+        { for (unsigned k = 0; k < n; k++) dst[k] = src[k]; }
+        unsigned copy2(uint32_t *dst, const uint32_t *src, unsigned n)
+        { while (n--) *dst++ = *src++; return n; }
+        int copy3(uint32_t *dst, const uint32_t *src, int n)
+        { int k; for (k = 0; k < n; k++) *dst++ = *src++; return k; }
+        int down(int n) { int s = 0; for (int k = n; k > 0; k--) s += k; return s; }
+        unsigned upto(unsigned lo, unsigned hi) { unsigned s = 0; for (unsigned k = lo; k != hi; k++) s += k; return s; }
+        volatile int z = 0, five = 5, ten = 10;
+        int main(void) {
+            for (int i = 0; i < 40; i++) { a[i] = 0; b[i] = i + 100; }
+            copy1(a, b, z);
+            if (a[0] != 0) return 1;
+            copy1(a, b, five);
+            if (a[4] != 104 || a[5] != 0) return 2;
+            if (copy2(a + 10, b, z) != 0xFFFFFFFFu) return 3;
+            if (copy2(a + 10, b, ten) != 0xFFFFFFFFu || a[19] != 109 || a[20] != 0) return 4;
+            if (copy3(a + 20, b, z) != 0) return 5;
+            if (copy3(a + 20, b, -five) != 0) return 6;
+            if (copy3(a + 20, b, five) != 5 || a[24] != 104 || a[25] != 0) return 7;
+            if (down(z) != 0 || down(five) != 15) return 8;
+            if (upto(five, ten) != 5 + 6 + 7 + 8 + 9 || upto(ten, ten) != 0) return 9;
+            return 0x55;
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0x55, "{}", r.asm);
+    if graph() {
+        // All five are hardware loops, or this tests nothing new.
+        let dos = r.asm.lines().filter(|l| l.contains("LCNTR =") && l.contains("UNTIL LCE")).count();
+        assert!(dos >= 6, "expected the loops on LCNTR:\n{}", r.asm);
+    }
+}
+
+/// Bitfield writes, and a local whose address a helper takes in a loop.
+#[test]
+fn bitfields_and_address_taken_loop_locals() {
+    let src = "struct s { signed int f0 : 12; signed int f1 : 12; };
+        volatile int sink;
+        void f(void) { struct s v; v.f0 = 256; v.f1 = 1563; v.f1 = -44; sink = v.f1; }
+        int g(void) { struct { int s : 8; } bf; bf.s = -1; return bf.s == -1; }
+        static void inc(int *p) { *p += 1; }
+        int h(void) { int pos = 0; while (pos < 3) inc(&pos); return pos; }
+        int main(void) { f(); return (sink == -44) + 2 * g() + 4 * (h() == 3); }";
+    assert_eq!(exec(src), 7);
 }

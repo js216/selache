@@ -350,7 +350,7 @@ fn fields(instr: &Instruction) -> Vec<(u32, Role)> {
         Instruction::DoLoop {
             counter: LoopCounter::Ureg(u),
             ..
-        } => out.push((u as u32, Use)),
+        } => out.push((u, Use)),
         Instruction::BranchCompute { compute, cond, .. } => {
             compute_fields(&compute.op, &mut out);
             cond_true = cond == target::COND_TRUE;
@@ -574,7 +574,7 @@ fn map_fields(instr: &Instruction, f: &mut dyn FnMut(u32) -> u32) -> Instruction
         Instruction::DoLoop {
             counter: LoopCounter::Ureg(u),
             ..
-        } => *u = f(*u as u32) as u8,
+        } => *u = f(*u),
         Instruction::BranchCompute { compute, .. } => {
             *compute = CondCompute {
                 op: map_compute(&compute.op, f),

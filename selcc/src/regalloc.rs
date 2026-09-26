@@ -1822,7 +1822,7 @@ impl Allocator {
             } => {
                 let phys = self.get_phys(ureg as u32, &mut spill_pre);
                 Instruction::DoLoop {
-                    counter: LoopCounter::Ureg(phys as u8),
+                    counter: LoopCounter::Ureg(phys as u32),
                     end_pc,
                 }
             }
