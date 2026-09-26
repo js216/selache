@@ -4611,11 +4611,12 @@ const IR_PASS_NAMES: [&str; 22] = [
     "strength_reduce_nonnegative_divisions",
 ];
 
-/// Whether `name` is allocated by the graph-colouring allocator.
+/// Whether `name` is allocated by the graph-colouring allocator, with the
+/// loop passes that need it: every function unless SELCC_REGALLOC=linear.
 /// SELCC_GRAPH_ONLY_FNS narrows it to a list of functions, so a
 /// miscompile can be pinned on one of them by halving the list.
 fn graph_allocator_for(name: &str) -> bool {
-    if std::env::var("SELCC_REGALLOC").as_deref() != Ok("graph") {
+    if std::env::var("SELCC_REGALLOC").as_deref() == Ok("linear") {
         return false;
     }
     match std::env::var("SELCC_GRAPH_ONLY_FNS") {
@@ -4846,7 +4847,8 @@ fn emit_function_instrs(
             eprintln!("  [{i}] {:?}", mi.instr);
         }
     }
-    // SELCC_REGALLOC=graph selects the global graph-colouring allocator.
+    // The global graph-colouring allocator; SELCC_REGALLOC=linear keeps
+    // the linear one.
     let allocator: fn(&[MachInstr], u32, bool, &[(u32, usize)]) -> (Vec<MachInstr>, u32, Vec<usize>) =
         if graph_allocator_for(&func.name) {
             crate::gra::allocate

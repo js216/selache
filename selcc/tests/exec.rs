@@ -82,7 +82,7 @@ fn run(src: &str) -> Run {
 
 /// Whether this run uses the graph allocator and the loop passes.
 fn graph() -> bool {
-    std::env::var("SELCC_REGALLOC").as_deref() == Ok("graph")
+    std::env::var("SELCC_REGALLOC").as_deref() != Ok("linear")
 }
 
 fn exec(src: &str) -> u32 {
