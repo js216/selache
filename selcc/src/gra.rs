@@ -1364,7 +1364,18 @@ pub fn allocate(
         }
     };
 
-    // Rewrite to physical registers, dropping moves that became no-ops.
+    // Rewrite to physical registers, dropping moves that became no-ops --
+    // except the last instruction of a hardware loop, which the DO names:
+    // without it the loop would end on whatever came before.
+    let label_at = label_of(&index);
+    let loop_last: BTreeSet<usize> = stream
+        .iter()
+        .filter_map(|mi| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => label_at.get(&end_pc).map(|&e| e.saturating_sub(1)),
+            Instruction::DoUntil { addr, .. } => label_at.get(&addr).map(|&e| e.saturating_sub(1)),
+            _ => None,
+        })
+        .collect();
     let phys_of = |v: u32| -> u8 { *map.get(&v).expect("every vreg has a colour") };
     let mut out = Vec::with_capacity(stream.len());
     let mut moved = Vec::with_capacity(stream.len());
@@ -1389,7 +1400,7 @@ pub fn allocate(
             } => rn == rx && cond == target::COND_TRUE && !flags_read_after(&stream, i),
             _ => false,
         };
-        if self_move && mi.reloc.is_none() {
+        if self_move && mi.reloc.is_none() && !loop_last.contains(&i) {
             continue;
         }
         out.push(MachInstr {
@@ -1471,6 +1482,38 @@ mod tests {
             panic!()
         };
         assert!(rn >= 8, "v10 must survive the call, got R{rn}");
+    }
+
+    /// A copy that coalesces into a self-move stays when it is the last
+    /// instruction of a hardware loop: the DO names that instruction, and
+    /// dropping it would leave the loop ending on the DO itself.
+    #[test]
+    fn a_hardware_loop_keeps_its_last_instruction() {
+        let instrs = vec![
+            plain(Instruction::LoadImm { ureg: 12, value: 4 }),
+            add(10, 0, 0),
+            plain(Instruction::DoLoop {
+                counter: selinstr::encode::LoopCounter::Ureg(12),
+                end_pc: 1,
+            }),
+            plain(Instruction::Compute {
+                cond: 31,
+                compute: ComputeOp::Alu(AluOp::Pass { rn: 10, rx: 10 }),
+            }),
+            plain(Instruction::Compute {
+                cond: 31,
+                compute: ComputeOp::Alu(AluOp::Pass {
+                    rn: target::RETURN_REG_VREG,
+                    rx: 10,
+                }),
+            }),
+        ];
+        let (out, _, index) = allocate(&instrs, 1, false, &[(1, 4)]);
+        let do_at = out
+            .iter()
+            .position(|m| matches!(m.instr, Instruction::DoLoop { .. }))
+            .unwrap();
+        assert!(index[4] > do_at + 1, "the loop body is empty: {out:?}");
     }
 
     fn modify_i6(value: i32) -> MachInstr {
