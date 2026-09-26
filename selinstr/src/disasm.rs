@@ -646,8 +646,8 @@ fn decode_group0(word: u64) -> String {
         0b00111 => decode_type8b(word),
         0b01000 => decode_type9a(word),
         0b01001 => decode_type9b(word),
-        0b01010 => decode_type11a(word),
-        0b01011 => decode_type11b(word),
+        0b01010 => decode_type11(word, false),
+        0b01011 => decode_type11(word, true),
         0b01100 => decode_type12a(word),
         0b01101 => decode_type12b(word),
         0b01110 => decode_type13(word),
@@ -1344,44 +1344,17 @@ fn decode_type10b(word: u64) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Type 11a: RTS|RTI, Compute (with J bit)
+// Type 11a: RTS (000_01010) and RTI (000_01011), with (DB) at bit 26,
+// (LR) at bit 24 and an optional compute, as easm21k encodes them.
 // ---------------------------------------------------------------------------
 
-fn decode_type11a(word: u64) -> String {
-    let x = bit(word, 39); // 0=RTS, 1=RTI
+fn decode_type11(word: u64, rti: bool) -> String {
     let cond = bits(word, 37, 33);
     let db = bit(word, 26);
-    let lr = bit(word, 25);
+    let lr = bit(word, 24);
     let compute = bits(word, 22, 0);
 
-    let op = if x { "RTI" } else { "RTS" };
-    let mut out = String::new();
-    if cond != 31 {
-        write!(out, "IF {} ", cond_name(cond)).unwrap();
-    }
-    out.push_str(op);
-    match (db, lr) {
-        (true, true) => out.push_str(" (DB,LR)"),
-        (true, false) => out.push_str(" (DB)"),
-        (false, true) => out.push_str(" (LR)"),
-        (false, false) => {}
-    }
-    append_compute(&mut out, compute);
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Type 11b: RTS|RTI, Compute (alt)
-// ---------------------------------------------------------------------------
-
-fn decode_type11b(word: u64) -> String {
-    let x = bit(word, 39);
-    let cond = bits(word, 37, 33);
-    let db = bit(word, 26);
-    let lr = bit(word, 25);
-    let compute = bits(word, 22, 0);
-
-    let op = if x { "RTI" } else { "RTS" };
+    let op = if rti { "RTI" } else { "RTS" };
     let mut out = String::new();
     if cond != 31 {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
@@ -1939,8 +1912,8 @@ mod tests {
 
     #[test]
     fn test_rti() {
-        // Type 11a: 000_01010, J=1 (RTI), COND=31
-        let word: u64 = (0x0Au64 << 40) | (1u64 << 39) | (31u64 << 33);
+        // Type 11a: 000_01011 (RTI), COND=31, easm21k's 0b3e00000000
+        let word: u64 = (0x0Bu64 << 40) | (31u64 << 33);
         assert_eq!(dis(word), "RTI");
     }
 

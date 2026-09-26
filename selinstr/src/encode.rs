@@ -1255,15 +1255,16 @@ fn encode_type11a(
     lr: bool,
     compute: Option<ComputeOp>,
 ) -> Result<u64, EncodeError> {
+    // RTS is 000_01010 and RTI 000_01011; (DB) is bit 26 and (LR) bit 24,
+    // as easm21k encodes them.
     let comp = encode_compute_opt(&compute)?;
     let x = if interrupt { 1u64 } else { 0u64 };
     let j = if delayed { 1u64 } else { 0u64 };
     let lr_bit = if lr { 1u64 } else { 0u64 };
-    let word = (0x0Au64 << 40)
-        | (x << 39)
+    let word = ((0x0Au64 | x) << 40)
         | ((cond as u64 & 0x1F) << 33)
         | (j << 26)
-        | (lr_bit << 25)
+        | (lr_bit << 24)
         | (comp as u64);
     Ok(word)
 }
@@ -1998,6 +1999,21 @@ mod tests {
     }
 
     // -- Type 11a: RTS/RTI --
+
+    /// Returns as easm21k encodes them (48-bit, /NW section).
+    #[test]
+    fn returns_match_easm21k() {
+        let ret = |interrupt, cond, delayed, lr| {
+            encode(&Instruction::Return { interrupt, cond, delayed, lr, compute: None }).unwrap()
+        };
+        let hex = |b: [u8; 6]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(hex(ret(true, 31, false, false)), "0b3e00000000");
+        assert_eq!(hex(ret(true, 31, true, false)), "0b3e04000000");
+        assert_eq!(hex(ret(false, 31, true, false)), "0a3e04000000");
+        assert_eq!(hex(ret(false, 31, false, true)), "0a3e01000000");
+        assert_eq!(hex(ret(true, 0, false, false)), "0b0000000000");
+        assert_eq!(hex(ret(false, 0, false, false)), "0a0000000000");
+    }
 
     #[test]
     fn roundtrip_rts() {
