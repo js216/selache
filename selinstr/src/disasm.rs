@@ -213,7 +213,7 @@ fn dag2_m(field: u32) -> String {
 // Compute field decoder
 // ---------------------------------------------------------------------------
 
-fn decode_compute(field: u32) -> String {
+pub(crate) fn decode_compute(field: u32) -> String {
     if field == 0 {
         return String::new();
     }
@@ -237,6 +237,14 @@ fn decode_compute(field: u32) -> String {
     let rx = (field >> 4) & 0xF;
     let ry = field & 0xF;
 
+    // Dual add/subtract: the ALU opcode is bits[19:16] alone, 0111 fixed
+    // and 1111 float, and bits[15:12] name the difference.
+    if cu == 0 && (opcode >> 4) & 0x7 == 0x7 {
+        let fp = opcode & 0x80 != 0;
+        let rs = (field >> 12) & 0xF;
+        let (a, s, x, y) = (dreg(rn, fp), dreg(rs, fp), dreg(rx, fp), dreg(ry, fp));
+        return format!("{a} = {x} + {y} , {s} = {x} - {y}");
+    }
     match cu {
         0 => decode_alu(opcode, rn, rx, ry),
         1 => decode_mul(opcode, rn, rx, ry),
@@ -429,14 +437,6 @@ fn decode_multifunction(field: u32) -> String {
     }
 }
 
-fn mf_mul_mod(fp: bool) -> &'static str {
-    if fp {
-        ""
-    } else {
-        " (SSF)"
-    }
-}
-
 fn decode_mf_mul_alu(field: u32, mf_op: u32, fp: bool) -> String {
     // MUL/ALU register field layout (16 bits)
     //   [15:12] = Rm/Fm   (multiply result)
@@ -452,27 +452,42 @@ fn decode_mf_mul_alu(field: u32, mf_op: u32, fp: bool) -> String {
     let rxa = (field >> 2) & 0x3;
     let rya = field & 0x3;
 
-    let mul_dst = dreg(rm, fp);
     let mul_x = dreg(rxm, fp);
     let mul_y = dreg(rym + 4, fp);
     let alu_dst = dreg(ra, fp);
     let alu_x = dreg(rxa + 8, fp);
     let alu_y = dreg(rya + 12, fp);
 
-    // mf_op[3:2] selects MUL variant, mf_op[1:0] selects ALU variant
-    let mul_sel = (mf_op >> 2) & 0x3;
-    let alu_sel = mf_op & 0x3;
-    let modifier = mf_mul_mod(fp);
+    if fp {
+        // The float multiply is always Fm = Fxm * Fym; mf_op[2:0] picks
+        // one of eight ALU operations (Programming Reference,
+        // Multi-Function Instruction Computations).
+        let mul_part = format!("{} = {mul_x} * {mul_y}", dreg(rm, true));
+        let alu_part = match mf_op & 7 {
+            0 => format!("{alu_dst} = {alu_x} + {alu_y}"),
+            1 => format!("{alu_dst} = {alu_x} - {alu_y}"),
+            2 => format!("{alu_dst} = FLOAT {} BY {}", dreg(rxa + 8, false), dreg(rya + 12, false)),
+            3 => format!("{} = FIX {alu_x} BY {}", dreg(ra, false), dreg(rya + 12, false)),
+            4 => format!("{alu_dst} = ({alu_x} + {alu_y})/2"),
+            5 => format!("{alu_dst} = ABS {alu_x}"),
+            6 => format!("{alu_dst} = MAX ({alu_x}, {alu_y})"),
+            _ => format!("{alu_dst} = MIN ({alu_x}, {alu_y})"),
+        };
+        return format!("{mul_part} , {alu_part}");
+    }
 
-    let mul_part = match mul_sel {
-        0b00 => format!("{mul_dst} = {mul_x} * {mul_y}{modifier}"),
-        0b01 => format!("MRF = MRF + {mul_x} * {mul_y}{modifier}"),
-        0b10 => format!("{mul_dst} = MRF + {mul_x} * {mul_y}{modifier}"),
-        0b11 => format!("MRF = MRF - {mul_x} * {mul_y}{modifier}"),
-        _ => unreachable!(),
+    // Fixed point: mf_op[4:2] is the multiply variant plus one,
+    // mf_op[1:0] the ALU operation.
+    let mul_dst = dreg(rm, false);
+    let mul_part = match (mf_op >> 2) & 0x7 {
+        1 => format!("{mul_dst} = {mul_x} * {mul_y} (SSFR)"),
+        2 => format!("MRF = MRF + {mul_x} * {mul_y} (SSF)"),
+        3 => format!("{mul_dst} = MRF + {mul_x} * {mul_y} (SSFR)"),
+        4 => format!("MRF = MRF - {mul_x} * {mul_y} (SSF)"),
+        5 => format!("{mul_dst} = MRF - {mul_x} * {mul_y} (SSFR)"),
+        _ => return format!("MULTI opcode 0x{mf_op:02X} (0x{field:06X})"),
     };
-
-    let alu_part = match alu_sel {
+    let alu_part = match mf_op & 0x3 {
         0b00 => format!("{alu_dst} = {alu_x} + {alu_y}"),
         0b01 => format!("{alu_dst} = {alu_x} - {alu_y}"),
         0b10 => format!("{alu_dst} = ({alu_x} + {alu_y})/2"),
@@ -557,7 +572,7 @@ fn decode_mf_mul_dual_addsub(field: u32, fp: bool) -> String {
     let alu_x = dreg(rxa + 8, fp);
     let alu_y = dreg(rya + 12, fp);
 
-    let modifier = mf_mul_mod(fp);
+    let modifier = if fp { "" } else { " (SSFR)" };
 
     format!(
         "{mul_dst} = {mul_x} * {mul_y}{modifier} , \
@@ -1730,6 +1745,29 @@ mod tests {
 
     fn dis(word: u64) -> String {
         decode_instruction(word)
+    }
+
+    /// Float multifunctions print the float multiply and the ALU op
+    /// mf_op[2:0] names; fixed ones their (SSFR)/(SSF) multiply.  Words
+    /// from easm21k 3.1.0.
+    #[test]
+    fn multifunctions_decode_as_easm21k_assembles_them() {
+        let cases: &[(u64, &str)] = &[
+            (0x013e_0058_8c00, "F8 = F0 * F4 , F12 = F8 + F12"),
+            (0x013e_005a_8c00, "F8 = F0 * F4 , F12 = FLOAT R8 BY R12"),
+            (0x013e_005b_8c00, "F8 = F0 * F4 , R12 = FIX F8 BY R12"),
+            (0x013e_005c_1fff, "F1 = F3 * F7 , F15 = (F11 + F15)/2"),
+            (0x013e_005d_1ffc, "F1 = F3 * F7 , F15 = ABS F11"),
+            (0x013e_005e_a255, "F10 = F1 * F5 , F2 = MAX (F9, F13)"),
+            (0x013e_005f_8c00, "F8 = F0 * F4 , F12 = MIN (F8, F12)"),
+            (0x013e_0044_8c00, "R8 = R0 * R4 (SSFR) , R12 = R8 + R12"),
+            (0x013e_0049_0255, "MRF = MRF + R1 * R5 (SSF) , R2 = R9 - R13"),
+            (0x013e_0054_8c00, "R8 = MRF - R0 * R4 (SSFR) , R12 = R8 + R12"),
+            (0x013e_0007_2a15, "R10 = R1 + R5 , R2 = R1 - R5"),
+        ];
+        for &(word, want) in cases {
+            assert_eq!(dis(word), want, "0x{word:012x}");
+        }
     }
 
     fn dis_be(word: u64) -> Vec<DisasmLine> {

@@ -2864,303 +2864,279 @@ fn extract_mem_inner(expr: &str, line: u32) -> Result<(bool, &str)> {
 // Multifunction compute parser
 // ---------------------------------------------------------------------------
 
-/// Try to parse a multifunction compute instruction.
-/// Returns None if the text doesn't match the multifunction pattern.
+/// Try to parse a compute with more than one result: a multiply with an
+/// ALU operation, a multiply with a dual add/subtract, or a dual
+/// add/subtract alone.
 ///
-/// Forms:
-///   Rm = Rxm * Rym (SSF) , Ra = Rxa + Rya
-///   Rm = Rxm * Rym (SSF) , Ra = Rxa - Rya
-///   Rm = Rxm * Rym (SSF) , Ra = (Rxa + Rya)/2
-///   MRF = MRF + Rxm * Rym (SSF) , Ra = Rxa + Rya
-///   MRF = MRF - Rxm * Rym (SSF) , Ra = Rxa + Rya
-///   Rm = MRF + Rxm * Rym (SSF) , Ra = Rxa + Rya
-///   Rm = Rxm * Rym (SSF) , Ra = Rxa + Rya , Rs = Rxa - Rya  (dual add/sub)
-///   (and floating-point equivalents with Fn/Fx/Fy)
+/// Forms (Programming Reference, Multi-Function Instruction
+/// Computations):
+///   Rm = Rxm * Rym (SSFR) , Ra = Rxa + Rya     (also -, (+)/2)
+///   MRF = MRF + Rxm * Rym (SSF) , Ra = ...     (also MRF - )
+///   Rm = MRF + Rxm * Rym (SSFR) , Ra = ...     (also MRF - )
+///   Fm = Fxm * Fym , Fa = Fxa + Fya            (also -, FLOAT Rxa BY Rya,
+///       Ra = FIX Fxa BY Rya, (+)/2, ABS Fxa, MAX(Fxa, Fya), MIN(...))
+///   Rm = Rxm * Rym (SSFR) , Ra = Rxa + Rya , Rs = Rxa - Rya
+///   Fm = Fxm * Fym , Fa = Fxa + Fya , Fs = Fxa - Fya
+///   Ra = Rx + Ry , Rs = Rx - Ry                (any registers)
+///
+/// `None` is text of another shape: a single compute, or a compute with
+/// a register transfer.  Text of this shape that cannot be encoded is an
+/// error; parsing the first part and dropping the rest assembled a
+/// different instruction without a word.
 fn try_parse_multifunction(text: &str, line: u32) -> Result<Option<ComputeOp>> {
     let commas = find_all_commas_outside_parens(text);
     if commas.is_empty() {
         return Ok(None);
     }
-
-    let first_comma = commas[0];
-    let first_part = text[..first_comma].trim();
-
-    if first_part.contains('*') {
-        // First part is a multiply
-        if commas.len() == 2 {
-            // Three-part: mul , add , sub (dual add/sub)
-            let add_part = text[first_comma + 1..commas[1]].trim();
-            let sub_part = text[commas[1] + 1..].trim();
-            match parse_mf_dual_addsub(first_part, add_part, sub_part, line) {
-                Ok(op) => return Ok(Some(op)),
-                Err(_) => return Ok(None),
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for &c in &commas {
+        parts.push(mf_squash(&text[start..c]));
+        start = c + 1;
+    }
+    parts.push(mf_squash(&text[start..]));
+    // Every part must compute something: `X = Y` with a bare register
+    // on the right is a transfer beside a compute, not a multifunction.
+    if !parts.iter().all(|p| mf_is_operation(p)) {
+        return Ok(None);
+    }
+    let err = |msg: String| Error::Parse { line, msg };
+    if parts[0].contains('*') {
+        let mul = mf_parse_mul(&parts[0]).ok_or_else(|| {
+            err(format!("not a multifunction multiply: {}", parts[0]))
+        })?;
+        match parts.len() {
+            2 => {
+                let alu = mf_parse_alu(&parts[1], mul.fp).ok_or_else(|| {
+                    err(format!("not a multifunction ALU operation: {}", parts[1]))
+                })?;
+                let op = MultiOp::MulAlu {
+                    fp: mul.fp,
+                    mul_sel: mul.sel,
+                    alu_sel: alu.sel,
+                    rm: mul.rm,
+                    ra: alu.ra,
+                    rxm: mul.rxm,
+                    rym: mul.rym,
+                    rxa: alu.rxa,
+                    rya: alu.rya,
+                };
+                op.check().map_err(|e| err(format!("{e}: {text}")))?;
+                Ok(Some(ComputeOp::Multi(op)))
             }
-        }
-
-        if commas.len() == 1 {
-            // Two-part: mul , alu
-            let alu_part = text[first_comma + 1..].trim();
-            match parse_mf_mul_alu(first_part, alu_part, line) {
-                Ok(op) => return Ok(Some(op)),
-                Err(_) => return Ok(None),
-            }
-        }
-    } else if commas.len() == 1 {
-        // Two-part without multiply: Ra = Rxa + Rya, Rs = Rxa - Rya
-        // (dual add/sub with no multiply — mul fields zeroed)
-        let add_part = first_part;
-        let sub_part = text[first_comma + 1..].trim();
-        if add_part.contains('+') && sub_part.contains('-') {
-            let fp = add_part.contains('F') && !add_part.contains("MRF");
-            if let Ok((alu_sel, ra, rxa, rya)) = parse_mf_alu_part(add_part, fp, line) {
-                if alu_sel == 0 {
-                    if let Some(sub_eq) = sub_part.find('=') {
-                        if let Ok(rs) = parse_dreg(sub_part[..sub_eq].trim(), line) {
-                            return Ok(Some(ComputeOp::Multi(MultiOp::MulDualAddSub {
-                                fp,
-                                rm: 0,
-                                ra,
-                                rs,
-                                rxm: 0,
-                                rym: 0,
-                                rxa,
-                                rya,
-                            })));
-                        }
-                    }
+            3 => {
+                if mul.sel != 0 {
+                    return Err(err(format!(
+                        "a dual add/subtract multifunction multiplies into a register: {}",
+                        parts[0]
+                    )));
                 }
+                let (fp, ra, rs, rx, ry) = mf_parse_dual(&parts[1], &parts[2]).ok_or_else(|| {
+                    err(format!("not a dual add/subtract: {}, {}", parts[1], parts[2]))
+                })?;
+                if fp != mul.fp || !(8..=11).contains(&rx) || !(12..=15).contains(&ry) {
+                    return Err(err(format!(
+                        "multifunction add/subtract operands must be {0}8-{0}11 and {0}12-{0}15: {text}",
+                        if mul.fp { "F" } else { "R" }
+                    )));
+                }
+                let op = MultiOp::MulDualAddSub {
+                    fp,
+                    rm: mul.rm,
+                    ra,
+                    rs,
+                    rxm: mul.rxm,
+                    rym: mul.rym,
+                    rxa: rx - 8,
+                    rya: ry - 12,
+                };
+                op.check().map_err(|e| err(format!("{e}: {text}")))?;
+                Ok(Some(ComputeOp::Multi(op)))
             }
+            _ => Err(err(format!("too many parts for a multifunction: {text}"))),
         }
-    }
-
-    Ok(None)
-}
-
-/// Parse the MUL part of a multifunction instruction.
-/// Returns (fp, mul_sel, rm, rxm, rym).
-///   mul_sel: 0=Rm=Rxm*Rym, 1=MRF+=Rxm*Rym, 2=Rm=MRF+Rxm*Rym, 3=MRF-=Rxm*Rym
-fn parse_mf_mul_part(text: &str, line: u32) -> Result<(bool, u8, Ureg, Ureg, Ureg)> {
-    let eq = text.find('=').ok_or_else(|| Error::Parse {
-        line,
-        msg: format!("expected '=' in multiply part: {text}"),
-    })?;
-    let dst = text[..eq].trim();
-    let rhs = text[eq + 1..].trim();
-
-    // Detect floating-point from register names
-    let fp = dst.starts_with('F')
-        || rhs.contains("F0")
-        || rhs.contains("F1")
-        || rhs.contains("F2")
-        || rhs.contains("F3");
-
-    if dst == "MRF" || dst == "MRB" {
-        // MRF = MRF + Rxm * Rym (SSF) => mul_sel = 1
-        // MRF = MRF - Rxm * Rym (SSF) => mul_sel = 3
-        // MRF = Rxm * Rym (SSF) => mul_sel = 0 (but dst is MRF, not Rm — this is a
-        // single-function form, not multifunction; shouldn't reach here)
-        if rhs.starts_with("MRF + ") || rhs.starts_with("MRB + ") {
-            let mul_expr = &rhs[6..];
-            let (rxm, rym) = parse_mf_mul_operands(mul_expr, fp, line)?;
-            return Ok((fp, 1, 0, rxm, rym));
-        }
-        if rhs.starts_with("MRF - ") || rhs.starts_with("MRB - ") {
-            let mul_expr = &rhs[6..];
-            let (rxm, rym) = parse_mf_mul_operands(mul_expr, fp, line)?;
-            return Ok((fp, 3, 0, rxm, rym));
-        }
-        return Err(Error::Parse {
-            line,
-            msg: format!("unexpected MRF/MRB multiply form: {text}"),
-        });
-    }
-
-    let rm = parse_dreg(dst, line)?;
-
-    // Rm = MRF + Rxm * Rym (SSF) => mul_sel = 2
-    if rhs.starts_with("MRF + ") || rhs.starts_with("MRB + ") {
-        let mul_expr = &rhs[6..];
-        let (rxm, rym) = parse_mf_mul_operands(mul_expr, fp, line)?;
-        return Ok((fp, 2, rm, rxm, rym));
-    }
-
-    // Rm = Rxm * Rym (SSF) => mul_sel = 0
-    let (rxm, rym) = parse_mf_mul_operands(rhs, fp, line)?;
-    Ok((fp, 0, rm, rxm, rym))
-}
-
-/// Parse "Rxm * Rym (SSF)" and return (rxm_2bit, rym_2bit).
-/// Rxm is from range R0-R3/F0-F3, Rym from R4-R7/F4-F7.
-fn parse_mf_mul_operands(text: &str, fp: bool, line: u32) -> Result<(Ureg, Ureg)> {
-    let star = text.find('*').ok_or_else(|| Error::Parse {
-        line,
-        msg: format!("expected '*' in multiply: {text}"),
-    })?;
-    let rx_str = text[..star].trim();
-    let after_star = text[star + 1..].trim();
-    // Strip optional modifier like (SSF), (UUF), etc.
-    let ry_end = after_star.find('(').unwrap_or(after_star.len());
-    let ry_str = after_star[..ry_end].trim();
-
-    let rxm_full = parse_dreg(rx_str, line)?;
-    let rym_full = parse_dreg(ry_str, line)?;
-
-    // In multifunction, Rxm encodes as 2 bits (R0-R3 or F0-F3)
-    if rxm_full > 3 {
-        return Err(Error::Parse {
-            line,
-            msg: format!(
-                "multifunction multiply X operand must be {}0-{}3, got {}",
-                if fp { "F" } else { "R" },
-                if fp { "F" } else { "R" },
-                rx_str,
-            ),
-        });
-    }
-    // Rym must be in R4-R7/F4-F7 range
-    if !(4..=7).contains(&rym_full) {
-        return Err(Error::Parse {
-            line,
-            msg: format!(
-                "multifunction multiply Y operand must be {}4-{}7, got {}",
-                if fp { "F" } else { "R" },
-                if fp { "F" } else { "R" },
-                ry_str,
-            ),
-        });
-    }
-    Ok((rxm_full, rym_full - 4))
-}
-
-/// Parse the ALU part of a two-part multifunction: "Ra = Rxa + Rya" etc.
-/// Returns (alu_sel, ra, rxa_2bit, rya_2bit).
-fn parse_mf_alu_part(text: &str, fp: bool, line: u32) -> Result<(u8, Ureg, Ureg, Ureg)> {
-    let eq = text.find('=').ok_or_else(|| Error::Parse {
-        line,
-        msg: format!("expected '=' in ALU part: {text}"),
-    })?;
-    let dst = text[..eq].trim();
-    let rhs = text[eq + 1..].trim();
-    let ra = parse_dreg(dst, line)?;
-
-    // Check for (Rxa + Rya)/2 or (Rxa + Rya) / 2
-    let avg_end = if rhs.ends_with("/2") {
-        Some(2) // strip "/2"
-    } else if rhs.ends_with("/ 2") {
-        Some(3) // strip "/ 2"
+    } else if parts.len() == 2 {
+        let (fp, ra, rs, rx, ry) = mf_parse_dual(&parts[0], &parts[1])
+            .ok_or_else(|| err(format!("not an instruction: {text}")))?;
+        Ok(Some(ComputeOp::Multi(MultiOp::DualAddSub { fp, ra, rs, rx, ry })))
     } else {
-        None
+        Err(err(format!("not an instruction: {text}")))
+    }
+}
+
+fn mf_squash(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase()
+}
+
+/// A register at the start of `s`: its file (`'R'` or `'F'`), number
+/// and the rest of the text.
+fn mf_reg(s: &str) -> Option<(char, u8, &str)> {
+    let kind = s.chars().next()?;
+    if kind != 'R' && kind != 'F' {
+        return None;
+    }
+    let digits = s[1..].chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 2 {
+        return None;
+    }
+    let n: u8 = s[1..1 + digits].parse().ok()?;
+    if n > 15 {
+        return None;
+    }
+    Some((kind, n, &s[1 + digits..]))
+}
+
+/// A whole-text register of the given file.
+fn mf_only_reg(s: &str, kind: char) -> Option<u8> {
+    match mf_reg(s)? {
+        (k, n, "") if k == kind => Some(n),
+        _ => None,
+    }
+}
+
+/// Whether a squashed part computes something rather than moves a
+/// register.
+fn mf_is_operation(part: &str) -> bool {
+    let Some(eq) = part.find('=') else {
+        return false;
     };
-    if let Some(trim_len) = avg_end {
-        if rhs.starts_with('(') {
-            let inner = &rhs[1..rhs.len() - trim_len];
-            let inner = inner.trim().strip_suffix(')').unwrap_or(inner).trim();
-            if let Some((lhs_str, rhs_str)) = split_at_str(inner, " + ") {
-                let rxa = parse_dreg(lhs_str.trim(), line)?;
-                let rya = parse_dreg(rhs_str.trim(), line)?;
-                let (rxa_2, rya_2) = check_mf_alu_regs(rxa, rya, fp, line)?;
-                return Ok((2, ra, rxa_2, rya_2));
-            }
+    let rhs = &part[eq + 1..];
+    rhs.contains(['+', '-', '*', '/'])
+        || ["FLOAT", "FIX", "ABS", "MAX(", "MIN("].iter().any(|k| rhs.starts_with(k))
+}
+
+struct MfMul {
+    fp: bool,
+    sel: u8,
+    rm: Ureg,
+    rxm: Ureg,
+    rym: Ureg,
+}
+
+/// The multiply half.  Fixed point takes the fractional forms only,
+/// (SSFR) into a register and (SSF) into MRF; easm21k refuses every
+/// other modifier.
+fn mf_parse_mul(p: &str) -> Option<MfMul> {
+    let (dst, rhs) = p.split_once('=')?;
+    let product = |t: &str, fp: bool| -> Option<(Ureg, Ureg)> {
+        let (x, y) = t.split_once('*')?;
+        let kind = if fp { 'F' } else { 'R' };
+        let x = mf_only_reg(x, kind)?;
+        let y = mf_only_reg(y, kind)?;
+        if x > 3 || !(4..=7).contains(&y) {
+            return None;
         }
+        Some((x as Ureg, (y - 4) as Ureg))
+    };
+    if dst == "MRF" {
+        let (sel, body) = if let Some(b) = rhs.strip_prefix("MRF+") {
+            (1, b)
+        } else {
+            (3, rhs.strip_prefix("MRF-")?)
+        };
+        let (rxm, rym) = product(body.strip_suffix("(SSF)")?, false)?;
+        return Some(MfMul { fp: false, sel, rm: 0, rxm, rym });
     }
-
-    // Ra = Rxa + Rya
-    if let Some((lhs_str, rhs_str)) = split_at_str(rhs, " + ") {
-        let rxa = parse_dreg(lhs_str.trim(), line)?;
-        let rya = parse_dreg(rhs_str.trim(), line)?;
-        let (rxa_2, rya_2) = check_mf_alu_regs(rxa, rya, fp, line)?;
-        return Ok((0, ra, rxa_2, rya_2));
+    let (kind, rm, rest) = mf_reg(dst)?;
+    if !rest.is_empty() {
+        return None;
     }
-
-    // Ra = Rxa - Rya
-    if let Some((lhs_str, rhs_str)) = split_at_str(rhs, " - ") {
-        let rxa = parse_dreg(lhs_str.trim(), line)?;
-        let rya = parse_dreg(rhs_str.trim(), line)?;
-        let (rxa_2, rya_2) = check_mf_alu_regs(rxa, rya, fp, line)?;
-        return Ok((1, ra, rxa_2, rya_2));
+    let fp = kind == 'F';
+    if fp {
+        let (rxm, rym) = product(rhs, true)?;
+        return Some(MfMul { fp, sel: 0, rm: rm as Ureg, rxm, rym });
     }
+    let body = rhs.strip_suffix("(SSFR)")?;
+    let (sel, body) = if let Some(b) = body.strip_prefix("MRF+") {
+        (2, b)
+    } else if let Some(b) = body.strip_prefix("MRF-") {
+        (4, b)
+    } else {
+        (0, body)
+    };
+    let (rxm, rym) = product(body, false)?;
+    Some(MfMul { fp, sel, rm: rm as Ureg, rxm, rym })
+}
 
-    Err(Error::Parse {
-        line,
-        msg: format!("unrecognized multifunction ALU operation: {text}"),
+struct MfAlu {
+    sel: u8,
+    ra: Ureg,
+    rxa: Ureg,
+    rya: Ureg,
+}
+
+/// The ALU half of a multiply/ALU multifunction.
+fn mf_parse_alu(p: &str, fp: bool) -> Option<MfAlu> {
+    let (dst, rhs) = p.split_once('=')?;
+    let (dkind, ra, rest) = mf_reg(dst)?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let f = if fp { 'F' } else { 'R' };
+    let x_of = |t: &str, kind: char| mf_only_reg(t, kind).filter(|n| (8..=11).contains(n));
+    let y_of = |t: &str, kind: char| mf_only_reg(t, kind).filter(|n| (12..=15).contains(n));
+    let pair = |t: &str, sep: char, kind: char| -> Option<(u8, u8)> {
+        let (x, y) = t.split_once(sep)?;
+        Some((x_of(x, kind)?, y_of(y, kind)?))
+    };
+    let (sel, x, y) = if let Some(inner) = rhs.strip_prefix('(').and_then(|t| t.strip_suffix(")/2")) {
+        let (x, y) = pair(inner, '+', f)?;
+        (if fp { 4 } else { 2 }, x, y)
+    } else if fp && rhs.starts_with("FLOAT") {
+        let (x, y) = rhs["FLOAT".len()..].split_once("BY")?;
+        (2, x_of(x, 'R')?, y_of(y, 'R')?)
+    } else if fp && rhs.starts_with("FIX") {
+        let (x, y) = rhs["FIX".len()..].split_once("BY")?;
+        if dkind != 'R' {
+            return None;
+        }
+        return Some(MfAlu {
+            sel: 3,
+            ra: ra as Ureg,
+            rxa: (x_of(x, 'F')? - 8) as Ureg,
+            rya: (y_of(y, 'R')? - 12) as Ureg,
+        });
+    } else if fp && rhs.starts_with("ABS") {
+        (5, x_of(&rhs["ABS".len()..], 'F')?, 12)
+    } else if fp && (rhs.starts_with("MAX(") || rhs.starts_with("MIN(")) {
+        let inner = rhs[4..].strip_suffix(')')?;
+        let (x, y) = pair(inner, ',', 'F')?;
+        (if rhs.starts_with("MAX") { 6 } else { 7 }, x, y)
+    } else if let Some((x, y)) = pair(rhs, '+', f) {
+        (0, x, y)
+    } else {
+        let (x, y) = pair(rhs, '-', f)?;
+        (1, x, y)
+    };
+    if dkind != f {
+        return None;
+    }
+    Some(MfAlu {
+        sel,
+        ra: ra as Ureg,
+        rxa: (x - 8) as Ureg,
+        rya: (y - 12) as Ureg,
     })
 }
 
-/// Validate multifunction ALU register ranges: Rxa in R8-R11, Rya in R12-R15.
-/// Returns 2-bit encoded values.
-fn check_mf_alu_regs(rxa: Ureg, rya: Ureg, fp: bool, line: u32) -> Result<(Ureg, Ureg)> {
-    if !(8..=11).contains(&rxa) {
-        return Err(Error::Parse {
-            line,
-            msg: format!(
-                "multifunction ALU X operand must be {}8-{}11, got register {}",
-                if fp { "F" } else { "R" },
-                if fp { "F" } else { "R" },
-                rxa,
-            ),
-        });
+/// `Ra = Rx + Ry` and `Rs = Rx - Ry` of the same operands: (fp, ra, rs,
+/// rx, ry).
+fn mf_parse_dual(add: &str, sub: &str) -> Option<(bool, Ureg, Ureg, Ureg, Ureg)> {
+    let parse = |p: &str, sep: char| -> Option<(char, u8, u8, u8)> {
+        let (dst, rhs) = p.split_once('=')?;
+        let (kind, d, rest) = mf_reg(dst)?;
+        if !rest.is_empty() {
+            return None;
+        }
+        let (x, y) = rhs.split_once(sep)?;
+        Some((kind, d, mf_only_reg(x, kind)?, mf_only_reg(y, kind)?))
+    };
+    let (ka, ra, xa, ya) = parse(add, '+')?;
+    let (ks, rs, xs, ys) = parse(sub, '-')?;
+    if ka != ks || xa != xs || ya != ys {
+        return None;
     }
-    if !(12..=15).contains(&rya) {
-        return Err(Error::Parse {
-            line,
-            msg: format!(
-                "multifunction ALU Y operand must be {}12-{}15, got register {}",
-                if fp { "F" } else { "R" },
-                if fp { "F" } else { "R" },
-                rya,
-            ),
-        });
-    }
-    Ok((rxa - 8, rya - 12))
-}
-
-fn parse_mf_mul_alu(mul_text: &str, alu_text: &str, line: u32) -> Result<ComputeOp> {
-    let (fp, mul_sel, rm, rxm, rym) = parse_mf_mul_part(mul_text, line)?;
-    let (alu_sel, ra, rxa, rya) = parse_mf_alu_part(alu_text, fp, line)?;
-    Ok(ComputeOp::Multi(MultiOp::MulAlu {
-        fp,
-        mul_sel,
-        alu_sel,
-        rm,
-        ra,
-        rxm,
-        rym,
-        rxa,
-        rya,
-    }))
-}
-
-fn parse_mf_dual_addsub(
-    mul_text: &str,
-    add_text: &str,
-    sub_text: &str,
-    line: u32,
-) -> Result<ComputeOp> {
-    let (fp, _mul_sel, rm, rxm, rym) = parse_mf_mul_part(mul_text, line)?;
-    // add part: Ra = Rxa + Rya
-    let (alu_sel, ra, rxa, rya) = parse_mf_alu_part(add_text, fp, line)?;
-    if alu_sel != 0 {
-        return Err(Error::Parse {
-            line,
-            msg: "dual add/sub: second part must be addition".into(),
-        });
-    }
-    // sub part: Rs = Rxa - Rya
-    let sub_eq = sub_text.find('=').ok_or_else(|| Error::Parse {
-        line,
-        msg: format!("expected '=' in subtract part: {sub_text}"),
-    })?;
-    let rs = parse_dreg(sub_text[..sub_eq].trim(), line)?;
-    Ok(ComputeOp::Multi(MultiOp::MulDualAddSub {
-        fp,
-        rm,
-        ra,
-        rs,
-        rxm,
-        rym,
-        rxa,
-        rya,
-    }))
+    Some((ka == 'F', ra as Ureg, rs as Ureg, xa as Ureg, ya as Ureg))
 }
 
 // ---------------------------------------------------------------------------
@@ -3512,15 +3488,14 @@ fn parse_compute_op(text: &str, line: u32) -> Result<ComputeOp> {
         return Ok(multi);
     }
 
-    // When multifunction didn't match but the text has a comma (e.g. dual
-    // add/sub with non-multifunction register ranges), parse just the first
-    // part as a standalone compute.  The second part is dropped — acceptable
-    // for P1G, and P1 will refine later.
-    if let Some(comma) = find_comma_outside_parens(text) {
-        let first = text[..comma].trim();
-        if !first.is_empty() {
-            return parse_compute_op(first, line);
-        }
+    // Two computes that are not a multifunction are not an instruction.
+    // Assembling the first and dropping the second was a wrong word with
+    // no diagnostic.
+    if find_comma_outside_parens(text).is_some() {
+        return Err(Error::Parse {
+            line,
+            msg: format!("not a compute: {text}"),
+        });
     }
 
     // COMP(Rx, Ry) / COMPU(Rx, Ry) — handle both "COMP(" and "COMP (" formats
@@ -6447,7 +6422,7 @@ mod tests {
 
     #[test]
     fn test_parse_multifunction_fixed() {
-        let instr = parse_instruction("R0 = R1 * R4 (SSF) , R8 = R8 + R12").unwrap();
+        let instr = parse_instruction("R0 = R1 * R4 (SSFR) , R8 = R8 + R12").unwrap();
         match instr {
             Instruction::Compute {
                 compute:
@@ -6480,7 +6455,7 @@ mod tests {
 
     #[test]
     fn test_parse_multifunction_sub() {
-        let instr = parse_instruction("R3 = R2 * R5 (SSF) , R9 = R10 - R14").unwrap();
+        let instr = parse_instruction("R3 = R2 * R5 (SSFR) , R9 = R10 - R14").unwrap();
         match instr {
             Instruction::Compute {
                 compute:
@@ -6514,7 +6489,7 @@ mod tests {
     #[test]
     fn test_parse_multifunction_dual_addsub() {
         let instr =
-            parse_instruction("R0 = R1 * R4 (SSF) , R8 = R8 + R12 , R3 = R8 - R12").unwrap();
+            parse_instruction("R0 = R1 * R4 (SSFR) , R8 = R8 + R12 , R3 = R8 - R12").unwrap();
         match instr {
             Instruction::Compute {
                 compute:
@@ -6562,6 +6537,53 @@ mod tests {
                 assert_eq!(alu_sel, 0);
             }
             other => panic!("expected Multi MulAlu with MRF acc, got {other:?}"),
+        }
+    }
+
+    /// Every multifunction and dual add/subtract easm21k 3.1.0 takes,
+    /// with the word it assembles, and forms it refuses.  The float ALU
+    /// ops past subtract were dropped, leaving a bare multiply, the
+    /// average was encoded as FLOAT, and every fixed multiply sat one
+    /// variant low.
+    #[test]
+    fn multifunctions_encode_as_easm21k_does() {
+        let cases: &[(&str, u64)] = &[
+            ("R8 = R0 * R4 (SSFR), R12 = R8 + R12", 0x013e_0044_8c00),
+            ("R10 = R1 * R5 (SSFR), R2 = R9 - R13", 0x013e_0045_a255),
+            ("R1 = R3 * R7 (SSFR), R15 = (R11 + R15)/2", 0x013e_0046_1fff),
+            ("MRF = MRF + R0 * R4 (SSF), R12 = R8 + R12", 0x013e_0048_0c00),
+            ("MRF = MRF + R1 * R5 (SSF), R2 = R9 - R13", 0x013e_0049_0255),
+            ("R8 = MRF + R0 * R4 (SSFR), R12 = (R8 + R12)/2", 0x013e_004e_8c00),
+            ("MRF = MRF - R0 * R4 (SSF), R12 = R8 + R12", 0x013e_0050_0c00),
+            ("R8 = MRF - R0 * R4 (SSFR), R12 = R8 + R12", 0x013e_0054_8c00),
+            ("F8 = F0 * F4, F12 = F8 + F12", 0x013e_0058_8c00),
+            ("F10 = F1 * F5, F2 = F9 - F13", 0x013e_0059_a255),
+            ("F8 = F0 * F4, F12 = FLOAT R8 BY R12", 0x013e_005a_8c00),
+            ("F8 = F0 * F4, R12 = FIX F8 BY R12", 0x013e_005b_8c00),
+            ("F1 = F3 * F7, F15 = (F11 + F15)/2", 0x013e_005c_1fff),
+            ("F1 = F3 * F7, F15 = ABS F11", 0x013e_005d_1ffc),
+            ("F10 = F1 * F5, F2 = MAX(F9, F13)", 0x013e_005e_a255),
+            ("F8 = F0 * F4, F12 = MIN(F8, F12)", 0x013e_005f_8c00),
+            ("R8 = R0 * R4 (SSFR), R12 = R8 + R12, R13 = R8 - R12", 0x013e_006d_8c00),
+            ("F8 = F0 * F4, F12 = F8 + F12, F13 = F8 - F12", 0x013e_007d_8c00),
+            ("R10 = R1 + R5, R2 = R1 - R5", 0x013e_0007_2a15),
+            ("F8 = F8 + F12, F12 = F8 - F12", 0x013e_000f_c88c),
+        ];
+        for &(text, want) in cases {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let got = selinstr::encode::encode_word(&instr).unwrap();
+            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+        }
+        for text in [
+            "F8 = F0 * F4, F12 = F12 + F8",
+            "F8 = F4 * F0, F12 = F8 + F12",
+            "R8 = R0 * R4 (SSFR), R12 = R12 + R8",
+            "R8 = R0 * R4 (SSF), R12 = R8 + R12",
+            "R8 = R0 * R4, R12 = R8 + R12",
+            "MRF = MRF + R0 * R4 (SSFR), R12 = R8 + R12",
+            "R0 = R1 + R2, R3 = R4 - R5",
+        ] {
+            assert!(parse_instruction(text).is_err(), "`{text}` is not an instruction");
         }
     }
 

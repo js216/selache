@@ -5254,6 +5254,7 @@ fn multi_writes_reg(op: &selinstr::encode::MultiOp, reg: u32) -> bool {
     match *op {
         MulAlu { rm, ra, .. } => rm == reg || ra == reg,
         MulDualAddSub { rm, ra, rs, .. } => rm == reg || ra == reg || rs == reg,
+        DualAddSub { ra, rs, .. } => ra == reg || rs == reg,
     }
 }
 

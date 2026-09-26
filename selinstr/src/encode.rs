@@ -244,12 +244,25 @@ pub enum ShiftOp {
     Funpack { rn: Ureg, rx: Ureg },
 }
 
-/// Multifunction compute: MUL + ALU in a single cycle.
+/// A compute with two or three results: a multiply in parallel with an
+/// ALU operation, or an ALU add and subtract of the same operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MultiOp {
-    /// MUL/ALU 32-bit fixed or 32/40-bit float.
-    /// mul_sel: 0=Rm=Rxm*Rym, 1=MRF+=Rxm*Rym, 2=Rm=MRF+Rxm*Rym, 3=MRF-=Rxm*Rym
-    /// alu_sel: 0=Ra=Rxa+Rya, 1=Ra=Rxa-Rya, 2=Ra=(Rxa+Rya)/2
+    /// MUL/ALU 32-bit fixed or 32/40-bit float (Programming Reference,
+    /// Multi-Function Instruction Computations).  The multiply takes
+    /// Rxm from R0-R3 and Rym from R4-R7, the ALU Rxa from R8-R11 and
+    /// Rya from R12-R15; `rxm`..`rya` hold the index within the group.
+    ///
+    /// Fixed point, `mul_sel`: 0 `Rm = Rxm * Rym (SSFR)`, 1 `MRF = MRF +
+    /// Rxm * Rym (SSF)`, 2 `Rm = MRF + Rxm * Rym (SSFR)`, 3 `MRF = MRF -
+    /// Rxm * Rym (SSF)`, 4 `Rm = MRF - Rxm * Rym (SSFR)`; `alu_sel`: 0
+    /// `Ra = Rxa + Rya`, 1 `Ra = Rxa - Rya`, 2 `Ra = (Rxa + Rya)/2`.
+    ///
+    /// Floating point, the multiply is always `Fm = Fxm * Fym`
+    /// (`mul_sel` 0) and `alu_sel` is one of eight: 0 `Fa = Fxa + Fya`,
+    /// 1 `Fa = Fxa - Fya`, 2 `Fa = FLOAT Rxa BY Rya`, 3 `Ra = FIX Fxa BY
+    /// Rya`, 4 `Fa = (Fxa + Fya)/2`, 5 `Fa = ABS Fxa`, 6 `Fa = MAX(Fxa,
+    /// Fya)`, 7 `Fa = MIN(Fxa, Fya)`.
     MulAlu {
         fp: bool,
         mul_sel: u8,
@@ -261,8 +274,9 @@ pub enum MultiOp {
         rxa: Ureg,
         rya: Ureg,
     },
-    /// MUL + Dual Add/Subtract (32-bit fixed or 32/40-bit float).
-    /// Ra = Rxa + Rya , Rs = Rxa - Rya
+    /// MUL + Dual Add/Subtract (32-bit fixed or 32/40-bit float):
+    /// `Rm = Rxm * Rym (SSFR), Ra = Rxa + Rya, Rs = Rxa - Rya`, the
+    /// operands in the same groups as `MulAlu`.
     MulDualAddSub {
         fp: bool,
         rm: Ureg,
@@ -273,6 +287,71 @@ pub enum MultiOp {
         rxa: Ureg,
         rya: Ureg,
     },
+    /// Dual add/subtract with no multiply, `Ra = Rx + Ry, Rs = Rx - Ry`:
+    /// a single-function ALU compute, any registers.
+    DualAddSub {
+        fp: bool,
+        ra: Ureg,
+        rs: Ureg,
+        rx: Ureg,
+        ry: Ureg,
+    },
+}
+
+impl MultiOp {
+    /// Whether the operation can be encoded: the selectors in range and
+    /// every register where the compute field can name it.
+    pub fn check(&self) -> Result<(), EncodeError> {
+        let err = |m: &str| Err(EncodeError { msg: m.to_string() });
+        match *self {
+            MultiOp::MulAlu {
+                fp,
+                mul_sel,
+                alu_sel,
+                rm,
+                ra,
+                rxm,
+                rym,
+                rxa,
+                rya,
+            } => {
+                if fp && mul_sel != 0 {
+                    return err("a floating-point multifunction multiply is only Fm = Fxm * Fym");
+                }
+                if !fp && mul_sel > 4 {
+                    return err("multifunction multiply selector out of range");
+                }
+                if (fp && alu_sel > 7) || (!fp && alu_sel > 2) {
+                    return err("multifunction ALU selector out of range");
+                }
+                if rm > 15 || ra > 15 || rxm > 3 || rym > 3 || rxa > 3 || rya > 3 {
+                    return err("multifunction register out of its group");
+                }
+                Ok(())
+            }
+            MultiOp::MulDualAddSub {
+                rm,
+                ra,
+                rs,
+                rxm,
+                rym,
+                rxa,
+                rya,
+                ..
+            } => {
+                if rm > 15 || ra > 15 || rs > 15 || rxm > 3 || rym > 3 || rxa > 3 || rya > 3 {
+                    return err("multifunction register out of its group");
+                }
+                Ok(())
+            }
+            MultiOp::DualAddSub { ra, rs, rx, ry, .. } => {
+                if ra > 15 || rs > 15 || rx > 15 || ry > 15 {
+                    return err("dual add/subtract register out of range");
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Memory width modifier for MODIFY instructions.
@@ -1165,6 +1244,7 @@ fn encode_shift(op: &ShiftOp) -> Result<u32, EncodeError> {
 // ---------------------------------------------------------------------------
 
 fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
+    op.check()?;
     match *op {
         MultiOp::MulAlu {
             fp,
@@ -1181,12 +1261,14 @@ fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
             //   bit[22]    = 1 (multifunction)
             //   bits[21:16] = mf_op
             //   bits[15:0]  = register fields
-            // For 32-bit fixed: mf_op = 0b0_mm_aa (mm=mul_sel, aa=alu_sel)
-            // For 32/40-bit float: mf_op = 0b011_mm_aa
+            // Fixed point: mf_op = (mul_sel + 1) << 2 | alu_sel, so the
+            // plain `Rm = Rxm * Rym (SSFR)` is 0b000100.  Float: 0b011_aaa.
+            // Both as easm21k 3.1.0 assembles them; numbering the fixed
+            // multiplies from zero shifted each onto the next.
             let mf_op = if fp {
-                0b011_000u32 | ((mul_sel as u32 & 3) << 2) | (alu_sel as u32 & 3)
+                0b011_000u32 | (alu_sel as u32 & 7)
             } else {
-                ((mul_sel as u32 & 3) << 2) | (alu_sel as u32 & 3)
+                ((mul_sel as u32 + 1) << 2) | (alu_sel as u32 & 3)
             };
             let field = (1u32 << 22)
                 | (mf_op << 16)
@@ -1223,6 +1305,16 @@ fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
                 | ((rxa as u32 & 3) << 2)
                 | (rya as u32 & 3);
             Ok(field)
+        }
+        MultiOp::DualAddSub { fp, ra, rs, rx, ry } => {
+            // Single function, ALU unit: bits[19:16] = 0111 fixed, 1111
+            // float; bits[15:12] = Rs, [11:8] = Ra, [7:4] = Rx, [3:0] = Ry.
+            let op = if fp { 0xFu32 } else { 0x7u32 };
+            Ok((op << 16)
+                | ((rs as u32 & 0xF) << 12)
+                | ((ra as u32 & 0xF) << 8)
+                | ((rx as u32 & 0xF) << 4)
+                | (ry as u32 & 0xF))
         }
     }
 }
@@ -3143,7 +3235,7 @@ mod tests {
             }),
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "R0 = R1 * R4 (SSF) , R8 = R8 + R12");
+        assert_eq!(text, "R0 = R1 * R4 (SSFR) , R8 = R8 + R12");
     }
 
     #[test]
@@ -3164,15 +3256,30 @@ mod tests {
             }),
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "R3 = R2 * R5 (SSF) , R9 = R10 - R14");
+        assert_eq!(text, "R3 = R2 * R5 (SSFR) , R9 = R10 - R14");
     }
 
     #[test]
     fn roundtrip_multi_mul_alu_float() {
-        // F0 = MRF + F1 * F4 , F8 = F8 + F12
-        // Note: float multifunction only supports mul_sel 2 and 3
-        // (mul_sel occupies mf_op[3:2] but bit 3 is always 1 for float)
+        // F0 = F1 * F4 , F8 = MAX (F8, F12): the float multiply is always
+        // a plain product; mf_op[2:0] picks one of eight ALU operations.
         let instr = Instruction::Compute {
+            cond: 31,
+            compute: ComputeOp::Multi(MultiOp::MulAlu {
+                fp: true,
+                mul_sel: 0,
+                alu_sel: 6,
+                rm: 0,
+                ra: 8,
+                rxm: 1,
+                rym: 0,
+                rxa: 0,
+                rya: 0,
+            }),
+        };
+        let text = roundtrip(&instr);
+        assert_eq!(text, "F0 = F1 * F4 , F8 = MAX (F8, F12)");
+        let mrf = Instruction::Compute {
             cond: 31,
             compute: ComputeOp::Multi(MultiOp::MulAlu {
                 fp: true,
@@ -3186,8 +3293,7 @@ mod tests {
                 rya: 0,
             }),
         };
-        let text = roundtrip(&instr);
-        assert_eq!(text, "F0 = MRF + F1 * F4 , F8 = F8 + F12");
+        assert!(encode(&mrf).is_err(), "there is no float MRF multifunction");
     }
 
     #[test]
@@ -3207,7 +3313,7 @@ mod tests {
             }),
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "R0 = R1 * R4 (SSF) , R8 = R8 + R12 , R3 = R8 - R12");
+        assert_eq!(text, "R0 = R1 * R4 (SSFR) , R8 = R8 + R12 , R3 = R8 - R12");
     }
 
     // -- Type 15: ureg <-> DM/PM with 32-bit offset --

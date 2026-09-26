@@ -539,6 +539,13 @@ fn decode_32_compute(field: u32) -> String {
     let rx = (field >> 4) & 0xF;
     let ry = field & 0xF;
 
+    // A multifunction or dual add/subtract compute is the 48-bit field
+    // unchanged; reading bit 22 as part of a single-function opcode
+    // turned `F8 = F0 * F4 , F12 = F8 + F12` into a multiply.
+    if (field >> 22) & 1 == 1 || (cu == 0 && (opcode >> 4) & 0x7 == 0x7) {
+        return crate::disasm::decode_compute(field).to_lowercase();
+    }
+
     match cu {
         0 => decode_32_alu(opcode, rn, rx, ry),
         1 => decode_32_mul(opcode, rn, rx, ry),
@@ -1072,3 +1079,15 @@ fn cond_name_lower(code: u16) -> String {
     crate::disasm::cond_name(code as u32).to_lowercase()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// easm21k's 32-bit form of `F8 = F0 * F4, F12 = F8 + F12` read as a
+    /// multiply until the short-form decoder learned bit 22.
+    #[test]
+    fn a_short_multifunction_decodes_whole() {
+        assert_eq!(decode_32(0x01d8_8c00), "f8 = f0 * f4 , f12 = f8 + f12");
+    }
+}
