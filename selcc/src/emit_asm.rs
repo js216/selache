@@ -4757,7 +4757,11 @@ fn emit_function_instrs(
     // the loop hardware, and the counters those leave behind removed.
     let ir = if run("hoist_invariants") && graph { crate::loops::hoist_invariants(&ir) } else { ir };
     let ir = if run("counted_loops") && graph { crate::loops::counted_loops(&ir) } else { ir };
-    let ir = if run("remove_dead") && graph { crate::loops::remove_dead(&ir) } else { ir };
+    let ir = if run("remove_dead") && graph {
+        crate::loops::drop_empty_loops(&crate::loops::remove_dead(&ir))
+    } else {
+        ir
+    };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).

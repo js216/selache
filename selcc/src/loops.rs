@@ -11,7 +11,8 @@
 //!   bound into a hardware loop, `LCNTR = n, DO ... UNTIL LCE`;
 //! * `remove_dead` deletes pure operations nothing observable depends on,
 //!   cycles included -- an induction variable the hardware loop replaced
-//!   feeds only its own update.
+//!   feeds only its own update;
+//! * `drop_empty_loops` deletes the hardware loops that leaves empty.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -560,4 +561,67 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         .filter(|(i, op)| !is_pure(op) || live_ops.contains(i))
         .map(|(_, op)| op.clone())
         .collect()
+}
+
+/// Delete hardware loops left with nothing to run.  `remove_dead` can
+/// empty a body -- a store to a promoted local that nothing reads was all
+/// of it -- and a DO must end on an instruction of its own body.
+pub fn drop_empty_loops(ops: &[IrOp]) -> Vec<IrOp> {
+    let labels = label_positions(ops);
+    let mut drop: HashSet<usize> = HashSet::new();
+    for (i, op) in ops.iter().enumerate() {
+        let (IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }) = op else {
+            continue;
+        };
+        let Some(&end) = labels.get(end_label) else { continue };
+        if end <= i {
+            continue;
+        }
+        let body = i + 1..end;
+        if body
+            .clone()
+            .all(|k| matches!(ops[k], IrOp::Nop | IrOp::Label(_) | IrOp::KeepAlive(_)))
+        {
+            drop.insert(i);
+            drop.extend(body.filter(|&k| matches!(ops[k], IrOp::Nop)));
+        }
+    }
+    ops.iter()
+        .enumerate()
+        .filter(|(i, _)| !drop.contains(i))
+        .map(|(_, op)| op.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_emptied_by_dead_code_goes() {
+        let ops = vec![
+            IrOp::LoadImm(1, 3),
+            IrOp::HardwareLoop { count: 2, end_label: 8 },
+            IrOp::Copy(2, 1),
+            IrOp::Label(8),
+            IrOp::Ret(Some(1)),
+        ];
+        let ops = drop_empty_loops(&remove_dead(&ops));
+        assert!(
+            !ops.iter().any(|op| matches!(op, IrOp::HardwareLoop { .. })),
+            "{ops:?}"
+        );
+    }
+
+    #[test]
+    fn a_loop_with_work_stays() {
+        let ops = vec![
+            IrOp::LoadImm(1, 3),
+            IrOp::HardwareLoop { count: 2, end_label: 8 },
+            IrOp::StoreGlobal(1, "g".into()),
+            IrOp::Label(8),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(drop_empty_loops(&ops), ops);
+    }
 }
