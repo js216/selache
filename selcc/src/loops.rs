@@ -1399,7 +1399,9 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
             let raw = di.iter().any(|v| sj.contains(v));
             let other = di.iter().any(|v| dj.contains(v))
                 || si.iter().any(|v| dj.contains(v))
-                || matches!((mem(body[i]), mem(body[j])), (Some(a), Some(b)) if a || b)
+                // Loads too: one may be of a volatile object, which the
+                // IR does not mark, and volatile accesses keep their order.
+                || (mem(body[i]).is_some() && mem(body[j]).is_some())
                 || matches!((dag_reg(body[i]), dag_reg(body[j])), (Some(a), Some(b)) if a == b)
                 || matches!(body[j], IrOp::Nop);
             if raw {
