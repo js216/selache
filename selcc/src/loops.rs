@@ -12,6 +12,7 @@
 //! * `remove_dead` deletes pure operations nothing observable depends on,
 //!   cycles included -- an induction variable the hardware loop replaced
 //!   feeds only its own update;
+//! * `forward_copies` reads a copy's source in place of the copy;
 //! * `drop_empty_loops` deletes the hardware loops that leaves empty.
 
 use std::collections::{HashMap, HashSet};
@@ -619,6 +620,34 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         .collect()
 }
 
+/// Replace a copy by its source where both are defined once: the two
+/// then hold the same value wherever the copy is read, and one register
+/// does for both.  `promote_frame_slots` leaves such a copy at every read
+/// of a local.
+pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
+    let defs = def_counts(ops);
+    let once = |v: VReg| defs.get(&v).copied().unwrap_or(0) <= 1;
+    let mut to: HashMap<VReg, VReg> = HashMap::new();
+    for op in ops {
+        if let IrOp::Copy(d, s) = *op {
+            // Vreg 0 as an address means the frame, not the value.
+            if d != s && s != 0 && defs.get(&d) == Some(&1) && once(s) {
+                to.insert(d, s);
+            }
+        }
+    }
+    let resolve = |mut v: VReg| {
+        while let Some(&s) = to.get(&v) {
+            v = s;
+        }
+        v
+    };
+    ops.iter()
+        .filter(|op| !matches!(op, IrOp::Copy(d, _) if to.contains_key(d)))
+        .map(|op| crate::ir::map_vregs(op, &resolve))
+        .collect()
+}
+
 /// Delete hardware loops left with nothing to run.  `remove_dead` can
 /// empty a body -- a store to a promoted local that nothing reads was all
 /// of it -- and a DO must end on an instruction of its own body.
@@ -709,6 +738,25 @@ mod tests {
         let out = remove_dead(&ops);
         assert!(!out.iter().any(|op| matches!(op, IrOp::Add(..))), "{out:?}");
         assert!(out.contains(&IrOp::LoadImm(1, 0)));
+    }
+
+    /// A copy of a value defined once reads the value itself; a copy of
+    /// one redefined later keeps its own register.
+    #[test]
+    fn copies_of_single_definitions_forward() {
+        let ops = vec![
+            IrOp::LoadImm(1, 5),
+            IrOp::Copy(2, 1),
+            IrOp::LoadImm(3, 6),
+            IrOp::Copy(4, 3),
+            IrOp::LoadImm(3, 7),
+            IrOp::Add(5, 2, 4),
+            IrOp::Ret(Some(5)),
+        ];
+        let out = forward_copies(&ops);
+        assert!(!out.contains(&IrOp::Copy(2, 1)), "{out:?}");
+        assert!(out.contains(&IrOp::Copy(4, 3)), "{out:?}");
+        assert!(out.contains(&IrOp::Add(5, 1, 4)), "{out:?}");
     }
 
     #[test]

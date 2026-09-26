@@ -4758,7 +4758,7 @@ fn emit_function_instrs(
     let ir = if run("hoist_invariants") && graph { crate::loops::hoist_invariants(&ir) } else { ir };
     let ir = if run("counted_loops") && graph { crate::loops::counted_loops(&ir) } else { ir };
     let ir = if run("remove_dead") && graph {
-        crate::loops::drop_empty_loops(&crate::loops::remove_dead(&ir))
+        crate::loops::drop_empty_loops(&crate::loops::forward_copies(&crate::loops::remove_dead(&ir)))
     } else {
         ir
     };
