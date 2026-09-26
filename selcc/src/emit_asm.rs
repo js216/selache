@@ -4573,7 +4573,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 12] = [
+const IR_PASS_NAMES: [&str; 13] = [
     "canonicalize_frame_indirect_accesses",
     "constant_fold",
     "cse_constant_loads",
@@ -4582,6 +4582,7 @@ const IR_PASS_NAMES: [&str; 12] = [
     "detect_hardware_loops",
     "elide_noop_hardware_loops",
     "forward_stack_loads",
+    "promote_frame_slots",
     "propagate_copies",
     "remove_unreferenced_labels",
     "strength_reduce_constant_udivmod",
@@ -4738,6 +4739,15 @@ fn emit_function_instrs(
     // vregs to arbitrary registers and reads uninitialised data for
     // every field past the first ABI slot of a multi-word struct.
     let num_params = (lower_result.arg_slots as usize).min(target::ARG_REGS.len()) as u32;
+
+    // Scalar locals whose address is never taken live in vregs from here
+    // on.  The graph-colouring allocator is what keeps them in registers;
+    // the block-local one would flush them to memory at every label.
+    let ir = if run("promote_frame_slots") && std::env::var("SELCC_REGALLOC").as_deref() == Ok("graph") {
+        ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects)
+    } else {
+        ir
+    };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).

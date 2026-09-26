@@ -2754,6 +2754,71 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
 ///   HardwareLoop { count: N, end_label: lbl_end_for }
 ///   ... body ...
 ///   Label(lbl_end_for)
+/// Keep single-word frame locals in virtual registers.
+///
+/// A slot that is a whole frame object of one word, read and written only
+/// by plain `Load`/`Store` at that slot and whose address is never taken,
+/// is a scalar the program cannot reach any other way; it becomes one
+/// vreg, each store a copy into it and each load a copy out.  The
+/// register allocator then keeps it in a register across the function --
+/// across loop back edges too -- and falls back to a stack slot only
+/// under pressure.
+///
+/// A copy sets the ALU flags where a store and a load do not, so a slot
+/// accessed while flags from a compare are still to be read stays in
+/// memory.  `objects` lists every frame object as its first and last
+/// slot (`LowerResult::frame_objects`).
+pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
+    let mut candidates: HashSet<i32> = objects
+        .iter()
+        .filter(|(lo, hi)| lo == hi)
+        .map(|&(lo, _)| lo as i32)
+        .collect();
+    let mut flags_live = false;
+    for op in ops {
+        match op {
+            IrOp::Load(_, 0, slot) | IrOp::Store(_, 0, slot) => {
+                if flags_live {
+                    candidates.remove(slot);
+                }
+            }
+            IrOp::FrameAddr(_, slot) => {
+                candidates.remove(slot);
+            }
+            IrOp::Load64(_, 0, slot) | IrOp::Store64(_, 0, slot) => {
+                for k in slot - 1..=slot + 1 {
+                    candidates.remove(&k);
+                }
+            }
+            _ => {}
+        }
+        flags_live = match op {
+            IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..) | IrOp::Cmp64(..) | IrOp::UCmp64(..) => true,
+            IrOp::BranchCond(..) | IrOp::CondMove(..) | IrOp::Label(_) => flags_live,
+            _ => flags_live && !op_writes_flags(op),
+        };
+    }
+    if candidates.is_empty() {
+        return ops.to_vec();
+    }
+    let mut next = fresh_vreg(ops);
+    let mut home: HashMap<i32, VReg> = HashMap::new();
+    let mut vreg_of = |slot: i32, home: &mut HashMap<i32, VReg>| -> VReg {
+        *home.entry(slot).or_insert_with(|| {
+            let v = next;
+            next += 1;
+            v
+        })
+    };
+    ops.iter()
+        .map(|op| match *op {
+            IrOp::Load(d, 0, slot) if candidates.contains(&slot) => IrOp::Copy(d, vreg_of(slot, &mut home)),
+            IrOp::Store(v, 0, slot) if candidates.contains(&slot) => IrOp::Copy(vreg_of(slot, &mut home), v),
+            _ => op.clone(),
+        })
+        .collect()
+}
+
 pub fn detect_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     // Build a map of known immediate values.
     let mut known: HashMap<VReg, i64> = HashMap::new();
