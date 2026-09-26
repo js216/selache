@@ -25,6 +25,7 @@ dependencies = [
  "seld",
  "selelf",
  "selinstr",
+ "selsim",
 ]
 
 [[package]]

@@ -862,6 +862,19 @@ fn compute_merge_info(instrs: &[MachInstr], label_positions: &[(u32, usize)]) ->
     }
 }
 
+/// The control-flow successors of each instruction, for `gra`.
+pub(crate) fn compute_successors_pub(
+    instrs: &[MachInstr],
+    label_positions: &[(u32, usize)],
+) -> Vec<Vec<usize>> {
+    compute_successors(instrs, label_positions)
+}
+
+/// A spill store or reload, for `gra`.
+pub(crate) fn emit_spill_access_pub(out: &mut Vec<MachInstr>, slot: u32, dreg: u32, write: bool) {
+    emit_spill_access(out, slot, dreg, write)
+}
+
 fn compute_successors(instrs: &[MachInstr], label_positions: &[(u32, usize)]) -> Vec<Vec<usize>> {
     let label_to_index: BTreeMap<u32, usize> = label_positions.iter().copied().collect();
     let mut successors = vec![Vec::new(); instrs.len()];

@@ -11,3 +11,4 @@ selinstr = { path = "../selinstr" }
 
 [dev-dependencies]
 selelf = { path = "../selelf" }
+selsim = { path = "../selsim" }
