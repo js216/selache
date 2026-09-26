@@ -12,6 +12,7 @@ Runs the program, writing what it sends to UART0 on stdout.
   -max N   stop after N instructions (default 200000000)
   -stats   print instructions and cycles on stderr
   -watch A report every store to hex address A on stderr
+  -stores  report every store on stderr
 Exit status: 0 halted, 2 fault, 3 instruction budget exhausted.";
 
 fn main() {
@@ -20,11 +21,13 @@ fn main() {
     let mut max: u64 = 200_000_000;
     let mut file = None;
     let mut watch = None;
+    let mut stores = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "-trace" => trace = true,
             "-stats" => stats = true,
+            "-stores" => stores = true,
             "-watch" => {
                 watch = match args.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
                     Some(v) => Some(v),
@@ -75,6 +78,7 @@ fn main() {
     let mut m = Machine::new(&prog);
     m.trace = trace;
     m.watch_store = watch;
+    m.log_stores = stores;
     let stop = m.run(max);
     print!("{}", String::from_utf8_lossy(&m.uart));
     if stats {
