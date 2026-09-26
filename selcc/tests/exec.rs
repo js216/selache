@@ -190,6 +190,26 @@ fn a_dynamic_loop_bound_through_a_pointer() {
     assert_eq!(exec(src), 15);
 }
 
+/// A local read once from memory keeps that value while the loop whose
+/// condition reads it stores over the memory, or changes what it was
+/// computed from.
+#[test]
+fn a_loop_bound_local_is_read_once() {
+    let src = "struct A { unsigned n; unsigned pad; };
+               unsigned f(struct A *a, unsigned *d)
+               { const unsigned n = a->n; unsigned t = 0;
+                 for (unsigned r = 0U; r < n; r++) { *d = 1; t++; } return t; }
+               unsigned g(unsigned *p)
+               { unsigned n = *p; unsigned t = 0; while (t < n) { *p = 0; t++; } return t; }
+               unsigned h(unsigned a)
+               { unsigned n = a; unsigned t = 0; while (t < n) { a = 0; t++; } return t + a; }
+               unsigned k(unsigned *p)
+               { unsigned n = *p; unsigned r; *p = 9, r = n; return r; }
+               int main(void) { struct A a = {5, 0}; unsigned w = 6, v = 7;
+                                return (int)(f(&a, &a.n) | g(&w) << 4 | h(3) << 8 | k(&v) << 12); }";
+    assert_eq!(exec(src), 0x7365);
+}
+
 /// An inlined helper writes the caller's locals through out-pointers.
 #[test]
 fn inlined_out_pointers_write_the_callers_locals() {

@@ -11837,7 +11837,31 @@ fn operand_modified_between_decl_and_use(
             return true;
         }
     }
-    false
+    stmts
+        .get(use_idx)
+        .and_then(use_stmt_scope)
+        .is_some_and(|s| stmt_modifies_name(&s, operand))
+}
+
+/// The part of the statement holding a substituted use that can run
+/// before the use is evaluated, or before it is evaluated again: a loop
+/// re-evaluates its condition after its body and step, so the whole
+/// loop; an `if` or `switch` evaluates its expression first, so only the
+/// expression; an assignment to a named variable stores after its value
+/// is computed, so only the value; any other statement is one expression
+/// whose parts are not all sequenced before the use, so all of it.
+fn use_stmt_scope(stmt: &ast::Stmt) -> Option<ast::Stmt> {
+    match stmt {
+        ast::Stmt::If { cond, .. } => Some(ast::Stmt::Expr(cond.clone())),
+        ast::Stmt::Switch { expr, .. } => Some(ast::Stmt::Expr(expr.clone())),
+        ast::Stmt::Expr(ast::Expr::Assign { target, value } | ast::Expr::CompoundAssign { target, value, .. })
+            if matches!(**target, ast::Expr::Ident(_)) =>
+        {
+            Some(ast::Stmt::Expr((**value).clone()))
+        }
+        ast::Stmt::Label(_, inner) => use_stmt_scope(inner),
+        other => Some(other.clone()),
+    }
 }
 
 /// Locate the candidate `name`'s single substitutable use within `stmts` and
@@ -11862,7 +11886,10 @@ fn intervening_call_or_aliasing_store(stmts: &[ast::Stmt], decl_idx: usize, name
             return true;
         }
     }
-    false
+    stmts
+        .get(use_idx)
+        .and_then(use_stmt_scope)
+        .is_some_and(|s| stmt_contains_call_expr(&s) || stmt_contains_pointer_store(&s))
 }
 
 /// True if `expr` reads memory through a pointer (`*p`, `p->m`) or an index
