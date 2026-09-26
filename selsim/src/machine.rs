@@ -1093,11 +1093,25 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
+    /// A fractional product rounded into a register: bits 63:32 of the
+    /// accumulator, rounded to nearest at bit 32 ((SSFR)).
+    fn ssfr_result(&mut self, rn: u32, mr: i128) {
+        let v = ((mr + (1i128 << 31)) >> 32) as u32;
+        self.set_rf(rn, v);
+        self.mul_flags(mr < 0, false);
+        self.producers[(rn & 15) as usize] = Producer {
+            at: self.instret,
+            fp_compute: false,
+        };
+    }
+
     fn multi(&mut self, op: &MultiOp) -> Result<(), String> {
         // Every half reads its operands before any half writes, so each
-        // runs against the registers as they were and only its result is
-        // kept.  The ALU and the multiplier set disjoint flags.
+        // runs against the registers as they were and only its results
+        // are kept.  The ALU and the multiplier set disjoint flags.
         let saved = self.r;
+        let wrap80 = |v: i128| (v << 48) >> 48;
+        let frac = |m: &Self, x: u32, y: u32| (m.rf(x) as i32 as i128 * m.rf(y) as i32 as i128) << 1;
         match *op {
             MultiOp::MulAlu {
                 fp: is_fp,
@@ -1111,20 +1125,32 @@ impl<'p> Machine<'p> {
                 rya,
             } => {
                 let (rym, rxa, rya) = (rym + 4, rxa + 8, rya + 12);
-                let mul = match (is_fp, mul_sel) {
-                    (true, 0) => MulOp::FMul { rn: rm, rx: rxm, ry: rym },
-                    (false, 0) => MulOp::MulSsf { rn: rm, rx: rxm, ry: rym },
-                    _ => return Err(format!("multifunction multiply {mul_sel} is not modelled")),
-                };
-                self.mul(&mul)?;
+                if is_fp {
+                    self.mul(&MulOp::FMul { rn: rm, rx: rxm, ry: rym })?;
+                } else {
+                    let p = frac(self, rxm, rym);
+                    match mul_sel {
+                        0 => self.ssfr_result(rm, p),
+                        1 => self.mrf = wrap80(self.mrf + p),
+                        2 => self.ssfr_result(rm, wrap80(self.mrf + p)),
+                        3 => self.mrf = wrap80(self.mrf - p),
+                        4 => self.ssfr_result(rm, wrap80(self.mrf - p)),
+                        _ => return Err(format!("multifunction multiply {mul_sel}")),
+                    }
+                }
                 let m_out = self.r[(rm & 15) as usize];
+                let writes_rm = is_fp || matches!(mul_sel, 0 | 2 | 4);
                 self.r = saved;
                 if is_fp {
                     let f = match alu_sel {
                         0 => FaluOp::Add { rn: ra, rx: rxa, ry: rya },
                         1 => FaluOp::Sub { rn: ra, rx: rxa, ry: rya },
-                        2 => FaluOp::Avg { rn: ra, rx: rxa, ry: rya },
-                        _ => return Err("multifunction ALU op".into()),
+                        2 => FaluOp::FloatBy { rn: ra, rx: rxa, ry: rya },
+                        3 => FaluOp::FixBy { rn: ra, rx: rxa, ry: rya },
+                        4 => FaluOp::Avg { rn: ra, rx: rxa, ry: rya },
+                        5 => FaluOp::Abs { rn: ra, rx: rxa },
+                        6 => FaluOp::Max { rn: ra, rx: rxa, ry: rya },
+                        _ => FaluOp::Min { rn: ra, rx: rxa, ry: rya },
                     };
                     self.falu(&f)?;
                 } else {
@@ -1136,7 +1162,9 @@ impl<'p> Machine<'p> {
                     };
                     self.alu(&a)?;
                 }
-                self.r[(rm & 15) as usize] = m_out;
+                if writes_rm {
+                    self.r[(rm & 15) as usize] = m_out;
+                }
             }
             MultiOp::MulDualAddSub {
                 fp: is_fp,
@@ -1149,23 +1177,40 @@ impl<'p> Machine<'p> {
                 rya,
             } => {
                 let (rym, rxa, rya) = (rym + 4, rxa + 8, rya + 12);
-                if !is_fp {
-                    return Err("fixed-point multifunction add/subtract is not modelled".into());
+                if is_fp {
+                    self.mul(&MulOp::FMul { rn: rm, rx: rxm, ry: rym })?;
+                } else {
+                    let p = frac(self, rxm, rym);
+                    self.ssfr_result(rm, p);
                 }
-                self.mul(&MulOp::FMul { rn: rm, rx: rxm, ry: rym })?;
                 let m_out = self.r[(rm & 15) as usize];
                 self.r = saved;
-                self.falu(&FaluOp::Sub { rn: rs, rx: rxa, ry: rya })?;
-                let s_out = self.r[(rs & 15) as usize];
-                self.r = saved;
-                self.falu(&FaluOp::Add { rn: ra, rx: rxa, ry: rya })?;
-                let a_out = self.r[(ra & 15) as usize];
-                self.r = saved;
+                self.dual_add_sub(is_fp, ra, rs, rxa, rya)?;
                 self.r[(rm & 15) as usize] = m_out;
-                self.r[(rs & 15) as usize] = s_out;
-                self.r[(ra & 15) as usize] = a_out;
+            }
+            MultiOp::DualAddSub { fp: is_fp, ra, rs, rx, ry } => {
+                self.dual_add_sub(is_fp, ra, rs, rx, ry)?;
             }
         }
+        Ok(())
+    }
+
+    /// `Ra = Rx + Ry, Rs = Rx - Ry` against the registers as they were.
+    fn dual_add_sub(&mut self, fp: bool, ra: u32, rs: u32, rx: u32, ry: u32) -> Result<(), String> {
+        let saved = self.r;
+        if fp {
+            self.falu(&FaluOp::Sub { rn: rs, rx, ry })?;
+        } else {
+            self.alu(&AluOp::Sub { rn: rs, rx, ry })?;
+        }
+        let s_out = self.r[(rs & 15) as usize];
+        self.r = saved;
+        if fp {
+            self.falu(&FaluOp::Add { rn: ra, rx, ry })?;
+        } else {
+            self.alu(&AluOp::Add { rn: ra, rx, ry })?;
+        }
+        self.r[(rs & 15) as usize] = s_out;
         Ok(())
     }
 
@@ -1214,6 +1259,7 @@ impl<'p> Machine<'p> {
             | ComputeOp::Multi(MultiOp::MulDualAddSub { rxm, rym, rxa, rya, .. }) => {
                 v.extend([*rxm, *rym + 4, *rxa + 8, *rya + 12]);
             }
+            ComputeOp::Multi(MultiOp::DualAddSub { rx, ry, .. }) => v.extend([*rx, *ry]),
         }
         v
     }
@@ -1986,6 +2032,29 @@ mod tests {
             "R2 = 3",
         ]);
         assert_eq!((m.rf(0), m.rf(1), m.rf(2)), (1, 2, 3));
+    }
+
+    fn f(m: &Machine, n: u32) -> f32 {
+        f32::from_bits(m.rf(n))
+    }
+
+    #[test]
+    fn a_multifunction_reads_before_it_writes() {
+        // F8 is the product and an ALU input: the ALU sees the old F8.
+        let m = run(&[
+            "R0 = 0x40000000",      // 2.0
+            "R4 = 0x40400000",      // 3.0
+            "R8 = 0x3F800000",      // 1.0
+            "R12 = 0x41200000",     // 10.0
+            "F8 = F0 * F4, F12 = F8 + F12",
+            "R9 = 0x40A00000",      // 5.0
+            "R13 = 0x40E00000",     // 7.0
+            "F10 = F9 + F13, F11 = F9 - F13",
+            "F2 = F0 * F4, F15 = MAX(F9, F13)",
+        ]);
+        assert_eq!((f(&m, 8), f(&m, 12)), (6.0, 11.0));
+        assert_eq!((f(&m, 10), f(&m, 11)), (12.0, -2.0));
+        assert_eq!((f(&m, 2), f(&m, 15)), (6.0, 7.0));
     }
 
     #[test]
