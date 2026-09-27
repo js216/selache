@@ -23,6 +23,7 @@ const MASK40: u64 = 0xFF_FFFF_FFFF;
 const MODE1_ALUSAT: u32 = 1 << 13;
 const MODE1_TRUNCATE: u32 = 1 << 15;
 const MODE1_RND32: u32 = 1 << 16;
+const MODE1_PEYEN: u32 = 1 << 21;
 const MODE1_CBUFEN: u32 = 1 << 24;
 
 // Memory-mapped registers the harness uses.
@@ -132,6 +133,14 @@ struct Producer {
 pub struct Machine<'p> {
     prog: &'p Program,
     pub r: [u64; 16],
+    /// The PEy register file, S0-S15.
+    pub s: [u64; 16],
+    /// PEy's ASTAT and write record, and whether the instruction running
+    /// is PEy's half of a SIMD one (its data accesses are at the implicit
+    /// address, one word on).
+    astat_y: Astat,
+    producers_y: [Producer; 16],
+    pey: bool,
     pub i: [u32; 16],
     pub m: [u32; 16],
     pub b: [u32; 16],
@@ -188,6 +197,10 @@ impl<'p> Machine<'p> {
         let mut m = Machine {
             prog,
             r: [0; 16],
+            s: [0; 16],
+            astat_y: Astat::default(),
+            producers_y: [Producer::default(); 16],
+            pey: false,
             i: [0; 16],
             m: [0; 16],
             b: [0; 16],
@@ -270,6 +283,7 @@ impl<'p> Machine<'p> {
     }
 
     pub fn read32(&mut self, a: u32) -> Result<u32, String> {
+        let a = self.implicit(a);
         match self.phys(a)? {
             Some(p) => Ok(u32::from_le_bytes([
                 self.peek8(p),
@@ -285,7 +299,20 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// PEy's half of a SIMD access is the word after PEx's, not wrapped
+    /// by a circular buffer (Programming Reference, SIMD mode).
+    fn implicit(&self, a: u32) -> u32 {
+        if !self.pey {
+            a
+        } else if is_byte_space(a) {
+            a + 4
+        } else {
+            a + 1
+        }
+    }
+
     pub fn write32(&mut self, a: u32, v: u32) -> Result<(), String> {
+        let a = self.implicit(a);
         if self.log_stores {
             eprintln!("store {a:08x} {v:08x} pc {:x}", self.pc);
         }
@@ -343,6 +370,7 @@ impl<'p> Machine<'p> {
             2 => self.m[n],
             3 => self.l[n],
             4 => self.b[n],
+            5 => (self.s[n] >> 8) as u32,
             6 => match n {
                 0x3 => self.pc,
                 0x4 => *self.pcstk.last().unwrap_or(&0),
@@ -388,6 +416,7 @@ impl<'p> Machine<'p> {
             2 => self.m[n] = v,
             3 => self.l[n] = v,
             4 => self.b[n] = v,
+            5 => self.s[n] = (v as u64) << 8,
             6 => match n {
                 0x8 => self.lcntr = v,
                 0xB => self.px = (self.px & 0xFFFF_0000_FFFF) | ((v as u64) << 16),
@@ -1453,9 +1482,14 @@ impl<'p> Machine<'p> {
         self.pc = next;
         self.instret += 1;
         self.cycles += 1;
+        let before = self.i;
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        if self.mode1 & MODE1_PEYEN != 0 && !halted {
+            self.simd_y(&instr, before, pc, next)
+                .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        }
         if halted {
             return Ok(false);
         }
@@ -1510,6 +1544,44 @@ impl<'p> Machine<'p> {
             }
         }
         Ok(true)
+    }
+
+    /// PEy's half of a SIMD instruction: the same computes on the S
+    /// registers and PEy's flags, the same data accesses a word on, with
+    /// the DAG registers as they were before PEx's half moved them.
+    fn simd_y(&mut self, instr: &Instruction, before: [u32; 16], pc: u32, next: u32) -> Result<(), String> {
+        use Instruction::*;
+        let doubled = match *instr {
+            Compute { .. } | DualMove { .. } => true,
+            ComputeLoadStore { .. } => true,
+            UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } if ureg < 0x10 => true,
+            UregDagMove { compute: Some(_), .. } => {
+                return Err("SIMD transfer of a non-data register with a compute is not modelled".into())
+            }
+            // No data register, so nothing for PEy to do.
+            DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
+            UregDagMove { .. } | UregMemAccess { .. } | URegMove { .. } | UregTransfer { compute: None, .. } => false,
+            _ => return Err("instruction not modelled in SIMD mode".into()),
+        };
+        if !doubled {
+            return Ok(());
+        }
+        let after = self.i;
+        self.i = before;
+        std::mem::swap(&mut self.r, &mut self.s);
+        std::mem::swap(&mut self.astat, &mut self.astat_y);
+        std::mem::swap(&mut self.producers, &mut self.producers_y);
+        self.pey = true;
+        let (cycles, pc_now) = (self.cycles, self.pc);
+        let res = self.exec(instr, pc, next, false);
+        self.cycles = cycles;
+        self.pc = pc_now;
+        self.pey = false;
+        std::mem::swap(&mut self.r, &mut self.s);
+        std::mem::swap(&mut self.astat, &mut self.astat_y);
+        std::mem::swap(&mut self.producers, &mut self.producers_y);
+        self.i = after;
+        res.map(|_| ())
     }
 
     fn exec(&mut self, instr: &Instruction, pc: u32, next: u32, in_delay: bool) -> Result<bool, String> {
@@ -2158,5 +2230,30 @@ mod tests {
             "FLUSH CACHE",
         ]);
         assert_ne!(m.mode1 & 0x10000, 0);
+    }
+
+    /// In SIMD mode a load fills Rn from its address and Sn from the next
+    /// word, a compute runs on both files, and the DAG moves once.
+    #[test]
+    fn simd_pairs_loads_and_computes() {
+        let m = run(&[
+            "I0 = 0x2C0000",
+            "M0 = 1",
+            "M1 = 2",
+            "R1 = 3",
+            "DM(I0, M0) = R1",
+            "R1 = 5",
+            "DM(I0, M0) = R1",
+            "I0 = 0x2C0000",
+            "BIT SET MODE1 0x200000",
+            "NOP",
+            "R2 = DM(I0, M1)",
+            "R3 = R2 + R2",
+            "BIT CLR MODE1 0x200000",
+            "NOP",
+            "R4 = S3",
+        ]);
+        assert_eq!((m.rf(2), m.rf(3), m.rf(4)), (3, 6, 10));
+        assert_eq!(m.i[0], 0x2C0008);
     }
 }
