@@ -488,6 +488,15 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
     } else {
         k0
     };
+    // A constant bound may be set inside the loop, where the count does
+    // not see it: set it again here.
+    let bound = if defined_in.contains(&bound) {
+        let b = fresh();
+        pre.push(IrOp::LoadImm(b, constant(ops, defs, bound)?));
+        b
+    } else {
+        bound
+    };
     let count = fresh();
     let skip = *next_label;
     let end = *next_label + 1;
@@ -1936,6 +1945,34 @@ mod tests {
         let mut entered = ops.clone();
         entered.insert(9, IrOp::Branch(3));
         assert!(find_loops(&entered).is_empty());
+    }
+
+    /// A constant bound set in the loop's own test, as it stands when
+    /// nothing hoisted it, is set again before the count reads it.
+    #[test]
+    fn a_bound_set_in_the_test_reaches_the_count() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(3),
+            IrOp::Copy(6, 1),
+            IrOp::LoadImm(4, 5),
+            IrOp::Cmp(6, 4),
+            IrOp::BranchCond(Cond::Ge, 5),
+            IrOp::StoreGlobal(1, "g".into()),
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(7, 1, 2),
+            IrOp::Copy(1, 7),
+            IrOp::Branch(3),
+            IrOp::Label(5),
+            IrOp::Ret(None),
+        ];
+        let out = counted_loops(&ops);
+        let h = out.iter().position(|op| matches!(op, IrOp::HardwareLoopReg { .. })).expect("a hardware loop");
+        for (i, op) in out[..h].iter().enumerate() {
+            for v in source_vregs(op) {
+                assert!(out[..i].iter().any(|d| dest_vregs(d).contains(&v)), "{v} read before set: {out:?}");
+            }
+        }
     }
 
     /// A counter the hardware loop took over is read before the loop, for
