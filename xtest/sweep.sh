@@ -17,6 +17,12 @@
 # as found; that is the mode for running a tree someone else filled with
 # `make sel`.
 #
+# A case passes only if its answer is right AND it ran within the budget its
+# source records as `@exp_ticks` (timer ticks, SCLK0): over it is SLOW, and a
+# case with no budget at all is NOBUDGET.  Both fail the sweep, so a
+# performance regression cannot pass unnoticed.  budgets.py records budgets
+# for cases that have none; it never raises one that exists.
+#
 # The board is configured first, per the firmware README: the DSP boots over
 # SPI2 through the FPGA and its SCLK comes from the LMX, so `fpga_load load`
 # and `lmx_load init` have to have run since the last cold boot.
@@ -183,6 +189,20 @@ for name in "${ALL[@]}"; do
       note "#$seen $name NOANSWER -- is fuzz_board.sh running on $BOARD?"
       fail=$((fail + 1))
       exit 1
+   fi
+
+   # The budget: an answer that is right but slow still fails.
+   if [ "$verdict" = PASS ]; then
+      cyc=$(printf '%s' "$res" | sed -n 's/.*cyc=\([0-9]*\).*/\1/p')
+      budget=$(sed -n 's/.*@exp_ticks[[:space:]]*\(0x[0-9a-fA-F]*\|[0-9][0-9]*\).*/\1/p' \
+                  "$HERE/cases/$name.c" 2>/dev/null | head -1)
+      if [ -z "$budget" ]; then
+         verdict=NOBUDGET
+         res="${res/status=PASS/status=NOBUDGET} why=no @exp_ticks in cases/$name.c"
+      elif [ -z "$cyc" ] || [ "$cyc" -gt $((budget)) ]; then
+         verdict=SLOW
+         res="${res/status=PASS/status=SLOW} why=cyc ${cyc:-?} > budget $((budget))"
+      fi
    fi
 
    line="#$seen $name $res"
