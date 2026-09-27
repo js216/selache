@@ -51,15 +51,13 @@ fn slots(op: &IrOp) -> Option<Vec<usize>> {
     })
 }
 
-/// A result a compute reads the instruction after it was made costs a
-/// stall: a float result (Programming Reference, table 4-36) and a load
-/// (measured on the part).
+/// A float result a compute reads the instruction after it was made
+/// costs a stall (Programming Reference, table 4-36); a load does not.
 fn latency(from: &IrOp, to: &IrOp) -> i64 {
     let to_compute = !matches!(to, IrOp::Dag(_) | IrOp::Copy(..));
     let slow = matches!(
         from,
-        IrOp::Dag(DagOp::Load { .. })
-            | IrOp::FMul(..)
+        IrOp::FMul(..)
             | IrOp::FAdd(..)
             | IrOp::FSub(..)
             | IrOp::FNeg(..)

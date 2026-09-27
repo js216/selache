@@ -255,12 +255,12 @@ fn merge(run: &[MachInstr]) -> Option<Instruction> {
 }
 
 /// The stall cycle `b` waits for `a` right before it: a float result
-/// (Programming Reference, table 4-36) or a loaded value (measured on the
-/// part, as selsim models it) that a compute of `b` reads.
+/// that a compute of `b` reads (Programming Reference, table 4-36).  A
+/// loaded value costs none.
 fn stall(a: &Instruction, b: &Instruction) -> u32 {
     let (Some(pa), Some(pb)) = (parts(a), parts(b)) else { return 0 };
     let reads: HashSet<u32> = pb.computes.iter().flat_map(crate::regalloc::compute_uses).collect();
-    let fp = pa
+    let mut fp = pa
         .computes
         .iter()
         .filter(|c| {
@@ -270,23 +270,7 @@ fn stall(a: &Instruction, b: &Instruction) -> u32 {
             )
         })
         .flat_map(crate::regalloc::compute_defs);
-    let loaded = pa.moves.iter().filter_map(|m| match *m {
-        Move::Post { write: false, dreg, .. } => Some(dreg),
-        Move::Offset { access, dreg, .. } if !access.write => Some(dreg),
-        _ => None,
-    });
-    let mut made = fp.chain(loaded);
-    u32::from(made.any(|r| reads.contains(&r)))
-}
-
-/// Whether `merged` takes fewer cycles than the `run` it replaces, each
-/// followed by `next`.
-fn saves_cycles(run: &[MachInstr], merged: &Instruction, next: Option<&MachInstr>) -> bool {
-    let after = |i: &Instruction| next.map_or(0, |n| stall(i, &n.instr));
-    let apart: u32 = run.windows(2).map(|w| stall(&w[0].instr, &w[1].instr)).sum::<u32>()
-        + after(&run[run.len() - 1].instr)
-        + run.len() as u32;
-    1 + after(merged) < apart
+    u32::from(fp.any(|r| reads.contains(&r)))
 }
 
 /// Merge runs of up to four neighbouring instructions.  No run crosses an
@@ -319,26 +303,36 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
         }
     }
     let follows = |i: usize| instrs.get(wraps.get(&i).copied().unwrap_or(i + 1));
-    let mut out = Vec::with_capacity(instrs.len());
-    let mut new_at = Vec::with_capacity(instrs.len() + 1);
-    let mut i = 0;
-    while i < instrs.len() {
-        let mut taken = 1;
-        let mut merged = None;
-        for len in (2..=4).rev() {
+    // Which runs to merge, over the whole stream at once: the cheapest
+    // cover in cycles (an instruction and the stall into what follows it).  Merging the first run that can be merged
+    // splits pairs the schedule meant to share an instruction.
+    let n = instrs.len();
+    // (cycles, stalls, instructions, run length, merged instruction): at
+    // equal cycles fewer stalls, then fewer instructions.
+    type Cover = (u32, u32, u32, usize, Option<Instruction>);
+    let mut best: Vec<Cover> = vec![(0, 0, 0, 1, None); n + 1];
+    for i in (0..n).rev() {
+        let st = follows(i).map_or(0, |f| stall(&instrs[i].instr, &f.instr));
+        let mut choice: Cover = (1 + st + best[i + 1].0, st + best[i + 1].1, 1 + best[i + 1].2, 1, None);
+        for len in 2..=4 {
             let end = i + len;
-            if end > instrs.len()
-                || (i + 1..end).any(|k| targets.contains(&k))
-                || (i..end).any(|k| delay.contains(&k))
-            {
+            if end > n || (i + 1..end).any(|k| targets.contains(&k)) || (i..end).any(|k| delay.contains(&k)) {
                 continue;
             }
-            if let Some(m) = merge(&instrs[i..end]).filter(|m| saves_cycles(&instrs[i..end], m, follows(end - 1))) {
-                merged = Some(m);
-                taken = len;
-                break;
+            let Some(m) = merge(&instrs[i..end]) else { continue };
+            let st = follows(end - 1).map_or(0, |f| stall(&m, &f.instr));
+            let c: Cover = (1 + st + best[end].0, st + best[end].1, 1 + best[end].2, len, Some(m));
+            if (c.0, c.1, c.2) < (choice.0, choice.1, choice.2) {
+                choice = c;
             }
         }
+        best[i] = choice;
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut new_at = Vec::with_capacity(n + 1);
+    let mut i = 0;
+    while i < n {
+        let (_, _, _, taken, merged) = best[i].clone();
         for _ in 0..taken {
             new_at.push(out.len());
         }
@@ -398,6 +392,15 @@ mod tests {
         let out = pack(&run, &mut HashMap::new());
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(matches!(out[0].instr, Instruction::DualMove { compute: Some(ComputeOp::Multi(_)), .. }));
+    }
+
+    /// A load merged into the multiply before its reader: a loaded value
+    /// costs its reader no stall, so the pair is one instruction.
+    #[test]
+    fn a_load_joins_the_instruction_before_its_reader() {
+        let run = vec![load(false, 0, 1, 1), fmul(8, 0, 4), fadd(12, 9, 1)];
+        let out = pack(&run, &mut HashMap::new());
+        assert_eq!(out.len(), 2, "{out:?}");
     }
 
     /// An add of the product just made must wait for it.
