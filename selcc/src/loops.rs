@@ -168,7 +168,9 @@ fn hardware_depth(ops: &[IrOp]) -> usize {
     deepest
 }
 
-fn find_loops(ops: &[IrOp]) -> Vec<Loop> {
+/// The compare-and-branch loops of `ops` with no other back edge inside;
+/// with `nested`, also those with a hardware loop inside.
+fn find_loops(ops: &[IrOp], nested_ok: bool) -> Vec<Loop> {
     let labels = label_positions(ops);
     let mut out = Vec::new();
     for (back, op) in ops.iter().enumerate() {
@@ -194,7 +196,7 @@ fn find_loops(ops: &[IrOp]) -> Vec<Loop> {
                 .get(l)
                 .is_some_and(|&p| p > top && p <= top + 1 + k),
             // SELCC_NO=outer_loops: innermost loops only.
-            IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => crate::switches::off("outer_loops"),
+            IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => !nested_ok || crate::switches::off("outer_loops"),
             _ => false,
         });
         if nested || hardware_depth(body) > 1 {
@@ -219,13 +221,18 @@ fn find_loops(ops: &[IrOp]) -> Vec<Loop> {
     out
 }
 
-/// Move loop-invariant pure operations to just before each loop.
+/// Move loop-invariant pure operations to just before each loop.  Only
+/// innermost loops: before a loop with a loop inside, hoisted code would
+/// run each time round the loop around it even where the inner loop runs
+/// no times.  Those loops become hardware loops, and
+/// `hoist_from_hardware_loops` moves their invariants past the test that
+/// skips a loop run no times.
 pub fn hoist_invariants(ops: &[IrOp]) -> Vec<IrOp> {
     let mut ops = ops.to_vec();
     loop {
         let defs = def_counts(&ops);
         let mut moved = false;
-        for lp in find_loops(&ops) {
+        for lp in find_loops(&ops, false) {
             // A compare right before the loop would lose its consumer's
             // flags to anything placed after it.
             if lp.top > 0
@@ -364,7 +371,7 @@ pub fn counted_loops(ops: &[IrOp]) -> Vec<IrOp> {
     loop {
         let defs = def_counts(&ops);
         let mut changed = false;
-        for lp in find_loops(&ops) {
+        for lp in find_loops(&ops, true) {
             if let Some(new) = convert(&ops, &lp, &defs, &mut next_label) {
                 ops = new;
                 changed = true;
@@ -2448,10 +2455,35 @@ mod tests {
             IrOp::Label(5),
             IrOp::Ret(Some(1)),
         ];
-        assert_eq!(find_loops(&ops).len(), 1);
+        assert_eq!(find_loops(&ops, false).len(), 1);
         let mut entered = ops.clone();
         entered.insert(9, IrOp::Branch(3));
-        assert!(find_loops(&entered).is_empty());
+        assert!(find_loops(&entered, false).is_empty());
+    }
+
+    /// Nothing is hoisted out of a loop with a loop inside: that loop may
+    /// run no times while the one around it goes round.
+    #[test]
+    fn no_hoisting_out_of_a_loop_with_a_loop_inside() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(3),
+            IrOp::Copy(6, 1),
+            IrOp::LoadImm(4, 5),
+            IrOp::Cmp(6, 4),
+            IrOp::BranchCond(Cond::Ge, 5),
+            IrOp::LoadGlobal(7, "tab".into()),
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::StoreGlobal(7, "g".into()),
+            IrOp::Label(9),
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(8, 1, 2),
+            IrOp::Copy(1, 8),
+            IrOp::Branch(3),
+            IrOp::Label(5),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(hoist_invariants(&ops), ops);
     }
 
     /// A constant bound set in the loop's own test, as it stands when
