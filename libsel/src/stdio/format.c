@@ -14,6 +14,10 @@
 #include "float.h"
 #include "format.h"
 
+/* Every function in L1 block 1: at L1 speed, and apart from the stack in
+   block 0, which measured 6% faster on the printf cases than block 0.
+   A program's own code fills block 0 first, so block 1 has the room. */
+
 #define F_LEFT  1
 #define F_PLUS  2
 #define F_SPACE 4
@@ -28,18 +32,21 @@ struct sink {
 	long n;
 };
 
+#pragma section("seg_l1_block1_swco")
 static void put1(struct sink *s, char c)
 {
 	s->put(s->ctx, c);
 	s->n++;
 }
 
+#pragma section("seg_l1_block1_swco")
 static void putn(struct sink *s, const char *p, long len)
 {
 	while (len-- > 0)
 		put1(s, *p++);
 }
 
+#pragma section("seg_l1_block1_swco")
 static void fill(struct sink *s, char c, long len)
 {
 	while (len-- > 0)
@@ -64,6 +71,7 @@ struct body {
 	long len;
 };
 
+#pragma section("seg_l1_block1_swco")
 static void add(struct body *b, const char *p, long len, char c)
 {
 	if (len <= 0)
@@ -78,6 +86,7 @@ static void add(struct body *b, const char *p, long len, char c)
 /* The field: `pre` (sign or 0x) and the body, padded to width `w` --
    with spaces in front, zeros after `pre` when `zero`, or spaces after
    when left-adjusted. */
+#pragma section("seg_l1_block1_swco")
 static void emit(struct sink *s, const char *pre, long pl,
                  const struct body *b, int w, int fl, int zero)
 {
@@ -103,6 +112,7 @@ static void emit(struct sink *s, const char *pre, long pl,
 /* ---- integers ------------------------------------------------------- */
 
 /* The digits of v in `base`, written backwards to end at `end`. */
+#pragma section("seg_l1_block1_swco")
 static int utoa(char *end, unsigned long long v, unsigned base, int upper)
 {
 	const char *dig = upper ? "0123456789ABCDEF" : "0123456789abcdef";
@@ -116,6 +126,7 @@ static int utoa(char *end, unsigned long long v, unsigned base, int upper)
 	return n;
 }
 
+#pragma section("seg_l1_block1_swco")
 static void conv_int(struct sink *s, unsigned long long v, int neg, int fl,
                      int w, int p, char conv)
 {
@@ -173,6 +184,7 @@ struct fp {
 	int sub; /* subnormal: m holds the fraction bits alone */
 };
 
+#pragma section("seg_l1_block1_swco")
 static void decompose(double v, struct fp *f)
 {
 	union {
@@ -216,6 +228,7 @@ static void decompose(double v, struct fp *f)
 }
 
 /* a *= k, a little-endian base-1e9 of n limbs; the new length back. */
+#pragma section("seg_l1_block1_swco")
 static int big_mul(limb *a, int n, uint32_t k)
 {
 	unsigned long long c = 0;
@@ -234,6 +247,7 @@ static int big_mul(limb *a, int n, uint32_t k)
 	return n;
 }
 
+#pragma section("seg_l1_block1_swco")
 static int big_set(limb *a, unsigned long long v)
 {
 	int n = 0;
@@ -247,6 +261,7 @@ static int big_set(limb *a, unsigned long long v)
 
 /* The decimal digits of a, most significant first and without leading
    zeros, into out; how many. */
+#pragma section("seg_l1_block1_swco")
 static int big_digits(const limb *a, int n, char *out)
 {
 	char t[10];
@@ -276,6 +291,7 @@ struct dec {
 	int fl;
 };
 
+#pragma section("seg_l1_block1_swco")
 static void expand(const struct fp *f, struct dec *d)
 {
 	limb a[LIMBS];
@@ -331,6 +347,7 @@ static void expand(const struct fp *f, struct dec *d)
 
 /* Digit j of the expansion counted from its first integer digit, '0'
    past the end. */
+#pragma section("seg_l1_block1_swco")
 static char digit(const struct dec *d, long j)
 {
 	if (j < d->il)
@@ -340,6 +357,7 @@ static char digit(const struct dec *d, long j)
 }
 
 /* Whether the digits kept before position `pos` round up, half to even. */
+#pragma section("seg_l1_block1_swco")
 static int rounds_up(const struct dec *d, long pos)
 {
 	long end = d->il + d->fl;
@@ -359,6 +377,7 @@ static int rounds_up(const struct dec *d, long pos)
 /* Digits [from, to) of the expansion, rounded at `to`, into out, which
    has room for one more in front: that is where a carry out goes.
    Returns the first digit's offset in out, 0 when the carry took it. */
+#pragma section("seg_l1_block1_swco")
 static int take(const struct dec *d, long from, long to, char *out)
 {
 	long j;
@@ -380,6 +399,7 @@ static int take(const struct dec *d, long from, long to, char *out)
 }
 
 /* The first nonzero digit of the expansion, -1 for zero. */
+#pragma section("seg_l1_block1_swco")
 static long first_digit(const struct dec *d)
 {
 	long j, end = d->il + d->fl;
@@ -394,6 +414,7 @@ static long first_digit(const struct dec *d)
    sig (with room for the carry), the decimal exponent of the first into
    *x; the count back.  Digits past the exact expansion are zeros, left
    for the caller to pad. */
+#pragma section("seg_l1_block1_swco")
 static long significant(const struct dec *d, long want, char *sig, int *x)
 {
 	long z = first_digit(d);
@@ -424,6 +445,7 @@ static long significant(const struct dec *d, long want, char *sig, int *x)
 
 #define SIG_DIG (INT_DIG + FRAC_DIG + 2)
 
+#pragma section("seg_l1_block1_swco")
 static int exp_text(char *out, int x, char e)
 {
 	char t[12];
@@ -439,6 +461,7 @@ static int exp_text(char *out, int x, char e)
 	return len;
 }
 
+#pragma section("seg_l1_block1_swco")
 static void conv_float(struct sink *s, double v, int fl, int w, int p,
                        char conv)
 {
@@ -645,6 +668,7 @@ static void conv_float(struct sink *s, double v, int fl, int w, int p,
 
 /* The UTF-8 form of wide character wc into out; its length, or -1 for a
    value no multibyte character stands for. */
+#pragma section("seg_l1_block1_swco")
 static int wide(unsigned long wc, char *out)
 {
 	if (wc < 0x80UL) {
@@ -674,6 +698,7 @@ static int wide(unsigned long wc, char *out)
 	return -1;
 }
 
+#pragma section("seg_l1_block1_swco")
 static void padded(struct sink *s, const char *p, long len, int w, int fl)
 {
 	struct body b;
@@ -691,6 +716,7 @@ static void padded(struct sink *s, const char *p, long len, int w, int fl)
 
 /* A wide string's multibyte bytes, no more than `max` (-1 for no limit)
    and never part of a character; -1 if one has no multibyte form. */
+#pragma section("seg_l1_block1_swco")
 static long wide_len(const wchar_t *ws, long max)
 {
 	char t[4];
@@ -708,6 +734,7 @@ static long wide_len(const wchar_t *ws, long max)
 	return len;
 }
 
+#pragma section("seg_l1_block1_swco")
 static void wide_out(struct sink *s, const wchar_t *ws, long len)
 {
 	char t[4];
@@ -722,6 +749,7 @@ static void wide_out(struct sink *s, const wchar_t *ws, long len)
 
 /* ---- the directive loop --------------------------------------------- */
 
+#pragma section("seg_l1_block1_swco")
 int __sel_format(sel_put put, void *ctx, const char *fmt, va_list ap)
 {
 	struct sink s = { put, ctx, 0 };

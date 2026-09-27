@@ -12,6 +12,7 @@ struct into {
 	size_t pos;
 };
 
+#pragma section("seg_l1_block1_swco")
 static void into_buf(void *ctx, char c)
 {
 	struct into *b = ctx;
@@ -22,6 +23,7 @@ static void into_buf(void *ctx, char c)
 	b->pos = pos + 1;
 }
 
+#pragma section("seg_l1_block1_swco")
 __attribute__((weak)) int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
 {
 	struct into b = { buf, size, 0 };
