@@ -712,6 +712,30 @@ fn asm_local_labels() {
     assert!(labels >= 3, "{}", run.asm);
 }
 
+/// A volatile read stays where the program put it: substituting a
+/// single-use local's initializer moved `t0 = TMR` down to `t1 - t0`, past
+/// the loop and the volatile store, so the two timer reads were adjacent
+/// and the function returned t0 - t1.
+#[test]
+fn volatile_reads_keep_their_place() {
+    let src = r#"
+        #define TMR (*(volatile unsigned *)0x31018064)
+        static int arr1[64];
+        volatile int sink;
+        int main(void)
+        {
+            int acc = 0;
+            unsigned t0 = TMR;
+            for (int i = 0; i < 64; i++) acc += arr1[i];
+            unsigned t1 = TMR;
+            sink = acc;
+            return (int)(t1 - t0);
+        }"#;
+    let run = run(src);
+    let d = run.r0 as i32;
+    assert!((64..10_000).contains(&d), "timed {d} cycles for 64 iterations:\n{}", run.asm);
+}
+
 /// The same label in the first `asm` statement of two functions is two
 /// labels: the statement numbers restart in each function, and a shared
 /// name sent one function's jump into the other.

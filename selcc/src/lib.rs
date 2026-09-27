@@ -2073,8 +2073,15 @@ fn invalidate_bool_env(env: &mut HashMap<String, ast::Expr>, changed: &[String])
 
 fn substitute_single_use_pure_locals(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
+    let volatile_globals: std::collections::HashSet<String> = unit
+        .globals
+        .iter()
+        .filter(|g| type_is_volatile(&g.ty, &typedefs))
+        .map(|g| g.name.clone())
+        .collect();
     for f in &mut unit.functions {
-        let alias = FuncAliasInfo::for_function(f, &typedefs);
+        let mut alias = FuncAliasInfo::for_function(f, &typedefs);
+        alias.volatile_names.extend(volatile_globals.iter().cloned());
         substitute_single_use_pure_locals_in_stmts(&mut f.body, &typedefs, &alias);
     }
 }
@@ -2096,6 +2103,10 @@ struct FuncAliasInfo {
     locals: std::collections::HashSet<String>,
     /// Names whose address is taken anywhere in the function body (aliasable).
     address_taken: std::collections::HashSet<String>,
+    /// Names whose type carries `volatile` anywhere, the pointee included:
+    /// reading through one may be a volatile access (C99 5.1.2.3p2: a side
+    /// effect), which must stay where the program put it.
+    volatile_names: std::collections::HashSet<String>,
 }
 
 impl FuncAliasInfo {
@@ -2103,8 +2114,11 @@ impl FuncAliasInfo {
         let mut locals = std::collections::HashSet::new();
         let mut volatile_locals = std::collections::HashSet::new();
         collect_local_decl_names(&f.body, typedefs, &mut locals, &mut volatile_locals);
-        for (param_name, _) in &f.params {
+        for (param_name, param_ty) in &f.params {
             locals.insert(param_name.clone());
+            if type_is_volatile(param_ty, typedefs) {
+                volatile_locals.insert(param_name.clone());
+            }
         }
         let mut address_taken = std::collections::HashSet::new();
         for stmt in &f.body {
@@ -2113,6 +2127,7 @@ impl FuncAliasInfo {
         FuncAliasInfo {
             locals,
             address_taken,
+            volatile_names: volatile_locals,
         }
     }
 }
@@ -11698,6 +11713,7 @@ fn single_use_pure_local_candidates(
             || shadowing_decls.contains(name)
             || unreachable_mentions.contains(name)
             || !expr_side_effect_free(init)
+            || expr_may_access_volatile(init, &alias.volatile_names, typedefs)
             || expr_mentions_name(init, name)
             || local_names
                 .iter()
@@ -17088,6 +17104,55 @@ fn discarded_expr_effect_expr(expr: &ast::Expr) -> Option<ast::Expr> {
         };
     }
     Some(expr.clone())
+}
+
+/// Whether evaluating `expr` may access a volatile object: it names
+/// something in `volatile_names`, or casts to a type carrying `volatile`
+/// (as `*(volatile unsigned *)0x31018064` does).  Such an access is a side
+/// effect, so moving it moves an observable event.
+fn expr_may_access_volatile(
+    expr: &ast::Expr,
+    volatile_names: &std::collections::HashSet<String>,
+    typedefs: &HashMap<String, types::Type>,
+) -> bool {
+    use ast::Expr::*;
+    let sub = |e: &ast::Expr| expr_may_access_volatile(e, volatile_names, typedefs);
+    match expr {
+        Ident(n) => volatile_names.contains(n),
+        Cast(ty, operand) => type_is_volatile(ty, typedefs) || sub(operand),
+        Call { args, .. } => args.iter().any(sub),
+        CallIndirect { func_expr, args } => sub(func_expr) || args.iter().any(sub),
+        Unary { operand, .. }
+        | Deref(operand)
+        | AddrOf(operand)
+        | PreInc(operand)
+        | PreDec(operand)
+        | PostInc(operand)
+        | PostDec(operand)
+        | RealPart(operand)
+        | ImagPart(operand) => sub(operand),
+        Binary { lhs, rhs, .. }
+        | Assign {
+            target: lhs,
+            value: rhs,
+        }
+        | Index(lhs, rhs)
+        | Comma(lhs, rhs) => sub(lhs) || sub(rhs),
+        CompoundAssign { target, value, .. } => sub(target) || sub(value),
+        Member(base, _) | Arrow(base, _) => sub(base),
+        Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => sub(cond) || sub(then_expr) || sub(else_expr),
+        InitList(items) => items.iter().any(sub),
+        DesignatedInit { value, .. } => sub(value),
+        ArrayDesignator { index, value } => sub(index) || sub(value),
+        Sizeof(_) => false,
+        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_) => {
+            false
+        }
+    }
 }
 
 fn expr_mentions_name(expr: &ast::Expr, name: &str) -> bool {
