@@ -1311,8 +1311,10 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
                     return true;
                 }
             }
-            // A counted loop tests its counter, not the flags.
+            // A counted loop tests its counter, not the flags; a bit set
+            // or cleared in MODE1 reads none.
             Instruction::DoLoop { .. } | Instruction::Rframe => {}
+            Instruction::BitOp { op: 0 | 1, sreg: 0x02, .. } => {}
             // Nothing after a return reads this function's flags.
             ref r if is_return(r) => return false,
             _ => return true,
@@ -1435,19 +1437,25 @@ pub fn try_allocate(
     // except the last instruction of a hardware loop, which the DO names:
     // without it the loop would end on whatever came before.
     let label_at = label_of(&index);
-    let loop_last: BTreeSet<usize> = stream
+    // Each loop's last instruction, and its DO.
+    let loop_last: BTreeMap<usize, usize> = stream
         .iter()
-        .filter_map(|mi| match mi.instr {
-            Instruction::DoLoop { end_pc, .. } => label_at.get(&end_pc).map(|&e| e.saturating_sub(1)),
-            Instruction::DoUntil { addr, .. } => label_at.get(&addr).map(|&e| e.saturating_sub(1)),
+        .enumerate()
+        .filter_map(|(d, mi)| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => label_at.get(&end_pc).map(|&e| (e.saturating_sub(1), d)),
+            Instruction::DoUntil { addr, .. } => label_at.get(&addr).map(|&e| (e.saturating_sub(1), d)),
             _ => None,
         })
         .collect();
+    let mut do_at: BTreeMap<usize, usize> = BTreeMap::new();
     let phys_of = |v: u32| -> u8 { *map.get(&v).expect("every vreg has a colour") };
     let mut out = Vec::with_capacity(stream.len());
     let mut moved = Vec::with_capacity(stream.len());
     for (i, mi) in stream.iter().enumerate() {
         moved.push(out.len());
+        if matches!(mi.instr, Instruction::DoLoop { .. } | Instruction::DoUntil { .. }) {
+            do_at.insert(i, out.len());
+        }
         if mi.is_asm() {
             out.push(mi.clone());
             continue;
@@ -1467,7 +1475,17 @@ pub fn try_allocate(
             } => rn == rx && cond == target::COND_TRUE && !flags_read_after(&stream, i),
             _ => false,
         };
-        if self_move && mi.reloc.is_none() && !loop_last.contains(&i) {
+        // The loop may end on the instruction before, unless there is
+        // none in the body or it transfers control.
+        let ends_loop = loop_last.get(&i).is_some_and(|d| {
+            let first = do_at.get(d).map_or(out.len(), |&o| o + 1);
+            out.len() <= first
+                || matches!(
+                    out.last().map(|m: &MachInstr| m.instr),
+                    Some(Instruction::Branch { .. } | Instruction::IndirectBranch { .. } | Instruction::CJump { .. })
+                )
+        });
+        if self_move && mi.reloc.is_none() && !ends_loop {
             continue;
         }
         out.push(MachInstr {
