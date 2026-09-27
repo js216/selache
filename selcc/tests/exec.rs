@@ -857,6 +857,39 @@ fn a_circular_walk_stepped_twice() {
     }
 }
 
+/// Each byte of a 64-bit value at a run-time index, unsigned and signed.
+#[test]
+fn bytes_of_a_long_long() {
+    let src = "static unsigned long long v = 0x80F1E2D3C4B5A697ULL;
+               static unsigned char ub(int i) { return (unsigned char)((v >> (i * 8)) & 0xFF); }
+               static signed char sb(int i) { return (signed char)((v >> (i * 8)) & 0xFF); }
+               int main(void) {
+                 static const unsigned char want[8] = {0x97, 0xA6, 0xB5, 0xC4, 0xD3, 0xE2, 0xF1, 0x80};
+                 int bad = 0;
+                 for (volatile int i = 0; i < 8; i++)
+                   bad += ub(i) != want[i] || sb(i) != (signed char)want[i];
+                 return bad; }";
+    assert_eq!(run(src).r0, 0);
+}
+
+/// A global read twice with a write through a pointer to it between,
+/// and a loop that keeps a global in a register while it counts: each
+/// read sees the write, and the loop's value reaches memory.
+#[test]
+fn global_reads_see_writes() {
+    let src = "int g, h, arr[8];
+               static int twice(int *p) { int a = g; *p = a + 5; return a * 100 + g; }
+               static void count(int n) { for (int i = 0; i < n; i++) h = h * 3 + arr[i]; }
+               static void step(int k) { h = h + k; }
+               int main(void) {
+                 g = 2;
+                 int t = twice(&g);
+                 for (int i = 0; i < 8; i++) arr[i] = i;
+                 h = 1; count(5); step(4); count(0); step(1);
+                 return (t == 207) + 2 * (g == 7) + 4 * (h == 3 * (3 * (3 * (3 * (3 + 0) + 1) + 2) + 3) + 4 + 4 + 1); }";
+    assert_eq!(run(src).r0, 7);
+}
+
 /// A pointer an inner loop walks and leaves where the next run of it,
 /// from the loop around, carries on: the walk hands its end back.
 #[test]

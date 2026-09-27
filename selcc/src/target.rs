@@ -148,6 +148,9 @@ pub const ASM_OUT_SRC: u32 = 0xD000_0000;
 
 /// `TWIN_TAG | v` in a register field names the S register paired with
 /// the one vreg `v` is given: the second lane of a SIMD pair.
+/// `NOT SZ`: the shifter result, or the bit `BTST` tested, is not zero.
+pub const COND_NOT_SZ: u8 = 24;
+
 pub const TWIN_TAG: u32 = 0xE000_0000;
 
 /// MODE1's PEYEN bit: SIMD mode (Programming Reference, MODE1 register).

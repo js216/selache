@@ -15533,7 +15533,11 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
                 }
             }
         }
-        if calls == 1 && is_simple_void_expr_helper(f) {
+        // A void helper of a statement or two is small enough to copy to
+        // every site, as the expression helpers above are.
+        // SELCC_NO=inline_small: only a helper called once.
+        let sites_ok = calls == 1 || (calls <= INLINE_CALL_SITE_LIMIT && !crate::switches::off("inline_small"));
+        if sites_ok && is_simple_void_expr_helper(f) {
             inline_void_fns.insert(
                 f.name.clone(),
                 InlineVoidFn {

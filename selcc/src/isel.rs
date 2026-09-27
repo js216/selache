@@ -2620,6 +2620,10 @@ pub fn select_with_name(
                 }
             }
 
+            // SELCC_NO=extract_byte: the mask-and-shift sequence.
+            IrOp::ExtractByte64(dst, src, byte_index) if !crate::switches::off("extract_byte") => {
+                emit_extract_byte_field(&mut instrs, *dst, *src, *byte_index, shift64_scratch_base);
+            }
             IrOp::ExtractByte64(dst, src, byte_index) => {
                 emit_extract_byte_64(&mut instrs, *dst, *src, *byte_index, shift64_scratch_base);
             }
@@ -3232,6 +3236,48 @@ fn emit_inline_mul_64(
     if dst_hi != r1 {
         instrs.push(MachInstr::compute_pass(dst_hi, r1));
     }
+}
+
+/// Byte `index` (0-7) of the 64-bit `src` as a field extract: the word
+/// is the high one where bit 2 of the index is set (`BTST` sets SZ where
+/// it is clear), the field starts at `(index & 3) * 8` and is 8 bits long
+/// (`FEXT Rx BY Ry` takes the position from bits 5-0 of Ry and the
+/// length from bits 11-6, Programming Reference, Shifter Operations).
+fn emit_extract_byte_field(instrs: &mut Vec<MachInstr>, dst: u32, src: u32, index: u32, scratch_base: u32) {
+    let (word, field) = (scratch_base, scratch_base + 1);
+    let shift = |shift_type, sub_op, imm, rn, rx, data_hi, cond| MachInstr {
+        instr: Instruction::ImmShift {
+            shift_type,
+            sub_op,
+            imm,
+            rn,
+            rx,
+            data_hi,
+            cond,
+        },
+        reloc: None,
+    };
+    instrs.push(MachInstr::compute_pass(word, src));
+    // BTST index BY 2.
+    instrs.push(shift(3, 3, 2, index, index, 0, target::COND_TRUE));
+    instrs.push(MachInstr {
+        instr: Instruction::Compute {
+            cond: target::COND_NOT_SZ,
+            compute: ComputeOp::Alu(AluOp::Pass { rn: word, rx: src + 1 }),
+        },
+        reloc: None,
+    });
+    // field = FDEP index BY 3:2, the byte's position; then BSET field BY
+    // 9, a length of 8.
+    instrs.push(shift(1, 0x1, 3 | (2 << 6), field, index, 0, target::COND_TRUE));
+    instrs.push(shift(3, 0, 9, field, field, 0, target::COND_TRUE));
+    instrs.push(MachInstr {
+        instr: Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Shift(ShiftOp::Fext { rn: dst, rx: word, ry: field }),
+        },
+        reloc: None,
+    });
 }
 
 fn emit_extract_byte_64(

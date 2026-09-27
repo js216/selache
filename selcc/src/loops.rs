@@ -1732,6 +1732,142 @@ pub fn hoist_from_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     })
 }
 
+/// Whether `op` may write memory: a store, a call (but not
+/// `__builtin_circptr`, which computes), an `asm`, the stack moving.
+fn may_write_memory(op: &IrOp) -> bool {
+    match op {
+        IrOp::Call(_, name, _) => name != crate::lower::CIRCPTR,
+        IrOp::CallIndirect(..)
+        | IrOp::CallStruct { .. }
+        | IrOp::CallIndirectStruct { .. }
+        | IrOp::Store(..)
+        | IrOp::Store64(..)
+        | IrOp::StoreGlobal(..)
+        | IrOp::WriteGlobal64(..)
+        | IrOp::StackSave(_)
+        | IrOp::StackRestore(_)
+        | IrOp::StackAlloc(..)
+        | IrOp::AsmOut(..)
+        | IrOp::Dag(DagOp::Store { .. }) => true,
+        _ => false,
+    }
+}
+
+/// A read of a global the code before it already read or wrote, with
+/// no write to memory and no join in between, is that value again.  Only
+/// globals `plain` names: not volatile, one word.
+pub fn reuse_global_reads(ops: &[IrOp], plain: &dyn Fn(&str) -> bool) -> Vec<IrOp> {
+    let mut known: HashMap<String, VReg> = HashMap::new();
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            IrOp::ReadGlobal(d, name) if plain(name) => {
+                let d = *d;
+                let had = known.get(name).copied();
+                known.retain(|_, v| *v != d);
+                match had {
+                    Some(v) if v != d => {
+                        out.push(IrOp::Copy(d, v));
+                        known.insert(name.clone(), v);
+                    }
+                    _ => {
+                        out.push(op.clone());
+                        known.insert(name.clone(), d);
+                    }
+                }
+                continue;
+            }
+            IrOp::StoreGlobal(v, name) if plain(name) => {
+                known.insert(name.clone(), *v);
+                out.push(op.clone());
+                continue;
+            }
+            // A join, or anything that may write memory.
+            IrOp::Label(_)
+            | IrOp::Branch(_)
+            | IrOp::BranchCond(..)
+            | IrOp::HardwareLoop { .. }
+            | IrOp::HardwareLoopReg { .. }
+            | IrOp::Ret(_)
+            | IrOp::RetStruct { .. } => known.clear(),
+            op if may_write_memory(op) => known.clear(),
+            _ => {}
+        }
+        let ds = dest_vregs(op);
+        known.retain(|_, v| !ds.contains(v));
+        out.push(op.clone());
+    }
+    out
+}
+
+/// Keep a global a loop reads and writes in a register for the length
+/// of the loop: read before the DO, written back after it.  Only where
+/// nothing in the loop could reach it another way: no call, no write
+/// through a pointer, a `plain` global (not volatile, one word), and a
+/// loop whose end no branch but the DO's own lands on.
+pub fn promote_globals(ops: &[IrOp], plain: &dyn Fn(&str) -> bool) -> Vec<IrOp> {
+    each_hardware_loop(ops, &mut |ops, h, e, end| {
+        let (lo, hi) = (h + 1, e);
+        let jumped = ops.iter().any(|op| matches!(op, IrOp::Branch(l) | IrOp::BranchCond(_, l) if *l == end));
+        // A global's own name is the only way to it that a store by name
+        // takes.
+        let blocked = (lo..hi).any(|k| {
+            matches!(ops[k], IrOp::Ret(_) | IrOp::RetStruct { .. })
+                || (!matches!(ops[k], IrOp::StoreGlobal(..)) && may_write_memory(&ops[k]))
+        });
+        if jumped || blocked {
+            return None;
+        }
+        let mut names: Vec<String> = (lo..hi)
+            .filter_map(|k| match &ops[k] {
+                IrOp::ReadGlobal(_, n) | IrOp::StoreGlobal(_, n) if plain(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        let mut next = fresh_vreg(ops);
+        let reg: HashMap<String, VReg> = names
+            .iter()
+            .map(|n| {
+                next += 1;
+                (n.clone(), next - 1)
+            })
+            .collect();
+        let written: HashSet<&String> = (lo..hi)
+            .filter_map(|k| match &ops[k] {
+                IrOp::StoreGlobal(_, n) if reg.contains_key(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let start = crate::simd::region_start(ops, h);
+        let mut out = ops[..start].to_vec();
+        out.extend(names.iter().map(|n| IrOp::ReadGlobal(reg[n], n.clone())));
+        out.extend_from_slice(&ops[start..=h]);
+        for op in &ops[lo..hi] {
+            out.push(match op {
+                IrOp::ReadGlobal(d, n) if reg.contains_key(n) => IrOp::Copy(*d, reg[n]),
+                IrOp::StoreGlobal(v, n) if reg.contains_key(n) => IrOp::Copy(reg[n], *v),
+                op => op.clone(),
+            });
+        }
+        out.push(ops[e].clone());
+        // After the region the loop may sit in.
+        let after = e + 1 + if ops.get(e + 1) == Some(&IrOp::Simd(false)) {
+            1 + ops[e + 2..].iter().take_while(|op| matches!(op, IrOp::GetTwin(..))).count()
+        } else {
+            0
+        };
+        out.extend_from_slice(&ops[e + 1..after]);
+        out.extend(names.iter().filter(|n| written.contains(n)).map(|n| IrOp::StoreGlobal(reg[n], n.clone())));
+        out.extend_from_slice(&ops[after..]);
+        Some(out)
+    })
+}
+
 /// Set up an inner loop's DAG walks once, before the loop around it,
 /// where that set-up does not change from one time round to the next: an
 /// M register set to an invariant, and a ring's B and L, cleared once
@@ -2387,6 +2523,56 @@ mod tests {
         ];
         let once = drop_unreachable(&ops);
         assert_eq!(drop_unreachable(&once), vec![IrOp::Label(5), IrOp::Ret(None)]);
+    }
+
+    /// A second read of a global is the first one's value, and a read
+    /// after a write is the value written; a write through a pointer, a
+    /// label and a global that is not plain each stop that.
+    #[test]
+    fn global_reads_reused() {
+        let plain = |n: &str| n == "g";
+        let ops = vec![
+            IrOp::ReadGlobal(1, "g".into()),
+            IrOp::ReadGlobal(2, "g".into()),
+            IrOp::ReadGlobal(3, "v".into()),
+            IrOp::ReadGlobal(4, "v".into()),
+            IrOp::StoreGlobal(5, "g".into()),
+            IrOp::ReadGlobal(6, "g".into()),
+            IrOp::Store(7, 8, 0),
+            IrOp::ReadGlobal(9, "g".into()),
+            IrOp::Label(3),
+            IrOp::ReadGlobal(10, "g".into()),
+            IrOp::Ret(None),
+        ];
+        let out = reuse_global_reads(&ops, &plain);
+        assert_eq!(out[1], IrOp::Copy(2, 1));
+        assert_eq!(out[3], IrOp::ReadGlobal(4, "v".into()));
+        assert_eq!(out[5], IrOp::Copy(6, 5));
+        assert_eq!(out[7], IrOp::ReadGlobal(9, "g".into()));
+        assert_eq!(out[9], IrOp::ReadGlobal(10, "g".into()));
+    }
+
+    /// A global a loop reads and writes lives in a register for the loop,
+    /// read before it and written after; a store through a pointer in the
+    /// loop keeps it in memory.
+    #[test]
+    fn a_loop_keeps_a_global_in_a_register() {
+        let plain = |_: &str| true;
+        let ops = vec![
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::ReadGlobal(1, "g".into()),
+            IrOp::Add(2, 1, 1),
+            IrOp::StoreGlobal(2, "g".into()),
+            IrOp::Label(9),
+            IrOp::Ret(None),
+        ];
+        let out = promote_globals(&ops, &plain);
+        assert!(matches!(out[0], IrOp::ReadGlobal(_, _)), "{out:?}");
+        assert!(!out[1..5].iter().any(|op| matches!(op, IrOp::ReadGlobal(..) | IrOp::StoreGlobal(..))), "{out:?}");
+        assert!(matches!(out[6], IrOp::StoreGlobal(_, _)), "{out:?}");
+        let mut stored = ops.clone();
+        stored.insert(3, IrOp::Store(2, 7, 0));
+        assert_eq!(promote_globals(&stored, &plain), stored);
     }
 
     /// An inner walk's M and its ring's B and L are set once before the

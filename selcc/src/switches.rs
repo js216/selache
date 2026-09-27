@@ -12,23 +12,26 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 28] = [
+pub const SWITCHES: [(&str, &str); 32] = [
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
     ("dag2", "pointer walks use DAG1 only"),
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
+    ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
     ("falu_builtins", "clipf, copysignf, fminf, fmaxf builtins are compares and moves"),
     ("flag_tests", "a zero test is a compare, not the flags of the compute before"),
     ("fold_bitfields", "bit-field inserts are masks and shifts, not FDEP"),
     ("forward_copies", "copies are not forwarded to their readers in the IR"),
     ("fuse", "no two instructions are merged into one"),
+    ("global_reads", "a global read again, with no store between, is loaded again"),
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("hoist", "loop-invariant computations stay in their loops"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
+    ("inline_small", "a void helper of a statement or two is inlined only where it is called once"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
@@ -36,6 +39,7 @@ pub const SWITCHES: [(&str, &str); 28] = [
     ("pair_lanes", "no SIMD: neighbouring loop halves are not paired onto PEx and PEy"),
     ("pass_elision", "register copies after allocation are kept, not renamed away"),
     ("pipeline", "hardware loops are not modulo-scheduled"),
+    ("promote_globals", "a loop reads and writes globals in memory, not in a register"),
     ("remove_dead", "dead loop counters and other dead values are left in"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),

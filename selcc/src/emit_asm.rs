@@ -4825,6 +4825,23 @@ fn emit_function_with(
     let ir = dead(ir);
     let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
     let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    // A global that is not volatile and one word wide: what a read of it
+    // gives is what was last read or written, while nothing else writes
+    // memory.
+    let plain = |name: &str| {
+        fn volatile(t: &crate::types::Type) -> bool {
+            match t {
+                crate::types::Type::Volatile(_) => true,
+                crate::types::Type::Const(inner) => volatile(inner),
+                _ => false,
+            }
+        }
+        global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
+    };
+    // SELCC_NO=global_reads: every read of a global loads it.
+    let ir = if graph && !off("global_reads") { crate::loops::reuse_global_reads(&ir, &plain) } else { ir };
+    // SELCC_NO=promote_globals: a loop reads and writes globals in memory.
+    let ir = if graph && !off("promote_globals") { crate::loops::promote_globals(&ir, &plain) } else { ir };
     // SELCC_NO=index_walks: indexed accesses stay indexed.
     let ir = if run("index_walks") && graph && !off("index_walks") {
         dead(crate::loops::index_walks(&ir))
