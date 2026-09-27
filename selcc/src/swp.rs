@@ -190,6 +190,21 @@ fn edges(body: &[IrOp]) -> Option<Vec<Edge>> {
     Some(es)
 }
 
+/// About how many cycles one iteration of the body takes run as it is:
+/// the longest chain of its own dependences, a stall where a float result
+/// is read at once, or the busiest slot, whichever is more.  A load feeds
+/// its reader the next instruction at no cost.
+fn cycles_alone(body: &[IrOp], es: &[Edge], busy: &[i64; 4]) -> i64 {
+    let mut t = vec![0i64; body.len()];
+    for _ in 0..body.len() {
+        for e in es.iter().filter(|e| e.dist == 0 && e.from != e.to) {
+            let lat = if matches!(body[e.from], IrOp::Dag(DagOp::Load { .. })) { e.lat.min(1) } else { e.lat };
+            t[e.to] = t[e.to].max(t[e.from] + lat);
+        }
+    }
+    (t.iter().max().copied().unwrap_or(0) + 1).max(busy[MUL].max(busy[ALU]))
+}
+
 fn schedule(body: &[IrOp], es: &[Edge], ii: i64) -> Option<Schedule> {
     let n = body.len();
     let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
@@ -281,6 +296,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrO
     // schedule shorter than that is worth the prologue and epilogue.
     let plain = body.iter().filter(|op| !matches!(op, IrOp::Copy(..))).count() as i64;
     let sched = (mii..plain).find_map(|ii| schedule(&body, &es, ii))?;
+    let alone = cycles_alone(&body, &es, &busy);
     let stages = sched.t.iter().max().copied().unwrap_or(0) / sched.ii + 1;
     if stages < 2 {
         return None;
@@ -318,11 +334,19 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrO
         nv - 1
     };
     let (sv, k1, kc) = (fresh(), fresh(), fresh());
+    // Pipelined, n iterations take (n + stages - 1) * ii cycles, run as
+    // they are n * alone: below the count where the first is less the
+    // plain body runs, as below `stages` it has to.
+    let gain = alone - ii;
+    if gain <= 0 {
+        return None;
+    }
+    let threshold = stages.max((stages - 1) * ii / gain + 1);
     // The test and the kernel's count run before a SIMD region around the
     // loop starts; each path enters the region on its own.
     let p0 = crate::simd::region_start(ops, h);
     let mut out = ops[..p0].to_vec();
-    out.push(IrOp::LoadImm(sv, stages));
+    out.push(IrOp::LoadImm(sv, threshold));
     // After an unsigned compare LT is the unsigned less-than, as the
     // counted loops' own test reads it.
     out.push(IrOp::UCmp(count, sv));
