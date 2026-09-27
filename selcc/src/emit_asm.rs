@@ -6754,15 +6754,12 @@ fn try_fuse_multifunction(a: &Instruction, b: &Instruction) -> Option<Instructio
     Some(fused)
 }
 
-/// A standalone, unconditional ALU compute eligible to move into a data
-/// move's parallel compute slot.
+/// A standalone, unconditional compute eligible to move into a data
+/// move's parallel compute slot: any compute the slot encodes, which
+/// `try_fuse_multifunction` checks by encoding the result.
 fn mf_standalone_alu(instr: &Instruction) -> Option<ComputeOp> {
     match instr {
-        Instruction::Compute { cond, compute }
-            if *cond == crate::target::COND_TRUE && matches!(compute, ComputeOp::Alu(_)) =>
-        {
-            Some(*compute)
-        }
+        Instruction::Compute { cond, compute } if *cond == crate::target::COND_TRUE => Some(*compute),
         _ => None,
     }
 }
@@ -8007,6 +8004,26 @@ mod tests {
     // ----------------------------------------------------------------
     // Static checks on the emitted asm text shape.
     // ----------------------------------------------------------------
+
+    /// A float multiply rides in a load's compute slot as an ALU op does.
+    #[test]
+    fn a_float_compute_fuses_with_a_load() {
+        let mul = Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Mul(selinstr::encode::MulOp::FMul { rn: 1, rx: 4, ry: 6 }),
+        };
+        let load = Instruction::UregDagMove {
+            pm: false,
+            write: false,
+            ureg: 3,
+            i_reg: 3,
+            m_reg: 0,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+        };
+        assert!(try_fuse_multifunction(&mul, &load).is_some());
+    }
 
     /// `R1 = PASS R1` sets the flags an `IF EQ` reads: it is a test, not
     /// a copy, unless an OR that produced R1 left the flags just so.

@@ -482,8 +482,11 @@ fn float_stalls(body: &[&str]) -> usize {
     body.windows(2)
         .filter(|w| {
             let Some((n, true)) = dest(w[0]) else { return false };
-            let Some((_, rhs)) = w[1].trim().split_once('=') else { return false };
-            if w[1].trim_start().starts_with("DM") {
+            // Only the compute reads through the ALU or multiplier; a data
+            // move alongside it reads the register file.
+            let compute = w[1].split(" , ").next().unwrap_or("");
+            let Some((_, rhs)) = compute.trim().split_once('=') else { return false };
+            if compute.trim_start().starts_with("DM") {
                 return false;
             }
             rhs.split(|c: char| !c.is_ascii_alphanumeric())
