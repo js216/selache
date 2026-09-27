@@ -20,6 +20,9 @@ check exhaustively.
 
 Both sides assemble under .NOCOMPRESS, so every instruction is the
 48-bit form and no compression difference reads as a disagreement.
+With --visa they compress, and the 16- and 32-bit words each chooses are
+compared too; shapes then keep which operands are the same register and
+how wide each immediate is, which decide whether a short form exists.
 Labels are defined after the instruction: defined before, a DO loop ends
 behind its own header.
 
@@ -33,7 +36,7 @@ the Programming Reference rules some operand combinations out -- a
 Type 3 or 15 transfer whose universal register is in the same DAG as the
 I register -- and a word for one of them is a word nothing vouches for.
 
-usage: vendorchk.py [-n PER_SHAPE] <file.s>...
+usage: vendorchk.py [-n PER_SHAPE] [--visa] <file.s>...
 """
 
 import argparse
@@ -69,6 +72,31 @@ def shape(text):
     return text
 
 
+REG = re.compile(r"\b(R|F|I|M|L|B|S)([0-9]+)\b")
+IMM = re.compile(r"-?0x[0-9a-fA-F]+|-?\b[0-9]+\b")
+
+
+def shape_visa(text):
+    """A shape for the compressed encodings, which turn on more than the
+    48-bit ones do: which operands are the same register (`Rn = Rn + Ry`
+    has a short form `Rn = Rx + Ry` has not), and how many bits an
+    immediate needs."""
+    text = re.sub(r"\.L_[A-Za-z0-9_]+", "LBL", text)
+    text = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\.", "SYM.", text)
+    seen = {}
+
+    def reg(m):
+        key = m.group(0)
+        seen.setdefault(key, len(seen))
+        return f"{m.group(1)}#{seen[key]}"
+
+    def imm(m):
+        v = int(m.group(0), 0)
+        return f"K{v.bit_length() if v >= 0 else -((-v).bit_length())}"
+
+    return REG.sub(reg, IMM.sub(imm, text))
+
+
 def instructions(paths):
     """Every instruction line in the given .s files: no directives, no
     label definitions, semicolon stripped."""
@@ -84,10 +112,14 @@ def instructions(paths):
     return out
 
 
+VISA = False
+
+
 def source_for(text):
     names = sorted(set(LABEL.findall(text)))
     body = "".join(f"    NOP;\n{n}:\n" for n in names)
-    return (f".SECTION/SW {SECTION};\n.NOCOMPRESS;\n"
+    nocompress = "" if VISA else ".NOCOMPRESS;\n"
+    return (f".SECTION/SW {SECTION};\n{nocompress}"
             f"    {text};\n{body}    NOP;\n    NOP;\n.ENDSEG;\n")
 
 
@@ -140,8 +172,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-n", "--per-shape", type=int, default=3)
     ap.add_argument("-s", "--seed", type=int, default=1)
+    ap.add_argument("--visa", action="store_true",
+                    help="let both assemblers compress, and compare the "
+                         "16-, 32- and 48-bit words they choose")
     ap.add_argument("sources", nargs="+")
     args = ap.parse_args()
+    global VISA
+    VISA = args.visa
+    fold = shape_visa if VISA else shape
 
     if not EASM.exists():
         print(f"vendorchk: {EASM} not found", file=sys.stderr)
@@ -151,7 +189,7 @@ def main():
     random.Random(args.seed).shuffle(lines)
     buckets = {}
     for line in lines:
-        buckets.setdefault(shape(line), []).append(line)
+        buckets.setdefault(fold(line), []).append(line)
     sample = [(sh, t) for sh, v in buckets.items() for t in v[:args.per_shape]]
     print(f"{len(lines)} distinct lines, {len(buckets)} shapes, "
           f"{len(sample)} instances")
