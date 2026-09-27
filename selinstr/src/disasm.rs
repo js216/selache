@@ -796,21 +796,17 @@ fn decode_type3(word: u64) -> String {
 fn decode_type4(word: u64) -> String {
     // VISA 48-bit Type 4: compute + dreg<->DM|PM with immediate offset
     //   bits[44:41] = i_addr (4-bit I register index)
-    //   bit[40]     = 0 (fixed, distinguishes from Type 3)
+    //   bit[40]     = g (0=DM, 1=PM)
     //   bit[39]     = d (direction: 0=read, 1=write)
-    //   bit[38]     = g (0=DM, 1=PM)
+    //   bit[38]     = u (1: post-modify, I updated)
     //   bits[37:33] = cond (31 = TRUE)
     //   bits[32:27] = data6 (6-bit signed immediate offset)
     //   bits[26:23] = dm_dreg (4-bit dreg index)
     //   bits[22:0]  = compute
-    let bit44 = bit(word, 44);
-    let i_addr = if bit44 {
-        bits(word, 43, 41)
-    } else {
-        bits(word, 44, 41)
-    };
+    let i_addr = bits(word, 43, 41);
     let d = bit(word, 39);
-    let g = bit(word, 38);
+    let g = bit(word, 40);
+    let u = bit(word, 38);
     let cond = bits(word, 37, 33);
     let data6 = bits(word, 32, 27);
     let dm_dreg = bits(word, 26, 23);
@@ -819,17 +815,20 @@ fn decode_type4(word: u64) -> String {
     let imm = sign_extend(data6, 6);
     let mem = if g { "PM" } else { "DM" };
     let dr = dreg(dm_dreg, false);
+    // The field indexes the DAG G selects: I8-I15 for PM.
+    let i_addr = if g { (i_addr & 7) + 8 } else { i_addr };
 
     let imm_str = if imm < 0 {
         format!("-0x{:X}", -imm)
     } else {
         format!("0x{:X}", imm)
     };
-    let xfer = if d {
-        format!("{mem} ({imm_str},I{i_addr})={dr}")
+    let addr = if u {
+        format!("{mem} (I{i_addr},{imm_str})")
     } else {
-        format!("{dr}={mem} ({imm_str},I{i_addr})")
+        format!("{mem} ({imm_str},I{i_addr})")
     };
+    let xfer = if d { format!("{addr}={dr}") } else { format!("{dr}={addr}") };
 
     let mut out = String::new();
     if cond != 31 {

@@ -822,6 +822,19 @@ fn a_branch_free_zero_count() {
     }
 }
 
+/// The text of `func` in `asm`.
+fn function<'a>(asm: &'a str, func: &str) -> &'a str {
+    let f = &asm[asm.find(&format!("{func}.:")).unwrap()..];
+    &f[..f.find("JUMP (M14,I12)").unwrap()]
+}
+
+/// `func` steps its rings on DAGs: nothing computes a wrap with the
+/// conditional moves `__builtin_circptr` is otherwise.
+fn rings_on_dags(asm: &str, func: &str) {
+    let f = function(asm, func);
+    assert!(!f.contains("IF GE R") && !f.contains("IF LT R"), "a ring step is not on a DAG:\n{f}");
+}
+
 /// A circular walk read at an offset from the pointer, as C's `x[1]` is,
 /// with its one step round the ring by `__builtin_circptr`: a pair of
 /// taps a turn of a decimating FIR over a ring that wraps.
@@ -849,7 +862,206 @@ fn a_circular_walk_with_offsets() {
     let run = run(src);
     assert_eq!(run.r0, 0, "{}", run.asm);
     if graph() {
-        let body = loop_body(&run.asm, "fir");
-        assert!(!body.iter().any(|l| l.contains("COMP")), "the ring step is not on a DAG:\n{}", body.join("\n"));
+        rings_on_dags(&run.asm, "fir");
+    }
+}
+
+/// A circular walk stepped twice a turn, read at the pointer and past it
+/// between the steps.
+#[test]
+fn a_circular_walk_stepped_twice() {
+    let src = "int ring[12], out[4];
+               static int sum(const int *x, int n)
+               { int a = 0, b = 0;
+                 for (int k = 0; k < n; k++) {
+                   a += x[0] * 3 + x[1]; x = __builtin_circptr(x, 8, ring, 48);
+                   b += x[0] - x[1] * 5; x = __builtin_circptr(x, 8, ring, 48); }
+                 return a * 1000 + b; }
+               int main(void) {
+                 for (int i = 0; i < 12; i++) ring[i] = i * 7 - 30;
+                 int a = 0, b = 0;
+                 for (int k = 0; k < 5; k++) {
+                   int p = (8 + 4 * k) % 12;
+                   a += ring[p] * 3 + ring[p + 1];
+                   b += ring[(p + 2) % 12] - ring[(p + 2) % 12 + 1] * 5; }
+                 return sum(&ring[8], 5) == a * 1000 + b; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+    if graph() {
+        let body = loop_body(&run.asm, "sum");
+        assert!(!body.iter().any(|l| l.contains("COMP")), "the ring steps are not on a DAG:\n{}", body.join("\n"));
+    }
+}
+
+/// Each byte of a 64-bit value at a run-time index, unsigned and signed.
+#[test]
+fn bytes_of_a_long_long() {
+    let src = "static unsigned long long v = 0x80F1E2D3C4B5A697ULL;
+               static unsigned char ub(int i) { return (unsigned char)((v >> (i * 8)) & 0xFF); }
+               static signed char sb(int i) { return (signed char)((v >> (i * 8)) & 0xFF); }
+               int main(void) {
+                 static const unsigned char want[8] = {0x97, 0xA6, 0xB5, 0xC4, 0xD3, 0xE2, 0xF1, 0x80};
+                 int bad = 0;
+                 for (volatile int i = 0; i < 8; i++)
+                   bad += ub(i) != want[i] || sb(i) != (signed char)want[i];
+                 return bad; }";
+    assert_eq!(run(src).r0, 0);
+}
+
+/// A global read twice with a write through a pointer to it between,
+/// and a loop that keeps a global in a register while it counts: each
+/// read sees the write, and the loop's value reaches memory.
+#[test]
+fn global_reads_see_writes() {
+    let src = "int g, h, arr[8];
+               static int twice(int *p) { int a = g; *p = a + 5; return a * 100 + g; }
+               static void count(int n) { for (int i = 0; i < n; i++) h = h * 3 + arr[i]; }
+               static void step(int k) { h = h + k; }
+               int main(void) {
+                 g = 2;
+                 int t = twice(&g);
+                 for (int i = 0; i < 8; i++) arr[i] = i;
+                 h = 1; count(5); step(4); count(0); step(1);
+                 return (t == 207) + 2 * (g == 7) + 4 * (h == 3 * (3 * (3 * (3 * (3 + 0) + 1) + 2) + 3) + 4 + 4 + 1); }";
+    assert_eq!(run(src).r0, 7);
+}
+
+/// A pointer an inner loop walks and leaves where the next run of it,
+/// from the loop around, carries on: the walk hands its end back.
+#[test]
+fn a_walk_carries_on_in_the_next_run() {
+    let src = "int a[64], y[8];
+               void mv(int *y, const int *a, unsigned rows, unsigned m)
+               { for (unsigned i = 0U; i < rows; i++) {
+                   int s = 0;
+                   for (unsigned k = 0U; k < m; k++) { s += a[0]; a += 1; }
+                   y[i] = s; } }
+               int main(void) {
+                 for (int k = 0; k < 64; k++) a[k] = k;
+                 mv(y, a, 4, 3);
+                 return y[0] + 16 * y[1] + 256 * y[2] + 4096 * y[3]; }";
+    assert_eq!(run(src).r0, 0x1f5c3);
+}
+
+/// A counted loop around a counted loop: both on the loop hardware, the
+/// outer loop's pointers on DAGs.  A row pointer steps round a ring of
+/// nine words, and the inner loop reads through a copy of it; the result
+/// pointer steps once a row.
+/// A third loop inside is left a compare-and-branch loop.
+#[test]
+fn a_loop_around_a_loop() {
+    let src = "int ring[10], out[8];
+               static void rows(int *o, const int *w, int n, int m)
+               { for (int j = 0; j < n; j++) {
+                   const int *x = w; int s = 0;
+                   for (int k = 0; k < m; k++) s += x[k] * (k + 1);
+                   *o++ = s;
+                   w = __builtin_circptr(w, 12, ring, 36); } }
+               static int deep(int n)
+               { int s = 0;
+                 for (int a = 0; a < n; a++)
+                   for (int b = 0; b < n; b++)
+                     for (int c = 0; c < n; c++) s += a * 100 + b * 10 + c;
+                 return s; }
+               int main(void) {
+                 for (int i = 0; i < 10; i++) ring[i] = i * i - 7;
+                 rows(out, &ring[6], 8, 3);
+                 int bad = 0;
+                 for (int j = 0; j < 8; j++) {
+                   int s = 0;
+                   for (int k = 0; k < 3; k++) s += ring[(6 + 3 * j) % 9 + k] * (k + 1);
+                   bad += s != out[j]; }
+                 return bad * 1000 + (deep(4) == 10656); }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+    if graph() {
+        let f = function(&run.asm, "rows");
+        let labels: Vec<&str> = f.lines().filter_map(|l| l.strip_suffix(':')).collect();
+        let back = f.lines().filter_map(|l| l.trim().strip_prefix("JUMP ")).any(|t| {
+            let t = t.trim_end_matches(';');
+            labels.iter().position(|&l| l == t).is_some_and(|p| f.find(&format!("JUMP {t}")) > f.find(&format!("{}:", labels[p])))
+        });
+        assert!(!back, "both loops on the loop hardware:\n{f}");
+        rings_on_dags(&run.asm, "rows");
+    }
+}
+
+/// Two halves of a loop's work on neighbouring words run as one SIMD
+/// body: a dot product kept as even and odd sums, a scale-and-offset of
+/// pairs in place.  A body whose halves differ -- a complex product, where
+/// each half reads both words -- stays scalar, and so does a copy from one
+/// pointer to another, where the store of the first half may be the word
+/// the second half reads: here it is.
+#[test]
+fn neighbouring_halves_run_in_simd() {
+    let src = "float a[16], b[16], c[16];
+               float dot(const float *x, const float *y, int n)
+               { float e = 0.0F, o = 0.0F;
+                 for (int k = 0; k < n; k++) { e += x[0] * y[0]; o += x[1] * y[1]; x += 2; y += 2; }
+                 return e + 2.0F * o; }
+               void scale(float *d, float k, float m, int n)
+               { for (int i = 0; i < n; i++) { d[0] = d[0] * k + m; d[1] = d[1] * k + m; d += 2; } }
+               void scale2(float *d, const float *s, float k, float m, int n)
+               { for (int i = 0; i < n; i++) { d[0] = s[0] * k + m; d[1] = s[1] * k + m; d += 2; s += 2; } }
+               float cmag(const float *z, int n)
+               { float re = 0.0F, im = 0.0F;
+                 for (int k = 0; k < n; k++) { re += z[0] * z[0] - z[1] * z[1]; im += z[0] * z[1]; z += 2; }
+                 return re + im; }
+               int main(void) {
+                 for (int i = 0; i < 16; i++) { a[i] = (float)i; b[i] = 0.5F * (float)(i + 1); }
+                 float e = 0.0F, o = 0.0F;
+                 for (int i = 0; i < 16; i += 2) { e += a[i] * b[i]; o += a[i + 1] * b[i + 1]; }
+                 int r = dot(a, b, 8) == e + 2.0F * o;
+                 for (int i = 0; i < 16; i++) c[i] = a[i];
+                 scale(c, 3.0F, 1.0F, 8);
+                 int ok = 1;
+                 for (int i = 0; i < 16; i++) ok = ok && c[i] == (float)i * 3.0F + 1.0F;
+                 scale2(c + 1, c, 2.0F, 0.0F, 7);
+                 float w = a[0] * 3.0F + 1.0F;
+                 for (int i = 1; i < 15; i++) { w = w * 2.0F; ok = ok && c[i] == w; }
+                 r = r * 2 + ok;
+                 float re = 0.0F, im = 0.0F;
+                 for (int i = 0; i < 16; i += 2) { re += a[i] * a[i] - a[i + 1] * a[i + 1]; im += a[i] * a[i + 1]; }
+                 r = r * 2 + (cmag(a, 8) == re + im);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 7, "{}", run.asm);
+    if graph() {
+        let simd_in = |f: &str| {
+            let body = &run.asm[run.asm.find(&format!("{f}.:")).unwrap()..];
+            let body = &body[..body.find(".GLOBAL").unwrap_or(body.len())];
+            body.contains("BIT SET MODE1 0x200000")
+        };
+        assert!(simd_in("dot") && simd_in("scale"), "{}", run.asm);
+        // Its halves differ; the other's stores may be where it reads.
+        assert!(!simd_in("cmag") && !simd_in("scale2"), "{}", run.asm);
+    }
+}
+
+/// Walks in the same loop take DAG1 and DAG2 in turn: the second walks
+/// over the PM bus, with its own M registers, circular or not, and the
+/// function puts back the DAG2 registers it used.
+#[test]
+fn walks_take_both_dags() {
+    let src = "int a[20], b[20], ring[8];
+               int mix(const int *x, const int *y, int *d, int n)
+               { int t = 0;
+                 for (int k = 0; k < n; k++) {
+                   t += *x * 3 - *y; *d = *x + *y; x += 2; y = __builtin_circptr(y, 4, ring, 32); d += 1; }
+                 return t; }
+               int main(void) {
+                 for (int i = 0; i < 20; i++) a[i] = i * 5 - 7;
+                 for (int i = 0; i < 8; i++) ring[i] = 100 - i * i;
+                 int t = mix(a, &ring[5], b, 9), want = 0, ok = 1;
+                 for (int k = 0; k < 9; k++) {
+                   want += a[2 * k] * 3 - ring[(5 + k) % 8];
+                   ok = ok && b[k] == a[2 * k] + ring[(5 + k) % 8]; }
+                 return (t == want) + 2 * ok; }";
+    let run = run(src);
+    assert_eq!(run.r0, 3, "{}", run.asm);
+    if graph() {
+        let body = loop_body(&run.asm, "mix");
+        assert!(body.iter().any(|l| l.contains("PM (I") || l.contains("PM(I")), "no walk on DAG2:\n{}", body.join("\n"));
+        dag_regs_restored(&run.asm);
     }
 }

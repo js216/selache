@@ -146,6 +146,16 @@ pub const UREG_FIXED_TAG: Ureg = 0x8000_0000;
 /// the asm's first instruction until the copy that reads it.
 pub const ASM_OUT_SRC: u32 = 0xD000_0000;
 
+/// `TWIN_TAG | v` in a register field names the S register paired with
+/// the one vreg `v` is given: the second lane of a SIMD pair.
+/// `NOT SZ`: the shifter result, or the bit `BTST` tested, is not zero.
+pub const COND_NOT_SZ: u8 = 24;
+
+pub const TWIN_TAG: u32 = 0xE000_0000;
+
+/// MODE1's PEYEN bit: SIMD mode (Programming Reference, MODE1 register).
+pub const MODE1_PEYEN: u32 = 0x0020_0000;
+
 /// Pre-regalloc form of an I-register reference: the machine encoding
 /// 0x10..0x1F OR'd with `UREG_FIXED_TAG`.
 pub const fn ureg_i_pre(index: u8) -> Ureg {

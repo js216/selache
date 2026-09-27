@@ -342,6 +342,15 @@ pub enum IrOp {
         cond: Cond,
         sub: bool,
     },
+    /// Turn SIMD mode on or off (`BIT SET/CLR MODE1 PEYEN`): between the
+    /// two every compute runs on the S registers too and every data load
+    /// or store also moves the next word; see `simd::pair_lanes`.
+    Simd(bool),
+    /// `S(a) = b`: the S register paired with `a`'s holds `b`, the second
+    /// lane of a SIMD pair whose first is `a`.
+    SetTwin(VReg, VReg),
+    /// `b = S(a)`: read the second lane back.
+    GetTwin(VReg, VReg),
 }
 
 /// Two-operand float ALU functions, with the Programming Reference's
@@ -607,6 +616,11 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 record_used(*c, &mut used);
             }
             IrOp::Test(v) => record_used(*v, &mut used),
+            IrOp::Simd(_) => {}
+            IrOp::SetTwin(a, b) | IrOp::GetTwin(a, b) => {
+                record_used(*a, &mut used);
+                record_used(*b, &mut used);
+            }
             IrOp::CondArith { dst, a, b, .. } => {
                 record_used(*dst, &mut used);
                 record_used(*a, &mut used);
@@ -940,6 +954,9 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::Dag(d) => IrOp::Dag(d.map(&mut |v| apply(v))),
         IrOp::Falu2(f, a, b, c) => IrOp::Falu2(*f, apply(*a), apply(*b), apply(*c)),
         IrOp::Test(v) => IrOp::Test(apply(*v)),
+        IrOp::Simd(on) => IrOp::Simd(*on),
+        IrOp::SetTwin(a, b) => IrOp::SetTwin(apply(*a), apply(*b)),
+        IrOp::GetTwin(a, b) => IrOp::GetTwin(apply(*a), apply(*b)),
         IrOp::CondArith { dst, a, b, cond, sub } => IrOp::CondArith {
             dst: apply(*dst),
             a: apply(*a),

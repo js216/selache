@@ -26,12 +26,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::ir::{Cond, IrOp, Label, VReg};
+use crate::ir::{Cond, DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, fresh_vreg, op_writes_flags, source_vregs};
 
 /// An operation that only computes its destination from its operands:
 /// no memory, no flags consumer, no call.  Division is a runtime call.
-fn is_pure(op: &IrOp) -> bool {
+pub(crate) fn is_pure(op: &IrOp) -> bool {
     matches!(
         op,
         IrOp::LoadImm(..)
@@ -64,7 +64,7 @@ fn is_pure(op: &IrOp) -> bool {
     )
 }
 
-fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
+pub(crate) fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
     ops.iter()
         .enumerate()
         .filter_map(|(i, op)| match op {
@@ -129,7 +129,7 @@ pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
 }
 
 /// Number of definitions of each vreg in the whole function.
-fn def_counts(ops: &[IrOp]) -> HashMap<VReg, usize> {
+pub(crate) fn def_counts(ops: &[IrOp]) -> HashMap<VReg, usize> {
     let mut m = HashMap::new();
     for op in ops {
         for d in dest_vregs(op) {
@@ -151,6 +151,23 @@ struct Loop {
 /// Innermost loops of the plain shape lowering gives `for` and `while`,
 /// with nothing entering the body from outside and nothing but the top
 /// test leaving it.
+/// How deep hardware loops nest in `ops`.
+fn hardware_depth(ops: &[IrOp]) -> usize {
+    let mut open: Vec<Label> = Vec::new();
+    let mut deepest = 0;
+    for op in ops {
+        match op {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => {
+                open.push(*end_label);
+                deepest = deepest.max(open.len());
+            }
+            IrOp::Label(l) => open.retain(|e| e != l),
+            _ => {}
+        }
+    }
+    deepest
+}
+
 fn find_loops(ops: &[IrOp]) -> Vec<Loop> {
     let labels = label_positions(ops);
     let mut out = Vec::new();
@@ -164,7 +181,10 @@ fn find_loops(ops: &[IrOp]) -> Vec<Loop> {
             continue;
         };
         let body = &ops[top + 1..back];
-        // Innermost: no other back edge and no hardware loop inside.
+        // No other back edge inside.  One level of hardware loops may be:
+        // the loop stack holds six (Programming Reference, Nested Loops)
+        // and interrupt handlers' loops share it, so no deeper than two,
+        // as the hand-written DSP routines nest.
         let inner_labels: HashSet<Label> = body
             .iter()
             .filter_map(|o| if let IrOp::Label(l) = o { Some(*l) } else { None })
@@ -173,10 +193,11 @@ fn find_loops(ops: &[IrOp]) -> Vec<Loop> {
             IrOp::Branch(l) | IrOp::BranchCond(_, l) => labels
                 .get(l)
                 .is_some_and(|&p| p > top && p <= top + 1 + k),
-            IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => true,
+            // SELCC_NO=outer_loops: innermost loops only.
+            IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => crate::switches::off("outer_loops"),
             _ => false,
         });
-        if nested {
+        if nested || hardware_depth(body) > 1 {
             continue;
         }
         // Nothing outside may jump into the body, nor to the top past
@@ -271,7 +292,7 @@ struct Induction {
 }
 
 /// The constant a vreg holds, when its only definition is a `LoadImm`.
-fn constant(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg) -> Option<i64> {
+pub(crate) fn constant(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg) -> Option<i64> {
     if defs.get(&v) != Some(&1) {
         return None;
     }
@@ -283,7 +304,7 @@ fn constant(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg) -> Option<i64> {
 
 /// The vreg `v` is a copy of at `at`, following copies back within the
 /// loop body: the last definition of `v` before `at` in `lo..at`.
-fn copy_source(ops: &[IrOp], lo: usize, at: usize, v: VReg) -> Option<(VReg, usize)> {
+pub(crate) fn copy_source(ops: &[IrOp], lo: usize, at: usize, v: VReg) -> Option<(VReg, usize)> {
     let def = (lo..at).rev().find(|&i| dest_vregs(&ops[i]).contains(&v))?;
     match ops[def] {
         IrOp::Copy(_, s) => Some((s, def)),
@@ -488,6 +509,15 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
     } else {
         k0
     };
+    // A constant bound may be set inside the loop, where the count does
+    // not see it: set it again here.
+    let bound = if defined_in.contains(&bound) {
+        let b = fresh();
+        pre.push(IrOp::LoadImm(b, constant(ops, defs, bound)?));
+        b
+    } else {
+        bound
+    };
     let count = fresh();
     let skip = *next_label;
     let end = *next_label + 1;
@@ -653,7 +683,11 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     }
     // Mark from what is observable back through the definitions each
     // read can see.
-    let mut live: Vec<bool> = ops.iter().map(|op| !is_pure(op)).collect();
+    // Reading an S or I register back has no effect but its result.
+    let mut live: Vec<bool> = ops
+        .iter()
+        .map(|op| !is_pure(op) && !matches!(op, IrOp::GetTwin(..) | IrOp::Dag(DagOp::Get { .. })))
+        .collect();
     let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
     while let Some(i) = stack.pop() {
         let b = block_of[i];
@@ -1102,10 +1136,12 @@ struct Walk {
     total: Offset,
     /// The ops that only compute the pointer.
     dropped: Vec<usize>,
-    /// Where a circular walk takes its one step.
-    step_at: Option<usize>,
-    /// Where its `__builtin_circptr` moves the pointer from and to.
-    circ_move: Option<(Offset, Offset)>,
+    /// Each `__builtin_circptr` step of a circular walk: where it is, and
+    /// where it moves the pointer from and to.
+    circ_steps: Vec<(usize, Offset, Offset)>,
+    /// Copies of the pointer, as the iteration starts, into a vreg the
+    /// walk does not follow: each reads I.
+    escapes: Vec<usize>,
 }
 
 /// The vreg holding `v / 4` for a byte count `v` that is visibly a
@@ -1152,6 +1188,7 @@ fn trace_walk(
     defs: &HashMap<VReg, usize>,
     lo: usize,
     hi: usize,
+    top: &[bool],
     p: VReg,
 ) -> Option<Walk> {
     let defined_in: HashSet<VReg> = (lo..hi).flat_map(|i| dest_vregs(&ops[i])).collect();
@@ -1163,9 +1200,31 @@ fn trace_walk(
         accesses: Vec::new(),
         total: Offset::ZERO,
         dropped: Vec::new(),
-        step_at: None,
-        circ_move: None,
+        circ_steps: Vec::new(),
+        escapes: Vec::new(),
     };
+    // Whether the walk can follow every use of `d`: steps, accesses
+    // through it and other names for it, followed in turn, in the body
+    // where every iteration runs them.
+    fn followed(ops: &[IrOp], lo: usize, hi: usize, top: &[bool], p: VReg, d: VReg, depth: usize) -> bool {
+        d == p
+            || (depth < 8
+                && ops.iter().enumerate().all(|(u, op)| {
+                    !source_vregs(op).contains(&d)
+                        || ((lo..hi).contains(&u)
+                            && top[u - lo]
+                            && match op {
+                                IrOp::Copy(n, _) | IrOp::Add(n, ..) | IrOp::Sub(n, ..) => followed(ops, lo, hi, top, p, *n, depth + 1),
+                                IrOp::Load(_, a, _) => *a == d,
+                                IrOp::Store(v, a, _) => *a == d && *v != d,
+                                IrOp::Call(n, name, args) => {
+                                    name == crate::lower::CIRCPTR && args[0] == d && followed(ops, lo, hi, top, p, *n, depth + 1)
+                                }
+                                _ => false,
+                            })
+                }))
+    }
+    let followed = |d: VReg| followed(ops, lo, hi, top, p, d, 0);
     // Vregs holding the pointer at some offset, `p` itself included.
     let mut at: HashMap<VReg, Offset> = HashMap::from([(p, Offset::ZERO)]);
     let stride_of = |w: &mut Walk, v: VReg, sign: i64| -> Option<Offset> {
@@ -1182,7 +1241,23 @@ fn trace_walk(
         let op = &ops[i];
         let reads: Vec<VReg> = source_vregs(op).into_iter().filter(|v| at.contains_key(v)).collect();
         let writes_alias = dest_vregs(op).iter().any(|d| at.contains_key(d));
+        // Nothing where only some iterations go, or in a loop inside.
+        if (!reads.is_empty() || writes_alias) && !top[i - lo] {
+            return None;
+        }
         match op {
+            // The pointer as the iteration starts, handed on: I holds it.
+            IrOp::Copy(d, s)
+                if at.get(s) == Some(&Offset::ZERO)
+                    && *d != p
+                    && !at.contains_key(d)
+                    && !followed(*d)
+                    && w.accesses.is_empty()
+                    && w.circ_steps.is_empty()
+                    && !at.iter().any(|(&v, &o)| v != p && o != Offset::ZERO) =>
+            {
+                w.escapes.push(i);
+            }
             IrOp::Copy(d, s) if at.contains_key(s) => {
                 // The pointer's own update, or another name for it.
                 if *d != p && (defs.get(d) != Some(&1) || at.contains_key(d)) {
@@ -1209,9 +1284,12 @@ fn trace_walk(
                 at.insert(*d, o);
                 w.dropped.push(i);
             }
-            IrOp::Call(d, name, args) if name == crate::lower::CIRCPTR && at.contains_key(&args[0]) => {
+            // SELCC_NO=circptr: expand_circptr computes it instead.
+            IrOp::Call(d, name, args)
+                if name == crate::lower::CIRCPTR && at.contains_key(&args[0]) && !crate::switches::off("circptr") =>
+            {
                 let (incr, base, len) = (args[1], args[2], args[3]);
-                if w.circ.is_some()
+                if w.circ.is_some_and(|c| c != (base, len))
                     || *d == p
                     || defs.get(d) != Some(&1)
                     || [incr, base, len].iter().any(|v| at.contains_key(v) || !invariant(*v))
@@ -1220,7 +1298,7 @@ fn trace_walk(
                 }
                 w.circ = Some((base, len));
                 let o = at[&args[0]].plus(stride_of(&mut w, incr, 1)?);
-                w.circ_move = Some((at[&args[0]], o));
+                w.circ_steps.push((i, at[&args[0]], o));
                 at.insert(*d, o);
                 w.dropped.push(i);
             }
@@ -1243,7 +1321,9 @@ fn trace_walk(
     let outside = (0..ops.len())
         .filter(|&i| i < lo || i >= hi)
         .any(|i| source_vregs(&ops[i]).iter().chain(dest_vregs(&ops[i]).iter()).any(|v| names.contains(v)));
-    if outside || w.accesses.is_empty() {
+    // A walk addresses memory: accessed through, or stepped round a ring
+    // whose copies an inner loop reads.
+    if outside || (w.accesses.is_empty() && w.circ_steps.is_empty()) {
         return None;
     }
     // Each name is defined before it is read, in the same iteration.
@@ -1268,19 +1348,28 @@ fn trace_walk(
         // MODIFY, and nothing else: one step, the whole move, and every
         // access an offset from the pointer as it stands before or after
         // it, which is what C reads there too.
-        let steps: Vec<usize> = w
-            .dropped
-            .iter()
-            .copied()
-            .filter(|&i| matches!(ops[i], IrOp::Call(..)))
-            .collect();
-        let [step] = steps[..] else { return None };
-        // The step moves the pointer as it stands to where the iteration
-        // leaves it: other arithmetic on it only names an address.
-        if w.circ_move != Some((Offset::ZERO, w.total)) {
+        // The steps follow on from each other: from the pointer as it
+        // stands to where the iteration leaves it.  Other arithmetic on
+        // it only names an address.
+        let mut cur = Offset::ZERO;
+        for &(_, from, to) in &w.circ_steps {
+            if from != cur {
+                return None;
+            }
+            cur = to;
+        }
+        if cur != w.total {
             return None;
         }
-        w.step_at = Some(step);
+        // SELCC_NO=circ_offsets: every access where a step leaves the
+        // pointer, none at an offset from it.
+        if crate::switches::off("circ_offsets") {
+            let at_pointer: Vec<Offset> =
+                w.circ_steps.iter().flat_map(|&(_, from, to)| [from, to]).chain([Offset::ZERO]).collect();
+            if w.accesses.iter().any(|(_, o)| !at_pointer.contains(o)) {
+                return None;
+            }
+        }
     }
     Some(w)
 }
@@ -1292,8 +1381,16 @@ fn trace_walk(
 /// L registers never reach other code; `L` goes back to zero after the
 /// loop.
 pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut i_free: Vec<u8> = vec![0, 1, 2, 3, 5];
-    let mut m_free: Vec<u8> = vec![0, 1, 2, 3, 4];
+    // DAG1 then DAG2: I4, I6, I7, I12 and M5-M7, M13-M15 have fixed
+    // uses.  Walks take the two DAGs in turn, so that a DM access of one
+    // and a PM access of the other can share an instruction.
+    let mut i_free: Vec<u8> = vec![0, 8, 1, 9, 2, 10, 3, 11, 5];
+    let mut m_free: Vec<u8> = vec![0, 1, 2, 3, 4, 8, 9, 10, 11, 12];
+    // SELCC_NO=dag2: DAG1 only.
+    if crate::switches::off("dag2") {
+        i_free.retain(|&i| i < 8);
+        m_free.retain(|&m| m < 8);
+    }
     each_hardware_loop(ops, &mut |ops, h, e, end_label| {
         walk_loop(ops, h, e, end_label, &mut i_free, &mut m_free)
     })
@@ -1311,8 +1408,26 @@ fn walk_loop(
     if hi <= lo {
         return None;
     }
-    let straight = straight_body(ops, lo, hi);
-    if !straight {
+    let top = every_iteration(ops, lo, hi)?;
+    let nested = (lo..hi).any(|k| matches!(ops[k], IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }));
+    // SELCC_NO=outer_walks: walks in innermost loops only.
+    if nested && crate::switches::off("outer_walks") {
+        return None;
+    }
+    let structure = |op: &IrOp| {
+        matches!(
+            op,
+            IrOp::Label(_)
+                | IrOp::Branch(_)
+                | IrOp::BranchCond(..)
+                | IrOp::HardwareLoop { .. }
+                | IrOp::HardwareLoopReg { .. }
+                | IrOp::SetTwin(..)
+                | IrOp::GetTwin(..)
+                | IrOp::Simd(_)
+        )
+    };
+    if !(lo..hi).all(|k| straight_body(ops, k, k + 1) || (nested && (structure(&ops[k]) || !top[k - lo]))) {
         return None;
     }
     // What goes after the loop is for the way through it: a jump past
@@ -1346,7 +1461,7 @@ fn walk_loop(
     };
     let mut walks: Vec<(Walk, u8)> = Vec::new();
     for p in cands {
-        let Some(w) = trace_walk(ops, &defs, lo, hi, p) else { continue };
+        let Some(w) = trace_walk(ops, &defs, lo, hi, &top, p) else { continue };
         if walks.iter().any(|(o, _)| o.dropped.iter().any(|d| w.dropped.contains(d))) {
             continue;
         }
@@ -1360,20 +1475,23 @@ fn walk_loop(
 
     // What each access and the end of each iteration do to I.
     let mut pre: Vec<IrOp> = Vec::new();
-    let mut m_of: BTreeMap<Offset, u8> = BTreeMap::new();
+    let mut m_of: BTreeMap<(bool, Offset), u8> = BTreeMap::new();
     let mut new_op: HashMap<usize, IrOp> = HashMap::new();
     let mut tail: Vec<IrOp> = Vec::new();
     let mut post: Vec<IrOp> = Vec::new();
     for (w, i) in &walks {
         let i = *i;
         // An M register holding `d`, if one can.
+        // An M register of I's own DAG: M6/M7 and M14/M15 hold 1 and -1.
+        let dag2 = i >= 8;
         let mut m_for = |d: Offset, pre: &mut Vec<IrOp>| -> Option<u8> {
+            let base = if dag2 { 8 } else { 0 };
             match (d.bytes, d.steps) {
-                (4, 0) => return Some(6),
-                (-4, 0) => return Some(7),
+                (4, 0) => return Some(base + 6),
+                (-4, 0) => return Some(base + 7),
                 _ => {}
             }
-            if let Some(&m) = m_of.get(&d) {
+            if let Some(&m) = m_of.get(&(dag2, d)) {
                 return Some(m);
             }
             let value = match (d.bytes, d.steps) {
@@ -1385,35 +1503,55 @@ fn walk_loop(
                 (0, 1) => words_of(ops, &defs, w.stride?, pre, &mut fresh)?,
                 _ => return None,
             };
-            let m = m_free.first().copied()?;
-            m_free.remove(0);
+            let k = m_free.iter().position(|&m| (m >= 8) == dag2)?;
+            let m = m_free.remove(k);
             pre.push(IrOp::Dag(crate::ir::DagOp::SetM { m, value }));
-            m_of.insert(d, m);
+            m_of.insert((dag2, d), m);
             Some(m)
         };
-        if let Some(step_at) = w.step_at {
-            // The last access before the step, if it is at the pointer,
-            // takes the step as its post-modify; otherwise a MODIFY does.
-            let before: Vec<usize> = (0..w.accesses.len()).filter(|&k| w.accesses[k].0 < step_at).collect();
-            let carrier = before.last().copied().filter(|&k| w.accesses[k].1 == Offset::ZERO);
-            let m = m_for(w.total, &mut pre)?;
-            for (k, &(at, addr)) in w.accesses.iter().enumerate() {
-                let cur = if at < step_at { Offset::ZERO } else { w.total };
-                let rel = addr.minus(cur);
+        if !w.circ_steps.is_empty() {
+            // Each step is taken by the post-modify of the last access
+            // before it, if that access is at the pointer as it stands;
+            // otherwise by a MODIFY where the step is.  Every access is an
+            // offset from the pointer between steps.
+            let mut prev_at = lo;
+            for &(step_at, from, to) in &w.circ_steps {
+                let m = m_for(to.minus(from), &mut pre)?;
+                let seg: Vec<usize> =
+                    (0..w.accesses.len()).filter(|&k| (prev_at..step_at).contains(&w.accesses[k].0)).collect();
+                let carrier = seg.last().copied().filter(|&k| w.accesses[k].1 == from);
+                for &k in &seg {
+                    let (at, addr) = w.accesses[k];
+                    let rel = addr.minus(from);
+                    if rel.steps != 0 || rel.bytes % 4 != 0 {
+                        return None;
+                    }
+                    let post = (carrier == Some(k)).then_some(m);
+                    let off = (rel.bytes / 4) as i32;
+                    let op = match ops[at] {
+                        IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off },
+                        IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: post, off },
+                        _ => unreachable!(),
+                    };
+                    new_op.insert(at, IrOp::Dag(op));
+                }
+                if carrier.is_none() {
+                    new_op.insert(step_at, IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
+                }
+                prev_at = step_at;
+            }
+            // After the last step, offsets from where the iteration leaves it.
+            for &(at, addr) in w.accesses.iter().filter(|(at, _)| *at >= prev_at) {
+                let rel = addr.minus(w.total);
                 if rel.steps != 0 || rel.bytes % 4 != 0 {
                     return None;
                 }
-                let post = (carrier == Some(k)).then_some(m);
-                let off = (rel.bytes / 4) as i32;
                 let op = match ops[at] {
-                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off },
-                    IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: post, off },
+                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: None, off: (rel.bytes / 4) as i32 },
+                    IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: None, off: (rel.bytes / 4) as i32 },
                     _ => unreachable!(),
                 };
                 new_op.insert(at, IrOp::Dag(op));
-            }
-            if carrier.is_none() {
-                new_op.insert(step_at, IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
             }
         } else {
             let mut cur = Offset::ZERO;
@@ -1450,26 +1588,38 @@ fn walk_loop(
                 }
             }
         }
+        for &at in &w.escapes {
+            let IrOp::Copy(d, _) = ops[at] else { unreachable!() };
+            new_op.insert(at, IrOp::Dag(crate::ir::DagOp::Get { dst: d, i }));
+        }
         let circ = match w.circ {
             Some((base, len)) => Some((base, words_of(ops, &defs, len, &mut pre, &mut fresh)?)),
             None => None,
         };
         pre.push(IrOp::Dag(crate::ir::DagOp::Init { i, addr: w.p, circ }));
-        let read_after = ops
-            .iter()
-            .enumerate()
-            .any(|(k, op)| (k < lo || k >= hi) && source_vregs(op).contains(&w.p));
-        if read_after {
-            post.push(IrOp::Dag(crate::ir::DagOp::Get { dst: w.p, i }));
-        }
+        // The pointer as the walk leaves it: read after the loop, or by
+        // the next run of the loop where a loop goes round this one.
+        // `remove_dead` drops it where nothing reads it.
+        post.push(IrOp::Dag(crate::ir::DagOp::Get { dst: w.p, i }));
         if circ.is_some() {
             post.push(IrOp::Dag(crate::ir::DagOp::End { i }));
         }
     }
     let dropped: HashSet<usize> = walks.iter().flat_map(|(w, _)| w.dropped.iter().copied()).collect();
     let mut out = Vec::with_capacity(ops.len() + pre.len() + post.len() + tail.len());
-    out.extend_from_slice(&ops[..h]);
+    // Set-up and clean-up stay outside a SIMD region around the loop:
+    // what the region holds runs on both elements, and spill code there is
+    // not allowed.
+    let pre_at = crate::simd::region_start(ops, h);
+    let post_after = e
+        + if ops.get(e + 1) == Some(&IrOp::Simd(false)) {
+            1 + ops[e + 2..].iter().take_while(|op| matches!(op, IrOp::GetTwin(..))).count()
+        } else {
+            0
+        };
+    out.extend_from_slice(&ops[..pre_at]);
     out.extend(pre);
+    out.extend_from_slice(&ops[pre_at..h]);
     out.push(ops[h].clone());
     let body_start = out.len();
     for k in lo..hi {
@@ -1518,9 +1668,31 @@ fn walk_loop(
         out.extend(rest);
         return Some(out);
     }
+    out.extend_from_slice(&ops[e + 1..=post_after]);
     out.extend(post);
-    out.extend_from_slice(&ops[e + 1..]);
+    out.extend_from_slice(&ops[post_after + 1..]);
     Some(out)
+}
+
+/// Which of a loop body's operations every iteration runs: not those in
+/// a loop inside, nor those a branch forward can jump past.  `None` where
+/// a branch leaves the body or goes back.
+fn every_iteration(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<bool>> {
+    let labels = label_positions(ops);
+    let mut top = vec![true; hi - lo];
+    for k in lo..hi {
+        let to = match &ops[k] {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => labels.get(end_label),
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => labels.get(l),
+            _ => None,
+        };
+        match to {
+            Some(&t) if t > k && t <= hi => top[k + 1 - lo..t - lo].iter_mut().for_each(|x| *x = false),
+            Some(_) => return None,
+            None => {}
+        }
+    }
+    Some(top)
 }
 
 fn defined_in_body(ops: &[IrOp], lo: usize, hi: usize, v: VReg) -> bool {
@@ -1558,6 +1730,372 @@ pub fn hoist_from_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
         out.extend((h + 1..ops.len()).filter(|i| !moved.contains(i)).map(|i| ops[i].clone()));
         Some(out)
     })
+}
+
+/// Whether `op` may write memory: a store, a call (but not
+/// `__builtin_circptr`, which computes), an `asm`, the stack moving.
+fn may_write_memory(op: &IrOp) -> bool {
+    match op {
+        IrOp::Call(_, name, _) => name != crate::lower::CIRCPTR,
+        IrOp::CallIndirect(..)
+        | IrOp::CallStruct { .. }
+        | IrOp::CallIndirectStruct { .. }
+        | IrOp::Store(..)
+        | IrOp::Store64(..)
+        | IrOp::StoreGlobal(..)
+        | IrOp::WriteGlobal64(..)
+        | IrOp::StackSave(_)
+        | IrOp::StackRestore(_)
+        | IrOp::StackAlloc(..)
+        | IrOp::AsmOut(..)
+        | IrOp::Dag(DagOp::Store { .. }) => true,
+        _ => false,
+    }
+}
+
+/// A read of a global the code before it already read or wrote, with
+/// no write to memory and no join in between, is that value again.  Only
+/// globals `plain` names: not volatile, one word.
+pub fn reuse_global_reads(ops: &[IrOp], plain: &dyn Fn(&str) -> bool) -> Vec<IrOp> {
+    let mut known: HashMap<String, VReg> = HashMap::new();
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            IrOp::ReadGlobal(d, name) if plain(name) => {
+                let d = *d;
+                let had = known.get(name).copied();
+                known.retain(|_, v| *v != d);
+                match had {
+                    Some(v) if v != d => {
+                        out.push(IrOp::Copy(d, v));
+                        known.insert(name.clone(), v);
+                    }
+                    _ => {
+                        out.push(op.clone());
+                        known.insert(name.clone(), d);
+                    }
+                }
+                continue;
+            }
+            IrOp::StoreGlobal(v, name) if plain(name) => {
+                known.insert(name.clone(), *v);
+                out.push(op.clone());
+                continue;
+            }
+            // A join, or anything that may write memory.
+            IrOp::Label(_)
+            | IrOp::Branch(_)
+            | IrOp::BranchCond(..)
+            | IrOp::HardwareLoop { .. }
+            | IrOp::HardwareLoopReg { .. }
+            | IrOp::Ret(_)
+            | IrOp::RetStruct { .. } => known.clear(),
+            op if may_write_memory(op) => known.clear(),
+            _ => {}
+        }
+        let ds = dest_vregs(op);
+        known.retain(|_, v| !ds.contains(v));
+        out.push(op.clone());
+    }
+    out
+}
+
+/// Keep a global a loop reads and writes in a register for the length
+/// of the loop: read before the DO, written back after it.  Only where
+/// nothing in the loop could reach it another way: no call, no write
+/// through a pointer, a `plain` global (not volatile, one word), and a
+/// loop whose end no branch but the DO's own lands on.
+pub fn promote_globals(ops: &[IrOp], plain: &dyn Fn(&str) -> bool) -> Vec<IrOp> {
+    each_hardware_loop(ops, &mut |ops, h, e, end| {
+        let (lo, hi) = (h + 1, e);
+        let jumped = ops.iter().any(|op| matches!(op, IrOp::Branch(l) | IrOp::BranchCond(_, l) if *l == end));
+        // A global's own name is the only way to it that a store by name
+        // takes.
+        let blocked = (lo..hi).any(|k| {
+            matches!(ops[k], IrOp::Ret(_) | IrOp::RetStruct { .. })
+                || (!matches!(ops[k], IrOp::StoreGlobal(..)) && may_write_memory(&ops[k]))
+        });
+        if jumped || blocked {
+            return None;
+        }
+        let mut names: Vec<String> = (lo..hi)
+            .filter_map(|k| match &ops[k] {
+                IrOp::ReadGlobal(_, n) | IrOp::StoreGlobal(_, n) if plain(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        let mut next = fresh_vreg(ops);
+        let reg: HashMap<String, VReg> = names
+            .iter()
+            .map(|n| {
+                next += 1;
+                (n.clone(), next - 1)
+            })
+            .collect();
+        let written: HashSet<&String> = (lo..hi)
+            .filter_map(|k| match &ops[k] {
+                IrOp::StoreGlobal(_, n) if reg.contains_key(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let start = crate::simd::region_start(ops, h);
+        let mut out = ops[..start].to_vec();
+        out.extend(names.iter().map(|n| IrOp::ReadGlobal(reg[n], n.clone())));
+        out.extend_from_slice(&ops[start..=h]);
+        for op in &ops[lo..hi] {
+            out.push(match op {
+                IrOp::ReadGlobal(d, n) if reg.contains_key(n) => IrOp::Copy(*d, reg[n]),
+                IrOp::StoreGlobal(v, n) if reg.contains_key(n) => IrOp::Copy(reg[n], *v),
+                op => op.clone(),
+            });
+        }
+        out.push(ops[e].clone());
+        // After the region the loop may sit in.
+        let after = e + 1 + if ops.get(e + 1) == Some(&IrOp::Simd(false)) {
+            1 + ops[e + 2..].iter().take_while(|op| matches!(op, IrOp::GetTwin(..))).count()
+        } else {
+            0
+        };
+        out.extend_from_slice(&ops[e + 1..after]);
+        out.extend(names.iter().filter(|n| written.contains(n)).map(|n| IrOp::StoreGlobal(reg[n], n.clone())));
+        out.extend_from_slice(&ops[after..]);
+        Some(out)
+    })
+}
+
+/// Set up an inner loop's DAG walks once, before the loop around it,
+/// where that set-up does not change from one time round to the next: an
+/// M register set to an invariant, and a ring's B and L, cleared once
+/// after the outer loop instead of after each run of the inner one.  I
+/// is still set each time.
+pub fn hoist_dag_setup(ops: &[IrOp]) -> Vec<IrOp> {
+    each_hardware_loop(ops, &mut |ops, h, e, _| {
+        let body = h + 1..e;
+        let defined_in: HashSet<VReg> = body.clone().flat_map(|k| dest_vregs(&ops[k])).collect();
+        let dag = |k: usize| if let IrOp::Dag(d) = &ops[k] { Some(d.clone()) } else { None };
+        let mut pre = Vec::new();
+        let mut post = Vec::new();
+        let mut replace: HashMap<usize, Option<IrOp>> = HashMap::new();
+        for k in body.clone() {
+            match dag(k) {
+                Some(DagOp::SetM { m, value }) if !defined_in.contains(&value) => {
+                    let others = body.clone().filter(|&j| matches!(dag(j), Some(DagOp::SetM { m: o, .. }) if o == m)).count();
+                    if others == 1 {
+                        pre.push(ops[k].clone());
+                        replace.insert(k, None);
+                    }
+                }
+                Some(DagOp::Init { i, addr, circ: Some((b, l)) }) if !defined_in.contains(&b) && !defined_in.contains(&l) => {
+                    let inits: Vec<usize> = body.clone().filter(|&j| matches!(dag(j), Some(DagOp::Init { i: o, .. }) if o == i)).collect();
+                    let ends: Vec<usize> = body.clone().filter(|&j| matches!(dag(j), Some(DagOp::End { i: o }) if o == i)).collect();
+                    if inits.len() == 1 && ends.len() == 1 && ends[0] > k {
+                        pre.push(IrOp::Dag(DagOp::Init { i, addr: b, circ: Some((b, l)) }));
+                        replace.insert(k, Some(IrOp::Dag(DagOp::Init { i, addr, circ: None })));
+                        replace.insert(ends[0], None);
+                        post.push(IrOp::Dag(DagOp::End { i }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if pre.is_empty() {
+            return None;
+        }
+        let mut out = ops[..h].to_vec();
+        out.extend(pre);
+        out.push(ops[h].clone());
+        for k in body {
+            match replace.remove(&k) {
+                Some(Some(op)) => out.push(op),
+                Some(None) => {}
+                None => out.push(ops[k].clone()),
+            }
+        }
+        out.push(ops[e].clone());
+        out.extend(post);
+        out.extend_from_slice(&ops[e + 1..]);
+        Some(out)
+    })
+}
+
+/// Take an invariant test out of a loop with a loop inside: the test goes
+/// before it, choosing between two copies of the loop, one where the
+/// branch is always taken and one where it never is.  At most three tests
+/// a function, as each doubles the loop.
+pub fn unswitch(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut ops = ops.to_vec();
+    for _ in 0..3 {
+        match unswitch_once(&ops) {
+            Some(mut new) => {
+                // Dropping code can leave a jump to the next instruction.
+                loop {
+                    let next = drop_unreachable(&new);
+                    if next.len() == new.len() {
+                        break;
+                    }
+                    new = next;
+                }
+                ops = new;
+            }
+            None => break,
+        }
+    }
+    ops
+}
+
+/// Drop what no path reaches: what follows a jump or a return, up to a
+/// label something else jumps to or ends a loop at.
+fn drop_unreachable(ops: &[IrOp]) -> Vec<IrOp> {
+    let refs = |op: &IrOp| -> Option<Label> {
+        match op {
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+            _ => None,
+        }
+    };
+    let mut out: Vec<IrOp> = Vec::with_capacity(ops.len());
+    let mut i = 0;
+    while i < ops.len() {
+        // A jump to where it would fall through anyway.
+        if let IrOp::Branch(l) = ops[i] {
+            let next = ops[i + 1..].iter().find(|op| !matches!(op, IrOp::Label(_)));
+            let through = ops[i + 1..].iter().take_while(|op| matches!(op, IrOp::Label(_))).any(|op| *op == IrOp::Label(l));
+            if through || (next.is_none() && ops[i + 1..].contains(&IrOp::Label(l))) {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(ops[i].clone());
+        if !matches!(ops[i], IrOp::Branch(_) | IrOp::Ret(_)) {
+            i += 1;
+            continue;
+        }
+        // The dead run ends at a label jumped to from outside it.
+        let start = i + 1;
+        let mut end = start;
+        while end < ops.len() {
+            if let IrOp::Label(l) = ops[end] {
+                let from_outside = ops.iter().enumerate().any(|(k, op)| !(start..end).contains(&k) && refs(op) == Some(l));
+                if from_outside {
+                    break;
+                }
+            }
+            end += 1;
+        }
+        i = end;
+    }
+    out
+}
+
+fn unswitch_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
+    let labels = label_positions(ops);
+    let live = flags_live_out(ops);
+    let is_loop = |op: &IrOp| matches!(op, IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. });
+    for (h, op) in ops.iter().enumerate() {
+        let (IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }) = op else { continue };
+        let Some(&e) = labels.get(end_label) else { continue };
+        if e <= h || !(h + 1..e).any(|k| is_loop(&ops[k])) || e - h > 400 || (h > 0 && live[h - 1]) {
+            continue;
+        }
+        let defined_in: HashSet<VReg> = (h + 1..e).flat_map(|k| dest_vregs(&ops[k])).collect();
+        for b in h + 2..e {
+            let IrOp::BranchCond(_, t) = ops[b] else { continue };
+            let test = &ops[b - 1];
+            if !matches!(test, IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..))
+                || source_vregs(test).iter().any(|v| defined_in.contains(v))
+                || live[b]
+                || !labels.get(&t).is_some_and(|&p| p > b && p <= e)
+            {
+                continue;
+            }
+            // Where the branch is taken, what it jumps over goes, up to a
+            // label something else jumps to; no loop may start there.
+            let stop = labels[&t];
+            let jumped: HashSet<Label> = ops
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| k != b)
+                .filter_map(|(_, op)| match op {
+                    IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
+                    _ => None,
+                })
+                .collect();
+            let Some(first_kept) = (b + 1..=stop).find(|&k| matches!(ops[k], IrOp::Label(l) if l == t || jumped.contains(&l)))
+            else {
+                continue;
+            };
+            let skipped = b + 1..first_kept;
+            if skipped.clone().any(|k| is_loop(&ops[k])) {
+                let ends: Vec<usize> = skipped
+                    .clone()
+                    .filter_map(|k| match &ops[k] {
+                        IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => labels.get(end_label).copied(),
+                        _ => None,
+                    })
+                    .collect();
+                if ends.iter().any(|&x| x >= first_kept) {
+                    continue;
+                }
+            }
+            // Fresh names for the copy's labels.
+            let mut next = ops
+                .iter()
+                .filter_map(|op| match op {
+                    IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
+                    IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+                    _ => None,
+                })
+                .max()
+                .map_or(0, |l| l + 1);
+            let mut rename: HashMap<Label, Label> = HashMap::new();
+            for op in &ops[h..=e] {
+                if let IrOp::Label(l) = *op {
+                    rename.insert(l, next);
+                    next += 1;
+                }
+            }
+            let (taken, join) = (next, next + 1);
+            let renamed = |op: &IrOp| -> IrOp {
+                let r = |l: &Label| rename.get(l).copied().unwrap_or(*l);
+                match op {
+                    IrOp::Label(l) => IrOp::Label(r(l)),
+                    IrOp::Branch(l) => IrOp::Branch(r(l)),
+                    IrOp::BranchCond(c, l) => IrOp::BranchCond(*c, r(l)),
+                    IrOp::HardwareLoop { count, end_label } => IrOp::HardwareLoop { count: *count, end_label: r(end_label) },
+                    IrOp::HardwareLoopReg { count, end_label } => IrOp::HardwareLoopReg { count: *count, end_label: r(end_label) },
+                    other => other.clone(),
+                }
+            };
+            let mut out = ops[..h].to_vec();
+            out.push(test.clone());
+            out.push(IrOp::BranchCond(match ops[b] { IrOp::BranchCond(c, _) => c, _ => unreachable!() }, taken));
+            out.extend((h..=e).filter(|&k| k != b - 1 && k != b).map(|k| ops[k].clone()));
+            out.push(IrOp::Branch(join));
+            out.push(IrOp::Label(taken));
+            for (k, op) in ops.iter().enumerate().take(e + 1).skip(h) {
+                if k == b - 1 || skipped.contains(&k) {
+                    continue;
+                }
+                if k == b {
+                    // Not a jump to the very next instruction.
+                    if first_kept != stop {
+                        out.push(renamed(&IrOp::Branch(t)));
+                    }
+                } else {
+                    out.push(renamed(op));
+                }
+            }
+            out.push(IrOp::Label(join));
+            out.extend_from_slice(&ops[e + 1..]);
+            return Some(out);
+        }
+    }
+    None
 }
 
 /// Order the straight bodies of hardware loops so that a float result is
@@ -1685,7 +2223,7 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
 /// A body with no branch, no call and nothing isel makes a call of:
 /// control goes through it top to bottom, and no other code runs while
 /// it does.
-fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
+pub(crate) fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
     (lo..hi).all(|i| match &ops[i] {
         IrOp::Branch(_)
         | IrOp::BranchCond(..)
@@ -1705,7 +2243,7 @@ fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
 
 /// The hardware loops of `ops`, each once, as `f` rewrites them: `f`
 /// gets the loop op's index, its end label's and the label.
-fn each_hardware_loop(
+pub(crate) fn each_hardware_loop(
     ops: &[IrOp],
     f: &mut dyn FnMut(&[IrOp], usize, usize, Label) -> Option<Vec<IrOp>>,
 ) -> Vec<IrOp> {
@@ -1742,9 +2280,19 @@ pub fn index_walks(ops: &[IrOp]) -> Vec<IrOp> {
 
 fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
     let (lo, hi) = (h + 1, e);
-    if !straight_body(ops, lo, hi) || (h > 0 && flags_live_out(ops)[h - 1]) {
+    if h > 0 && flags_live_out(ops)[h - 1] {
         return None;
     }
+    // A loop with a loop inside: its counter and the addresses it indexes
+    // are where every iteration runs them.  SELCC_NO=outer_walks: not
+    // there.
+    let top = if straight_body(ops, lo, hi) {
+        vec![true; hi - lo]
+    } else if crate::switches::off("outer_walks") {
+        return None;
+    } else {
+        every_iteration(ops, lo, hi)?
+    };
     let defs = def_counts(ops);
     let body_defs = |v: VReg| (lo..hi).filter(|&i| dest_vregs(&ops[i]).contains(&v)).count();
     let defined_in: HashSet<VReg> = (lo..hi).flat_map(|i| dest_vregs(&ops[i])).collect();
@@ -1762,10 +2310,10 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
     let mut ivs: HashMap<VReg, (i64, usize)> = HashMap::new();
     for i in lo..hi {
         let IrOp::Copy(k, t) = ops[i] else { continue };
-        if body_defs(k) != 1 || k == 0 {
+        if body_defs(k) != 1 || k == 0 || !top[i - lo] {
             continue;
         }
-        let Some(td) = (lo..i).rev().find(|&j| dest_vregs(&ops[j]).contains(&t)) else { continue };
+        let Some(td) = (lo..i).rev().find(|&j| dest_vregs(&ops[j]).contains(&t)).filter(|&td| top[td - lo]) else { continue };
         let step = match ops[td] {
             IrOp::Add(_, x, c) if root(x, td).0 == k => constant(ops, &defs, c),
             IrOp::Add(_, c, x) if root(x, td).0 == k => constant(ops, &defs, c),
@@ -1780,14 +2328,18 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
     let mut groups: Vec<((VReg, VReg, i64), Vec<usize>)> = Vec::new();
     for j in lo..hi {
         let IrOp::Add(a, x, y) = ops[j] else { continue };
-        if defs.get(&a) != Some(&1) {
+        if defs.get(&a) != Some(&1) || !top[j - lo] {
             continue;
         }
         for (base, t) in [(x, y), (y, x)] {
-            if base == 0 || defined_in.contains(&base) || !defined_in.contains(&t) {
+            // Vreg 0 here is the first parameter: only a load's or a
+            // store's base 0 means the frame.
+            if defined_in.contains(&base) || !defined_in.contains(&t) {
                 continue;
             }
-            let Some(td) = (lo..j).rev().find(|&i| dest_vregs(&ops[i]).contains(&t)) else { continue };
+            let Some(td) = (lo..j).rev().find(|&i| dest_vregs(&ops[i]).contains(&t)).filter(|&td| top[td - lo]) else {
+                continue;
+            };
             let (kv, factor) = match ops[td] {
                 IrOp::Shl(_, kv, s) => match constant(ops, &defs, s) {
                     Some(s @ 0..=4) => (kv, 1i64 << s),
@@ -1900,6 +2452,155 @@ mod tests {
         let mut entered = ops.clone();
         entered.insert(9, IrOp::Branch(3));
         assert!(find_loops(&entered).is_empty());
+    }
+
+    /// A constant bound set in the loop's own test, as it stands when
+    /// nothing hoisted it, is set again before the count reads it.
+    #[test]
+    fn a_bound_set_in_the_test_reaches_the_count() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(3),
+            IrOp::Copy(6, 1),
+            IrOp::LoadImm(4, 5),
+            IrOp::Cmp(6, 4),
+            IrOp::BranchCond(Cond::Ge, 5),
+            IrOp::StoreGlobal(1, "g".into()),
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(7, 1, 2),
+            IrOp::Copy(1, 7),
+            IrOp::Branch(3),
+            IrOp::Label(5),
+            IrOp::Ret(None),
+        ];
+        let out = counted_loops(&ops);
+        let h = out.iter().position(|op| matches!(op, IrOp::HardwareLoopReg { .. })).expect("a hardware loop");
+        for (i, op) in out[..h].iter().enumerate() {
+            for v in source_vregs(op) {
+                assert!(out[..i].iter().any(|d| dest_vregs(d).contains(&v)), "{v} read before set: {out:?}");
+            }
+        }
+    }
+
+    /// A test of values the loop does not change, around a loop inside
+    /// it, goes before the loop: one copy of the loop runs the inner loop
+    /// every time, the other never, and neither tests.
+    #[test]
+    fn an_invariant_test_leaves_the_loop() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::HardwareLoop { count: 3, end_label: 8 },
+            IrOp::UCmp(1, 2),
+            IrOp::BranchCond(Cond::Ge, 5),
+            IrOp::HardwareLoop { count: 2, end_label: 9 },
+            IrOp::StoreGlobal(1, "g".into()),
+            IrOp::Label(9),
+            IrOp::Label(5),
+            IrOp::StoreGlobal(2, "h".into()),
+            IrOp::Label(8),
+            IrOp::Ret(None),
+        ];
+        let out = unswitch(&ops);
+        let first = out.iter().position(|op| matches!(op, IrOp::HardwareLoop { count: 3, .. })).unwrap();
+        assert_eq!(out[first - 2], IrOp::UCmp(1, 2), "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 3, .. })).count(), 2, "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 2, .. })).count(), 1, "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::BranchCond(..))).count(), 1, "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::StoreGlobal(_, n) if n == "h")).count(), 2, "{out:?}");
+    }
+
+    /// What follows a jump up to a label something jumps to goes, and so
+    /// does a jump to the next instruction.
+    #[test]
+    fn unreachable_code_goes() {
+        let ops = vec![
+            IrOp::Branch(5),
+            IrOp::StoreGlobal(1, "g".into()),
+            IrOp::Label(4),
+            IrOp::StoreGlobal(1, "h".into()),
+            IrOp::Label(5),
+            IrOp::Ret(None),
+        ];
+        let once = drop_unreachable(&ops);
+        assert_eq!(drop_unreachable(&once), vec![IrOp::Label(5), IrOp::Ret(None)]);
+    }
+
+    /// A second read of a global is the first one's value, and a read
+    /// after a write is the value written; a write through a pointer, a
+    /// label and a global that is not plain each stop that.
+    #[test]
+    fn global_reads_reused() {
+        let plain = |n: &str| n == "g";
+        let ops = vec![
+            IrOp::ReadGlobal(1, "g".into()),
+            IrOp::ReadGlobal(2, "g".into()),
+            IrOp::ReadGlobal(3, "v".into()),
+            IrOp::ReadGlobal(4, "v".into()),
+            IrOp::StoreGlobal(5, "g".into()),
+            IrOp::ReadGlobal(6, "g".into()),
+            IrOp::Store(7, 8, 0),
+            IrOp::ReadGlobal(9, "g".into()),
+            IrOp::Label(3),
+            IrOp::ReadGlobal(10, "g".into()),
+            IrOp::Ret(None),
+        ];
+        let out = reuse_global_reads(&ops, &plain);
+        assert_eq!(out[1], IrOp::Copy(2, 1));
+        assert_eq!(out[3], IrOp::ReadGlobal(4, "v".into()));
+        assert_eq!(out[5], IrOp::Copy(6, 5));
+        assert_eq!(out[7], IrOp::ReadGlobal(9, "g".into()));
+        assert_eq!(out[9], IrOp::ReadGlobal(10, "g".into()));
+    }
+
+    /// A global a loop reads and writes lives in a register for the loop,
+    /// read before it and written after; a store through a pointer in the
+    /// loop keeps it in memory.
+    #[test]
+    fn a_loop_keeps_a_global_in_a_register() {
+        let plain = |_: &str| true;
+        let ops = vec![
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::ReadGlobal(1, "g".into()),
+            IrOp::Add(2, 1, 1),
+            IrOp::StoreGlobal(2, "g".into()),
+            IrOp::Label(9),
+            IrOp::Ret(None),
+        ];
+        let out = promote_globals(&ops, &plain);
+        assert!(matches!(out[0], IrOp::ReadGlobal(_, _)), "{out:?}");
+        assert!(!out[1..5].iter().any(|op| matches!(op, IrOp::ReadGlobal(..) | IrOp::StoreGlobal(..))), "{out:?}");
+        assert!(matches!(out[6], IrOp::StoreGlobal(_, _)), "{out:?}");
+        let mut stored = ops.clone();
+        stored.insert(3, IrOp::Store(2, 7, 0));
+        assert_eq!(promote_globals(&stored, &plain), stored);
+    }
+
+    /// An inner walk's M and its ring's B and L are set once before the
+    /// loop around it, and L cleared once after; its I is still set each
+    /// time round.
+    #[test]
+    fn inner_walk_set_up_once() {
+        let ops = vec![
+            IrOp::LoadImm(1, 2),
+            IrOp::HardwareLoop { count: 3, end_label: 8 },
+            IrOp::Dag(DagOp::SetM { m: 0, value: 1 }),
+            IrOp::Dag(DagOp::Init { i: 0, addr: 4, circ: Some((5, 6)) }),
+            IrOp::HardwareLoop { count: 2, end_label: 9 },
+            IrOp::Dag(DagOp::Load { dst: 7, i: 0, m: Some(0), off: 0 }),
+            IrOp::Label(9),
+            IrOp::Dag(DagOp::End { i: 0 }),
+            IrOp::StoreGlobal(7, "g".into()),
+            IrOp::Label(8),
+            IrOp::Ret(None),
+        ];
+        let out = hoist_dag_setup(&ops);
+        let outer = out.iter().position(|op| matches!(op, IrOp::HardwareLoop { count: 3, .. })).unwrap();
+        let end = out.iter().position(|op| *op == IrOp::Label(8)).unwrap();
+        assert!(out[..outer].contains(&IrOp::Dag(DagOp::SetM { m: 0, value: 1 })), "{out:?}");
+        assert!(out[..outer].contains(&IrOp::Dag(DagOp::Init { i: 0, addr: 5, circ: Some((5, 6)) })), "{out:?}");
+        assert!(out[outer..end].contains(&IrOp::Dag(DagOp::Init { i: 0, addr: 4, circ: None })), "{out:?}");
+        assert_eq!(out[end + 1], IrOp::Dag(DagOp::End { i: 0 }), "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::Dag(DagOp::End { .. }))).count(), 1, "{out:?}");
     }
 
     /// A counter the hardware loop took over is read before the loop, for

@@ -63,9 +63,15 @@ enum Slot {
     /// Not a data register: an I or M register, or R2's fixed encoding
     /// handled as a physical register all the same.
     Other,
+    /// The S register paired with a vreg's: it reads the vreg's
+    /// assignment, so it keeps the vreg live.
+    Twin(u32),
 }
 
 fn classify(v: u32) -> Slot {
+    if (target::TWIN_TAG..target::TWIN_TAG + 0x1000_0000).contains(&v) {
+        return Slot::Twin(v - target::TWIN_TAG);
+    }
     if (0xC000_0000..0xC000_0010).contains(&v) {
         return Slot::Phys((v & 0xF) as u8);
     }
@@ -93,6 +99,8 @@ fn resolve(v: u32, map: &dyn Fn(u32) -> u8) -> u32 {
         Slot::Virt(x) => map(x) as u32,
         Slot::Phys(p) => p as u32,
         Slot::Other => v & !target::UREG_FIXED_TAG,
+        // S0-S15 are universal registers 0x50-0x5F.
+        Slot::Twin(x) => 0x50 | map(x) as u32,
     }
 }
 
@@ -683,6 +691,11 @@ fn effects(instrs: &[MachInstr]) -> Vec<Effect> {
                 Role::UseDef => (true, true),
             };
             match classify(v) {
+                Slot::Twin(x) => {
+                    if !e.vuses.contains(&x) {
+                        e.vuses.push(x);
+                    }
+                }
                 Slot::Virt(x) => {
                     if is_use && !e.vuses.contains(&x) {
                         e.vuses.push(x);
@@ -751,7 +764,7 @@ fn copy_of(instr: &Instruction) -> Option<(Slot, Slot)> {
     };
     let (d, s) = (classify(d), classify(s));
     match (d, s) {
-        (Slot::Other, _) | (_, Slot::Other) => None,
+        (Slot::Other, _) | (_, Slot::Other) | (Slot::Twin(_), _) | (_, Slot::Twin(_)) => None,
         _ => Some((d, s)),
     }
 }
@@ -886,6 +899,22 @@ struct Graph {
     hints: Vec<Vec<Slot>>,
 }
 
+/// The vregs a multifunction instruction would need in a register group,
+/// with the group: 0 for R0-R3, 1 for R4-R7, 2 for R8-R11, 3 for R12-R15.
+fn multifunction_operands(instr: &Instruction) -> Vec<(u32, usize)> {
+    let Instruction::Compute { compute, cond } = *instr else { return Vec::new() };
+    if cond != target::COND_TRUE {
+        return Vec::new();
+    }
+    match compute {
+        ComputeOp::Mul(MulOp::FMul { rx, ry, .. }) if rx != ry => vec![(rx, 0), (ry, 1)],
+        ComputeOp::Falu(FaluOp::Add { rx, ry, .. } | FaluOp::Sub { rx, ry, .. }) if rx != ry => {
+            vec![(rx, 2), (ry, 3)]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// One round: colour what can be coloured.  `Err` carries the vregs to
 /// spill.
 fn colour(
@@ -980,6 +1009,25 @@ fn colour(
     };
     let depth = loop_depth(instrs, label_at);
     let mut cost = vec![0f64; nv];
+    // A multiply and a float add or subtract share an instruction only
+    // with their operands in the multifunction groups: R0-R3 and R4-R7
+    // for the multiply, R8-R11 and R12-R15 for the ALU (Programming
+    // Reference, Multifunction Computations).  Each such operand votes
+    // for its group, weighted like its cost.
+    let mut votes = vec![[0f64; 4]; nv];
+    // SELCC_NO=groups: no votes.
+    let steer = !crate::switches::off("groups");
+    for (i, mi) in instrs.iter().enumerate() {
+        if mi.is_asm() || !steer {
+            continue;
+        }
+        let w = 10f64.powi(depth[i].min(6) as i32);
+        for (v, group) in multifunction_operands(&mi.instr) {
+            if let Some(&x) = ids.get(&v) {
+                votes[x][group] += w;
+            }
+        }
+    }
     for (i, e) in eff.iter().enumerate() {
         let w = 10f64.powi(depth[i].min(6) as i32);
         for v in e.vuses.iter().chain(&e.vdefs) {
@@ -1118,6 +1166,22 @@ fn colour(
             }
         }
     }
+    // Each node's multifunction group, if any, and the weight behind it.
+    let preferred: Vec<Option<(u8, f64)>> = (0..nv)
+        .map(|v| {
+            let mut acc = [0f64; 4];
+            for &m in &members[v] {
+                for (a, b) in acc.iter_mut().zip(votes[m]) {
+                    *a += b;
+                }
+            }
+            acc.iter()
+                .enumerate()
+                .filter(|&(_, &w)| w > 0.0)
+                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(k, &w)| (k as u8, w))
+        })
+        .collect();
     let mut colour: Vec<Option<u8>> = vec![None; nv];
     let mut spills = Vec::new();
     while let Some(v) = stack.pop() {
@@ -1131,9 +1195,25 @@ fn colour(
         let hinted = g.hints[v].iter().find_map(|h| match *h {
             Slot::Virt(o) => colour[rep[ids[&o]]].filter(|&c| free(c)),
             Slot::Phys(p) => Some(p).filter(|&c| ALLOCATABLE.contains(&c) && free(c)),
-            Slot::Other => None,
+            Slot::Other | Slot::Twin(_) => None,
         });
-        let pick = hinted.or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
+        let group = preferred[v].map(|(k, _)| k);
+        let in_group = group.and_then(|k| ALLOCATABLE.iter().copied().find(|&r| r / 4 == k && free(r)));
+        // A vreg with no group of its own keeps out of the groups its
+        // uncoloured neighbours want.
+        let wanted = |k: u8| -> f64 {
+            g.adj[v].iter().filter(|&x| colour[x].is_none()).map(|x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
+        };
+        let aside = if group.is_none() {
+            ALLOCATABLE
+                .iter()
+                .copied()
+                .filter(|&r| free(r))
+                .min_by(|&a, &b| wanted(a / 4).partial_cmp(&wanted(b / 4)).unwrap_or(std::cmp::Ordering::Equal))
+        } else {
+            None
+        };
+        let pick = hinted.or(in_group).or(aside).or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
         let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
         match pick {
             Some(c) => colour[v] = Some(c),
@@ -1298,8 +1378,10 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
                     return true;
                 }
             }
-            // A counted loop tests its counter, not the flags.
+            // A counted loop tests its counter, not the flags; a bit set
+            // or cleared in MODE1 reads none.
             Instruction::DoLoop { .. } | Instruction::Rframe => {}
+            Instruction::BitOp { op: 0 | 1, sreg: 0x02, .. } => {}
             // Nothing after a return reads this function's flags.
             ref r if is_return(r) => return false,
             _ => return true,
@@ -1313,9 +1395,31 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
 pub fn allocate(
     instrs: &[MachInstr],
     num_params: u32,
-    _reserves_r1: bool,
+    reserves_r1: bool,
     label_positions: &[(u32, usize)],
 ) -> (Vec<MachInstr>, u32, Vec<usize>) {
+    try_allocate(instrs, num_params, reserves_r1, label_positions)
+        .expect("regalloc: a SIMD pair would have to be spilled")
+}
+
+/// `allocate`, or `None` where a vreg a SIMD pair lives in would have to be
+/// spilled: its S register goes with its R register, and a spill keeps
+/// only the R register's half.
+pub fn try_allocate(
+    instrs: &[MachInstr],
+    num_params: u32,
+    _reserves_r1: bool,
+    label_positions: &[(u32, usize)],
+) -> Option<(Vec<MachInstr>, u32, Vec<usize>)> {
+    let paired: BTreeSet<u32> = instrs
+        .iter()
+        .filter(|mi| !mi.is_asm())
+        .flat_map(|mi| fields(&mi.instr))
+        .filter_map(|(v, _)| match classify(v) {
+            Slot::Twin(x) => Some(x),
+            _ => None,
+        })
+        .collect();
     // The parameters arrive in the argument registers; copy each one the
     // body reads into its vreg on entry, so the vreg can live anywhere.
     let used: BTreeSet<u32> = instrs
@@ -1323,7 +1427,7 @@ pub fn allocate(
         .filter(|mi| !mi.is_asm())
         .flat_map(|mi| fields(&mi.instr))
         .filter_map(|(v, _)| match classify(v) {
-            Slot::Virt(x) => Some(x),
+            Slot::Virt(x) | Slot::Twin(x) => Some(x),
             _ => None,
         })
         .collect();
@@ -1357,7 +1461,7 @@ pub fn allocate(
             *v += 1;
         }
     };
-    let mut unspillable: BTreeSet<u32> = BTreeSet::new();
+    let mut unspillable: BTreeSet<u32> = paired.clone();
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
     let map = loop {
         let mut label_at = label_of(&index);
@@ -1372,6 +1476,9 @@ pub fn allocate(
             Err(vs) => {
                 let mut new_spills = BTreeMap::new();
                 for v in vs {
+                    if paired.contains(&v) {
+                        return None;
+                    }
                     if unspillable.contains(&v) {
                         panic!("regalloc: cannot colour vreg {v}, which is itself a spill temporary");
                     }
@@ -1397,19 +1504,25 @@ pub fn allocate(
     // except the last instruction of a hardware loop, which the DO names:
     // without it the loop would end on whatever came before.
     let label_at = label_of(&index);
-    let loop_last: BTreeSet<usize> = stream
+    // Each loop's last instruction, and its DO.
+    let loop_last: BTreeMap<usize, usize> = stream
         .iter()
-        .filter_map(|mi| match mi.instr {
-            Instruction::DoLoop { end_pc, .. } => label_at.get(&end_pc).map(|&e| e.saturating_sub(1)),
-            Instruction::DoUntil { addr, .. } => label_at.get(&addr).map(|&e| e.saturating_sub(1)),
+        .enumerate()
+        .filter_map(|(d, mi)| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => label_at.get(&end_pc).map(|&e| (e.saturating_sub(1), d)),
+            Instruction::DoUntil { addr, .. } => label_at.get(&addr).map(|&e| (e.saturating_sub(1), d)),
             _ => None,
         })
         .collect();
+    let mut do_at: BTreeMap<usize, usize> = BTreeMap::new();
     let phys_of = |v: u32| -> u8 { *map.get(&v).expect("every vreg has a colour") };
     let mut out = Vec::with_capacity(stream.len());
     let mut moved = Vec::with_capacity(stream.len());
     for (i, mi) in stream.iter().enumerate() {
         moved.push(out.len());
+        if matches!(mi.instr, Instruction::DoLoop { .. } | Instruction::DoUntil { .. }) {
+            do_at.insert(i, out.len());
+        }
         if mi.is_asm() {
             out.push(mi.clone());
             continue;
@@ -1429,7 +1542,17 @@ pub fn allocate(
             } => rn == rx && cond == target::COND_TRUE && !flags_read_after(&stream, i),
             _ => false,
         };
-        if self_move && mi.reloc.is_none() && !loop_last.contains(&i) {
+        // The loop may end on the instruction before, unless there is
+        // none in the body or it transfers control.
+        let ends_loop = loop_last.get(&i).is_some_and(|d| {
+            let first = do_at.get(d).map_or(out.len(), |&o| o + 1);
+            out.len() <= first
+                || matches!(
+                    out.last().map(|m: &MachInstr| m.instr),
+                    Some(Instruction::Branch { .. } | Instruction::IndirectBranch { .. } | Instruction::CJump { .. })
+                )
+        });
+        if self_move && mi.reloc.is_none() && !ends_loop {
             continue;
         }
         out.push(MachInstr {
@@ -1441,7 +1564,7 @@ pub fn allocate(
         .iter()
         .map(|&x| moved.get(x).copied().unwrap_or(out.len()))
         .collect();
-    (out, slots.len() as u32, index)
+    Some((out, slots.len() as u32, index))
 }
 
 #[cfg(test)]

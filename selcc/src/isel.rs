@@ -115,6 +115,39 @@ pub fn select_with_name(
 
             IrOp::Dag(d) => select_dag(&mut instrs, d),
 
+            // A mode change takes effect an instruction late
+            // (Programming Reference, Alternate Data Registers).
+            IrOp::Simd(on) => {
+                instrs.push(MachInstr {
+                    instr: Instruction::BitOp {
+                        op: if *on { 0 } else { 1 },
+                        sreg: 0x02,
+                        data: target::MODE1_PEYEN,
+                    },
+                    reloc: None,
+                });
+                instrs.push(MachInstr {
+                    instr: Instruction::Nop,
+                    reloc: None,
+                });
+            }
+
+            IrOp::SetTwin(a, b) => instrs.push(MachInstr {
+                instr: Instruction::URegMove {
+                    dest: target::TWIN_TAG | *a,
+                    src: *b,
+                },
+                reloc: None,
+            }),
+
+            IrOp::GetTwin(b, a) => instrs.push(MachInstr {
+                instr: Instruction::URegMove {
+                    dest: *b,
+                    src: target::TWIN_TAG | *a,
+                },
+                reloc: None,
+            }),
+
             // Passing x through the ALU sets AZ as comparing it with zero
             // does (Programming Reference, table 3-2).
             IrOp::Test(v) => {
@@ -2587,6 +2620,10 @@ pub fn select_with_name(
                 }
             }
 
+            // SELCC_NO=extract_byte: the mask-and-shift sequence.
+            IrOp::ExtractByte64(dst, src, byte_index) if !crate::switches::off("extract_byte") => {
+                emit_extract_byte_field(&mut instrs, *dst, *src, *byte_index, shift64_scratch_base);
+            }
             IrOp::ExtractByte64(dst, src, byte_index) => {
                 emit_extract_byte_64(&mut instrs, *dst, *src, *byte_index, shift64_scratch_base);
             }
@@ -3199,6 +3236,48 @@ fn emit_inline_mul_64(
     if dst_hi != r1 {
         instrs.push(MachInstr::compute_pass(dst_hi, r1));
     }
+}
+
+/// Byte `index` (0-7) of the 64-bit `src` as a field extract: the word
+/// is the high one where bit 2 of the index is set (`BTST` sets SZ where
+/// it is clear), the field starts at `(index & 3) * 8` and is 8 bits long
+/// (`FEXT Rx BY Ry` takes the position from bits 5-0 of Ry and the
+/// length from bits 11-6, Programming Reference, Shifter Operations).
+fn emit_extract_byte_field(instrs: &mut Vec<MachInstr>, dst: u32, src: u32, index: u32, scratch_base: u32) {
+    let (word, field) = (scratch_base, scratch_base + 1);
+    let shift = |shift_type, sub_op, imm, rn, rx, data_hi, cond| MachInstr {
+        instr: Instruction::ImmShift {
+            shift_type,
+            sub_op,
+            imm,
+            rn,
+            rx,
+            data_hi,
+            cond,
+        },
+        reloc: None,
+    };
+    instrs.push(MachInstr::compute_pass(word, src));
+    // BTST index BY 2.
+    instrs.push(shift(3, 3, 2, index, index, 0, target::COND_TRUE));
+    instrs.push(MachInstr {
+        instr: Instruction::Compute {
+            cond: target::COND_NOT_SZ,
+            compute: ComputeOp::Alu(AluOp::Pass { rn: word, rx: src + 1 }),
+        },
+        reloc: None,
+    });
+    // field = FDEP index BY 3:2, the byte's position; then BSET field BY
+    // 9, a length of 8.
+    instrs.push(shift(1, 0x1, 3 | (2 << 6), field, index, 0, target::COND_TRUE));
+    instrs.push(shift(3, 0, 9, field, field, 0, target::COND_TRUE));
+    instrs.push(MachInstr {
+        instr: Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Shift(ShiftOp::Fext { rn: dst, rx: word, ry: field }),
+        },
+        reloc: None,
+    });
 }
 
 fn emit_extract_byte_64(
@@ -4317,6 +4396,11 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                 bump(*c);
             }
             IrOp::Test(v) => bump(*v),
+            IrOp::Simd(_) => {}
+            IrOp::SetTwin(a, b) | IrOp::GetTwin(a, b) => {
+                bump(*a);
+                bump(*b);
+            }
             IrOp::CondArith { dst, a, b, .. } => {
                 bump(*dst);
                 bump(*a);
@@ -5059,27 +5143,28 @@ fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
     use crate::ir::DagOp;
     let fixed = |group: u32, n: u8| target::UREG_FIXED_TAG | group | n as u32;
     let plain = |instr| MachInstr { instr, reloc: None };
+    // DAG2's registers, I8-I15 and M8-M15, address over the PM bus.
     let access = |write: bool, dreg: u32, i: u8, m: Option<u8>, off: i32| match m {
         Some(m) => Instruction::UregDagMove {
-            pm: false,
+            pm: i >= 8,
             write,
             ureg: dreg,
-            i_reg: i,
-            m_reg: m,
+            i_reg: i & 7,
+            m_reg: m & 7,
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
         },
         None if (-32..=31).contains(&off) => Instruction::ComputeLoadStore {
             compute: None,
-            access: MemAccess { pm: false, write, i_reg: i },
+            access: MemAccess { pm: i >= 8, write, i_reg: i & 7 },
             dreg,
             offset: off as i8,
             cond: target::COND_TRUE,
         },
         None => Instruction::UregMemAccess {
-            pm: false,
-            i_reg: i,
+            pm: i >= 8,
+            i_reg: i & 7,
             write,
             lw: false,
             ureg: dreg,
@@ -5101,10 +5186,10 @@ fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
         DagOp::Load { dst, i, m, off } => instrs.push(plain(access(false, dst, i, m, off))),
         DagOp::Store { src, i, m, off } => instrs.push(plain(access(true, src, i, m, off))),
         DagOp::Modify { i, m: Some(m), .. } => instrs.push(plain(Instruction::DagModify {
-            pm: false,
-            i_reg: i,
-            dst: i,
-            m_reg: m,
+            pm: i >= 8,
+            i_reg: i & 7,
+            dst: i & 7,
+            m_reg: m & 7,
             width: selinstr::encode::MemWidth::Nw,
             cond: target::COND_TRUE,
             compute: None,

@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-3.0
+// swp.rs --- Modulo scheduling of hardware loop bodies
+// Copyright (c) 2026 Jakob Kastelic
+
+//! A hardware loop whose body is one chain of load, multiply, add runs no
+//! faster than that chain, one iteration after another.  `pipeline`
+//! overlaps them: iteration i+1's loads start while iteration i multiplies
+//! (modulo scheduling).  Every `ii` cycles a new iteration starts; an
+//! operation scheduled at cycle t runs in stage t / ii.  The loop becomes
+//! a prologue that fills the pipeline, a kernel of `ii` cycles run n - s + 1
+//! times with every stage busy, and an epilogue that drains it.  A loop
+//! that runs fewer than s times keeps the body as it was, behind a test.
+//!
+//! One cycle holds what one instruction can: a DM and a PM data move, a
+//! multiply and an ALU operation (Programming Reference, Type 1 and
+//! Multi-Function Instruction Computations).  `pack` merges them after
+//! allocation.  A value is read before the next iteration writes it again,
+//! so the same register serves every iteration: no value may live longer
+//! than `ii` cycles.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ir::{DagOp, IrOp, Label, VReg};
+use crate::ir_opt::{dest_vregs, fresh_vreg, source_vregs};
+use crate::loops::{each_hardware_loop, is_pure, label_positions};
+
+/// Modulo-schedule the hardware loops of `ops` where that shortens them.
+pub fn pipeline(ops: &[IrOp]) -> Vec<IrOp> {
+    each_hardware_loop(ops, &mut |ops, h, e, end| pipeline_loop(ops, h, e, end))
+}
+
+const DM: usize = 0;
+const PM: usize = 1;
+const MUL: usize = 2;
+const ALU: usize = 3;
+
+/// The slots of an instruction an operation takes.
+fn slots(op: &IrOp) -> Option<Vec<usize>> {
+    Some(match op {
+        IrOp::Dag(DagOp::Load { i, m: Some(_), .. } | DagOp::Store { i, m: Some(_), .. }) => {
+            vec![if *i >= 8 { PM } else { DM }]
+        }
+        // Moves at an offset and MODIFY take the whole data-move part.
+        IrOp::Dag(DagOp::Load { .. } | DagOp::Store { .. } | DagOp::Modify { .. }) => vec![DM, PM],
+        IrOp::FMul(..) => vec![MUL],
+        IrOp::FAdd(..) | IrOp::FSub(..) => vec![ALU],
+        IrOp::Copy(..) => vec![],
+        IrOp::LoadImm(..) => vec![DM, PM, MUL, ALU],
+        op if is_pure(op) => vec![MUL, ALU],
+        _ => return None,
+    })
+}
+
+/// A result a compute reads the instruction after it was made costs a
+/// stall: a float result (Programming Reference, table 4-36) and a load
+/// (measured on the part).
+fn latency(from: &IrOp, to: &IrOp) -> i64 {
+    let to_compute = !matches!(to, IrOp::Dag(_) | IrOp::Copy(..));
+    let slow = matches!(
+        from,
+        IrOp::Dag(DagOp::Load { .. })
+            | IrOp::FMul(..)
+            | IrOp::FAdd(..)
+            | IrOp::FSub(..)
+            | IrOp::FNeg(..)
+            | IrOp::Falu2(..)
+            | IrOp::IntToFloat(..)
+            | IrOp::FloatToInt(..)
+    );
+    if matches!(from, IrOp::Copy(..)) {
+        0
+    } else if slow && to_compute {
+        2
+    } else {
+        1
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    from: usize,
+    to: usize,
+    lat: i64,
+    dist: i64,
+}
+
+/// Fold the copies a loop-carried value goes through: `t = s; u = t + x;
+/// s = u` becomes `s = s + x`, one definition of `s` a turn.
+fn fold_copies(body: &mut Vec<IrOp>, outside: &HashSet<VReg>) {
+    loop {
+        let mut changed = false;
+        // A copy read only in the body, of a value not written between the
+        // copy and those reads: read the value instead.
+        for k in 0..body.len() {
+            let IrOp::Copy(a, b) = body[k] else { continue };
+            if outside.contains(&a) || body.iter().filter(|op| dest_vregs(op).contains(&a)).count() != 1 {
+                continue;
+            }
+            let uses: Vec<usize> = (0..body.len()).filter(|&j| source_vregs(&body[j]).contains(&a)).collect();
+            if uses.iter().any(|&u| u < k || (k + 1..u).any(|j| dest_vregs(&body[j]).contains(&b))) {
+                continue;
+            }
+            for &u in &uses {
+                body[u] = crate::ir::map_vregs(&body[u], &|v| if v == a { b } else { v });
+            }
+            body.remove(k);
+            changed = true;
+            break;
+        }
+        // `v = x` where x is made just for it: make v directly.
+        for k in 0..body.len() {
+            let IrOp::Copy(v, x) = body[k] else { continue };
+            if outside.contains(&x) {
+                continue;
+            }
+            let Some(d) = (0..k).rev().find(|&j| dest_vregs(&body[j]).contains(&x)) else { continue };
+            let reads_x = (0..body.len()).filter(|&j| source_vregs(&body[j]).contains(&x)).count();
+            let defs_v = body.iter().filter(|op| dest_vregs(op).contains(&v)).count();
+            if reads_x != 1
+                || defs_v != 1
+                || dest_vregs(&body[d]).len() != 1
+                || (d + 1..k).any(|j| source_vregs(&body[j]).contains(&v) || dest_vregs(&body[j]).contains(&v))
+            {
+                continue;
+            }
+            body[d] = crate::ir::map_vregs(&body[d], &|r| if r == x && dest_vregs(&body[d]).contains(&r) { v } else { r });
+            if !dest_vregs(&body[d]).contains(&v) {
+                continue;
+            }
+            body.remove(k);
+            changed = true;
+            break;
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+struct Schedule {
+    ii: i64,
+    t: Vec<i64>,
+}
+
+fn edges(body: &[IrOp]) -> Option<Vec<Edge>> {
+    let n = body.len();
+    let mut es = Vec::new();
+    let mut def: HashMap<VReg, usize> = HashMap::new();
+    for (k, op) in body.iter().enumerate() {
+        for d in dest_vregs(op) {
+            if def.insert(d, k).is_some() {
+                return None;
+            }
+        }
+    }
+    for (u, op) in body.iter().enumerate() {
+        for v in source_vregs(op) {
+            let Some(&d) = def.get(&v) else { continue };
+            let dist = if d < u { 0 } else { 1 };
+            es.push(Edge { from: d, to: u, lat: latency(&body[d], op), dist });
+            // The next definition waits for this read.
+            es.push(Edge { from: u, to: d, lat: 0, dist: 1 - dist });
+        }
+    }
+    // Each DAG register's accesses keep their order; so does memory
+    // around a store.
+    let mut chains: HashMap<u8, Vec<usize>> = HashMap::new();
+    for (k, op) in body.iter().enumerate() {
+        if let IrOp::Dag(DagOp::Load { i, .. } | DagOp::Store { i, .. } | DagOp::Modify { i, .. }) = op {
+            chains.entry(*i).or_default().push(k);
+        }
+    }
+    let stores = body.iter().any(|op| matches!(op, IrOp::Dag(DagOp::Store { .. })));
+    if stores {
+        let all: Vec<usize> = (0..n).filter(|&k| matches!(body[k], IrOp::Dag(_))).collect();
+        chains.insert(u8::MAX, all);
+    }
+    for chain in chains.values() {
+        for w in chain.windows(2) {
+            es.push(Edge { from: w[0], to: w[1], lat: 1, dist: 0 });
+        }
+        if let (Some(&first), Some(&last)) = (chain.first(), chain.last()) {
+            es.push(Edge { from: last, to: first, lat: 1, dist: 1 });
+        }
+    }
+    Some(es)
+}
+
+fn schedule(body: &[IrOp], es: &[Edge], ii: i64) -> Option<Schedule> {
+    let n = body.len();
+    let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
+    // Priority: the longest same-iteration path to the end.
+    let mut height = vec![0i64; n];
+    for _ in 0..n {
+        for e in es.iter().filter(|e| e.dist == 0 && e.from != e.to) {
+            height[e.from] = height[e.from].max(height[e.to] + e.lat);
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&k| (-height[k], k));
+    let mut t: Vec<Option<i64>> = vec![None; n];
+    let mut table = vec![[false; 4]; ii as usize];
+    for &k in &order {
+        let mut early = 0i64;
+        let mut late = i64::MAX;
+        for e in es {
+            if e.to == k && e.from != k {
+                if let Some(tf) = t[e.from] {
+                    early = early.max(tf + e.lat - ii * e.dist);
+                }
+            }
+            if e.from == k && e.to != k {
+                if let Some(tt) = t[e.to] {
+                    late = late.min(tt - e.lat + ii * e.dist);
+                }
+            }
+            if e.from == k && e.to == k && e.lat > ii * e.dist {
+                return None;
+            }
+        }
+        let slot = (early..=late.min(early + ii - 1)).find(|&c| {
+            let row = &table[c.rem_euclid(ii) as usize];
+            res[k].iter().all(|&r| !row[r])
+        })?;
+        for &r in &res[k] {
+            table[slot.rem_euclid(ii) as usize][r] = true;
+        }
+        t[k] = Some(slot);
+    }
+    let t: Vec<i64> = t.into_iter().collect::<Option<_>>()?;
+    // Every constraint, now that all are placed.
+    if es.iter().any(|e| t[e.to] < t[e.from] + e.lat - ii * e.dist) {
+        return None;
+    }
+    let base = *t.iter().min()?;
+    Some(Schedule {
+        ii,
+        t: t.into_iter().map(|x| x - base).collect(),
+    })
+}
+
+fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> {
+    let IrOp::HardwareLoopReg { count, .. } = ops[h] else { return None };
+    let (lo, hi) = (h + 1, e);
+    if hi <= lo + 2 {
+        return None;
+    }
+    let labels = label_positions(ops);
+    if labels.get(&end) != Some(&e) || (lo..hi).any(|k| matches!(ops[k], IrOp::Label(_))) {
+        return None;
+    }
+    let outside: HashSet<VReg> = (0..ops.len())
+        .filter(|&k| k < lo || k >= hi)
+        .flat_map(|k| source_vregs(&ops[k]))
+        .collect();
+    let mut body: Vec<IrOp> = ops[lo..hi].to_vec();
+    if body.iter().any(|op| slots(op).is_none()) {
+        return None;
+    }
+    fold_copies(&mut body, &outside);
+    let es = edges(&body)?;
+    let n = body.len();
+    // Lower bounds on ii: the busiest slot, and each recurrence.
+    let mut busy = [0i64; 4];
+    for op in &body {
+        for r in slots(op)? {
+            busy[r] += 1;
+        }
+    }
+    let mut mii = busy.iter().copied().max().unwrap_or(1).max(1);
+    for e in &es {
+        if e.from == e.to && e.dist > 0 {
+            mii = mii.max((e.lat + e.dist - 1) / e.dist);
+        }
+    }
+    // The body as it stands takes about one cycle an operation: only a
+    // schedule shorter than that is worth the prologue and epilogue.
+    let plain = body.iter().filter(|op| !matches!(op, IrOp::Copy(..))).count() as i64;
+    let sched = (mii..plain).find_map(|ii| schedule(&body, &es, ii))?;
+    let stages = sched.t.iter().max().copied().unwrap_or(0) / sched.ii + 1;
+    if stages < 2 {
+        return None;
+    }
+    let ii = sched.ii;
+    let stage = |k: usize| sched.t[k] / ii;
+    // A kernel cycle's operations, older iterations first: they read
+    // what the younger ones then overwrite.
+    let block = |keep: &dyn Fn(i64) -> bool| -> Vec<IrOp> {
+        let mut out = Vec::new();
+        for c in 0..ii {
+            let mut here: Vec<usize> = (0..n).filter(|&k| sched.t[k] % ii == c && keep(stage(k))).collect();
+            here.sort_by_key(|&k| (-stage(k), k));
+            out.extend(here.into_iter().map(|k| body[k].clone()));
+        }
+        out
+    };
+    let mut next_label = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+            _ => None,
+        })
+        .max()
+        .map_or(0, |l| l + 1);
+    let mut label = || {
+        next_label += 1;
+        next_label - 1
+    };
+    let (small, join, kend) = (label(), label(), label());
+    let mut nv = fresh_vreg(ops);
+    let mut fresh = || {
+        nv += 1;
+        nv - 1
+    };
+    let (sv, k1, kc) = (fresh(), fresh(), fresh());
+    // The test and the kernel's count run before a SIMD region around the
+    // loop starts; each path enters the region on its own.
+    let p0 = crate::simd::region_start(ops, h);
+    let mut out = ops[..p0].to_vec();
+    out.push(IrOp::LoadImm(sv, stages));
+    // After an unsigned compare LT is the unsigned less-than, as the
+    // counted loops' own test reads it.
+    out.push(IrOp::UCmp(count, sv));
+    out.push(IrOp::BranchCond(crate::ir::Cond::Lt, small));
+    out.push(IrOp::LoadImm(k1, stages - 1));
+    out.push(IrOp::Sub(kc, count, k1));
+    out.extend_from_slice(&ops[p0..h]);
+    for p in 0..stages - 1 {
+        out.extend(block(&|s| s <= p));
+    }
+    out.push(IrOp::HardwareLoopReg { count: kc, end_label: kend });
+    out.extend(block(&|_| true));
+    out.push(IrOp::Label(kend));
+    for q in 1..stages {
+        out.extend(block(&|s| s >= q));
+    }
+    out.push(IrOp::Branch(join));
+    out.push(IrOp::Label(small));
+    out.extend_from_slice(&ops[p0..=e]);
+    out.push(IrOp::Label(join));
+    out.extend_from_slice(&ops[e + 1..]);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A multiply-accumulate over two walks: loads, multiply and add
+    /// overlap, a new iteration every cycle.
+    #[test]
+    fn a_dot_product_pipelines() {
+        let ops = vec![
+            IrOp::LoadImm(9, 0),
+            IrOp::Copy(1, 9),
+            IrOp::HardwareLoopReg { count: 20, end_label: 5 },
+            IrOp::Dag(DagOp::Load { dst: 2, i: 0, m: Some(6), off: 0 }),
+            IrOp::Dag(DagOp::Load { dst: 3, i: 8, m: Some(14), off: 0 }),
+            IrOp::FMul(4, 2, 3),
+            IrOp::Copy(6, 1),
+            IrOp::FAdd(7, 6, 4),
+            IrOp::Copy(1, 7),
+            IrOp::Label(5),
+            IrOp::Ret(Some(1)),
+        ];
+        let out = pipeline(&ops);
+        let loops: Vec<usize> = (0..out.len())
+            .filter(|&k| matches!(out[k], IrOp::HardwareLoopReg { .. }))
+            .collect();
+        assert_eq!(loops.len(), 2, "{out:?}");
+        // The kernel: one of each, a cycle.
+        let IrOp::HardwareLoopReg { end_label, .. } = out[loops[0]] else { unreachable!() };
+        let end = out.iter().position(|op| *op == IrOp::Label(end_label)).unwrap();
+        assert_eq!(end - loops[0] - 1, 4, "{out:?}");
+    }
+}

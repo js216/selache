@@ -480,6 +480,42 @@ pub const FALU_BUILTINS: [(&str, crate::ir::Falu2); 4] = [
     ("__builtin_fmaxf", crate::ir::Falu2::Max),
 ];
 
+/// `dst = f(x, y)` in compares, moves and bit operations, as C would
+/// write it for numbers (a NaN answers differently).
+fn lower_falu2_plainly(ctx: &mut LowerCtx, f: crate::ir::Falu2, dst: VReg, x: VReg, y: VReg) {
+    use crate::ir::{Cond, Falu2};
+    let mask = |ctx: &mut LowerCtx, value: i64| {
+        let m = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(m, value));
+        m
+    };
+    match f {
+        Falu2::Min | Falu2::Max => {
+            ctx.emit(IrOp::Copy(dst, y));
+            ctx.emit(IrOp::FCmp(x, y));
+            ctx.emit(IrOp::CondMove(dst, x, if f == Falu2::Min { Cond::Lt } else { Cond::Gt }));
+        }
+        Falu2::Copysign => {
+            let (m, s) = (mask(ctx, 0x7FFF_FFFF), mask(ctx, 0x8000_0000));
+            let (a, b) = (ctx.alloc_vreg(), ctx.alloc_vreg());
+            ctx.emit(IrOp::BitAnd(a, x, m));
+            ctx.emit(IrOp::BitAnd(b, y, s));
+            ctx.emit(IrOp::BitOr(dst, a, b));
+        }
+        Falu2::Clip => {
+            let m = mask(ctx, 0x7FFF_FFFF);
+            let (hi, lo) = (ctx.alloc_vreg_float(), ctx.alloc_vreg_float());
+            ctx.emit(IrOp::BitAnd(hi, y, m));
+            ctx.emit(IrOp::FNeg(lo, hi));
+            ctx.emit(IrOp::Copy(dst, x));
+            ctx.emit(IrOp::FCmp(x, hi));
+            ctx.emit(IrOp::CondMove(dst, hi, Cond::Gt));
+            ctx.emit(IrOp::FCmp(x, lo));
+            ctx.emit(IrOp::CondMove(dst, lo, Cond::Lt));
+        }
+    }
+}
+
 /// Collect all variable names that appear on the left side of an assignment.
 fn assigned_vars(stmts: &[Stmt]) -> HashSet<String> {
     let mut set = HashSet::new();
@@ -5500,7 +5536,12 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     vs.push(coerce_vreg_for(ctx, v, a, &Type::Float));
                 }
                 let dst = ctx.alloc_vreg_float();
-                ctx.emit(IrOp::Falu2(f, dst, vs[0], vs[1]));
+                // SELCC_NO=falu_builtins: what C would write instead.
+                if crate::switches::off("falu_builtins") {
+                    lower_falu2_plainly(ctx, f, dst, vs[0], vs[1]);
+                } else {
+                    ctx.emit(IrOp::Falu2(f, dst, vs[0], vs[1]));
+                }
                 return Ok(dst);
             }
             if name == CIRCPTR {

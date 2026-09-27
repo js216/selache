@@ -4595,7 +4595,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 24] = [
+const IR_PASS_NAMES: [&str; 26] = [
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
     "constant_fold",
@@ -4613,6 +4613,8 @@ const IR_PASS_NAMES: [&str; 24] = [
     "hoist_invariants",
     "index_walks",
     "number_values",
+    "pair_lanes",
+    "pipeline",
     "promote_frame_slots",
     "propagate_copies",
     "remove_dead",
@@ -4627,7 +4629,8 @@ const IR_PASS_NAMES: [&str; 24] = [
 /// SELCC_GRAPH_ONLY_FNS narrows it to a list of functions, so a
 /// miscompile can be pinned on one of them by halving the list.
 fn graph_allocator_for(name: &str) -> bool {
-    if std::env::var("SELCC_REGALLOC").as_deref() == Ok("linear") {
+    // SELCC_NO=graph: the linear allocator.
+    if std::env::var("SELCC_REGALLOC").as_deref() == Ok("linear") || crate::switches::off("graph") {
         return false;
     }
     match std::env::var("SELCC_GRAPH_ONLY_FNS") {
@@ -4640,6 +4643,19 @@ fn emit_function_instrs(
     func: &Function,
     global_types: &HashMap<String, crate::types::Type>,
     unit: &UnitCtx<'_>,
+) -> Result<FnEmitResult> {
+    match emit_function_with(func, global_types, unit, true) {
+        Err(Error::SimdRetry) => emit_function_with(func, global_types, unit, false),
+        other => other,
+    }
+}
+
+/// `emit_function_instrs`, with SIMD regions allowed or not.
+fn emit_function_with(
+    func: &Function,
+    global_types: &HashMap<String, crate::types::Type>,
+    unit: &UnitCtx<'_>,
+    simd: bool,
 ) -> Result<FnEmitResult> {
     let lower_unit = lower::LowerUnitCtx {
         known_functions: unit.known_functions,
@@ -4715,7 +4731,9 @@ fn emit_function_instrs(
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
     }
     let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
-    let mut ir = ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops);
+    // SELCC_NO=hwloops: no hardware loops, here or in counted_loops.
+    let no_hw = crate::switches::off("hwloops");
+    let mut ir = if no_hw { ir } else { ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops) };
     ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     if !func.is_variadic {
@@ -4786,12 +4804,22 @@ fn emit_function_instrs(
     };
     // Loop work on the promoted IR: invariants out, counted loops onto
     // the loop hardware, and the counters those leave behind removed.
-    let ir = if run("hoist_invariants") && graph { crate::loops::hoist_invariants(&ir) } else { ir };
-    let ir = if run("counted_loops") && graph { crate::loops::counted_loops(&ir) } else { ir };
-    let dead = |ir: Vec<crate::ir::IrOp>| if run("remove_dead") && graph { crate::loops::remove_dead(&ir) } else { ir };
-    let fwd = |ir: Vec<crate::ir::IrOp>| if run("forward_copies") && graph { crate::loops::forward_copies(&ir) } else { ir };
+    use crate::switches::off;
+    // SELCC_NO=hoist: invariants stay in their loops.
+    let hoist = run("hoist_invariants") && graph && !off("hoist");
+    let ir = if hoist { crate::loops::hoist_invariants(&ir) } else { ir };
+    let ir = if run("counted_loops") && graph && !no_hw { crate::loops::counted_loops(&ir) } else { ir };
+    // SELCC_NO=remove_dead: dead counters and values stay.
+    let dead = |ir: Vec<crate::ir::IrOp>| {
+        if run("remove_dead") && graph && !off("remove_dead") { crate::loops::remove_dead(&ir) } else { ir }
+    };
+    // SELCC_NO=forward_copies: copies are not forwarded.
+    let fwd = |ir: Vec<crate::ir::IrOp>| {
+        if run("forward_copies") && graph && !off("forward_copies") { crate::loops::forward_copies(&ir) } else { ir }
+    };
     let mut ir = fwd(dead(ir));
-    if run("number_values") && graph {
+    // SELCC_NO=number_values: no value numbering.
+    if run("number_values") && graph && !off("number_values") {
         // A value numbered makes its users equal in turn.
         loop {
             let next = fwd(crate::loops::number_values(&ir));
@@ -4801,17 +4829,51 @@ fn emit_function_instrs(
             ir = next;
         }
     }
-    let ir = if run("fold_bitfields") && graph { crate::loops::fold_bitfields(&ir) } else { ir };
+    // SELCC_NO=fold_bitfields: no FDEP.
+    let ir = if run("fold_bitfields") && graph && !off("fold_bitfields") { crate::loops::fold_bitfields(&ir) } else { ir };
     let ir = dead(ir);
     let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
-    let ir = if run("hoist_invariants") && graph { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
-    let ir = if run("index_walks") && graph {
-        crate::loops::remove_dead(&crate::loops::index_walks(&ir))
+    let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    // A global that is not volatile and one word wide: what a read of it
+    // gives is what was last read or written, while nothing else writes
+    // memory.
+    let plain = |name: &str| {
+        fn volatile(t: &crate::types::Type) -> bool {
+            match t {
+                crate::types::Type::Volatile(_) => true,
+                crate::types::Type::Const(inner) => volatile(inner),
+                _ => false,
+            }
+        }
+        global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
+    };
+    // SELCC_NO=global_reads: every read of a global loads it.
+    let ir = if graph && !off("global_reads") { crate::loops::reuse_global_reads(&ir, &plain) } else { ir };
+    // SELCC_NO=promote_globals: a loop reads and writes globals in memory.
+    let ir = if graph && !off("promote_globals") { crate::loops::promote_globals(&ir, &plain) } else { ir };
+    // SELCC_NO=index_walks: indexed accesses stay indexed.
+    let ir = if run("index_walks") && graph && !off("index_walks") {
+        dead(crate::loops::index_walks(&ir))
     } else {
         ir
     };
-    let ir = if run("dag_walks") && graph { crate::loops::dag_walks(&ir) } else { ir };
-    let ir = if run("schedule_loops") && graph { crate::loops::schedule_loops(&ir) } else { ir };
+    // SELCC_NO=pair_lanes: no SIMD regions.
+    let ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
+    // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
+    // are gated inside.
+    let ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };
+    // SELCC_NO=schedule_loops: bodies keep their order.
+    let ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
+    // SELCC_NO=pipeline: no modulo scheduling.
+    let ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir) } else { ir };
+    // What the walks and schedules set up inside an outer loop, set up
+    // before it.  SELCC_NO=dag_setup: DAG set-up stays in the loop.
+    let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    let ir = if run("dag_walks") && graph && !off("dag_setup") { crate::loops::hoist_dag_setup(&ir) } else { ir };
+    // SELCC_NO=unswitch: invariant tests stay in the loops around loops.
+    let ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir)) } else { ir };
+    // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
+    let ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
@@ -4821,13 +4883,15 @@ fn emit_function_instrs(
     let ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };
     // Not an optimisation: no instruction computes it.
     let ir = ir_opt::expand_circptr(&ir);
-    let ir = if run("conditional_arith") && graph {
-        crate::loops::remove_dead(&crate::loops::conditional_arith(&ir))
+    // SELCC_NO=conditional_arith: branches around adds.
+    let ir = if run("conditional_arith") && graph && !off("conditional_arith") {
+        dead(crate::loops::conditional_arith(&ir))
     } else {
         ir
     };
-    let ir = if run("flag_tests") && graph {
-        crate::loops::remove_dead(&crate::loops::flag_tests(&ir))
+    // SELCC_NO=flag_tests: zero tests compare.
+    let ir = if run("flag_tests") && graph && !off("flag_tests") {
+        dead(crate::loops::flag_tests(&ir))
     } else {
         ir
     };
@@ -4876,12 +4940,12 @@ fn emit_function_instrs(
         } else {
             regalloc::allocate
         };
-    let (allocated, _spill_count, alloc_map) = allocator(
-        &isel_result.instrs,
-        num_params,
-        reserves_r1,
-        &isel_result.label_positions,
-    );
+    let (allocated, _spill_count, alloc_map) = if graph_allocator_for(&func.name) {
+        crate::gra::try_allocate(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
+            .ok_or(Error::SimdRetry)?
+    } else {
+        allocator(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
+    };
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} after regalloc ===", func.name);
         for (i, mi) in allocated.iter().enumerate() {
@@ -4944,7 +5008,8 @@ fn emit_function_instrs(
     } else {
         forward_frameaddr_spill_to_hidden_arg(&adjusted, &mut label_map)
     };
-    let optimized = if skipping("copies") {
+    // SELCC_NO=pass_elision: copies stay.
+    let optimized = if skipping("copies") || crate::switches::off("pass_elision") {
         adjusted.clone()
     } else {
         let mut o = eliminate_copies(&adjusted, &mut label_map);
@@ -4958,7 +5023,23 @@ fn emit_function_instrs(
         }
         o
     };
-    let optimized = pack_multifunction(&optimized, &mut label_map);
+    // SELCC_NO=fuse: nothing merged; multifunction is gated in `pack`.
+    let optimized = if crate::switches::off("fuse") {
+        optimized
+    } else if skipping("pack") {
+        pack_multifunction(&optimized, &mut label_map)
+    } else {
+        crate::pack::pack(&optimized, &mut label_map)
+    };
+    if !simd_regions_clean(&optimized) {
+        return Err(Error::SimdRetry);
+    }
+    // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
+    let optimized = if crate::switches::off("simd_edges") {
+        optimized
+    } else {
+        crate::simd::fill_mode_slots(&optimized, &mut label_map)
+    };
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} after adjust ===", func.name);
         for (i, mi) in adjusted.iter().enumerate() {
@@ -7190,6 +7271,50 @@ fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &std::collections
         }
     }
     false
+}
+
+/// Whether each SIMD region holds only what the pairing put there.  In
+/// SIMD mode a store also writes the word after its address from the S
+/// register: a spill store there would overwrite the next slot, and a
+/// call would run its callee in SIMD mode.
+fn simd_regions_clean(instrs: &[MachInstr]) -> bool {
+    let mode = |mi: &MachInstr| match mi.instr {
+        Instruction::BitOp { op, sreg: 0x02, data } if data & target::MODE1_PEYEN != 0 => Some(op == 0),
+        _ => None,
+    };
+    let mut inside = false;
+    for mi in instrs {
+        if let Some(on) = mode(mi) {
+            inside = on;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        // A load also fills the S register of what it loads: harmless, as
+        // no pair lives in a register a spill reload is given.  A store
+        // also writes the next word.
+        let frame = |i: u8| i == target::FRAME_PTR || i == target::STACK_PTR;
+        let bad = mi.is_asm()
+            || match mi.instr {
+                Instruction::ComputeLoadStore { access, .. } => frame(access.i_reg) && !access.pm && access.write,
+                Instruction::UregDagMove { pm, i_reg, write, .. } | Instruction::UregMemAccess { pm, i_reg, write, .. } => {
+                    !pm && frame(i_reg) && write
+                }
+                Instruction::DualMove { dm, .. } => frame(dm.i_reg) && dm.write,
+                Instruction::ImmStore { .. }
+                | Instruction::CJump { .. }
+                | Instruction::IndirectBranch { .. }
+                | Instruction::Return { .. }
+                | Instruction::Rframe => true,
+                Instruction::Branch { call, .. } => call,
+                _ => false,
+            };
+        if bad {
+            return false;
+        }
+    }
+    true
 }
 
 fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {

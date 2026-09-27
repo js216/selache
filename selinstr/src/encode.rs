@@ -1640,13 +1640,14 @@ fn encode_type4(
     let g = if access.pm { 1u64 } else { 0u64 };
     let d = if access.write { 1u64 } else { 0u64 };
 
-    // Type 4 bit layout (from disasm.rs decode_type4):
+    // Type 4a bit layout (Programming Reference, Figure 14-10; easm21k
+    // agrees byte for byte):
     //   bits[47:45] = 011
     //   bit[44]     = 0 (distinguishes Type 4 from Type 5)
     //   bits[43:41] = i_addr (I register index, 0-7)
-    //   bit[40]     = 0
+    //   bit[40]     = g (0=DM, 1=PM)
     //   bit[39]     = d (direction: 0=read, 1=write)
-    //   bit[38]     = g (0=DM, 1=PM)
+    //   bit[38]     = u (1: post-modify, I updated; 0 here, pre-modify)
     //   bits[37:33] = cond (31 = TRUE)
     //   bits[32:27] = data6 (6-bit signed offset)
     //   bits[26:23] = dm_dreg (data register index)
@@ -1654,8 +1655,8 @@ fn encode_type4(
     let word = (0b011u64 << 45)
         // bit44 = 0 (type 4)
         | ((access.i_reg as u64 & 0x7) << 41)  // bits[43:41]
+        | (g << 40)                              // bit[40]
         | (d << 39)                              // bit[39]
-        | (g << 38)                              // bit[38]
         | ((cond as u64 & 0x1F) << 33)           // bits[37:33]
         | ((data6 as u64) << 27)                 // bits[32:27]
         | ((dreg as u64 & 0xF) << 23)            // bits[26:23]
@@ -2929,7 +2930,26 @@ mod tests {
             offset: -3,
             cond: 31,
         });
-        assert_eq!(text, "PM (-0x3,I2)=R5");
+        assert_eq!(text, "PM (-0x3,I10)=R5");
+    }
+
+    /// easm21k 3.1.0: `R1 = R1 * R5 (SSI), R3 = PM (0x1,I10)` is
+    /// 653e09970115 -- G in bit 40, bit 38 the post-modify bit.
+    #[test]
+    fn type4_pm_matches_easm21k() {
+        let w = encode(&Instruction::ComputeLoadStore {
+            compute: Some(ComputeOp::Mul(MulOp::MulSsi { rn: 1, rx: 1, ry: 5 })),
+            access: MemAccess {
+                pm: true,
+                write: false,
+                i_reg: 2,
+            },
+            dreg: 3,
+            offset: 1,
+            cond: 31,
+        })
+        .unwrap();
+        assert_eq!(w, [0x65, 0x3e, 0x09, 0x97, 0x01, 0x15]);
     }
 
     #[test]
