@@ -896,3 +896,31 @@ fn neighbouring_halves_run_in_simd() {
         assert!(!simd_in("cmag") && !simd_in("scale2"), "{}", run.asm);
     }
 }
+
+/// Walks in the same loop take DAG1 and DAG2 in turn: the second walks
+/// over the PM bus, with its own M registers, circular or not, and the
+/// function puts back the DAG2 registers it used.
+#[test]
+fn walks_take_both_dags() {
+    let src = "int a[20], b[20], ring[8];
+               int mix(const int *x, const int *y, int *d, int n)
+               { int t = 0;
+                 for (int k = 0; k < n; k++) {
+                   t += *x * 3 - *y; *d = *x + *y; x += 2; y = __builtin_circptr(y, 4, ring, 32); d += 1; }
+                 return t; }
+               int main(void) {
+                 for (int i = 0; i < 20; i++) a[i] = i * 5 - 7;
+                 for (int i = 0; i < 8; i++) ring[i] = 100 - i * i;
+                 int t = mix(a, &ring[5], b, 9), want = 0, ok = 1;
+                 for (int k = 0; k < 9; k++) {
+                   want += a[2 * k] * 3 - ring[(5 + k) % 8];
+                   ok = ok && b[k] == a[2 * k] + ring[(5 + k) % 8]; }
+                 return (t == want) + 2 * ok; }";
+    let run = run(src);
+    assert_eq!(run.r0, 3, "{}", run.asm);
+    if graph() {
+        let body = loop_body(&run.asm, "mix");
+        assert!(body.iter().any(|l| l.contains("PM (I")), "no walk on DAG2:\n{}", body.join("\n"));
+        dag_regs_restored(&run.asm);
+    }
+}

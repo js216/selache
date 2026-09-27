@@ -5097,27 +5097,28 @@ fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
     use crate::ir::DagOp;
     let fixed = |group: u32, n: u8| target::UREG_FIXED_TAG | group | n as u32;
     let plain = |instr| MachInstr { instr, reloc: None };
+    // DAG2's registers, I8-I15 and M8-M15, address over the PM bus.
     let access = |write: bool, dreg: u32, i: u8, m: Option<u8>, off: i32| match m {
         Some(m) => Instruction::UregDagMove {
-            pm: false,
+            pm: i >= 8,
             write,
             ureg: dreg,
-            i_reg: i,
-            m_reg: m,
+            i_reg: i & 7,
+            m_reg: m & 7,
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
         },
         None if (-32..=31).contains(&off) => Instruction::ComputeLoadStore {
             compute: None,
-            access: MemAccess { pm: false, write, i_reg: i },
+            access: MemAccess { pm: i >= 8, write, i_reg: i & 7 },
             dreg,
             offset: off as i8,
             cond: target::COND_TRUE,
         },
         None => Instruction::UregMemAccess {
-            pm: false,
-            i_reg: i,
+            pm: i >= 8,
+            i_reg: i & 7,
             write,
             lw: false,
             ureg: dreg,
@@ -5139,10 +5140,10 @@ fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
         DagOp::Load { dst, i, m, off } => instrs.push(plain(access(false, dst, i, m, off))),
         DagOp::Store { src, i, m, off } => instrs.push(plain(access(true, src, i, m, off))),
         DagOp::Modify { i, m: Some(m), .. } => instrs.push(plain(Instruction::DagModify {
-            pm: false,
-            i_reg: i,
-            dst: i,
-            m_reg: m,
+            pm: i >= 8,
+            i_reg: i & 7,
+            dst: i & 7,
+            m_reg: m & 7,
             width: selinstr::encode::MemWidth::Nw,
             cond: target::COND_TRUE,
             compute: None,

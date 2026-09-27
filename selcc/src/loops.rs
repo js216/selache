@@ -1290,8 +1290,11 @@ fn trace_walk(
 /// L registers never reach other code; `L` goes back to zero after the
 /// loop.
 pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut i_free: Vec<u8> = vec![0, 1, 2, 3, 5];
-    let mut m_free: Vec<u8> = vec![0, 1, 2, 3, 4];
+    // DAG1 then DAG2: I4, I6, I7, I12 and M5-M7, M13-M15 have fixed
+    // uses.  Walks take the two DAGs in turn, so that a DM access of one
+    // and a PM access of the other can share an instruction.
+    let mut i_free: Vec<u8> = vec![0, 8, 1, 9, 2, 10, 3, 11, 5];
+    let mut m_free: Vec<u8> = vec![0, 1, 2, 3, 4, 8, 9, 10, 11, 12];
     each_hardware_loop(ops, &mut |ops, h, e, end_label| {
         walk_loop(ops, h, e, end_label, &mut i_free, &mut m_free)
     })
@@ -1358,20 +1361,23 @@ fn walk_loop(
 
     // What each access and the end of each iteration do to I.
     let mut pre: Vec<IrOp> = Vec::new();
-    let mut m_of: BTreeMap<Offset, u8> = BTreeMap::new();
+    let mut m_of: BTreeMap<(bool, Offset), u8> = BTreeMap::new();
     let mut new_op: HashMap<usize, IrOp> = HashMap::new();
     let mut tail: Vec<IrOp> = Vec::new();
     let mut post: Vec<IrOp> = Vec::new();
     for (w, i) in &walks {
         let i = *i;
         // An M register holding `d`, if one can.
+        // An M register of I's own DAG: M6/M7 and M14/M15 hold 1 and -1.
+        let dag2 = i >= 8;
         let mut m_for = |d: Offset, pre: &mut Vec<IrOp>| -> Option<u8> {
+            let base = if dag2 { 8 } else { 0 };
             match (d.bytes, d.steps) {
-                (4, 0) => return Some(6),
-                (-4, 0) => return Some(7),
+                (4, 0) => return Some(base + 6),
+                (-4, 0) => return Some(base + 7),
                 _ => {}
             }
-            if let Some(&m) = m_of.get(&d) {
+            if let Some(&m) = m_of.get(&(dag2, d)) {
                 return Some(m);
             }
             let value = match (d.bytes, d.steps) {
@@ -1383,10 +1389,10 @@ fn walk_loop(
                 (0, 1) => words_of(ops, &defs, w.stride?, pre, &mut fresh)?,
                 _ => return None,
             };
-            let m = m_free.first().copied()?;
-            m_free.remove(0);
+            let k = m_free.iter().position(|&m| (m >= 8) == dag2)?;
+            let m = m_free.remove(k);
             pre.push(IrOp::Dag(crate::ir::DagOp::SetM { m, value }));
-            m_of.insert(d, m);
+            m_of.insert((dag2, d), m);
             Some(m)
         };
         if !w.circ_steps.is_empty() {
