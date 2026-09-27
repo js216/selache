@@ -254,9 +254,10 @@ fn merge(run: &[MachInstr]) -> Option<Instruction> {
     build(&all)
 }
 
-/// The stall cycle `b` waits for `a` right before it: a float result
-/// that a compute of `b` reads (Programming Reference, table 4-36).  A
-/// loaded value costs none.
+/// The stall cycle `b` waits for `a` right before it: a float result or
+/// a product that a compute of `b` reads (Programming Reference, table
+/// 4-36, and for a fixed-point product the board, as selsim models it).
+/// A loaded value costs none.
 fn stall(a: &Instruction, b: &Instruction) -> u32 {
     let (Some(pa), Some(pb)) = (parts(a), parts(b)) else { return 0 };
     let reads: HashSet<u32> = pb.computes.iter().flat_map(crate::regalloc::compute_uses).collect();
@@ -266,7 +267,7 @@ fn stall(a: &Instruction, b: &Instruction) -> u32 {
         .filter(|c| {
             matches!(
                 c,
-                ComputeOp::Falu(_) | ComputeOp::Mul(MulOp::FMul { .. }) | ComputeOp::Multi(MultiOp::MulAlu { fp: true, .. })
+                ComputeOp::Falu(_) | ComputeOp::Mul(_) | ComputeOp::Multi(_)
             )
         })
         .flat_map(crate::regalloc::compute_defs);
