@@ -987,9 +987,17 @@ const BLOCK0_BYTE_BUDGET: usize =
 /// so the room left for data depends on how much code was routed there.
 const MEM_L1_BLOCK1_BYTES: usize = 0x2_c000;
 
-/// Code's share of `mem_l1_block1`, leaving `BLOCK1_DATA_MARGIN` and room
-/// for the data that segment also carries.
-const BLOCK1_CODE_BYTE_BUDGET: usize = MEM_L1_BLOCK1_BYTES - 2 * BLOCK1_DATA_MARGIN;
+/// What libsel itself puts in `mem_l1_block1`: the printf engine
+/// (libsel/src/stdio format.c, printf.c and vsnprintf.c, pinned to
+/// `seg_l1_block1_swco`), 25198 bytes of code as built on 2026-09-27, with
+/// room for its alignment.  A module cannot see it, and without it a
+/// program whose own code or data fills block 1 overflowed at link.
+const LIBSEL_BLOCK1_BYTES: usize = 26 * 1024;
+
+/// Code's share of `mem_l1_block1`, leaving libsel's share,
+/// `BLOCK1_DATA_MARGIN` and room for the data that segment also carries.
+const BLOCK1_CODE_BYTE_BUDGET: usize =
+    MEM_L1_BLOCK1_BYTES - LIBSEL_BLOCK1_BYTES - 2 * BLOCK1_DATA_MARGIN;
 
 /// Held back from the `seg_dmda` budget for what this module cannot
 /// measure: archive and runtime objects that also land in `block1_sw_code`,
@@ -1574,6 +1582,7 @@ fn data_section_for_static_words(is_static: bool, words: usize) -> &'static str 
 /// taken its share.
 fn block1_data_budget(block1_code_bytes: usize) -> usize {
     MEM_L1_BLOCK1_BYTES
+        .saturating_sub(LIBSEL_BLOCK1_BYTES)
         .saturating_sub(block1_code_bytes)
         .saturating_sub(BLOCK1_DATA_MARGIN)
 }
@@ -9660,6 +9669,10 @@ mod tests {
         let roomy = block1_data_budget(0);
         let cramped = block1_data_budget(150 * 1024);
         assert!(cramped < roomy, "block1 code has to shrink the data budget");
+        // libsel's printf engine is in block 1 too, whatever this module
+        // routes there: neither budget may count on its room.
+        assert!(roomy + LIBSEL_BLOCK1_BYTES + BLOCK1_DATA_MARGIN <= MEM_L1_BLOCK1_BYTES);
+        assert!(BLOCK1_CODE_BYTE_BUDGET + LIBSEL_BLOCK1_BYTES <= MEM_L1_BLOCK1_BYTES);
 
         let preferred = ["seg_dmda", "seg_dmda", "seg_l2", "seg_dmda"];
         let words = [1_000usize, 1_000, 1_000, 1_000];
