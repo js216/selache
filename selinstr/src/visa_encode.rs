@@ -29,20 +29,20 @@ use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, Shif
 //   op 4  Rn = NOT Ry   (Alu Not)
 //   op 5  Rn = Ry + 1   (Alu Inc)
 //   op 6  Rn = Ry - 1   (Alu Dec)
-//   op 7  not add-with-carry: easm21k writes `Rn = Rn + Ry + CI` as
-//         32-bit Type 2b (`0180 5nry`), and op 7 on the board drops the
-//         carry
+//   op 7  Rn = Rn * Ry (SSI); `Rn = Rn + Ry + CI` has no short form,
+//         easm21k writes it as 32-bit Type 2b (`0180 5nry`)
 //   op 8  Fn = Fn + Fy  (Falu Add)
 //   op 9  Fn = Fn - Fy  (Falu Sub)
+//   op 10 Fn = FLOAT Ry
 //   op 11 comp(Fx, Fy)  (Falu Comp)
 //   op 12 Rn = Rn AND Ry (Alu And)
 //   op 13 Rn = Rn OR Ry  (Alu Or)
 //   op 14 Rn = Rn XOR Ry (Alu Xor)
 //   op 15 Fn = Fn * Fy   (Mul FMul)
-// Other ops (7, 10, plus the 8/9 int-Neg/int-Abs aliases the older table
-// contained) round-trip cleanly inside this crate but do not match
-// hardware semantics, so they are intentionally absent from
-// `try_type2c`. Falu Pass also has no Type 2c form: easm21k routes
+// Ops 7 and 10 are not emitted here.  The 8/9 int-Neg/int-Abs aliases the
+// older table contained round-trip cleanly inside this crate but do not
+// match hardware semantics, so they are absent from `try_type2c`.  Falu
+// Pass has no Type 2c form either: easm21k routes
 // `Fn = pass Fy` through the 32-bit Type 2b path (`018a 12rr`).
 
 /// Result of VISA compression.
@@ -330,11 +330,12 @@ fn try_32bit(instr: &Instruction) -> Option<u32> {
 
 /// Type 9a: 32-bit VISA indirect jump/call through a PM DAG register pair.
 ///
-/// Layout:
-///   p1[15:13]=000, p1[12:8]=01000 (Type 9a), p1[7]=0 (32-bit flag),
-///   p1[6]=J, p1[5:1]=cond, p1[0]=1 (reserved-set)
+/// Layout, as easm21k 3.1.0 writes it (`call (m13,i12)` is 0x08bf_283f,
+/// `jump (m13,i12) (la)` 0x087f_283f, `(ci)` 0x083f_293f):
+///   p1[15:13]=000, p1[12:8]=01000 (Type 9a), p1[7]=CALL, p1[6]=LA,
+///   p1[5:1]=cond, p1[0]=1
 ///   p2[15:14]=pmi_off (I12-I15 → 0-3), p2[13:11]=pmm (M8-M15 → 0-7),
-///   p2[10]=db, p2[5:0]=0x3f (W32 marker)
+///   p2[10]=db, p2[8]=CI, p2[5:0]=0x3f (W32 marker)
 ///
 /// Only reachable for I12-I15; other PM I-registers fall through to 48-bit.
 /// `pm_i` and `pm_m` arrive as the full register index (0-15) from the
@@ -347,7 +348,7 @@ fn try_type9a_32bit(call: bool, cond: u8, pm_i: u8, pm_m: u8, delayed: bool) -> 
     let pmm_off = pm_m - 8;
     let j = if call { 1u16 } else { 0 };
     let db = if delayed { 1u16 } else { 0 };
-    let p1 = (0b01000u16 << 8) | (j << 6) | ((cond as u16 & 0x1F) << 1) | 1;
+    let p1 = (0b01000u16 << 8) | (j << 7) | ((cond as u16 & 0x1F) << 1) | 1;
     let p2 = ((pmi_off as u16 & 3) << 14) | ((pmm_off as u16 & 7) << 11) | (db << 10) | 0x3f;
     Some((p1 as u32) << 16 | p2 as u32)
 }
@@ -864,6 +865,32 @@ mod tests {
             }
             _ => panic!("expected 16-bit"),
         }
+    }
+
+    /// An indirect CALL sets p1 bit 7; bit 6 is LA, so a CALL encoded
+    /// there ran as a JUMP (LA) that never returned.  Bytes from easm21k
+    /// 3.1.0.
+    #[test]
+    fn indirect_call_is_bit_7_as_easm21k_writes_it() {
+        let ij = |call: bool, delayed: bool| {
+            let instr = Instruction::IndirectBranch {
+                call,
+                cond: 31,
+                pm_i: 12,
+                pm_m: 13,
+                delayed,
+                la: false,
+                ci: false,
+                compute: None,
+            };
+            match visa_encode(&instr, &encode_isa(&instr)) {
+                VisaEncoded::W32(w) => w,
+                other => panic!("expected 32 bits, got {other:?}"),
+            }
+        };
+        assert_eq!(ij(false, false), 0x083f_283f);
+        assert_eq!(ij(true, false), 0x08bf_283f);
+        assert_eq!(ij(true, true), 0x08bf_2c3f);
     }
 
     /// `Rn = Rn + Ry + CI` has no short form: easm21k 3.1.0 writes

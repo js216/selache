@@ -402,9 +402,11 @@ fn decode_type2c(parcel: u16) -> String {
 /// previous table had several rows in the wrong slot (op 4 was
 /// labelled FAdd, op 8 labelled int Neg, op 11 labelled FPass, op 15
 /// labelled int Not) which made encode/decode round-trip cleanly but
-/// disagreed with what the SHARC+ core actually executes.  Op 7 is not
-/// add-with-carry, which the board showed dropping the carry, and what it
-/// does is not established, so it reads as unknown like op 10.
+/// disagreed with what the SHARC+ core actually executes.  Op 7 is
+/// `Rn = Rn * Ry (SSI)` and op 10 `Fn = FLOAT Ry`: easm21k 3.1.0 writes
+/// `R0 = R0 * R11 (SSI)` as 0xc70b and `F0 = FLOAT R0` as 0xca00.  Op 7
+/// had been read as add-with-carry, which selas also wrote there, and on
+/// the board it multiplied.
 fn decode_short_compute(parcel: u16) -> String {
     let op = (parcel >> 8) & 0x1F;
     let rn = (parcel >> 4) & 0xF;
@@ -417,8 +419,10 @@ fn decode_short_compute(parcel: u16) -> String {
         4 => format!("r{rn}=not r{ry}"),
         5 => format!("r{rn}=r{ry}+1"),
         6 => format!("r{rn}=r{ry}-1"),
+        7 => format!("r{rn}=r{rn}*r{ry} (ssi)"),
         8 => format!("f{rn}=f{rn}+f{ry}"),
         9 => format!("f{rn}=f{rn}-f{ry}"),
+        10 => format!("f{rn}=float r{ry}"),
         11 => format!("comp (f{rn},f{ry})"),
         12 => format!("r{rn}=r{rn} and r{ry}"),
         13 => format!("r{rn}=r{rn} or r{ry}"),
@@ -736,18 +740,22 @@ fn decode_32_type7b(p1: u16, p2: u16) -> String {
 
 /// Type 9b: 32-bit indirect jump/call.
 ///
-/// Layout:
-///   - `p1[6]`     = j (0=JUMP, 1=CALL)
+/// Layout, as easm21k 3.1.0 writes it:
+///   - `p1[7]`     = CALL
+///   - `p1[6]`     = LA
 ///   - `p1[5:1]`   = cond (5 bits, typically 31=TRUE)
+///   - `p2[8]`     = CI
 ///   - `p2[13:11]` = pmm field (M register = M(8+field))
 ///   - `p2[15:14]` = pmi offset (I register = I(12+offset))
 ///   - `p2[10]`    = DB (delayed branch) flag
 fn decode_32_type9b(p1: u16, p2: u16) -> String {
-    let j = (p1 >> 6) & 1;
+    let j = (p1 >> 7) & 1;
+    let la = (p1 >> 6) & 1;
     let cond = (p1 >> 1) & 0x1F;
     let pmi_off = (p2 >> 14) & 3;
     let pmm = (p2 >> 11) & 7;
     let db = (p2 >> 10) & 1;
+    let ci = (p2 >> 8) & 1;
 
     let op = if j == 1 { "call" } else { "jump" };
     let m_reg = format!("m{}", 8 + pmm);
@@ -763,6 +771,12 @@ fn decode_32_type9b(p1: u16, p2: u16) -> String {
     out.push_str(&format!(" ({m_reg},{i_reg})"));
     if db == 1 {
         out.push_str(" (db)");
+    }
+    if la == 1 {
+        out.push_str(" (la)");
+    }
+    if ci == 1 {
+        out.push_str(" (ci)");
     }
     out
 }
@@ -1089,6 +1103,24 @@ fn cond_name_lower(code: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// easm21k 3.1.0's short forms of an integer multiply and FLOAT.
+    #[test]
+    fn short_compute_ops_7_and_10_as_easm21k_writes_them() {
+        assert_eq!(decode_short_compute(0xc70b), "r0=r0*r11 (ssi)");
+        assert_eq!(decode_short_compute(0xca00), "f0=float r0");
+    }
+
+    /// easm21k 3.1.0's 32-bit indirect branches: bit 7 of the first parcel
+    /// is CALL, bit 6 LA, and bit 8 of the second CI.
+    #[test]
+    fn indirect_branch_bits_as_easm21k_writes_them() {
+        assert_eq!(decode_32(0x083f_283f), "jump (m13,i12)");
+        assert_eq!(decode_32(0x08bf_283f), "call (m13,i12)");
+        assert_eq!(decode_32(0x08bf_2c3f), "call (m13,i12) (db)");
+        assert_eq!(decode_32(0x087f_283f), "jump (m13,i12) (la)");
+        assert_eq!(decode_32(0x083f_293f), "jump (m13,i12) (ci)");
+    }
 
     /// easm21k's 32-bit form of `F8 = F0 * F4, F12 = F8 + F12` read as a
     /// multiply until the short-form decoder learned bit 22.
