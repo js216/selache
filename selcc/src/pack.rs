@@ -250,6 +250,28 @@ fn merge(run: &[MachInstr]) -> Option<Instruction> {
     build(&all)
 }
 
+/// Whether merging `run` puts a float result or a loaded value, made
+/// before the run's last instruction, right before a compute of `next`
+/// that reads it: that costs a stall cycle the separate instructions did
+/// not (Programming Reference, table 4-36).
+fn brings_forward(run: &[MachInstr], next: Option<&MachInstr>) -> bool {
+    let Some(next) = next.and_then(|mi| parts(&mi.instr)) else { return false };
+    let reads: HashSet<u32> = next.computes.iter().flat_map(crate::regalloc::compute_uses).collect();
+    run[..run.len() - 1].iter().filter_map(|mi| parts(&mi.instr)).any(|p| {
+        let fp = p
+            .computes
+            .iter()
+            .filter(|c| matches!(c, ComputeOp::Falu(_) | ComputeOp::Mul(MulOp::FMul { .. }) | ComputeOp::Multi(MultiOp::MulAlu { fp: true, .. })))
+            .flat_map(crate::regalloc::compute_defs);
+        let loaded = p.moves.iter().filter_map(|m| match *m {
+            Move::Post { write: false, dreg, .. } => Some(dreg),
+            Move::Offset { access, dreg, .. } if !access.write => Some(dreg),
+            _ => None,
+        });
+        fp.chain(loaded).any(|r| reads.contains(&r))
+    })
+}
+
 /// Merge runs of up to four neighbouring instructions.  No run crosses an
 /// instruction a label lands on or a delayed branch's slots.
 pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
@@ -279,6 +301,9 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
                 || (i + 1..end).any(|k| targets.contains(&k))
                 || (i..end).any(|k| delay.contains(&k))
             {
+                continue;
+            }
+            if brings_forward(&instrs[i..end], instrs.get(end)) {
                 continue;
             }
             if let Some(m) = merge(&instrs[i..end]) {

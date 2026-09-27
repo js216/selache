@@ -899,6 +899,22 @@ struct Graph {
     hints: Vec<Vec<Slot>>,
 }
 
+/// The vregs a multifunction instruction would need in a register group,
+/// with the group: 0 for R0-R3, 1 for R4-R7, 2 for R8-R11, 3 for R12-R15.
+fn multifunction_operands(instr: &Instruction) -> Vec<(u32, usize)> {
+    let Instruction::Compute { compute, cond } = *instr else { return Vec::new() };
+    if cond != target::COND_TRUE {
+        return Vec::new();
+    }
+    match compute {
+        ComputeOp::Mul(MulOp::FMul { rx, ry, .. }) if rx != ry => vec![(rx, 0), (ry, 1)],
+        ComputeOp::Falu(FaluOp::Add { rx, ry, .. } | FaluOp::Sub { rx, ry, .. }) if rx != ry => {
+            vec![(rx, 2), (ry, 3)]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// One round: colour what can be coloured.  `Err` carries the vregs to
 /// spill.
 fn colour(
@@ -993,6 +1009,23 @@ fn colour(
     };
     let depth = loop_depth(instrs, label_at);
     let mut cost = vec![0f64; nv];
+    // A multiply and a float add or subtract share an instruction only
+    // with their operands in the multifunction groups: R0-R3 and R4-R7
+    // for the multiply, R8-R11 and R12-R15 for the ALU (Programming
+    // Reference, Multifunction Computations).  Each such operand votes
+    // for its group, weighted like its cost.
+    let mut votes = vec![[0f64; 4]; nv];
+    for (i, mi) in instrs.iter().enumerate() {
+        if mi.is_asm() {
+            continue;
+        }
+        let w = 10f64.powi(depth[i].min(6) as i32);
+        for (v, group) in multifunction_operands(&mi.instr) {
+            if let Some(&x) = ids.get(&v) {
+                votes[x][group] += w;
+            }
+        }
+    }
     for (i, e) in eff.iter().enumerate() {
         let w = 10f64.powi(depth[i].min(6) as i32);
         for v in e.vuses.iter().chain(&e.vdefs) {
@@ -1131,6 +1164,22 @@ fn colour(
             }
         }
     }
+    // Each node's multifunction group, if any, and the weight behind it.
+    let preferred: Vec<Option<(u8, f64)>> = (0..nv)
+        .map(|v| {
+            let mut acc = [0f64; 4];
+            for &m in &members[v] {
+                for (a, b) in acc.iter_mut().zip(votes[m]) {
+                    *a += b;
+                }
+            }
+            acc.iter()
+                .enumerate()
+                .filter(|&(_, &w)| w > 0.0)
+                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(k, &w)| (k as u8, w))
+        })
+        .collect();
     let mut colour: Vec<Option<u8>> = vec![None; nv];
     let mut spills = Vec::new();
     while let Some(v) = stack.pop() {
@@ -1146,7 +1195,23 @@ fn colour(
             Slot::Phys(p) => Some(p).filter(|&c| ALLOCATABLE.contains(&c) && free(c)),
             Slot::Other | Slot::Twin(_) => None,
         });
-        let pick = hinted.or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
+        let group = preferred[v].map(|(k, _)| k);
+        let in_group = group.and_then(|k| ALLOCATABLE.iter().copied().find(|&r| r / 4 == k && free(r)));
+        // A vreg with no group of its own keeps out of the groups its
+        // uncoloured neighbours want.
+        let wanted = |k: u8| -> f64 {
+            g.adj[v].iter().filter(|&x| colour[x].is_none()).map(|x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
+        };
+        let aside = if group.is_none() {
+            ALLOCATABLE
+                .iter()
+                .copied()
+                .filter(|&r| free(r))
+                .min_by(|&a, &b| wanted(a / 4).partial_cmp(&wanted(b / 4)).unwrap_or(std::cmp::Ordering::Equal))
+        } else {
+            None
+        };
+        let pick = hinted.or(in_group).or(aside).or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
         let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
         match pick {
             Some(c) => colour[v] = Some(c),
