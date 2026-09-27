@@ -220,6 +220,10 @@ pub struct Machine<'p> {
     l2_reads_done: u64,
     /// Instruction count of the last compute, which sets the flags.
     flags_instret: u64,
+    /// Cycle count at the last compute, and at the last compute before
+    /// the running instruction.
+    flags_cycle: u64,
+    flags_before: u64,
     /// A per-instruction trace on stderr.
     pub trace: bool,
     /// Called with the PC before each instruction; used to meter code.
@@ -306,6 +310,8 @@ impl<'p> Machine<'p> {
             frame_ready: [0; 2],
             data_blocks: 0,
             flags_instret: 0,
+            flags_cycle: 0,
+            flags_before: 0,
             y_hist: [0; 3],
             refill: false,
             cur_x: 0,
@@ -1632,6 +1638,7 @@ impl<'p> Machine<'p> {
         }
         self.cycles += stall;
         self.flags_instret = self.instret;
+        self.flags_cycle = self.cycles;
         match op {
             ComputeOp::Alu(a) => self.alu(a),
             ComputeOp::Falu(f) => self.falu(f),
@@ -1736,16 +1743,37 @@ impl<'p> Machine<'p> {
 
     /// Cycles a taken branch loses to the pipeline flush.  startup.s
     /// disables the branch target buffer, so every branch pays the
-    /// without-BTB cost of Programming Reference table 4-4: an
-    /// unconditional one is resolved in M1 and aborts the six
-    /// instructions behind it (tables 4-5 to 4-8), a conditional one is
-    /// resolved in E2 and aborts eleven (table 4-39); a delayed branch
-    /// runs two of them.  A branch not taken costs nothing.
-    fn flush(&mut self, cond: u8, delayed: bool) {
-        let lost = if cond == 31 { 6 } else { 11 };
-        self.cycles += lost - if delayed { 2 } else { 0 };
+    /// without-BTB cost of Programming Reference table 4-4: a branch is
+    /// resolved in M1 and aborts the six instructions behind it (tables
+    /// 4-5 to 4-8); a delayed branch runs two of them.  A conditional
+    /// branch first waits for its condition (`flag_wait`).
+    fn flush(&mut self, delayed: bool) {
+        let slots = if delayed { 2 } else { 0 };
+        self.cycles += 6 - slots;
         // A delayed branch refills after its two slots.
         self.refill |= !delayed;
+    }
+
+    /// A conditional branch waits for the flags of the compute before it:
+    /// on the board, taken or not, it stalls five cycles when that compute
+    /// is the instruction just before, one fewer for each cycle between
+    /// (xtest/simcal_mb.py set 3, br_cond_set0..5 and br_cond_db_set0..3;
+    /// set 4, b_nt0_last against b_nt5_last).  Five on top of the six a
+    /// taken branch loses is table 4-39's eleven for "condition set just
+    /// before".
+    fn flag_wait(&mut self, instr: &Instruction) {
+        let cond = match *instr {
+            Instruction::Branch { cond, .. }
+            | Instruction::BranchCompute { cond, .. }
+            | Instruction::IndirectBranch { cond, .. }
+            | Instruction::Return { cond, .. } => cond,
+            _ => return,
+        };
+        if cond == 31 || cond == 15 {
+            return;
+        }
+        let since = self.cycles.saturating_sub(self.flags_before + 1);
+        self.cycles += 5u64.saturating_sub(since);
     }
 
     fn resolve(pc: u32, t: BranchTarget) -> u32 {
@@ -1816,6 +1844,8 @@ impl<'p> Machine<'p> {
         self.simd = simd;
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         self.data_blocks = 0;
+        self.flags_before = self.flags_cycle;
+        self.flag_wait(&instr);
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
@@ -1974,7 +2004,7 @@ impl<'p> Machine<'p> {
                     if let Some(c) = compute {
                         self.compute(&c)?;
                     }
-                    self.flush(cond, delayed);
+                    self.flush(delayed);
                     let t = self.pcstk.pop().ok_or("RTS with an empty PC stack")?;
                     self.branch_to(t, delayed, next)?;
                 }
@@ -2007,7 +2037,7 @@ impl<'p> Machine<'p> {
                     if t == pc && !call {
                         return Ok(true);
                     }
-                    self.flush(cond, delayed);
+                    self.flush(delayed);
                     if call {
                         let ra = self.return_address(next, delayed);
                         self.pcstk.push(ra);
@@ -2033,7 +2063,7 @@ impl<'p> Machine<'p> {
                     self.compute(&compute.op)?;
                 }
                 if taken {
-                    self.flush(cond, delayed);
+                    self.flush(delayed);
                     let t = (pc as i64 + offset as i64) as u32;
                     if call {
                         let ra = self.return_address(next, delayed);
@@ -2151,7 +2181,7 @@ impl<'p> Machine<'p> {
                     // indirect branch too.
                     self.dag_wait(8 + (pm_i & 7) as usize);
                     self.dag_wait(24 + (pm_m & 7) as usize);
-                    self.flush(cond, delayed);
+                    self.flush(delayed);
                     let t = self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]);
                     if call {
                         let ra = self.return_address(next, delayed);
@@ -2200,7 +2230,7 @@ impl<'p> Machine<'p> {
                 if !delayed {
                     return Err("CJUMP without (DB)".into());
                 }
-                self.flush(31, true);
+                self.flush(true);
                 self.pending = Some((addr, 2));
             }
             UregDagMove {
@@ -2491,16 +2521,17 @@ mod tests {
     }
 
     /// Taken branches lose six cycles unconditional, eleven conditional,
-    /// two fewer delayed; a branch not taken loses none (table 4-4, without
-    /// BTB). Corpus median |board/sim - 1| (xtest/simcal.py, train /
-    /// held-out): 0.763 / 0.753 without, 0.553 / 0.557 with.
+    /// two fewer delayed (table 4-4, without BTB); one not taken loses
+    /// only its wait for the flags (five, set just before).  Corpus
+    /// median |board/sim - 1| (xtest/simcal.py, train / held-out):
+    /// 0.763 / 0.753 without, 0.553 / 0.557 with.
     #[test]
     fn a_taken_branch_flushes_the_pipeline() {
         assert_eq!(cycles(&["JUMP (PC, 2)", "NOP", "NOP"]), 1 + 6 + 1 + 1);
         assert_eq!(cycles(&["JUMP (PC, 4) (DB)", "NOP", "NOP", "NOP", "NOP"]), 1 + 4 + 2 + 1 + 1);
         assert_eq!(cycles(&["R0 = R0 - R0", "IF EQ JUMP (PC, 2)", "NOP", "NOP"]), 2 + 11 + 1 + 1);
         assert_eq!(cycles(&["R0 = R0 - R0", "IF EQ JUMP (PC, 4) (DB)", "NOP", "NOP", "NOP", "NOP"]), 2 + 9 + 2 + 1 + 1);
-        assert_eq!(cycles(&["R0 = 1", "R0 = PASS R0", "IF EQ JUMP (PC, 2)", "NOP", "NOP"]), 5 + 1);
+        assert_eq!(cycles(&["R0 = 1", "R0 = PASS R0", "IF EQ JUMP (PC, 2)", "NOP", "NOP"]), 5 + 5 + 1);
     }
 
     /// An I register loaded from memory stalls the next address four
@@ -2590,6 +2621,34 @@ mod tests {
         let base = with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R4 + R1"]);
         assert_eq!(with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
         assert_eq!(with(&["COMP(R1, R4)", "NOP", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
+    }
+
+    /// A conditional branch loses a cycle less for each cycle between the
+    /// compute that set its condition and the branch, down to six. With the
+    /// not-taken test below. Corpus median |board/sim - 1|
+    /// (xtest/simcal.py, train / held-out): 0.045 / 0.043 without, 0.036 /
+    /// 0.035 with.
+    #[test]
+    fn a_conditional_branch_waits_only_for_its_condition() {
+        let at = |gap: usize| {
+            let mut v = vec!["R0 = R0 - R0"];
+            v.extend(std::iter::repeat_n("NOP", gap));
+            v.extend(["IF EQ JUMP (PC, 2)", "NOP", "NOP"]);
+            cycles(&v) - gap as u64
+        };
+        assert_eq!(at(1), at(0) - 1);
+        assert_eq!(at(2), at(0) - 2);
+        assert_eq!(at(5), at(0) - 5);
+        assert_eq!(at(8), at(0) - 5);
+    }
+
+    /// A conditional branch not taken waits for its flags too: five
+    /// cycles right after the compute, none five instructions later.
+    #[test]
+    fn a_branch_not_taken_waits_for_its_flags() {
+        let near = cycles(&["R0 = 1", "R0 = PASS R0", "IF EQ JUMP (PC, 2)", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"]);
+        let far = cycles(&["R0 = 1", "R0 = PASS R0", "NOP", "NOP", "NOP", "NOP", "NOP", "IF EQ JUMP (PC, 2)", "NOP"]);
+        assert_eq!(near, far + 5);
     }
 
     /// Back-to-back TIMER0 reads sample 64 cycles apart. Corpus median
