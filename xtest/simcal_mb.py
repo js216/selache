@@ -14,9 +14,12 @@ compressed; "h" variants use a hardware loop, whose bodies selas makes
 
 Set 1 covers fetch width, same-block conflicts, L2 access and DAG
 write-to-use; set 2 the L2 read and write timing, L2 code fetch and PM
-accesses.  The board's output for each is simcal_mb<set>.log.
+accesses; set 3 branches, loops, compute-to-use and more L2 code fetch; set 4 how
+unconditional and not-taken branches interact; set 5 C loops (calls,
+int and char loads and stores to L1 and L2), timed from C.
+The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2 <case.c>
+usage: simcal_mb.py 1|2|3|4|5 <case.c>
 """
 
 import sys
@@ -108,10 +111,131 @@ def set2():
     v("c0_j_dual_b1_b1", B0, "j", "R0 = R0 + R1, R4 = DM(I0, M5), R3 = PM(I8, M13);")
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2"):
+def set3():
+    # "raw" bodies are C string fragments; {L} makes labels unique.
+    def q(text):
+        return '"' + text + ' "'
+
+    def loop(body, n=256):
+        return q(f"R2 = {n}; {{L}}t:") + " " + body + " " + q("R2 = R2 - 1; IF NE JUMP {L}t;")
+
+    v("mmr_b2b", B0, "none", "")
+    v("br_empty", B0, "raw", loop(""))
+    for name, text in (("br_cond_set0", "{L}t: NOP; NOP; R2 = R2 - 1; IF NE JUMP {L}t;"),
+                       ("br_cond_set1", "{L}t: NOP; R2 = R2 - 1; NOP; IF NE JUMP {L}t;"),
+                       ("br_cond_set2", "{L}t: R2 = R2 - 1; NOP; NOP; IF NE JUMP {L}t;"),
+                       ("br_cond_set5", "{L}t: R2 = R2 - 1; NOP; NOP; NOP; NOP; NOP; IF NE JUMP {L}t;"),
+                       ("br_cond_db_set0", "{L}t: NOP; R2 = R2 - 1; IF NE JUMP {L}t (DB); NOP; NOP;"),
+                       ("br_cond_db_set3", "{L}t: R2 = R2 - 1; NOP; NOP; NOP; IF NE JUMP {L}t (DB); NOP; NOP;"),
+                       ("br_cond_nottaken", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; NOP; IF NE JUMP {L}t; {L}o: NOP;"),
+                       ("br_uncond", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; NOP; JUMP {L}t; {L}o: NOP;"),
+                       ("br_uncond_db", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; NOP; JUMP {L}t (DB); NOP; NOP; {L}o: NOP;")):
+        v(name, B0, "raw", q("R2 = 256; " + text))
+    for k in (1, 2, 3, 4, 5, 8):
+        v(f"lp_len{k}", B0, "raw", q("LCNTR = 256, DO {L}e UNTIL LCE; " + N * (k - 1) + "{L}e: NOP;"))
+    for k in (1, 2, 4, 8):
+        v(f"lp_exit_len{k}", B0, "raw", loop(q("LCNTR = 2, DO {L}e UNTIL LCE; " + N * (k - 1) + "{L}e: NOP;"), 64))
+    for name, body in (("imul_use", "R3 = R1 * R4 (SSI); R0 = R3 + R1;"),
+                       ("imul_indep", "R3 = R1 * R4 (SSI); R0 = R4 + R1;"),
+                       ("imul_gap_use", "R3 = R1 * R4 (SSI); NOP; R0 = R3 + R1;"),
+                       ("imul_mul", "R3 = R1 * R4 (SSI); R0 = R3 * R1 (SSI);"),
+                       ("imul_store", "R3 = R1 * R4 (SSI); DM(I0, M5) = R3;"),
+                       ("imul_ustat", "R3 = R1 * R4 (SSI); USTAT1 = R3;"),
+                       ("imul_move", "R3 = R1 * R4 (SSI); R0 = R3;"),
+                       ("fmul_fadd", "F3 = F1 * F4; F0 = F3 + F1;"),
+                       ("fmul_iadd", "F3 = F1 * F4; R0 = R3 + R1;"),
+                       ("fadd_fadd", "F3 = F1 + F4; F0 = F3 + F1;"),
+                       ("fadd_iadd", "F3 = F1 + F4; R0 = R3 + R1;"),
+                       ("fadd_ustat", "F3 = F1 + F4; USTAT1 = R3;"),
+                       ("iadd_ustat", "R3 = R1 + R4; USTAT1 = R3;"),
+                       ("iadd_iadd", "R3 = R1 + R4; R0 = R3 + R1;"),
+                       ("comp_ifadd", "COMP(R1, R4); IF EQ R0 = R1 + R4;"),
+                       ("ifadd_use", "COMP(R1, R4); IF NE R3 = R1 + R4; R0 = R3 + R1;"),
+                       ("shift_use", "R3 = LSHIFT R1 BY 2; R0 = R3 + R1;"),
+                       ("astat_read", "R3 = ASTAT; R0 = R1 + R4;"),
+                       ("mode1_read", "R3 = MODE1; R0 = R1 + R4;")):
+        v(f"c0_j_{name}", B0, "j", body)
+    for k in (1, 2, 3, 4, 6):
+        v(f"cl2_j_nop{k}_imm48", L2, "j", N * k + "R0 = 0x12345678;")
+    v("cl2_j_imm48_nop", L2, "j", "R0 = 0x12345678; NOP;")
+    v("cl2_j_imm32_nop", L2, "j", "R1 = 0x7; NOP;")
+    v("cl2_j_nop_x4", L2, "j", "NOP; NOP; NOP; NOP;")
+    v("cl2_raw_nop256", L2, "raw", loop('X64("NOP; NOP; NOP; NOP; ")', 4))
+    v("cl2_raw_imm48_256", L2, "raw", loop('X64("R0 = 0x12345678; R0 = 0x12345678; R0 = 0x12345678; R0 = 0x12345678; ")', 4))
+
+
+def set4():
+    def q(text):
+        return '"' + text + ' "'
+
+    N5 = N * 5
+    for name, text in (
+            ("b_base", "{L}t: R2 = R2 - 1; " + N5 + "IF NE JUMP {L}t;"),
+            ("b_jump_first", "{L}t: JUMP {L}a; {L}a: R2 = R2 - 1; " + N5 + "IF NE JUMP {L}t;"),
+            ("b_jump_mid", "{L}t: R2 = R2 - 1; " + N5 + "JUMP {L}a; {L}a: IF NE JUMP {L}t;"),
+            ("b_jump_mid3", "{L}t: R2 = R2 - 1; NOP; NOP; JUMP {L}a; {L}a: NOP; NOP; NOP; IF NE JUMP {L}t;"),
+            ("b_jump_db_mid", "{L}t: R2 = R2 - 1; NOP; NOP; JUMP {L}a (DB); NOP; NOP; {L}a: NOP; IF NE JUMP {L}t;"),
+            ("b_jump_x2", "{L}t: R2 = R2 - 1; NOP; JUMP {L}a; {L}a: JUMP {L}b; {L}b: NOP; NOP; NOP; IF NE JUMP {L}t;"),
+            ("b_nt0_last", "{L}t: R2 = R2 - 1; " + N5 + "IF EQ JUMP {L}o; IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_nt5_last", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_nt0_nt", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; " + N5 + "IF EQ JUMP {L}o; " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk0_jump", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; JUMP {L}a; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk0_n1_jump", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; NOP; JUMP {L}a; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk0_n3_jump", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; NOP; NOP; NOP; JUMP {L}a; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk0_n6_jump", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; " + N5 + "NOP; JUMP {L}a; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk5_jump", "{L}t: R2 = R2 - 1; " + N5 + "IF EQ JUMP {L}o; JUMP {L}a; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk5_n3_jump", "{L}t: R2 = R2 - 1; " + N5 + "IF EQ JUMP {L}o; NOP; NOP; NOP; JUMP {L}a; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk0_jump_db", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; JUMP {L}a (DB); NOP; NOP; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_ntk0_n3_jump_db", "{L}t: R2 = R2 - 1; IF EQ JUMP {L}o; NOP; NOP; NOP; JUMP {L}a (DB); NOP; NOP; {L}a: " + N5 + "IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_cmpnt_k0_taken", "{L}t: R2 = R2 - 1; " + N5 + "COMP(R2, R4); IF LT JUMP {L}o; IF NE JUMP {L}t; {L}o: NOP;"),
+            ("b_cond_after_jump_k0", "{L}t: " + N5 + "R2 = R2 - 1; JUMP {L}a; {L}a: IF NE JUMP {L}t;"),
+            ("b_loop_nt", "{L}t: R2 = R2 - 1; LCNTR = 1, DO {L}e UNTIL LCE; {L}e: NOP; " + N5 + "IF NE JUMP {L}t;"),
+    ):
+        v(name, B0, "raw", q("R2 = 256; " + text))
+
+
+def write_set5(path):
+    """C-level loops timed by TIMER0 reads in C."""
+    B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
+    out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
+           "#define TMR (*(volatile unsigned *)0x31018064)", "",
+           "static int arr1[64];", "static int arrl2[256];", "static char carr1[64];", "static char carrl2[256];",
+           "volatile int sink;", ""]
+    for sec, tag in ((B0, "b0"), (B1, "b1")):
+        out += [f'#pragma section("{sec}")', f"int leaf_{tag}(int x)", "{", '   asm volatile("NOP;");', "   return x + 1;", "}", ""]
+    V = []
+    def v(name, sec, body):
+        V.append(name)
+        out.extend([f'#pragma section("{sec}")', f"unsigned {name}(void)", "{", "   int acc = 0;",
+                    "   unsigned t0 = TMR;", "   asm volatile(\"NOP;\" : : : \"memory\");", "   " + body, "   asm volatile(\"NOP;\" : : : \"memory\");", "   unsigned t1 = TMR;", "   sink = acc;", "   return t1 - t0;", "}", ""])
+    for sec, tag in ((B0, "c0"), (B1, "c1")):
+        v(f"{tag}_loop", sec, "for (int i = 0; i < 256; i++) { acc += i; asm volatile(\"NOP;\"); }")
+        v(f"{tag}_call_b0", sec, "for (int i = 0; i < 256; i++) acc += leaf_b0(i);")
+        v(f"{tag}_call_b1", sec, "for (int i = 0; i < 256; i++) acc += leaf_b1(i);")
+        v(f"{tag}_ld_l1", sec, "for (int i = 0; i < 64; i++) acc += arr1[i];")
+        v(f"{tag}_st_l1", sec, "for (int i = 0; i < 64; i++) arr1[i] = i;")
+        v(f"{tag}_ld_l2", sec, "for (int i = 0; i < 256; i++) acc += arrl2[i];")
+        v(f"{tag}_st_l2", sec, "for (int i = 0; i < 256; i++) arrl2[i] = i;")
+        v(f"{tag}_cld_l1", sec, "for (int i = 0; i < 64; i++) acc += carr1[i];")
+        v(f"{tag}_cst_l1", sec, "for (int i = 0; i < 64; i++) carr1[i] = (char)i;")
+        v(f"{tag}_cld_l2", sec, "for (int i = 0; i < 256; i++) acc += carrl2[i];")
+        v(f"{tag}_cst_l2", sec, "for (int i = 0; i < 256; i++) carrl2[i] = (char)i;")
+        v(f"{tag}_ifelse", sec, "for (int i = 0; i < 256; i++) { if (i & 1) acc += i; else acc -= 3 * i; asm volatile(\"NOP;\"); }")
+        v(f"{tag}_while", sec, "int i = 1000; while (i > 3) { i -= (i & 7) + 1; acc++; asm volatile(\"NOP;\"); }")
+    out += ["int test_main(void)", "{"]
+    for name in V:
+        out.append(f'   printf("mb {name} %u\\r\\n", {name}());')
+    out += ["   return 0x55;", "}", ""]
+    open(path, "w").write("\n".join(out))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
-(set1 if sys.argv[1] == "1" else set2)()
+if sys.argv[1] == "5":
+    write_set5(sys.argv[2])
+    sys.exit(0)
+{"1": set1, "2": set2, "3": set3, "4": set4}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[16];", "static int bufl2[1024];", "",
@@ -122,6 +246,8 @@ for name, sec, style, body in V:
         core = '"%0 = DM(M5, I1);" "%1 = DM(M5, I1);"'
     elif style == "j":
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X64("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
+    elif style == "raw":
+        core = '"%0 = DM(M5, I1);" ' + body.replace("{L}", name + "_") + ' "%1 = DM(M5, I1);"'
     else:
         core = f'"%0 = DM(M5, I1);" "LCNTR = 16, DO e{name} UNTIL LCE;" X64("{body} ") "e{name}: NOP;" "%1 = DM(M5, I1);"'
     out += [f'#pragma section("{sec}")', f"static unsigned {name}(int **p)", "{", "   unsigned t0, t1;",
@@ -137,7 +263,9 @@ for name, sec, style, body in V:
 out += ["int test_main(void)", "{", "   int buf0[16];",
         "   for (int k = 0; k < 16; k++) { buf0[k] = k; buf1[k] = k; buf2[k] = k; }",
         "   for (int k = 0; k < 1024; k++) bufl2[k] = k;",
-        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;"]
+        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;",
+        '   printf("cmmr sysctl %x l1c %x btb %x\\r\\n", *(volatile unsigned *)0x30024, '
+        '*(volatile unsigned *)0x3E000, *(volatile unsigned *)0x31400);']
 for name, *_ in V:
     out.append(f'   printf("mb {name} %u\\r\\n", {name}(ptrs));')
 out += ["   return 0x55;", "}", ""]

@@ -1,0 +1,27 @@
+mb c0_loop 619
+mb c0_call_b0 1451
+mb c0_call_b1 1387
+mb c0_ld_l1 116
+mb c0_st_l1 36
+mb c0_ld_l2 428
+mb c0_st_l2 108
+mb c0_cld_l1 140
+mb c0_cst_l1 220
+mb c0_cld_l2 1163
+mb c0_cst_l2 1724
+mb c0_ifelse 1115
+mb c0_while 326
+mb c1_loop 619
+mb c1_call_b0 1419
+mb c1_call_b1 1355
+mb c1_ld_l1 116
+mb c1_st_l1 36
+mb c1_ld_l2 428
+mb c1_st_l2 108
+mb c1_cld_l1 148
+mb c1_cst_l1 236
+mb c1_cld_l2 1164
+mb c1_cst_l2 1724
+mb c1_ifelse 1115
+mb c1_while 326
+got 55 ticks 41fc63

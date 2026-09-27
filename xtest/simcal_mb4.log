@@ -1,0 +1,22 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb b_base 423
+mb b_jump_first 647
+mb b_jump_mid 647
+mb b_jump_mid3 647
+mb b_jump_db_mid 583
+mb b_jump_x2 839
+mb b_nt0_last 456
+mb b_nt5_last 615
+mb b_nt0_nt 807
+mb b_ntk0_jump 839
+mb b_ntk0_n1_jump 870
+mb b_ntk0_n3_jump 934
+mb b_ntk0_n6_jump 1030
+mb b_ntk5_jump 839
+mb b_ntk5_n3_jump 934
+mb b_ntk0_jump_db 839
+mb b_ntk0_n3_jump_db 934
+mb b_cmpnt_k0_taken 647
+mb b_cond_after_jump_k0 679
+mb b_loop_nt 839
+got 55 ticks 3fdca1
