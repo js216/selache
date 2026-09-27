@@ -218,6 +218,8 @@ pub struct Machine<'p> {
     l2_write_free: u64,
     l2_writes_done: u64,
     l2_reads_done: u64,
+    /// Cycles the running instruction waited for a DAG register.
+    dag_held: u64,
     /// Instruction count of the last compute, which sets the flags.
     flags_instret: u64,
     /// Cycle count at the last compute, and at the last compute before
@@ -318,6 +320,7 @@ impl<'p> Machine<'p> {
             l2_write_free: 0,
             l2_writes_done: 0,
             l2_reads_done: 0,
+            dag_held: 0,
             trace: false,
             watch: None,
             watch_store: None,
@@ -425,7 +428,7 @@ impl<'p> Machine<'p> {
     const L2_WRITE_INTERVAL: u64 = 2;
 
     fn l2_read(&mut self) {
-        let request = self.cur_x.max(self.l2_writes_done);
+        let request = (self.cur_x + self.dag_held).max(self.l2_writes_done);
         let data = sysclk_edge(request + Self::L2_READ_LATENCY);
         self.l2_reads_done = self.l2_reads_done.max(data);
         self.cycles = self.cycles.max(data);
@@ -796,8 +799,17 @@ impl<'p> Machine<'p> {
     }
 
     /// An address about to be formed from DAG register `k` waits for it.
+    /// The wait holds the address stage, so an L2 read the instruction
+    /// makes goes out that much later too: on the board a read through
+    /// I4 right after `I4 = R3` pays both in full (xtest/simcal_mb.py
+    /// set 5, c0_cld_l2; for a write the same set, c0_cst_l2, is not
+    /// explained either way).
     fn dag_wait(&mut self, k: usize) {
-        self.cycles = self.cycles.max(self.dag_ready[k]);
+        if self.dag_ready[k] > self.cycles {
+            let wait = self.dag_ready[k] - self.cycles;
+            self.cycles += wait;
+            self.dag_held += wait;
+        }
     }
 
     fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
@@ -1838,6 +1850,7 @@ impl<'p> Machine<'p> {
             self.refill = false;
         }
         self.cur_x = self.y_hist[2];
+        self.dag_held = 0;
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
         let before = self.i;
         let simd = self.peyen_lag;
@@ -2573,6 +2586,18 @@ mod tests {
         assert!(two <= one + 1, "{two}");
         let after_write = with(&["DM(I0, M5) = R0", "R1 = DM(I0, M5)"]) - base;
         assert!(after_write >= 26 + 22 - 4, "{after_write}");
+    }
+
+    /// A DAG stall holds back an L2 read's request, so the two waits add up
+    /// instead of overlapping. Corpus median |board/sim - 1|
+    /// (xtest/simcal.py, train / held-out): 0.036 / 0.035 without, 0.027 /
+    /// 0.027 with.
+    #[test]
+    fn a_dag_stall_delays_an_l2_read() {
+        let with = |set_i4: &str| {
+            cycles(&["R3 = 0x20000000", "NOP", "NOP", "NOP", set_i4, "R1 = DM(I4, M5)"])
+        };
+        assert_eq!(with("I4 = R3"), with("I4 = 0x20000000") + 4);
     }
 
     /// Back-to-back L2 writes go one every other cycle.
