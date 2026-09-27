@@ -330,13 +330,25 @@ impl<'p> Machine<'p> {
                     self.peek8(p + 3),
                 ]))
             }
-            None => Ok(match a {
-                UART0_STAT => UART_STAT_THRE,
-                TIMER0_TMR0_CNT => self.cycles as u32,
-                _ => self.mmr.get(&a).copied().unwrap_or(0),
-            }),
+            None => {
+                let v = match a {
+                    UART0_STAT => UART_STAT_THRE,
+                    TIMER0_TMR0_CNT => self.cycles as u32,
+                    _ => self.mmr.get(&a).copied().unwrap_or(0),
+                };
+                if (0x3000_0000..0x4000_0000).contains(&a) {
+                    self.cycles += Self::SMMR_READ_STALL;
+                }
+                Ok(v)
+            }
         }
     }
+
+    /// A read of a system MMR is a round trip over the system fabric the
+    /// core waits out.  The Programming Reference gives no figure
+    /// ("multicycle"); on the board two TIMER0 reads back to back sample
+    /// 64 cycles apart (xtest/simcal_mb.py, mmr_b2b).
+    const SMMR_READ_STALL: u64 = 63;
 
     fn note_block(&mut self, p: u32) {
         if let Some(b) = l1_block(p) {
@@ -2345,6 +2357,15 @@ mod tests {
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "R1 = DM(I0, M5)"]), base + 1 + 3);
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "NOP", "NOP", "NOP", "R1 = DM(I0, M5)"]), base + 4);
         assert_eq!(with(&["I0 = 0x2C0000", "R1 = DM(I0, M5)"]), base);
+    }
+
+    /// Back-to-back TIMER0 reads sample 64 cycles apart. Corpus median
+    /// |board/sim - 1| (xtest/simcal.py, train / held-out): 0.293 / 0.287
+    /// without, 0.149 / 0.166 with.
+    #[test]
+    fn a_system_mmr_read_waits_the_round_trip() {
+        let m = run(&["I0 = 0x31018064", "R0 = DM(I0, M5)", "R1 = DM(I0, M5)"]);
+        assert_eq!(m.rf(1) - m.rf(0), 64);
     }
 
     /// Code in L1 block 0 (short-word 0x120000) pays a cycle for data in
