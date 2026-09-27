@@ -325,7 +325,7 @@ print(r["status"],
    hcyc=$(printf '%s' "$host" | awk '{print $4}')
    core=$(( ${cyc:-0} * CCLK_PER_TICK - HARNESS_CYCLES ))
    ratio=$(awk -v c="$core" -v h="$hcyc" 'BEGIN{printf "%.1f", c / (h > 0 ? h : 1)}')
-   line="$line x$ratio"
+   line=${line/"e=$expect $bstatus"/"e=$expect x$ratio $bstatus"}
    if [ -z "$cyc" ] || [ "$core" -gt $(( HOST_RATIO * hcyc )) ]; then
       say "${line/PASS/SLOW}"
       keep_failure "$stem" "$seed" "$profile" \
