@@ -179,8 +179,8 @@ pub struct Machine<'p> {
     /// Cycle count from which each DAG register (I0-I15, then M0-M15)
     /// can feed an address.
     dag_ready: [u64; 32],
-    /// Stall a DAG register written now imposes on its next use.
-    dag_latency: u64,
+    /// A DAG register write is an immediate load, which does not stall.
+    dag_immediate: bool,
     /// Cycle count from which a register read of I6 and I7 sees what
     /// CJUMP or RFRAME wrote.
     frame_ready: [u64; 2],
@@ -250,7 +250,7 @@ impl<'p> Machine<'p> {
             cycles: 0,
             producers: [Producer::default(); 16],
             dag_ready: [0; 32],
-            dag_latency: 0,
+            dag_immediate: false,
             frame_ready: [0; 2],
             trace: false,
             watch: None,
@@ -441,14 +441,21 @@ impl<'p> Machine<'p> {
             }
             1 => {
                 self.i[n] = v;
-                self.dag_written(n, self.dag_latency);
+                self.dag_written(n, self.dag_write_stall());
             }
             2 => {
                 self.m[n] = v;
-                self.dag_written(16 + n, self.dag_latency);
+                self.dag_written(16 + n, self.dag_write_stall());
             }
-            3 => self.l[n] = v,
-            4 => self.b[n] = v,
+            // B and L take part in forming every address from I.
+            3 => {
+                self.l[n] = v;
+                self.dag_written(n, self.dag_write_stall());
+            }
+            4 => {
+                self.b[n] = v;
+                self.dag_written(n, self.dag_write_stall());
+            }
             5 => self.s[n] = (v as u64) << 8,
             6 => match n {
                 0x8 => self.lcntr = v,
@@ -610,8 +617,21 @@ impl<'p> Machine<'p> {
     }
 
     /// Programming Reference table 4-38: a DAG register loaded from
-    /// memory stalls a use in the next instruction four cycles.
-    const DAG_LOAD_STALL: u64 = 4;
+    /// memory stalls a use in the next instruction four cycles, one
+    /// loaded with an immediate none.  The table does not cover a
+    /// register transfer.  On the board a transfer stalls four cycles
+    /// too, less one per instruction between: `I0 = R3`, `M0 = R4`,
+    /// `B0 = R3` or `L0 = R4` before an access through I0 (variants
+    /// c0_j_xfer_* of xtest/simcal_mb.py, simcal_mb1.log and _mb2.log).
+    const DAG_WRITE_STALL: u64 = 4;
+
+    fn dag_write_stall(&self) -> u64 {
+        if self.dag_immediate {
+            0
+        } else {
+            Self::DAG_WRITE_STALL
+        }
+    }
 
     /// Programming Reference table 4-40: I6 written by CJUMP, or I6 and
     /// I7 by RFRAME, stall a use in the next instruction six cycles.
@@ -637,13 +657,6 @@ impl<'p> Machine<'p> {
     }
 
     fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
-        self.dag_latency = Self::DAG_LOAD_STALL;
-        let r = self.load_ureg_now(ureg, addr, lw);
-        self.dag_latency = 0;
-        r
-    }
-
-    fn load_ureg_now(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
         let w = self.read32(addr)?;
         if lw {
             let w2 = self.read32(addr + if is_byte_space(addr) { 4 } else { 1 })?;
@@ -1752,7 +1765,12 @@ impl<'p> Machine<'p> {
                 let saved = self.read32(self.i[6])?;
                 self.i[6] = saved;
             }
-            LoadImm { ureg, value } => self.set_ureg(ureg, value)?,
+            LoadImm { ureg, value } => {
+                self.dag_immediate = true;
+                let r = self.set_ureg(ureg, value);
+                self.dag_immediate = false;
+                r?
+            }
             Return {
                 cond,
                 delayed,
@@ -2290,6 +2308,24 @@ mod tests {
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "R1 = DM(I0, M5)"]), base + 1 + 3);
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "NOP", "NOP", "NOP", "R1 = DM(I0, M5)"]), base + 4);
         assert_eq!(with(&["I0 = 0x2C0000", "R1 = DM(I0, M5)"]), base);
+    }
+
+    /// A register transfer into a DAG register stalls as a load does;
+    /// MODIFY into one does not. Corpus median |board/sim - 1|
+    /// (xtest/simcal.py, train / held-out): 0.498 / 0.498 without, 0.354 /
+    /// 0.350 with.
+    #[test]
+    fn a_dag_register_transfer_stalls_its_use() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["R3 = 0x2C0000", "I0 = 0x2C0000", "M5 = 0"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["R2 = R3", "R1 = DM(I0, M5)"]);
+        assert_eq!(with(&["I0 = R3", "R1 = DM(I0, M5)"]), base + 4);
+        assert_eq!(with(&["L0 = R2", "R1 = DM(I0, M5)"]), base + 4);
+        assert_eq!(with(&["I0 = R3", "NOP", "NOP", "R1 = DM(I0, M5)"]), base + 2 + 2);
+        assert_eq!(with(&["I0 = MODIFY(I0, 0)", "R1 = DM(I0, M5)"]), base);
     }
 
     /// RFRAME writes I6 and I7; reading either in the next instruction
