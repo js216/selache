@@ -4586,7 +4586,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 25] = [
+const IR_PASS_NAMES: [&str; 26] = [
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
     "constant_fold",
@@ -4605,6 +4605,7 @@ const IR_PASS_NAMES: [&str; 25] = [
     "index_walks",
     "number_values",
     "pair_lanes",
+    "pipeline",
     "promote_frame_slots",
     "propagate_copies",
     "remove_dead",
@@ -4818,6 +4819,7 @@ fn emit_function_with(
     let ir = if run("pair_lanes") && graph && simd { crate::simd::pair_lanes(&ir) } else { ir };
     let ir = if run("dag_walks") && graph { crate::loops::dag_walks(&ir) } else { ir };
     let ir = if run("schedule_loops") && graph { crate::loops::schedule_loops(&ir) } else { ir };
+    let ir = if run("pipeline") && graph { crate::swp::pipeline(&ir) } else { ir };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
@@ -7207,8 +7209,8 @@ fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &std::collections
 
 /// Whether each SIMD region holds only what the pairing put there.  In
 /// SIMD mode a store also writes the word after its address from the S
-/// register: a spill or a frame access there would overwrite the next
-/// slot, and a call would run its callee in SIMD mode.
+/// register: a spill store there would overwrite the next slot, and a
+/// call would run its callee in SIMD mode.
 fn simd_regions_clean(instrs: &[MachInstr]) -> bool {
     let mode = |mi: &MachInstr| match mi.instr {
         Instruction::BitOp { op, sreg: 0x02, data } if data & target::MODE1_PEYEN != 0 => Some(op == 0),
@@ -7223,14 +7225,17 @@ fn simd_regions_clean(instrs: &[MachInstr]) -> bool {
         if !inside {
             continue;
         }
+        // A load also fills the S register of what it loads: harmless, as
+        // no pair lives in a register a spill reload is given.  A store
+        // also writes the next word.
         let frame = |i: u8| i == target::FRAME_PTR || i == target::STACK_PTR;
         let bad = mi.is_asm()
             || match mi.instr {
-                Instruction::ComputeLoadStore { access, .. } => frame(access.i_reg) && !access.pm,
-                Instruction::UregDagMove { pm, i_reg, .. } | Instruction::UregMemAccess { pm, i_reg, .. } => {
-                    !pm && frame(i_reg)
+                Instruction::ComputeLoadStore { access, .. } => frame(access.i_reg) && !access.pm && access.write,
+                Instruction::UregDagMove { pm, i_reg, write, .. } | Instruction::UregMemAccess { pm, i_reg, write, .. } => {
+                    !pm && frame(i_reg) && write
                 }
-                Instruction::DualMove { dm, .. } => frame(dm.i_reg),
+                Instruction::DualMove { dm, .. } => frame(dm.i_reg) && dm.write,
                 Instruction::ImmStore { .. }
                 | Instruction::CJump { .. }
                 | Instruction::IndirectBranch { .. }

@@ -1492,8 +1492,19 @@ fn walk_loop(
     }
     let dropped: HashSet<usize> = walks.iter().flat_map(|(w, _)| w.dropped.iter().copied()).collect();
     let mut out = Vec::with_capacity(ops.len() + pre.len() + post.len() + tail.len());
-    out.extend_from_slice(&ops[..h]);
+    // Set-up and clean-up stay outside a SIMD region around the loop:
+    // what the region holds runs on both elements, and spill code there is
+    // not allowed.
+    let pre_at = h - (0..h).rev().take_while(|&k| matches!(ops[k], IrOp::SetTwin(..) | IrOp::Simd(true))).count();
+    let post_after = e
+        + if ops.get(e + 1) == Some(&IrOp::Simd(false)) {
+            1 + ops[e + 2..].iter().take_while(|op| matches!(op, IrOp::GetTwin(..))).count()
+        } else {
+            0
+        };
+    out.extend_from_slice(&ops[..pre_at]);
     out.extend(pre);
+    out.extend_from_slice(&ops[pre_at..h]);
     out.push(ops[h].clone());
     let body_start = out.len();
     for k in lo..hi {
@@ -1542,8 +1553,9 @@ fn walk_loop(
         out.extend(rest);
         return Some(out);
     }
+    out.extend_from_slice(&ops[e + 1..=post_after]);
     out.extend(post);
-    out.extend_from_slice(&ops[e + 1..]);
+    out.extend_from_slice(&ops[post_after + 1..]);
     Some(out)
 }
 
