@@ -113,6 +113,25 @@ pub fn select_with_name(
             // A DCE anchor only: the load it pins was already emitted.
             IrOp::KeepAlive(_) => {}
 
+            IrOp::Dag(d) => select_dag(&mut instrs, d),
+
+            IrOp::Falu2(f, dst, lhs, rhs) => {
+                let (rn, rx, ry) = (*dst as u32, *lhs as u32, *rhs as u32);
+                let op = match f {
+                    crate::ir::Falu2::Clip => FaluOp::Clip { rn, rx, ry },
+                    crate::ir::Falu2::Copysign => FaluOp::Copysign { rn, rx, ry },
+                    crate::ir::Falu2::Min => FaluOp::Min { rn, rx, ry },
+                    crate::ir::Falu2::Max => FaluOp::Max { rn, rx, ry },
+                };
+                instrs.push(MachInstr {
+                    instr: Instruction::Compute {
+                        cond: target::COND_TRUE,
+                        compute: ComputeOp::Falu(op),
+                    },
+                    reloc: None,
+                });
+            }
+
             IrOp::AsmOut(dst, reg) => {
                 instrs.push(MachInstr::compute_pass(
                     *dst,
@@ -532,6 +551,8 @@ pub fn select_with_name(
                         pm_i: 4,
                         pm_m: 6,
                         delayed: true,
+                        la: false,
+                        ci: false,
                         compute: None,
                     },
                     reloc: None,
@@ -659,6 +680,8 @@ pub fn select_with_name(
                         pm_i: 4,
                         pm_m: 6,
                         delayed: true,
+                        la: false,
+                        ci: false,
                         compute: None,
                     },
                     reloc: None,
@@ -689,10 +712,26 @@ pub fn select_with_name(
                     &block.body[..]
                 };
                 for (k, instr) in body.iter().enumerate() {
+                    let named = |at: usize| -> Vec<String> {
+                        block.labels.iter().filter(|(i, _)| *i == at).map(|(_, n)| n.clone()).collect()
+                    };
+                    let after = if k + 1 == body.len() { named(body.len()) } else { Vec::new() };
+                    let target = block.targets.get(k).cloned().flatten();
+                    let instr = match *instr {
+                        Instruction::DoLoop { counter, .. } if target.is_some() => Instruction::DoLoop {
+                            counter,
+                            end_pc: crate::mach::ASM_LOOP_END,
+                        },
+                        Instruction::DoUntil { term, .. } if target.is_some() => Instruction::DoUntil {
+                            addr: crate::mach::ASM_LOOP_END,
+                            term,
+                        },
+                        other => other,
+                    };
                     instrs.push(MachInstr {
-                        instr: *instr,
+                        instr,
                         reloc: Some(Reloc {
-                            symbol: crate::mach::ASM_MARKER_SYMBOL.to_string(),
+                            symbol: crate::mach::asm_marker_symbol(&named(k), &after, target.as_deref()),
                             kind: RelocKind::Asm {
                                 first: k == 0,
                                 clobbers: block.clobbers,
@@ -890,6 +929,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -1022,6 +1062,8 @@ pub fn select_with_name(
                         pm_i: 4,
                         pm_m: 5,
                         delayed: true,
+                        la: false,
+                        ci: false,
                         compute: None,
                     },
                     reloc: None,
@@ -1073,6 +1115,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -1213,6 +1256,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -1321,6 +1365,8 @@ pub fn select_with_name(
                         pm_i: 4,
                         pm_m: 5,
                         delayed: true,
+                        la: false,
+                        ci: false,
                         compute: None,
                     },
                     reloc: None,
@@ -1361,6 +1407,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::STACK_PTR,
+                            dst: target::STACK_PTR,
                             value: stack_arg_count as i32,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -1395,6 +1442,8 @@ pub fn select_with_name(
                         call: false,
                         cond: target::COND_TRUE,
                         delayed: false,
+                        la: false,
+                        ci: false,
                         target: BranchTarget::PcRelative(*label as i32),
                     },
                     reloc: None,
@@ -1408,6 +1457,8 @@ pub fn select_with_name(
                         call: false,
                         cond: cond_code,
                         delayed: false,
+                        la: false,
+                        ci: false,
                         target: BranchTarget::PcRelative(*label as i32),
                     },
                     reloc: None,
@@ -1965,7 +2016,7 @@ pub fn select_with_name(
             IrOp::HardwareLoopReg { count, end_label } => {
                 instrs.push(MachInstr {
                     instr: Instruction::DoLoop {
-                        counter: selinstr::encode::LoopCounter::Ureg(*count as u8),
+                        counter: selinstr::encode::LoopCounter::Ureg(*count as u32),
                         end_pc: *end_label,
                     },
                     reloc: None,
@@ -2081,6 +2132,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::FRAME_PTR,
+                            dst: target::FRAME_PTR,
                             value: frame_offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2099,6 +2151,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::FRAME_PTR,
+                            dst: target::FRAME_PTR,
                             value: -frame_offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2132,6 +2185,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::SCRATCH_I,
+                            dst: target::SCRATCH_I,
                             value: offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2177,6 +2231,7 @@ pub fn select_with_name(
                     instrs.push(MachInstr {
                         instr: Instruction::Modify {
                             i_reg: target::SCRATCH_I,
+                            dst: target::SCRATCH_I,
                             value: offset,
                             width: MemWidth::Nw,
                             bitrev: false,
@@ -2640,6 +2695,8 @@ pub fn select_with_name(
                         call: false,
                         cond: target::COND_NE,
                         delayed: false,
+                        la: false,
+                        ci: false,
                         target: BranchTarget::PcRelative(skip_label as i32),
                     },
                     reloc: None,
@@ -2860,6 +2917,7 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write:
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: offset,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -2883,6 +2941,7 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write:
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: -offset,
                 width: MemWidth::Nw,
                 bitrev: false,
@@ -2931,6 +2990,7 @@ fn emit_indirect_access(
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::SCRATCH_I,
+                dst: target::SCRATCH_I,
                 value: offset as i32,
                 width: MemWidth::Normal,
                 bitrev: false,
@@ -2961,6 +3021,7 @@ fn emit_indirect_access(
         instrs.push(MachInstr {
             instr: Instruction::Modify {
                 i_reg: target::SCRATCH_I,
+                dst: target::SCRATCH_I,
                 value: -(offset as i32),
                 width: MemWidth::Normal,
                 bitrev: false,
@@ -4062,6 +4123,7 @@ fn emit_runtime_call_64_c_abi(
     instrs.push(MachInstr {
         instr: Instruction::Modify {
             i_reg: target::STACK_PTR,
+            dst: target::STACK_PTR,
             value: 1,
             width: MemWidth::Nw,
             bitrev: false,
@@ -4214,6 +4276,16 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
     };
     for op in ir {
         match op {
+            IrOp::Dag(d) => {
+                for v in d.dests().into_iter().chain(d.sources()) {
+                    bump(v);
+                }
+            }
+            IrOp::Falu2(_, a, b, c) => {
+                bump(*a);
+                bump(*b);
+                bump(*c);
+            }
             IrOp::AsmOut(d, _) => bump(*d),
             IrOp::BitFieldExtract { dst, src, .. } => {
                 bump(*dst);
@@ -4496,6 +4568,7 @@ mod tests {
             result.instrs.get(cjump_idx + 3).map(|m| m.instr),
             Some(Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: 1,
                 width: MemWidth::Nw,
                 ..
@@ -4521,6 +4594,7 @@ mod tests {
             result.instrs.get(cjump_idx + 3).map(|m| m.instr),
             Some(Instruction::Modify {
                 i_reg: target::STACK_PTR,
+                dst: target::STACK_PTR,
                 value: 1,
                 width: MemWidth::Nw,
                 ..
@@ -4940,5 +5014,77 @@ mod tests {
             lshift_count >= 3,
             "unsigned 64-bit right shift should emit several LSHIFTs, got {lshift_count}",
         );
+    }
+}
+
+/// Machine code for one DAG-walk operation (`loops::dag_walks`).  The
+/// DAG registers are fixed; only the data registers are vregs.
+fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
+    use crate::ir::DagOp;
+    let fixed = |group: u32, n: u8| target::UREG_FIXED_TAG | group | n as u32;
+    let plain = |instr| MachInstr { instr, reloc: None };
+    let access = |write: bool, dreg: u32, i: u8, m: Option<u8>, off: i32| match m {
+        Some(m) => Instruction::UregDagMove {
+            pm: false,
+            write,
+            ureg: dreg,
+            i_reg: i,
+            m_reg: m,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+        },
+        None if (-32..=31).contains(&off) => Instruction::ComputeLoadStore {
+            compute: None,
+            access: MemAccess { pm: false, write, i_reg: i },
+            dreg,
+            offset: off as i8,
+            cond: target::COND_TRUE,
+        },
+        None => Instruction::UregMemAccess {
+            pm: false,
+            i_reg: i,
+            write,
+            lw: false,
+            ureg: dreg,
+            offset: off,
+        },
+    };
+    match *d {
+        DagOp::Init { i, addr, circ } => {
+            // Loading B loads I as well, so I goes after it.
+            if let Some((base, len)) = circ {
+                instrs.push(plain(Instruction::URegMove { dest: fixed(0x40, i), src: base }));
+                instrs.push(plain(Instruction::URegMove { dest: fixed(0x30, i), src: len }));
+            }
+            instrs.push(plain(Instruction::URegMove { dest: fixed(0x10, i), src: addr }));
+        }
+        DagOp::SetM { m, value } => {
+            instrs.push(plain(Instruction::URegMove { dest: fixed(0x20, m), src: value }));
+        }
+        DagOp::Load { dst, i, m, off } => instrs.push(plain(access(false, dst, i, m, off))),
+        DagOp::Store { src, i, m, off } => instrs.push(plain(access(true, src, i, m, off))),
+        DagOp::Modify { i, m: Some(m), .. } => instrs.push(plain(Instruction::DagModify {
+            pm: false,
+            i_reg: i,
+            dst: i,
+            m_reg: m,
+            width: selinstr::encode::MemWidth::Nw,
+            cond: target::COND_TRUE,
+            compute: None,
+        })),
+        DagOp::Modify { i, m: None, words } => instrs.push(plain(Instruction::Modify {
+            i_reg: i,
+            dst: i,
+            value: words,
+            width: selinstr::encode::MemWidth::Nw,
+            bitrev: false,
+        })),
+        DagOp::Get { dst, i } => {
+            instrs.push(plain(Instruction::URegMove { dest: dst, src: fixed(0x10, i) }));
+        }
+        DagOp::End { i } => {
+            instrs.push(plain(Instruction::LoadImm { ureg: fixed(0x30, i), value: 0 }));
+        }
     }
 }

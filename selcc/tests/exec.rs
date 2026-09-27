@@ -1,0 +1,756 @@
+// SPDX-License-Identifier: GPL-3.0
+// exec.rs --- Compile C, link it with the startup code and run it in selsim
+// Copyright (c) 2026 Jakob Kastelic
+
+//! Tests that check what compiled code computes rather than what it looks
+//! like.  Each program's `main` returns a value; the test compiles it
+//! with selcc, assembles and links it against libsel's startup and
+//! runtime, runs it in the simulator and reads R0 when it halts.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use selsim::machine::{Machine, Stop};
+
+const PROC: &str = "ADSP-21565";
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn assemble(asm: &str) -> Vec<u8> {
+    selas::assemble_text(asm, Some(PROC), &[], &[], selas::supports_visa(Some(PROC)))
+        .unwrap_or_else(|e| panic!("selas: {e}\n{asm}"))
+}
+
+/// What a run gave: R0 at the halt, the cycles it took and the code.
+struct Run {
+    r0: u32,
+    cycles: u64,
+    asm: String,
+}
+
+/// Compile `src`, run it, and return R0 at the halt with the cycle
+/// count.
+fn exec_cycles(src: &str) -> (u32, u64) {
+    let r = run(src);
+    (r.r0, r.cycles)
+}
+
+fn run(src: &str) -> Run {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("selcc_exec_{}_{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let opts = selcc::cli::Options {
+        processor: Some(PROC.into()),
+        char_size: 8,
+        include_dirs: vec![root().join("libsel/include").to_string_lossy().into_owned()],
+        ..Default::default()
+    };
+    let asm = selcc::compile_to_asm(src, "t.c", &opts).unwrap_or_else(|e| panic!("selcc: {e}"));
+    let mut objs = Vec::new();
+    for (name, text) in [
+        ("t", asm.clone()),
+        ("startup", std::fs::read_to_string(root().join("libsel/src/support/startup.s")).unwrap()),
+        ("runtime", std::fs::read_to_string(root().join("libsel/src/support/runtime.s")).unwrap()),
+    ] {
+        let p = dir.join(format!("{name}.doj"));
+        std::fs::write(&p, assemble(&text)).unwrap();
+        objs.push(p.to_string_lossy().into_owned());
+    }
+    let link = seld::link(&seld::cli::Options {
+        ldf_file: Some(root().join("libsel/link.ldf").to_string_lossy().into_owned()),
+        input_files: objs,
+        processor: Some(PROC.into()),
+        ..Default::default()
+    })
+    .unwrap_or_else(|e| panic!("seld: {e}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let prog = selsim::load::load(&link.image).unwrap();
+    let mut m = Machine::new(&prog);
+    match m.run(20_000_000) {
+        Stop::Halted => Run {
+            r0: (m.r[0] >> 8) as u32,
+            cycles: m.cycles,
+            asm,
+        },
+        other => panic!("{other:?}\n{asm}"),
+    }
+}
+
+/// Whether this run uses the graph allocator and the loop passes.
+fn graph() -> bool {
+    std::env::var("SELCC_REGALLOC").as_deref() != Ok("linear")
+}
+
+fn exec(src: &str) -> u32 {
+    exec_cycles(src).0
+}
+
+#[test]
+fn returns_a_constant() {
+    assert_eq!(exec("int main(void) { return 0x55; }"), 0x55);
+}
+
+/// `!a + !b` merges two values at labels; each arm's copy must reach
+/// the add.
+#[test]
+fn logical_not_merges_at_labels() {
+    let src = "volatile int va = 0, vb = 5;
+               int main(void) { int a = va; int b = vb; return !a + !b; }";
+    assert_eq!(exec(src), 1);
+}
+
+/// More values live at once than there are registers, across a loop.
+#[test]
+fn pressure_across_a_loop() {
+    let src = "volatile int seed = 3;
+        int main(void) {
+            int a = seed, b = a + 1, c = b + 2, d = c + 3, e = d + 4, f = e + 5;
+            int g = f + 6, h = g + 7, i = h + 8, j = i + 9, k = j + 10, l = k + 11;
+            int m = l + 12, n = m + 13, o = n + 14, p = o + 15, q = p + 16;
+            int s = 0;
+            for (int t = 0; t < seed; t++)
+                s += a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + t;
+            return s;
+        }";
+    let (a, b, c, d, e, f) = (3, 4, 6, 9, 13, 18);
+    let (g, h, i, j, k, l) = (24, 31, 39, 48, 58, 69);
+    let (m, n, o, p, q) = (81, 94, 108, 123, 139);
+    let sum = a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q;
+    assert_eq!(exec(src), 3 * sum + 3);
+}
+
+/// Values live across calls, in and out of loops.
+#[test]
+fn values_survive_calls() {
+    let src = "int twice(int x) { return x + x; }
+        volatile int n = 5;
+        int main(void) {
+            int acc = 1, k = 7;
+            for (int i = 0; i < n; i++) acc = acc + twice(i) + k;
+            return acc * 3 + k;
+        }";
+    // acc = 1 + sum(2i + 7) for i < 5 = 1 + 20 + 35 = 56
+    assert_eq!(exec(src), 56 * 3 + 7);
+}
+
+/// Floats in a loop, with an array walk.
+#[test]
+fn a_float_loop() {
+    let src = "float x[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        volatile int n = 8;
+        int main(void) {
+            float c = 0.5f, s = 0.25f, acc = 0.0f;
+            for (int i = 0; i < n; i++) acc += c * x[i] + s * x[n - 1 - i];
+            return (int)acc;
+        }";
+    // sum x = 36: 0.5 * 36 + 0.25 * 36 = 27
+    assert_eq!(exec(src), 27);
+}
+
+/// A struct-return slot's address feeds both the hidden argument and the
+/// copy-out after the call; `forward_frameaddr_spill_to_hidden_arg` once
+/// rewrote only the first and the struct came back from near address 0.
+#[test]
+fn a_struct_return_slot_survives_a_second_consumer() {
+    let src = "struct S0 { unsigned long long f0; unsigned short f1; signed char f2;
+                          unsigned char f3; long long f4; unsigned int f5; };
+               union U2 { const unsigned char f0; };
+               static union U2 g_4 = {1};
+               static struct S0 g_8 = {9,9,9,9,9,9};
+               static struct S0 pick(union U2 p) {
+                  struct S0 a = {1,2,3,4,5,6};
+                  struct S0 b = {0xFFFFFFFFFFFFFFFFULL,0x6F38,-3,0x5B,3,0x8FC8FA0D};
+                  return p.f0 ? b : a;
+               }
+               int main(void){ g_8 = pick(g_4); return (int)g_8.f1; }";
+    assert_eq!(exec(src), 0x6F38);
+}
+
+/// A while condition with comma-separated assignments runs every time.
+#[test]
+fn a_comma_while_condition_accumulates() {
+    let src = "volatile int lim = 4;
+               int f(int n) { int i = 0, sum = 0; while ((sum += i, ++i, i <= n)) ; return sum; }
+               int main(void) { return f(lim); }";
+    assert_eq!(exec(src), 1 + 2 + 3 + 4);
+}
+
+/// The bound of a counted loop read through a pointer survives until the DO.
+#[test]
+fn a_dynamic_loop_bound_through_a_pointer() {
+    let src = "struct view { const int *data; int len; };
+               int v[5] = {1, 2, 3, 4, 5};
+               struct view w = {v, 5};
+               int f(const struct view *p) { int s = 0; for (int i = 0; i < p->len; i++) s += p->data[i]; return s; }
+               int main(void) { return f(&w); }";
+    assert_eq!(exec(src), 15);
+}
+
+/// A local read once from memory keeps that value while the loop whose
+/// condition reads it stores over the memory, or changes what it was
+/// computed from.
+#[test]
+fn a_loop_bound_local_is_read_once() {
+    let src = "struct A { unsigned n; unsigned pad; };
+               unsigned f(struct A *a, unsigned *d)
+               { const unsigned n = a->n; unsigned t = 0;
+                 for (unsigned r = 0U; r < n; r++) { *d = 1; t++; } return t; }
+               unsigned g(unsigned *p)
+               { unsigned n = *p; unsigned t = 0; while (t < n) { *p = 0; t++; } return t; }
+               unsigned h(unsigned a)
+               { unsigned n = a; unsigned t = 0; while (t < n) { a = 0; t++; } return t + a; }
+               unsigned k(unsigned *p)
+               { unsigned n = *p; unsigned r; *p = 9, r = n; return r; }
+               int main(void) { struct A a = {5, 0}; unsigned w = 6, v = 7;
+                                return (int)(f(&a, &a.n) | g(&w) << 4 | h(3) << 8 | k(&v) << 12); }";
+    assert_eq!(exec(src), 0x7365);
+}
+
+/// A local set from a comparison is that comparison's value only until
+/// something assigns the local or what the comparison read.
+#[test]
+fn a_boolean_local_keeps_its_own_value() {
+    let src = "int g;
+               static void bump(void) { g = 7; }
+               int main(void) {
+                 int a = 0; int r = (g == 0); int q = (a == 0); int w = (g == 0);
+                 r = r * 2 + 1;
+                 a = 5;
+                 bump();
+                 int s = 0;
+                 for (int k = 0; k < 3; k++) { s += q; a = k; q = (a == 1) * 4; }
+                 return r | q << 4 | w << 8 | s << 12; }";
+    assert_eq!(exec(src), 3 | 0 << 4 | 1 << 8 | 5 << 12);
+}
+
+/// An indirect call pushes below the frame as a direct one does: the
+/// callee-saved registers a function keeps across it survive, with and
+/// without arguments on the stack.
+#[test]
+fn indirect_calls_keep_the_callers_saved_registers() {
+    let src = "static int (*fib_fp)(int);
+               static int fib(int n) { if (n <= 1) return n; return fib_fp(n - 1) + fib_fp(n - 2); }
+               static int (*sum_fp)(int, int, int, int, int);
+               static int sum5(int a, int b, int c, int d, int e) { return a + 2 * b + 3 * c + 4 * d + 5 * e; }
+               static int twice(int k) { return sum_fp(k, 1, 2, 3, 4) + sum_fp(k, k, k, k, k) * k; }
+               int main(void) { fib_fp = fib; sum_fp = sum5; return fib_fp(8) * 1000 + twice(3); }";
+    assert_eq!(exec(src), 21 * 1000 + (3 + 2 + 6 + 12 + 20) + 45 * 3);
+}
+
+/// An inlined helper writes the caller's locals through out-pointers.
+#[test]
+fn inlined_out_pointers_write_the_callers_locals() {
+    let src = "static void divmod(int a, int b, int *q, int *r) { *q = a / b; *r = a % b; }
+               int main(void) { int q, r; divmod(17, 5, &q, &r);
+                                return (q == 3 && r == 2) ? 0x55 : 0xAA; }";
+    assert_eq!(exec(src), 0x55);
+}
+
+/// A call's result kept across a second call.
+#[test]
+fn a_call_result_survives_another_call() {
+    let src = "int g(int x) { return x * 3; }
+               volatile int sink;
+               void h(int x) { sink = x; }
+               int f(int a) { int t = g(a); h(a); return t; }
+               int main(void) { return f(7) + sink; }";
+    assert_eq!(exec(src), 21 + 7);
+}
+
+/// A stack-passed char parameter and a load through a pointer parameter.
+#[test]
+fn a_stack_passed_char_is_kept_apart_from_a_pointer_load() {
+    let src = "void put(char *buf, int size, int *pos, char c) {
+                   if (*pos < size) buf[*pos] = c;
+                   (*pos)++;
+               }
+               int main(void) { char b[4]; int pos = 0; put(b, 4, &pos, 'x'); return b[0] + pos; }";
+    assert_eq!(exec(src), 'x' as u32 + 1);
+}
+
+/// Counted loops of the shapes lowering gives, run for counts that
+/// include zero: each becomes a hardware loop and has to run exactly as
+/// often as the C says, leaving its counter as the C leaves it.
+#[test]
+fn counted_loops_run_their_count() {
+    let src = "#include <stdint.h>
+        uint32_t a[40], b[40];
+        void copy1(volatile uint32_t *dst, const uint32_t *src, unsigned n)
+        { for (unsigned k = 0; k < n; k++) dst[k] = src[k]; }
+        unsigned copy2(uint32_t *dst, const uint32_t *src, unsigned n)
+        { while (n--) *dst++ = *src++; return n; }
+        int copy3(uint32_t *dst, const uint32_t *src, int n)
+        { int k; for (k = 0; k < n; k++) *dst++ = *src++; return k; }
+        int down(int n) { int s = 0; for (int k = n; k > 0; k--) s += k; return s; }
+        unsigned upto(unsigned lo, unsigned hi) { unsigned s = 0; for (unsigned k = lo; k != hi; k++) s += k; return s; }
+        volatile int z = 0, five = 5, ten = 10;
+        int main(void) {
+            for (int i = 0; i < 40; i++) { a[i] = 0; b[i] = i + 100; }
+            copy1(a, b, z);
+            if (a[0] != 0) return 1;
+            copy1(a, b, five);
+            if (a[4] != 104 || a[5] != 0) return 2;
+            if (copy2(a + 10, b, z) != 0xFFFFFFFFu) return 3;
+            if (copy2(a + 10, b, ten) != 0xFFFFFFFFu || a[19] != 109 || a[20] != 0) return 4;
+            if (copy3(a + 20, b, z) != 0) return 5;
+            if (copy3(a + 20, b, -five) != 0) return 6;
+            if (copy3(a + 20, b, five) != 5 || a[24] != 104 || a[25] != 0) return 7;
+            if (down(z) != 0 || down(five) != 15) return 8;
+            if (upto(five, ten) != 5 + 6 + 7 + 8 + 9 || upto(ten, ten) != 0) return 9;
+            return 0x55;
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0x55, "{}", r.asm);
+    if graph() {
+        // All five are hardware loops, or this tests nothing new.
+        let dos = r.asm.lines().filter(|l| l.contains("LCNTR =") && l.contains("UNTIL LCE")).count();
+        assert!(dos >= 6, "expected the loops on LCNTR:\n{}", r.asm);
+    }
+}
+
+/// Bitfield writes, and a local whose address a helper takes in a loop.
+#[test]
+fn bitfields_and_address_taken_loop_locals() {
+    let src = "struct s { signed int f0 : 12; signed int f1 : 12; };
+        volatile int sink;
+        void f(void) { struct s v; v.f0 = 256; v.f1 = 1563; v.f1 = -44; sink = v.f1; }
+        int g(void) { struct { int s : 8; } bf; bf.s = -1; return bf.s == -1; }
+        static void inc(int *p) { *p += 1; }
+        int h(void) { int pos = 0; while (pos < 3) inc(&pos); return pos; }
+        int main(void) { f(); return (sink == -44) + 2 * g() + 4 * (h() == 3); }";
+    assert_eq!(exec(src), 7);
+}
+
+/// The DAG registers a function's code writes, other than the ones the
+/// compiler keeps for itself, each restored before it returns.
+fn dag_regs_restored(asm: &str) {
+    for line in asm.lines() {
+        let l = line.trim();
+        let Some((dst, _)) = l.split_once('=') else { continue };
+        let dst = dst.trim();
+        let kept = ["I4", "I6", "I7", "I12", "M5", "M6", "M7", "M13", "M14", "M15"];
+        let dag = dst.len() >= 2
+            && matches!(&dst[..1], "I" | "M" | "B")
+            && dst[1..].chars().all(|c| c.is_ascii_digit());
+        if dag && !kept.contains(&dst) {
+            assert!(
+                asm.contains(&format!("{dst}=DM (")),
+                "{dst} is written and never restored:\n{asm}"
+            );
+        }
+    }
+}
+
+/// Word pointers stepped through a counted loop: several accesses a
+/// pointer, offsets, strides constant and variable, a pointer read after
+/// the loop.  In graph mode they are walked in DAG registers.
+#[test]
+fn pointer_walks() {
+    let src = "int a[40], b[40];
+               static int *copy(int *d, const int *s, unsigned n)
+               { for (unsigned k = 0; k < n; k++) *d++ = *s++; return d; }
+               static int pairs(const int *p, int n)
+               { int t = 0; for (int k = 0; k < n; k++) { t += p[0] * 3 + p[1]; p += 2; } return t; }
+               static int stride(const int *p, int step, int n)
+               { int t = 0; for (int k = 0; k < n; k++) { t = t * 7 + *p; p += step; } return t; }
+               static void back(int *d, const int *s, int n)
+               { d += n; for (int k = 0; k < n; k++) { --d; *d = *s + d[1] * 0; s += 3; } }
+               static int *fill(int *p, int n) { for (int k = 0; k < n; k++) *p++ = k; return p; }
+               int main(void) {
+                 for (int k = 0; k < 40; k++) { a[k] = k * k - 5; b[k] = 0; }
+                 int *e = copy(b, a, 12);
+                 int r = (e - b == 12) && b[11] == 116 && b[12] == 0;
+                 r = r * 2 + (pairs(a, 6) == 3 * (-5 - 1 + 11 + 31 + 59 + 95) + (-4 + 4 + 20 + 44 + 76 + 116));
+                 int want = 0; for (int k = 0; k < 8; k++) want = want * 7 + a[5 * k];
+                 r = r * 2 + (stride(a, 5, 8) == want);
+                 back(b, a, 5);
+                 r = r * 2 + (b[4] == a[0] && b[0] == a[12]);
+                 r = r * 2 + (fill(b, 0) == b && fill(b, 3) == b + 3 && b[2] == 2 && b[3] == a[3]);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0x1F, "{}", run.asm);
+    if graph() {
+        assert!(run.asm.contains("(I0,M6)") || run.asm.contains("(I0,M"), "no DAG walk:\n{}", run.asm);
+        dag_regs_restored(&run.asm);
+    }
+}
+
+/// `__builtin_circptr` moves a pointer round a ring, computed inline or,
+/// in a counted loop, by circular buffering; either way the L register is
+/// zero again after the loop, so a later plain walk is not wrapped.
+#[test]
+fn circular_pointers() {
+    let src = "#include <stdint.h>
+               float ring[8], out[32];
+               int ints[5] = {1, 2, 3, 4, 5};
+               static void turn(float *d, const float *x, unsigned step, unsigned n)
+               { for (unsigned r = 0; r < n; r++) { const float v = *x;
+                   x = __builtin_circptr(x, step * 4U, ring, 8U * 4U); *d++ = v * 2.0F; } }
+               static int back(const int *x, const int *base, int n)
+               { int t = 0; for (int r = 0; r < n; r++) { t = t * 3 + *x;
+                   x = __builtin_circptr(x, -4, base, 20); } return t; }
+               static int stepped(const int *x, int step, int n)
+               { int t = 0; for (int r = 0; r < n; r++) { t += *x; x = __builtin_circptr(x, step * 4, ints, 20); } return t; }
+               static float sum(const float *p, int n)
+               { float t = 0.0F; for (int k = 0; k < n; k++) t += *p++; return t; }
+               int main(void) {
+                 for (int k = 0; k < 8; k++) ring[k] = (float)k;
+                 turn(out, &ring[6], 3, 10);
+                 int r = 1;
+                 for (int k = 0; k < 10; k++) r = r && out[k] == 2.0F * (float)((6 + 3 * k) % 8);
+                 int want = 0; for (int k = 0; k < 7; k++) want = want * 3 + ints[(7 - k) % 5];
+                 r = r * 2 + (back(&ints[2], ints, 7) == want);
+                 r = r * 2 + (sum(out, 20) == 2.0F * (6+1+4+7+2+5+0+3+6+1));
+                 r = r * 2 + (stepped(ints, 3, 6) == 1 + 4 + 2 + 5 + 3 + 1);
+                 const float *q = __builtin_circptr(&ring[7], 4, ring, 32);
+                 r = r * 2 + (q == ring);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0x1F, "{}", run.asm);
+    if graph() {
+        assert!(run.asm.contains("L0 = 0x0") || run.asm.contains("L0=0x0") || run.asm.contains("L0 ="), "no circular walk:\n{}", run.asm);
+        dag_regs_restored(&run.asm);
+    }
+}
+
+/// Arrays indexed by a counted loop's counter: the element addresses
+/// become pointers stepped with the counter, then DAG walks.
+#[test]
+fn indexed_walks() {
+    let src = "int a[20], b[20]; float f[20];
+               void copy(volatile int *d, const int *s, unsigned n)
+               { for (unsigned k = 0; k < n; k++) d[k] = s[k]; }
+               static int dot(const int *x, const int *y, int n)
+               { int t = 0; for (int k = 0; k < n; k++) t += x[k] * y[k + 1]; return t; }
+               static float fsum(int n) { float t = 0.0F; for (int k = 2; k < n; k++) t += f[k]; return t; }
+               static void down(int *d, int n) { for (int k = n - 1; k >= 0; k--) d[k] = k * 3; }
+               int main(void) {
+                 for (int k = 0; k < 20; k++) { a[k] = k + 1; b[k] = 0; f[k] = (float)k; }
+                 copy(b, a, 7);
+                 int r = b[6] == 7 && b[7] == 0;
+                 r = r * 2 + (dot(a, a, 4) == 1*2 + 2*3 + 3*4 + 4*5);
+                 r = r * 2 + (fsum(6) == 2.0F + 3.0F + 4.0F + 5.0F);
+                 down(b, 5);
+                 r = r * 2 + (b[0] == 0 && b[4] == 12 && b[5] == 6);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0xF, "{}", run.asm);
+    if graph() {
+        let copy = &run.asm[run.asm.find("copy.:").unwrap()..];
+        let body: Vec<&str> = copy
+            .lines()
+            .skip_while(|l| !l.contains("LCNTR"))
+            .skip(1)
+            .take_while(|l| !l.starts_with(".L_branch"))
+            .filter(|l| !l.ends_with(':'))
+            .collect();
+        assert_eq!(body.len(), 2, "copy loop:\n{}", body.join("\n"));
+        dag_regs_restored(&run.asm);
+    }
+}
+
+/// The float ALU builtins are the instructions: CLIP limits the magnitude
+/// keeping the sign, COPYSIGN takes the second operand's sign, MIN and MAX
+/// order the two.
+#[test]
+fn float_alu_builtins() {
+    let src = "volatile float a = 40000.0F, b = -2.5F, c = 3.0F;
+               int main(void) {
+                 int r = __builtin_clipf(a, 32767.0F) == 32767.0F;
+                 r = r * 2 + (__builtin_clipf(-a, -32767.0F) == -32767.0F);
+                 r = r * 2 + (__builtin_clipf(b, 4.0F) == -2.5F);
+                 r = r * 2 + (__builtin_copysignf(0.5F, b) == -0.5F && __builtin_copysignf(-c, c) == 3.0F);
+                 r = r * 2 + (__builtin_fminf(b, c) == -2.5F && __builtin_fmaxf(b, c) == 3.0F);
+                 r = r * 2 + ((int)(__builtin_clipf(b, 9.0F) + __builtin_copysignf(0.5F, b)) == -3);
+                 return r; }";
+    assert_eq!(exec(src), 0x3F);
+}
+
+/// Float results read by the very next compute, a stall each
+/// (Programming Reference, table 4-36).
+fn float_stalls(body: &[&str]) -> usize {
+    let dest = |l: &str| -> Option<(String, bool)> {
+        let (lhs, rhs) = l.trim().split_once('=')?;
+        let d = lhs.trim().to_string();
+        let float = d.starts_with('F') || rhs.contains("TRUNC") || rhs.contains("FIX");
+        (d.len() >= 2 && d[1..].chars().all(|c| c.is_ascii_digit())).then_some((d[1..].to_string(), float))
+    };
+    body.windows(2)
+        .filter(|w| {
+            let Some((n, true)) = dest(w[0]) else { return false };
+            let Some((_, rhs)) = w[1].trim().split_once('=') else { return false };
+            if w[1].trim_start().starts_with("DM") {
+                return false;
+            }
+            rhs.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|t| t == format!("R{n}") || t == format!("F{n}"))
+        })
+        .count()
+}
+
+/// The instructions between a function's DO and its loop end.
+fn loop_body<'a>(asm: &'a str, func: &str) -> Vec<&'a str> {
+    let f = &asm[asm.find(&format!("{func}.:")).unwrap()..];
+    f.lines()
+        .skip_while(|l| !l.contains("LCNTR"))
+        .skip(1)
+        .take_while(|l| !l.starts_with(".L_branch"))
+        .filter(|l| !l.ends_with(':'))
+        .take_while(|l| !l.trim_start().starts_with('L'))
+        .collect()
+}
+
+/// The stream's X and Y records in C, against the same arithmetic done
+/// record by record: circular rings, turned, as floats and as int16
+/// pairs.  In graph mode the loops match the hand-written ones in
+/// stream_asm.s, 10 and 19 instructions.
+#[test]
+fn stream_records_in_c() {
+    for (src, func, most) in [(XY, "stream_xy", 10), (XY16, "stream_xy16", 19)] {
+        let run = run(src);
+        assert_eq!(run.r0, 0x100, "{func}:\n{}", run.asm);
+        if graph() {
+            let body = loop_body(&run.asm, func);
+            assert!(body.len() <= most, "{func} loop:\n{}", body.join("\n"));
+            assert_eq!(float_stalls(&body), 0, "{func} loop:\n{}", body.join("\n"));
+            dag_regs_restored(&run.asm);
+        }
+    }
+}
+
+const XY: &str = "#include <stdint.h>
+struct xy_args {
+   uint32_t xb, xl, xi;
+   uint32_t yb, yl, yi;
+   uint32_t step;
+   uint32_t dst;
+   uint32_t n;
+   float c, s;
+};
+
+void stream_xy(const struct xy_args *a)
+{
+   const float *x = (const float *)a->xi;
+   const float *y = (const float *)a->yi;
+   const float *const xb = (const float *)a->xb;
+   const float *const yb = (const float *)a->yb;
+   const uint32_t xl = a->xl * 4U;
+   const uint32_t yl = a->yl * 4U;
+   const uint32_t step = a->step * 4U;
+   float *d = (float *)a->dst;
+   const float c = a->c;
+   const float s = a->s;
+   const uint32_t n = a->n;
+
+   for (uint32_t r = 0U; r < n; r++) {
+      const float fa = *x;
+      const float fb = *y;
+
+      x = __builtin_circptr(x, step, xb, xl);
+      y = __builtin_circptr(y, step, yb, yl);
+      *d++ = (c * fa) + (s * fb);
+      *d++ = (c * fb) - (s * fa);
+   }
+}
+
+static float rx_buf[16];
+static float ry_buf[16];
+static uint32_t out[16];
+static struct xy_args xa;
+
+int main(void)
+{
+   const float c = 0.75F, sn = -0.5F;
+   unsigned bad = 0U;
+   for (unsigned k = 0U; k < 16U; k++) {
+      rx_buf[k] = (float)k + 0.25F;
+      ry_buf[k] = 100.0F - (float)k;
+   }
+   for (uint32_t start = 0U; start < 16U; start += 5U) {
+      for (unsigned k = 0U; k < 16U; k++)
+         out[k] = 0xDEADBEEFU;
+      xa.xb = (uint32_t)rx_buf; xa.xl = 16U; xa.xi = (uint32_t)&rx_buf[start & 15U];
+      xa.yb = (uint32_t)ry_buf; xa.yl = 16U; xa.yi = (uint32_t)&ry_buf[start & 15U];
+      xa.step = 3U; xa.dst = (uint32_t)out; xa.n = 8U; xa.c = c; xa.s = sn;
+      stream_xy(&xa);
+      for (unsigned r = 0U; r < 8U; r++) {
+         const uint32_t i = (start + (3U * r)) & 15U;
+         const float a = rx_buf[i], b = ry_buf[i];
+         const float x = (c * a) + (sn * b);
+         const float y = (c * b) - (sn * a);
+         if (out[2U * r] != *(const uint32_t *)(const void *)&x ||
+             out[2U * r + 1U] != *(const uint32_t *)(const void *)&y)
+            bad++;
+      }
+   }
+   return (int)(0x100 + bad);
+}
+";
+
+const XY16: &str = "#include <stdint.h>
+struct xy_args {
+   uint32_t xb, xl, xi;
+   uint32_t yb, yl, yi;
+   uint32_t step;
+   uint32_t dst;
+   uint32_t n;
+   float c, s;
+};
+
+// v as int16 counts: clipped to full scale, rounded half away from zero.
+static inline uint32_t q16(const float v)
+{
+   return (uint32_t)(int32_t)(__builtin_clipf(v, 32767.0F) +
+                              __builtin_copysignf(0.5F, v)) & 0xFFFFU;
+}
+
+void stream_xy16(const struct xy_args *a)
+{
+   const float *x = (const float *)a->xi;
+   const float *y = (const float *)a->yi;
+   const float *const xb = (const float *)a->xb;
+   const float *const yb = (const float *)a->yb;
+   const uint32_t xl = a->xl * 4U;
+   const uint32_t yl = a->yl * 4U;
+   const uint32_t step = a->step * 4U;
+   uint32_t *d = (uint32_t *)a->dst;
+   const float c = a->c;
+   const float s = a->s;
+   const uint32_t n = a->n;
+
+   for (uint32_t r = 0U; r < n; r++) {
+      const float fa = *x;
+      const float fb = *y;
+
+      x = __builtin_circptr(x, step, xb, xl);
+      y = __builtin_circptr(y, step, yb, yl);
+      *d++ = q16((c * fa) + (s * fb)) | (q16((c * fb) - (s * fa)) << 16);
+   }
+}
+
+static uint32_t q16_ref(const float v)
+{
+   float c = v;
+   if (c > 32767.0F)
+      c = 32767.0F;
+   if (c < -32767.0F)
+      c = -32767.0F;
+   const int32_t q = (int32_t)((c < 0.0F) ? (c - 0.5F) : (c + 0.5F));
+   return (uint32_t)q & 0xFFFFU;
+}
+
+static float rx_buf[16];
+static float ry_buf[16];
+static uint32_t out[16];
+static struct xy_args xa;
+
+int main(void)
+{
+   const float c = 0.75F * 401.0F, sn = -0.5F * 401.0F;
+   unsigned bad = 0U;
+   for (unsigned k = 0U; k < 16U; k++) {
+      rx_buf[k] = (float)k + 0.25F;
+      ry_buf[k] = 100.0F - (float)k;
+   }
+   rx_buf[3] = -0.0F; ry_buf[3] = 0.0F;
+   for (uint32_t start = 0U; start < 16U; start += 5U) {
+      for (unsigned k = 0U; k < 16U; k++)
+         out[k] = 0xDEADBEEFU;
+      xa.xb = (uint32_t)rx_buf; xa.xl = 16U; xa.xi = (uint32_t)&rx_buf[start & 15U];
+      xa.yb = (uint32_t)ry_buf; xa.yl = 16U; xa.yi = (uint32_t)&ry_buf[start & 15U];
+      xa.step = 3U; xa.dst = (uint32_t)out; xa.n = 8U; xa.c = c; xa.s = sn;
+      stream_xy16(&xa);
+      for (unsigned r = 0U; r < 8U; r++) {
+         const uint32_t i = (start + (3U * r)) & 15U;
+         const float a = rx_buf[i], b = ry_buf[i];
+         const float x = (c * a) + (sn * b);
+         const float y = (c * b) - (sn * a);
+         if (out[r] != (q16_ref(x) | (q16_ref(y) << 16U)))
+            bad++;
+      }
+      if (out[8] != 0xDEADBEEFU)
+         bad++;
+   }
+   return (int)(0x100 + bad);
+}
+";
+
+/// An `asm` statement's own labels: a loop inside it, a jump to its end,
+/// and the same names in two statements of one function, each its own.
+#[test]
+fn asm_local_labels() {
+    let src = r#"
+        static int tri(int n)
+        {
+            int r;
+            asm("R0 = 0; R1 = %1; LCNTR = %1, DO last UNTIL LCE; R0 = R0 + R1; last: R1 = R1 - 1; %0 = PASS R0"
+                : "=r"(r) : "r"(n) : "r0", "r1");
+            return r;
+        }
+        static int max2(int a, int b)
+        {
+            int m, k;
+            asm("%0 = PASS %1; COMP(%0, %2); IF GE JUMP done; %0 = PASS %2; done:" : "=r"(m) : "r"(a), "r"(b));
+            asm("%0 = PASS %1; COMP(%0, %2); IF GE JUMP done; %0 = PASS %2; done:" : "=r"(k) : "r"(m), "r"(7));
+            return k;
+        }
+        volatile int five = 5, three = 3, nine = 9;
+        int main(void)
+        {
+            return tri(five) | max2(three, 2) << 8 | max2(2, nine) << 12 | max2(1, 2) << 16;
+        }"#;
+    let run = run(src);
+    assert_eq!(run.r0, 15 | 7 << 8 | 9 << 12 | 7 << 16, "{}", run.asm);
+    let labels = run.asm.lines().filter(|l| l.trim_start().starts_with(".L_asm") && l.ends_with(':')).count();
+    assert!(labels >= 3, "{}", run.asm);
+}
+
+/// A jump or loop out of an `asm` statement, or to a place given as a
+/// number, is refused: the compiler could not follow it.
+#[test]
+fn asm_control_must_stay_inside() {
+    for body in [
+        "JUMP nowhere",
+        "JUMP (PC, 3)",
+        "CALL here; here: NOP",
+        "LCNTR = 2, DO end UNTIL LCE; end:",
+        "IF EQ JUMP x (DB); x: NOP",
+        "a: NOP; a: NOP",
+    ] {
+        let src = format!("int main(void) {{ asm(\"{body}\"); return 0; }}");
+        let opts = selcc::cli::Options {
+            processor: Some(PROC.into()),
+            char_size: 8,
+            ..Default::default()
+        };
+        assert!(selcc::compile_to_asm(&src, "t.c", &opts).is_err(), "{body} was taken");
+    }
+    // The same shapes kept inside the statement are taken.
+    let src = "int main(void) { asm(\"JUMP x; NOP; x: IF EQ JUMP y (DB); NOP; NOP; y: NOP\"); return 0; }";
+    let opts = selcc::cli::Options {
+        processor: Some(PROC.into()),
+        char_size: 8,
+        ..Default::default()
+    };
+    assert!(selcc::compile_to_asm(src, "t.c", &opts).is_ok());
+}
+
+/// A counted loop whose body ends in an `if`: with the counter update
+/// gone, the `if`'s join is the body's end, and the loop must still end
+/// on an instruction of its own for the jump to stay inside it.
+#[test]
+fn a_loop_ending_in_an_if() {
+    let src = "static unsigned udiv(unsigned n, unsigned d)
+               { unsigned q = 0, r = 0; int i;
+                 for (i = 0; i < 32; i++) {
+                   r = (r << 1) | (n >> 31); n <<= 1; q <<= 1;
+                   if (r >= d) { r -= d; q |= 1U; } }
+                 return q; }
+               volatile unsigned a = 1000003, b = 7;
+               int main(void) { return (int)udiv(a, b); }";
+    assert_eq!(exec(src), 1000003 / 7);
+}

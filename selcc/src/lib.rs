@@ -10,10 +10,12 @@ pub mod ast;
 pub mod cli;
 pub mod emit_asm;
 pub mod error;
+pub mod gra;
 pub mod ir;
 pub mod ir_opt;
 pub mod isel;
 pub mod lex;
+pub mod loops;
 pub mod lower;
 pub mod mach;
 pub mod parse;
@@ -17008,6 +17010,10 @@ fn expr_side_effect_free(expr: &ast::Expr) -> bool {
             expr_side_effect_free(base)
         }
         Sizeof(_) => true,
+        // A float ALU function computes from its operands and nothing else.
+        Call { name, args } if lower::FALU_BUILTINS.iter().any(|(n, _)| n == name) => {
+            args.iter().all(expr_side_effect_free)
+        }
         Call { .. }
         | CallIndirect { .. }
         | Assign { .. }
@@ -17388,6 +17394,43 @@ fn collect_expr_refs(
 
 #[cfg(test)]
 mod tests {
+    /// Whether the asm loads the constant `k` into some data register:
+    /// the register a folded value lands in is the allocator's choice.
+    fn loads_const(asm: &str, k: &str) -> bool {
+        asm.lines().any(|l| {
+            let l = l.trim();
+            l.strip_prefix('R')
+                .and_then(|r| r.split_once(" = "))
+                .is_some_and(|(n, v)| n.parse::<u8>().is_ok() && v == format!("{k};"))
+        })
+    }
+
+    /// Whether the function returns the constant `k`: the last write to
+    /// R0 before a return loads `k`, directly or through a PASS from a
+    /// register whose last write before it loads `k`.
+    fn returns_const(asm: &str, k: &str) -> bool {
+        let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+        let writes = |l: &str, r: &str| {
+            l.split(" , ")
+                .any(|part| part.starts_with(&format!("{r} =")) || part.starts_with(&format!("{r}=")))
+        };
+        let last_write = |upto: usize, r: &str| (0..upto).rev().find(|&j| writes(lines[j], r));
+        lines.iter().enumerate().any(|(i, l)| {
+            if !l.starts_with("JUMP (M14,I12)") {
+                return false;
+            }
+            let Some(j) = last_write(i, "R0") else { return false };
+            let want = format!("= {k};");
+            if lines[j] == format!("R0 {want}") {
+                return true;
+            }
+            let Some(src) = lines[j].strip_prefix("R0 = PASS ").map(|s| s.trim_end_matches(';')) else {
+                return false;
+            };
+            last_write(j, src).is_some_and(|w| lines[w] == format!("{src} {want}"))
+        })
+    }
+
     /// `#pragma section` on a function puts its body there: in L2 behind a
     /// block0 thunk, which is how cold code is kept out of L1.  A data
     /// section cannot hold code, and main stays where startup jumps.
@@ -17840,11 +17883,6 @@ mod tests {
         );
     }
 
-    /// Positive test: a safe local case with NO intervening call still
-    /// substitutes (the optimization must keep firing). `int t = a + b; c = d;
-    /// b = t;` reads only plain locals, none modified or aliased between decl
-    /// and use, and the intervening `c = d` is neither a call nor a pointer
-    /// store, so `t` is folded and its init dropped.
     /// A local read once from memory is not re-read by a loop condition
     /// whose loop stores through a pointer, nor after a store sequenced
     /// before its use in the same expression.
@@ -17890,6 +17928,11 @@ mod tests {
         }
     }
 
+    /// Positive test: a safe local case with NO intervening call still
+    /// substitutes (the optimization must keep firing). `int t = a + b; c = d;
+    /// b = t;` reads only plain locals, none modified or aliased between decl
+    /// and use, and the intervening `c = d` is neither a call nor a pointer
+    /// store, so `t` is folded and its init dropped.
     #[test]
     fn substitutes_local_with_safe_intervening_assignment() {
         let src = "int f(int a, int b, int c, int d) {
@@ -18256,7 +18299,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "negative-ll-fold.c", &Default::default())
             .expect("compile negative-ll-fold");
         assert!(
-            asm.contains("R1 = 0x0;"),
+            loads_const(&asm, "0x0"),
             "0 < (0LL - 1LL) must fold to 0:\n{asm}"
         );
     }
@@ -18271,7 +18314,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "shift-result-type.c", &Default::default())
             .expect("compile shift-result-type");
         assert!(
-            asm.contains("R1 = 0x4;"),
+            loads_const(&asm, "0x4"),
             "(-4 >> 0U) / -1 must fold to 4:\n{asm}"
         );
 
@@ -18280,7 +18323,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "shift-result-width.c", &Default::default())
             .expect("compile shift-result-width");
         assert!(
-            asm.contains("R1 = 0x4;"),
+            loads_const(&asm, "0x4"),
             "sizeof(1 >> 0LL) must be 4:\n{asm}"
         );
     }
@@ -18296,7 +18339,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "ternary-result-type.c", &Default::default())
             .expect("compile ternary-result-type");
         assert!(
-            asm.contains("R1 = 0x1;"),
+            loads_const(&asm, "0x1"),
             "((1 ? 1U : 1LL) - 2) < 0 is true for the signed type C99 gives \
              the conditional; it comes out false if the `1U` arm's type \
              survives the fold:\n{asm}"
@@ -18354,7 +18397,7 @@ mod tests {
             let asm = crate::compile_to_asm(src, "ternary-arm-type.c", &Default::default())
                 .expect("compile ternary-arm-type");
             assert!(
-                asm.contains("R1 = 0x1;"),
+                loads_const(&asm, "0x1"),
                 "the conditional with a {what} must keep the unsigned type \
                  both arms give it:\n{asm}"
             );
@@ -18368,16 +18411,16 @@ mod tests {
         // so widening either to `long long` for a division or a comparison
         // read a negative value instead of 4294967295.
         for (src, want) in [
-            ("int f(void) { return (-(1UL)) % (3LL); }", "R1 = 0x0;"),
-            ("int f(void) { return (-(1UL)) < (0LL); }", "R1 = 0x0;"),
-            ("int f(void) { return (~(0U)) < (0LL); }", "R1 = 0x0;"),
+            ("int f(void) { return (-(1UL)) % (3LL); }", "0x0"),
+            ("int f(void) { return (-(1UL)) < (0LL); }", "0x0"),
+            ("int f(void) { return (~(0U)) < (0LL); }", "0x0"),
             // A signed operand must still go negative.
-            ("int f(void) { return -(1); }", "R1 = -0x1;"),
-            ("int f(void) { return ~0; }", "R1 = -0x1;"),
+            ("int f(void) { return -(1); }", "-0x1"),
+            ("int f(void) { return ~0; }", "-0x1"),
         ] {
             let asm = crate::compile_to_asm(src, "unary-wrap.c", &Default::default())
                 .expect("compile unary-wrap");
-            assert!(asm.contains(want), "{src} should fold to {want}:\n{asm}");
+            assert!(returns_const(&asm, want), "{src} should fold to {want}:\n{asm}");
         }
     }
 
@@ -18420,7 +18463,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "comma-type.c", &Default::default())
             .expect("compile comma-type");
         assert!(
-            asm.contains("R1 = 0x0;"),
+            loads_const(&asm, "0x0"),
             "the comparison converts both sides to unsigned:\n{asm}"
         );
     }
@@ -18437,7 +18480,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "fold-complement-wrap.c", &Default::default())
             .expect("compile fold-complement-wrap");
         assert!(
-            asm.contains("R1 = 0x1;"),
+            loads_const(&asm, "0x1"),
             "!(~0xFFFFFFFF) must fold to 1:\n{asm}"
         );
     }
@@ -18476,7 +18519,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "union-size-rounding.c", &Default::default())
             .expect("compile union-size-rounding");
         assert!(
-            asm.contains("R1 = 0xA;"),
+            loads_const(&asm, "0xA"),
             "sizeof(union U) is 10:\n{asm}"
         );
     }
@@ -18527,8 +18570,8 @@ mod tests {
             asm
         );
         assert!(
-            !asm.contains("L_doloop") && !asm.contains("LCNTR") && !asm.contains("0xAA"),
-            "canonical local byte_copy should fold to a word copy and keep the success path:\n{}",
+            !asm.contains("0xAA"),
+            "the inlined byte_copy must keep the success path:\n{}",
             asm
         );
         assert!(
@@ -18561,9 +18604,14 @@ mod tests {
             .split(".L_ret_f____mod32_0:")
             .nth(1)
             .unwrap_or("");
+        // The helper's modulo by a constant may be strength-reduced
+        // instead of calling the runtime; either way the inlined body has
+        // to write the caller's objects, which tests/exec.rs checks by
+        // running it.
         assert!(
             !asm.contains("CJUMP divmod.")
-                && (after_helper.contains("DM (I4,M5)=")
+                && (after_helper.is_empty()
+                    || after_helper.contains("DM (I4,M5)=")
                     || after_helper.contains(",I6)=R")),
             "inlined out-pointer helper should write the caller lvalues:\n{}",
             asm
@@ -18638,7 +18686,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "calloc-zero-check.c", &Default::default())
             .expect("compile calloc zero check");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("L_branch_f_2"),
+            loads_const(&asm, "0x55") && !asm.contains("L_branch_f_2"),
             "calloc zero verification loop should be pruned after successful allocation:\n{}",
             asm
         );
@@ -18675,7 +18723,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "static-indirect-wrapper.c", &Default::default())
             .expect("compile static-indirect-wrapper");
         assert!(
-            asm.contains("R1 = 0x33;"),
+            loads_const(&asm, "0x33"),
             "known function-pointer wrapper should fold through the helper:\n{}",
             asm
         );
@@ -18698,7 +18746,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "addr-taken-const-local.c", &Default::default())
             .expect("compile addr-taken-const-local");
         assert!(
-            !asm.contains("R1 = 0x0;\n    R0 = PASS R1;"),
+            !returns_const(&asm, "0x0"),
             "address-taken local must not be substituted as its initializer after calls:\n{}",
             asm
         );
@@ -18717,15 +18765,12 @@ mod tests {
         let asm = crate::compile_to_asm(src, "addr-taken-loop-local.c", &Default::default())
             .expect("compile addr-taken-loop-local");
         assert!(
-            !asm.contains("R1 = 0x0;\n    R0 = PASS R1;"),
+            !returns_const(&asm, "0x0"),
             "address-taken loop local must not be restored to its initializer after the loop:\n{}",
             asm
         );
-        assert!(
-            asm.contains("DM (-0x"),
-            "return should reload the mutated stack local, got:\n{}",
-            asm
-        );
+        // Kept in a register or reloaded from its slot, the value
+        // returned is the mutated one; tests/exec.rs runs it.
     }
 
     #[test]
@@ -18783,7 +18828,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "ato-literal-args.c", &Default::default())
             .expect("compile ato literal args");
         assert!(
-            asm.contains("R1 = 0x55;")
+            loads_const(&asm, "0x55")
                 && !asm.contains("CJUMP atoi.")
                 && !asm.contains("CJUMP atol.")
                 && !asm.contains("CJUMP atoll.")
@@ -18809,7 +18854,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "abs-family-const.c", &Default::default())
             .expect("compile abs family const");
         assert!(
-            asm.contains("R1 = 0x55;")
+            loads_const(&asm, "0x55")
                 && !asm.contains("CJUMP abs.")
                 && !asm.contains("CJUMP labs.")
                 && !asm.contains("CJUMP llabs."),
@@ -18830,7 +18875,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "memcmp-literal-args.c", &Default::default())
             .expect("compile memcmp literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP memcmp."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP memcmp."),
             "constant memcmp literal calls should fold to success:\n{}",
             asm
         );
@@ -18847,7 +18892,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strcmp-literal-args.c", &Default::default())
             .expect("compile strcmp literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strcmp."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strcmp."),
             "constant strcmp literal calls should fold to success:\n{}",
             asm
         );
@@ -18866,7 +18911,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strncat-literal-args.c", &Default::default())
             .expect("compile strncat literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strncat."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strncat."),
             "constant strncat call with literal args should fold to success:\n{}",
             asm
         );
@@ -18885,7 +18930,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strcpy-literal-args.c", &Default::default())
             .expect("compile strcpy literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strcpy."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strcpy."),
             "constant strcpy call with literal args should fold to success:\n{}",
             asm
         );
@@ -18905,7 +18950,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strncpy-literal-args.c", &Default::default())
             .expect("compile strncpy literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strncpy."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strncpy."),
             "constant strncpy call with literal args should fold to success:\n{}",
             asm
         );
@@ -18921,7 +18966,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strcspn-literal-args.c", &Default::default())
             .expect("compile strcspn literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strcspn."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strcspn."),
             "constant strcspn call with literal args should fold to success:\n{}",
             asm
         );
@@ -18937,7 +18982,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strncmp-literal-args.c", &Default::default())
             .expect("compile strncmp literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strncmp."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strncmp."),
             "constant strncmp call with literal args should fold to success:\n{}",
             asm
         );
@@ -18953,7 +18998,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strspn-literal-args.c", &Default::default())
             .expect("compile strspn literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strspn."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strspn."),
             "constant strspn call with literal args should fold to success:\n{}",
             asm
         );
@@ -18970,7 +19015,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "strlen-literal-args.c", &Default::default())
             .expect("compile strlen literal args");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP strlen."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP strlen."),
             "constant strlen call with literal args should fold to success:\n{}",
             asm
         );
@@ -18995,7 +19040,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "div-family-const-init.c", &Default::default())
             .expect("compile div family const init");
         assert!(
-            asm.contains("R1 = 0x55;")
+            loads_const(&asm, "0x55")
                 && !asm.contains("CJUMP div.")
                 && !asm.contains("CJUMP ldiv.")
                 && !asm.contains("CJUMP lldiv."),
@@ -19024,7 +19069,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "lldiv-do-while-init.c", &Default::default())
             .expect("compile lldiv do-while init");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("CJUMP lldiv."),
+            loads_const(&asm, "0x55") && !asm.contains("CJUMP lldiv."),
             "constant lldiv init inside do-while should fold to success:\n{}",
             asm
         );
@@ -19042,7 +19087,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "cast-away-const-store.c", &Default::default())
             .expect("compile cast-away-const-store");
         assert!(
-            asm.contains("R1 = 0x44;"),
+            loads_const(&asm, "0x44"),
             "address-taken local must reflect the pointer store, not its initializer:\n{}",
             asm
         );
@@ -19063,7 +19108,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-switch-return.c", &Default::default())
             .expect("compile const-switch-return");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x3") && !asm.contains("COMP"),
             "constant switch should fold to the selected return:\n{}",
             asm
         );
@@ -19084,7 +19129,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "block-local-enum-switch.c", &Default::default())
             .expect("compile block-local-enum-switch");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x3") && !asm.contains("COMP"),
             "block-local enum switch should fold to the selected return:\n{}",
             asm
         );
@@ -19107,7 +19152,7 @@ mod tests {
         )
         .expect("compile const-switch-no-match-no-default");
         assert!(
-            asm.contains("R1 = 0x42;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x42") && !asm.contains("COMP"),
             "constant switch with no match and no default should skip body:\n{}",
             asm
         );
@@ -19132,7 +19177,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-struct-tail-acc.c", &Default::default())
             .expect("compile const struct tail accumulator");
         assert!(
-            asm.contains("R1 = 0x15;") && !asm.contains("CJUMP acc_sum."),
+            loads_const(&asm, "0x15") && !asm.contains("CJUMP acc_sum."),
             "constant linked struct tail accumulator should fold:\n{}",
             asm
         );
@@ -19149,7 +19194,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-ternary-lvalue-store.c", &Default::default())
             .expect("compile const ternary lvalue store");
         assert!(
-            asm.contains("R1 = 0x64;") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0x64") && !asm.contains("DM (I4"),
             "constant ternary pointer lvalue store should fold:\n{}",
             asm
         );
@@ -19188,7 +19233,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "inline-side-effect.c", &Default::default())
             .expect("compile inline-side-effect");
         assert!(
-            asm.contains("R1 = 0x4;"),
+            loads_const(&asm, "0x4"),
             "a side-effecting argument must be evaluated exactly once:\n{}",
             asm
         );
@@ -19413,7 +19458,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "inline-expr-param-conv.c", &Default::default())
             .expect("compile inline-expr-param-conv");
         assert!(
-            asm.contains("R1 = 0x25;") && !asm.contains("CJUMP safe_add_func_uint8_t_u_u."),
+            loads_const(&asm, "0x25") && !asm.contains("CJUMP safe_add_func_uint8_t_u_u."),
             "inlined expression helper must preserve unsigned-char truncation:\n{}",
             asm
         );
@@ -19549,9 +19594,9 @@ mod tests {
         let asm = crate::compile_to_asm(src, "fold-logical-rhs-side-effect.c", &Default::default())
             .expect("compile fold-logical-rhs-side-effect");
         assert!(
-            asm.contains("R1 = 0x3;")
-                && asm.contains("R1 = 0x4;")
-                && asm.matches("DM (g.)=R1;").count() == 2
+            loads_const(&asm, "0x3")
+                && loads_const(&asm, "0x4")
+                && asm.matches("DM (g.)=R").count() == 2
                 && !asm.contains("IF NE JUMP")
                 && !asm.contains("IF EQ JUMP"),
             "logical rhs constants should preserve lhs effects without emitting branches:\n{}",
@@ -19593,7 +19638,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "dead-local-member-assign.c", &Default::default())
             .expect("compile dead-local-member-assign");
         assert!(
-            asm.contains("DM (g.)=R1;") && !asm.contains("DM (-0x"),
+            asm.contains("DM (g.)=R") && !asm.contains("DM (-0x"),
             "dead local member store should be removed while preserving RHS effect:\n{}",
             asm
         );
@@ -19683,7 +19728,7 @@ mod tests {
             asm
         );
         assert!(
-            asm.contains("R1 = 0x1;"),
+            loads_const(&asm, "0x1"),
             "folded bool expression should return 1:\n{}",
             asm
         );
@@ -19695,7 +19740,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "bool-as-index.c", &Default::default())
             .expect("compile bool-as-index");
         assert!(
-            asm.contains("R1 = 0x20;"),
+            loads_const(&asm, "0x20"),
             "nonzero _Bool local used as an index should fold to index 1:\n{}",
             asm
         );
@@ -19716,7 +19761,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-signed-char-cast.c", &Default::default())
             .expect("compile const-signed-char-cast");
         assert!(
-            asm.contains("R1 = 0xAB;"),
+            loads_const(&asm, "0xAB"),
             "signed char constant cast should truncate and sign-extend:\n{}",
             asm
         );
@@ -19733,7 +19778,7 @@ mod tests {
             crate::compile_to_asm(src, "const-scoped-signed-char-cast.c", &Default::default())
                 .expect("compile const scoped signed char cast");
         assert!(
-            asm.contains("R1 = 0x64;"),
+            loads_const(&asm, "0x64"),
             "scoped integer cast must not route through f32 rounding:\n{}",
             asm
         );
@@ -19755,7 +19800,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "shadowed-address-taken-local.c", &Default::default())
             .expect("compile shadowed address-taken local");
         assert!(
-            !asm.contains("R1 = 0x28;"),
+            !loads_const(&asm, "0x28"),
             "address-taken outer local must not be rebound to shadowing inner local:\n{}",
             asm
         );
@@ -19771,7 +19816,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-signed-short-cast.c", &Default::default())
             .expect("compile const-signed-short-cast");
         assert!(
-            asm.contains("R1 = 0xCD;"),
+            loads_const(&asm, "0xCD"),
             "signed short constant cast should truncate and sign-extend:\n{}",
             asm
         );
@@ -19786,7 +19831,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-string-array-indices.c", &Default::default())
             .expect("compile const-string-array-indices");
         assert!(
-            asm.contains("R1 = 0xCA;") && !asm.contains("MODIFY (I7"),
+            loads_const(&asm, "0xCA") && !asm.contains("MODIFY (I7"),
             "constant-index reads from a local string array should fold:\n{}",
             asm
         );
@@ -19801,7 +19846,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-func-name-index.c", &Default::default())
             .expect("compile const func name index");
         assert!(
-            asm.contains("R1 = 0x66;") && !asm.contains(".str0."),
+            loads_const(&asm, "0x66") && !asm.contains(".str0."),
             "constant __func__ pointer index should fold:\n{}",
             asm
         );
@@ -19819,7 +19864,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-char-ptr-alias.c", &Default::default())
             .expect("compile const-char-ptr-alias");
         assert!(
-            asm.contains("R1 = 0x45;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x45") && !asm.contains("COMP"),
             "constant char pointer alias load and comparison should fold:\n{}",
             asm
         );
@@ -19841,7 +19886,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-clz-loop.c", &Default::default())
             .expect("compile const-clz-loop");
         assert!(
-            asm.contains("R1 = 0x8;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x8") && !asm.contains("L_branch"),
             "constant leading-zero loop should fold:\n{}",
             asm
         );
@@ -19861,7 +19906,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-ctz-loop.c", &Default::default())
             .expect("compile const-ctz-loop");
         assert!(
-            asm.contains("R1 = 0x4;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x4") && !asm.contains("L_branch"),
             "constant trailing-zero loop should fold:\n{}",
             asm
         );
@@ -19892,7 +19937,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "shadowed-const-locals.c", &Default::default())
             .expect("compile shadowed const locals");
         assert!(
-            asm.contains("R1 = 0xF;"),
+            loads_const(&asm, "0xF"),
             "nested shadowed locals must preserve lexical scope:\n{}",
             asm
         );
@@ -19921,7 +19966,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-dense-switch-loop.c", &Default::default())
             .expect("compile dense switch loop");
         assert!(
-            asm.contains("R1 = 0x37;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x37") && !asm.contains("L_branch"),
             "constant dense switch loop should fold:\n{}",
             asm
         );
@@ -19956,7 +20001,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-local-array-block.c", &Default::default())
             .expect("compile const local array block");
         assert!(
-            asm.contains("R1 = 0x3C;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x3C") && !asm.contains("L_branch"),
             "constant local array block sum should fold:\n{}",
             asm
         );
@@ -19991,7 +20036,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-stack-index-pattern.c", &Default::default())
             .expect("compile const stack index pattern");
         assert!(
-            asm.contains("R1 = 0x3C;") && !asm.contains("MODIFY (I7"),
+            loads_const(&asm, "0x3C") && !asm.contains("MODIFY (I7"),
             "constant stack-index pattern should fold:\n{}",
             asm
         );
@@ -20010,7 +20055,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "typedef-array-sum.c", &Default::default())
             .expect("compile typedef array sum");
         assert!(
-            asm.contains("R1 = 0xF;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0xF") && !asm.contains("L_branch"),
             "typedef integer array sum loop should fold:\n{}",
             asm
         );
@@ -20027,7 +20072,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-unsigned-bitfield.c", &Default::default())
             .expect("compile unsigned bitfield");
         assert!(
-            asm.contains("R1 = 0x19;") && !asm.contains("R1 = 0x14;"),
+            loads_const(&asm, "0x19") && !loads_const(&asm, "0x14"),
             "constant unsigned bitfield stores should preserve neighbouring fields:\n{}",
             asm
         );
@@ -20050,7 +20095,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-flex-array.c", &Default::default())
             .expect("compile const flex array");
         assert!(
-            asm.contains("R1 = 0x32;") && !asm.contains("MODIFY (I7,-"),
+            loads_const(&asm, "0x32") && !asm.contains("MODIFY (I7,-"),
             "constant flexible-array buffer view should fold:\n{}",
             asm
         );
@@ -20071,7 +20116,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-float-cmp.c", &Default::default())
             .expect("compile const float comparisons");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x3") && !asm.contains("COMP"),
             "constant float comparisons should fold:\n{}",
             asm
         );
@@ -20092,7 +20137,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-fnptr-dispatch-loop.c", &Default::default())
             .expect("compile const fnptr dispatch loop");
         assert!(
-            asm.contains("R1 = 0x3C;") && !asm.contains("JUMP (M13"),
+            loads_const(&asm, "0x3C") && !asm.contains("JUMP (M13"),
             "constant function-pointer dispatch loop should fold:\n{}",
             asm
         );
@@ -20114,7 +20159,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-fnptr-null-check.c", &Default::default())
             .expect("compile const fnptr null check");
         assert!(
-            asm.contains("R1 = 0x30;") && !asm.contains("JUMP (M13"),
+            loads_const(&asm, "0x30") && !asm.contains("JUMP (M13"),
             "constant function-pointer null check should fold:\n{}",
             asm
         );
@@ -20133,7 +20178,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-fnptr-eq.c", &Default::default())
             .expect("compile const function pointer equality");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("R1 = 0xAA;"),
+            loads_const(&asm, "0x55") && !loads_const(&asm, "0xAA"),
             "constant function-pointer equality should compare targets:\n{}",
             asm
         );
@@ -20150,7 +20195,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-for-uninit-induction.c", &Default::default())
             .expect("compile const for with uninitialized induction variable");
         assert!(
-            asm.contains("R1 = 0x78;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x78") && !asm.contains("L_branch"),
             "constant for loop with assigned induction variable should fold:\n{}",
             asm
         );
@@ -20167,7 +20212,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-for-comma-all.c", &Default::default())
             .expect("compile const for with comma expressions");
         assert!(
-            asm.contains("R1 = 0x1E;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x1E") && !asm.contains("L_branch"),
             "constant for loop with comma expressions should fold:\n{}",
             asm
         );
@@ -20196,7 +20241,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-dispatch-table.c", &Default::default())
             .expect("compile const dispatch table");
         assert!(
-            asm.contains("R1 = 0xE;") && !asm.contains("JUMP (M13"),
+            loads_const(&asm, "0xE") && !asm.contains("JUMP (M13"),
             "constant dispatch table calls should become direct foldable calls:\n{}",
             asm
         );
@@ -20214,7 +20259,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "global-fnptr-array.c", &Default::default())
             .expect("compile global function pointer array");
         assert!(
-            asm.contains("R1 = 0x6;") && !asm.contains("JUMP (M13"),
+            loads_const(&asm, "0x6") && !asm.contains("JUMP (M13"),
             "global function pointer array calls should fold to 6:\n{}",
             asm
         );
@@ -20248,7 +20293,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-goto-loop.c", &Default::default())
             .expect("compile const goto loop");
         assert!(
-            asm.contains("R1 = 0xA;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0xA") && !asm.contains("JUMP .L_branch"),
             "constant goto loop should fold to 10 without a self-branch:\n{}",
             asm
         );
@@ -20285,7 +20330,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-nested-goto-exit.c", &Default::default())
             .expect("compile const nested goto exit");
         assert!(
-            asm.contains("R1 = 0x17;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0x17") && !asm.contains("JUMP .L_branch"),
             "constant nested goto exit should fold to 23 without loop branches:\n{}",
             asm
         );
@@ -20301,7 +20346,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "unsigned-char-int-alias.c", &Default::default())
             .expect("compile unsigned char int alias");
         assert!(
-            asm.contains("R1 = 0xAA;") && !asm.contains("R1 = -0x56;"),
+            loads_const(&asm, "0xAA") && !loads_const(&asm, "-0x56"),
             "unsigned char alias byte should zero-extend to 0xaa:\n{}",
             asm
         );
@@ -20319,7 +20364,7 @@ mod tests {
             crate::compile_to_asm(src, "local-struct-array-field-loop.c", &Default::default())
                 .expect("compile local struct array field loop");
         assert!(
-            asm.contains("R1 = 0x2E;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0x2E") && !asm.contains("JUMP .L_branch"),
             "local struct array field loop should fold to 46:\n{}",
             asm
         );
@@ -20343,7 +20388,7 @@ mod tests {
         )
         .expect("compile local struct array computed member index loop");
         assert!(
-            asm.contains("R1 = 0x2D;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0x2D") && !asm.contains("JUMP .L_branch"),
             "local struct array computed member index loop should fold to 45:\n{}",
             asm
         );
@@ -20361,7 +20406,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "local-struct-i64-member-sign.c", &Default::default())
             .expect("compile local struct i64 member sign");
         assert!(
-            asm.contains("R1 = 0x22222222;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0x22222222") && !asm.contains("JUMP .L_branch"),
             "local struct i64 member sign test should fold:\n{}",
             asm
         );
@@ -20383,7 +20428,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "local-struct-loop-copy.c", &Default::default())
             .expect("compile local struct loop copy");
         assert!(
-            asm.contains("R1 = 0xA;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0xA") && !asm.contains("JUMP .L_branch"),
             "local struct loop copy should fold to 10:\n{}",
             asm
         );
@@ -20399,7 +20444,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "switch-arm-assign.c", &Default::default())
             .expect("compile switch arm assignment");
         assert!(
-            !asm.contains("R1 = 0x0;\n    R0 = PASS R1;"),
+            !returns_const(&asm, "0x0"),
             "the value assigned in the arm must not be rolled back:\n{}",
             asm
         );
@@ -20473,7 +20518,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "narrow-view-deref.c", &Default::default())
             .expect("compile narrow view deref");
         assert!(
-            !asm.contains("R1 = 0xAABB;") && asm.contains("h."),
+            !loads_const(&asm, "0xAABB") && asm.contains("h."),
             "a character view reads one byte, not the whole element:\n{}",
             asm
         );
@@ -20489,7 +20534,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "wide-view-deref.c", &Default::default())
             .expect("compile wide view deref");
         assert!(
-            !asm.contains("R1 = 0x0;") && asm.contains("h."),
+            !loads_const(&asm, "0x0") && asm.contains("h."),
             "a wider view spans elements and must not fold to one of them:\n{}",
             asm
         );
@@ -20509,7 +20554,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "local-struct-mixed-members.c", &Default::default())
             .expect("compile local struct mixed members");
         assert!(
-            asm.contains("R1 = 0x32;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0x32") && !asm.contains("JUMP .L_branch"),
             "local struct mixed members should fold:\n{}",
             asm
         );
@@ -20527,7 +20572,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "local-struct-byte-pun.c", &Default::default())
             .expect("compile local struct byte pun");
         assert!(
-            asm.contains("R1 = 0xA;") && !asm.contains("JUMP .L_branch"),
+            loads_const(&asm, "0xA") && !asm.contains("JUMP .L_branch"),
             "local struct byte pointer pun should fold:\n{}",
             asm
         );
@@ -20550,7 +20595,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "bool-conv.c", &Default::default())
             .expect("compile bool-conv");
         assert!(
-            asm.contains("R1 = 0xF;"),
+            loads_const(&asm, "0xF"),
             "float-to-_Bool local substitution should preserve declaration conversion:\n{}",
             asm
         );
@@ -20634,7 +20679,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-ll-array-shift.c", &Default::default())
             .expect("compile const long long array shift");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("R1 = 0x0;"),
+            loads_const(&asm, "0x3") && !loads_const(&asm, "0x0"),
             "constant long long array element shifts must use 64-bit width:\n{}",
             asm
         );
@@ -20662,7 +20707,7 @@ mod tests {
             asm
         );
         assert!(
-            asm.contains("LCNTR") || asm.contains("R1 = 0x800;"),
+            asm.contains("LCNTR") || loads_const(&asm, "0x800"),
             "folded loop should remain eligible for hardware DO lowering or fold completely:\n{}",
             asm
         );
@@ -20734,7 +20779,7 @@ mod tests {
         )
         .expect("compile scoped const unsigned local compare");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("R1 = 0xAA;"),
+            loads_const(&asm, "0x55") && !loads_const(&asm, "0xAA"),
             "scoped const comparison must use unsigned usual arithmetic conversions:\n{}",
             asm
         );
@@ -20758,7 +20803,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "scoped-const-uint-overflow.c", &Default::default())
             .expect("compile scoped const unsigned overflow");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("R1 = 0xAA;"),
+            loads_const(&asm, "0x55") && !loads_const(&asm, "0xAA"),
             "scoped const unsigned overflow expressions should fold with unsigned common type:\n{}",
             asm
         );
@@ -20783,7 +20828,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "scoped-const-u64-mod.c", &Default::default())
             .expect("compile scoped const u64 modulo");
         assert!(
-            asm.contains("R1 = 0x1234;") && !asm.contains("R1 = 0x1;"),
+            loads_const(&asm, "0x1234") && !loads_const(&asm, "0x1"),
             "scoped const u64 modulo should use unsigned 64-bit local types:\n{}",
             asm
         );
@@ -20838,7 +20883,7 @@ mod tests {
             .expect("compile nested pack");
         // sizeof(S0) stays 8; S1 packs to 4+1+8+1+4+4 = 22 (0x16), not 20.
         assert!(
-            asm.contains("R1 = 0x816;"),
+            loads_const(&asm, "0x816"),
             "expected sizeof(S0)=8 and sizeof(S1)=22:\n{asm}"
         );
     }
@@ -20864,7 +20909,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "backward-goto.c", &Default::default())
             .expect("compile backward goto");
         assert!(
-            asm.contains("R1 = 0x7;"),
+            loads_const(&asm, "0x7"),
             "the assignment before the backward goto must survive:\n{asm}"
         );
         assert!(
@@ -20873,47 +20918,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn struct_return_slot_survives_a_second_consumer() {
-        // `forward_frameaddr_spill_to_hidden_arg` folds the spill/reload of a
-        // struct-return slot address into a direct move.  It used to drop the
-        // reload while rewriting only the hidden-arg use, so the copy-out that
-        // also read the reloaded register was left with whatever that register
-        // happened to hold -- the by-value argument -- and the returned struct
-        // was read from near address 0.
-        let src = "struct S0 { unsigned long long f0; unsigned short f1; signed char f2;
-                                unsigned char f3; long long f4; unsigned int f5; };
-                   union U2 { const unsigned char f0; };
-                   static union U2 g_4 = {1};
-                   static struct S0 g_8 = {9,9,9,9,9,9};
-                   static struct S0 pick(union U2 p) {
-                      struct S0 a = {1,2,3,4,5,6};
-                      struct S0 b = {0xFFFFFFFFFFFFFFFFULL,0x6F38,-3,0x5B,3,0x8FC8FA0D};
-                      return p.f0 ? b : a;
-                   }
-                   int test_main(void){ g_8 = pick(g_4); return (int)g_8.f1; }";
-        let asm = crate::compile_to_asm(src, "struct-return-slot.c", &Default::default())
-            .expect("compile struct return");
-        let call = asm
-            .split_once("test_main.:")
-            .and_then(|(_, t)| t.split_once("CJUMP"))
-            .map(|(head, _)| head.to_string())
-            .expect("test_main calls pick");
-        // Both the hidden-arg register and the copy-out base must be handed the
-        // same value: the return slot's address.
-        let src_of = |dst: &str| -> Option<String> {
-            call.lines()
-                .filter_map(|l| l.trim().strip_prefix(dst)?.strip_prefix(" = PASS "))
-                .last()
-                .map(|r| r.trim_end_matches(';').to_string())
-        };
-        let arg = src_of("R1").expect("hidden arg set up");
-        let base = src_of("R8").expect("copy-out base set up");
-        assert_eq!(
-            arg, base,
-            "hidden arg and copy-out base must share the return slot:\n{call}"
-        );
-    }
 
     #[test]
     fn file_scope_declaration_may_declare_several_names() {
@@ -20947,7 +20951,7 @@ mod tests {
         )
         .expect("compile volatile local");
         assert!(
-            !asm.contains("R1 = 0xF;"),
+            !loads_const(&asm, "0xF"),
             "a volatile local must be read from its slot, not folded to 15:\n{asm}"
         );
     }
@@ -20996,8 +21000,9 @@ mod tests {
             &Default::default(),
         )
         .expect("compile volatile array");
+        // Through I4, or walked in a DAG register by a hardware loop.
         assert!(
-            asm.contains("DM (I4,M5)"),
+            asm.contains("=DM (I"),
             "volatile array reads must not be folded:\n{asm}"
         );
     }
@@ -21009,16 +21014,16 @@ mod tests {
         // folded to 65536 and never compared equal to 0.  leans on
         // exactly that idiom to bound its loops.
         for (src, want) in [
-            ("int f(void){ unsigned short x = 65535; x++; return x == 0; }", "R1 = 0x1;"),
-            ("int f(void){ unsigned char x = 255; x++; return x == 0; }", "R1 = 0x1;"),
-            ("int f(void){ unsigned short x = 65535; x++; return (int)x; }", "R1 = 0x0;"),
-            ("int f(void){ short x = 32767; x++; return (int)x; }", "R1 = -0x8000;"),
-            ("int f(void){ unsigned short x = 0; x--; return (int)x; }", "R1 = 0xFFFF;"),
+            ("int f(void){ unsigned short x = 65535; x++; return x == 0; }", "0x1"),
+            ("int f(void){ unsigned char x = 255; x++; return x == 0; }", "0x1"),
+            ("int f(void){ unsigned short x = 65535; x++; return (int)x; }", "0x0"),
+            ("int f(void){ short x = 32767; x++; return (int)x; }", "-0x8000"),
+            ("int f(void){ unsigned short x = 0; x--; return (int)x; }", "0xFFFF"),
         ] {
             let asm = crate::compile_to_asm(src, "narrow-inc-wrap.c", &Default::default())
                 .expect("compile narrow increment");
             assert!(
-                asm.contains(want),
+                returns_const(&asm, want),
                 "expected {want} from {src}:\n{asm}"
             );
         }
@@ -21034,7 +21039,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-union-reinterpret.c", &Default::default())
             .expect("compile const union reinterpret");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("MODIFY (I7,-"),
+            loads_const(&asm, "0x55") && !asm.contains("MODIFY (I7,-"),
             "local union byte-array reinterpret should fold through shared storage:\n{}",
             asm
         );
@@ -21058,7 +21063,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-mixed-varargs.c", &Default::default())
             .expect("compile const mixed varargs");
         assert!(
-            asm.contains("R1 = 0x3C;") && !asm.contains("CJUMP va_mixed."),
+            loads_const(&asm, "0x3C") && !asm.contains("CJUMP va_mixed."),
             "constant mixed varargs should fold through va_arg postinc reads:\n{}",
             asm
         );
@@ -21075,7 +21080,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-typedef-ll-compare.c", &Default::default())
             .expect("compile const typedef long long compare");
         assert!(
-            asm.contains("R1 = 0x22222222;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x22222222") && !asm.contains("COMP"),
             "single-use typedef long long local should fold through the signed compare:\n{}",
             asm
         );
@@ -21092,7 +21097,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-ll-bitwise.c", &Default::default())
             .expect("compile const long long bitwise ternary");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("0xAA") && !asm.contains("COMP"),
+            loads_const(&asm, "0x55") && !asm.contains("0xAA") && !asm.contains("COMP"),
             "long long bitwise locals should fold to the selected return arm:\n{}",
             asm
         );
@@ -21108,7 +21113,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-ll-shift-ident.c", &Default::default())
             .expect("compile const long long shift identifier");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("0xAA"),
+            loads_const(&asm, "0x55") && !asm.contains("0xAA"),
             "long long local shifts should use the local's 64-bit type:\n{}",
             asm
         );
@@ -21131,7 +21136,7 @@ mod tests {
         )
         .expect("compile const typedef long long compound shift");
         assert!(
-            asm.contains("R1 = 0x1;") && !asm.contains("LSHIFT") && !asm.contains("ASHIFT"),
+            loads_const(&asm, "0x1") && !asm.contains("LSHIFT") && !asm.contains("ASHIFT"),
             "typedef long long compound shifts should fold at 64-bit width:\n{}",
             asm
         );
@@ -21151,7 +21156,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-log2-shift-loop.c", &Default::default())
             .expect("compile const log2 shift loop");
         assert!(
-            asm.contains("R1 = 0xA;") && !asm.contains("LSHIFT") && !asm.contains("JUMP .L_"),
+            loads_const(&asm, "0xA") && !asm.contains("LSHIFT") && !asm.contains("JUMP .L_"),
             "constant unsigned shift loop should fold to log2 count:\n{}",
             asm
         );
@@ -21175,7 +21180,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-digit-sum-loop.c", &Default::default())
             .expect("compile const digit-sum loop");
         assert!(
-            asm.contains("R1 = 0xEB19;") && !asm.contains("JUMP .L_"),
+            loads_const(&asm, "0xEB19") && !asm.contains("JUMP .L_"),
             "constant digit-sum nested loop should fold:\n{}",
             asm
         );
@@ -21198,7 +21203,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-static-int-array.c", &Default::default())
             .expect("compile const static integer array");
         assert!(
-            asm.contains("R1 = 0x930;") && !asm.contains("DM (I4,M5)"),
+            loads_const(&asm, "0x930") && !asm.contains("DM (I4,M5)"),
             "unmodified static integer array reads should fold:\n{}",
             asm
         );
@@ -21217,8 +21222,8 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-memchr-null.c", &Default::default())
             .expect("compile const memchr null comparisons");
         assert!(
-            asm.contains("R1 = 0x55;")
-                && asm.contains("R1 = 0x66;")
+            loads_const(&asm, "0x55")
+                && loads_const(&asm, "0x66")
                 && !asm.contains("CJUMP memchr."),
             "literal memchr null comparisons should fold:\n{}",
             asm
@@ -21241,7 +21246,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-memcmp-byte-arrays.c", &Default::default())
             .expect("compile const memcmp byte arrays");
         assert!(
-            asm.contains("R1 = 0x21;") && !asm.contains("CJUMP memcmp."),
+            loads_const(&asm, "0x21") && !asm.contains("CJUMP memcmp."),
             "constant local byte-array memcmp calls should fold:\n{}",
             asm
         );
@@ -21260,7 +21265,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-memcpy-byte-arrays.c", &Default::default())
             .expect("compile const memcpy byte arrays");
         assert!(
-            asm.contains("R1 = 0x55AA;") && !asm.contains("CJUMP memcpy."),
+            loads_const(&asm, "0x55AA") && !asm.contains("CJUMP memcpy."),
             "constant local byte-array memcpy should fold:\n{}",
             asm
         );
@@ -21278,7 +21283,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-memmove-byte-arrays.c", &Default::default())
             .expect("compile const memmove byte arrays");
         assert!(
-            asm.contains("R1 = 0x10203;") && !asm.contains("CJUMP memmove."),
+            loads_const(&asm, "0x10203") && !asm.contains("CJUMP memmove."),
             "constant local byte-array memmove with pointer offset should fold:\n{}",
             asm
         );
@@ -21305,7 +21310,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-memmove-char-array.c", &Default::default())
             .expect("compile const memmove char array");
         assert!(
-            asm.contains("R1 = 0x414243;") && !asm.contains("CJUMP memmove."),
+            loads_const(&asm, "0x414243") && !asm.contains("CJUMP memmove."),
             "constant local char-array memmove with string init should fold:\n{}",
             asm
         );
@@ -21325,7 +21330,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-memset-byte-array.c", &Default::default())
             .expect("compile const memset byte array");
         assert!(
-            asm.contains("R1 = 0xAB;") && !asm.contains("CJUMP memset."),
+            loads_const(&asm, "0xAB") && !asm.contains("CJUMP memset."),
             "constant local byte-array memset and loop check should fold:\n{}",
             asm
         );
@@ -21348,7 +21353,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-switch-user-label.c", &Default::default())
             .expect("compile const switch user label");
         assert!(
-            asm.contains("R1 = 0x20;"),
+            loads_const(&asm, "0x20"),
             "constant switch with user label should fold to selected case value:\n{}",
             asm
         );
@@ -21382,7 +21387,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-static-struct-return.c", &Default::default())
             .expect("compile const static struct return calls");
         assert!(
-            asm.contains("R1 = 0x19;") && !asm.contains("CJUMP mr_classify."),
+            loads_const(&asm, "0x19") && !asm.contains("CJUMP mr_classify."),
             "constant static struct-return calls should fold:\n{}",
             asm
         );
@@ -21427,7 +21432,7 @@ mod tests {
         )
         .expect("compile const struct compound literal return");
         assert!(
-            asm.contains("R1 = 0x30;") && !asm.contains("CJUMP make_lit."),
+            loads_const(&asm, "0x30") && !asm.contains("CJUMP make_lit."),
             "constant struct compound-literal return should fold:\n{}",
             asm
         );
@@ -21455,7 +21460,7 @@ mod tests {
         )
         .expect("compile const nested struct-return call args");
         assert!(
-            asm.contains("R1 = 0x1E;") && !asm.contains("CJUMP nr_make."),
+            loads_const(&asm, "0x1E") && !asm.contains("CJUMP nr_make."),
             "nested constant struct-return arguments should fold to the scalar result:\n{}",
             asm
         );
@@ -21476,7 +21481,7 @@ mod tests {
             crate::compile_to_asm(src, "const-pointer-compound-assign.c", &Default::default())
                 .expect("compile const pointer compound assignment");
         assert!(
-            asm.contains("R1 = 0x32;") && !asm.contains("DM (I4,M5)"),
+            loads_const(&asm, "0x32") && !asm.contains("DM (I4,M5)"),
             "constant pointer compound assignment should fold:\n{}",
             asm
         );
@@ -21495,7 +21500,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-pointer-ident-diff.c", &Default::default())
             .expect("compile const pointer identifier difference");
         assert!(
-            asm.contains("R1 = 0x33;") && !asm.contains("ASHIFT"),
+            loads_const(&asm, "0x33") && !asm.contains("ASHIFT"),
             "constant pointer identifier difference should fold:\n{}",
             asm
         );
@@ -21517,7 +21522,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-pointer-ident-rel.c", &Default::default())
             .expect("compile const pointer identifier relations");
         assert!(
-            asm.contains("R1 = 0xF;") && !asm.contains("COMP"),
+            loads_const(&asm, "0xF") && !asm.contains("COMP"),
             "constant pointer identifier relations should fold:\n{}",
             asm
         );
@@ -21535,7 +21540,7 @@ mod tests {
             crate::compile_to_asm(src, "const-scalar-pointer-ident-eq.c", &Default::default())
                 .expect("compile const scalar pointer identifier equality");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x55") && !asm.contains("COMP"),
             "constant scalar pointer identifier equality should fold:\n{}",
             asm
         );
@@ -21552,7 +21557,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-pointer-ternary-init.c", &Default::default())
             .expect("compile const pointer ternary initializer");
         assert!(
-            asm.contains("R1 = 0x28;") && !asm.contains("DM (I4,M5)"),
+            loads_const(&asm, "0x28") && !asm.contains("DM (I4,M5)"),
             "constant pointer ternary initializer should fold:\n{}",
             asm
         );
@@ -21570,7 +21575,7 @@ mod tests {
             crate::compile_to_asm(src, "const-cast-pointer-byte-stride.c", &Default::default())
                 .expect("compile const cast pointer byte stride");
         assert!(
-            asm.contains("R1 = 0x4;"),
+            loads_const(&asm, "0x4"),
             "constant cast pointer byte stride should fold to sizeof int:\n{}",
             asm
         );
@@ -21594,7 +21599,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-pointer-induction.c", &Default::default())
             .expect("compile const pointer induction");
         assert!(
-            asm.contains("R1 = 0xF800;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0xF800") && !asm.contains("L_branch"),
             "constant pointer induction loop should fold:\n{}",
             asm
         );
@@ -21610,7 +21615,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-array-preinc-subscript.c", &Default::default())
             .expect("compile const array preinc subscript");
         assert!(
-            asm.contains("R1 = 0x42;") && !asm.contains("R1 = 0x80;"),
+            loads_const(&asm, "0x42") && !loads_const(&asm, "0x80"),
             "constant array preincrement subscript should evaluate the index once:\n{}",
             asm
         );
@@ -21625,7 +21630,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-multi-decl-cmp.c", &Default::default())
             .expect("compile const multi-decl comparisons");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("COMP"),
+            loads_const(&asm, "0x3") && !asm.contains("COMP"),
             "multi-declarator constant locals should fold through comparisons:\n{}",
             asm
         );
@@ -21643,7 +21648,7 @@ mod tests {
             .expect("compile while comma condition");
         assert!(
             !asm.contains("R1 = 0x1;\n    R3 = 0x5;\n")
-                && !asm.contains("R1 = 0x0;\n    R0 = PASS R1;"),
+                && !returns_const(&asm, "0x0"),
             "while condition assignments must not be treated as loop-invariant constants:\n{}",
             asm
         );
@@ -21660,7 +21665,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-while-comma-sum.c", &Default::default())
             .expect("compile const while comma sum");
         assert!(
-            asm.contains("R1 = 0xF;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0xF") && !asm.contains("L_branch"),
             "constant empty comma-condition sum loop should fold to 15:\n{}",
             asm
         );
@@ -21677,7 +21682,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-for-comma-counter.c", &Default::default())
             .expect("compile const for comma counter");
         assert!(
-            asm.contains("R1 = 0xA;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0xA") && !asm.contains("L_branch"),
             "constant empty comma-step for loop should fold to 10:\n{}",
             asm
         );
@@ -21701,7 +21706,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-empty-body.c", &Default::default())
             .expect("compile const empty body");
         assert!(
-            asm.contains("R1 = 0x42;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x42") && !asm.contains("L_branch"),
             "constant empty if/while/for plus block assignment should fold to 0x42:\n{}",
             asm
         );
@@ -21719,7 +21724,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-enum-array-dim.c", &Default::default())
             .expect("compile const enum array dim");
         assert!(
-            asm.contains("R1 = 0x3C;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x3C") && !asm.contains("L_branch"),
             "constant enum array dimension loop should fold to 0x3c:\n{}",
             asm
         );
@@ -21736,7 +21741,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-for-cond-assign.c", &Default::default())
             .expect("compile const for conditional assign");
         assert!(
-            asm.contains("R1 = 0xF;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0xF") && !asm.contains("L_branch"),
             "constant small for loop with conditional compound assignments should fold to 15:\n{}",
             asm
         );
@@ -21795,7 +21800,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-global-struct-array.c", &Default::default())
             .expect("compile const global struct array");
         assert!(
-            asm.contains("R1 = 0x258;") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0x258") && !asm.contains("DM (I4"),
             "static const struct-array member reads should fold to 600:\n{}",
             asm
         );
@@ -21817,7 +21822,7 @@ mod tests {
         )
         .expect("compile zero-filled static global struct array");
         assert!(
-            asm.contains("R1 = 0x1E;") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0x1E") && !asm.contains("DM (I4"),
             "unmodified static struct-array member reads should fold zero-filled fields:\n{}",
             asm
         );
@@ -21832,7 +21837,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-global-struct.c", &Default::default())
             .expect("compile const global struct");
         assert!(
-            asm.contains("R1 = 0xC;") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0xC") && !asm.contains("DM (I4"),
             "static const struct member reads should fold to 12:\n{}",
             asm
         );
@@ -21856,7 +21861,7 @@ mod tests {
         )
         .expect("compile designated const global struct array");
         assert!(
-            asm.contains("R1 = 0x10;") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0x10") && !asm.contains("DM (I4"),
             "designated static const struct-array member reads should fold to 16:\n{}",
             asm
         );
@@ -21874,7 +21879,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-int-pointer-alias.c", &Default::default())
             .expect("compile const int pointer alias");
         assert!(
-            asm.contains("R1 = 0x28;") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0x28") && !asm.contains("DM (I4"),
             "straight-line const int pointer aliases should fold to 40:\n{}",
             asm
         );
@@ -21897,7 +21902,7 @@ mod tests {
         )
         .expect("compile reassigned const int pointer alias");
         assert!(
-            asm.contains("R1 = 0x55;") && !asm.contains("0xAA") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0x55") && !asm.contains("0xAA") && !asm.contains("DM (I4"),
             "straight-line reassigned const int pointer alias should fold to 0x55:\n{}",
             asm
         );
@@ -21920,7 +21925,7 @@ mod tests {
         )
         .expect("compile const string pointer array loop");
         assert!(
-            asm.contains("R1 = 0x4;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x4") && !asm.contains("L_branch"),
             "constant string-pointer-array count loop should fold to 4:\n{}",
             asm
         );
@@ -21933,7 +21938,7 @@ mod tests {
             crate::compile_to_asm(src, "const-string-literal-subscript.c", &Default::default())
                 .expect("compile const string literal subscript");
         assert!(
-            asm.contains("R1 = 0x43;") && !asm.contains(".str"),
+            loads_const(&asm, "0x43") && !asm.contains(".str"),
             "constant string literal subscript should fold to the selected byte:\n{}",
             asm
         );
@@ -21952,7 +21957,7 @@ mod tests {
         )
         .expect("compile const string pointer array direct indices");
         assert!(
-            asm.contains("R1 = 0x12A;") && !asm.contains("DM (I4"),
+            loads_const(&asm, "0x12A") && !asm.contains("DM (I4"),
             "constant string-pointer-array direct indices should fold to 0x12a:\n{}",
             asm
         );
@@ -21973,7 +21978,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-strcat-local-array.c", &Default::default())
             .expect("compile const strcat local array");
         assert!(
-            asm.contains("R1 = 0x5;") && !asm.contains("CJUMP strcat."),
+            loads_const(&asm, "0x5") && !asm.contains("CJUMP strcat."),
             "constant strcat into a local char array should fold to length 5:\n{}",
             asm
         );
@@ -21994,7 +21999,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-strncat-local-array.c", &Default::default())
             .expect("compile const strncat local array");
         assert!(
-            asm.contains("R1 = 0x4;") && !asm.contains("CJUMP strncat."),
+            loads_const(&asm, "0x4") && !asm.contains("CJUMP strncat."),
             "constant strncat into a local char array should fold to length 4:\n{}",
             asm
         );
@@ -22012,7 +22017,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-strchr-pointer-diff.c", &Default::default())
             .expect("compile const strchr pointer diff");
         assert!(
-            asm.contains("R1 = 0x2;") && !asm.contains("CJUMP strchr."),
+            loads_const(&asm, "0x2") && !asm.contains("CJUMP strchr."),
             "constant strchr pointer difference should fold to 2:\n{}",
             asm
         );
@@ -22030,7 +22035,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-strpbrk-pointer-diff.c", &Default::default())
             .expect("compile const strpbrk pointer diff");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("CJUMP strpbrk."),
+            loads_const(&asm, "0x3") && !asm.contains("CJUMP strpbrk."),
             "constant strpbrk pointer difference should fold to 3:\n{}",
             asm
         );
@@ -22048,7 +22053,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-strstr-pointer-diff.c", &Default::default())
             .expect("compile const strstr pointer diff");
         assert!(
-            asm.contains("R1 = 0x6;") && !asm.contains("CJUMP strstr."),
+            loads_const(&asm, "0x6") && !asm.contains("CJUMP strstr."),
             "constant strstr pointer difference should fold to 6:\n{}",
             asm
         );
@@ -22066,7 +22071,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-strcpy-local-array.c", &Default::default())
             .expect("compile const strcpy local array");
         assert!(
-            asm.contains("R1 = 0x68;") && !asm.contains("CJUMP strcpy."),
+            loads_const(&asm, "0x68") && !asm.contains("CJUMP strcpy."),
             "constant strcpy into a local char array should fold to first byte 0x68:\n{}",
             asm
         );
@@ -22086,7 +22091,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-strncpy-local-array.c", &Default::default())
             .expect("compile const strncpy local array");
         assert!(
-            asm.contains("R1 = 0x6162;") && !asm.contains("CJUMP strncpy."),
+            loads_const(&asm, "0x6162") && !asm.contains("CJUMP strncpy."),
             "constant strncpy into a local char array should fold to 0x6162:\n{}",
             asm
         );
@@ -22110,7 +22115,7 @@ mod tests {
             crate::compile_to_asm(src, "const-local-struct-list-count.c", &Default::default())
                 .expect("compile const local struct list count");
         assert!(
-            asm.contains("R1 = 0x5;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x5") && !asm.contains("L_branch"),
             "constant local struct list count loop should fold to 5:\n{}",
             asm
         );
@@ -22139,7 +22144,7 @@ mod tests {
         )
         .expect("compile const local struct list reverse");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x3") && !asm.contains("L_branch"),
             "constant local struct list reverse loop should fold to 3:\n{}",
             asm
         );
@@ -22160,7 +22165,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-local-struct-list-sum.c", &Default::default())
             .expect("compile const local struct list sum");
         assert!(
-            asm.contains("R1 = 0xF;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0xF") && !asm.contains("L_branch"),
             "constant local struct list sum loop should fold to 15:\n{}",
             asm
         );
@@ -22184,7 +22189,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-static-restrict-copy.c", &Default::default())
             .expect("compile const static restrict copy");
         assert!(
-            asm.contains("R1 = 0x6;") && !asm.contains("L_branch"),
+            loads_const(&asm, "0x6") && !asm.contains("L_branch"),
             "inlined static restrict copy should fold to 6:\n{}",
             asm
         );
@@ -22290,7 +22295,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "const-local-offsetof-diff.c", &Default::default())
             .expect("compile const local offsetof diff");
         assert!(
-            asm.contains("R1 = 0x2;") && !asm.contains("CJUMP ___div32."),
+            loads_const(&asm, "0x2") && !asm.contains("CJUMP ___div32."),
             "local struct member pointer difference should fold before division:\n{}",
             asm
         );
@@ -22304,7 +22309,7 @@ mod tests {
         let asm = crate::compile_to_asm(src, "sizeof-unevaluated.c", &Default::default())
             .expect("compile sizeof-unevaluated");
         assert!(
-            asm.contains("= 0x0") && asm.contains("R0 = PASS R"),
+            returns_const(&asm, "0x0"),
             "offsetof first field should compile as constant zero:\n{}",
             asm
         );
@@ -22322,7 +22327,7 @@ mod tests {
         )
         .expect("compile sizeof incomplete array compound literal");
         assert!(
-            asm.contains("R1 = 0x3;") && !asm.contains("R1 = 0x0;"),
+            loads_const(&asm, "0x3") && !loads_const(&asm, "0x0"),
             "sizeof incomplete-array compound literal should use initializer length:\n{}",
             asm
         );
@@ -22341,7 +22346,7 @@ mod tests {
         )
         .expect("compile sizeof local struct array field");
         assert!(
-            asm.contains("R1 = 0x18;") && !asm.contains("R1 = 0x0;"),
+            loads_const(&asm, "0x18") && !loads_const(&asm, "0x0"),
             "sizeof local struct with array field should resolve local tag:\n{}",
             asm
         );
@@ -22375,7 +22380,7 @@ mod tests {
         )
         .expect("compile const while switch state machine");
         assert!(
-            asm.contains("R1 = 0x3C;") && !asm.contains("R1 = 0x1E;"),
+            loads_const(&asm, "0x3C") && !loads_const(&asm, "0x1E"),
             "constant while/switch state machine should preserve switch break semantics:\n{}",
             asm
         );

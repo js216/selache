@@ -25,6 +25,7 @@ dependencies = [
  "seld",
  "selelf",
  "selinstr",
+ "selsim",
 ]
 
 [[package]]
@@ -84,6 +85,15 @@ name = "selpatch"
 version = "0.1.0"
 dependencies = [
  "selelf",
+]
+
+[[package]]
+name = "selsim"
+version = "0.1.0"
+dependencies = [
+ "selas",
+ "selelf",
+ "selinstr",
 ]
 
 [[package]]

@@ -1,0 +1,10 @@
+[package]
+name = "selsim"
+version = "0.1.0"
+edition = "2021"
+description = "SHARC+ instruction-set simulator for testing the Selache toolchain"
+
+[dependencies]
+selas = { path = "../selas" }
+selelf = { path = "../selelf" }
+selinstr = { path = "../selinstr" }

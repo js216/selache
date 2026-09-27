@@ -244,12 +244,25 @@ pub enum ShiftOp {
     Funpack { rn: Ureg, rx: Ureg },
 }
 
-/// Multifunction compute: MUL + ALU in a single cycle.
+/// A compute with two or three results: a multiply in parallel with an
+/// ALU operation, or an ALU add and subtract of the same operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MultiOp {
-    /// MUL/ALU 32-bit fixed or 32/40-bit float.
-    /// mul_sel: 0=Rm=Rxm*Rym, 1=MRF+=Rxm*Rym, 2=Rm=MRF+Rxm*Rym, 3=MRF-=Rxm*Rym
-    /// alu_sel: 0=Ra=Rxa+Rya, 1=Ra=Rxa-Rya, 2=Ra=(Rxa+Rya)/2
+    /// MUL/ALU 32-bit fixed or 32/40-bit float (Programming Reference,
+    /// Multi-Function Instruction Computations).  The multiply takes
+    /// Rxm from R0-R3 and Rym from R4-R7, the ALU Rxa from R8-R11 and
+    /// Rya from R12-R15; `rxm`..`rya` hold the index within the group.
+    ///
+    /// Fixed point, `mul_sel`: 0 `Rm = Rxm * Rym (SSFR)`, 1 `MRF = MRF +
+    /// Rxm * Rym (SSF)`, 2 `Rm = MRF + Rxm * Rym (SSFR)`, 3 `MRF = MRF -
+    /// Rxm * Rym (SSF)`, 4 `Rm = MRF - Rxm * Rym (SSFR)`; `alu_sel`: 0
+    /// `Ra = Rxa + Rya`, 1 `Ra = Rxa - Rya`, 2 `Ra = (Rxa + Rya)/2`.
+    ///
+    /// Floating point, the multiply is always `Fm = Fxm * Fym`
+    /// (`mul_sel` 0) and `alu_sel` is one of eight: 0 `Fa = Fxa + Fya`,
+    /// 1 `Fa = Fxa - Fya`, 2 `Fa = FLOAT Rxa BY Rya`, 3 `Ra = FIX Fxa BY
+    /// Rya`, 4 `Fa = (Fxa + Fya)/2`, 5 `Fa = ABS Fxa`, 6 `Fa = MAX(Fxa,
+    /// Fya)`, 7 `Fa = MIN(Fxa, Fya)`.
     MulAlu {
         fp: bool,
         mul_sel: u8,
@@ -261,8 +274,9 @@ pub enum MultiOp {
         rxa: Ureg,
         rya: Ureg,
     },
-    /// MUL + Dual Add/Subtract (32-bit fixed or 32/40-bit float).
-    /// Ra = Rxa + Rya , Rs = Rxa - Rya
+    /// MUL + Dual Add/Subtract (32-bit fixed or 32/40-bit float):
+    /// `Rm = Rxm * Rym (SSFR), Ra = Rxa + Rya, Rs = Rxa - Rya`, the
+    /// operands in the same groups as `MulAlu`.
     MulDualAddSub {
         fp: bool,
         rm: Ureg,
@@ -273,6 +287,71 @@ pub enum MultiOp {
         rxa: Ureg,
         rya: Ureg,
     },
+    /// Dual add/subtract with no multiply, `Ra = Rx + Ry, Rs = Rx - Ry`:
+    /// a single-function ALU compute, any registers.
+    DualAddSub {
+        fp: bool,
+        ra: Ureg,
+        rs: Ureg,
+        rx: Ureg,
+        ry: Ureg,
+    },
+}
+
+impl MultiOp {
+    /// Whether the operation can be encoded: the selectors in range and
+    /// every register where the compute field can name it.
+    pub fn check(&self) -> Result<(), EncodeError> {
+        let err = |m: &str| Err(EncodeError { msg: m.to_string() });
+        match *self {
+            MultiOp::MulAlu {
+                fp,
+                mul_sel,
+                alu_sel,
+                rm,
+                ra,
+                rxm,
+                rym,
+                rxa,
+                rya,
+            } => {
+                if fp && mul_sel != 0 {
+                    return err("a floating-point multifunction multiply is only Fm = Fxm * Fym");
+                }
+                if !fp && mul_sel > 4 {
+                    return err("multifunction multiply selector out of range");
+                }
+                if (fp && alu_sel > 7) || (!fp && alu_sel > 2) {
+                    return err("multifunction ALU selector out of range");
+                }
+                if rm > 15 || ra > 15 || rxm > 3 || rym > 3 || rxa > 3 || rya > 3 {
+                    return err("multifunction register out of its group");
+                }
+                Ok(())
+            }
+            MultiOp::MulDualAddSub {
+                rm,
+                ra,
+                rs,
+                rxm,
+                rym,
+                rxa,
+                rya,
+                ..
+            } => {
+                if rm > 15 || ra > 15 || rs > 15 || rxm > 3 || rym > 3 || rxa > 3 || rya > 3 {
+                    return err("multifunction register out of its group");
+                }
+                Ok(())
+            }
+            MultiOp::DualAddSub { ra, rs, rx, ry, .. } => {
+                if ra > 15 || rs > 15 || rx > 15 || ry > 15 {
+                    return err("dual add/subtract register out of range");
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Memory width modifier for MODIFY instructions.
@@ -324,7 +403,7 @@ pub enum LoopCounter {
     /// Immediate 16-bit count.
     Immediate(u16),
     /// Universal register code.
-    Ureg(u8),
+    Ureg(Ureg),
 }
 
 /// DAG access descriptor for Type 1 dual-move.
@@ -386,6 +465,11 @@ pub enum Instruction {
         cond: u8,
         target: BranchTarget,
         delayed: bool,
+        /// `(LA)`: abort the innermost hardware loop, popping its loop
+        /// and PC stack entries, when the jump is taken.
+        la: bool,
+        /// `(CI)`: clear the interrupt, turning an ISR into a subroutine.
+        ci: bool,
     },
     /// Type 11: PC-relative JUMP/CALL with an ELSE compute, executed
     /// when the condition is false.  Separate from [`Instruction::Branch`]
@@ -419,8 +503,13 @@ pub enum Instruction {
         pm: DagAccess,
     },
     /// Type 19: MODIFY(Ii, immediate32) / BITREV(Ii, immediate32).
+    ///
+    /// `i_reg` is the source, `dst` the destination (`Ia = MODIFY(Ib,
+    /// data32)`), both 0-15 and in the same DAG; a plain `MODIFY(Ii,
+    /// data32)` has `dst == i_reg`.
     Modify {
         i_reg: u8,
+        dst: u8,
         value: i32,
         width: MemWidth,
         bitrev: bool,
@@ -432,6 +521,10 @@ pub enum Instruction {
         pm_i: u8,
         pm_m: u8,
         delayed: bool,
+        /// `(LA)`, as for `Branch`.
+        la: bool,
+        /// `(CI)`, as for `Branch`.
+        ci: bool,
         compute: Option<CondCompute>,
     },
     /// EMUIDLE instruction (used by debugger).
@@ -449,8 +542,8 @@ pub enum Instruction {
     },
     /// Type 20: PUSH/POP stack operations.
     StackOp {
-        /// Bitmask: bit0=PUSH LOOP, bit1=POP LOOP, bit2=PUSH STS,
-        /// bit3=POP STS, bit4=PUSH PCSTK, bit5=POP PCSTK, bit6=FLUSH CACHE
+        /// Bitmask: bit6=PUSH LOOP, bit5=POP LOOP, bit4=PUSH STS,
+        /// bit3=POP STS, bit2=PUSH PCSTK, bit1=POP PCSTK, bit0=FLUSH CACHE
         ops: u8,
     },
     /// Type 25a: CJUMP (computed jump) with optional delayed branch.
@@ -475,14 +568,20 @@ pub enum Instruction {
         /// false=DM(Mm,Ii) pre-modify  (addr=Ii+Mm, Ii unchanged)
         post_modify: bool,
     },
-    /// Type 7: Compute + MODIFY(Ii, Mm) with DAG register.
+    /// Type 7: Compute + `Ia = MODIFY(Ib, Mm)` with DAG registers.
     DagModify {
         /// 0=DAG1, 1=DAG2
         pm: bool,
-        /// I register index within DAG (0-7)
+        /// Source I register index within DAG (0-7)
         i_reg: u8,
+        /// Destination I register index within DAG (0-7); equal to
+        /// `i_reg` for a plain `MODIFY(Ii, Mm)`
+        dst: u8,
         /// M register index within DAG (0-7)
         m_reg: u8,
+        /// `(NW)` / `(SW)`: scale the modifier by the access size when
+        /// the I register addresses byte space
+        width: MemWidth,
         /// Condition code (31=TRUE)
         cond: u8,
         /// Optional compute
@@ -659,7 +758,9 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             cond,
             target,
             delayed,
-        } => encode_branch(call, cond, target, delayed),
+            la,
+            ci,
+        } => encode_branch(call, cond, target, delayed, la, ci),
         Instruction::BranchCompute {
             call,
             cond,
@@ -683,18 +784,21 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
         Instruction::DualMove { compute, dm, pm } => encode_type1(compute, dm, pm),
         Instruction::Modify {
             i_reg,
+            dst,
             value,
             width,
             bitrev,
-        } => encode_type19(i_reg, value, width, bitrev),
+        } => encode_type19(i_reg, dst, value, width, bitrev),
         Instruction::IndirectBranch {
             call,
             cond,
             pm_i,
             pm_m,
             delayed,
+            la,
+            ci,
             compute,
-        } => encode_type9a(call, cond, pm_i, pm_m, delayed, &compute),
+        } => encode_type9a(call, cond, pm_i, pm_m, delayed, la, ci, &compute),
         Instruction::EmuIdle => Ok((1u64 << 39) | (1u64 << 38)),
         Instruction::Sync => Ok(1u64 << 38),
         Instruction::BitOp { op, sreg, data } => {
@@ -723,7 +827,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             post_modify,
         } => encode_type3(
             &UregDagMoveArgs {
-                _pm: pm,
+                pm,
                 write,
                 ureg,
                 i_reg,
@@ -736,22 +840,12 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
         Instruction::DagModify {
             pm,
             i_reg,
+            dst,
             m_reg,
+            width,
             cond,
             compute,
-        } => {
-            let comp = encode_compute_opt(&compute)?;
-            let g = if pm { 1u64 } else { 0 };
-            // Standard Type 7 (bit39=0): g at bit38, i_field at bits[37:35],
-            // m_field at bits[34:32], cond at bits[27:23], compute at bits[22:0]
-            let word = (0x04u64 << 40)
-                | (g << 38)
-                | ((i_reg as u64 & 0x7) << 35)
-                | ((m_reg as u64 & 0x7) << 32)
-                | ((cond as u64 & 0x1F) << 23)
-                | (comp as u64);
-            Ok(word)
-        }
+        } => encode_type7a(pm, i_reg, dst, m_reg, width, cond, &compute),
         Instruction::RegisterSwap {
             dreg,
             cdreg,
@@ -1165,6 +1259,7 @@ fn encode_shift(op: &ShiftOp) -> Result<u32, EncodeError> {
 // ---------------------------------------------------------------------------
 
 fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
+    op.check()?;
     match *op {
         MultiOp::MulAlu {
             fp,
@@ -1181,12 +1276,14 @@ fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
             //   bit[22]    = 1 (multifunction)
             //   bits[21:16] = mf_op
             //   bits[15:0]  = register fields
-            // For 32-bit fixed: mf_op = 0b0_mm_aa (mm=mul_sel, aa=alu_sel)
-            // For 32/40-bit float: mf_op = 0b011_mm_aa
+            // Fixed point: mf_op = (mul_sel + 1) << 2 | alu_sel, so the
+            // plain `Rm = Rxm * Rym (SSFR)` is 0b000100.  Float: 0b011_aaa.
+            // Both as easm21k 3.1.0 assembles them; numbering the fixed
+            // multiplies from zero shifted each onto the next.
             let mf_op = if fp {
-                0b011_000u32 | ((mul_sel as u32 & 3) << 2) | (alu_sel as u32 & 3)
+                0b011_000u32 | (alu_sel as u32 & 7)
             } else {
-                ((mul_sel as u32 & 3) << 2) | (alu_sel as u32 & 3)
+                ((mul_sel as u32 + 1) << 2) | (alu_sel as u32 & 3)
             };
             let field = (1u32 << 22)
                 | (mf_op << 16)
@@ -1223,6 +1320,16 @@ fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
                 | ((rxa as u32 & 3) << 2)
                 | (rya as u32 & 3);
             Ok(field)
+        }
+        MultiOp::DualAddSub { fp, ra, rs, rx, ry } => {
+            // Single function, ALU unit: bits[19:16] = 0111 fixed, 1111
+            // float; bits[15:12] = Rs, [11:8] = Ra, [7:4] = Rx, [3:0] = Ry.
+            let op = if fp { 0xFu32 } else { 0x7u32 };
+            Ok((op << 16)
+                | ((rs as u32 & 0xF) << 12)
+                | ((ra as u32 & 0xF) << 8)
+                | ((rx as u32 & 0xF) << 4)
+                | (ry as u32 & 0xF))
         }
     }
 }
@@ -1294,15 +1401,19 @@ fn encode_type2(cond: u8, compute: ComputeOp) -> Result<u64, EncodeError> {
 //   bits[23:0] = offset24 (signed)
 // ---------------------------------------------------------------------------
 
+/// Type 8a/8b, as easm21k 3.1.0 assembles them: bit 39 CALL, bit 38
+/// (LA), bits[37:33] cond, bit 26 (DB), bit 24 (CI), then the address.
 fn encode_branch(
     call: bool,
     cond: u8,
     target: BranchTarget,
     delayed: bool,
+    la: bool,
+    ci: bool,
 ) -> Result<u64, EncodeError> {
     let j = if call { 1u64 } else { 0u64 };
     let db = if delayed { 1u64 << 26 } else { 0 };
-    let cond_bits = (cond as u64 & 0x1F) << 33;
+    let cond_bits = ((cond as u64 & 0x1F) << 33) | ((la as u64) << 38) | ((ci as u64) << 24);
     match target {
         BranchTarget::Absolute(addr) => {
             if addr > 0xFFFFFF {
@@ -1387,11 +1498,14 @@ fn encode_type9a(
     pm_i: u8,
     pm_m: u8,
     delayed: bool,
+    la: bool,
+    ci: bool,
     compute: &Option<CondCompute>,
 ) -> Result<u64, EncodeError> {
     let j = if call { 1u64 } else { 0u64 };
     let db = if delayed { 1u64 << 26 } else { 0 };
-    let cond_bits = (cond as u64 & 0x1F) << 33;
+    // bit 38 (LA) and bit 24 (CI), as for Type 8.
+    let cond_bits = ((cond as u64 & 0x1F) << 33) | ((la as u64) << 38) | ((ci as u64) << 24);
     let pmi_bits = ((pm_i & 0x07) as u64) << 30;
     let pmm_bits = ((pm_m & 0x07) as u64) << 27;
     let else_bit = if compute.is_some_and(|c| c.els) { 1u64 << 25 } else { 0 };
@@ -1429,7 +1543,7 @@ fn encode_type9a(
 // ---------------------------------------------------------------------------
 
 struct UregDagMoveArgs {
-    _pm: bool,
+    pm: bool,
     write: bool,
     ureg: Ureg,
     i_reg: u8,
@@ -1449,21 +1563,55 @@ fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64,
             msg: format!("Type 3 M register {} out of range (0-7)", a.m_reg),
         });
     }
+    // A store, and a post-modify load, take a universal register from
+    // outside the addressing DAG (UREGXDAG1/2 in the Type 3a ACCESS
+    // table); easm21k refuses the rest.
+    if a.write || a.post_modify {
+        refuse_same_dag("Type 3", a.pm, a.ureg)?;
+    }
     let comp = encode_compute_opt(compute)?;
     let d = if a.write { 1u64 } else { 0 };
+    let g = if a.pm { 1u64 } else { 0 };
     let m_field = a.m_reg as u64 & 0x7;
 
     // bit44: 0=DM(M,I) pre-modify, 1=DM(I,M) post-modify.
+    // bit32: 0=DM (DAG1), 1=PM (DAG2).
     let im = if a.post_modify { 1u64 } else { 0 };
     let word = (0b010u64 << 45)
         | (im << 44)
         | ((a.i_reg as u64 & 0x7) << 41)
         | (m_field << 38)
         | ((a.cond as u64 & 0x1F) << 33)
+        | (g << 32)
         | (d << 31)
         | ((a.ureg as u64 & 0x7F) << 23)
         | (comp as u64);
     Ok(word)
+}
+
+/// The DAG a universal register belongs to: 1 or 2 for the I, M, L and B
+/// registers, `None` for everything else.
+fn ureg_dag(ureg: Ureg) -> Option<u8> {
+    match (ureg >> 4) & 0xF {
+        1..=4 if ureg <= 0x4F => Some(if ureg & 0x8 == 0 { 1 } else { 2 }),
+        _ => None,
+    }
+}
+
+/// Refuse a transfer whose universal register sits in the DAG doing the
+/// addressing: "the Ureg may not be from the same DAG (that is, DAG1 or
+/// DAG2) as Ia/Mb or Ic/Md" (Programming Reference, Types 3 and 15).
+fn refuse_same_dag(kind: &str, pm: bool, ureg: Ureg) -> Result<(), EncodeError> {
+    let dag = if pm { 2 } else { 1 };
+    if ureg_dag(ureg) == Some(dag) {
+        return Err(EncodeError {
+            msg: format!(
+                "{kind}: a DAG{dag} register cannot be moved through a DAG{dag} {} access",
+                if pm { "PM" } else { "DM" }
+            ),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1539,6 +1687,11 @@ fn encode_do_loop(counter: LoopCounter, end_pc: u32) -> Result<u64, EncodeError>
             Ok(word)
         }
         LoopCounter::Ureg(ureg) => {
+            if ureg > 0x7F {
+                return Err(EncodeError {
+                    msg: format!("loop counter register 0x{ureg:X} out of range"),
+                });
+            }
             let word = (0x0Du64 << 40) | ((ureg as u64) << 32) | (end_pc as u64);
             Ok(word)
         }
@@ -1614,39 +1767,91 @@ fn encode_type1(
 // bits[31:0] = data32 (32-bit immediate, treated as unsigned in encoding)
 // ---------------------------------------------------------------------------
 
-fn encode_type19(i_reg: u8, value: i32, width: MemWidth, bitrev: bool) -> Result<u64, EncodeError> {
-    if i_reg > 15 {
+/// Type 19: `Ia = MODIFY(Ib, data32)` / `Ia = BITREV(Ib, data32)`, as
+/// easm21k 3.1.0 assembles them.
+///
+///   bits[47:40] = 0x16 (unscaled; bit 39 = BITREV) or
+///                 0x15 (scaled; bit 39 = (NW), clear for (SW))
+///   bit[38]     = g (DAG2)
+///   bits[37:35] = destination XOR source, within the DAG
+///   bits[34:32] = source, within the DAG
+///   bits[31:0]  = data32
+fn encode_type19(
+    i_reg: u8,
+    dst: u8,
+    value: i32,
+    width: MemWidth,
+    bitrev: bool,
+) -> Result<u64, EncodeError> {
+    if i_reg > 15 || dst > 15 {
         return Err(EncodeError {
-            msg: format!("I register index {i_reg} out of range (0-15)"),
+            msg: format!("I register index {i_reg}/{dst} out of range (0-15)"),
+        });
+    }
+    if (i_reg >= 8) != (dst >= 8) {
+        return Err(EncodeError {
+            msg: format!("I{dst} = MODIFY(I{i_reg}, ...) crosses DAGs"),
         });
     }
     let g: u64 = if i_reg >= 8 { 1 } else { 0 };
     let i_field = (i_reg & 7) as u64;
+    let dest_xor = ((i_reg ^ dst) & 7) as u64;
     let data32 = (value as u32) as u64;
+    let (op, b39) = match width {
+        MemWidth::Normal => (0x16u64, bitrev as u64),
+        MemWidth::Nw | MemWidth::Sw if bitrev => {
+            return Err(EncodeError {
+                msg: "BITREV has no scaled form".into(),
+            });
+        }
+        MemWidth::Nw => (0x15, 1),
+        MemWidth::Sw => (0x15, 0),
+    };
+    Ok((op << 40) | (b39 << 39) | (g << 38) | (dest_xor << 35) | (i_field << 32) | data32)
+}
 
-    match width {
-        MemWidth::Normal => {
-            // Standard Type 19 (sub=0x16): i_src at bits[34:32]
-            // bit[38] = BREV (1 for BITREV, 0 for MODIFY)
-            let brev = if bitrev { 1u64 } else { 0 };
-            let word = (0x16u64 << 40) | (g << 39) | (brev << 38) | (i_field << 32) | data32;
-            Ok(word)
-        }
-        MemWidth::Nw | MemWidth::Sw => {
-            // Type 19 NW variant (sub=0x15):
-            //   bit[39] = NW flag (1=NW, 0=SW)
-            //   bit[38] = g (DAG select)
-            //   bits[34:32] = i_src
-            //   bits[37:35] = dest_xor (0 = same register)
-            let nw_bit = if matches!(width, MemWidth::Nw) {
-                1u64
-            } else {
-                0
-            };
-            let word = (0x15u64 << 40) | (nw_bit << 39) | (g << 38) | (i_field << 32) | data32;
-            Ok(word)
-        }
+/// Type 7a: `IF cond compute, Ia = MODIFY(Ib, Mc)`, as easm21k 3.1.0
+/// assembles it.
+///
+///   bits[47:40] = 0x04
+///   bit[39]     = (NW)
+///   bit[38]     = g (DAG2)
+///   bits[37:33] = cond
+///   bits[32:30] = source I, within the DAG
+///   bits[29:27] = M, within the DAG
+///   bits[26:24] = destination XOR source
+///   bit[23]     = (SW)
+///   bits[22:0]  = compute
+fn encode_type7a(
+    pm: bool,
+    i_reg: u8,
+    dst: u8,
+    m_reg: u8,
+    width: MemWidth,
+    cond: u8,
+    compute: &Option<ComputeOp>,
+) -> Result<u64, EncodeError> {
+    if i_reg > 7 || dst > 7 || m_reg > 7 {
+        return Err(EncodeError {
+            msg: format!("Type 7 register index out of range (I{i_reg}, I{dst}, M{m_reg})"),
+        });
     }
+    let comp = encode_compute_opt(compute)?;
+    let g = if pm { 1u64 } else { 0 };
+    let (nw, sw) = match width {
+        MemWidth::Normal => (0u64, 0u64),
+        MemWidth::Nw => (1, 0),
+        MemWidth::Sw => (0, 1),
+    };
+    Ok((0x04u64 << 40)
+        | (nw << 39)
+        | (g << 38)
+        | ((cond as u64 & 0x1F) << 33)
+        | ((i_reg as u64) << 30)
+        | ((m_reg as u64) << 27)
+        | (((i_reg ^ dst) as u64) << 24)
+        | (sw << 23)
+        | (comp as u64))
 }
 
 // ---------------------------------------------------------------------------
@@ -1802,6 +2007,11 @@ fn encode_type15(
     ureg: Ureg,
     offset: i32,
 ) -> Result<u64, EncodeError> {
+    // A store takes a universal register from outside the addressing
+    // DAG (UREGXDAG1/2 in the Type 15a table); a load may name any.
+    if write {
+        refuse_same_dag("Type 15", pm, ureg)?;
+    }
     let g = if pm { 1u64 } else { 0 };
     let d = if write { 1u64 } else { 0 };
     let lw_bit = if lw { 1u64 } else { 0 };
@@ -1950,6 +2160,24 @@ mod tests {
             text.contains("FEXT") && text.contains("(SE)") && !text.contains("OR "),
             "0x12 disassembled as `{text}`",
         );
+    }
+
+    /// A conditional immediate shift keeps its condition in the text.
+    /// The divide helpers end their loops on `IF AC R12 = BSET R12 BY
+    /// 0`, which the disassembler printed unconditional.
+    #[test]
+    fn a_conditional_immediate_shift_prints_its_condition() {
+        let text = roundtrip(&Instruction::ImmShift {
+            shift_type: 3,
+            sub_op: 0,
+            imm: 0,
+            rn: 12,
+            rx: 12,
+            data_hi: 0,
+            cond: 3,
+        })
+        .to_uppercase();
+        assert!(text.starts_with("IF AC "), "got `{text}`");
     }
 
     /// Encode, then disassemble, return the text.
@@ -2591,6 +2819,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x001234),
         });
         assert_eq!(text, "JUMP 0x001234");
@@ -2602,6 +2832,8 @@ mod tests {
             call: true,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x005678),
         });
         assert_eq!(text, "CALL 0x005678");
@@ -2613,6 +2845,8 @@ mod tests {
             call: false,
             cond: 16, // NE
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x000100),
         });
         assert_eq!(text, "IF NE JUMP 0x000100");
@@ -2624,6 +2858,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::PcRelative(10),
         });
         assert_eq!(text, "JUMP (PC,0xA)");
@@ -2635,6 +2871,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::PcRelative(-5),
         });
         assert_eq!(text, "JUMP (PC,-0x5)");
@@ -2838,6 +3076,8 @@ mod tests {
             call: false,
             cond: 31,
             delayed: false,
+            la: false,
+            ci: false,
             target: BranchTarget::Absolute(0x1000000),
         });
         assert!(result.is_err());
@@ -3032,6 +3272,7 @@ mod tests {
     fn roundtrip_modify() {
         let instr = Instruction::Modify {
             i_reg: 7,
+            dst: 7,
             value: -4,
             width: MemWidth::Normal,
             bitrev: false,
@@ -3046,6 +3287,7 @@ mod tests {
     fn roundtrip_modify_positive() {
         let instr = Instruction::Modify {
             i_reg: 0,
+            dst: 0,
             value: 16,
             width: MemWidth::Normal,
             bitrev: false,
@@ -3058,6 +3300,7 @@ mod tests {
     fn roundtrip_modify_dag2() {
         let instr = Instruction::Modify {
             i_reg: 10,
+            dst: 10,
             value: 0x100,
             width: MemWidth::Normal,
             bitrev: false,
@@ -3086,7 +3329,7 @@ mod tests {
             }),
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "R0 = R1 * R4 (SSF) , R8 = R8 + R12");
+        assert_eq!(text, "R0 = R1 * R4 (SSFR) , R8 = R8 + R12");
     }
 
     #[test]
@@ -3107,15 +3350,30 @@ mod tests {
             }),
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "R3 = R2 * R5 (SSF) , R9 = R10 - R14");
+        assert_eq!(text, "R3 = R2 * R5 (SSFR) , R9 = R10 - R14");
     }
 
     #[test]
     fn roundtrip_multi_mul_alu_float() {
-        // F0 = MRF + F1 * F4 , F8 = F8 + F12
-        // Note: float multifunction only supports mul_sel 2 and 3
-        // (mul_sel occupies mf_op[3:2] but bit 3 is always 1 for float)
+        // F0 = F1 * F4 , F8 = MAX (F8, F12): the float multiply is always
+        // a plain product; mf_op[2:0] picks one of eight ALU operations.
         let instr = Instruction::Compute {
+            cond: 31,
+            compute: ComputeOp::Multi(MultiOp::MulAlu {
+                fp: true,
+                mul_sel: 0,
+                alu_sel: 6,
+                rm: 0,
+                ra: 8,
+                rxm: 1,
+                rym: 0,
+                rxa: 0,
+                rya: 0,
+            }),
+        };
+        let text = roundtrip(&instr);
+        assert_eq!(text, "F0 = F1 * F4 , F8 = MAX (F8, F12)");
+        let mrf = Instruction::Compute {
             cond: 31,
             compute: ComputeOp::Multi(MultiOp::MulAlu {
                 fp: true,
@@ -3129,8 +3387,7 @@ mod tests {
                 rya: 0,
             }),
         };
-        let text = roundtrip(&instr);
-        assert_eq!(text, "F0 = MRF + F1 * F4 , F8 = F8 + F12");
+        assert!(encode(&mrf).is_err(), "there is no float MRF multifunction");
     }
 
     #[test]
@@ -3150,7 +3407,7 @@ mod tests {
             }),
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "R0 = R1 * R4 (SSF) , R8 = R8 + R12 , R3 = R8 - R12");
+        assert_eq!(text, "R0 = R1 * R4 (SSFR) , R8 = R8 + R12 , R3 = R8 - R12");
     }
 
     // -- Type 15: ureg <-> DM/PM with 32-bit offset --
@@ -3228,17 +3485,76 @@ mod tests {
 
     #[test]
     fn roundtrip_type15_ureg_store() {
-        // DM(1, I0) = M2
+        // DM(1, I0) = M10: a DAG2 register stored through DAG1.
         let instr = Instruction::UregMemAccess {
             pm: false,
             i_reg: 0,
             write: true,
             lw: false,
-            ureg: 0x22, // M2 = group 2, reg 2
+            ureg: 0x2A, // M10 = group 2, reg 10
             offset: 1,
         };
         let text = roundtrip(&instr);
-        assert_eq!(text, "DM (0x1,I0)=M2");
+        assert_eq!(text, "DM (0x1,I0)=M10");
+    }
+
+    fn dag_move(pm: bool, write: bool, ureg: Ureg, post_modify: bool) -> Instruction {
+        Instruction::UregDagMove {
+            pm,
+            write,
+            ureg,
+            i_reg: 4,
+            m_reg: 6,
+            cond: 31,
+            compute: None,
+            post_modify,
+        }
+    }
+
+    /// Type 3 words for PM accesses, as easm21k 3.1.0 assembles them.
+    /// Bit 32 selects PM; without it every PM transfer was a DM one
+    /// through the DAG1 register of the same number.
+    #[test]
+    fn type3_pm_transfers_match_easm21k() {
+        // R5 = PM(M14, I12)
+        assert_eq!(encode_word(&dag_move(true, false, 0x05, false)).unwrap(), 0x49bf_0280_0000);
+        // PM(M14, I12) = R5
+        assert_eq!(encode_word(&dag_move(true, true, 0x05, false)).unwrap(), 0x49bf_8280_0000);
+        // R0 = DM(M6, I4) is unchanged
+        assert_eq!(encode_word(&dag_move(false, false, 0x00, false)).unwrap(), 0x49be_0000_0000);
+        let text = roundtrip(&dag_move(true, false, 0x05, true));
+        assert_eq!(text, "R5=PM (I12,M14)");
+        let text = roundtrip(&dag_move(true, true, 0x05, false));
+        assert_eq!(text, "PM (M14,I12)=R5");
+    }
+
+    /// A store, or a post-modify load, of a register from the DAG that
+    /// forms the address is not an instruction (Programming Reference,
+    /// Types 3 and 15: the Ureg may not be from the same DAG); easm21k
+    /// refuses it.  A pre-modify load may name any register.
+    #[test]
+    fn same_dag_transfers_are_refused() {
+        // DM(M6, I4) = B0, B0 = DM(I4, M6)
+        assert!(encode(&dag_move(false, true, 0x40, false)).is_err());
+        assert!(encode(&dag_move(false, false, 0x40, true)).is_err());
+        // PM(I12, M14) = L9
+        assert!(encode(&dag_move(true, true, 0x39, true)).is_err());
+        // B0 = DM(M6, I4), and B8 through DAG1 either way.
+        assert!(encode(&dag_move(false, false, 0x40, false)).is_ok());
+        assert!(encode(&dag_move(false, true, 0x48, true)).is_ok());
+        let t15 = |write, ureg| Instruction::UregMemAccess {
+            pm: false,
+            i_reg: 4,
+            write,
+            lw: false,
+            ureg,
+            offset: 1,
+        };
+        // DM(1, I4) = I0 is refused; I0 = DM(1, I4) and DM(1, I4) = I8
+        // are instructions.
+        assert!(encode(&t15(true, 0x10)).is_err());
+        assert!(encode(&t15(false, 0x10)).is_ok());
+        assert!(encode(&t15(true, 0x18)).is_ok());
     }
 
     // -- Type 6b: Immediate shift --
@@ -3488,6 +3804,8 @@ mod tests {
                 pm_i,
                 pm_m,
                 delayed,
+                la: false,
+                ci: false,
                 compute,
             })
             .expect("encode");

@@ -11,7 +11,7 @@
 //! The encoding strategy reuses the proven ISA encoder and works backward
 //! from the VISA decoder's bit layouts in `visa.rs`.
 
-use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MulOp, ShiftOp, Ureg};
+use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, ShiftOp, Ureg};
 
 // Type 2c short-compute is a 16-bit `Rn = Rn OP Ry` family. The 5-bit
 // opcode field at bits[12:8] selects which compute operation runs on
@@ -264,10 +264,12 @@ fn try_32bit(instr: &Instruction) -> Option<u32> {
         Instruction::DagModify {
             pm,
             i_reg,
+            dst,
             m_reg,
+            width: MemWidth::Normal,
             cond,
             compute: None,
-        } => try_type7b(pm, i_reg, m_reg, cond),
+        } => try_type7b(pm, i_reg, dst, m_reg, cond),
         Instruction::LoadImm { ureg, value } => try_type17b(ureg, value),
         Instruction::UregDagMove {
             pm: false,
@@ -319,6 +321,8 @@ fn try_32bit(instr: &Instruction) -> Option<u32> {
             pm_i,
             pm_m,
             delayed,
+            la: false,
+            ci: false,
             compute: None,
         } => try_type9a_32bit(call, cond, pm_i, pm_m, delayed),
         _ => None,
@@ -380,18 +384,24 @@ fn try_type2b(cond: u8, compute: &ComputeOp) -> Option<u32> {
 ///
 /// Layout: p1[7]=0 (32-bit flag), p1[6]=g, p1[5:1]=cond, p1[0]=i_src[2]
 ///         p2[15:14]=i_src[1:0], p2[13:11]=m, p2[10:8]=dest_xor
-fn try_type7b(pm: bool, i_reg: u8, m_reg: u8, cond: u8) -> Option<u32> {
-    // This is MODIFY(Ii, Mm) with the result going back to Ii.
-    // i_dest == i_src, so dest_xor = 0.
-    let g = if pm { 1u16 } else { 0 };
-    let i_local = i_reg & 7;
-    let m_local = m_reg & 7;
-    let dest_xor = 0u16; // i_dest == i_src
-
-    let p1 =
-        (0b00000100u16 << 8) | (g << 6) | ((cond as u16 & 0x1F) << 1) | ((i_local as u16 >> 2) & 1);
-    let p2 = ((i_local as u16 & 3) << 14) | ((m_local as u16) << 11) | (dest_xor << 8);
-    Some((p1 as u32) << 16 | p2 as u32)
+/// Type 7b: 32-bit `IF cond Ia = MODIFY(Ib, Mc)` with no compute and no
+/// scaling: the first 32 bits of the Type 7a word with the low six bits
+/// set, as easm21k 3.1.0 writes it -- `043ed83f` for `MODIFY(I3, M3)`.
+/// Clear, those six bits are the top of a compute field and the parcel
+/// pair reads as the head of a 48-bit instruction.
+fn try_type7b(pm: bool, i_reg: u8, dst: u8, m_reg: u8, cond: u8) -> Option<u32> {
+    if i_reg > 7 || dst > 7 || m_reg > 7 {
+        return None;
+    }
+    let g = if pm { 1u32 } else { 0 };
+    let word = (0x04u32 << 24)
+        | (g << 22)
+        | ((cond as u32 & 0x1F) << 17)
+        | ((i_reg as u32) << 14)
+        | ((m_reg as u32) << 11)
+        | (((i_reg ^ dst) as u32) << 8)
+        | 0x3F;
+    Some(word)
 }
 
 /// Type 17b: 32-bit LoadImm where value fits signed 16-bit.
@@ -756,6 +766,30 @@ mod tests {
         encode::encode(instr).expect("ISA encode failed")
     }
 
+    /// A MODIFY with no compute and no scaling compresses to the 32-bit
+    /// form easm21k 3.1.0 writes; one with either stays 48 bits.
+    #[test]
+    fn modify_compresses_as_easm21k_does() {
+        let m = |dst: u8, width: MemWidth, compute: Option<ComputeOp>| Instruction::DagModify {
+            pm: false,
+            i_reg: 3,
+            dst,
+            m_reg: 3,
+            width,
+            cond: 31,
+            compute,
+        };
+        let short = |i: &Instruction| match visa_encode(i, &encode_isa(i)) {
+            VisaEncoded::W32(w) => Some(w),
+            _ => None,
+        };
+        assert_eq!(short(&m(3, MemWidth::Normal, None)), Some(0x043e_d83f));
+        assert_eq!(short(&m(2, MemWidth::Normal, None)), Some(0x043e_d93f));
+        assert_eq!(short(&m(2, MemWidth::Nw, None)), None);
+        let add = ComputeOp::Alu(AluOp::Add { rn: 0, rx: 1, ry: 2 });
+        assert_eq!(short(&m(3, MemWidth::Normal, Some(add))), None);
+    }
+
     /// A short data move names any of M0-M7, and the disassembler reads
     /// back the one encoded: it used to take M0-M3 for the start of a
     /// 32-bit instruction, and selcc, which prints its code through it,
@@ -937,6 +971,8 @@ mod tests {
             cond: 31,
             target: BranchTarget::Absolute(0x100),
             delayed: false,
+            la: false,
+            ci: false,
         };
         let isa = encode_isa(&instr);
         let result = visa_encode(&instr, &isa);

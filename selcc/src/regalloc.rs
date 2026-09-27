@@ -270,6 +270,7 @@ fn emit_spill_access(out: &mut Vec<MachInstr>, slot: u32, dreg: u32, write: bool
     out.push(MachInstr {
         instr: Instruction::Modify {
             i_reg: target::FRAME_PTR,
+            dst: target::FRAME_PTR,
             value: slot as i32,
             width: MemWidth::Nw,
             bitrev: false,
@@ -289,6 +290,7 @@ fn emit_spill_access(out: &mut Vec<MachInstr>, slot: u32, dreg: u32, write: bool
     out.push(MachInstr {
         instr: Instruction::Modify {
             i_reg: target::FRAME_PTR,
+            dst: target::FRAME_PTR,
             value: -(slot as i32),
             width: MemWidth::Nw,
             bitrev: false,
@@ -350,7 +352,7 @@ fn collect_compute_refs(compute: &ComputeOp, refs: &mut VRegRefs) {
 /// register bank: Rxm is R0-R3, Rym R4-R7, Rxa R8-R11, Rya R12-R15 (see
 /// `encode_multi`).  The destinations carry a full register number.
 fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
-    let (rm, ra, rs, rxm, rym, rxa, rya) = match *multi {
+    match *multi {
         MultiOp::MulAlu {
             rm,
             ra,
@@ -359,7 +361,14 @@ fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
             rxa,
             rya,
             ..
-        } => (rm, ra, None, rxm, rym, rxa, rya),
+        } => {
+            add_vreg_def(refs, rm);
+            add_vreg_def(refs, ra);
+            add_vreg_use(refs, rxm);
+            add_vreg_use(refs, rym + 4);
+            add_vreg_use(refs, rxa + 8);
+            add_vreg_use(refs, rya + 12);
+        }
         MultiOp::MulDualAddSub {
             rm,
             ra,
@@ -369,17 +378,22 @@ fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
             rxa,
             rya,
             ..
-        } => (rm, ra, Some(rs), rxm, rym, rxa, rya),
-    };
-    add_vreg_def(refs, rm);
-    add_vreg_def(refs, ra);
-    if let Some(rs) = rs {
-        add_vreg_def(refs, rs);
+        } => {
+            add_vreg_def(refs, rm);
+            add_vreg_def(refs, ra);
+            add_vreg_def(refs, rs);
+            add_vreg_use(refs, rxm);
+            add_vreg_use(refs, rym + 4);
+            add_vreg_use(refs, rxa + 8);
+            add_vreg_use(refs, rya + 12);
+        }
+        MultiOp::DualAddSub { ra, rs, rx, ry, .. } => {
+            add_vreg_def(refs, ra);
+            add_vreg_def(refs, rs);
+            add_vreg_use(refs, rx);
+            add_vreg_use(refs, ry);
+        }
     }
-    add_vreg_use(refs, rxm);
-    add_vreg_use(refs, rym + 4);
-    add_vreg_use(refs, rxa + 8);
-    add_vreg_use(refs, rya + 12);
 }
 
 /// The registers an instruction writes, as the allocator accounts for
@@ -846,6 +860,19 @@ fn compute_merge_info(instrs: &[MachInstr], label_positions: &[(u32, usize)]) ->
         pred_count,
         branch_target,
     }
+}
+
+/// The control-flow successors of each instruction, for `gra`.
+pub(crate) fn compute_successors_pub(
+    instrs: &[MachInstr],
+    label_positions: &[(u32, usize)],
+) -> Vec<Vec<usize>> {
+    compute_successors(instrs, label_positions)
+}
+
+/// A spill store or reload, for `gra`.
+pub(crate) fn emit_spill_access_pub(out: &mut Vec<MachInstr>, slot: u32, dreg: u32, write: bool) {
+    emit_spill_access(out, slot, dreg, write)
 }
 
 fn compute_successors(instrs: &[MachInstr], label_positions: &[(u32, usize)]) -> Vec<Vec<usize>> {
@@ -1580,6 +1607,8 @@ impl Allocator {
                 cond,
                 target,
                 delayed,
+                la,
+                ci,
             } => {
                 // Jump-source flush: a Branch ends the current basic
                 // block, so every vreg live across the outgoing edge
@@ -1625,6 +1654,8 @@ impl Allocator {
                     cond,
                     target,
                     delayed,
+                    la,
+                    ci,
                 }
             }
 
@@ -1791,7 +1822,7 @@ impl Allocator {
             } => {
                 let phys = self.get_phys(ureg as u32, &mut spill_pre);
                 Instruction::DoLoop {
-                    counter: LoopCounter::Ureg(phys as u8),
+                    counter: LoopCounter::Ureg(phys as u32),
                     end_pc,
                 }
             }
@@ -1975,8 +2006,8 @@ impl Allocator {
         let needs_pre_modify_swap = !spill_pre.is_empty()
             && matches!(
                 out.last().map(|m| &m.instr),
-                Some(Instruction::Modify { i_reg, value, .. })
-                    if *i_reg == target::FRAME_PTR && *value != 0
+                Some(Instruction::Modify { i_reg, dst, value, .. })
+                    if *i_reg == target::FRAME_PTR && *dst == target::FRAME_PTR && *value != 0
             )
             && match &new_instr {
                 Instruction::ComputeLoadStore {
@@ -2586,6 +2617,8 @@ mod tests {
                     cond: 1,
                     target: BranchTarget::PcRelative(99),
                     delayed: false,
+                    la: false,
+                    ci: false,
                 },
                 reloc: None,
             },
@@ -2734,6 +2767,8 @@ mod tests {
                     cond: 1, // conditional: keeps the fall-through edge too
                     target: BranchTarget::PcRelative(7),
                     delayed: false,
+                    la: false,
+                    ci: false,
                 },
                 reloc: None,
             },
@@ -2964,6 +2999,8 @@ mod tests {
                     pm_i: 4,
                     pm_m: DAG_M_ZERO,
                     delayed: true,
+                    la: false,
+                    ci: false,
                     compute: None,
                 },
                 reloc: None,
@@ -3062,6 +3099,7 @@ mod tests {
             out[0].instr,
             Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: 128,
                 width: MemWidth::Nw,
                 ..
@@ -3080,6 +3118,7 @@ mod tests {
             out[2].instr,
             Instruction::Modify {
                 i_reg: target::FRAME_PTR,
+                dst: target::FRAME_PTR,
                 value: -128,
                 width: MemWidth::Nw,
                 ..

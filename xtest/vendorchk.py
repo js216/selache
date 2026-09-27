@@ -23,10 +23,15 @@ Both sides assemble under .NOCOMPRESS, so every instruction is the
 Labels are defined after the instruction: defined before, a DO loop ends
 behind its own header.
 
-Two outcomes are not failures.  `deferred` is an instruction either side
-relocated: the linker has yet to patch the field, so the unlinked words
-say nothing.  `reject` is one side refusing the line.  Only `mismatch`
-means the two disagree about a word they both finished.
+Three outcomes are not failures.  `deferred` is an instruction either
+side relocated: the linker has yet to patch the field, so the unlinked
+words say nothing.  `reject` is both sides refusing the line, and
+`easm-only` is selas refusing a line easm21k takes: a missing form, not a
+wrong one.  `mismatch` means the two disagree about a word they both
+finished, and a line selas encodes that easm21k refuses is a failure too:
+the Programming Reference rules some operand combinations out -- a
+Type 3 or 15 transfer whose universal register is in the same DAG as the
+I register -- and a word for one of them is a word nothing vouches for.
 
 usage: vendorchk.py [-n PER_SHAPE] <file.s>...
 """
@@ -113,8 +118,14 @@ def check(item):
     src = source_for(text)
     vw, vr = assemble(EASM, src, workdir)
     sw, sr = assemble(SELAS, src, workdir)
-    if vw is None or sw is None:
+    if vw is None and sw is None:
         return sh, text, "reject", vw, sw
+    if vw is None:
+        # An instruction the silicon's own assembler refuses and selas
+        # encodes anyway is a word nothing vouches for.
+        return sh, text, "selas-only", vw, sw
+    if sw is None:
+        return sh, text, "easm-only", vw, sw
     if vr or sr:
         # A relocated word is not the final word: the linker still has to
         # patch the field.  easm21k leaves the addend to the RELA entry
@@ -148,10 +159,13 @@ def main():
     with ThreadPoolExecutor(max_workers=8) as ex:
         results = list(ex.map(check, sample))
 
-    bad = [r for r in results if r[2] == "mismatch"]
-    for sh, text, _, vw, sw in bad:
-        print(f"MISMATCH {sh}\n    {text}\n      easm21k={vw}  selas={sw}")
-    for label in ("deferred", "reject"):
+    bad = [r for r in results if r[2] in ("mismatch", "selas-only")]
+    for sh, text, kind, vw, sw in bad:
+        if kind == "mismatch":
+            print(f"MISMATCH {sh}\n    {text}\n      easm21k={vw}  selas={sw}")
+        else:
+            print(f"SELAS ACCEPTS WHAT EASM21K REFUSES {sh}\n    {text}\n      selas={sw}")
+    for label in ("deferred", "reject", "easm-only"):
         shapes = {r[0] for r in results if r[2] == label}
         if shapes:
             print(f"{label}: {len(shapes)} shapes")

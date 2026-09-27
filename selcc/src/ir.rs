@@ -45,6 +45,11 @@ pub struct AsmBlock {
     /// Data registers the body may change: the clobber list and the
     /// outputs, as a bit per register.
     pub clobbers: u16,
+    /// Local labels: each the index of the instruction it names (the
+    /// body's length for its end) and its name, unique to this block.
+    pub labels: Vec<(usize, String)>,
+    /// The local label each instruction branches or loops to.
+    pub targets: Vec<Option<String>>,
 }
 
 /// A single IR operation in three-address code form.
@@ -318,6 +323,91 @@ pub enum IrOp {
     SExtToLongLong(VReg, VReg),
     /// Truncate a 64-bit value to 32 bits: dst = src_lo
     LongLongToInt(VReg, VReg),
+    /// A pointer walked in a DAG register through a hardware loop; see
+    /// `loops::dag_walks`.
+    Dag(DagOp),
+    /// dst = one of the float ALU's two-operand functions of lhs, rhs;
+    /// `lower::FALU_BUILTINS` names them for C.
+    Falu2(Falu2, VReg, VReg, VReg),
+}
+
+/// Two-operand float ALU functions, with the Programming Reference's
+/// semantics (32-bit and 40-bit Operations): a NaN operand gives all ones
+/// and a denormal is flushed to zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Falu2 {
+    /// `Fx`, or `|Fy|` with the sign of `Fx` where `|Fx|` is not less.
+    Clip,
+    /// `Fx` with the sign of `Fy`.
+    Copysign,
+    /// The smaller; of the zeros, -0.
+    Min,
+    /// The larger; of the zeros, +0.
+    Max,
+}
+
+/// The operations of a DAG walk (`loops::dag_walks`): a pointer held in
+/// the DAG1 index register `Ii` for the length of a hardware loop, its
+/// strides in M registers.  Offsets and M values count 32-bit words, which
+/// the DAG scales to bytes in byte space (Programming Reference, Enhanced
+/// Modify Instruction for Address Scaling).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DagOp {
+    /// `Ii = addr`; with `circ = (base, len)` first `Bi = base` and
+    /// `Li = len`, `len` in words.
+    Init { i: u8, addr: VReg, circ: Option<(VReg, VReg)> },
+    /// `Mm = value`, in words.
+    SetM { m: u8, value: VReg },
+    /// `dst = DM(Ii, Mm)` with `m`, else `dst = DM(off, Ii)`.
+    Load { dst: VReg, i: u8, m: Option<u8>, off: i32 },
+    /// `DM(Ii, Mm) = src` with `m`, else `DM(off, Ii) = src`.
+    Store { src: VReg, i: u8, m: Option<u8>, off: i32 },
+    /// `MODIFY(Ii, Mm)` with `m`, else `MODIFY(Ii, words)`.
+    Modify { i: u8, m: Option<u8>, words: i32 },
+    /// `dst = Ii`.
+    Get { dst: VReg, i: u8 },
+    /// `Li = 0`: the walk was circular and is done.
+    End { i: u8 },
+}
+
+impl DagOp {
+    pub fn dests(&self) -> Vec<VReg> {
+        match self {
+            DagOp::Load { dst, .. } | DagOp::Get { dst, .. } => vec![*dst],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn sources(&self) -> Vec<VReg> {
+        match self {
+            DagOp::Init { addr, circ, .. } => {
+                let mut v = vec![*addr];
+                if let Some((b, l)) = circ {
+                    v.extend([*b, *l]);
+                }
+                v
+            }
+            DagOp::SetM { value, .. } => vec![*value],
+            DagOp::Store { src, .. } => vec![*src],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The same operation with every vreg passed through `f`.
+    pub fn map(&self, f: &mut dyn FnMut(VReg) -> VReg) -> DagOp {
+        match self.clone() {
+            DagOp::Init { i, addr, circ } => DagOp::Init {
+                i,
+                addr: f(addr),
+                circ: circ.map(|(b, l)| (f(b), f(l))),
+            },
+            DagOp::SetM { m, value } => DagOp::SetM { m, value: f(value) },
+            DagOp::Load { dst, i, m, off } => DagOp::Load { dst: f(dst), i, m, off },
+            DagOp::Store { src, i, m, off } => DagOp::Store { src: f(src), i, m, off },
+            DagOp::Get { dst, i } => DagOp::Get { dst: f(dst), i },
+            other => other,
+        }
+    }
 }
 
 /// Compress the live virtual-register set in `ir` into the tag-bit-safe
@@ -493,6 +583,16 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             | IrOp::HardwareLoop { .. }
             | IrOp::Nop => {}
             IrOp::HardwareLoopReg { count, .. } => record_used(*count, &mut used),
+            IrOp::Dag(d) => {
+                for v in d.dests().into_iter().chain(d.sources()) {
+                    record_used(v, &mut used);
+                }
+            }
+            IrOp::Falu2(_, a, b, c) => {
+                record_used(*a, &mut used);
+                record_used(*b, &mut used);
+                record_used(*c, &mut used);
+            }
 
             // ---- 64-bit ops: lo halves are pair anchors. -------
             IrOp::LoadImm64(lo, _) => record_anchor(*lo, &mut anchors, &mut used),
@@ -681,166 +781,171 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
     // catches any such omission early.
     let apply = |v: VReg| -> VReg { *map.get(&v).unwrap_or(&v) };
 
-    Ok(ir
-        .iter()
-        .map(|op| match op {
-            IrOp::KeepAlive(v) => IrOp::KeepAlive(apply(*v)),
-            IrOp::AsmOut(d, r) => IrOp::AsmOut(apply(*d), *r),
-            IrOp::BitFieldExtract {
-                dst,
-                src,
-                pos,
-                len,
-                signed,
-            } => IrOp::BitFieldExtract {
-                dst: apply(*dst),
-                src: apply(*src),
-                pos: *pos,
-                len: *len,
-                signed: *signed,
-            },
-            IrOp::BitFieldDeposit {
-                dst,
-                base,
-                src,
-                pos,
-                len,
-            } => IrOp::BitFieldDeposit {
-                dst: apply(*dst),
-                base: apply(*base),
-                src: apply(*src),
-                pos: *pos,
-                len: *len,
-            },
-            IrOp::LoadImm(d, x) => IrOp::LoadImm(apply(*d), *x),
-            IrOp::Copy(a, b) => IrOp::Copy(apply(*a), apply(*b)),
-            IrOp::Add(a, b, c) => IrOp::Add(apply(*a), apply(*b), apply(*c)),
-            IrOp::Sub(a, b, c) => IrOp::Sub(apply(*a), apply(*b), apply(*c)),
-            IrOp::Mul(a, b, c) => IrOp::Mul(apply(*a), apply(*b), apply(*c)),
-            IrOp::MulUH(a, b, c) => IrOp::MulUH(apply(*a), apply(*b), apply(*c)),
-            IrOp::Div(a, b, c) => IrOp::Div(apply(*a), apply(*b), apply(*c)),
-            IrOp::UDiv(a, b, c) => IrOp::UDiv(apply(*a), apply(*b), apply(*c)),
-            IrOp::Mod(a, b, c) => IrOp::Mod(apply(*a), apply(*b), apply(*c)),
-            IrOp::UMod(a, b, c) => IrOp::UMod(apply(*a), apply(*b), apply(*c)),
-            IrOp::BitAnd(a, b, c) => IrOp::BitAnd(apply(*a), apply(*b), apply(*c)),
-            IrOp::BitOr(a, b, c) => IrOp::BitOr(apply(*a), apply(*b), apply(*c)),
-            IrOp::BitXor(a, b, c) => IrOp::BitXor(apply(*a), apply(*b), apply(*c)),
-            IrOp::Shl(a, b, c) => IrOp::Shl(apply(*a), apply(*b), apply(*c)),
-            IrOp::Shr(a, b, c) => IrOp::Shr(apply(*a), apply(*b), apply(*c)),
-            IrOp::Lshr(a, b, c) => IrOp::Lshr(apply(*a), apply(*b), apply(*c)),
-            IrOp::Neg(a, b) => IrOp::Neg(apply(*a), apply(*b)),
-            IrOp::BitNot(a, b) => IrOp::BitNot(apply(*a), apply(*b)),
-            IrOp::Cmp(a, b) => IrOp::Cmp(apply(*a), apply(*b)),
-            IrOp::UCmp(a, b) => IrOp::UCmp(apply(*a), apply(*b)),
-            IrOp::Ret(opt) => IrOp::Ret(opt.map(apply)),
-            IrOp::LoadStructRetPtr(d) => IrOp::LoadStructRetPtr(apply(*d)),
-            IrOp::Call(d, n, args) => IrOp::Call(
-                apply(*d),
-                n.clone(),
-                args.iter().map(|a| apply(*a)).collect(),
-            ),
-            IrOp::CallIndirect(d, addr, args, va) => IrOp::CallIndirect(
-                apply(*d),
-                apply(*addr),
-                args.iter().map(|a| apply(*a)).collect(),
-                *va,
-            ),
-            IrOp::CallStruct {
-                name,
-                args,
-                dst_addr,
-                num_words,
-            } => IrOp::CallStruct {
-                name: name.clone(),
-                args: args.iter().map(|a| apply(*a)).collect(),
-                dst_addr: apply(*dst_addr),
-                num_words: *num_words,
-            },
-            IrOp::CallIndirectStruct {
-                addr,
-                args,
-                dst_addr,
-                num_words,
-                reg_args,
-            } => IrOp::CallIndirectStruct {
-                addr: apply(*addr),
-                args: args.iter().map(|a| apply(*a)).collect(),
-                dst_addr: apply(*dst_addr),
-                num_words: *num_words,
-                reg_args: *reg_args,
-            },
-            IrOp::RetStruct {
-                src_addr,
-                dst_addr,
-                num_words,
-            } => IrOp::RetStruct {
-                src_addr: apply(*src_addr),
-                dst_addr: dst_addr.map(apply),
-                num_words: *num_words,
-            },
-            IrOp::Branch(l) => IrOp::Branch(*l),
-            IrOp::BranchCond(c, l) => IrOp::BranchCond(*c, *l),
-            IrOp::CondMove(a, b, c) => IrOp::CondMove(apply(*a), apply(*b), *c),
-            IrOp::Label(l) => IrOp::Label(*l),
-            IrOp::Load(d, b, off) => IrOp::Load(apply(*d), apply(*b), *off),
-            IrOp::Store(s, b, off) => IrOp::Store(apply(*s), apply(*b), *off),
-            IrOp::LoadGlobal(d, n) => IrOp::LoadGlobal(apply(*d), n.clone()),
-            IrOp::ReadGlobal(d, n) => IrOp::ReadGlobal(apply(*d), n.clone()),
-            IrOp::StoreGlobal(s, n) => IrOp::StoreGlobal(apply(*s), n.clone()),
-            IrOp::ReadGlobal64(d, n) => IrOp::ReadGlobal64(apply(*d), n.clone()),
-            IrOp::WriteGlobal64(s, n) => IrOp::WriteGlobal64(apply(*s), n.clone()),
-            IrOp::LoadString(d, idx) => IrOp::LoadString(apply(*d), *idx),
-            IrOp::LoadWideString(d, idx) => IrOp::LoadWideString(apply(*d), *idx),
-            IrOp::FAdd(a, b, c) => IrOp::FAdd(apply(*a), apply(*b), apply(*c)),
-            IrOp::FSub(a, b, c) => IrOp::FSub(apply(*a), apply(*b), apply(*c)),
-            IrOp::FMul(a, b, c) => IrOp::FMul(apply(*a), apply(*b), apply(*c)),
-            IrOp::FDiv(a, b, c) => IrOp::FDiv(apply(*a), apply(*b), apply(*c)),
-            IrOp::FNeg(a, b) => IrOp::FNeg(apply(*a), apply(*b)),
-            IrOp::IntToFloat(a, b) => IrOp::IntToFloat(apply(*a), apply(*b)),
-            IrOp::FloatToInt(a, b) => IrOp::FloatToInt(apply(*a), apply(*b)),
-            IrOp::FCmp(a, b) => IrOp::FCmp(apply(*a), apply(*b)),
-            IrOp::HardwareLoop { count, end_label } => IrOp::HardwareLoop {
-                count: *count,
-                end_label: *end_label,
-            },
-            IrOp::HardwareLoopReg { count, end_label } => IrOp::HardwareLoopReg {
-                count: apply(*count),
-                end_label: *end_label,
-            },
-            IrOp::StackSave(d) => IrOp::StackSave(apply(*d)),
-            IrOp::StackRestore(d) => IrOp::StackRestore(apply(*d)),
-            IrOp::StackAlloc(a, b) => IrOp::StackAlloc(apply(*a), apply(*b)),
-            IrOp::Nop => IrOp::Nop,
-            IrOp::FrameAddr(d, off) => IrOp::FrameAddr(apply(*d), *off),
-            IrOp::LoadStackArg(d, k) => IrOp::LoadStackArg(apply(*d), *k),
-            IrOp::StackArgAddr(d, k) => IrOp::StackArgAddr(apply(*d), *k),
-            IrOp::LoadImm64(d, x) => IrOp::LoadImm64(apply(*d), *x),
-            IrOp::Copy64(a, b) => IrOp::Copy64(apply(*a), apply(*b)),
-            IrOp::Add64(a, b, c) => IrOp::Add64(apply(*a), apply(*b), apply(*c)),
-            IrOp::Sub64(a, b, c) => IrOp::Sub64(apply(*a), apply(*b), apply(*c)),
-            IrOp::Mul64(a, b, c) => IrOp::Mul64(apply(*a), apply(*b), apply(*c)),
-            IrOp::Div64(a, b, c) => IrOp::Div64(apply(*a), apply(*b), apply(*c)),
-            IrOp::UDiv64(a, b, c) => IrOp::UDiv64(apply(*a), apply(*b), apply(*c)),
-            IrOp::Mod64(a, b, c) => IrOp::Mod64(apply(*a), apply(*b), apply(*c)),
-            IrOp::UMod64(a, b, c) => IrOp::UMod64(apply(*a), apply(*b), apply(*c)),
-            IrOp::BitAnd64(a, b, c) => IrOp::BitAnd64(apply(*a), apply(*b), apply(*c)),
-            IrOp::BitOr64(a, b, c) => IrOp::BitOr64(apply(*a), apply(*b), apply(*c)),
-            IrOp::BitXor64(a, b, c) => IrOp::BitXor64(apply(*a), apply(*b), apply(*c)),
-            IrOp::Shl64(a, b, c) => IrOp::Shl64(apply(*a), apply(*b), apply(*c)),
-            IrOp::Shr64(a, b, c) => IrOp::Shr64(apply(*a), apply(*b), apply(*c)),
-            IrOp::UShr64(a, b, c) => IrOp::UShr64(apply(*a), apply(*b), apply(*c)),
-            IrOp::ExtractByte64(a, b, c) => IrOp::ExtractByte64(apply(*a), apply(*b), apply(*c)),
-            IrOp::Neg64(a, b) => IrOp::Neg64(apply(*a), apply(*b)),
-            IrOp::BitNot64(a, b) => IrOp::BitNot64(apply(*a), apply(*b)),
-            IrOp::Cmp64(a, b) => IrOp::Cmp64(apply(*a), apply(*b)),
-            IrOp::UCmp64(a, b) => IrOp::UCmp64(apply(*a), apply(*b)),
-            IrOp::Load64(d, b, off) => IrOp::Load64(apply(*d), apply(*b), *off),
-            IrOp::Store64(s, b, off) => IrOp::Store64(apply(*s), apply(*b), *off),
-            IrOp::IntToLongLong(d, s) => IrOp::IntToLongLong(apply(*d), apply(*s)),
-            IrOp::SExtToLongLong(d, s) => IrOp::SExtToLongLong(apply(*d), apply(*s)),
-            IrOp::LongLongToInt(d, s) => IrOp::LongLongToInt(apply(*d), apply(*s)),
-        })
-        .collect())
+    Ok(ir.iter().map(|op| map_vregs(op, &apply)).collect())
+}
+
+/// `op` with every vreg it names, read or written, passed through `apply`.
+/// A 64-bit pair is named by its low half.
+pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
+    match op {
+        IrOp::KeepAlive(v) => IrOp::KeepAlive(apply(*v)),
+        IrOp::AsmOut(d, r) => IrOp::AsmOut(apply(*d), *r),
+        IrOp::BitFieldExtract {
+            dst,
+            src,
+            pos,
+            len,
+            signed,
+        } => IrOp::BitFieldExtract {
+            dst: apply(*dst),
+            src: apply(*src),
+            pos: *pos,
+            len: *len,
+            signed: *signed,
+        },
+        IrOp::BitFieldDeposit {
+            dst,
+            base,
+            src,
+            pos,
+            len,
+        } => IrOp::BitFieldDeposit {
+            dst: apply(*dst),
+            base: apply(*base),
+            src: apply(*src),
+            pos: *pos,
+            len: *len,
+        },
+        IrOp::LoadImm(d, x) => IrOp::LoadImm(apply(*d), *x),
+        IrOp::Copy(a, b) => IrOp::Copy(apply(*a), apply(*b)),
+        IrOp::Add(a, b, c) => IrOp::Add(apply(*a), apply(*b), apply(*c)),
+        IrOp::Sub(a, b, c) => IrOp::Sub(apply(*a), apply(*b), apply(*c)),
+        IrOp::Mul(a, b, c) => IrOp::Mul(apply(*a), apply(*b), apply(*c)),
+        IrOp::MulUH(a, b, c) => IrOp::MulUH(apply(*a), apply(*b), apply(*c)),
+        IrOp::Div(a, b, c) => IrOp::Div(apply(*a), apply(*b), apply(*c)),
+        IrOp::UDiv(a, b, c) => IrOp::UDiv(apply(*a), apply(*b), apply(*c)),
+        IrOp::Mod(a, b, c) => IrOp::Mod(apply(*a), apply(*b), apply(*c)),
+        IrOp::UMod(a, b, c) => IrOp::UMod(apply(*a), apply(*b), apply(*c)),
+        IrOp::BitAnd(a, b, c) => IrOp::BitAnd(apply(*a), apply(*b), apply(*c)),
+        IrOp::BitOr(a, b, c) => IrOp::BitOr(apply(*a), apply(*b), apply(*c)),
+        IrOp::BitXor(a, b, c) => IrOp::BitXor(apply(*a), apply(*b), apply(*c)),
+        IrOp::Shl(a, b, c) => IrOp::Shl(apply(*a), apply(*b), apply(*c)),
+        IrOp::Shr(a, b, c) => IrOp::Shr(apply(*a), apply(*b), apply(*c)),
+        IrOp::Lshr(a, b, c) => IrOp::Lshr(apply(*a), apply(*b), apply(*c)),
+        IrOp::Neg(a, b) => IrOp::Neg(apply(*a), apply(*b)),
+        IrOp::BitNot(a, b) => IrOp::BitNot(apply(*a), apply(*b)),
+        IrOp::Cmp(a, b) => IrOp::Cmp(apply(*a), apply(*b)),
+        IrOp::UCmp(a, b) => IrOp::UCmp(apply(*a), apply(*b)),
+        IrOp::Ret(opt) => IrOp::Ret(opt.map(apply)),
+        IrOp::LoadStructRetPtr(d) => IrOp::LoadStructRetPtr(apply(*d)),
+        IrOp::Call(d, n, args) => IrOp::Call(
+            apply(*d),
+            n.clone(),
+            args.iter().map(|a| apply(*a)).collect(),
+        ),
+        IrOp::CallIndirect(d, addr, args, va) => IrOp::CallIndirect(
+            apply(*d),
+            apply(*addr),
+            args.iter().map(|a| apply(*a)).collect(),
+            *va,
+        ),
+        IrOp::CallStruct {
+            name,
+            args,
+            dst_addr,
+            num_words,
+        } => IrOp::CallStruct {
+            name: name.clone(),
+            args: args.iter().map(|a| apply(*a)).collect(),
+            dst_addr: apply(*dst_addr),
+            num_words: *num_words,
+        },
+        IrOp::CallIndirectStruct {
+            addr,
+            args,
+            dst_addr,
+            num_words,
+            reg_args,
+        } => IrOp::CallIndirectStruct {
+            addr: apply(*addr),
+            args: args.iter().map(|a| apply(*a)).collect(),
+            dst_addr: apply(*dst_addr),
+            num_words: *num_words,
+            reg_args: *reg_args,
+        },
+        IrOp::RetStruct {
+            src_addr,
+            dst_addr,
+            num_words,
+        } => IrOp::RetStruct {
+            src_addr: apply(*src_addr),
+            dst_addr: dst_addr.map(apply),
+            num_words: *num_words,
+        },
+        IrOp::Branch(l) => IrOp::Branch(*l),
+        IrOp::BranchCond(c, l) => IrOp::BranchCond(*c, *l),
+        IrOp::CondMove(a, b, c) => IrOp::CondMove(apply(*a), apply(*b), *c),
+        IrOp::Label(l) => IrOp::Label(*l),
+        IrOp::Load(d, b, off) => IrOp::Load(apply(*d), apply(*b), *off),
+        IrOp::Store(s, b, off) => IrOp::Store(apply(*s), apply(*b), *off),
+        IrOp::LoadGlobal(d, n) => IrOp::LoadGlobal(apply(*d), n.clone()),
+        IrOp::ReadGlobal(d, n) => IrOp::ReadGlobal(apply(*d), n.clone()),
+        IrOp::StoreGlobal(s, n) => IrOp::StoreGlobal(apply(*s), n.clone()),
+        IrOp::ReadGlobal64(d, n) => IrOp::ReadGlobal64(apply(*d), n.clone()),
+        IrOp::WriteGlobal64(s, n) => IrOp::WriteGlobal64(apply(*s), n.clone()),
+        IrOp::LoadString(d, idx) => IrOp::LoadString(apply(*d), *idx),
+        IrOp::LoadWideString(d, idx) => IrOp::LoadWideString(apply(*d), *idx),
+        IrOp::FAdd(a, b, c) => IrOp::FAdd(apply(*a), apply(*b), apply(*c)),
+        IrOp::FSub(a, b, c) => IrOp::FSub(apply(*a), apply(*b), apply(*c)),
+        IrOp::FMul(a, b, c) => IrOp::FMul(apply(*a), apply(*b), apply(*c)),
+        IrOp::FDiv(a, b, c) => IrOp::FDiv(apply(*a), apply(*b), apply(*c)),
+        IrOp::FNeg(a, b) => IrOp::FNeg(apply(*a), apply(*b)),
+        IrOp::IntToFloat(a, b) => IrOp::IntToFloat(apply(*a), apply(*b)),
+        IrOp::FloatToInt(a, b) => IrOp::FloatToInt(apply(*a), apply(*b)),
+        IrOp::FCmp(a, b) => IrOp::FCmp(apply(*a), apply(*b)),
+        IrOp::HardwareLoop { count, end_label } => IrOp::HardwareLoop {
+            count: *count,
+            end_label: *end_label,
+        },
+        IrOp::HardwareLoopReg { count, end_label } => IrOp::HardwareLoopReg {
+            count: apply(*count),
+            end_label: *end_label,
+        },
+        IrOp::StackSave(d) => IrOp::StackSave(apply(*d)),
+        IrOp::StackRestore(d) => IrOp::StackRestore(apply(*d)),
+        IrOp::StackAlloc(a, b) => IrOp::StackAlloc(apply(*a), apply(*b)),
+        IrOp::Nop => IrOp::Nop,
+        IrOp::FrameAddr(d, off) => IrOp::FrameAddr(apply(*d), *off),
+        IrOp::LoadStackArg(d, k) => IrOp::LoadStackArg(apply(*d), *k),
+        IrOp::StackArgAddr(d, k) => IrOp::StackArgAddr(apply(*d), *k),
+        IrOp::Dag(d) => IrOp::Dag(d.map(&mut |v| apply(v))),
+        IrOp::Falu2(f, a, b, c) => IrOp::Falu2(*f, apply(*a), apply(*b), apply(*c)),
+        IrOp::LoadImm64(d, x) => IrOp::LoadImm64(apply(*d), *x),
+        IrOp::Copy64(a, b) => IrOp::Copy64(apply(*a), apply(*b)),
+        IrOp::Add64(a, b, c) => IrOp::Add64(apply(*a), apply(*b), apply(*c)),
+        IrOp::Sub64(a, b, c) => IrOp::Sub64(apply(*a), apply(*b), apply(*c)),
+        IrOp::Mul64(a, b, c) => IrOp::Mul64(apply(*a), apply(*b), apply(*c)),
+        IrOp::Div64(a, b, c) => IrOp::Div64(apply(*a), apply(*b), apply(*c)),
+        IrOp::UDiv64(a, b, c) => IrOp::UDiv64(apply(*a), apply(*b), apply(*c)),
+        IrOp::Mod64(a, b, c) => IrOp::Mod64(apply(*a), apply(*b), apply(*c)),
+        IrOp::UMod64(a, b, c) => IrOp::UMod64(apply(*a), apply(*b), apply(*c)),
+        IrOp::BitAnd64(a, b, c) => IrOp::BitAnd64(apply(*a), apply(*b), apply(*c)),
+        IrOp::BitOr64(a, b, c) => IrOp::BitOr64(apply(*a), apply(*b), apply(*c)),
+        IrOp::BitXor64(a, b, c) => IrOp::BitXor64(apply(*a), apply(*b), apply(*c)),
+        IrOp::Shl64(a, b, c) => IrOp::Shl64(apply(*a), apply(*b), apply(*c)),
+        IrOp::Shr64(a, b, c) => IrOp::Shr64(apply(*a), apply(*b), apply(*c)),
+        IrOp::UShr64(a, b, c) => IrOp::UShr64(apply(*a), apply(*b), apply(*c)),
+        IrOp::ExtractByte64(a, b, c) => IrOp::ExtractByte64(apply(*a), apply(*b), apply(*c)),
+        IrOp::Neg64(a, b) => IrOp::Neg64(apply(*a), apply(*b)),
+        IrOp::BitNot64(a, b) => IrOp::BitNot64(apply(*a), apply(*b)),
+        IrOp::Cmp64(a, b) => IrOp::Cmp64(apply(*a), apply(*b)),
+        IrOp::UCmp64(a, b) => IrOp::UCmp64(apply(*a), apply(*b)),
+        IrOp::Load64(d, b, off) => IrOp::Load64(apply(*d), apply(*b), *off),
+        IrOp::Store64(s, b, off) => IrOp::Store64(apply(*s), apply(*b), *off),
+        IrOp::IntToLongLong(d, s) => IrOp::IntToLongLong(apply(*d), apply(*s)),
+        IrOp::SExtToLongLong(d, s) => IrOp::SExtToLongLong(apply(*d), apply(*s)),
+        IrOp::LongLongToInt(d, s) => IrOp::LongLongToInt(apply(*d), apply(*s)),
+    }
 }
 
 #[cfg(test)]

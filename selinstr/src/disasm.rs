@@ -213,7 +213,7 @@ fn dag2_m(field: u32) -> String {
 // Compute field decoder
 // ---------------------------------------------------------------------------
 
-fn decode_compute(field: u32) -> String {
+pub(crate) fn decode_compute(field: u32) -> String {
     if field == 0 {
         return String::new();
     }
@@ -237,6 +237,14 @@ fn decode_compute(field: u32) -> String {
     let rx = (field >> 4) & 0xF;
     let ry = field & 0xF;
 
+    // Dual add/subtract: the ALU opcode is bits[19:16] alone, 0111 fixed
+    // and 1111 float, and bits[15:12] name the difference.
+    if cu == 0 && (opcode >> 4) & 0x7 == 0x7 {
+        let fp = opcode & 0x80 != 0;
+        let rs = (field >> 12) & 0xF;
+        let (a, s, x, y) = (dreg(rn, fp), dreg(rs, fp), dreg(rx, fp), dreg(ry, fp));
+        return format!("{a} = {x} + {y} , {s} = {x} - {y}");
+    }
     match cu {
         0 => decode_alu(opcode, rn, rx, ry),
         1 => decode_mul(opcode, rn, rx, ry),
@@ -429,14 +437,6 @@ fn decode_multifunction(field: u32) -> String {
     }
 }
 
-fn mf_mul_mod(fp: bool) -> &'static str {
-    if fp {
-        ""
-    } else {
-        " (SSF)"
-    }
-}
-
 fn decode_mf_mul_alu(field: u32, mf_op: u32, fp: bool) -> String {
     // MUL/ALU register field layout (16 bits)
     //   [15:12] = Rm/Fm   (multiply result)
@@ -452,27 +452,42 @@ fn decode_mf_mul_alu(field: u32, mf_op: u32, fp: bool) -> String {
     let rxa = (field >> 2) & 0x3;
     let rya = field & 0x3;
 
-    let mul_dst = dreg(rm, fp);
     let mul_x = dreg(rxm, fp);
     let mul_y = dreg(rym + 4, fp);
     let alu_dst = dreg(ra, fp);
     let alu_x = dreg(rxa + 8, fp);
     let alu_y = dreg(rya + 12, fp);
 
-    // mf_op[3:2] selects MUL variant, mf_op[1:0] selects ALU variant
-    let mul_sel = (mf_op >> 2) & 0x3;
-    let alu_sel = mf_op & 0x3;
-    let modifier = mf_mul_mod(fp);
+    if fp {
+        // The float multiply is always Fm = Fxm * Fym; mf_op[2:0] picks
+        // one of eight ALU operations (Programming Reference,
+        // Multi-Function Instruction Computations).
+        let mul_part = format!("{} = {mul_x} * {mul_y}", dreg(rm, true));
+        let alu_part = match mf_op & 7 {
+            0 => format!("{alu_dst} = {alu_x} + {alu_y}"),
+            1 => format!("{alu_dst} = {alu_x} - {alu_y}"),
+            2 => format!("{alu_dst} = FLOAT {} BY {}", dreg(rxa + 8, false), dreg(rya + 12, false)),
+            3 => format!("{} = FIX {alu_x} BY {}", dreg(ra, false), dreg(rya + 12, false)),
+            4 => format!("{alu_dst} = ({alu_x} + {alu_y})/2"),
+            5 => format!("{alu_dst} = ABS {alu_x}"),
+            6 => format!("{alu_dst} = MAX ({alu_x}, {alu_y})"),
+            _ => format!("{alu_dst} = MIN ({alu_x}, {alu_y})"),
+        };
+        return format!("{mul_part} , {alu_part}");
+    }
 
-    let mul_part = match mul_sel {
-        0b00 => format!("{mul_dst} = {mul_x} * {mul_y}{modifier}"),
-        0b01 => format!("MRF = MRF + {mul_x} * {mul_y}{modifier}"),
-        0b10 => format!("{mul_dst} = MRF + {mul_x} * {mul_y}{modifier}"),
-        0b11 => format!("MRF = MRF - {mul_x} * {mul_y}{modifier}"),
-        _ => unreachable!(),
+    // Fixed point: mf_op[4:2] is the multiply variant plus one,
+    // mf_op[1:0] the ALU operation.
+    let mul_dst = dreg(rm, false);
+    let mul_part = match (mf_op >> 2) & 0x7 {
+        1 => format!("{mul_dst} = {mul_x} * {mul_y} (SSFR)"),
+        2 => format!("MRF = MRF + {mul_x} * {mul_y} (SSF)"),
+        3 => format!("{mul_dst} = MRF + {mul_x} * {mul_y} (SSFR)"),
+        4 => format!("MRF = MRF - {mul_x} * {mul_y} (SSF)"),
+        5 => format!("{mul_dst} = MRF - {mul_x} * {mul_y} (SSFR)"),
+        _ => return format!("MULTI opcode 0x{mf_op:02X} (0x{field:06X})"),
     };
-
-    let alu_part = match alu_sel {
+    let alu_part = match mf_op & 0x3 {
         0b00 => format!("{alu_dst} = {alu_x} + {alu_y}"),
         0b01 => format!("{alu_dst} = {alu_x} - {alu_y}"),
         0b10 => format!("{alu_dst} = ({alu_x} + {alu_y})/2"),
@@ -557,7 +572,7 @@ fn decode_mf_mul_dual_addsub(field: u32, fp: bool) -> String {
     let alu_x = dreg(rxa + 8, fp);
     let alu_y = dreg(rya + 12, fp);
 
-    let modifier = mf_mul_mod(fp);
+    let modifier = if fp { "" } else { " (SSFR)" };
 
     format!(
         "{mul_dst} = {mul_x} * {mul_y}{modifier} , \
@@ -731,45 +746,35 @@ fn decode_type2(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type3(word: u64) -> String {
-    // VISA 48-bit Type 3: compute + ureg<->DM/PM with DAG register modify
-    // Matches 32-bit Type 3b field layout in p1:
-    //   bits[44:41] = i_addr (4-bit I register index, I0-I15)
-    //   bits[40:38] = M register (M0-M7): bit 40 is its top bit, set for
-    //                 M4-M7, not a fixed bit; reading only 39:38 plus 4
-    //                 made M0-M3 print as M4-M7, and selcc, which prints
-    //                 its code through this, then assembled them so
+    // Type 3a: compute + ureg<->DM/PM with DAG register modify
+    //   bit[44]     = 1 post-modify (I,M), 0 pre-modify (M,I)
+    //   bits[43:41] = I register within the DAG
+    //   bits[40:38] = M register within the DAG
     //   bits[37:33] = cond (31 = TRUE)
+    //   bit[32]     = 0 DM (DAG1), 1 PM (DAG2)
     //   bit[31]     = direction (0=read, 1=write)
     //   bits[29:23] = ureg code (7 bits)
     //   bits[22:0]  = compute
-    let bit44 = bit(word, 44);
-    let i_addr = if bit44 {
-        bits(word, 43, 41) // 3-bit I0-I7 when bit44=1
-    } else {
-        bits(word, 44, 41) // 4-bit I0-I15 when bit44=0
-    };
-    let m_reg = bits(word, 40, 38);
+    // Reading bit 32 as the low bit of a four-bit I field printed every
+    // PM access as a DM one.
+    let post = bit(word, 44);
+    let pm = bit(word, 32);
+    let base = if pm { 8 } else { 0 };
+    let i_addr = bits(word, 43, 41) + base;
+    let m_reg = bits(word, 40, 38) + base;
     let cond = bits(word, 37, 33);
     let d = bit(word, 31);
     let ureg_code = bits(word, 29, 23);
     let compute = bits(word, 22, 0);
 
     let ur = ureg_name(ureg_code);
-
-    // Operand order: bit44=1 (DAG1) uses (I,M), bit44=0 (DAG2) uses (M,I)
-    let xfer = if bit44 {
-        if d {
-            format!("DM (I{i_addr},M{m_reg})={ur}")
-        } else {
-            format!("{ur}=DM (I{i_addr},M{m_reg})")
-        }
+    let mem = if pm { "PM" } else { "DM" };
+    let addr = if post {
+        format!("{mem} (I{i_addr},M{m_reg})")
     } else {
-        if d {
-            format!("DM (M{m_reg},I{i_addr})={ur}")
-        } else {
-            format!("{ur}=DM (M{m_reg},I{i_addr})")
-        }
+        format!("{mem} (M{m_reg},I{i_addr})")
     };
+    let xfer = if d { format!("{addr}={ur}") } else { format!("{ur}={addr}") };
 
     let mut out = String::new();
     if cond != 31 {
@@ -986,6 +991,16 @@ fn decode_type6a(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type6b(word: u64) -> String {
+    let cond = bits(word, 37, 33);
+    let body = decode_type6b_body(word);
+    if cond == 31 {
+        body
+    } else {
+        format!("IF {} {body}", cond_name(cond))
+    }
+}
+
+fn decode_type6b_body(word: u64) -> String {
     let rn = bits(word, 7, 4);
     let rx = bits(word, 3, 0);
     let imm8 = bits(word, 15, 8) as u8;
@@ -1051,69 +1066,61 @@ fn decode_type6b(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type7(word: u64) -> String {
-    let nw_flag = bit(word, 39);
-    if nw_flag {
-        // Enhanced MODIFY with NW suffix: bit39=1
-        // bit38 = g (DAG select), bits[37:33] = cond
-        // {bit32, p2[15:14]} = i_src, p2[13:11] = m_field, p2[10:8] = dest_xor
-        let g = bit(word, 38);
-        let cond = bits(word, 37, 33);
-        let i_src = (bits(word, 32, 32) << 2) | bits(word, 31, 30);
-        let m_field = bits(word, 29, 27);
-        let dest_xor = bits(word, 26, 24);
-        let compute = bits(word, 22, 0);
-        let i_dest = i_src ^ dest_xor;
-        let base = if g { 8u32 } else { 0 };
-        let src = i_src + base;
-        let dst = i_dest + base;
-        let m = m_field + base;
-
-        let modify = format!("I{dst}=MODIFY (I{src},M{m})(NW)");
-        let mut out = String::new();
-        if cond != 31 {
-            write!(out, "IF {} ", cond_name(cond)).unwrap();
-        }
-        append_compute(&mut out, compute);
-        if !out.is_empty() {
-            write!(out, " , {modify}").unwrap();
-        } else {
-            out.push_str(&modify);
-        }
-        out
+    // Type 7a, as easm21k 3.1.0 assembles it:
+    //   bit39 = (NW), bit38 = g, bits[37:33] = cond,
+    //   bits[32:30] = source I, bits[29:27] = M,
+    //   bits[26:24] = destination XOR source, bit23 = (SW),
+    //   bits[22:0] = compute
+    let nw = bit(word, 39);
+    let g = bit(word, 38);
+    let cond = bits(word, 37, 33);
+    let i_src = bits(word, 32, 30);
+    let m_field = bits(word, 29, 27);
+    let dest_xor = bits(word, 26, 24);
+    let sw = bit(word, 23);
+    let compute = bits(word, 22, 0);
+    let base = if g { 8u32 } else { 0 };
+    let src = i_src + base;
+    let dst = (i_src ^ dest_xor) + base;
+    let m = m_field + base;
+    let suffix = if nw {
+        "(NW)"
+    } else if sw {
+        "(SW)"
     } else {
-        // Standard Type 7: bit39=0
-        // bit38 = g, bits[37:35] = i_field, bits[34:32] = m_field
-        // bits[27:23] = cond (5 bits at different position than enhanced)
-        let g = bit(word, 38);
-        let i_field = bits(word, 37, 35);
-        let m_field = bits(word, 34, 32);
-        let cond = bits(word, 27, 23);
-        let compute = bits(word, 22, 0);
+        ""
+    };
 
-        let i_reg = if g {
-            format!("I{}", (i_field & 7) + 8)
-        } else {
-            format!("I{}", i_field & 7)
-        };
-        let m_reg = if g {
-            format!("M{}", (m_field & 7) + 8)
-        } else {
-            format!("M{}", m_field & 7)
-        };
+    let modify = format!("I{dst}=MODIFY (I{src},M{m}){suffix}");
+    let mut out = String::new();
+    if cond != 31 {
+        write!(out, "IF {} ", cond_name(cond)).unwrap();
+    }
+    let comp = decode_compute(compute);
+    if !comp.is_empty() {
+        write!(out, "{comp} , ").unwrap();
+    }
+    out.push_str(&modify);
+    out
+}
 
-        let modify = format!("MODIFY({i_reg}, {m_reg})");
-
-        let mut out = String::new();
-        if cond != 31 {
-            write!(out, "IF {} ", cond_name(cond)).unwrap();
-        }
-        append_compute(&mut out, compute);
-        if !out.is_empty() {
-            write!(out, " , {modify}").unwrap();
-        } else {
-            out.push_str(&modify);
-        }
-        out
+/// `(DB)`, `(LA)` and `(CI)` as one modifier group: bits 26, 38 and 24
+/// of Types 8 and 9.
+fn branch_mods(word: u64) -> String {
+    let mut m = Vec::new();
+    if bit(word, 26) {
+        m.push("DB");
+    }
+    if bit(word, 38) {
+        m.push("LA");
+    }
+    if bit(word, 24) {
+        m.push("CI");
+    }
+    if m.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", m.join(", "))
     }
 }
 
@@ -1124,7 +1131,6 @@ fn decode_type7(word: u64) -> String {
 fn decode_type8a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
-    let db = bit(word, 26);
     let addr24 = bits(word, 23, 0);
 
     let op = if j { "CALL" } else { "JUMP" };
@@ -1133,9 +1139,7 @@ fn decode_type8a(word: u64) -> String {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
     let _ = write!(out, "{op} 0x{addr24:06X}");
-    if db {
-        out.push_str(" (DB)");
-    }
+    out.push_str(&branch_mods(word));
     out
 }
 
@@ -1145,9 +1149,7 @@ fn decode_type8a(word: u64) -> String {
 
 fn decode_type8b(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
-    let la = bit(word, 38); // loop abort flag
     let cond = bits(word, 37, 33);
-    let db = bit(word, 26);
     let offset24 = bits(word, 23, 0);
     let rel = sign_extend(offset24, 24);
 
@@ -1161,12 +1163,7 @@ fn decode_type8b(word: u64) -> String {
     } else {
         let _ = write!(out, "{op} (PC,0x{rel:X})");
     }
-    if db {
-        out.push_str(" (DB)");
-    }
-    if la {
-        out.push_str(" (LA)");
-    }
+    out.push_str(&branch_mods(word));
     out
 }
 
@@ -1177,7 +1174,6 @@ fn decode_type8b(word: u64) -> String {
 fn decode_type9a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
-    let db = bit(word, 26);
     let els = bit(word, 25);
     let pmi = bits(word, 32, 30);
     let pmm = bits(word, 29, 27);
@@ -1189,9 +1185,7 @@ fn decode_type9a(word: u64) -> String {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
     let _ = write!(out, "{op} ({},{})", dag2_m(pmm), dag2_i(pmi));
-    if db {
-        out.push_str(" (DB)");
-    }
+    out.push_str(&branch_mods(word));
     // Bit 25 is the ELSE flag: with it the compute runs when the branch
     // condition is false, without it the compute runs regardless.  This
     // used to append the compute either way, so the two printed alike.
@@ -1559,8 +1553,10 @@ fn decode_type18(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type19(word: u64) -> String {
-    let g = bit(word, 39);
-    let brev = bit(word, 38);
+    // bit 39 is BITREV and bit 38 the DAG, as easm21k 3.1.0 assembles
+    // them; the other way round, a DAG2 MODIFY read as a DAG1 BITREV.
+    let brev = bit(word, 39);
+    let g = bit(word, 38);
     let i_src = bits(word, 34, 32);
     let i_dest_off = bits(word, 37, 35);
     let data32 = bits(word, 31, 0);
@@ -1597,6 +1593,7 @@ fn decode_type20(word: u64) -> String {
     //   bit3 (0x08) = POP STS
     //   bit2 (0x04) = PUSH PCSTK
     //   bit1 (0x02) = POP PCSTK
+    //   bit0 (0x01) = FLUSH CACHE
     let mut ops = Vec::new();
     if sub & 0x40 != 0 {
         ops.push("PUSH LOOP");
@@ -1615,6 +1612,9 @@ fn decode_type20(word: u64) -> String {
     }
     if sub & 0x02 != 0 {
         ops.push("POP PCSTK");
+    }
+    if sub & 0x01 != 0 {
+        ops.push("FLUSH CACHE");
     }
 
     if ops.is_empty() {
@@ -1730,6 +1730,29 @@ mod tests {
 
     fn dis(word: u64) -> String {
         decode_instruction(word)
+    }
+
+    /// Float multifunctions print the float multiply and the ALU op
+    /// mf_op[2:0] names; fixed ones their (SSFR)/(SSF) multiply.  Words
+    /// from easm21k 3.1.0.
+    #[test]
+    fn multifunctions_decode_as_easm21k_assembles_them() {
+        let cases: &[(u64, &str)] = &[
+            (0x013e_0058_8c00, "F8 = F0 * F4 , F12 = F8 + F12"),
+            (0x013e_005a_8c00, "F8 = F0 * F4 , F12 = FLOAT R8 BY R12"),
+            (0x013e_005b_8c00, "F8 = F0 * F4 , R12 = FIX F8 BY R12"),
+            (0x013e_005c_1fff, "F1 = F3 * F7 , F15 = (F11 + F15)/2"),
+            (0x013e_005d_1ffc, "F1 = F3 * F7 , F15 = ABS F11"),
+            (0x013e_005e_a255, "F10 = F1 * F5 , F2 = MAX (F9, F13)"),
+            (0x013e_005f_8c00, "F8 = F0 * F4 , F12 = MIN (F8, F12)"),
+            (0x013e_0044_8c00, "R8 = R0 * R4 (SSFR) , R12 = R8 + R12"),
+            (0x013e_0049_0255, "MRF = MRF + R1 * R5 (SSF) , R2 = R9 - R13"),
+            (0x013e_0054_8c00, "R8 = MRF - R0 * R4 (SSFR) , R12 = R8 + R12"),
+            (0x013e_0007_2a15, "R10 = R1 + R5 , R2 = R1 - R5"),
+        ];
+        for &(word, want) in cases {
+            assert_eq!(dis(word), want, "0x{word:012x}");
+        }
     }
 
     fn dis_be(word: u64) -> Vec<DisasmLine> {
@@ -2173,11 +2196,13 @@ mod tests {
 
     #[test]
     fn test_type7_compute_modify() {
-        // Type 7 (standard, bit39=0): bits[38]=g, bits[37:35]=i, bits[34:32]=m, bits[27:23]=cond
-        // G=0 (DAG1), I=0 (I0), M=1 (M1), COND=31(TRUE)
-        // compute: R0 = R1 + R2
-        let word: u64 = 0x04010f801012; // pre-computed from layout
-        assert_eq!(dis(word), "R0 = R1 + R2 , MODIFY(I0, M1)");
+        // easm21k 3.1.0: `R0 = R1 + R2, MODIFY(I3, M3)` and the same with
+        // a destination and a condition.  The word this test used to hold
+        // was built from a layout nothing checked against the assembler.
+        assert_eq!(dis(0x043e_d800_1012), "R0 = R1 + R2 , I3=MODIFY (I3,M3)");
+        assert_eq!(dis(0x0400_d900_1012), "IF EQ R0 = R1 + R2 , I2=MODIFY (I3,M3)");
+        assert_eq!(dis(0x0402_d800_0000), "IF LT I3=MODIFY (I3,M3)");
+        assert_eq!(dis(0x043e_d980_0000), "I2=MODIFY (I3,M3)(SW)");
     }
 
     #[test]

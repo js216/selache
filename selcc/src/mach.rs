@@ -68,3 +68,52 @@ impl MachInstr {
 /// The symbol an `asm` instruction's marker carries.  It starts with
 /// `.L`, so it is never taken for an external symbol.
 pub const ASM_MARKER_SYMBOL: &str = ".L_asm";
+
+/// The loop end an `asm` statement's DO carries until the text names its
+/// label: no label of the compiler's has this number, so no pass takes
+/// the loop for one of its own.
+pub const ASM_LOOP_END: u32 = 0x3F_FFFF;
+
+/// An `asm` marker's symbol with the statement's local labels on it: the
+/// ones before this instruction, the ones after it (the statement's end),
+/// and the one it branches to.  Label names hold no spaces.
+pub fn asm_marker_symbol(before: &[String], after: &[String], target: Option<&str>) -> String {
+    let mut s = ASM_MARKER_SYMBOL.to_string();
+    for l in before {
+        s.push_str(&format!(" b={l}"));
+    }
+    for l in after {
+        s.push_str(&format!(" a={l}"));
+    }
+    if let Some(t) = target {
+        s.push_str(&format!(" t={t}"));
+    }
+    s
+}
+
+impl MachInstr {
+    fn asm_fields(&self, key: &str) -> Vec<&str> {
+        match &self.reloc {
+            Some(r) if matches!(r.kind, RelocKind::Asm { .. }) => {
+                r.symbol.split(' ').filter_map(|f| f.strip_prefix(key)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The local labels of an `asm` statement that name this instruction.
+    pub fn asm_labels_before(&self) -> Vec<&str> {
+        self.asm_fields("b=")
+    }
+
+    /// The local labels of an `asm` statement that name its end, carried
+    /// by its last instruction.
+    pub fn asm_labels_after(&self) -> Vec<&str> {
+        self.asm_fields("a=")
+    }
+
+    /// The local label an `asm` instruction branches or loops to.
+    pub fn asm_target(&self) -> Option<&str> {
+        self.asm_fields("t=").first().copied()
+    }
+}

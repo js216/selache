@@ -67,6 +67,8 @@ struct LowerCtx {
     vreg_is_64bit: HashSet<VReg>,
     /// Current frame size in words.
     frame_size: u32,
+    /// Every frame object as its first and last slot.
+    frame_objects: Vec<(u32, u32)>,
     /// Names a switch body assigns, per open switch, so each arm label can
     /// forget them: an arm is reached from the dispatch, not from the arm
     /// above it.
@@ -235,6 +237,7 @@ impl LowerCtx {
             vreg_is_float: HashMap::new(),
             vreg_is_64bit: HashSet::new(),
             frame_size: 0,
+            frame_objects: Vec::new(),
             globals: HashMap::new(),
             strings: Vec::new(),
             wide_strings: Vec::new(),
@@ -405,8 +408,18 @@ impl LowerCtx {
 
     /// Allocate a new stack slot and return the frame offset.
     fn alloc_stack_slot(&mut self) -> u32 {
+        self.alloc_frame(1)
+    }
+
+    /// Allocate `words` consecutive frame slots for one object and return
+    /// the first.  Each object's slots are recorded, so a later pass knows
+    /// which slots an address of one of them can reach.
+    fn alloc_frame(&mut self, words: u32) -> u32 {
         let offset = self.frame_size;
-        self.frame_size += 1;
+        self.frame_size = offset + words;
+        if words > 0 {
+            self.frame_objects.push((offset, offset + words - 1));
+        }
         offset
     }
 
@@ -443,6 +456,29 @@ impl TypeCtx for LowerCtx {
             .unwrap_or(0)
     }
 }
+
+/// `__builtin_circptr(ptr, incr, base, len)`: `ptr` moved by `incr` bytes
+/// within the circular buffer of `len` bytes at `base`, as the DAGs'
+/// circular buffering moves it.  `ptr` must lie in the buffer and `incr`
+/// be smaller than `len` in magnitude, as the DAGs require of a modify
+/// (Programming Reference, Circular Buffering Mode).  It stays a call to
+/// this name until `loops::dag_walks` puts it on a DAG or
+/// `ir_opt::expand_circptr` computes it inline.
+pub const CIRCPTR: &str = "__builtin_circptr";
+
+/// Builtins for the float ALU's two-operand functions, `float f(float x,
+/// float y)`: `__builtin_clipf(x, y)` is `x` limited to `±|y|`,
+/// `__builtin_copysignf(x, y)` `x` with the sign of `y`, and
+/// `__builtin_fminf` and `__builtin_fmaxf` the smaller and the larger.
+/// They are the instructions (Programming Reference, 32-bit and 40-bit
+/// Operations): a NaN operand gives all ones, where the C library's
+/// `copysignf`, `fminf` and `fmaxf` would answer otherwise.
+pub const FALU_BUILTINS: [(&str, crate::ir::Falu2); 4] = [
+    ("__builtin_clipf", crate::ir::Falu2::Clip),
+    ("__builtin_copysignf", crate::ir::Falu2::Copysign),
+    ("__builtin_fminf", crate::ir::Falu2::Min),
+    ("__builtin_fmaxf", crate::ir::Falu2::Max),
+];
 
 /// Collect all variable names that appear on the left side of an assignment.
 fn assigned_vars(stmts: &[Stmt]) -> HashSet<String> {
@@ -1061,6 +1097,10 @@ pub struct LowerResult {
     pub arg_slots: u32,
     /// This function's `asm` statements, indexed by their pseudo-calls.
     pub asm_blocks: Vec<crate::ir::AsmBlock>,
+    /// Every frame object as its first and last slot, so that a slot can
+    /// be told apart from its neighbours: an address taken of one object
+    /// reaches that object's slots and no others.
+    pub frame_objects: Vec<(u32, u32)>,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -1298,8 +1338,7 @@ pub fn lower_function_with_known(
             // word (`slot + num_words - 1`) and writes walk upward.
             if !is_scalar && is_struct_type(ty, &ctx) {
                 let num_words = type_size_words(ty, &ctx);
-                let slot = ctx.frame_size;
-                ctx.frame_size += num_words;
+                let slot = ctx.alloc_frame(num_words);
                 let base_slot = slot + num_words - 1;
                 // Unpack the ABI-passed words through the same
                 // byte-addressable indirect path (`FrameAddr` +
@@ -1384,8 +1423,7 @@ pub fn lower_function_with_known(
                 };
                 let needs_stack_snapshot = has_call || reassigned.contains(name);
                 if needs_stack_snapshot {
-                    let slot_offset = ctx.frame_size;
-                    ctx.frame_size += 2;
+                    let slot_offset = ctx.alloc_frame(2);
                     // The pair is recorded by its deepest slot, as a
                     // struct parameter is: `Store64`/`Load64` put the hi
                     // half one slot shallower, so a shallow base would
@@ -1607,6 +1645,7 @@ pub fn lower_function_with_known(
         static_locals: ctx.static_locals,
         arg_slots: reported_arg_slots,
         asm_blocks: ctx.asm_blocks,
+        frame_objects: ctx.frame_objects,
     })
 }
 
@@ -1732,6 +1771,28 @@ fn asm_transfers_control(instr: &selinstr::encode::Instruction) -> bool {
             | I::DoUntil { .. }
             | I::Rframe
     )
+}
+
+/// A jump that is not a call, or a loop: what may go to a label of the
+/// `asm` statement's own, since control then stays in the statement.
+fn asm_branches_within(instr: &selinstr::encode::Instruction) -> bool {
+    use selinstr::encode::Instruction as I;
+    matches!(
+        instr,
+        I::Branch {
+            call: false,
+            target: selinstr::encode::BranchTarget::Absolute(_),
+            ..
+        } | I::DoLoop { .. }
+            | I::DoUntil { .. }
+    )
+}
+
+/// A local label's name in an `asm` template.
+fn is_asm_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && !s.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 /// `asm (template : outputs : inputs : clobbers)`, GCC style, as the parser
@@ -1876,31 +1937,85 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
     }
 
     let text = asm_substitute(&spec, &values)?;
+    let block = ctx.asm_blocks.len();
+    // Local labels, `name:` before a statement, become `.L_asmN_name`:
+    // unique to this expansion of the statement, however often an
+    // inlined function repeats it.
+    let local = |name: &str| format!(".L_asm{block}_{name}");
     let mut body = Vec::new();
+    let mut labels: Vec<(usize, String)> = Vec::new();
+    let mut refs: Vec<(Option<String>, String)> = Vec::new();
     for stmt in text.split([';', '\n']) {
-        let stmt = stmt.trim();
+        let mut stmt = stmt.trim();
+        while let Some((name, rest)) = stmt.split_once(':').filter(|(n, _)| is_asm_label(n.trim())) {
+            let name = name.trim();
+            if labels.iter().any(|(_, n)| *n == local(name)) {
+                return Err(asm_error(format!("label {name} is defined twice")));
+            }
+            labels.push((body.len(), local(name)));
+            stmt = rest.trim();
+        }
         if stmt.is_empty() {
             continue;
         }
-        let instr = selas::asmparse::parse_standalone(stmt)
+        let (instr, target) = selas::asmparse::parse_standalone_with_label(stmt)
             .map_err(|e| asm_error(format!("\"{stmt}\": {e}")))?;
-        if asm_transfers_control(&instr) {
+        let to_label = target.is_some() && asm_branches_within(&instr);
+        if asm_transfers_control(&instr) && !to_label {
             return Err(asm_error(format!(
-                "\"{stmt}\" transfers control, which the compiler cannot follow"
+                "\"{stmt}\" transfers control, which the compiler cannot follow; \
+                 a jump or loop may go only to a label of the statement's own"
             )));
         }
+        if target.is_some() && !to_label {
+            return Err(asm_error(format!("\"{stmt}\" cannot refer to a label")));
+        }
+        refs.push((target, stmt.to_string()));
         body.push(instr);
+    }
+    let mut targets = Vec::with_capacity(body.len());
+    for (k, (target, stmt)) in refs.into_iter().enumerate() {
+        let Some(t) = target else {
+            targets.push(None);
+            continue;
+        };
+        let name = local(&t);
+        let Some(&(at, _)) = labels.iter().find(|(_, n)| *n == name) else {
+            return Err(asm_error(format!(
+                "\"{stmt}\": {t} is not a label of this statement"
+            )));
+        };
+        match body[k] {
+            // The label names the loop's last instruction.
+            selinstr::encode::Instruction::DoLoop { .. } | selinstr::encode::Instruction::DoUntil { .. }
+                if at <= k || at >= body.len() =>
+            {
+                return Err(asm_error(format!(
+                    "\"{stmt}\": the loop must end on an instruction after it"
+                )));
+            }
+            // A delayed branch runs the two instructions after it, which
+            // must be the statement's.
+            selinstr::encode::Instruction::Branch { delayed: true, .. } if k + 2 >= body.len() => {
+                return Err(asm_error(format!(
+                    "\"{stmt}\": a delayed branch needs two instructions of the statement after it"
+                )));
+            }
+            _ => {}
+        }
+        targets.push(Some(name));
     }
 
     for &r in &out_regs {
         clobbers |= 1 << r;
     }
-    let block = ctx.asm_blocks.len();
     ctx.asm_blocks.push(crate::ir::AsmBlock {
         body,
         inputs: in_regs,
         outputs: out_regs.clone(),
         clobbers,
+        labels,
+        targets,
     });
     let dummy = ctx.alloc_vreg();
     ctx.emit(IrOp::Call(
@@ -2005,8 +2120,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 }
                 if ctx.return_type.is_complex() {
                     let pair = lower_complex_expr(ctx, e)?;
-                    let slot = ctx.frame_size;
-                    ctx.frame_size += 2;
+                    let slot = ctx.alloc_frame(2);
                     let storage_slot = slot + 1;
                     ctx.emit(IrOp::Store(pair.real, 0, storage_slot as i32));
                     ctx.emit(IrOp::Store(pair.imag, 0, (storage_slot - 1) as i32));
@@ -2021,8 +2135,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 }
                 if ty_is_long_long(&ctx.return_type.clone(), ctx) {
                     let pair = lower_return_expr(ctx, e)?;
-                    let slot = ctx.frame_size;
-                    ctx.frame_size += 2;
+                    let slot = ctx.alloc_frame(2);
                     // Lay out the long-long pair as a 2-word struct so
                     // `RetStruct` (which reloads via the byte-addressed
                     // indirect path with hi at `src_addr + 4` bytes)
@@ -2247,8 +2360,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // from `ctx.struct_defs` rather than carried inline on the
                 // AST type — reserves the correct number of stack slots.
                 let num_words = type_size_words(ty, ctx).max(1);
-                let slot_offset = ctx.frame_size;
-                ctx.frame_size += num_words;
+                let slot_offset = ctx.alloc_frame(num_words);
                 // For any multi-word aggregate (array, struct, union) the
                 // recorded storage slot is the *last* word of the
                 // contiguous block, because the SHARC stack grows downward
@@ -4755,6 +4867,12 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // conversions on the other side, instead of treating the call's
         // type as unknown and falling back on operand-by-operand vreg
         // inspection.
+        Expr::Call { name, .. } if FALU_BUILTINS.iter().any(|(n, _)| n == name) => Some(Type::Float),
+        // The pointer it was handed, moved.
+        Expr::Call { name, args } if name == CIRCPTR => match expr_type(args.first()?, ctx)? {
+            Type::Array(elem, _) => Some(Type::Pointer(elem)),
+            t => Some(t),
+        },
         Expr::Call { name, .. } => ctx
             .function_return_types
             .get(name)
@@ -4963,8 +5081,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 other => other,
             };
             let num_words = crate::types::size_words_ctx(&resolved_ty, ctx).max(1);
-            let slot = ctx.frame_size;
-            ctx.frame_size += num_words;
+            let slot = ctx.alloc_frame(num_words);
             // See note in Stmt::Decl: aggregate compound literals
             // (array, struct, union) must place element / field 0 at
             // the deepest slot so that `+i` or `+offsetof(...)` walks
@@ -5369,6 +5486,35 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if let Some(component) = lower_complex_accessor_call(ctx, name, args)? {
                 return Ok(component);
             }
+            if let Some(&(_, f)) = FALU_BUILTINS.iter().find(|(n, _)| n == name) {
+                if args.len() != 2 {
+                    return Err(Error::Compile {
+                        msg: format!("{name} takes two floats"),
+                    });
+                }
+                let mut vs = Vec::with_capacity(2);
+                for a in args {
+                    let v = lower_expr(ctx, a)?;
+                    vs.push(coerce_vreg_for(ctx, v, a, &Type::Float));
+                }
+                let dst = ctx.alloc_vreg_float();
+                ctx.emit(IrOp::Falu2(f, dst, vs[0], vs[1]));
+                return Ok(dst);
+            }
+            if name == CIRCPTR {
+                if args.len() != 4 {
+                    return Err(Error::Compile {
+                        msg: format!("{CIRCPTR} takes a pointer, an increment, a base and a length"),
+                    });
+                }
+                let mut vs = Vec::with_capacity(4);
+                for a in args {
+                    vs.push(lower_expr(ctx, a)?);
+                }
+                let dst = ctx.alloc_vreg_ptr();
+                ctx.emit(IrOp::Call(dst, CIRCPTR.into(), vs));
+                return Ok(dst);
+            }
             if name == "__builtin_va_start_sel" {
                 let named = ctx.va_named_slot_count.ok_or_else(|| Error::Compile {
                     msg: "__builtin_va_start_sel called outside a variadic function".into(),
@@ -5443,8 +5589,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     }
                 });
             if ret_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx)) {
-                let slot = ctx.frame_size;
-                ctx.frame_size += 2;
+                let slot = ctx.alloc_frame(2);
                 let storage_slot = slot + 1;
                 let dst_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -5518,8 +5663,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // arithmetic does not insert a spurious IntToFloat coercion.
             let ret_ty = expr_function_ptr_ret_type(func_expr, ctx);
             if ret_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx)) {
-                let slot = ctx.frame_size;
-                ctx.frame_size += 2;
+                let slot = ctx.alloc_frame(2);
                 let storage_slot = slot + 1;
                 let dst_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -6362,8 +6506,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // Nested init list (e.g. in struct/array initializers).
             // Allocate a temp slot and store each item sequentially.
             let num_words = items.len().max(1) as u32;
-            let slot = ctx.frame_size;
-            ctx.frame_size += num_words;
+            let slot = ctx.alloc_frame(num_words);
             for (i, item) in items.iter().enumerate() {
                 let val = lower_expr(ctx, item)?;
                 ctx.emit(IrOp::Store(val, 0, (slot + i as u32) as i32));
@@ -6476,8 +6619,7 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
                         .map(|p| p.to_vec())
                 });
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
-            let slot = ctx.frame_size;
-            ctx.frame_size += 2;
+            let slot = ctx.alloc_frame(2);
             let storage_slot = slot + 1; // deepest of the two
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -6517,8 +6659,7 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let addr = lower_expr(ctx, func_expr)?;
-            let slot = ctx.frame_size;
-            ctx.frame_size += 2;
+            let slot = ctx.alloc_frame(2);
             let storage_slot = slot + 1;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -11677,8 +11818,7 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
         other => other,
     };
     let num_words = crate::types::size_words_ctx(&resolved_ty, ctx).max(1);
-    let slot = ctx.frame_size;
-    ctx.frame_size += num_words;
+    let slot = ctx.alloc_frame(num_words);
 
     let is_aggregate = matches!(
         resolved_ty,
@@ -12206,8 +12346,7 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // walks word w to byte offset w*4, so we point each
             // per-arm `dst_addr` at the deepest slot of the
             // reservation.
-            let slot = ctx.frame_size;
-            ctx.frame_size += num_words;
+            let slot = ctx.alloc_frame(num_words);
             let storage_slot = slot + num_words - 1;
 
             // Lower cond / Cmp / branch *before* materialising the
@@ -12307,8 +12446,7 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // slot (deepest - w). Pointing `dst_addr` at `slot`
             // (shallowest) instead would put field 0 at the wrong
             // slot and the caller would read the wrong field order.
-            let slot = ctx.frame_size;
-            ctx.frame_size += num_words;
+            let slot = ctx.alloc_frame(num_words);
             let storage_slot = slot + num_words - 1;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -12353,8 +12491,7 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // See direct-call branch for the rationale behind
             // pointing `dst_addr` at the deepest slot.
-            let slot = ctx.frame_size;
-            ctx.frame_size += num_words;
+            let slot = ctx.alloc_frame(num_words);
             let storage_slot = slot + num_words - 1;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -12372,8 +12509,7 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let val = lower_expr(ctx, expr)?;
             let ty = expr_type(expr, ctx);
             let num_words = ty.as_ref().map_or(1, |t| type_size_words(t, ctx));
-            let slot = ctx.frame_size;
-            ctx.frame_size += num_words;
+            let slot = ctx.alloc_frame(num_words);
             ctx.emit(IrOp::Store(val, 0, slot as i32));
             let addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(addr, slot as i32));

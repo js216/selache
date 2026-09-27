@@ -1,0 +1,2162 @@
+// SPDX-License-Identifier: GPL-3.0
+// machine.rs --- SHARC+ core state and instruction semantics
+// Copyright (c) 2026 Jakob Kastelic
+
+//! One SHARC+ core in SISD mode, executing the instructions the Selache
+//! toolchain produces.  Semantics follow the SHARC+ Core Programming
+//! Reference; anything the simulator does not model stops the run with
+//! a message rather than guessing.
+
+use std::collections::HashMap;
+
+use selinstr::encode::{
+    AluOp, BranchTarget, ComputeOp, FaluOp, Instruction, LoopCounter, MemWidth, MulOp, MultiOp,
+    ShiftOp,
+};
+
+use crate::fp;
+use crate::load::Program;
+
+const MASK40: u64 = 0xFF_FFFF_FFFF;
+
+// MODE1 bits.
+const MODE1_ALUSAT: u32 = 1 << 13;
+const MODE1_TRUNCATE: u32 = 1 << 15;
+const MODE1_RND32: u32 = 1 << 16;
+const MODE1_CBUFEN: u32 = 1 << 24;
+
+// Memory-mapped registers the harness uses.
+const UART0_STAT: u32 = 0x3100_3008;
+const UART0_THR: u32 = 0x3100_3024;
+const UART_STAT_THRE: u32 = 1 << 5;
+const TIMER0_TMR0_CNT: u32 = 0x3101_8064;
+
+/// Why a run stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    /// IDLE, or a jump to itself: the program has finished.
+    Halted,
+    /// The instruction budget ran out.
+    Budget,
+    /// Something the hardware would not do, or the simulator does not
+    /// model.
+    Fault(String),
+}
+
+/// Arithmetic status (ASTATx).  Bit positions are the register's.
+#[derive(Debug, Default, Clone, Copy)]
+struct Astat {
+    az: bool,
+    av: bool,
+    an: bool,
+    ac: bool,
+    as_: bool,
+    ai: bool,
+    mn: bool,
+    mv: bool,
+    mu: bool,
+    mi: bool,
+    af: bool,
+    sv: bool,
+    sz: bool,
+    ss: bool,
+    btf: bool,
+    cacc: u8,
+}
+
+impl Astat {
+    fn to_u32(self) -> u32 {
+        (self.az as u32)
+            | (self.av as u32) << 1
+            | (self.an as u32) << 2
+            | (self.ac as u32) << 3
+            | (self.as_ as u32) << 4
+            | (self.ai as u32) << 5
+            | (self.mn as u32) << 6
+            | (self.mv as u32) << 7
+            | (self.mu as u32) << 8
+            | (self.mi as u32) << 9
+            | (self.af as u32) << 10
+            | (self.sv as u32) << 11
+            | (self.sz as u32) << 12
+            | (self.ss as u32) << 13
+            | (self.btf as u32) << 18
+            | (self.cacc as u32) << 24
+    }
+
+    fn from_u32(v: u32) -> Self {
+        let b = |n: u32| v & (1 << n) != 0;
+        Astat {
+            az: b(0),
+            av: b(1),
+            an: b(2),
+            ac: b(3),
+            as_: b(4),
+            ai: b(5),
+            mn: b(6),
+            mv: b(7),
+            mu: b(8),
+            mi: b(9),
+            af: b(10),
+            sv: b(11),
+            sz: b(12),
+            ss: b(13),
+            btf: b(18),
+            cacc: (v >> 24) as u8,
+        }
+    }
+}
+
+/// An active hardware loop.
+#[derive(Debug, Clone)]
+struct HwLoop {
+    start: u32,
+    end: u32,
+    /// Termination condition code as a DO UNTIL reads it (15 = LCE).
+    term: u8,
+    /// Frame pointer when the DO ran: leaving that function with the
+    /// loop still on the stack is a fault.
+    frame: u32,
+}
+
+/// Where each register was last written, for the stall model.
+#[derive(Debug, Clone, Copy, Default)]
+struct Producer {
+    /// Instruction count at the write.
+    at: u64,
+    /// A float ALU or multiplier result (forwarding stall to the next
+    /// compute).
+    fp_compute: bool,
+}
+
+pub struct Machine<'p> {
+    prog: &'p Program,
+    pub r: [u64; 16],
+    pub i: [u32; 16],
+    pub m: [u32; 16],
+    pub b: [u32; 16],
+    pub l: [u32; 16],
+    mrf: i128,
+    mrb: i128,
+    astat: Astat,
+    stky: u32,
+    pub mode1: u32,
+    mode2: u32,
+    ustat: [u32; 4],
+    px: u64,
+    lcntr: u32,
+    curlcntr: Vec<u32>,
+    loops: Vec<HwLoop>,
+    pcstk: Vec<u32>,
+    sts: Vec<(u32, u32)>,
+    pub pc: u32,
+    /// A taken delayed branch: its target and how many delay-slot
+    /// instructions are still to run.
+    pending: Option<(u32, u8)>,
+    pages: HashMap<u32, Box<[u8; 4096]>>,
+    mmr: HashMap<u32, u32>,
+    pub uart: Vec<u8>,
+    pub instret: u64,
+    pub cycles: u64,
+    producers: [Producer; 16],
+    /// A per-instruction trace on stderr.
+    pub trace: bool,
+    /// Called with the PC before each instruction; used to meter code.
+    pub watch: Option<Box<dyn FnMut(u32, u64) + 'p>>,
+    /// Report every store to this address on stderr.
+    pub watch_store: Option<u32>,
+    /// Report every store on stderr.
+    pub log_stores: bool,
+}
+
+/// The value unwritten memory reads as.  Not zero, so a program that
+/// depends on memory it never set does not pass by accident.
+const POISON: u8 = 0xA5;
+
+fn sext24(v: u32) -> i32 {
+    ((v << 8) as i32) >> 8
+}
+
+/// Byte-addressed space: L1 byte space, L2 and the system MMRs.  The
+/// DAGs scale offsets and modifiers only for addresses in it.
+fn is_byte_space(a: u32) -> bool {
+    (0x0024_0000..0x0040_0000).contains(&a) || a >= 0x2000_0000
+}
+
+impl<'p> Machine<'p> {
+    pub fn new(prog: &'p Program) -> Self {
+        let mut m = Machine {
+            prog,
+            r: [0; 16],
+            i: [0; 16],
+            m: [0; 16],
+            b: [0; 16],
+            l: [0; 16],
+            mrf: 0,
+            mrb: 0,
+            astat: Astat::default(),
+            stky: 0,
+            mode1: 0,
+            mode2: 0,
+            ustat: [0; 4],
+            px: 0,
+            lcntr: 0,
+            curlcntr: Vec::new(),
+            loops: Vec::new(),
+            pcstk: Vec::new(),
+            sts: Vec::new(),
+            pc: prog.entry,
+            pending: None,
+            pages: HashMap::new(),
+            mmr: HashMap::new(),
+            uart: Vec::new(),
+            instret: 0,
+            cycles: 0,
+            producers: [Producer::default(); 16],
+            trace: false,
+            watch: None,
+            watch_store: None,
+            log_stores: false,
+        };
+        for img in &prog.data {
+            for (k, &b) in img.bytes.iter().enumerate() {
+                m.poke8(img.byte_addr + k as u32, b);
+            }
+        }
+        for &(a, n) in &prog.zero {
+            for k in 0..n {
+                m.poke8(a + k, 0);
+            }
+        }
+        m
+    }
+
+    // ------------------------------------------------------------------
+    // Memory
+    // ------------------------------------------------------------------
+
+    fn poke8(&mut self, a: u32, v: u8) {
+        let page = self
+            .pages
+            .entry(a >> 12)
+            .or_insert_with(|| Box::new([POISON; 4096]));
+        page[(a & 0xFFF) as usize] = v;
+    }
+
+    fn peek8(&self, a: u32) -> u8 {
+        self.pages
+            .get(&(a >> 12))
+            .map_or(POISON, |p| p[(a & 0xFFF) as usize])
+    }
+
+    /// The byte address a 32-bit access to `a` lands on, or `None` for
+    /// a memory-mapped register.
+    fn phys(&self, a: u32) -> Result<Option<u32>, String> {
+        if is_byte_space(a) {
+            if (0x3000_0000..0x4000_0000).contains(&a) {
+                return Ok(None);
+            }
+            // SISD normal-word accesses have no alignment restriction
+            // (Programming Reference table 6-13).
+            return Ok(Some(a));
+        }
+        if (0x0003_0000..0x0004_0000).contains(&a) {
+            return Ok(None);
+        }
+        if (0x0009_0000..0x0010_0000).contains(&a) {
+            return Ok(Some(a * 4));
+        }
+        Err(format!("access to unmapped address 0x{a:08x}"))
+    }
+
+    pub fn read32(&mut self, a: u32) -> Result<u32, String> {
+        match self.phys(a)? {
+            Some(p) => Ok(u32::from_le_bytes([
+                self.peek8(p),
+                self.peek8(p + 1),
+                self.peek8(p + 2),
+                self.peek8(p + 3),
+            ])),
+            None => Ok(match a {
+                UART0_STAT => UART_STAT_THRE,
+                TIMER0_TMR0_CNT => self.cycles as u32,
+                _ => self.mmr.get(&a).copied().unwrap_or(0),
+            }),
+        }
+    }
+
+    pub fn write32(&mut self, a: u32, v: u32) -> Result<(), String> {
+        if self.log_stores {
+            eprintln!("store {a:08x} {v:08x} pc {:x}", self.pc);
+        }
+        if let Some(w) = self.watch_store {
+            if a <= w + 3 && w <= a + 3 {
+                eprintln!("store 0x{v:08x} to 0x{a:08x} by instruction {}", self.instret);
+            }
+        }
+        match self.phys(a)? {
+            Some(p) => {
+                for (k, b) in v.to_le_bytes().iter().enumerate() {
+                    self.poke8(p + k as u32, *b);
+                }
+            }
+            None => {
+                if a == UART0_THR {
+                    self.uart.push(v as u8);
+                }
+                self.mmr.insert(a, v);
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Registers
+    // ------------------------------------------------------------------
+
+    fn rf(&self, n: u32) -> u32 {
+        (self.r[(n & 15) as usize] >> 8) as u32
+    }
+
+    fn set_rf(&mut self, n: u32, v: u32) {
+        self.r[(n & 15) as usize] = (v as u64) << 8;
+    }
+
+    fn set_r40(&mut self, n: u32, v: u64) {
+        self.r[(n & 15) as usize] = v & MASK40;
+    }
+
+    fn r40(&self, n: u32) -> u64 {
+        self.r[(n & 15) as usize]
+    }
+
+    fn astat_x(&self) -> u32 {
+        self.astat.to_u32()
+    }
+
+    /// A universal register's 32-bit value.
+    fn ureg(&self, u: u32) -> Result<u32, String> {
+        let n = (u & 15) as usize;
+        Ok(match (u >> 4) & 0xF {
+            0 => self.rf(u),
+            1 => self.i[n],
+            2 => self.m[n],
+            3 => self.l[n],
+            4 => self.b[n],
+            6 => match n {
+                0x3 => self.pc,
+                0x4 => *self.pcstk.last().unwrap_or(&0),
+                0x5 => self.pcstk.len() as u32,
+                0x6 => self.loops.last().map_or(0, |l| l.end),
+                0x7 => *self.curlcntr.last().unwrap_or(&0),
+                0x8 => self.lcntr,
+                0x9 => self.cycles as u32,
+                0xA => (self.cycles >> 32) as u32,
+                0xB => (self.px >> 16) as u32,
+                0xC => (self.px & 0xFFFF) as u32,
+                0xD => (self.px >> 32) as u32,
+                _ => return Err(format!("read of system register 0x{u:02x}")),
+            },
+            7 => match n {
+                0x0 => self.ustat[0],
+                0x1 => self.ustat[1],
+                0x2 => self.mode1,
+                0x4 => self.mode2,
+                0x5 => 0,
+                0x6 => self.astat_x(),
+                0x7 => 0,
+                0x8 => self.stky,
+                0xE => self.ustat[2],
+                0xF => self.ustat[3],
+                _ => 0,
+            },
+            _ => return Err(format!("read of register 0x{u:02x}")),
+        })
+    }
+
+    fn set_ureg(&mut self, u: u32, v: u32) -> Result<(), String> {
+        let n = (u & 15) as usize;
+        match (u >> 4) & 0xF {
+            0 => {
+                self.set_rf(u, v);
+                self.producers[n] = Producer {
+                    at: self.instret,
+                    fp_compute: false,
+                };
+            }
+            1 => self.i[n] = v,
+            2 => self.m[n] = v,
+            3 => self.l[n] = v,
+            4 => self.b[n] = v,
+            6 => match n {
+                0x8 => self.lcntr = v,
+                0xB => self.px = (self.px & 0xFFFF_0000_FFFF) | ((v as u64) << 16),
+                0xC => self.px = (self.px & !0xFFFF) | (v as u64 & 0xFFFF),
+                _ => return Err(format!("write of system register 0x{u:02x}")),
+            },
+            7 => match n {
+                0x0 => self.ustat[0] = v,
+                0x1 => self.ustat[1] = v,
+                0x2 => self.mode1 = v,
+                0x4 => self.mode2 = v,
+                0x6 => self.astat = Astat::from_u32(v),
+                0x8 => self.stky = v,
+                0xE => self.ustat[2] = v,
+                0xF => self.ustat[3] = v,
+                _ => {}
+            },
+            _ => return Err(format!("write of register 0x{u:02x}")),
+        }
+        Ok(())
+    }
+
+    /// Register-to-register transfer: data registers move all 40 bits.
+    fn transfer(&mut self, dst: u32, src: u32) -> Result<(), String> {
+        if (dst >> 4) & 0xF == 0 && (src >> 4) & 0xF == 0 {
+            let v = self.r40(src);
+            self.set_r40(dst, v);
+            self.producers[(dst & 15) as usize] = self.producers[(src & 15) as usize];
+            return Ok(());
+        }
+        let v = self.ureg(src)?;
+        self.set_ureg(dst, v)
+    }
+
+    // ------------------------------------------------------------------
+    // Conditions
+    // ------------------------------------------------------------------
+
+    fn alu_lt(&self) -> bool {
+        let a = &self.astat;
+        if a.af {
+            a.an && !a.az
+        } else {
+            a.an ^ (a.av && self.mode1 & MODE1_ALUSAT != 0)
+        }
+    }
+
+    fn cond(&self, c: u8) -> Result<bool, String> {
+        let a = &self.astat;
+        let base = |c: u8| -> Result<bool, String> {
+            Ok(match c {
+                0 => a.az,
+                1 => self.alu_lt(),
+                2 => self.alu_lt() || a.az,
+                3 => a.ac,
+                4 => a.av,
+                5 => a.mv,
+                6 => a.mn,
+                7 => a.sv,
+                8 => a.sz,
+                9..=12 => false,
+                13 => a.btf,
+                14 => false,
+                _ => return Err(format!("condition code {c}")),
+            })
+        };
+        Ok(match c {
+            15 => self.curlcntr.last().is_none_or(|&c| c != 1),
+            31 => true,
+            0..=14 => base(c)?,
+            16..=30 => !base(c - 16)?,
+            _ => return Err(format!("condition code {c}")),
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // DAG addressing
+    // ------------------------------------------------------------------
+
+    fn scale_for(&self, a: u32) -> i64 {
+        if is_byte_space(a) {
+            4
+        } else {
+            1
+        }
+    }
+
+    /// Circular wrap of `next` into [B, B + len) when L is non-zero.
+    fn wrap(&self, n: usize, next: i64, len: i64) -> u32 {
+        if len == 0 {
+            return next as u32;
+        }
+        let base = self.b[n] as i64;
+        if next >= base + len {
+            (next - len) as u32
+        } else if next < base {
+            (next + len) as u32
+        } else {
+            next as u32
+        }
+    }
+
+    /// Post-modify: the address is I; I moves by the scaled modifier and
+    /// wraps if L is set.
+    fn post_modify(&mut self, n: usize, modv: i32) -> u32 {
+        let addr = self.i[n];
+        let s = self.scale_for(addr);
+        let len = if self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7 {
+            self.l[n] as i64 * s
+        } else {
+            0
+        };
+        let next = addr as i64 + modv as i64 * s;
+        self.i[n] = self.wrap(n, next, len);
+        addr
+    }
+
+    /// Pre-modify: I plus the scaled modifier, I unchanged.
+    fn pre_modify(&self, n: usize, modv: i32) -> u32 {
+        let addr = self.i[n];
+        (addr as i64 + modv as i64 * self.scale_for(addr)) as u32
+    }
+
+    /// MODIFY(I, v): unscaled unless the (NW)/(SW) form asks, and
+    /// circular whatever CBUFEN says.
+    /// `Idst = MODIFY(In, v)`: circular per In's B and L.
+    fn modify(&mut self, n: usize, dst: usize, v: i32, width: MemWidth) {
+        let addr = self.i[n];
+        let s = match width {
+            MemWidth::Normal => 1,
+            MemWidth::Nw => self.scale_for(addr),
+            MemWidth::Sw => {
+                if is_byte_space(addr) {
+                    2
+                } else {
+                    1
+                }
+            }
+        };
+        let len = self.l[n] as i64 * s;
+        self.i[dst] = self.wrap(n, addr as i64 + v as i64 * s, len);
+    }
+
+    fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
+        let w = self.read32(addr)?;
+        if lw {
+            let w2 = self.read32(addr + if is_byte_space(addr) { 4 } else { 1 })?;
+            if (ureg >> 4) & 0xF != 0 {
+                return Err("(LW) load into a non-data register".into());
+            }
+            self.set_ureg(ureg & !1, w)?;
+            return self.set_ureg(ureg | 1, w2);
+        }
+        self.set_ureg(ureg, w)
+    }
+
+    fn store_value(&self, ureg: u32) -> Result<u32, String> {
+        self.ureg(ureg)
+    }
+
+    // ------------------------------------------------------------------
+    // Compute
+    // ------------------------------------------------------------------
+
+    fn rnd_bits(&self) -> u32 {
+        if self.mode1 & MODE1_RND32 != 0 {
+            23
+        } else {
+            31
+        }
+    }
+
+    fn trunc_mode(&self) -> bool {
+        self.mode1 & MODE1_TRUNCATE != 0
+    }
+
+    fn set_fixed(&mut self, rn: u32, v: u32, ac: bool, av: bool) {
+        self.set_rf(rn, v);
+        self.astat.az = v == 0;
+        self.astat.an = v >> 31 != 0;
+        self.astat.ac = ac;
+        self.astat.av = av;
+        self.astat.ai = false;
+        self.astat.as_ = false;
+        self.astat.af = false;
+        self.producers[(rn & 15) as usize] = Producer {
+            at: self.instret,
+            fp_compute: false,
+        };
+    }
+
+    fn add_flags(x: u32, y: u32, cin: u32) -> (u32, bool, bool) {
+        let wide = x as u64 + y as u64 + cin as u64;
+        let r = wide as u32;
+        let c = wide >> 32 != 0;
+        let v = ((x ^ r) & (y ^ r)) >> 31 != 0;
+        (r, c, v)
+    }
+
+    fn alu(&mut self, op: &AluOp) -> Result<(), String> {
+        use AluOp::*;
+        let ci = self.astat.ac as u32;
+        match *op {
+            Add { rn, rx, ry } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), self.rf(ry), 0);
+                self.set_fixed(rn, r, c, v);
+            }
+            Sub { rn, rx, ry } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), !self.rf(ry), 1);
+                self.set_fixed(rn, r, c, v);
+            }
+            AddCi { rn, rx, ry } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), self.rf(ry), ci);
+                self.set_fixed(rn, r, c, v);
+            }
+            SubCi { rn, rx, ry } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), !self.rf(ry), ci);
+                self.set_fixed(rn, r, c, v);
+            }
+            Avg { rn, rx, ry } => {
+                let s = self.rf(rx) as i32 as i64 + self.rf(ry) as i32 as i64;
+                let (_, c, _) = Self::add_flags(self.rf(rx), self.rf(ry), 0);
+                self.set_fixed(rn, (s >> 1) as u32, c, false);
+            }
+            Comp { rx, ry } | CompU { rx, ry } => {
+                let (x, y) = (self.rf(rx), self.rf(ry));
+                let lt = if matches!(op, Comp { .. }) {
+                    (x as i32) < (y as i32)
+                } else {
+                    x < y
+                };
+                self.compare_flags(x == y, lt, false);
+            }
+            Pass { rn, rx } => {
+                let v = self.rf(rx);
+                self.set_fixed(rn, v, false, false);
+            }
+            Neg { rn, rx } => {
+                let (r, c, v) = Self::add_flags(0, !self.rf(rx), 1);
+                self.set_fixed(rn, r, c, v);
+            }
+            PassCi { rn, rx } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), 0, ci);
+                self.set_fixed(rn, r, c, v);
+            }
+            PassCiMinus1 { rn, rx } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), 0xFFFF_FFFF, ci);
+                self.set_fixed(rn, r, c, v);
+            }
+            Inc { rn, rx } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), 1, 0);
+                self.set_fixed(rn, r, c, v);
+            }
+            Dec { rn, rx } => {
+                let (r, c, v) = Self::add_flags(self.rf(rx), 0xFFFF_FFFF, 0);
+                self.set_fixed(rn, r, c, v);
+            }
+            Abs { rn, rx } => {
+                let x = self.rf(rx);
+                let neg = (x as i32) < 0;
+                let r = (x as i32).wrapping_abs() as u32;
+                self.set_fixed(rn, r, false, x == 0x8000_0000);
+                self.astat.as_ = neg;
+            }
+            And { rn, rx, ry } => {
+                let v = self.rf(rx) & self.rf(ry);
+                self.set_fixed(rn, v, false, false);
+            }
+            Or { rn, rx, ry } => {
+                let v = self.rf(rx) | self.rf(ry);
+                self.set_fixed(rn, v, false, false);
+            }
+            Xor { rn, rx, ry } => {
+                let v = self.rf(rx) ^ self.rf(ry);
+                self.set_fixed(rn, v, false, false);
+            }
+            Not { rn, rx } => {
+                let v = !self.rf(rx);
+                self.set_fixed(rn, v, false, false);
+            }
+            Min { rn, rx, ry } => {
+                let v = (self.rf(rx) as i32).min(self.rf(ry) as i32) as u32;
+                self.set_fixed(rn, v, false, false);
+            }
+            Max { rn, rx, ry } => {
+                let v = (self.rf(rx) as i32).max(self.rf(ry) as i32) as u32;
+                self.set_fixed(rn, v, false, false);
+            }
+            Clip { rn, rx, ry } => {
+                let x = self.rf(rx) as i32 as i64;
+                let lim = (self.rf(ry) as i32 as i64).abs();
+                let v = x.clamp(-lim, lim) as i32 as u32;
+                self.set_fixed(rn, v, false, false);
+            }
+        }
+        Ok(())
+    }
+
+    fn compare_flags(&mut self, eq: bool, lt: bool, af: bool) {
+        self.astat.az = eq;
+        self.astat.an = lt;
+        self.astat.ac = false;
+        self.astat.av = false;
+        self.astat.as_ = false;
+        self.astat.af = af;
+        let gt = !eq && !lt;
+        self.astat.cacc = (self.astat.cacc >> 1) | ((gt as u8) << 7);
+    }
+
+    /// Write a float ALU result: round, flag, place.
+    fn set_float(&mut self, rn: u32, x: f64, ai: bool, frac_bits: u32) {
+        let (r, fl) = if ai {
+            (fp::NAN40, fp::RoundFlags::default())
+        } else {
+            fp::from_f64(x, frac_bits, self.trunc_mode())
+        };
+        self.set_r40(rn, r);
+        self.astat.az = fl.zero || (!ai && r & 0x7F_FFFF_FFFF == 0);
+        self.astat.an = !ai && r >> 39 != 0;
+        self.astat.av = fl.overflow;
+        self.astat.ai = ai;
+        self.astat.ac = false;
+        self.astat.as_ = false;
+        self.astat.af = true;
+        self.producers[(rn & 15) as usize] = Producer {
+            at: self.instret,
+            fp_compute: true,
+        };
+    }
+
+    fn falu(&mut self, op: &FaluOp) -> Result<(), String> {
+        use FaluOp::*;
+        let fx = |m: &Self, r: u32| fp::to_f64(m.r40(r));
+        let nan = |m: &Self, r: u32| fp::is_nan(m.r40(r));
+        let nb = self.rnd_bits();
+        match *op {
+            Add { rn, rx, ry } | Sub { rn, rx, ry } | Avg { rn, rx, ry } | AbsAdd { rn, rx, ry }
+            | AbsSub { rn, rx, ry } => {
+                let (x, y) = (fx(self, rx), fx(self, ry));
+                let sub = matches!(op, Sub { .. } | AbsSub { .. });
+                let mut v = if sub { x - y } else { x + y };
+                if matches!(op, Avg { .. }) {
+                    v /= 2.0;
+                }
+                if matches!(op, AbsAdd { .. } | AbsSub { .. }) {
+                    v = v.abs();
+                }
+                let ai = nan(self, rx) || nan(self, ry) || v.is_nan();
+                self.set_float(rn, v, ai, nb);
+            }
+            Comp { rx, ry } => {
+                let (x, y) = (fx(self, rx), fx(self, ry));
+                let ai = nan(self, rx) || nan(self, ry);
+                self.compare_flags(!ai && x == y, !ai && x < y, true);
+                self.astat.ai = ai;
+            }
+            Pass { rn, rx } | Neg { rn, rx } | Abs { rn, rx } | Rnd { rn, rx } => {
+                let x = fx(self, rx);
+                let v = match op {
+                    Neg { .. } => -x,
+                    Abs { .. } => x.abs(),
+                    _ => x,
+                };
+                let bits = if matches!(op, Rnd { .. }) { 23 } else { 31 };
+                let ai = nan(self, rx);
+                self.set_float(rn, v, ai, bits);
+                if matches!(op, Abs { .. }) {
+                    self.astat.as_ = x.is_sign_negative();
+                }
+            }
+            Scalb { rn, rx, ry } => {
+                let x = fx(self, rx);
+                let k = self.rf(ry) as i32;
+                let ai = nan(self, rx);
+                self.set_float(rn, x * 2f64.powi(k.clamp(-400, 400)), ai, 31);
+            }
+            Mant { rn, rx } => {
+                let r = self.r40(rx);
+                let exp = (r >> 31) & 0xFF;
+                let v = if exp == 0 {
+                    0
+                } else if exp == 0xFF {
+                    0xFFFF_FFFF
+                } else {
+                    (1u32 << 31) | ((r & 0x7FFF_FFFF) as u32)
+                };
+                self.set_fixed(rn, v, false, exp == 0xFF);
+                self.astat.as_ = r >> 39 != 0;
+                self.astat.an = false;
+            }
+            Logb { rn, rx } => {
+                let r = self.r40(rx);
+                let exp = ((r >> 31) & 0xFF) as i32;
+                if exp == 0 || exp == 0xFF {
+                    let inf = if exp == 0 { 0xFF80_0000u32 } else { 0x7F80_0000 };
+                    self.set_rf(rn, inf);
+                    self.astat.av = true;
+                    self.astat.af = true;
+                } else {
+                    self.set_fixed(rn, (exp - 127) as u32, false, false);
+                }
+            }
+            Recips { rn, rx } | Rsqrts { rn, rx } => {
+                let x = fx(self, rx);
+                let recip = matches!(op, Recips { .. });
+                let seed = if recip { seed_recip(x) } else { seed_rsqrt(x) };
+                let ai = nan(self, rx) || (!recip && x < 0.0);
+                self.set_float(rn, seed, ai, 31);
+                if x == 0.0 {
+                    self.astat.av = true;
+                }
+            }
+            Fix { rn, rx } | Trunc { rn, rx } | FixBy { rn, rx, .. } | TruncBy { rn, rx, .. } => {
+                let scale = match op {
+                    FixBy { ry, .. } | TruncBy { ry, .. } => self.rf(*ry) as i32,
+                    _ => 0,
+                };
+                let x = fx(self, rx) * 2f64.powi(scale.clamp(-400, 400));
+                let trunc = matches!(op, Trunc { .. } | TruncBy { .. });
+                let v = if trunc {
+                    x.trunc()
+                } else if self.trunc_mode() {
+                    x.floor()
+                } else {
+                    let f = x.floor();
+                    let d = x - f;
+                    if d > 0.5 || (d == 0.5 && (f as i64) & 1 == 1) {
+                        f + 1.0
+                    } else {
+                        f
+                    }
+                };
+                let ai = nan(self, rx) || x.is_infinite() || !(-2147483648.0..2147483648.0).contains(&v);
+                if ai {
+                    self.set_rf(rn, 0xFFFF_FFFF);
+                    self.astat.ai = true;
+                    self.astat.af = true;
+                } else {
+                    self.set_fixed(rn, v as i64 as u32, false, false);
+                    self.astat.af = true;
+                }
+            }
+            Float { rn, rx } | FloatBy { rn, rx, .. } => {
+                let scale = match op {
+                    FloatBy { ry, .. } => self.rf(*ry) as i32,
+                    _ => 0,
+                };
+                let x = self.rf(rx) as i32 as f64 * 2f64.powi(scale.clamp(-400, 400));
+                // The PRM says FLOAT rounds to a 40-bit boundary.  The
+                // part does not: measured 2026-09-11 (xtest known_bugs,
+                // int_to_float_rounding), `(float)2147483647` comes back
+                // 0x4EFFFFFF and an `RND` after it changes nothing, so
+                // the value is already truncated to 32 bits.
+                let (r, fl) = fp::from_f64(x, 23, true);
+                self.set_r40(rn, r);
+                self.astat.az = fl.zero;
+                self.astat.an = r >> 39 != 0;
+                self.astat.av = false;
+                self.astat.ai = false;
+                self.astat.ac = false;
+                self.astat.as_ = false;
+                self.astat.af = true;
+                self.producers[(rn & 15) as usize] = Producer {
+                    at: self.instret,
+                    fp_compute: true,
+                };
+            }
+            Copysign { rn, rx, ry } => {
+                let x = fx(self, rx).abs();
+                let neg = self.r40(ry) >> 39 != 0;
+                let ai = nan(self, rx) || nan(self, ry);
+                self.set_float(rn, if neg { -x } else { x }, ai, 31);
+            }
+            Min { rn, rx, ry } | Max { rn, rx, ry } => {
+                let (x, y) = (fx(self, rx), fx(self, ry));
+                let v = if matches!(op, Min { .. }) { x.min(y) } else { x.max(y) };
+                let ai = nan(self, rx) || nan(self, ry);
+                self.set_float(rn, v, ai, 31);
+            }
+            Clip { rn, rx, ry } => {
+                let (x, y) = (fx(self, rx), fx(self, ry).abs());
+                let v = x.clamp(-y, y);
+                let ai = nan(self, rx) || nan(self, ry);
+                self.set_float(rn, v, ai, 31);
+            }
+        }
+        Ok(())
+    }
+
+    fn mul_flags(&mut self, neg: bool, over: bool) {
+        self.astat.mn = neg;
+        self.astat.mv = over;
+        self.astat.mu = false;
+        self.astat.mi = false;
+    }
+
+    fn mr_to_reg(&mut self, rn: u32, mr: i128, frac: bool) {
+        let v = if frac { (mr >> 32) as u32 } else { mr as u32 };
+        self.set_rf(rn, v);
+        self.producers[(rn & 15) as usize] = Producer {
+            at: self.instret,
+            fp_compute: false,
+        };
+    }
+
+    fn mul(&mut self, op: &MulOp) -> Result<(), String> {
+        use MulOp::*;
+        let s = |m: &Self, r: u32| m.rf(r) as i32 as i128;
+        let u = |m: &Self, r: u32| m.rf(r) as i128;
+        let wrap80 = |v: i128| (v << 48) >> 48;
+        match *op {
+            FMul { rn, rx, ry } => {
+                let x = fp::to_f64(self.r40(rx));
+                let y = fp::to_f64(self.r40(ry));
+                let ai = fp::is_nan(self.r40(rx)) || fp::is_nan(self.r40(ry));
+                let v = x * y;
+                let (r, fl) = if ai || v.is_nan() {
+                    (fp::NAN40, fp::RoundFlags::default())
+                } else {
+                    fp::from_f64(v, self.rnd_bits(), self.trunc_mode())
+                };
+                self.set_r40(rn, r);
+                self.astat.mn = r >> 39 != 0 && !ai;
+                self.astat.mv = fl.overflow;
+                self.astat.mu = fl.zero && v != 0.0;
+                self.astat.mi = ai || v.is_nan();
+                self.producers[(rn & 15) as usize] = Producer {
+                    at: self.instret,
+                    fp_compute: true,
+                };
+            }
+            MulSsi { rn, rx, ry } => {
+                let p = s(self, rx) * s(self, ry);
+                self.mr_to_reg(rn, p, false);
+                self.mul_flags(p < 0, p != (p as i32 as i128));
+            }
+            MulSsf { rn, rx, ry } => {
+                let p = (s(self, rx) * s(self, ry)) << 1;
+                self.mr_to_reg(rn, p, true);
+                self.mul_flags(p < 0, false);
+            }
+            MacSsf { rn, rx, ry } => {
+                let p = wrap80(self.mrf + ((s(self, rx) * s(self, ry)) << 1));
+                self.mr_to_reg(rn, p, true);
+                self.mul_flags(p < 0, false);
+            }
+            MrfMulSsf { rx, ry } => self.mrf = (s(self, rx) * s(self, ry)) << 1,
+            MrbMulSsf { rx, ry } => self.mrb = (s(self, rx) * s(self, ry)) << 1,
+            MrfMulSsi { rx, ry } => self.mrf = s(self, rx) * s(self, ry),
+            MrfMacSsf { rx, ry } => self.mrf = wrap80(self.mrf + ((s(self, rx) * s(self, ry)) << 1)),
+            MrbMacSsf { rx, ry } => self.mrb = wrap80(self.mrb + ((s(self, rx) * s(self, ry)) << 1)),
+            MrfMsubSsf { rx, ry } => self.mrf = wrap80(self.mrf - ((s(self, rx) * s(self, ry)) << 1)),
+            MrbMsubSsf { rx, ry } => self.mrb = wrap80(self.mrb - ((s(self, rx) * s(self, ry)) << 1)),
+            MrfMulUuf { rx, ry } => self.mrf = (u(self, rx) * u(self, ry)) << 1,
+            MrfMulUui { rx, ry } => self.mrf = u(self, rx) * u(self, ry),
+            ClrMrf => self.mrf = 0,
+            ClrMrb => self.mrb = 0,
+            ReadMr0f { rn } => self.mr_to_reg(rn, self.mrf & 0xFFFF_FFFF, false),
+            ReadMr1f { rn } => self.mr_to_reg(rn, (self.mrf >> 32) & 0xFFFF_FFFF, false),
+            ReadMr2f { rn } => self.mr_to_reg(rn, (self.mrf >> 64) & 0xFFFF, false),
+            ReadMr0b { rn } => self.mr_to_reg(rn, self.mrb & 0xFFFF_FFFF, false),
+            ReadMr1b { rn } => self.mr_to_reg(rn, (self.mrb >> 32) & 0xFFFF_FFFF, false),
+            ReadMr2b { rn } => self.mr_to_reg(rn, (self.mrb >> 64) & 0xFFFF, false),
+            WriteMr0f { rn } => {
+                self.mrf = (self.mrf & !0xFFFF_FFFF) | self.rf(rn) as i128;
+            }
+            WriteMr1f { rn } => {
+                self.mrf = (self.mrf & !(0xFFFF_FFFFi128 << 32)) | ((self.rf(rn) as i128) << 32);
+            }
+            WriteMr2f { rn } => {
+                self.mrf = wrap80((self.mrf & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
+            }
+            WriteMr0b { rn } => {
+                self.mrb = (self.mrb & !0xFFFF_FFFF) | self.rf(rn) as i128;
+            }
+            WriteMr1b { rn } => {
+                self.mrb = (self.mrb & !(0xFFFF_FFFFi128 << 32)) | ((self.rf(rn) as i128) << 32);
+            }
+            WriteMr2b { rn } => {
+                self.mrb = wrap80((self.mrb & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
+            }
+            SatMrf { .. } | SatMrb { .. } | SatMrfDest | SatMrbDest | RndMrf | RndMrb
+            | RndMrfReg { .. } | RndMrbReg { .. } => {
+                return Err(format!("multiplier op {op:?} is not modelled"));
+            }
+        }
+        Ok(())
+    }
+
+    fn set_shift(&mut self, rn: u32, v: u32, sv: bool) {
+        self.set_rf(rn, v);
+        self.astat.sz = v == 0;
+        self.astat.sv = sv;
+        self.astat.ss = false;
+        self.producers[(rn & 15) as usize] = Producer {
+            at: self.instret,
+            fp_compute: false,
+        };
+    }
+
+    fn lshift(x: u32, n: i32) -> (u32, bool) {
+        if n >= 32 || n <= -32 {
+            (0, x != 0 && n > 0)
+        } else if n >= 0 {
+            let v = x << n;
+            (v, (x as u64) << n >> 32 != 0)
+        } else {
+            (x >> (-n), false)
+        }
+    }
+
+    fn ashift(x: u32, n: i32) -> (u32, bool) {
+        if n >= 32 {
+            (0, x != 0)
+        } else if n <= -32 {
+            (((x as i32) >> 31) as u32, false)
+        } else if n >= 0 {
+            let v = x << n;
+            (v, ((v as i32) >> n) as u32 != x)
+        } else {
+            (((x as i32) >> (-n)) as u32, false)
+        }
+    }
+
+    fn fext(x: u32, pos: u32, len: u32, se: bool) -> u32 {
+        if len == 0 || pos >= 32 {
+            return 0;
+        }
+        let v = (x as u64) >> pos;
+        let len = len.min(32);
+        let mask = if len >= 32 { u32::MAX as u64 } else { (1u64 << len) - 1 };
+        let f = (v & mask) as u32;
+        if se && len < 32 && pos + len <= 32 && (f >> (len - 1)) & 1 == 1 {
+            f | !(mask as u32)
+        } else {
+            f
+        }
+    }
+
+    fn fdep(x: u32, pos: u32, len: u32, se: bool) -> u32 {
+        if len == 0 || pos >= 32 {
+            return 0;
+        }
+        let len = len.min(32);
+        let mask = if len >= 32 { u32::MAX as u64 } else { (1u64 << len) - 1 };
+        let mut field = (x as u64) & mask;
+        if se && len < 32 && (field >> (len - 1)) & 1 == 1 {
+            field |= !mask & 0xFFFF_FFFF;
+        }
+        ((field << pos) & 0xFFFF_FFFF) as u32
+    }
+
+    fn shift(&mut self, op: &ShiftOp) -> Result<(), String> {
+        use ShiftOp::*;
+        let field = |v: u32| ((v & 0x3F), ((v >> 6) & 0x3F));
+        match *op {
+            Lshift { rn, rx, ry } => {
+                let (v, sv) = Self::lshift(self.rf(rx), self.rf(ry) as i32);
+                self.set_shift(rn, v, sv);
+            }
+            OrLshift { rn, rx, ry } => {
+                let (v, sv) = Self::lshift(self.rf(rx), self.rf(ry) as i32);
+                let v = v | self.rf(rn);
+                self.set_shift(rn, v, sv);
+            }
+            Ashift { rn, rx, ry } => {
+                let (v, sv) = Self::ashift(self.rf(rx), self.rf(ry) as i32);
+                self.set_shift(rn, v, sv);
+            }
+            OrAshift { rn, rx, ry } => {
+                let (v, sv) = Self::ashift(self.rf(rx), self.rf(ry) as i32);
+                let v = v | self.rf(rn);
+                self.set_shift(rn, v, sv);
+            }
+            Rot { rn, rx, ry } => {
+                let n = (self.rf(ry) as i32).rem_euclid(32) as u32;
+                let v = self.rf(rx).rotate_left(n);
+                self.set_shift(rn, v, false);
+            }
+            Btst { rx, ry } => {
+                let n = self.rf(ry);
+                let bit = n < 32 && (self.rf(rx) >> n) & 1 == 1;
+                self.astat.sz = !bit;
+                self.astat.sv = false;
+            }
+            Bclr { rn, rx, ry } | Bset { rn, rx, ry } | Btgl { rn, rx, ry } => {
+                let n = self.rf(ry);
+                let x = self.rf(rx);
+                let bit = if n < 32 { 1u32 << n } else { 0 };
+                let v = match op {
+                    Bclr { .. } => x & !bit,
+                    Bset { .. } => x | bit,
+                    _ => x ^ bit,
+                };
+                self.set_shift(rn, v, false);
+            }
+            Fext { rn, rx, ry } | FextSe { rn, rx, ry } => {
+                let (pos, len) = field(self.rf(ry));
+                let v = Self::fext(self.rf(rx), pos, len, matches!(op, FextSe { .. }));
+                self.set_shift(rn, v, false);
+            }
+            Fdep { rn, rx, ry } | FdepSe { rn, rx, ry } => {
+                let (pos, len) = field(self.rf(ry));
+                let v = Self::fdep(self.rf(rx), pos, len, matches!(op, FdepSe { .. }));
+                self.set_shift(rn, v, false);
+            }
+            OrFdep { rn, rx, ry } => {
+                let (pos, len) = field(self.rf(ry));
+                let v = Self::fdep(self.rf(rx), pos, len, false) | self.rf(rn);
+                self.set_shift(rn, v, false);
+            }
+            Leftz { rn, rx } => {
+                let v = self.rf(rx).leading_zeros();
+                self.set_shift(rn, v, false);
+            }
+            Lefto { rn, rx } => {
+                let v = self.rf(rx).leading_ones();
+                self.set_shift(rn, v, false);
+            }
+            Exp { .. } | ExpEx { .. } | Fpack { .. } | Funpack { .. } => {
+                return Err(format!("shifter op {op:?} is not modelled"));
+            }
+        }
+        Ok(())
+    }
+
+    /// A fractional product rounded into a register: bits 63:32 of the
+    /// accumulator, rounded to nearest at bit 32 ((SSFR)).
+    fn ssfr_result(&mut self, rn: u32, mr: i128) {
+        let v = ((mr + (1i128 << 31)) >> 32) as u32;
+        self.set_rf(rn, v);
+        self.mul_flags(mr < 0, false);
+        self.producers[(rn & 15) as usize] = Producer {
+            at: self.instret,
+            fp_compute: false,
+        };
+    }
+
+    fn multi(&mut self, op: &MultiOp) -> Result<(), String> {
+        // Every half reads its operands before any half writes, so each
+        // runs against the registers as they were and only its results
+        // are kept.  The ALU and the multiplier set disjoint flags.
+        let saved = self.r;
+        let wrap80 = |v: i128| (v << 48) >> 48;
+        let frac = |m: &Self, x: u32, y: u32| (m.rf(x) as i32 as i128 * m.rf(y) as i32 as i128) << 1;
+        match *op {
+            MultiOp::MulAlu {
+                fp: is_fp,
+                mul_sel,
+                alu_sel,
+                rm,
+                ra,
+                rxm,
+                rym,
+                rxa,
+                rya,
+            } => {
+                let (rym, rxa, rya) = (rym + 4, rxa + 8, rya + 12);
+                if is_fp {
+                    self.mul(&MulOp::FMul { rn: rm, rx: rxm, ry: rym })?;
+                } else {
+                    let p = frac(self, rxm, rym);
+                    match mul_sel {
+                        0 => self.ssfr_result(rm, p),
+                        1 => self.mrf = wrap80(self.mrf + p),
+                        2 => self.ssfr_result(rm, wrap80(self.mrf + p)),
+                        3 => self.mrf = wrap80(self.mrf - p),
+                        4 => self.ssfr_result(rm, wrap80(self.mrf - p)),
+                        _ => return Err(format!("multifunction multiply {mul_sel}")),
+                    }
+                }
+                let m_out = self.r[(rm & 15) as usize];
+                let writes_rm = is_fp || matches!(mul_sel, 0 | 2 | 4);
+                self.r = saved;
+                if is_fp {
+                    let f = match alu_sel {
+                        0 => FaluOp::Add { rn: ra, rx: rxa, ry: rya },
+                        1 => FaluOp::Sub { rn: ra, rx: rxa, ry: rya },
+                        2 => FaluOp::FloatBy { rn: ra, rx: rxa, ry: rya },
+                        3 => FaluOp::FixBy { rn: ra, rx: rxa, ry: rya },
+                        4 => FaluOp::Avg { rn: ra, rx: rxa, ry: rya },
+                        5 => FaluOp::Abs { rn: ra, rx: rxa },
+                        6 => FaluOp::Max { rn: ra, rx: rxa, ry: rya },
+                        _ => FaluOp::Min { rn: ra, rx: rxa, ry: rya },
+                    };
+                    self.falu(&f)?;
+                } else {
+                    let a = match alu_sel {
+                        0 => AluOp::Add { rn: ra, rx: rxa, ry: rya },
+                        1 => AluOp::Sub { rn: ra, rx: rxa, ry: rya },
+                        2 => AluOp::Avg { rn: ra, rx: rxa, ry: rya },
+                        _ => return Err("multifunction ALU op".into()),
+                    };
+                    self.alu(&a)?;
+                }
+                if writes_rm {
+                    self.r[(rm & 15) as usize] = m_out;
+                }
+            }
+            MultiOp::MulDualAddSub {
+                fp: is_fp,
+                rm,
+                ra,
+                rs,
+                rxm,
+                rym,
+                rxa,
+                rya,
+            } => {
+                let (rym, rxa, rya) = (rym + 4, rxa + 8, rya + 12);
+                if is_fp {
+                    self.mul(&MulOp::FMul { rn: rm, rx: rxm, ry: rym })?;
+                } else {
+                    let p = frac(self, rxm, rym);
+                    self.ssfr_result(rm, p);
+                }
+                let m_out = self.r[(rm & 15) as usize];
+                self.r = saved;
+                self.dual_add_sub(is_fp, ra, rs, rxa, rya)?;
+                self.r[(rm & 15) as usize] = m_out;
+            }
+            MultiOp::DualAddSub { fp: is_fp, ra, rs, rx, ry } => {
+                self.dual_add_sub(is_fp, ra, rs, rx, ry)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `Ra = Rx + Ry, Rs = Rx - Ry` against the registers as they were.
+    fn dual_add_sub(&mut self, fp: bool, ra: u32, rs: u32, rx: u32, ry: u32) -> Result<(), String> {
+        let saved = self.r;
+        if fp {
+            self.falu(&FaluOp::Sub { rn: rs, rx, ry })?;
+        } else {
+            self.alu(&AluOp::Sub { rn: rs, rx, ry })?;
+        }
+        let s_out = self.r[(rs & 15) as usize];
+        self.r = saved;
+        if fp {
+            self.falu(&FaluOp::Add { rn: ra, rx, ry })?;
+        } else {
+            self.alu(&AluOp::Add { rn: ra, rx, ry })?;
+        }
+        self.r[(rs & 15) as usize] = s_out;
+        Ok(())
+    }
+
+    /// The registers a compute reads, for the forwarding-stall model.
+    fn compute_reads(op: &ComputeOp) -> Vec<u32> {
+        let mut v = Vec::new();
+        match op {
+            ComputeOp::Alu(a) => {
+                use AluOp::*;
+                match *a {
+                    Add { rx, ry, .. } | Sub { rx, ry, .. } | AddCi { rx, ry, .. }
+                    | SubCi { rx, ry, .. } | Avg { rx, ry, .. } | Comp { rx, ry }
+                    | CompU { rx, ry } | And { rx, ry, .. } | Or { rx, ry, .. }
+                    | Xor { rx, ry, .. } | Min { rx, ry, .. } | Max { rx, ry, .. }
+                    | Clip { rx, ry, .. } => v.extend([rx, ry]),
+                    Pass { rx, .. } | Neg { rx, .. } | PassCi { rx, .. }
+                    | PassCiMinus1 { rx, .. } | Inc { rx, .. } | Dec { rx, .. }
+                    | Abs { rx, .. } | Not { rx, .. } => v.push(rx),
+                }
+            }
+            ComputeOp::Falu(f) => {
+                use FaluOp::*;
+                match *f {
+                    Add { rx, ry, .. } | Sub { rx, ry, .. } | Avg { rx, ry, .. }
+                    | Comp { rx, ry } | AbsAdd { rx, ry, .. } | AbsSub { rx, ry, .. }
+                    | Scalb { rx, ry, .. } | FixBy { rx, ry, .. } | FloatBy { rx, ry, .. }
+                    | TruncBy { rx, ry, .. } | Copysign { rx, ry, .. } | Min { rx, ry, .. }
+                    | Max { rx, ry, .. } | Clip { rx, ry, .. } => v.extend([rx, ry]),
+                    Pass { rx, .. } | Neg { rx, .. } | Rnd { rx, .. } | Mant { rx, .. }
+                    | Abs { rx, .. } | Logb { rx, .. } | Recips { rx, .. }
+                    | Rsqrts { rx, .. } | Fix { rx, .. } | Float { rx, .. }
+                    | Trunc { rx, .. } => v.push(rx),
+                }
+            }
+            ComputeOp::Mul(m) => {
+                if let MulOp::FMul { rx, ry, .. }
+                | MulOp::MulSsi { rx, ry, .. }
+                | MulOp::MulSsf { rx, ry, .. }
+                | MulOp::MacSsf { rx, ry, .. } = *m
+                {
+                    v.extend([rx, ry]);
+                }
+            }
+            ComputeOp::Shift(_) => {}
+            ComputeOp::Multi(MultiOp::MulAlu { rxm, rym, rxa, rya, .. })
+            | ComputeOp::Multi(MultiOp::MulDualAddSub { rxm, rym, rxa, rya, .. }) => {
+                v.extend([*rxm, *rym + 4, *rxa + 8, *rya + 12]);
+            }
+            ComputeOp::Multi(MultiOp::DualAddSub { rx, ry, .. }) => v.extend([*rx, *ry]),
+        }
+        v
+    }
+
+    fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
+        // Programming Reference table 4-36: a float ALU or multiplier
+        // result feeding the next compute costs one cycle.
+        for r in Self::compute_reads(op) {
+            let p = self.producers[(r & 15) as usize];
+            if p.fp_compute && p.at + 1 == self.instret {
+                self.cycles += 1;
+                break;
+            }
+        }
+        match op {
+            ComputeOp::Alu(a) => self.alu(a),
+            ComputeOp::Falu(f) => self.falu(f),
+            ComputeOp::Mul(m) => self.mul(m),
+            ComputeOp::Shift(s) => self.shift(s),
+            ComputeOp::Multi(m) => self.multi(m),
+        }
+    }
+
+    fn imm_shift(
+        &mut self,
+        shift_type: u8,
+        sub_op: u8,
+        imm: u8,
+        rn: u32,
+        rx: u32,
+        data_hi: u8,
+    ) -> Result<(), String> {
+        let x = self.rf(rx);
+        match shift_type {
+            0 | 2 => {
+                let n = imm as i8 as i32;
+                let (v, sv) = if shift_type == 0 {
+                    Self::lshift(x, n)
+                } else {
+                    Self::ashift(x, n)
+                };
+                let v = if sub_op & 0x8 != 0 { v | self.rf(rn) } else { v };
+                self.set_shift(rn, v, sv);
+            }
+            1 => {
+                let pos = (imm & 0x3F) as u32;
+                let len = ((imm >> 6) as u32) | ((data_hi as u32 & 0xF) << 2);
+                let v = match sub_op {
+                    0x0 => Self::fext(x, pos, len, false),
+                    0x1 => Self::fdep(x, pos, len, false),
+                    0x2 => Self::fext(x, pos, len, true),
+                    0x3 => Self::fdep(x, pos, len, true),
+                    0x9 => Self::fdep(x, pos, len, false) | self.rf(rn),
+                    0xB => Self::fdep(x, pos, len, true) | self.rf(rn),
+                    _ => return Err(format!("immediate field op {sub_op:#x}")),
+                };
+                self.set_shift(rn, v, false);
+            }
+            3 => {
+                let n = imm as u32;
+                let bit = if n < 32 { 1u32 << n } else { 0 };
+                match sub_op {
+                    0 => self.set_shift(rn, x | bit, false),
+                    1 => self.set_shift(rn, x & !bit, false),
+                    2 => self.set_shift(rn, x ^ bit, false),
+                    3 => {
+                        self.astat.sz = x & bit == 0;
+                        self.astat.sv = false;
+                    }
+                    _ => return Err(format!("immediate bit op {sub_op:#x}")),
+                }
+            }
+            _ => return Err(format!("immediate shift type {shift_type}")),
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Execution
+    // ------------------------------------------------------------------
+
+    fn stop(msg: impl Into<String>) -> Stop {
+        Stop::Fault(msg.into())
+    }
+
+    /// `(LA)`: leave the innermost loop, popping its loop, counter and
+    /// PC stack entries.
+    fn loop_abort(&mut self) -> Result<(), String> {
+        let lp = self.loops.pop().ok_or("(LA) outside a hardware loop")?;
+        if lp.term == 15 {
+            self.curlcntr.pop();
+        }
+        self.pcstk.pop();
+        // Programming Reference table 4-42: a jump with loop abort
+        // stalls four cycles.
+        self.cycles += 4;
+        Ok(())
+    }
+
+    fn branch_to(&mut self, target: u32, delayed: bool, next: u32) -> Result<(), String> {
+        if let Some(lp) = self.loops.last() {
+            if lp.frame == self.i[6] && !(lp.start..=lp.end).contains(&target) && target != next {
+                return Err(format!(
+                    "branch from inside the hardware loop at 0x{:x}..0x{:x} to 0x{target:x}",
+                    lp.start, lp.end
+                ));
+            }
+        }
+        if delayed {
+            self.pending = Some((target, 2));
+        } else {
+            self.pc = target;
+        }
+        Ok(())
+    }
+
+    fn resolve(pc: u32, t: BranchTarget) -> u32 {
+        match t {
+            BranchTarget::Absolute(a) => a,
+            BranchTarget::PcRelative(o) => (pc as i64 + o as i64) as u32,
+        }
+    }
+
+    /// Address after this instruction and, for a delayed branch, its two
+    /// delay slots.
+    fn return_address(&self, next: u32, delayed: bool) -> u32 {
+        if !delayed {
+            return next;
+        }
+        let mut a = next;
+        for _ in 0..2 {
+            a += self.prog.code.get(&a).map_or(1, |d| d.len);
+        }
+        a
+    }
+
+    /// Execute one instruction.  `Ok(false)` once the program halts.
+    pub fn step(&mut self) -> Result<bool, Stop> {
+        let pc = self.pc;
+        let Some(dec) = self.prog.code.get(&pc) else {
+            return Err(Self::stop(format!("no instruction at 0x{pc:x}")));
+        };
+        let instr = match &dec.instr {
+            Ok(i) => *i,
+            Err(t) => {
+                return Err(Self::stop(format!(
+                    "cannot decode `{t}` at 0x{pc:x} ({})",
+                    self.prog.locate(pc)
+                )))
+            }
+        };
+        if let Some(w) = self.watch.as_mut() {
+            w(pc, self.cycles);
+        }
+        if self.trace {
+            let regs: Vec<String> = (0..16).map(|k| format!("{:x}", self.rf(k))).collect();
+            eprintln!(
+                "{:>8} {pc:08x} {:<24} {:<40} i4={:x} i6={:x} i7={:x} r={}",
+                self.instret,
+                self.prog.locate(pc),
+                dec.text,
+                self.i[4],
+                self.i[6],
+                self.i[7],
+                regs.join(",")
+            );
+        }
+        let next = pc + dec.len;
+        let in_delay = self.pending.is_some();
+        self.pc = next;
+        self.instret += 1;
+        self.cycles += 1;
+        let halted = self
+            .exec(&instr, pc, next, in_delay)
+            .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        if halted {
+            return Ok(false);
+        }
+
+        // Loop back at the end of a hardware loop.
+        if let Some(lp) = self.loops.last().cloned() {
+            if pc == lp.end && self.pending.is_none() && self.pc == next {
+                let done = if lp.term == 15 {
+                    let c = self.curlcntr.last_mut().expect("counter for LCE loop");
+                    if *c == 1 {
+                        true
+                    } else {
+                        *c = c.wrapping_sub(1);
+                        false
+                    }
+                } else if lp.term == 31 {
+                    false
+                } else {
+                    self.cond(lp.term).map_err(Self::stop)?
+                };
+                if done {
+                    self.loops.pop();
+                    if lp.term == 15 {
+                        self.curlcntr.pop();
+                    }
+                    self.pcstk.pop();
+                    // E2-active termination flushes the pipeline.
+                    self.cycles += 11;
+                } else {
+                    self.pc = lp.start;
+                }
+            }
+            if let Some(lp) = self.loops.last() {
+                if self.i[6] > lp.frame {
+                    return Err(Self::stop(format!(
+                        "returned from a function with the hardware loop at 0x{:x}..0x{:x} still active",
+                        lp.start, lp.end
+                    )));
+                }
+            }
+        }
+
+        // Delayed branches.
+        if in_delay {
+            if let Some((target, left)) = self.pending {
+                if left <= 1 {
+                    self.pending = None;
+                    self.pc = target;
+                } else {
+                    self.pending = Some((target, left - 1));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn exec(&mut self, instr: &Instruction, pc: u32, next: u32, in_delay: bool) -> Result<bool, String> {
+        use Instruction::*;
+        let is_branch = matches!(
+            instr,
+            Branch { .. } | BranchCompute { .. } | IndirectBranch { .. } | CJump { .. } | Return { .. }
+        );
+        if in_delay && is_branch {
+            return Err("branch in a delay slot".into());
+        }
+        match *instr {
+            Nop | Sync => {}
+            Idle | EmuIdle => return Ok(true),
+            Rframe => {
+                self.i[7] = self.i[6];
+                let saved = self.read32(self.i[6])?;
+                self.i[6] = saved;
+            }
+            LoadImm { ureg, value } => self.set_ureg(ureg, value)?,
+            Return {
+                cond,
+                delayed,
+                compute,
+                ..
+            } => {
+                if self.cond(cond)? {
+                    if let Some(c) = compute {
+                        self.compute(&c)?;
+                    }
+                    let t = self.pcstk.pop().ok_or("RTS with an empty PC stack")?;
+                    self.branch_to(t, delayed, next)?;
+                }
+            }
+            Compute { cond, compute } => {
+                if self.cond(cond)? {
+                    self.compute(&compute)?;
+                }
+            }
+            Branch {
+                call,
+                cond,
+                target,
+                delayed,
+                la,
+                ci,
+            } => {
+                if ci {
+                    return Err("(CI) is not modelled".into());
+                }
+                if self.cond(cond)? {
+                    let t = Self::resolve(pc, target);
+                    if la {
+                        self.loop_abort()?;
+                    }
+                    if t == pc && !call {
+                        return Ok(true);
+                    }
+                    if call {
+                        let ra = self.return_address(next, delayed);
+                        self.pcstk.push(ra);
+                        if delayed {
+                            self.pending = Some((t, 2));
+                        } else {
+                            self.pc = t;
+                        }
+                    } else {
+                        self.branch_to(t, delayed, next)?;
+                    }
+                }
+            }
+            BranchCompute {
+                call,
+                cond,
+                offset,
+                delayed,
+                compute,
+            } => {
+                let taken = self.cond(cond)?;
+                if !compute.els || !taken {
+                    self.compute(&compute.op)?;
+                }
+                if taken {
+                    let t = (pc as i64 + offset as i64) as u32;
+                    if call {
+                        let ra = self.return_address(next, delayed);
+                        self.pcstk.push(ra);
+                        if delayed {
+                            self.pending = Some((t, 2));
+                        } else {
+                            self.pc = t;
+                        }
+                    } else {
+                        self.branch_to(t, delayed, next)?;
+                    }
+                }
+            }
+            ComputeLoadStore {
+                compute,
+                access,
+                dreg,
+                offset,
+                cond,
+            } => {
+                if self.cond(cond)? {
+                    let n = ((access.i_reg & 7) + if access.pm { 8 } else { 0 }) as usize;
+                    let addr = self.pre_modify(n, offset as i32);
+                    if access.write {
+                        let v = self.store_value(dreg)?;
+                        if let Some(c) = compute {
+                            self.compute(&c)?;
+                        }
+                        self.write32(addr, v)?;
+                    } else {
+                        if let Some(c) = compute {
+                            self.compute(&c)?;
+                        }
+                        self.load_ureg(dreg, addr, false)?;
+                    }
+                }
+            }
+            DoLoop { counter, end_pc } => {
+                let count = match counter {
+                    LoopCounter::Immediate(c) => c as u32,
+                    LoopCounter::Ureg(u) => self.ureg(u)?,
+                };
+                // Bit 23 asks for an F1-active loop.  With F1 loops the
+                // part took loop-stack overflows under DMA load that E2
+                // builds never did (selas 3bb68ee), cause not
+                // established, so what it would do is not modelled.
+                if end_pc & (1 << 23) != 0 {
+                    return Err("F1-active loop (DO bit 23): not modelled, the part overflowed its loop stack with them".into());
+                }
+                let rel = ((end_pc << 9) as i32) >> 9;
+                let end = (pc as i64 + rel as i64) as u32;
+                self.push_loop(next, end, 15, Some(count))?;
+            }
+            DoUntil { addr, term } => {
+                let end = (pc as i64 + sext24(addr) as i64) as u32;
+                self.push_loop(next, end, term, None)?;
+            }
+            DualMove { compute, dm, pm } => {
+                let dm_val = if dm.write { Some(self.rf(dm.dreg)) } else { None };
+                let pm_val = if pm.write { Some(self.rf(pm.dreg)) } else { None };
+                let dm_addr = self.post_modify((dm.i_reg & 7) as usize, self.m[(dm.m_reg & 7) as usize] as i32);
+                let pm_addr =
+                    self.post_modify(8 + (pm.i_reg & 7) as usize, self.m[8 + (pm.m_reg & 7) as usize] as i32);
+                if let Some(c) = compute {
+                    self.compute(&c)?;
+                }
+                match dm_val {
+                    Some(v) => self.write32(dm_addr, v)?,
+                    None => self.load_ureg(dm.dreg, dm_addr, false)?,
+                }
+                match pm_val {
+                    Some(v) => self.write32(pm_addr, v)?,
+                    None => self.load_ureg(pm.dreg, pm_addr, false)?,
+                }
+            }
+            Modify {
+                i_reg,
+                dst,
+                value,
+                width,
+                bitrev,
+            } => {
+                if bitrev {
+                    return Err("BITREV is not modelled".into());
+                }
+                self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width);
+            }
+            IndirectBranch {
+                call,
+                cond,
+                pm_i,
+                pm_m,
+                delayed,
+                la,
+                ci,
+                compute,
+            } => {
+                if ci {
+                    return Err("(CI) is not modelled".into());
+                }
+                let taken = self.cond(cond)?;
+                if taken && la {
+                    self.loop_abort()?;
+                }
+                if let Some(c) = compute {
+                    if !c.els || !taken {
+                        self.compute(&c.op)?;
+                    }
+                }
+                if taken {
+                    let t = self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]);
+                    if call {
+                        let ra = self.return_address(next, delayed);
+                        self.pcstk.push(ra);
+                    }
+                    if delayed {
+                        self.pending = Some((t, 2));
+                    } else {
+                        self.pc = t;
+                    }
+                }
+            }
+            BitOp { op, sreg, data } => {
+                let u = 0x70 | sreg as u32;
+                let cur = self.ureg(u)?;
+                match op {
+                    0 => self.set_ureg(u, cur | data)?,
+                    1 => self.set_ureg(u, cur & !data)?,
+                    2 => self.astat.btf = cur & data == data,
+                    3 => self.set_ureg(u, cur ^ data)?,
+                    _ => return Err(format!("BIT op {op}")),
+                }
+            }
+            // Bits as selinstr's StackOp: 0x10 PUSH STS, 0x08 POP STS,
+            // 0x01 FLUSH CACHE.  The instruction-conflict cache holds no
+            // state this model reads, so a flush changes nothing here.
+            StackOp { ops } => {
+                if ops & 0x10 != 0 {
+                    self.sts.push((self.mode1, self.astat_x()));
+                }
+                if ops & 0x08 != 0 {
+                    let (m1, a) = self.sts.pop().ok_or("POP STS with an empty stack")?;
+                    self.mode1 = m1;
+                    self.astat = Astat::from_u32(a);
+                }
+                if ops & !0x19 != 0 {
+                    return Err(format!("stack op {ops:#x} is not modelled"));
+                }
+            }
+            CJump { addr, delayed } => {
+                self.r[2] = (self.i[6] as u64) << 8;
+                self.i[6] = self.i[7];
+                if !delayed {
+                    return Err("CJUMP without (DB)".into());
+                }
+                self.pending = Some((addr, 2));
+            }
+            UregDagMove {
+                pm,
+                write,
+                ureg,
+                i_reg,
+                m_reg,
+                cond,
+                compute,
+                post_modify,
+            } => {
+                if self.cond(cond)? {
+                    let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                    let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
+                    let store = if write { Some(self.store_value(ureg)?) } else { None };
+                    let addr = if post_modify {
+                        self.post_modify(n, mv)
+                    } else {
+                        self.pre_modify(n, mv)
+                    };
+                    if let Some(c) = compute {
+                        self.compute(&c)?;
+                    }
+                    match store {
+                        Some(v) => self.write32(addr, v)?,
+                        None => self.load_ureg(ureg, addr, false)?,
+                    }
+                }
+            }
+            DagModify {
+                pm,
+                i_reg,
+                dst,
+                m_reg,
+                width,
+                cond,
+                compute,
+            } => {
+                if self.cond(cond)? {
+                    let base = if pm { 8 } else { 0 };
+                    let n = ((i_reg & 7) + base) as usize;
+                    let d = ((dst & 7) + base) as usize;
+                    let mv = self.m[((m_reg & 7) + base) as usize] as i32;
+                    if let Some(c) = compute {
+                        self.compute(&c)?;
+                    }
+                    self.modify(n, d, mv, width);
+                }
+            }
+            RegisterSwap { .. } => return Err("SIMD register swap is not modelled".into()),
+            UregTransfer {
+                src_ureg,
+                dst_ureg,
+                cond,
+                compute,
+            } => {
+                if self.cond(cond)? {
+                    // The transfer reads its source before the compute
+                    // writes.
+                    let data = (dst_ureg >> 4) & 0xF == 0 && (src_ureg >> 4) & 0xF == 0;
+                    let v40 = self.r40(src_ureg);
+                    let v = self.ureg(src_ureg)?;
+                    if let Some(c) = compute {
+                        self.compute(&c)?;
+                    }
+                    if data {
+                        self.set_r40(dst_ureg, v40);
+                    } else {
+                        self.set_ureg(dst_ureg, v)?;
+                    }
+                }
+            }
+            URegMove { dest, src } => self.transfer(dest, src)?,
+            UregMemAccess {
+                pm,
+                i_reg,
+                write,
+                lw,
+                ureg,
+                offset,
+            } => {
+                let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                let addr = self.pre_modify(n, offset);
+                if write {
+                    let v = self.store_value(ureg)?;
+                    self.write32(addr, v)?;
+                    if lw {
+                        let v2 = self.store_value(ureg | 1)?;
+                        self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
+                    }
+                } else {
+                    self.load_ureg(ureg, addr, lw)?;
+                }
+            }
+            ImmShift {
+                shift_type,
+                sub_op,
+                imm,
+                rn,
+                rx,
+                data_hi,
+                cond,
+            } => {
+                if self.cond(cond)? {
+                    self.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi)?;
+                }
+            }
+            ImmShiftMem { .. } => return Err("Type 6a is not modelled".into()),
+            ImmStore {
+                pm,
+                i_reg,
+                m_reg,
+                value,
+            } => {
+                let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
+                let addr = self.post_modify(n, mv);
+                self.write32(addr, value)?;
+            }
+            UregAbsAccess {
+                write,
+                ureg,
+                addr,
+                lw,
+                ..
+            } => {
+                if write {
+                    let v = self.store_value(ureg)?;
+                    self.write32(addr, v)?;
+                    if lw {
+                        let v2 = self.store_value(ureg | 1)?;
+                        self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
+                    }
+                } else {
+                    self.load_ureg(ureg, addr, lw)?;
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn push_loop(&mut self, start: u32, end: u32, term: u8, count: Option<u32>) -> Result<(), String> {
+        if self.loops.len() >= 6 {
+            return Err("loop stack overflow".into());
+        }
+        if let Some(outer) = self.loops.last() {
+            if outer.end == end {
+                return Err(format!("nested loops share the end address 0x{end:x}"));
+            }
+        }
+        if end < start {
+            return Err(format!("loop end 0x{end:x} is before its start 0x{start:x}"));
+        }
+        // The last instruction of a loop body must not be a branch.
+        if let Some(Ok(i)) = self.prog.code.get(&end).map(|d| &d.instr) {
+            if matches!(
+                i,
+                Instruction::Branch { .. }
+                    | Instruction::BranchCompute { .. }
+                    | Instruction::IndirectBranch { .. }
+                    | Instruction::CJump { .. }
+                    | Instruction::Return { .. }
+            ) {
+                return Err(format!("hardware loop ends on a branch at 0x{end:x}"));
+            }
+        }
+        if let Some(c) = count {
+            self.lcntr = c;
+            self.curlcntr.push(c);
+        }
+        self.pcstk.push(start);
+        self.loops.push(HwLoop {
+            start,
+            end,
+            term,
+            frame: self.i[6],
+        });
+        Ok(())
+    }
+
+    /// Run until the program halts, faults, or `budget` instructions
+    /// have executed.
+    pub fn run(&mut self, budget: u64) -> Stop {
+        let stop_at = self.instret + budget;
+        while self.instret < stop_at {
+            match self.step() {
+                Ok(true) => {}
+                Ok(false) => return Stop::Halted,
+                Err(s) => return s,
+            }
+        }
+        Stop::Budget
+    }
+}
+
+/// An 8-bit-accurate reciprocal seed, as RECIPS gives.  The silicon's
+/// ROM table is not published; this rounds 1/x to eight fraction bits,
+/// which is what an 8-bit table indexed by the top seven fraction bits
+/// can at best return.
+fn seed_recip(x: f64) -> f64 {
+    if x == 0.0 {
+        return if x.is_sign_negative() { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    if x.is_infinite() {
+        return 0.0f64.copysign(x);
+    }
+    let e = x.abs().log2().floor() as i32;
+    let m = x.abs() / 2f64.powi(e);
+    let idx = ((m - 1.0) * 128.0).floor();
+    let mid = 1.0 + (idx + 0.5) / 128.0;
+    let s = (2.0 / mid * 128.0).round() / 128.0 / 2.0;
+    let v = s * 2f64.powi(-e);
+    if e > 125 {
+        0.0f64.copysign(x)
+    } else {
+        v.copysign(x)
+    }
+}
+
+fn seed_rsqrt(x: f64) -> f64 {
+    if x <= 0.0 {
+        return if x == 0.0 { f64::INFINITY } else { f64::NAN };
+    }
+    let v = 1.0 / x.sqrt();
+    let e = v.log2().floor() as i32;
+    let m = v / 2f64.powi(e);
+    (m * 256.0).round() / 256.0 * 2f64.powi(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load::Decoded;
+
+    /// A program of 48-bit instructions at consecutive addresses from
+    /// 0x100, ending in IDLE.
+    fn program(lines: &[&str]) -> Program {
+        let mut p = Program {
+            entry: 0x100,
+            ..Program::default()
+        };
+        for (k, text) in lines.iter().chain(std::iter::once(&"IDLE")).enumerate() {
+            let instr = selas::asmparse::parse_standalone(text).map_err(|_| text.to_string());
+            assert!(instr.is_ok(), "cannot parse `{text}`");
+            p.code.insert(
+                0x100 + k as u32,
+                Decoded {
+                    instr,
+                    len: 1,
+                    text: text.to_string(),
+                },
+            );
+        }
+        p
+    }
+
+    fn run(lines: &[&str]) -> Machine<'static> {
+        let p = Box::leak(Box::new(program(lines)));
+        let mut m = Machine::new(p);
+        m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+        assert_eq!(m.run(10_000), Stop::Halted);
+        m
+    }
+
+    #[test]
+    fn subtract_sets_carry_when_nothing_is_borrowed() {
+        let m = run(&["R1 = 5", "R2 = 3", "R0 = R1 - R2", "IF AC R3 = R1"]);
+        assert_eq!(m.rf(0), 2);
+        assert_eq!(m.rf(3), 5);
+        let m = run(&["R1 = 3", "R2 = 5", "R3 = 0", "R0 = R1 - R2", "IF AC R3 = R1"]);
+        assert_eq!(m.rf(3), 0);
+    }
+
+    #[test]
+    fn post_modify_scales_by_the_word_in_byte_space() {
+        let m = run(&[
+            "I0 = 0x2C0000",
+            "M0 = 1",
+            "R1 = 7",
+            "DM(I0, M0) = R1",
+            "DM(I0, M0) = R1",
+        ]);
+        assert_eq!(m.i[0], 0x2C0008);
+    }
+
+    #[test]
+    fn circular_buffer_wraps_on_the_scaled_length() {
+        // Four words from 0x2C0000; three steps of two words wrap to
+        // the second word.
+        let m = run(&[
+            "B0 = 0x2C0000",
+            "I0 = 0x2C0000",
+            "L0 = 4",
+            "M0 = 2",
+            "R1 = 1",
+            "DM(I0, M0) = R1",
+            "DM(I0, M0) = R1",
+            "DM(I0, M0) = R1",
+        ]);
+        assert_eq!(m.i[0], 0x2C0008);
+    }
+
+    #[test]
+    fn a_counted_loop_runs_its_count() {
+        let m = run(&[
+            "R0 = 0",
+            "R1 = 1",
+            "LCNTR = 5 , DO (PC, 2) UNTIL LCE",
+            "R2 = R0 + R1",
+            "R0 = PASS R2",
+        ]);
+        assert_eq!(m.rf(0), 5);
+    }
+
+    #[test]
+    fn a_delayed_jump_runs_its_two_slots() {
+        let m = run(&[
+            "R0 = 0",
+            "JUMP (PC, 4) (DB)",
+            "R0 = 1",
+            "R1 = 2",
+            "R0 = 9",
+            "R2 = 3",
+        ]);
+        assert_eq!((m.rf(0), m.rf(1), m.rf(2)), (1, 2, 3));
+    }
+
+    fn f(m: &Machine, n: u32) -> f32 {
+        f32::from_bits(m.rf(n))
+    }
+
+    #[test]
+    fn a_multifunction_reads_before_it_writes() {
+        // F8 is the product and an ALU input: the ALU sees the old F8.
+        let m = run(&[
+            "R0 = 0x40000000",      // 2.0
+            "R4 = 0x40400000",      // 3.0
+            "R8 = 0x3F800000",      // 1.0
+            "R12 = 0x41200000",     // 10.0
+            "F8 = F0 * F4, F12 = F8 + F12",
+            "R9 = 0x40A00000",      // 5.0
+            "R13 = 0x40E00000",     // 7.0
+            "F10 = F9 + F13, F11 = F9 - F13",
+            "F2 = F0 * F4, F15 = MAX(F9, F13)",
+        ]);
+        assert_eq!((f(&m, 8), f(&m, 12)), (6.0, 11.0));
+        assert_eq!((f(&m, 10), f(&m, 11)), (12.0, -2.0));
+        assert_eq!((f(&m, 2), f(&m, 15)), (6.0, 7.0));
+    }
+
+    #[test]
+    fn a_loop_abort_leaves_the_loop_cleanly() {
+        let m = run(&[
+            "R0 = 0",
+            "R1 = 1",
+            "LCNTR = 10 , DO (PC, 4) UNTIL LCE",
+            "R0 = R0 + R1",
+            "COMP (R0, R1)",
+            "IF GT JUMP (PC, 2) (LA)",
+            "NOP",
+            "R5 = 7",
+        ]);
+        assert_eq!((m.rf(0), m.rf(5)), (2, 7));
+        assert!(m.loops.is_empty());
+    }
+
+    /// FLOAT truncates to 32 bits on the part (xtest known_bugs,
+    /// int_to_float_rounding: 0x4EFFFFFF for 2147483647).
+    #[test]
+    fn float_truncates_as_the_part_does() {
+        let m = run(&["R1 = 0x7FFFFFFF", "F0 = FLOAT R1"]);
+        assert_eq!(m.rf(0), 0x4EFF_FFFF);
+        assert_eq!(m.r[0] & 0xFF, 0);
+    }
+
+    #[test]
+    fn leaving_a_hardware_loop_by_a_jump_is_a_fault() {
+        let p = Box::leak(Box::new(program(&[
+            "LCNTR = 3 , DO (PC, 2) UNTIL LCE",
+            "IF TRUE JUMP (PC, 3)",
+            "NOP",
+            "NOP",
+        ])));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(100), Stop::Fault(_)));
+    }
+
+    #[test]
+    fn an_f1_active_loop_is_not_run() {
+        let p = Box::leak(Box::new(program(&[
+            "R0 = 0",
+            "LCNTR = 20 , DO (PC, 1) UNTIL LCE (F)",
+            "R0 = R0 + R0",
+        ])));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(100), Stop::Fault(_)));
+    }
+
+    #[test]
+    fn push_and_pop_sts_keep_mode1() {
+        let m = run(&[
+            "BIT SET MODE1 0x10000",
+            "PUSH STS",
+            "BIT CLR MODE1 0x10000",
+            "POP STS",
+            "FLUSH CACHE",
+        ]);
+        assert_ne!(m.mode1 & 0x10000, 0);
+    }
+}

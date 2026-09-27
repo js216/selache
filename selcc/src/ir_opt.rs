@@ -2089,7 +2089,7 @@ fn flags_live_after(op: &IrOp, live: bool) -> bool {
 
 /// True for the operations that select to an ALU compute and so overwrite
 /// ASTAT.  A memory access, an immediate load or a label does not.
-fn op_writes_flags(op: &IrOp) -> bool {
+pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
     !matches!(
         op,
         IrOp::Load(_, _, _)
@@ -2107,6 +2107,7 @@ fn op_writes_flags(op: &IrOp) -> bool {
             | IrOp::Label(_)
             | IrOp::Nop
             | IrOp::KeepAlive(_)
+            | IrOp::Dag(_)
     )
 }
 
@@ -2754,6 +2755,66 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
 ///   HardwareLoop { count: N, end_label: lbl_end_for }
 ///   ... body ...
 ///   Label(lbl_end_for)
+/// Keep single-word frame locals in virtual registers.
+///
+/// A slot that is a whole frame object of one word, read and written only
+/// by plain `Load`/`Store` at that slot and whose address is never taken,
+/// is a scalar the program cannot reach any other way; it becomes one
+/// vreg, each store a copy into it and each load a copy out.  The
+/// register allocator then keeps it in a register across the function --
+/// across loop back edges too -- and falls back to a stack slot only
+/// under pressure.
+///
+/// A copy sets the ALU flags where a store and a load do not, so a slot
+/// accessed while flags from a compare are still to be read stays in
+/// memory.  `objects` lists every frame object as its first and last
+/// slot (`LowerResult::frame_objects`).
+pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
+    let mut candidates: HashSet<i32> = objects
+        .iter()
+        .filter(|(lo, hi)| lo == hi)
+        .map(|&(lo, _)| lo as i32)
+        .collect();
+    let flags_live = crate::loops::flags_live_out(ops);
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            IrOp::Load(_, 0, slot) | IrOp::Store(_, 0, slot) => {
+                if flags_live[i] {
+                    candidates.remove(slot);
+                }
+            }
+            IrOp::FrameAddr(_, slot) => {
+                candidates.remove(slot);
+            }
+            IrOp::Load64(_, 0, slot) | IrOp::Store64(_, 0, slot) => {
+                for k in slot - 1..=slot + 1 {
+                    candidates.remove(&k);
+                }
+            }
+            _ => {}
+        }
+    }
+    if candidates.is_empty() {
+        return ops.to_vec();
+    }
+    let mut next = fresh_vreg(ops);
+    let mut home: HashMap<i32, VReg> = HashMap::new();
+    let mut vreg_of = |slot: i32, home: &mut HashMap<i32, VReg>| -> VReg {
+        *home.entry(slot).or_insert_with(|| {
+            let v = next;
+            next += 1;
+            v
+        })
+    };
+    ops.iter()
+        .map(|op| match *op {
+            IrOp::Load(d, 0, slot) if candidates.contains(&slot) => IrOp::Copy(d, vreg_of(slot, &mut home)),
+            IrOp::Store(v, 0, slot) if candidates.contains(&slot) => IrOp::Copy(vreg_of(slot, &mut home), v),
+            _ => op.clone(),
+        })
+        .collect()
+}
+
 pub fn detect_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     // Build a map of known immediate values.
     let mut known: HashMap<VReg, i64> = HashMap::new();
@@ -3211,7 +3272,7 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
     None
 }
 
-fn fresh_vreg(ops: &[IrOp]) -> VReg {
+pub(crate) fn fresh_vreg(ops: &[IrOp]) -> VReg {
     ops.iter()
         .flat_map(|op| {
             let mut regs = source_vregs(op);
@@ -3221,6 +3282,45 @@ fn fresh_vreg(ops: &[IrOp]) -> VReg {
         .max()
         .unwrap_or(0)
         + 1
+}
+
+/// Compute each `__builtin_circptr` no DAG took (`lower::CIRCPTR`) inline:
+/// the moved pointer, less the length when it ran past the end, plus the
+/// length when it ran below the base -- the DAG's wraparound
+/// (Programming Reference, Wraparound Addressing).
+pub fn expand_circptr(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut next = fresh_vreg(ops);
+    let mut fresh = || {
+        next += 1;
+        next - 1
+    };
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let IrOp::Call(dst, name, args) = op else {
+            out.push(op.clone());
+            continue;
+        };
+        if name != crate::lower::CIRCPTR {
+            out.push(op.clone());
+            continue;
+        }
+        let [p, incr, base, len] = args[..] else {
+            unreachable!("lowering checks {} has four arguments", crate::lower::CIRCPTR)
+        };
+        let (t, end, less, more) = (fresh(), fresh(), fresh(), fresh());
+        out.extend([
+            IrOp::Add(t, p, incr),
+            IrOp::Add(end, base, len),
+            IrOp::Sub(less, t, len),
+            IrOp::UCmp(t, end),
+            IrOp::CondMove(t, less, Cond::Ge),
+            IrOp::Add(more, t, len),
+            IrOp::UCmp(t, base),
+            IrOp::CondMove(t, more, Cond::Lt),
+            IrOp::Copy(*dst, t),
+        ]);
+    }
+    out
 }
 
 /// Information about a detected for-loop suitable for hardware loop conversion.
@@ -3833,6 +3933,8 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
 /// Return the destination vregs of an op.
 pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
+        IrOp::Dag(d) => d.dests(),
+        IrOp::Falu2(_, d, _, _) => vec![*d],
         IrOp::KeepAlive(_) => Vec::new(),
         IrOp::AsmOut(d, _) => vec![*d],
         IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
@@ -3923,8 +4025,10 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
 }
 
 /// Return all vregs used as source operands.
-fn source_vregs(op: &IrOp) -> Vec<VReg> {
+pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
+        IrOp::Dag(d) => d.sources(),
+        IrOp::Falu2(_, _, a, b) => vec![*a, *b],
         IrOp::KeepAlive(v) => vec![*v],
         IrOp::BitFieldExtract { src, .. } => vec![*src],
         // The deposit ORs into `base`, so it reads it as well.
@@ -4053,7 +4157,7 @@ fn has_side_effects(op: &IrOp) -> bool {
             // Each output's copy has to run: the allocator holds its
             // register until it does.
             | IrOp::AsmOut(..)
-    )
+    ) || matches!(op, IrOp::Dag(d) if !matches!(d, crate::ir::DagOp::Get { .. }))
 }
 
 // ---------------------------------------------------------------------------

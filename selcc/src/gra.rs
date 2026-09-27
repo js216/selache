@@ -1,0 +1,1615 @@
+// SPDX-License-Identifier: GPL-3.0
+// gra.rs --- Graph-colouring register allocator
+// Copyright (c) 2026 Jakob Kastelic
+
+//! Global register allocation over the whole function.
+//!
+//! Every virtual register gets one physical data register for all of its
+//! life, chosen by colouring the interference graph (Chaitin-Briggs with
+//! optimistic colouring).  A value therefore stays in a register across
+//! labels and loop back edges; only a vreg that cannot be coloured lives
+//! in a stack slot, and then every use reloads it into a fresh short-lived
+//! vreg and every definition stores it, after which the graph is built
+//! and coloured again.
+//!
+//! Physical registers take part as fixed nodes.  An instruction that
+//! names one (the argument registers before a call, R0 carrying a return
+//! value, an `asm` statement's clobbers, the registers a call destroys)
+//! defines or uses it, and a vreg live across such a definition may not
+//! take that register.
+//!
+//! The input and output match `regalloc::allocate`.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::mach::MachInstr;
+use crate::target;
+
+use selinstr::encode::{
+    AluOp, BranchTarget, ComputeOp, CondCompute, FaluOp, Instruction, LoopCounter, MulOp, MultiOp,
+    ShiftOp,
+};
+
+/// Data registers a vreg may be given.  R2 carries the frame link across
+/// calls and is never allocated.
+const ALLOCATABLE: [u8; 15] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Registers a call destroys.
+fn call_clobbers(mi: &MachInstr) -> u16 {
+    let mut mask = 0u16;
+    for &r in target::CALLER_SAVED {
+        mask |= 1 << r;
+    }
+    // The divide helpers use their argument registers as scratch (see
+    // `emit_asm::runtime_helper_clobbers_reg` and libsel runtime.s).
+    if let Some(reloc) = &mi.reloc {
+        if matches!(
+            reloc.symbol.as_str(),
+            "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__divrem_s32" | "__divrem_u32"
+        ) {
+            mask |= (1 << 8) | (1 << 12);
+        }
+    }
+    mask
+}
+
+/// What a register field holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// A virtual register.
+    Virt(u32),
+    /// A physical data register named directly.
+    Phys(u8),
+    /// Not a data register: an I or M register, or R2's fixed encoding
+    /// handled as a physical register all the same.
+    Other,
+}
+
+fn classify(v: u32) -> Slot {
+    if (0xC000_0000..0xC000_0010).contains(&v) {
+        return Slot::Phys((v & 0xF) as u8);
+    }
+    if (target::ASM_OUT_SRC..target::ASM_OUT_SRC + 16).contains(&v) {
+        return Slot::Phys((v & 0xF) as u8);
+    }
+    if v == target::RETURN_REG_VREG {
+        return Slot::Phys(target::RETURN_REG);
+    }
+    if v == target::RETURN_REG_HI_VREG {
+        return Slot::Phys(target::RETURN_REG_HI);
+    }
+    if v & target::UREG_FIXED_TAG != 0 {
+        return match v & 0x70 {
+            0x00 => Slot::Phys((v & 0xF) as u8),
+            _ => Slot::Other,
+        };
+    }
+    Slot::Virt(v)
+}
+
+/// The machine encoding a field takes once allocated.
+fn resolve(v: u32, map: &dyn Fn(u32) -> u8) -> u32 {
+    match classify(v) {
+        Slot::Virt(x) => map(x) as u32,
+        Slot::Phys(p) => p as u32,
+        Slot::Other => v & !target::UREG_FIXED_TAG,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    Use,
+    Def,
+    UseDef,
+}
+
+/// Every data-register field of a compute operation, with its role.
+fn compute_fields(op: &ComputeOp, out: &mut Vec<(u32, Role)>) {
+    use Role::*;
+    match *op {
+        ComputeOp::Alu(a) => {
+            use AluOp::*;
+            match a {
+                Comp { rx, ry } | CompU { rx, ry } => out.extend([(rx, Use), (ry, Use)]),
+                Add { rn, rx, ry }
+                | Sub { rn, rx, ry }
+                | And { rn, rx, ry }
+                | Or { rn, rx, ry }
+                | Xor { rn, rx, ry }
+                | AddCi { rn, rx, ry }
+                | SubCi { rn, rx, ry }
+                | Avg { rn, rx, ry }
+                | Min { rn, rx, ry }
+                | Max { rn, rx, ry }
+                | Clip { rn, rx, ry } => out.extend([(rn, Def), (rx, Use), (ry, Use)]),
+                Pass { rn, rx }
+                | Neg { rn, rx }
+                | Not { rn, rx }
+                | Inc { rn, rx }
+                | Dec { rn, rx }
+                | Abs { rn, rx }
+                | PassCi { rn, rx }
+                | PassCiMinus1 { rn, rx } => out.extend([(rn, Def), (rx, Use)]),
+            }
+        }
+        ComputeOp::Falu(f) => {
+            use FaluOp::*;
+            match f {
+                Comp { rx, ry } => out.extend([(rx, Use), (ry, Use)]),
+                Add { rn, rx, ry }
+                | Sub { rn, rx, ry }
+                | Avg { rn, rx, ry }
+                | AbsAdd { rn, rx, ry }
+                | AbsSub { rn, rx, ry }
+                | Scalb { rn, rx, ry }
+                | FixBy { rn, rx, ry }
+                | FloatBy { rn, rx, ry }
+                | TruncBy { rn, rx, ry }
+                | Copysign { rn, rx, ry }
+                | Min { rn, rx, ry }
+                | Max { rn, rx, ry }
+                | Clip { rn, rx, ry } => out.extend([(rn, Def), (rx, Use), (ry, Use)]),
+                Pass { rn, rx }
+                | Neg { rn, rx }
+                | Float { rn, rx }
+                | Fix { rn, rx }
+                | Abs { rn, rx }
+                | Rnd { rn, rx }
+                | Mant { rn, rx }
+                | Logb { rn, rx }
+                | Recips { rn, rx }
+                | Rsqrts { rn, rx }
+                | Trunc { rn, rx } => out.extend([(rn, Def), (rx, Use)]),
+            }
+        }
+        ComputeOp::Mul(m) => {
+            use MulOp::*;
+            match m {
+                ClrMrf | ClrMrb | RndMrf | RndMrb | SatMrfDest | SatMrbDest => {}
+                MrfMulSsf { rx, ry }
+                | MrfMulSsi { rx, ry }
+                | MrbMulSsf { rx, ry }
+                | MrfMacSsf { rx, ry }
+                | MrbMacSsf { rx, ry }
+                | MrfMsubSsf { rx, ry }
+                | MrbMsubSsf { rx, ry }
+                | MrfMulUuf { rx, ry }
+                | MrfMulUui { rx, ry } => out.extend([(rx, Use), (ry, Use)]),
+                MulSsf { rn, rx, ry } | MulSsi { rn, rx, ry } | FMul { rn, rx, ry } | MacSsf { rn, rx, ry } => {
+                    out.extend([(rn, Def), (rx, Use), (ry, Use)])
+                }
+                SatMrf { rn }
+                | SatMrb { rn }
+                | RndMrfReg { rn }
+                | RndMrbReg { rn }
+                | ReadMr0f { rn }
+                | ReadMr1f { rn }
+                | ReadMr2f { rn }
+                | ReadMr0b { rn }
+                | ReadMr1b { rn }
+                | ReadMr2b { rn } => out.push((rn, Def)),
+                WriteMr0f { rn }
+                | WriteMr1f { rn }
+                | WriteMr2f { rn }
+                | WriteMr0b { rn }
+                | WriteMr1b { rn }
+                | WriteMr2b { rn } => out.push((rn, Use)),
+            }
+        }
+        ComputeOp::Shift(s) => {
+            use ShiftOp::*;
+            match s {
+                Btst { rx, ry } => out.extend([(rx, Use), (ry, Use)]),
+                OrLshift { rn, rx, ry } | OrAshift { rn, rx, ry } | OrFdep { rn, rx, ry } => {
+                    out.extend([(rn, UseDef), (rx, Use), (ry, Use)])
+                }
+                Lshift { rn, rx, ry }
+                | Ashift { rn, rx, ry }
+                | Rot { rn, rx, ry }
+                | Bclr { rn, rx, ry }
+                | Bset { rn, rx, ry }
+                | Btgl { rn, rx, ry }
+                | Fext { rn, rx, ry }
+                | Fdep { rn, rx, ry }
+                | FextSe { rn, rx, ry }
+                | FdepSe { rn, rx, ry } => out.extend([(rn, Def), (rx, Use), (ry, Use)]),
+                Exp { rn, rx }
+                | ExpEx { rn, rx }
+                | Leftz { rn, rx }
+                | Lefto { rn, rx }
+                | Fpack { rn, rx }
+                | Funpack { rn, rx } => out.extend([(rn, Def), (rx, Use)]),
+            }
+        }
+        ComputeOp::Multi(m) => match m {
+            MultiOp::MulAlu {
+                fp,
+                mul_sel,
+                rm,
+                ra,
+                rxm,
+                rym,
+                rxa,
+                rya,
+                ..
+            } => {
+                if fp || matches!(mul_sel, 0 | 2 | 4) {
+                    out.push((rm, Def));
+                }
+                out.extend([(ra, Def), (rxm, Use), (rym + 4, Use), (rxa + 8, Use), (rya + 12, Use)]);
+            }
+            MultiOp::MulDualAddSub {
+                rm,
+                ra,
+                rs,
+                rxm,
+                rym,
+                rxa,
+                rya,
+                ..
+            } => out.extend([
+                (rm, Def),
+                (ra, Def),
+                (rs, Def),
+                (rxm, Use),
+                (rym + 4, Use),
+                (rxa + 8, Use),
+                (rya + 12, Use),
+            ]),
+            MultiOp::DualAddSub { ra, rs, rx, ry, .. } => {
+                out.extend([(ra, Def), (rs, Def), (rx, Use), (ry, Use)])
+            }
+        },
+    }
+}
+
+/// Every data-register field of an instruction with its role.  A
+/// conditional instruction's definitions are uses too: when the
+/// condition fails the old value stays.
+fn fields(instr: &Instruction) -> Vec<(u32, Role)> {
+    use Role::*;
+    let mut out = Vec::new();
+    let mut cond_true = true;
+    match *instr {
+        Instruction::LoadImm { ureg, .. } => out.push((ureg, Def)),
+        Instruction::Return { compute, cond, .. } => {
+            if let Some(c) = compute {
+                compute_fields(&c, &mut out);
+            }
+            cond_true = cond == target::COND_TRUE;
+        }
+        Instruction::Compute { compute, cond } => {
+            compute_fields(&compute, &mut out);
+            cond_true = cond == target::COND_TRUE;
+        }
+        Instruction::ComputeLoadStore {
+            compute,
+            access,
+            dreg,
+            cond,
+            ..
+        } => {
+            if let Some(c) = compute {
+                compute_fields(&c, &mut out);
+            }
+            out.push((dreg, if access.write { Use } else { Def }));
+            cond_true = cond == target::COND_TRUE;
+        }
+        Instruction::URegMove { dest, src } => out.extend([(dest, Def), (src, Use)]),
+        Instruction::ImmShift {
+            shift_type,
+            sub_op,
+            rn,
+            rx,
+            cond,
+            ..
+        } => {
+            out.push((rx, Use));
+            let btst = shift_type == 3 && sub_op == 3;
+            if !btst {
+                out.push((rn, if sub_op & 0x8 != 0 { UseDef } else { Def }));
+            }
+            cond_true = cond == target::COND_TRUE;
+        }
+        Instruction::UregDagMove {
+            write,
+            ureg,
+            compute,
+            cond,
+            ..
+        } => {
+            if let Some(c) = compute {
+                compute_fields(&c, &mut out);
+            }
+            out.push((ureg, if write { Use } else { Def }));
+            cond_true = cond == target::COND_TRUE;
+        }
+        Instruction::UregAbsAccess { write, ureg, .. }
+        | Instruction::UregMemAccess { write, ureg, .. } => {
+            out.push((ureg, if write { Use } else { Def }))
+        }
+        Instruction::UregTransfer {
+            src_ureg,
+            dst_ureg,
+            compute,
+            cond,
+        } => {
+            if let Some(c) = compute {
+                compute_fields(&c, &mut out);
+            }
+            out.extend([(src_ureg, Use), (dst_ureg, Def)]);
+            cond_true = cond == target::COND_TRUE;
+        }
+        Instruction::DualMove { compute, dm, pm } => {
+            if let Some(c) = compute {
+                compute_fields(&c, &mut out);
+            }
+            out.push((dm.dreg, if dm.write { Use } else { Def }));
+            out.push((pm.dreg, if pm.write { Use } else { Def }));
+        }
+        Instruction::DoLoop {
+            counter: LoopCounter::Ureg(u),
+            ..
+        } => out.push((u, Use)),
+        Instruction::BranchCompute { compute, cond, .. } => {
+            compute_fields(&compute.op, &mut out);
+            cond_true = cond == target::COND_TRUE;
+        }
+        Instruction::IndirectBranch {
+            compute: Some(c),
+            cond,
+            ..
+        } => {
+            compute_fields(&c.op, &mut out);
+            cond_true = cond == target::COND_TRUE;
+        }
+        _ => {}
+    }
+    if !cond_true {
+        for f in &mut out {
+            if f.1 == Def {
+                f.1 = UseDef;
+            }
+        }
+    }
+    out
+}
+
+fn map_compute(op: &ComputeOp, f: &mut dyn FnMut(u32) -> u32) -> ComputeOp {
+    let mut r = |x: u32| f(x);
+    match *op {
+        ComputeOp::Alu(a) => ComputeOp::Alu({
+            use AluOp::*;
+            match a {
+                Comp { rx, ry } => Comp { rx: r(rx), ry: r(ry) },
+                CompU { rx, ry } => CompU { rx: r(rx), ry: r(ry) },
+                Add { rn, rx, ry } => Add { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Sub { rn, rx, ry } => Sub { rn: r(rn), rx: r(rx), ry: r(ry) },
+                And { rn, rx, ry } => And { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Or { rn, rx, ry } => Or { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Xor { rn, rx, ry } => Xor { rn: r(rn), rx: r(rx), ry: r(ry) },
+                AddCi { rn, rx, ry } => AddCi { rn: r(rn), rx: r(rx), ry: r(ry) },
+                SubCi { rn, rx, ry } => SubCi { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Avg { rn, rx, ry } => Avg { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Min { rn, rx, ry } => Min { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Max { rn, rx, ry } => Max { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Clip { rn, rx, ry } => Clip { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Pass { rn, rx } => Pass { rn: r(rn), rx: r(rx) },
+                Neg { rn, rx } => Neg { rn: r(rn), rx: r(rx) },
+                Not { rn, rx } => Not { rn: r(rn), rx: r(rx) },
+                Inc { rn, rx } => Inc { rn: r(rn), rx: r(rx) },
+                Dec { rn, rx } => Dec { rn: r(rn), rx: r(rx) },
+                Abs { rn, rx } => Abs { rn: r(rn), rx: r(rx) },
+                PassCi { rn, rx } => PassCi { rn: r(rn), rx: r(rx) },
+                PassCiMinus1 { rn, rx } => PassCiMinus1 { rn: r(rn), rx: r(rx) },
+            }
+        }),
+        ComputeOp::Falu(fa) => ComputeOp::Falu({
+            use FaluOp::*;
+            match fa {
+                Comp { rx, ry } => Comp { rx: r(rx), ry: r(ry) },
+                Add { rn, rx, ry } => Add { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Sub { rn, rx, ry } => Sub { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Avg { rn, rx, ry } => Avg { rn: r(rn), rx: r(rx), ry: r(ry) },
+                AbsAdd { rn, rx, ry } => AbsAdd { rn: r(rn), rx: r(rx), ry: r(ry) },
+                AbsSub { rn, rx, ry } => AbsSub { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Scalb { rn, rx, ry } => Scalb { rn: r(rn), rx: r(rx), ry: r(ry) },
+                FixBy { rn, rx, ry } => FixBy { rn: r(rn), rx: r(rx), ry: r(ry) },
+                FloatBy { rn, rx, ry } => FloatBy { rn: r(rn), rx: r(rx), ry: r(ry) },
+                TruncBy { rn, rx, ry } => TruncBy { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Copysign { rn, rx, ry } => Copysign { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Min { rn, rx, ry } => Min { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Max { rn, rx, ry } => Max { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Clip { rn, rx, ry } => Clip { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Pass { rn, rx } => Pass { rn: r(rn), rx: r(rx) },
+                Neg { rn, rx } => Neg { rn: r(rn), rx: r(rx) },
+                Float { rn, rx } => Float { rn: r(rn), rx: r(rx) },
+                Fix { rn, rx } => Fix { rn: r(rn), rx: r(rx) },
+                Abs { rn, rx } => Abs { rn: r(rn), rx: r(rx) },
+                Rnd { rn, rx } => Rnd { rn: r(rn), rx: r(rx) },
+                Mant { rn, rx } => Mant { rn: r(rn), rx: r(rx) },
+                Logb { rn, rx } => Logb { rn: r(rn), rx: r(rx) },
+                Recips { rn, rx } => Recips { rn: r(rn), rx: r(rx) },
+                Rsqrts { rn, rx } => Rsqrts { rn: r(rn), rx: r(rx) },
+                Trunc { rn, rx } => Trunc { rn: r(rn), rx: r(rx) },
+            }
+        }),
+        ComputeOp::Mul(m) => ComputeOp::Mul({
+            use MulOp::*;
+            match m {
+                ClrMrf | ClrMrb | RndMrf | RndMrb | SatMrfDest | SatMrbDest => m,
+                MrfMulSsf { rx, ry } => MrfMulSsf { rx: r(rx), ry: r(ry) },
+                MrfMulSsi { rx, ry } => MrfMulSsi { rx: r(rx), ry: r(ry) },
+                MrbMulSsf { rx, ry } => MrbMulSsf { rx: r(rx), ry: r(ry) },
+                MrfMacSsf { rx, ry } => MrfMacSsf { rx: r(rx), ry: r(ry) },
+                MrbMacSsf { rx, ry } => MrbMacSsf { rx: r(rx), ry: r(ry) },
+                MrfMsubSsf { rx, ry } => MrfMsubSsf { rx: r(rx), ry: r(ry) },
+                MrbMsubSsf { rx, ry } => MrbMsubSsf { rx: r(rx), ry: r(ry) },
+                MrfMulUuf { rx, ry } => MrfMulUuf { rx: r(rx), ry: r(ry) },
+                MrfMulUui { rx, ry } => MrfMulUui { rx: r(rx), ry: r(ry) },
+                MulSsf { rn, rx, ry } => MulSsf { rn: r(rn), rx: r(rx), ry: r(ry) },
+                MulSsi { rn, rx, ry } => MulSsi { rn: r(rn), rx: r(rx), ry: r(ry) },
+                FMul { rn, rx, ry } => FMul { rn: r(rn), rx: r(rx), ry: r(ry) },
+                MacSsf { rn, rx, ry } => MacSsf { rn: r(rn), rx: r(rx), ry: r(ry) },
+                SatMrf { rn } => SatMrf { rn: r(rn) },
+                SatMrb { rn } => SatMrb { rn: r(rn) },
+                RndMrfReg { rn } => RndMrfReg { rn: r(rn) },
+                RndMrbReg { rn } => RndMrbReg { rn: r(rn) },
+                ReadMr0f { rn } => ReadMr0f { rn: r(rn) },
+                ReadMr1f { rn } => ReadMr1f { rn: r(rn) },
+                ReadMr2f { rn } => ReadMr2f { rn: r(rn) },
+                ReadMr0b { rn } => ReadMr0b { rn: r(rn) },
+                ReadMr1b { rn } => ReadMr1b { rn: r(rn) },
+                ReadMr2b { rn } => ReadMr2b { rn: r(rn) },
+                WriteMr0f { rn } => WriteMr0f { rn: r(rn) },
+                WriteMr1f { rn } => WriteMr1f { rn: r(rn) },
+                WriteMr2f { rn } => WriteMr2f { rn: r(rn) },
+                WriteMr0b { rn } => WriteMr0b { rn: r(rn) },
+                WriteMr1b { rn } => WriteMr1b { rn: r(rn) },
+                WriteMr2b { rn } => WriteMr2b { rn: r(rn) },
+            }
+        }),
+        ComputeOp::Shift(s) => ComputeOp::Shift({
+            use ShiftOp::*;
+            match s {
+                Btst { rx, ry } => Btst { rx: r(rx), ry: r(ry) },
+                Lshift { rn, rx, ry } => Lshift { rn: r(rn), rx: r(rx), ry: r(ry) },
+                OrLshift { rn, rx, ry } => OrLshift { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Ashift { rn, rx, ry } => Ashift { rn: r(rn), rx: r(rx), ry: r(ry) },
+                OrAshift { rn, rx, ry } => OrAshift { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Rot { rn, rx, ry } => Rot { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Bclr { rn, rx, ry } => Bclr { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Bset { rn, rx, ry } => Bset { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Btgl { rn, rx, ry } => Btgl { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Fext { rn, rx, ry } => Fext { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Fdep { rn, rx, ry } => Fdep { rn: r(rn), rx: r(rx), ry: r(ry) },
+                FextSe { rn, rx, ry } => FextSe { rn: r(rn), rx: r(rx), ry: r(ry) },
+                OrFdep { rn, rx, ry } => OrFdep { rn: r(rn), rx: r(rx), ry: r(ry) },
+                FdepSe { rn, rx, ry } => FdepSe { rn: r(rn), rx: r(rx), ry: r(ry) },
+                Exp { rn, rx } => Exp { rn: r(rn), rx: r(rx) },
+                ExpEx { rn, rx } => ExpEx { rn: r(rn), rx: r(rx) },
+                Leftz { rn, rx } => Leftz { rn: r(rn), rx: r(rx) },
+                Lefto { rn, rx } => Lefto { rn: r(rn), rx: r(rx) },
+                Fpack { rn, rx } => Fpack { rn: r(rn), rx: r(rx) },
+                Funpack { rn, rx } => Funpack { rn: r(rn), rx: r(rx) },
+            }
+        }),
+        ComputeOp::Multi(m) => ComputeOp::Multi(match m {
+            // Multifunction operands are bank-relative; selcc never
+            // selects them, so they pass through as they are.
+            MultiOp::MulAlu { .. } | MultiOp::MulDualAddSub { .. } => m,
+            MultiOp::DualAddSub { fp, ra, rs, rx, ry } => MultiOp::DualAddSub {
+                fp,
+                ra: r(ra),
+                rs: r(rs),
+                rx: r(rx),
+                ry: r(ry),
+            },
+        }),
+    }
+}
+
+/// The instruction with every data-register field passed through `f`.
+/// The fields visited are exactly those `fields` reports.
+fn map_fields(instr: &Instruction, f: &mut dyn FnMut(u32) -> u32) -> Instruction {
+    let mut i = *instr;
+    match &mut i {
+        Instruction::LoadImm { ureg, .. } => *ureg = f(*ureg),
+        Instruction::Return { compute, .. } => {
+            if let Some(c) = compute {
+                *c = map_compute(c, f);
+            }
+        }
+        Instruction::Compute { compute, .. } => *compute = map_compute(compute, f),
+        Instruction::ComputeLoadStore { compute, dreg, .. } => {
+            if let Some(c) = compute {
+                *c = map_compute(c, f);
+            }
+            *dreg = f(*dreg);
+        }
+        Instruction::URegMove { dest, src } => {
+            *dest = f(*dest);
+            *src = f(*src);
+        }
+        Instruction::ImmShift {
+            shift_type,
+            sub_op,
+            rn,
+            rx,
+            ..
+        } => {
+            *rx = f(*rx);
+            if !(*shift_type == 3 && *sub_op == 3) {
+                *rn = f(*rn);
+            }
+        }
+        Instruction::UregDagMove { ureg, compute, .. } => {
+            if let Some(c) = compute {
+                *c = map_compute(c, f);
+            }
+            *ureg = f(*ureg);
+        }
+        Instruction::UregAbsAccess { ureg, .. } | Instruction::UregMemAccess { ureg, .. } => {
+            *ureg = f(*ureg)
+        }
+        Instruction::UregTransfer {
+            src_ureg,
+            dst_ureg,
+            compute,
+            ..
+        } => {
+            if let Some(c) = compute {
+                *c = map_compute(c, f);
+            }
+            *src_ureg = f(*src_ureg);
+            *dst_ureg = f(*dst_ureg);
+        }
+        Instruction::DualMove { compute, dm, pm } => {
+            if let Some(c) = compute {
+                *c = map_compute(c, f);
+            }
+            dm.dreg = f(dm.dreg);
+            pm.dreg = f(pm.dreg);
+        }
+        Instruction::DoLoop {
+            counter: LoopCounter::Ureg(u),
+            ..
+        } => *u = f(*u),
+        Instruction::BranchCompute { compute, .. } => {
+            *compute = CondCompute {
+                op: map_compute(&compute.op, f),
+                els: compute.els,
+            }
+        }
+        Instruction::IndirectBranch {
+            compute: Some(c), ..
+        } => {
+            *c = CondCompute {
+                op: map_compute(&c.op, f),
+                els: c.els,
+            }
+        }
+        _ => {}
+    }
+    i
+}
+
+/// A call: direct CJUMP or the indirect-call sequence's JUMP (M13, I12).
+fn is_call(instr: &Instruction) -> bool {
+    matches!(
+        instr,
+        Instruction::CJump { .. }
+            | Instruction::IndirectBranch {
+                call: false,
+                pm_m: 5,
+                ..
+            }
+    )
+}
+
+/// A return: JUMP (M14, I12) or RTS.
+fn is_return(instr: &Instruction) -> bool {
+    matches!(
+        instr,
+        Instruction::IndirectBranch {
+            call: false,
+            pm_m: 6,
+            ..
+        } | Instruction::Return { .. }
+    )
+}
+
+fn is_delayed(instr: &Instruction) -> bool {
+    matches!(
+        instr,
+        Instruction::Branch { delayed: true, .. }
+            | Instruction::BranchCompute { delayed: true, .. }
+            | Instruction::IndirectBranch { delayed: true, .. }
+            | Instruction::CJump { delayed: true, .. }
+            | Instruction::Return { delayed: true, .. }
+    )
+}
+
+/// What an instruction does to registers.
+#[derive(Default, Clone)]
+struct Effect {
+    vuses: Vec<u32>,
+    vdefs: Vec<u32>,
+    puses: u16,
+    pdefs: u16,
+    /// `dst = src` between two registers, either of which may be
+    /// physical, with nothing else happening: the two need not
+    /// interfere, and colouring tries to give them one register.
+    copy: Option<(Slot, Slot)>,
+    /// A branch or other control transfer: a spill store cannot follow
+    /// it.
+    control: bool,
+}
+
+fn effects(instrs: &[MachInstr]) -> Vec<Effect> {
+    let returns_r0 = instrs.iter().any(|mi| {
+        !mi.is_asm()
+            && fields(&mi.instr)
+                .iter()
+                .any(|&(v, r)| r != Role::Use && v == target::RETURN_REG_VREG)
+    });
+    let returns_r1 = instrs.iter().any(|mi| {
+        !mi.is_asm()
+            && fields(&mi.instr)
+                .iter()
+                .any(|&(v, r)| r != Role::Use && v == target::RETURN_REG_HI_VREG)
+    });
+    let mut out = Vec::with_capacity(instrs.len());
+    let mut pending_args = 0u16;
+    for mi in instrs {
+        let mut e = Effect::default();
+        if let Some((first, clobbers, _)) = mi.asm_marker() {
+            // The statement names physical registers only; its first
+            // instruction reads the inputs just placed and writes
+            // everything it clobbers.
+            if first {
+                e.puses = pending_args;
+                e.pdefs = clobbers;
+                pending_args = 0;
+            }
+            e.control = true;
+            out.push(e);
+            continue;
+        }
+        for (v, role) in fields(&mi.instr) {
+            let (is_use, is_def) = match role {
+                Role::Use => (true, false),
+                Role::Def => (false, true),
+                Role::UseDef => (true, true),
+            };
+            match classify(v) {
+                Slot::Virt(x) => {
+                    if is_use && !e.vuses.contains(&x) {
+                        e.vuses.push(x);
+                    }
+                    if is_def && !e.vdefs.contains(&x) {
+                        e.vdefs.push(x);
+                    }
+                }
+                Slot::Phys(p) if p != 2 => {
+                    if is_use {
+                        e.puses |= 1 << p;
+                    }
+                    if is_def {
+                        e.pdefs |= 1 << p;
+                        if (0xC000_0000..0xC000_0010).contains(&v) {
+                            pending_args |= 1 << p;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if is_call(&mi.instr) {
+            e.puses |= pending_args;
+            e.pdefs |= call_clobbers(mi);
+            pending_args = 0;
+        }
+        if is_return(&mi.instr) {
+            if returns_r0 {
+                e.puses |= 1 << target::RETURN_REG;
+            }
+            if returns_r1 {
+                e.puses |= 1 << target::RETURN_REG_HI;
+            }
+        }
+        e.copy = copy_of(&mi.instr);
+        e.control = matches!(
+            mi.instr,
+            Instruction::Branch { .. }
+                | Instruction::BranchCompute { .. }
+                | Instruction::IndirectBranch { .. }
+                | Instruction::CJump { .. }
+                | Instruction::Return { .. }
+                | Instruction::DoLoop { .. }
+                | Instruction::DoUntil { .. }
+        );
+        out.push(e);
+    }
+    out
+}
+
+fn copy_of(instr: &Instruction) -> Option<(Slot, Slot)> {
+    let (d, s) = match *instr {
+        Instruction::Compute {
+            cond,
+            compute: ComputeOp::Alu(AluOp::Pass { rn, rx }),
+        } if cond == target::COND_TRUE => (rn, rx),
+        Instruction::URegMove { dest, src } => (dest, src),
+        Instruction::UregTransfer {
+            src_ureg,
+            dst_ureg,
+            cond,
+            compute: None,
+        } if cond == target::COND_TRUE => (dst_ureg, src_ureg),
+        _ => return None,
+    };
+    let (d, s) = (classify(d), classify(s));
+    match (d, s) {
+        (Slot::Other, _) | (_, Slot::Other) => None,
+        _ => Some((d, s)),
+    }
+}
+
+/// A fixed-size set of small integers.
+#[derive(Clone, PartialEq, Eq)]
+struct Bits(Vec<u64>);
+
+impl Bits {
+    fn new(n: usize) -> Self {
+        Bits(vec![0; n.div_ceil(64)])
+    }
+    fn set(&mut self, i: usize) {
+        self.0[i / 64] |= 1 << (i % 64);
+    }
+    fn has(&self, i: usize) -> bool {
+        self.0[i / 64] & (1 << (i % 64)) != 0
+    }
+    fn unset(&mut self, i: usize) {
+        self.0[i / 64] &= !(1 << (i % 64));
+    }
+    fn union_with(&mut self, o: &Bits) {
+        for (a, b) in self.0.iter_mut().zip(&o.0) {
+            *a |= *b;
+        }
+    }
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(w, &bits)| {
+            let mut b = bits;
+            std::iter::from_fn(move || {
+                if b == 0 {
+                    return None;
+                }
+                let t = b.trailing_zeros() as usize;
+                b &= b - 1;
+                Some(w * 64 + t)
+            })
+        })
+    }
+}
+
+/// Instructions that must run back to back, so spill code goes before
+/// the first and after the last: a delayed branch and its two slots, the
+/// I6 bracket around a frame access too far for an offset, and an `asm`
+/// statement.
+fn groups(instrs: &[MachInstr]) -> Vec<(usize, usize)> {
+    let n = instrs.len();
+    let mut span: Vec<(usize, usize)> = (0..n).map(|i| (i, i)).collect();
+    let join = |span: &mut Vec<(usize, usize)>, a: usize, b: usize| {
+        let b = b.min(n - 1);
+        let lo = (a..=b).map(|k| span[k].0).min().unwrap_or(a);
+        let hi = (a..=b).map(|k| span[k].1).max().unwrap_or(b);
+        for s in span.iter_mut().take(hi + 1).skip(lo) {
+            *s = (lo, hi);
+        }
+    };
+    // The I6 bracket: spill code addresses its slots through I6, so it
+    // cannot run while I6 is moved.  An opener is a MODIFY of I6 met
+    // outside a bracket; the first MODIFY of I6 after it closes it.
+    let mut i = 0;
+    while i < n {
+        if let Instruction::Modify {
+            i_reg, dst, value, ..
+        } = instrs[i].instr
+        {
+            if i_reg == target::FRAME_PTR && dst == target::FRAME_PTR && value != 0 {
+                let close = (i + 1..n).find(|&j| {
+                    matches!(instrs[j].instr, Instruction::Modify { i_reg: r, .. } if r == target::FRAME_PTR)
+                        || matches!(instrs[j].instr, Instruction::Modify { dst: d, .. } if d == target::FRAME_PTR)
+                });
+                if let Some(j) = close {
+                    join(&mut span, i, j);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    for i in 0..n {
+        let mi = &instrs[i];
+        if is_delayed(&mi.instr) {
+            join(&mut span, i, i + 2);
+        }
+        if mi.is_asm() {
+            let mut j = i;
+            while j + 1 < n && instrs[j + 1].is_asm() && !matches!(instrs[j + 1].asm_marker(), Some((true, _, _))) {
+                j += 1;
+            }
+            join(&mut span, i, j);
+        }
+    }
+    span
+}
+
+/// Loop nesting depth of each instruction, from backward branches and
+/// hardware loops.
+fn loop_depth(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<u32> {
+    let n = instrs.len();
+    let mut depth = vec![0u32; n];
+    for (i, mi) in instrs.iter().enumerate() {
+        let range = match mi.instr {
+            Instruction::Branch {
+                call: false,
+                target: BranchTarget::PcRelative(l),
+                ..
+            } if l >= 0 => match label_at.get(&(l as u32)) {
+                Some(&t) if t <= i => Some((t, i)),
+                _ => None,
+            },
+            Instruction::DoLoop { end_pc, .. } => label_at.get(&end_pc).map(|&e| (i + 1, e.saturating_sub(1))),
+            Instruction::DoUntil { addr, .. } => label_at.get(&addr).map(|&e| (i + 1, e.saturating_sub(1))),
+            _ => None,
+        };
+        if let Some((a, b)) = range {
+            for d in depth.iter_mut().take(b.min(n.saturating_sub(1)) + 1).skip(a) {
+                *d += 1;
+            }
+        }
+    }
+    depth
+}
+
+fn successors(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<Vec<usize>> {
+    let pos: Vec<(u32, usize)> = label_at.iter().map(|(&l, &i)| (l, i)).collect();
+    crate::regalloc::compute_successors_pub(instrs, &pos)
+}
+
+struct Graph {
+    adj: Vec<Bits>,
+    forbid: Vec<u16>,
+    hints: Vec<Vec<Slot>>,
+}
+
+/// One round: colour what can be coloured.  `Err` carries the vregs to
+/// spill.
+fn colour(
+    instrs: &[MachInstr],
+    label_at: &BTreeMap<u32, usize>,
+    unspillable: &BTreeSet<u32>,
+) -> Result<HashMap<u32, u8>, Vec<u32>> {
+    let eff = effects(instrs);
+    // Dense numbering of the vregs.
+    let mut ids: BTreeMap<u32, usize> = BTreeMap::new();
+    for e in &eff {
+        for &v in e.vuses.iter().chain(&e.vdefs) {
+            let n = ids.len();
+            ids.entry(v).or_insert(n);
+        }
+    }
+    let nv = ids.len();
+    let vregs: Vec<u32> = {
+        let mut v = vec![0u32; nv];
+        for (&r, &i) in &ids {
+            v[i] = r;
+        }
+        v
+    };
+    let universe = nv + 16;
+    let phys = |p: usize| nv + p;
+
+    // Liveness.
+    let succ = successors(instrs, label_at);
+    let n = instrs.len();
+    let mut live_in: Vec<Bits> = vec![Bits::new(universe); n];
+    let mut live_out: Vec<Bits> = vec![Bits::new(universe); n];
+    let use_sets: Vec<Bits> = eff
+        .iter()
+        .map(|e| {
+            let mut b = Bits::new(universe);
+            for v in &e.vuses {
+                b.set(ids[v]);
+            }
+            for p in 0..16 {
+                if e.puses & (1 << p) != 0 {
+                    b.set(phys(p));
+                }
+            }
+            b
+        })
+        .collect();
+    let def_sets: Vec<Bits> = eff
+        .iter()
+        .map(|e| {
+            let mut b = Bits::new(universe);
+            for v in &e.vdefs {
+                b.set(ids[v]);
+            }
+            for p in 0..16 {
+                if e.pdefs & (1 << p) != 0 {
+                    b.set(phys(p));
+                }
+            }
+            b
+        })
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in (0..n).rev() {
+            let mut out = Bits::new(universe);
+            for &s in &succ[i] {
+                out.union_with(&live_in[s]);
+            }
+            let mut inn = out.clone();
+            for (w, d) in inn.0.iter_mut().zip(&def_sets[i].0) {
+                *w &= !*d;
+            }
+            inn.union_with(&use_sets[i]);
+            if out != live_out[i] {
+                live_out[i] = out;
+                changed = true;
+            }
+            if inn != live_in[i] {
+                live_in[i] = inn;
+                changed = true;
+            }
+        }
+    }
+
+    // Interference.
+    let mut g = Graph {
+        adj: vec![Bits::new(nv); nv],
+        forbid: vec![1 << 2; nv],
+        hints: vec![Vec::new(); nv],
+    };
+    let depth = loop_depth(instrs, label_at);
+    let mut cost = vec![0f64; nv];
+    for (i, e) in eff.iter().enumerate() {
+        let w = 10f64.powi(depth[i].min(6) as i32);
+        for v in e.vuses.iter().chain(&e.vdefs) {
+            cost[ids[v]] += w;
+        }
+        let copy_src = match e.copy {
+            Some((_, s)) => Some(s),
+            None => None,
+        };
+        let exempt = |x: usize| -> bool {
+            match copy_src {
+                Some(Slot::Virt(s)) => x < nv && ids[&s] == x,
+                Some(Slot::Phys(p)) => x == phys(p as usize),
+                _ => false,
+            }
+        };
+        // Definitions interfere with what is live after, and with each
+        // other.
+        let mut defs: Vec<usize> = e.vdefs.iter().map(|v| ids[v]).collect();
+        for p in 0..16 {
+            if e.pdefs & (1 << p) != 0 {
+                defs.push(phys(p));
+            }
+        }
+        for &d in &defs {
+            for x in live_out[i].iter().chain(defs.iter().copied()) {
+                if x == d || exempt(x) {
+                    continue;
+                }
+                match (d < nv, x < nv) {
+                    (true, true) => {
+                        g.adj[d].set(x);
+                        g.adj[x].set(d);
+                    }
+                    (true, false) => g.forbid[d] |= 1 << (x - nv),
+                    (false, true) => g.forbid[x] |= 1 << (d - nv),
+                    (false, false) => {}
+                }
+            }
+        }
+        if let Some((d, s)) = e.copy {
+            match (d, s) {
+                (Slot::Virt(a), Slot::Virt(b)) => {
+                    g.hints[ids[&a]].push(Slot::Virt(b));
+                    g.hints[ids[&b]].push(Slot::Virt(a));
+                }
+                (Slot::Virt(a), Slot::Phys(p)) | (Slot::Phys(p), Slot::Virt(a)) => {
+                    g.hints[ids[&a]].push(Slot::Phys(p));
+                }
+                _ => {}
+            }
+        }
+    }
+    // Coalesce copies whose two sides never interfere, heaviest first,
+    // under Briggs's test: the merged node keeps fewer than K neighbours
+    // of significant degree, so merging cannot make colouring fail where
+    // it would have succeeded.
+    let mut rep: Vec<usize> = (0..nv).collect();
+    fn find(rep: &mut [usize], mut x: usize) -> usize {
+        while rep[x] != x {
+            rep[x] = rep[rep[x]];
+            x = rep[x];
+        }
+        x
+    }
+    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for (i, e) in eff.iter().enumerate() {
+        if let Some((Slot::Virt(a), Slot::Virt(b))) = e.copy {
+            pairs.push((10f64.powi(depth[i].min(6) as i32), ids[&a], ids[&b]));
+        }
+    }
+    pairs.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
+    let k_all = ALLOCATABLE.len();
+    for &(_, a, b) in &pairs {
+        let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
+        if ra == rb || g.adj[ra].has(rb) {
+            continue;
+        }
+        let merged_forbid = g.forbid[ra] | g.forbid[rb];
+        let allowed = ALLOCATABLE.iter().filter(|&&r| merged_forbid & (1 << r) == 0).count();
+        let mut neigh = g.adj[ra].clone();
+        neigh.union_with(&g.adj[rb]);
+        let significant = neigh.iter().filter(|&n| g.adj[n].iter().count() >= k_all).count();
+        if allowed == 0 || significant >= allowed {
+            continue;
+        }
+        // Merge rb into ra.
+        rep[rb] = ra;
+        let nb: Vec<usize> = g.adj[rb].iter().collect();
+        for n in nb {
+            g.adj[n].unset(rb);
+            if n != ra {
+                g.adj[n].set(ra);
+                g.adj[ra].set(n);
+            }
+        }
+        g.adj[rb] = Bits::new(nv);
+        g.forbid[ra] = merged_forbid;
+        let h = std::mem::take(&mut g.hints[rb]);
+        g.hints[ra].extend(h);
+        cost[ra] += cost[rb];
+    }
+    let rep: Vec<usize> = (0..nv).map(|v| find(&mut rep, v)).collect();
+    let members: Vec<Vec<usize>> = {
+        let mut m = vec![Vec::new(); nv];
+        for v in 0..nv {
+            m[rep[v]].push(v);
+        }
+        m
+    };
+
+    // Simplify with optimistic colouring.
+    let k_of = |v: usize| (ALLOCATABLE.iter().filter(|&&r| g.forbid[v] & (1 << r) == 0).count()) as i64;
+    let mut degree: Vec<i64> = (0..nv).map(|v| g.adj[v].iter().count() as i64).collect();
+    // Coalesced-away nodes take no part.
+    let mut removed: Vec<bool> = (0..nv).map(|v| members[v].is_empty()).collect();
+    let live_nodes = removed.iter().filter(|&&r| !r).count();
+    let mut stack = Vec::with_capacity(nv);
+    for _ in 0..live_nodes {
+        let pick = (0..nv)
+            .filter(|&v| !removed[v] && degree[v] < k_of(v))
+            .min_by_key(|&v| degree[v])
+            .or_else(|| {
+                (0..nv).filter(|&v| !removed[v]).min_by(|&a, &b| {
+                    let ca = if unspillable.contains(&vregs[a]) { f64::INFINITY } else { cost[a] / (degree[a] + 1) as f64 };
+                    let cb = if unspillable.contains(&vregs[b]) { f64::INFINITY } else { cost[b] / (degree[b] + 1) as f64 };
+                    ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+        let Some(v) = pick else { break };
+        removed[v] = true;
+        stack.push(v);
+        for x in g.adj[v].iter() {
+            if !removed[x] {
+                degree[x] -= 1;
+            }
+        }
+    }
+    let mut colour: Vec<Option<u8>> = vec![None; nv];
+    let mut spills = Vec::new();
+    while let Some(v) = stack.pop() {
+        let mut taken = g.forbid[v];
+        for x in g.adj[v].iter() {
+            if let Some(c) = colour[x] {
+                taken |= 1 << c;
+            }
+        }
+        let free = |r: u8| taken & (1 << r) == 0;
+        let hinted = g.hints[v].iter().find_map(|h| match *h {
+            Slot::Virt(o) => colour[rep[ids[&o]]].filter(|&c| free(c)),
+            Slot::Phys(p) => Some(p).filter(|&c| ALLOCATABLE.contains(&c) && free(c)),
+            Slot::Other => None,
+        });
+        let pick = hinted.or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
+        let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
+        match pick {
+            Some(c) => colour[v] = Some(c),
+            // A spill temporary lives from its reload to its one use:
+            // spilling it again frees nothing.  Free a register for it
+            // instead, the cheapest whose holders around it can all go
+            // to memory.
+            None if pinned(v) => {
+                let freeable = ALLOCATABLE
+                    .iter()
+                    .copied()
+                    .filter(|&c| g.forbid[v] & (1 << c) == 0)
+                    .filter_map(|c| {
+                        let holders: Vec<usize> =
+                            g.adj[v].iter().filter(|&x| colour[x] == Some(c)).collect();
+                        (!holders.iter().any(|&x| pinned(x))).then(|| {
+                            let total: f64 = holders.iter().map(|&x| cost[x]).sum();
+                            (total, holders)
+                        })
+                    })
+                    .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                match freeable {
+                    Some((_, holders)) => {
+                        for x in holders {
+                            spills.extend(members[x].iter().map(|&m| vregs[m]));
+                        }
+                    }
+                    None => spills.extend(members[v].iter().map(|&m| vregs[m])),
+                }
+            }
+            None => spills.extend(members[v].iter().map(|&m| vregs[m])),
+        }
+    }
+    if !spills.is_empty() {
+        return Err(spills);
+    }
+    Ok((0..nv)
+        .map(|v| (vregs[v], colour[rep[v]].expect("coloured")))
+        .collect())
+}
+
+fn reload(slot: u32, reg: u32) -> Vec<MachInstr> {
+    let mut v = Vec::new();
+    crate::regalloc::emit_spill_access_pub(&mut v, slot, reg, false);
+    v
+}
+
+fn store(slot: u32, reg: u32) -> Vec<MachInstr> {
+    let mut v = Vec::new();
+    crate::regalloc::emit_spill_access_pub(&mut v, slot, reg, true);
+    v
+}
+
+/// Rewrite `instrs` so that each spilled vreg lives in its stack slot.
+/// Returns the new stream, the new position of each old instruction (its
+/// first emitted instruction), and the vregs created.
+fn spill(
+    instrs: &[MachInstr],
+    spilled: &BTreeMap<u32, u32>,
+    next_vreg: &mut u32,
+) -> (Vec<MachInstr>, Vec<usize>, Vec<u32>) {
+    let span = groups(instrs);
+    let eff = effects(instrs);
+    let n = instrs.len();
+    // Per group: the loads to emit before it and stores after it, and
+    // the renaming of each instruction.
+    let mut before: Vec<Vec<MachInstr>> = vec![Vec::new(); n];
+    let mut after: Vec<Vec<MachInstr>> = vec![Vec::new(); n];
+    let mut renamed: Vec<MachInstr> = instrs.to_vec();
+    let mut temps = Vec::new();
+    // A group reloads before its first instruction and stores after its
+    // last, so a spilled vreg defined inside one cannot be read later in
+    // the same group.
+    let mut defined_in_group: BTreeSet<u32> = BTreeSet::new();
+    for i in 0..n {
+        if span[i].0 == i {
+            defined_in_group.clear();
+        }
+        for v in &eff[i].vuses {
+            assert!(
+                !defined_in_group.contains(v),
+                "regalloc: spilled vreg {v} is defined and read inside one group at {i}"
+            );
+        }
+        for v in eff[i].vdefs.iter().filter(|v| spilled.contains_key(v)) {
+            defined_in_group.insert(*v);
+        }
+        let e = &eff[i];
+        let touched: BTreeSet<u32> = e
+            .vuses
+            .iter()
+            .chain(&e.vdefs)
+            .copied()
+            .filter(|v| spilled.contains_key(v))
+            .collect();
+        if touched.is_empty() {
+            continue;
+        }
+        let (a, b) = span[i];
+        let mut rename: HashMap<u32, u32> = HashMap::new();
+        for v in touched {
+            let t = *next_vreg;
+            *next_vreg += 1;
+            temps.push(t);
+            rename.insert(v, t);
+            let slot = spilled[&v];
+            if e.vuses.contains(&v) {
+                before[a].extend(reload(slot, t));
+            }
+            if e.vdefs.contains(&v) {
+                assert!(
+                    !e.control,
+                    "regalloc: a spilled vreg is defined by a control transfer"
+                );
+                after[b].extend(store(slot, t));
+            }
+        }
+        renamed[i] = MachInstr {
+            instr: map_fields(&instrs[i].instr, &mut |x| *rename.get(&x).unwrap_or(&x)),
+            reloc: instrs[i].reloc.clone(),
+        };
+    }
+    let mut out = Vec::with_capacity(n + 16);
+    let mut index = Vec::with_capacity(n);
+    for i in 0..n {
+        index.push(out.len());
+        out.append(&mut before[i]);
+        out.push(renamed[i].clone());
+        out.append(&mut after[i]);
+    }
+    (out, index, temps)
+}
+
+/// Whether ALU flags written at `i` can be read before being written
+/// again.  Conservative: anything unusual counts as a read.
+fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
+    for mi in &instrs[i + 1..] {
+        if mi.is_asm() {
+            return true;
+        }
+        match mi.instr {
+            Instruction::Compute { cond, compute } => {
+                if cond != target::COND_TRUE {
+                    return true;
+                }
+                if matches!(compute, ComputeOp::Alu(_) | ComputeOp::Falu(_)) {
+                    return false;
+                }
+            }
+            Instruction::LoadImm { .. }
+            | Instruction::URegMove { .. }
+            | Instruction::Nop
+            | Instruction::Modify { .. }
+            | Instruction::UregAbsAccess { .. }
+            | Instruction::UregMemAccess { .. }
+            | Instruction::ImmStore { .. } => {}
+            Instruction::ComputeLoadStore { compute: None, cond, .. }
+            | Instruction::UregDagMove { compute: None, cond, .. }
+            | Instruction::UregTransfer { compute: None, cond, .. } => {
+                if cond != target::COND_TRUE {
+                    return true;
+                }
+            }
+            // A counted loop tests its counter, not the flags.
+            Instruction::DoLoop { .. } | Instruction::Rframe => {}
+            // Nothing after a return reads this function's flags.
+            ref r if is_return(r) => return false,
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Allocate registers for a function.  See `regalloc::allocate` for the
+/// contract.
+pub fn allocate(
+    instrs: &[MachInstr],
+    num_params: u32,
+    _reserves_r1: bool,
+    label_positions: &[(u32, usize)],
+) -> (Vec<MachInstr>, u32, Vec<usize>) {
+    // The parameters arrive in the argument registers; copy each one the
+    // body reads into its vreg on entry, so the vreg can live anywhere.
+    let used: BTreeSet<u32> = instrs
+        .iter()
+        .filter(|mi| !mi.is_asm())
+        .flat_map(|mi| fields(&mi.instr))
+        .filter_map(|(v, _)| match classify(v) {
+            Slot::Virt(x) => Some(x),
+            _ => None,
+        })
+        .collect();
+    let mut stream: Vec<MachInstr> = Vec::with_capacity(instrs.len() + 3);
+    for (p, &reg) in target::ARG_REGS.iter().enumerate().take(num_params as usize) {
+        if used.contains(&(p as u32)) {
+            stream.push(MachInstr {
+                instr: Instruction::URegMove {
+                    dest: p as u32,
+                    src: target::UREG_FIXED_TAG | reg as u32,
+                },
+                reloc: None,
+            });
+        }
+    }
+    let entry = stream.len();
+    stream.extend_from_slice(instrs);
+    // Position of each input instruction in `stream`.
+    let mut index: Vec<usize> = (0..instrs.len()).map(|i| i + entry).collect();
+    let label_of = |index: &[usize]| -> BTreeMap<u32, usize> {
+        label_positions
+            .iter()
+            .map(|&(l, i)| (l, index.get(i).copied().unwrap_or(index.len() + entry)))
+            .collect()
+    };
+
+    let mut next_vreg = used.iter().next_back().map_or(0, |&v| v + 1).max(num_params);
+    // Keep clear of the pseudo-vregs.
+    let bump = |v: &mut u32| {
+        while *v == target::RETURN_REG_VREG || *v == target::RETURN_REG_HI_VREG {
+            *v += 1;
+        }
+    };
+    let mut unspillable: BTreeSet<u32> = BTreeSet::new();
+    let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
+    let map = loop {
+        let mut label_at = label_of(&index);
+        // Labels past the end land at the end.
+        for v in label_at.values_mut() {
+            if *v > stream.len() {
+                *v = stream.len();
+            }
+        }
+        match colour(&stream, &label_at, &unspillable) {
+            Ok(m) => break m,
+            Err(vs) => {
+                let mut new_spills = BTreeMap::new();
+                for v in vs {
+                    if unspillable.contains(&v) {
+                        panic!("regalloc: cannot colour vreg {v}, which is itself a spill temporary");
+                    }
+                    let s = slots.len() as u32;
+                    slots.insert(v, s);
+                    new_spills.insert(v, s);
+                }
+                bump(&mut next_vreg);
+                let (out, moved, temps) = spill(&stream, &new_spills, &mut next_vreg);
+                for t in temps {
+                    unspillable.insert(t);
+                }
+                for x in index.iter_mut() {
+                    *x = moved.get(*x).copied().unwrap_or(out.len());
+                }
+                stream = out;
+                bump(&mut next_vreg);
+            }
+        }
+    };
+
+    // Rewrite to physical registers, dropping moves that became no-ops --
+    // except the last instruction of a hardware loop, which the DO names:
+    // without it the loop would end on whatever came before.
+    let label_at = label_of(&index);
+    let loop_last: BTreeSet<usize> = stream
+        .iter()
+        .filter_map(|mi| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => label_at.get(&end_pc).map(|&e| e.saturating_sub(1)),
+            Instruction::DoUntil { addr, .. } => label_at.get(&addr).map(|&e| e.saturating_sub(1)),
+            _ => None,
+        })
+        .collect();
+    let phys_of = |v: u32| -> u8 { *map.get(&v).expect("every vreg has a colour") };
+    let mut out = Vec::with_capacity(stream.len());
+    let mut moved = Vec::with_capacity(stream.len());
+    for (i, mi) in stream.iter().enumerate() {
+        moved.push(out.len());
+        if mi.is_asm() {
+            out.push(mi.clone());
+            continue;
+        }
+        let instr = map_fields(&mi.instr, &mut |v| resolve(v, &phys_of));
+        let self_move = match instr {
+            Instruction::URegMove { dest, src } => dest == src,
+            Instruction::UregTransfer {
+                src_ureg,
+                dst_ureg,
+                cond,
+                compute: None,
+            } => src_ureg == dst_ureg && cond == target::COND_TRUE,
+            Instruction::Compute {
+                cond,
+                compute: ComputeOp::Alu(AluOp::Pass { rn, rx }),
+            } => rn == rx && cond == target::COND_TRUE && !flags_read_after(&stream, i),
+            _ => false,
+        };
+        if self_move && mi.reloc.is_none() && !loop_last.contains(&i) {
+            continue;
+        }
+        out.push(MachInstr {
+            instr,
+            reloc: mi.reloc.clone(),
+        });
+    }
+    let index = index
+        .iter()
+        .map(|&x| moved.get(x).copied().unwrap_or(out.len()))
+        .collect();
+    (out, slots.len() as u32, index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use selinstr::encode::MemAccess;
+
+    fn plain(instr: Instruction) -> MachInstr {
+        MachInstr { instr, reloc: None }
+    }
+
+    fn add(rn: u32, rx: u32, ry: u32) -> MachInstr {
+        plain(Instruction::Compute {
+            cond: 31,
+            compute: ComputeOp::Alu(AluOp::Add { rn, rx, ry }),
+        })
+    }
+
+    #[test]
+    fn a_value_live_across_a_loop_stays_in_one_register() {
+        // v10 = v0 + v0; loop: v11 = v10 + v10; branch back
+        let instrs = vec![
+            add(10, 0, 0),
+            add(11, 10, 10),
+            plain(Instruction::Branch {
+                call: false,
+                cond: 0,
+                target: BranchTarget::PcRelative(1),
+                delayed: false,
+                la: false,
+                ci: false,
+            }),
+            plain(Instruction::Compute {
+                cond: 31,
+                compute: ComputeOp::Alu(AluOp::Pass {
+                    rn: target::RETURN_REG_VREG,
+                    rx: 11,
+                }),
+            }),
+        ];
+        let (out, spills, _) = allocate(&instrs, 1, false, &[(1, 1)]);
+        assert_eq!(spills, 0);
+        // No memory traffic at all.
+        assert!(!out
+            .iter()
+            .any(|m| matches!(m.instr, Instruction::ComputeLoadStore { .. })));
+    }
+
+    #[test]
+    fn a_value_live_across_a_call_takes_a_callee_saved_register() {
+        let instrs = vec![
+            add(10, 0, 0),
+            plain(Instruction::CJump {
+                addr: 0,
+                delayed: true,
+            }),
+            plain(Instruction::Nop),
+            plain(Instruction::Nop),
+            add(11, 10, 10),
+        ];
+        let (out, _, _) = allocate(&instrs, 1, false, &[]);
+        let Instruction::Compute {
+            compute: ComputeOp::Alu(AluOp::Add { rn, .. }),
+            ..
+        } = out.iter().find(|m| matches!(m.instr, Instruction::Compute { .. })).unwrap().instr
+        else {
+            panic!()
+        };
+        assert!(rn >= 8, "v10 must survive the call, got R{rn}");
+    }
+
+    /// A copy that coalesces into a self-move stays when it is the last
+    /// instruction of a hardware loop: the DO names that instruction, and
+    /// dropping it would leave the loop ending on the DO itself.
+    #[test]
+    fn a_hardware_loop_keeps_its_last_instruction() {
+        let instrs = vec![
+            plain(Instruction::LoadImm { ureg: 12, value: 4 }),
+            add(10, 0, 0),
+            plain(Instruction::DoLoop {
+                counter: selinstr::encode::LoopCounter::Ureg(12),
+                end_pc: 1,
+            }),
+            plain(Instruction::Compute {
+                cond: 31,
+                compute: ComputeOp::Alu(AluOp::Pass { rn: 10, rx: 10 }),
+            }),
+            plain(Instruction::Compute {
+                cond: 31,
+                compute: ComputeOp::Alu(AluOp::Pass {
+                    rn: target::RETURN_REG_VREG,
+                    rx: 10,
+                }),
+            }),
+        ];
+        let (out, _, index) = allocate(&instrs, 1, false, &[(1, 4)]);
+        let do_at = out
+            .iter()
+            .position(|m| matches!(m.instr, Instruction::DoLoop { .. }))
+            .unwrap();
+        assert!(index[4] > do_at + 1, "the loop body is empty: {out:?}");
+    }
+
+    fn modify_i6(value: i32) -> MachInstr {
+        plain(Instruction::Modify {
+            i_reg: target::FRAME_PTR,
+            dst: target::FRAME_PTR,
+            value,
+            width: selinstr::encode::MemWidth::Nw,
+            bitrev: false,
+        })
+    }
+
+    /// Two I6 brackets back to back with a definition between them: the
+    /// first bracket's closer is not an opener, so the definition stays
+    /// outside both and a spill reload for the second bracket lands after
+    /// it.
+    #[test]
+    fn i6_brackets_pair_opener_with_closer() {
+        let store = |v: u32| {
+            plain(Instruction::ComputeLoadStore {
+                compute: None,
+                access: MemAccess {
+                    pm: false,
+                    write: true,
+                    i_reg: target::FRAME_PTR,
+                },
+                dreg: v,
+                offset: 0,
+                cond: 31,
+            })
+        };
+        let instrs = vec![
+            modify_i6(-48),
+            store(10),
+            modify_i6(48),
+            plain(Instruction::LoadImm { ureg: 11, value: 4 }),
+            modify_i6(-48),
+            store(11),
+            modify_i6(48),
+        ];
+        let g = groups(&instrs);
+        assert_eq!(g[0], (0, 2));
+        assert_eq!(g[3], (3, 3));
+        assert_eq!(g[4], (4, 6));
+    }
+
+    #[test]
+    fn pressure_spills_and_reloads() {
+        // Twenty values all live at once.
+        let mut instrs = Vec::new();
+        for k in 0..20u32 {
+            instrs.push(plain(Instruction::LoadImm {
+                ureg: 10 + k,
+                value: k,
+            }));
+        }
+        let mut acc = 10u32;
+        for k in 1..20u32 {
+            instrs.push(add(100 + k, acc, 10 + k));
+            acc = 100 + k;
+        }
+        let (out, spills, _) = allocate(&instrs, 0, false, &[]);
+        assert!(spills > 0);
+        let _ = MemAccess {
+            pm: false,
+            write: false,
+            i_reg: 6,
+        };
+        assert!(out.iter().all(|m| fields(&m.instr).iter().all(|&(v, _)| v < 16)));
+    }
+}
