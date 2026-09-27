@@ -75,7 +75,7 @@ pub(crate) fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
 }
 
 /// The operations control can go to from each one.
-fn successors(ops: &[IrOp]) -> Vec<Vec<usize>> {
+pub(crate) fn successors(ops: &[IrOp]) -> Vec<Vec<usize>> {
     let n = ops.len();
     let labels = label_positions(ops);
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -798,6 +798,58 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         .collect()
 }
 
+/// Compute a pure operation once where a straight run of code does it
+/// twice with the same operands: the second becomes a copy of the first.
+/// An inlined function computes an argument once for every time its
+/// body names it.
+pub fn number_values(ops: &[IrOp]) -> Vec<IrOp> {
+    // Each vreg's definition count so far: a result or an operand
+    // written since the first computation voids the match.
+    let mut version: HashMap<VReg, u32> = HashMap::new();
+    let mut seen: HashMap<String, (VReg, Vec<(VReg, u32)>, u32)> = HashMap::new();
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let starts_block = matches!(
+            op,
+            IrOp::Label(_)
+                | IrOp::HardwareLoop { .. }
+                | IrOp::HardwareLoopReg { .. }
+        );
+        if starts_block {
+            seen.clear();
+        }
+        let ds = dest_vregs(op);
+        let srcs = source_vregs(op);
+        let mut replaced = None;
+        if is_pure(op) && ds.len() == 1 && !srcs.contains(&ds[0]) && !matches!(op, IrOp::Copy(..)) {
+            let d = ds[0];
+            let key = format!("{:?}", crate::ir::map_vregs(op, &|v| if v == d { u32::MAX } else { v }));
+            let current = |v: VReg, version: &HashMap<VReg, u32>| version.get(&v).copied().unwrap_or(0);
+            if let Some((prev, operands, pv)) = seen.get(&key) {
+                if current(*prev, &version) == *pv && operands.iter().all(|&(v, n)| current(v, &version) == n) {
+                    replaced = Some(IrOp::Copy(d, *prev));
+                }
+            }
+            for v in &ds {
+                *version.entry(*v).or_insert(0) += 1;
+            }
+            if replaced.is_none() {
+                let operands = srcs.iter().map(|&v| (v, current(v, &version))).collect();
+                seen.insert(key, (d, operands, current(d, &version)));
+            }
+        } else {
+            for v in &ds {
+                *version.entry(*v).or_insert(0) += 1;
+            }
+        }
+        if matches!(op, IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::Ret(_) | IrOp::RetStruct { .. }) {
+            seen.clear();
+        }
+        out.push(replaced.unwrap_or_else(|| op.clone()));
+    }
+    out
+}
+
 /// Replace a copy by its source where both are defined once: the two
 /// then hold the same value wherever the copy is read, and one register
 /// does for both.  `promote_frame_slots` leaves such a copy at every read
@@ -850,58 +902,6 @@ pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
         .filter(|op| !matches!(op, IrOp::Copy(d, _) if to.contains_key(d)))
         .map(|op| crate::ir::map_vregs(op, &resolve))
         .collect()
-}
-
-/// Compute a pure operation once where a straight run of code does it
-/// twice with the same operands: the second becomes a copy of the first.
-/// An inlined function computes an argument once for every time its
-/// body names it.
-pub fn number_values(ops: &[IrOp]) -> Vec<IrOp> {
-    // Each vreg's definition count so far: a result or an operand
-    // written since the first computation voids the match.
-    let mut version: HashMap<VReg, u32> = HashMap::new();
-    let mut seen: HashMap<String, (VReg, Vec<(VReg, u32)>, u32)> = HashMap::new();
-    let mut out = Vec::with_capacity(ops.len());
-    for op in ops {
-        let starts_block = matches!(
-            op,
-            IrOp::Label(_)
-                | IrOp::HardwareLoop { .. }
-                | IrOp::HardwareLoopReg { .. }
-        );
-        if starts_block {
-            seen.clear();
-        }
-        let ds = dest_vregs(op);
-        let srcs = source_vregs(op);
-        let mut replaced = None;
-        if is_pure(op) && ds.len() == 1 && !srcs.contains(&ds[0]) && !matches!(op, IrOp::Copy(..)) {
-            let d = ds[0];
-            let key = format!("{:?}", crate::ir::map_vregs(op, &|v| if v == d { u32::MAX } else { v }));
-            let current = |v: VReg, version: &HashMap<VReg, u32>| version.get(&v).copied().unwrap_or(0);
-            if let Some((prev, operands, pv)) = seen.get(&key) {
-                if current(*prev, &version) == *pv && operands.iter().all(|&(v, n)| current(v, &version) == n) {
-                    replaced = Some(IrOp::Copy(d, *prev));
-                }
-            }
-            for v in &ds {
-                *version.entry(*v).or_insert(0) += 1;
-            }
-            if replaced.is_none() {
-                let operands = srcs.iter().map(|&v| (v, current(v, &version))).collect();
-                seen.insert(key, (d, operands, current(d, &version)));
-            }
-        } else {
-            for v in &ds {
-                *version.entry(*v).or_insert(0) += 1;
-            }
-        }
-        if matches!(op, IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::Ret(_) | IrOp::RetStruct { .. }) {
-            seen.clear();
-        }
-        out.push(replaced.unwrap_or_else(|| op.clone()));
-    }
-    out
 }
 
 /// Shifts and masks that are a bit field: `(x & m) << k` with `m` keeping
@@ -1805,6 +1805,78 @@ pub fn hoist_from_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     })
 }
 
+/// A load or store at a pointer plus a constant, `Load(d, Add(p, c), 0)`,
+/// as `Load(d, p, c)`: the offset rides in the access (Type 4, `DM(k,
+/// I4)`).  Only whole words a short reach away, and only where `p` is
+/// the same register at the access as at the add: in one block, not set
+/// between them.
+pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
+    let defs = def_counts(ops);
+    let def_at: HashMap<VReg, usize> = ops
+        .iter()
+        .enumerate()
+        .flat_map(|(i, op)| dest_vregs(op).into_iter().map(move |d| (d, i)))
+        .collect();
+    let mut out = ops.to_vec();
+    let mut next = fresh_vreg(ops);
+    let mut copies: Vec<(usize, IrOp)> = Vec::new();
+    for (j, op) in ops.iter().enumerate() {
+        let (a, k) = match op {
+            IrOp::Load(_, a, k) | IrOp::Store(_, a, k) => (*a, *k),
+            _ => continue,
+        };
+        if a == 0 || defs.get(&a) != Some(&1) {
+            continue;
+        }
+        let i = def_at[&a];
+        let IrOp::Add(_, x, y) = ops[i] else { continue };
+        let (base, c) = match (constant(ops, &defs, y), constant(ops, &defs, x)) {
+            (Some(c), _) => (x, c),
+            (None, Some(c)) => (y, c),
+            _ => continue,
+        };
+        let total = c + k as i64;
+        if total % 4 != 0 || !(-128..=124).contains(&total) || i > j {
+            continue;
+        }
+        let steady = !(i + 1..j).any(|m| {
+            dest_vregs(&ops[m]).contains(&base)
+                || matches!(
+                    ops[m],
+                    IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }
+                )
+        });
+        if !steady {
+            continue;
+        }
+        if let IrOp::Store(v, _, _) = op {
+            if *v == a {
+                continue;
+            }
+        }
+        // Vreg 0 as a base would read as the frame: a copy of it serves.
+        let base = if base == 0 {
+            let t = next;
+            next += 1;
+            copies.push((i, IrOp::Copy(t, 0)));
+            t
+        } else {
+            base
+        };
+        out[j] = match op {
+            IrOp::Load(d, _, _) => IrOp::Load(*d, base, total as i32),
+            IrOp::Store(v, _, _) => IrOp::Store(*v, base, total as i32),
+            _ => unreachable!(),
+        };
+    }
+    // The copies go in before the adds they stand beside.
+    copies.sort_by_key(|(i, _)| std::cmp::Reverse(*i));
+    for (i, c) in copies {
+        out.insert(i, c);
+    }
+    out
+}
+
 /// Whether `op` may write memory: a store, a call (but not
 /// `__builtin_circptr`, which computes), an `asm`, the stack moving.
 fn may_write_memory(op: &IrOp) -> bool {
@@ -1824,53 +1896,6 @@ fn may_write_memory(op: &IrOp) -> bool {
         | IrOp::Dag(DagOp::Store { .. }) => true,
         _ => false,
     }
-}
-
-/// A read of a global the code before it already read or wrote, with
-/// no write to memory and no join in between, is that value again.  Only
-/// globals `plain` names: not volatile, one word.
-pub fn reuse_global_reads(ops: &[IrOp], plain: &dyn Fn(&str) -> bool) -> Vec<IrOp> {
-    let mut known: HashMap<String, VReg> = HashMap::new();
-    let mut out = Vec::with_capacity(ops.len());
-    for op in ops {
-        match op {
-            IrOp::ReadGlobal(d, name) if plain(name) => {
-                let d = *d;
-                let had = known.get(name).copied();
-                known.retain(|_, v| *v != d);
-                match had {
-                    Some(v) if v != d => {
-                        out.push(IrOp::Copy(d, v));
-                        known.insert(name.clone(), v);
-                    }
-                    _ => {
-                        out.push(op.clone());
-                        known.insert(name.clone(), d);
-                    }
-                }
-                continue;
-            }
-            IrOp::StoreGlobal(v, name) if plain(name) => {
-                known.insert(name.clone(), *v);
-                out.push(op.clone());
-                continue;
-            }
-            // A join, or anything that may write memory.
-            IrOp::Label(_)
-            | IrOp::Branch(_)
-            | IrOp::BranchCond(..)
-            | IrOp::HardwareLoop { .. }
-            | IrOp::HardwareLoopReg { .. }
-            | IrOp::Ret(_)
-            | IrOp::RetStruct { .. } => known.clear(),
-            op if may_write_memory(op) => known.clear(),
-            _ => {}
-        }
-        let ds = dest_vregs(op);
-        known.retain(|_, v| !ds.contains(v));
-        out.push(op.clone());
-    }
-    out
 }
 
 /// Keep a global a loop reads and writes in a register for the length
@@ -2649,32 +2674,6 @@ mod tests {
         assert_eq!(drop_unreachable(&once), vec![IrOp::Label(5), IrOp::Ret(None)]);
     }
 
-    /// A second read of a global is the first one's value, and a read
-    /// after a write is the value written; a write through a pointer, a
-    /// label and a global that is not plain each stop that.
-    #[test]
-    fn global_reads_reused() {
-        let plain = |n: &str| n == "g";
-        let ops = vec![
-            IrOp::ReadGlobal(1, "g".into()),
-            IrOp::ReadGlobal(2, "g".into()),
-            IrOp::ReadGlobal(3, "v".into()),
-            IrOp::ReadGlobal(4, "v".into()),
-            IrOp::StoreGlobal(5, "g".into()),
-            IrOp::ReadGlobal(6, "g".into()),
-            IrOp::Store(7, 8, 0),
-            IrOp::ReadGlobal(9, "g".into()),
-            IrOp::Label(3),
-            IrOp::ReadGlobal(10, "g".into()),
-            IrOp::Ret(None),
-        ];
-        let out = reuse_global_reads(&ops, &plain);
-        assert_eq!(out[1], IrOp::Copy(2, 1));
-        assert_eq!(out[3], IrOp::ReadGlobal(4, "v".into()));
-        assert_eq!(out[5], IrOp::Copy(6, 5));
-        assert_eq!(out[7], IrOp::ReadGlobal(9, "g".into()));
-        assert_eq!(out[9], IrOp::ReadGlobal(10, "g".into()));
-    }
 
     /// A global a loop reads and writes lives in a register for the loop,
     /// read before it and written after; a store through a pointer in the
@@ -2697,6 +2696,29 @@ mod tests {
         let mut stored = ops.clone();
         stored.insert(3, IrOp::Store(2, 7, 0));
         assert_eq!(promote_globals(&stored, &plain), stored);
+    }
+
+    /// A load at a pointer plus a constant carries the constant, through
+    /// a copy where the pointer is vreg 0; one whose pointer changes
+    /// between keeps the add.
+    #[test]
+    fn offsets_fold_into_accesses() {
+        let ops = vec![
+            IrOp::LoadImm(2, 8),
+            IrOp::Add(3, 1, 2),
+            IrOp::Load(4, 3, 0),
+            IrOp::Add(5, 0, 2),
+            IrOp::Load(6, 5, 0),
+            IrOp::Add(7, 1, 2),
+            IrOp::Copy(1, 4),
+            IrOp::Load(8, 7, 0),
+            IrOp::Ret(None),
+        ];
+        let out = fold_address_offsets(&ops);
+        assert_eq!(out[2], IrOp::Load(4, 1, 8));
+        assert_eq!(out[3], IrOp::Copy(9, 0));
+        assert_eq!(out[5], IrOp::Load(6, 9, 8));
+        assert_eq!(out[8], IrOp::Load(8, 7, 0));
     }
 
     /// An inner walk's M and its ring's B and L are set once before the
@@ -2766,6 +2788,7 @@ mod tests {
         assert!(out.contains(&IrOp::Add(5, 1, 4)), "{out:?}");
     }
 
+
     /// The second of two equal computations reads the first; one after an
     /// operand changed does not.
     #[test]
@@ -2783,7 +2806,6 @@ mod tests {
         assert_eq!(out[1], IrOp::Copy(4, 3));
         assert_eq!(out[3], IrOp::FMul(6, 1, 2));
     }
-
     #[test]
     fn a_packed_pair_is_a_deposit() {
         let ops = vec![

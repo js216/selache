@@ -25,6 +25,7 @@ pub mod regalloc;
 pub mod simd;
 pub mod swp;
 pub mod switches;
+pub mod avail;
 pub mod target;
 pub mod token;
 pub mod types;
@@ -18866,9 +18867,16 @@ mod tests {
             .map(|off| put_start + off)
             .unwrap_or(asm.len());
         let put_asm = &asm[put_start..put_end];
-        assert!(
-            put_asm.contains("R0=DM (I4,M5);\n    I4=R12;\n    R1=DM (I4,M5);")
-                || put_asm.contains("R1=DM (I4,M5);\n    I4=R12;\n    R0=DM (I4,M5);"),
+        // The stack-passed char is loaded, then `*pos` through R12, into
+        // two different registers.
+        let lines: Vec<&str> = put_asm.lines().map(str::trim).collect();
+        let at = lines
+            .windows(3)
+            .position(|w| w[0].ends_with("=DM (I4,M5);") && w[1] == "I4=R12;" && w[2].ends_with("=DM (I4,M5);"))
+            .expect("the char, then *pos");
+        assert_ne!(
+            lines[at].split('=').next(),
+            lines[at + 2].split('=').next(),
             "leaf function must keep the fourth stack-passed char separate from *pos:\n{}",
             put_asm
         );

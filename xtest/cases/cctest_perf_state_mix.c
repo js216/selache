@@ -5,7 +5,7 @@
 /* @expect 0x6dc0d83f */
 /* @exp_ticks 0x26e6 */
 /* @max_ticks 79640 */
-/* @slow_without dag_walks,global_reads,graph,hoist,hwloops,index_walks,inline_small,promote_globals */
+/* @slow_without dag_walks,graph,hoist,hwloops,index_walks,inline_small,promote_globals */
 
 // A running hash kept in a file-scope variable, updated a word at a time
 // by a small helper that three loops call, one of them writing each value

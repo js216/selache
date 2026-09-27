@@ -918,6 +918,48 @@ fn a_circular_walk_stepped_twice() {
     }
 }
 
+/// An aggregate initialised to zero is zero in every word, whatever the
+/// stack held there before, and the locals beside it keep their values.
+#[test]
+fn a_zero_initialiser_zeroes_every_word() {
+    let src = "struct run { const char *p; long len; char c; };
+               struct body { struct run r[10]; int n; long len; };
+               static int dirty(int k) { int a[40]; for (int i = 0; i < 40; i++) a[i] = k + i; return a[k & 31]; }
+               static int sum(const int *w, int n) { int s = 0; for (int i = 0; i < n; i++) s += w[i] != 0; return s; }
+               static int zeroed(int k) {
+                 int before = k * 3;
+                 struct body b = { .n = 0, .len = 0 };
+                 float f[12] = { 0.0F };
+                 int big[70] = { 0 };
+                 int after = k * 5;
+                 return sum((const int *)&b, sizeof b / sizeof(int)) + sum((const int *)f, 12) + sum(big, 70)
+                        + (before + after != k * 8); }
+               int main(void) { int d = dirty(7); return zeroed(dirty(9)) + (d != 14); }";
+    let run = run(src);
+    assert_eq!(run.r0, 0, "{}", run.asm);
+}
+
+/// A byte read in several tests is read once; a volatile register read
+/// twice is read twice.  selsim's TIMER0 count is the cycle count, so two
+/// reads of it differ.
+#[test]
+fn loads_reused_but_not_volatile_ones() {
+    let src = "static int kind(const char *s) {
+                 int n = 0;
+                 for (; *s; s++) {
+                   if (*s == '%' || *s == '#') n += 10;
+                   else if (*s >= 'a' && *s <= 'z') n++; }
+                 return n; }
+               static unsigned twice(void) {
+                 volatile unsigned *t = (volatile unsigned *)0x31018064;
+                 unsigned a = *t;
+                 unsigned b = *t;
+                 return b - a; }
+               int main(void) { return kind(\"ab%c#zZ\") * 2 + (twice() != 0); }";
+    let run = run(src);
+    assert_eq!(run.r0, 49, "{}", run.asm);
+}
+
 /// Each byte of a 64-bit value at a run-time index, unsigned and signed.
 #[test]
 fn bytes_of_a_long_long() {

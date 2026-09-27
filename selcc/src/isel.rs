@@ -3028,6 +3028,30 @@ fn emit_indirect_access(
     offset: i8,
     write: bool,
 ) {
+    // A word offset rides in the access itself: `DM(k, I4)`, k in words
+    // as the DAG counts them in byte space, as the DAG walks' offset
+    // accesses and the hand-written routines use it.  SELCC_NO=
+    // field_offsets: I4 moved by MODIFY first.
+    if offset != 0 && offset % 4 == 0 && !crate::switches::off("field_offsets") {
+        instrs.push(MachInstr {
+            instr: Instruction::URegMove {
+                dest: target::ureg_i_pre(target::SCRATCH_I),
+                src: base,
+            },
+            reloc: None,
+        });
+        instrs.push(MachInstr {
+            instr: Instruction::ComputeLoadStore {
+                compute: None,
+                access: MemAccess { pm: false, write, i_reg: target::SCRATCH_I },
+                dreg,
+                offset: offset / 4,
+                cond: target::COND_TRUE,
+            },
+            reloc: None,
+        });
+        return;
+    }
     // Use the bare URegMove form for the R-vreg → I4 transfer
     // instead of UregTransfer-with-compute=None. UregTransfer
     // packs a compute slot into bits[22:0] of the encoded word; when

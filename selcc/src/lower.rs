@@ -69,6 +69,10 @@ struct LowerCtx {
     frame_size: u32,
     /// Every frame object as its first and last slot.
     frame_objects: Vec<(u32, u32)>,
+    /// Whether any expression lowered has a type that is or reaches a
+    /// volatile object: IrOp::Load carries no qualifier, so a pass that
+    /// reuses a load has to know there is none to keep.
+    saw_volatile: bool,
     /// Names a switch body assigns, per open switch, so each arm label can
     /// forget them: an arm is reached from the dispatch, not from the arm
     /// above it.
@@ -238,6 +242,7 @@ impl LowerCtx {
             vreg_is_64bit: HashSet::new(),
             frame_size: 0,
             frame_objects: Vec::new(),
+            saw_volatile: false,
             globals: HashMap::new(),
             strings: Vec::new(),
             wide_strings: Vec::new(),
@@ -1137,6 +1142,9 @@ pub struct LowerResult {
     /// be told apart from its neighbours: an address taken of one object
     /// reaches that object's slots and no others.
     pub frame_objects: Vec<(u32, u32)>,
+    /// Whether the function touches a volatile object anywhere: its loads
+    /// then all stay as they are.
+    pub saw_volatile: bool,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -1682,6 +1690,7 @@ pub fn lower_function_with_known(
         arg_slots: reported_arg_slots,
         asm_blocks: ctx.asm_blocks,
         frame_objects: ctx.frame_objects,
+        saw_volatile: ctx.saw_volatile,
     })
 }
 
@@ -2498,7 +2507,32 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     // Non-aggregate scalar initializers (including the
                     // degenerate `int x = {5};` form) keep the single
                     // slot at `slot_offset`.
-                    if let Some(template_ty) =
+                    // All zero: a zero stored in each word, not a template
+                    // of zeros copied word by word.  SELCC_NO=zero_init:
+                    // the template.
+                    let zero_fill = is_aggregate
+                        && num_words <= ZERO_STORE_MAX_WORDS
+                        && items.iter().all(is_zero_init)
+                        && !crate::switches::off("zero_init");
+                    if zero_fill {
+                        // Through the object's address, as the other
+                        // aggregate stores are, 32 words from each base
+                        // so every offset fits the access.
+                        let zero = ctx.alloc_vreg();
+                        ctx.emit(IrOp::LoadImm(zero, 0));
+                        let mut base = ctx.alloc_vreg_ptr();
+                        ctx.emit(IrOp::FrameAddr(base, storage_slot as i32));
+                        for w in 0..num_words {
+                            if w > 0 && w % 32 == 0 {
+                                let step = ctx.alloc_vreg();
+                                ctx.emit(IrOp::LoadImm(step, 128));
+                                let next = ctx.alloc_vreg_ptr();
+                                ctx.emit(IrOp::Add(next, base, step));
+                                base = next;
+                            }
+                            ctx.emit(IrOp::Store(zero, base, ((w % 32) * 4) as i32));
+                        }
+                    } else if let Some(template_ty) =
                         const_aggregate_template_type(ctx, items, ty, num_words, is_aggregate)
                     {
                         let symbol = ctx.next_const_template_symbol();
@@ -3183,6 +3217,24 @@ fn pointee_type_resolved<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a Type
 /// underlying canonical type. Used by `expr_type` so that downstream
 /// pattern matches on `Type::Pointer` / `Type::Array` see through a
 /// `typedef int (*P)[3]` and friends.
+/// Whether `ty` is volatile, points to or holds something volatile, or
+/// is an aggregate with a volatile member, a few levels down.
+fn mentions_volatile(ty: &Type, ctx: &LowerCtx, depth: u32) -> bool {
+    if depth > 6 {
+        return false;
+    }
+    let t = resolve_type_chain(ty, ctx);
+    if t.is_volatile() {
+        return true;
+    }
+    match t.unqualified() {
+        Type::Pointer(inner) | Type::Array(inner, _) => mentions_volatile(inner, ctx, depth + 1),
+        Type::Struct { .. } | Type::Union { .. } => resolve_struct_fields(t.unqualified(), ctx)
+            .is_some_and(|fields| fields.iter().any(|(_, f)| mentions_volatile(f, ctx, depth + 1))),
+        _ => false,
+    }
+}
+
 fn resolve_type_chain(ty: &Type, ctx: &LowerCtx) -> Type {
     let mut cur: Type = ty.clone();
     loop {
@@ -3265,6 +3317,20 @@ fn ty_is_unsigned(ty: &Type, ctx: &LowerCtx) -> bool {
 
 const CONST_AGGREGATE_TEMPLATE_MIN_WORDS: u32 = 8;
 const CONST_AGGREGATE_TEMPLATE_PLAIN_MIN_WORDS: u32 = 16;
+
+/// Most words an all-zero initializer stores one by one.
+const ZERO_STORE_MAX_WORDS: u32 = 128;
+
+/// Whether an initializer item sets its object to all-zero bits.
+fn is_zero_init(expr: &Expr) -> bool {
+    match expr {
+        Expr::InitList(items) => items.iter().all(is_zero_init),
+        Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => is_zero_init(value),
+        Expr::FloatLit(v) => v.to_bits() == 0,
+        Expr::Cast(_, inner) if matches!(inner.as_ref(), Expr::FloatLit(_)) => is_zero_init(inner),
+        e => const_i64_expr(e) == Some(0),
+    }
+}
 
 fn const_aggregate_template_type(
     ctx: &LowerCtx,
@@ -5184,6 +5250,9 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 
 /// Lower an expression, returning the vreg that holds the result.
 fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
+    if !ctx.saw_volatile && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0)) {
+        ctx.saw_volatile = true;
+    }
     match expr {
         Expr::IntLit(val, suffix) => {
             // A literal is 64-bit when either its value exceeds the 32-bit
@@ -15145,7 +15214,7 @@ mod tests {
 
     #[test]
     fn lower_large_static_template_copy_materializes_word_addresses() {
-        let src = "int f(void) { int arr[100] = {0}; return arr[25]; }";
+        let src = "int f(void) { int arr[100] = {1}; return arr[25]; }";
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],

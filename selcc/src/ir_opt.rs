@@ -1075,7 +1075,22 @@ enum Dividend {
 }
 
 pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut known: HashMap<VReg, i64> = HashMap::new();
+    // A vreg set once, to a constant, holds it everywhere it is read: a
+    // divisor hoisted out of a loop is still known inside it.
+    let mut def_count: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for d in dest_vregs(op) {
+            *def_count.entry(d).or_insert(0) += 1;
+        }
+    }
+    let fixed: HashMap<VReg, i64> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::LoadImm(d, v) if def_count.get(d) == Some(&1) => Some((*d, *v)),
+            _ => None,
+        })
+        .collect();
+    let mut known: HashMap<VReg, i64> = fixed.clone();
     // vreg -> frame slot it was loaded from (base-0 Load).
     let mut frame_src: HashMap<VReg, i32> = HashMap::new();
     // (dividend, divisor) -> vreg holding `dividend / divisor`. Lets
@@ -1230,7 +1245,7 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
             }
             _ => {
                 if is_cfg_boundary(op) {
-                    known.clear();
+                    known.clone_from(&fixed);
                     quot.clear();
                     frame_src.clear();
                 } else {
@@ -4661,6 +4676,19 @@ mod tests {
                 .any(|op| matches!(op, IrOp::Store(_, 0, 2))),
             "expected now-dead store to temp slot to be removed, got: {forwarded:?}"
         );
+    }
+
+    /// A divisor set once before a loop is known inside it.
+    #[test]
+    fn a_hoisted_divisor_is_still_constant() {
+        let ops = vec![
+            IrOp::LoadImm(2, 30),
+            IrOp::Label(1),
+            IrOp::UMod(3, 1, 2),
+            IrOp::Ret(Some(3)),
+        ];
+        let out = strength_reduce_constant_udivmod(&ops);
+        assert!(!out.iter().any(|op| matches!(op, IrOp::UMod(..))), "{out:?}");
     }
 
     #[test]

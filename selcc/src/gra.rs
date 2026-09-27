@@ -1311,6 +1311,27 @@ fn spill(
     let mut after: Vec<Vec<MachInstr>> = vec![Vec::new(); n];
     let mut renamed: Vec<MachInstr> = instrs.to_vec();
     let mut temps = Vec::new();
+    // A spilled vreg that only ever holds one constant is loaded again
+    // where it is read, not kept in the frame: an immediate load costs
+    // what a reload does and no store.  SELCC_NO=remat: frame slots.
+    let mut remat: HashMap<u32, MachInstr> = HashMap::new();
+    if !crate::switches::off("remat") {
+        for &v in spilled.keys() {
+            let defs: Vec<usize> = (0..n).filter(|&i| eff[i].vdefs.contains(&v)).collect();
+            let alone = |i: usize| span[i] == (i, i);
+            let same = defs.iter().all(|&i| {
+                alone(i)
+                    && !instrs[i].is_asm()
+                    && matches!(instrs[i].instr, Instruction::LoadImm { ureg, .. } if ureg == v)
+                    && instrs[i].instr == instrs[defs[0]].instr
+                    && format!("{:?}", instrs[i].reloc) == format!("{:?}", instrs[defs[0]].reloc)
+            });
+            if !defs.is_empty() && same {
+                remat.insert(v, instrs[defs[0]].clone());
+            }
+        }
+    }
+    let mut dropped = vec![false; n];
     // A group reloads before its first instruction and stores after its
     // last, so a spilled vreg defined inside one cannot be read later in
     // the same group.
@@ -1342,6 +1363,21 @@ fn spill(
         let (a, b) = span[i];
         let mut rename: HashMap<u32, u32> = HashMap::new();
         for v in touched {
+            if let Some(def) = remat.get(&v) {
+                if e.vdefs.contains(&v) {
+                    dropped[i] = true;
+                    continue;
+                }
+                let t = *next_vreg;
+                *next_vreg += 1;
+                temps.push(t);
+                rename.insert(v, t);
+                before[a].push(MachInstr {
+                    instr: map_fields(&def.instr, &mut |x| if x == v { t } else { x }),
+                    reloc: def.reloc.clone(),
+                });
+                continue;
+            }
             let t = *next_vreg;
             *next_vreg += 1;
             temps.push(t);
@@ -1368,7 +1404,9 @@ fn spill(
     for i in 0..n {
         index.push(out.len());
         out.append(&mut before[i]);
-        out.push(renamed[i].clone());
+        if !dropped[i] {
+            out.push(renamed[i].clone());
+        }
         out.append(&mut after[i]);
     }
     (out, index, temps)

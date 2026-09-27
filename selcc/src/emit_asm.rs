@@ -4838,6 +4838,19 @@ fn emit_function_with(
     } else {
         ir
     };
+    // A global that is not volatile and one word wide: what a read of it
+    // gives is what was last read or written, while nothing else writes
+    // memory.
+    let plain = |name: &str| {
+        fn volatile(t: &crate::types::Type) -> bool {
+            match t {
+                crate::types::Type::Volatile(_) => true,
+                crate::types::Type::Const(inner) => volatile(inner),
+                _ => false,
+            }
+        }
+        global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
+    };
     // Loop work on the promoted IR: invariants out, counted loops onto
     // the loop hardware, and the counters those leave behind removed.
     use crate::switches::off;
@@ -4872,21 +4885,19 @@ fn emit_function_with(
     let ir = dead(ir);
     let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
     let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
-    // A global that is not volatile and one word wide: what a read of it
-    // gives is what was last read or written, while nothing else writes
-    // memory.
-    let plain = |name: &str| {
-        fn volatile(t: &crate::types::Type) -> bool {
-            match t {
-                crate::types::Type::Volatile(_) => true,
-                crate::types::Type::Const(inner) => volatile(inner),
-                _ => false,
-            }
-        }
-        global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
+    // Loads every path already made, reused before the loop passes see
+    // them; values wait until after them (below), where a copy does not
+    // stand in a pattern a loop pass looks for.  SELCC_NO=avail_loads.
+    let ir = if graph {
+        let r = crate::avail::Reuse {
+            values: false,
+            loads: !off("avail_loads") && !lower_result.saw_volatile,
+            plain: &|n: &str| !off("avail_loads") && plain(n),
+        };
+        crate::avail::reuse(&ir, &r)
+    } else {
+        ir
     };
-    // SELCC_NO=global_reads: every read of a global loads it.
-    let ir = if graph && !off("global_reads") { crate::loops::reuse_global_reads(&ir, &plain) } else { ir };
     // SELCC_NO=promote_globals: a loop reads and writes globals in memory.
     let ir = if graph && !off("promote_globals") { crate::loops::promote_globals(&ir, &plain) } else { ir };
     // SELCC_NO=index_walks: indexed accesses stay indexed.
@@ -4933,6 +4944,23 @@ fn emit_function_with(
     } else {
         ir
     };
+
+    // What every path already computed, reused: values, and loads in a
+    // function with nothing volatile.  SELCC_NO=avail_values,
+    // SELCC_NO=avail_loads: each kept as it is.
+    let ir = if graph {
+        let r = crate::avail::Reuse {
+            values: !crate::switches::off("avail_values"),
+            loads: !crate::switches::off("avail_loads") && !lower_result.saw_volatile,
+            plain: &plain,
+        };
+        crate::avail::reuse(&ir, &r)
+    } else {
+        ir
+    };
+    let ir = if graph { dead(ir) } else { ir };
+    // SELCC_NO=field_offsets: a pointer plus a constant stays an add.
+    let ir = if graph && !off("field_offsets") { dead(crate::loops::fold_address_offsets(&ir)) } else { ir };
 
     // Compress the live vreg set below bit 7 before instruction selection
     // truncates `VReg` (u32) to `u8`.  The ureg fields in `MachInstr`
@@ -5060,6 +5088,12 @@ fn emit_function_with(
             }
         }
         o
+    };
+    // SELCC_NO=index_reuse: I4 set again before each access.
+    let optimized = if crate::switches::off("index_reuse") {
+        optimized
+    } else {
+        reuse_scratch_index(&optimized, &mut label_map)
     };
     // SELCC_NO=fuse: nothing merged; multifunction is gated in `pack`.
     let optimized = if crate::switches::off("fuse") {
@@ -6937,6 +6971,56 @@ fn mf_mem_data_regs(instr: &Instruction) -> (Vec<u32>, Vec<u32>) {
         }
         _ => (vec![], vec![]),
     }
+}
+
+/// Drop `I4 = Rx` where I4 already holds Rx: set by the same move, with
+/// Rx not written since, nothing else writing I4 and no branch landing in
+/// between.  Only instructions known to leave I4 alone pass the scan; an
+/// access through I4 post-modifies by M5, which holds zero.
+fn reuse_scratch_index(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
+    let i4 = target::ureg_i(target::SCRATCH_I);
+    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let data = |r: u32| r < 0x10 || (0x50..0x60).contains(&r);
+    let mut held: Option<u32> = None;
+    let mut removed = Vec::new();
+    let mut out = Vec::with_capacity(instrs.len());
+    for (k, mi) in instrs.iter().enumerate() {
+        if targets.contains(&k) {
+            held = None;
+        }
+        if mi.is_asm() || mi.reloc.is_some() {
+            held = None;
+            out.push(mi.clone());
+            continue;
+        }
+        if let Instruction::URegMove { dest, src } = mi.instr {
+            if dest == i4 && src < 0x10 {
+                if held == Some(src) {
+                    removed.push(k);
+                    continue;
+                }
+                held = Some(src);
+                out.push(mi.clone());
+                continue;
+            }
+        }
+        let keeps_i4 = match mi.instr {
+            Instruction::Compute { .. } | Instruction::ComputeLoadStore { .. } | Instruction::UregMemAccess { .. } => true,
+            Instruction::UregDagMove { pm, i_reg, m_reg, .. } => pm || i_reg != target::SCRATCH_I || m_reg == 5,
+            Instruction::DualMove { dm, .. } => dm.i_reg != target::SCRATCH_I || dm.m_reg == 5,
+            Instruction::LoadImm { ureg, .. } => data(ureg),
+            Instruction::URegMove { dest, .. } => data(dest),
+            _ => false,
+        };
+        if !keeps_i4 || held.is_some_and(|r| dest_regs(&mi.instr).contains(&r)) {
+            held = None;
+        }
+        out.push(mi.clone());
+    }
+    for pos in label_map.values_mut() {
+        *pos -= removed.iter().filter(|&&r| r < *pos).count();
+    }
+    out
 }
 
 fn eliminate_dead_adjacent_load_imms(

@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 34] = [
+pub const SWITCHES: [(&str, &str); 39] = [
+    ("avail_loads", "a load every path already made, with no store since, is made again"),
+    ("avail_values", "a value every path already computed is computed again, across blocks"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
@@ -21,16 +23,17 @@ pub const SWITCHES: [(&str, &str); 34] = [
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
     ("falu_builtins", "clipf, copysignf, fminf, fmaxf builtins are compares and moves"),
+    ("field_offsets", "a pointer plus a constant offset is added up before each access"),
     ("flag_tests", "a zero test is a compare, not the flags of the compute before"),
     ("fold_bitfields", "bit-field inserts are masks and shifts, not FDEP"),
     ("forward_copies", "copies are not forwarded to their readers in the IR"),
     ("fuse", "no two instructions are merged into one"),
-    ("global_reads", "a global read again, with no store between, is loaded again"),
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("hoist", "loop-invariant computations stay in their loops"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
+    ("index_reuse", "the scratch index register I4 is set again before each access through it"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
     ("inline_small", "a void helper of a statement or two is inlined only where it is called once"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
@@ -42,11 +45,13 @@ pub const SWITCHES: [(&str, &str); 34] = [
     ("pass_elision", "register copies after allocation are kept, not renamed away"),
     ("pipeline", "hardware loops are not modulo-scheduled"),
     ("promote_globals", "a loop reads and writes globals in memory, not in a register"),
+    ("remat", "a spilled constant is stored to the frame and reloaded, not loaded again"),
     ("remove_dead", "dead loop counters and other dead values are left in"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
     ("unswitch", "an invariant test in a loop around a loop stays in it"),
+    ("zero_init", "an all-zero aggregate initializer copies a template of zeros"),
 ];
 
 fn names() -> &'static HashSet<String> {
