@@ -1102,10 +1102,9 @@ struct Walk {
     total: Offset,
     /// The ops that only compute the pointer.
     dropped: Vec<usize>,
-    /// Where a circular walk takes its one step.
-    step_at: Option<usize>,
-    /// Where its `__builtin_circptr` moves the pointer from and to.
-    circ_move: Option<(Offset, Offset)>,
+    /// Each `__builtin_circptr` step of a circular walk: where it is, and
+    /// where it moves the pointer from and to.
+    circ_steps: Vec<(usize, Offset, Offset)>,
 }
 
 /// The vreg holding `v / 4` for a byte count `v` that is visibly a
@@ -1163,8 +1162,7 @@ fn trace_walk(
         accesses: Vec::new(),
         total: Offset::ZERO,
         dropped: Vec::new(),
-        step_at: None,
-        circ_move: None,
+        circ_steps: Vec::new(),
     };
     // Vregs holding the pointer at some offset, `p` itself included.
     let mut at: HashMap<VReg, Offset> = HashMap::from([(p, Offset::ZERO)]);
@@ -1211,7 +1209,7 @@ fn trace_walk(
             }
             IrOp::Call(d, name, args) if name == crate::lower::CIRCPTR && at.contains_key(&args[0]) => {
                 let (incr, base, len) = (args[1], args[2], args[3]);
-                if w.circ.is_some()
+                if w.circ.is_some_and(|c| c != (base, len))
                     || *d == p
                     || defs.get(d) != Some(&1)
                     || [incr, base, len].iter().any(|v| at.contains_key(v) || !invariant(*v))
@@ -1220,7 +1218,7 @@ fn trace_walk(
                 }
                 w.circ = Some((base, len));
                 let o = at[&args[0]].plus(stride_of(&mut w, incr, 1)?);
-                w.circ_move = Some((at[&args[0]], o));
+                w.circ_steps.push((i, at[&args[0]], o));
                 at.insert(*d, o);
                 w.dropped.push(i);
             }
@@ -1268,19 +1266,19 @@ fn trace_walk(
         // MODIFY, and nothing else: one step, the whole move, and every
         // access an offset from the pointer as it stands before or after
         // it, which is what C reads there too.
-        let steps: Vec<usize> = w
-            .dropped
-            .iter()
-            .copied()
-            .filter(|&i| matches!(ops[i], IrOp::Call(..)))
-            .collect();
-        let [step] = steps[..] else { return None };
-        // The step moves the pointer as it stands to where the iteration
-        // leaves it: other arithmetic on it only names an address.
-        if w.circ_move != Some((Offset::ZERO, w.total)) {
+        // The steps follow on from each other: from the pointer as it
+        // stands to where the iteration leaves it.  Other arithmetic on
+        // it only names an address.
+        let mut cur = Offset::ZERO;
+        for &(_, from, to) in &w.circ_steps {
+            if from != cur {
+                return None;
+            }
+            cur = to;
+        }
+        if cur != w.total {
             return None;
         }
-        w.step_at = Some(step);
     }
     Some(w)
 }
@@ -1391,29 +1389,49 @@ fn walk_loop(
             m_of.insert(d, m);
             Some(m)
         };
-        if let Some(step_at) = w.step_at {
-            // The last access before the step, if it is at the pointer,
-            // takes the step as its post-modify; otherwise a MODIFY does.
-            let before: Vec<usize> = (0..w.accesses.len()).filter(|&k| w.accesses[k].0 < step_at).collect();
-            let carrier = before.last().copied().filter(|&k| w.accesses[k].1 == Offset::ZERO);
-            let m = m_for(w.total, &mut pre)?;
-            for (k, &(at, addr)) in w.accesses.iter().enumerate() {
-                let cur = if at < step_at { Offset::ZERO } else { w.total };
-                let rel = addr.minus(cur);
+        if !w.circ_steps.is_empty() {
+            // Each step is taken by the post-modify of the last access
+            // before it, if that access is at the pointer as it stands;
+            // otherwise by a MODIFY where the step is.  Every access is an
+            // offset from the pointer between steps.
+            let mut prev_at = lo;
+            for &(step_at, from, to) in &w.circ_steps {
+                let m = m_for(to.minus(from), &mut pre)?;
+                let seg: Vec<usize> =
+                    (0..w.accesses.len()).filter(|&k| (prev_at..step_at).contains(&w.accesses[k].0)).collect();
+                let carrier = seg.last().copied().filter(|&k| w.accesses[k].1 == from);
+                for &k in &seg {
+                    let (at, addr) = w.accesses[k];
+                    let rel = addr.minus(from);
+                    if rel.steps != 0 || rel.bytes % 4 != 0 {
+                        return None;
+                    }
+                    let post = (carrier == Some(k)).then_some(m);
+                    let off = (rel.bytes / 4) as i32;
+                    let op = match ops[at] {
+                        IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off },
+                        IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: post, off },
+                        _ => unreachable!(),
+                    };
+                    new_op.insert(at, IrOp::Dag(op));
+                }
+                if carrier.is_none() {
+                    new_op.insert(step_at, IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
+                }
+                prev_at = step_at;
+            }
+            // After the last step, offsets from where the iteration leaves it.
+            for &(at, addr) in w.accesses.iter().filter(|(at, _)| *at >= prev_at) {
+                let rel = addr.minus(w.total);
                 if rel.steps != 0 || rel.bytes % 4 != 0 {
                     return None;
                 }
-                let post = (carrier == Some(k)).then_some(m);
-                let off = (rel.bytes / 4) as i32;
                 let op = match ops[at] {
-                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off },
-                    IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: post, off },
+                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: None, off: (rel.bytes / 4) as i32 },
+                    IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: None, off: (rel.bytes / 4) as i32 },
                     _ => unreachable!(),
                 };
                 new_op.insert(at, IrOp::Dag(op));
-            }
-            if carrier.is_none() {
-                new_op.insert(step_at, IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
             }
         } else {
             let mut cur = Offset::ZERO;

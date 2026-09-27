@@ -817,3 +817,30 @@ fn a_circular_walk_with_offsets() {
         assert!(!body.iter().any(|l| l.contains("COMP")), "the ring step is not on a DAG:\n{}", body.join("\n"));
     }
 }
+
+/// A circular walk stepped twice a turn, read at the pointer and past it
+/// between the steps.
+#[test]
+fn a_circular_walk_stepped_twice() {
+    let src = "int ring[12], out[4];
+               static int sum(const int *x, int n)
+               { int a = 0, b = 0;
+                 for (int k = 0; k < n; k++) {
+                   a += x[0] * 3 + x[1]; x = __builtin_circptr(x, 8, ring, 48);
+                   b += x[0] - x[1] * 5; x = __builtin_circptr(x, 8, ring, 48); }
+                 return a * 1000 + b; }
+               int main(void) {
+                 for (int i = 0; i < 12; i++) ring[i] = i * 7 - 30;
+                 int a = 0, b = 0;
+                 for (int k = 0; k < 5; k++) {
+                   int p = (8 + 4 * k) % 12;
+                   a += ring[p] * 3 + ring[p + 1];
+                   b += ring[(p + 2) % 12] - ring[(p + 2) % 12 + 1] * 5; }
+                 return sum(&ring[8], 5) == a * 1000 + b; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+    if graph() {
+        let body = loop_body(&run.asm, "sum");
+        assert!(!body.iter().any(|l| l.contains("COMP")), "the ring steps are not on a DAG:\n{}", body.join("\n"));
+    }
+}
