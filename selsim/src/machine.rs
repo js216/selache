@@ -141,6 +141,10 @@ pub struct Machine<'p> {
     astat_y: Astat,
     producers_y: [Producer; 16],
     pey: bool,
+    /// MODE1.PEYEN as the instruction before this one found it: a write
+    /// of MODE1 takes effect an instruction late (Programming Reference,
+    /// Alternate Data Registers).
+    peyen_lag: bool,
     pub i: [u32; 16],
     pub m: [u32; 16],
     pub b: [u32; 16],
@@ -186,6 +190,11 @@ fn sext24(v: u32) -> i32 {
     ((v << 8) as i32) >> 8
 }
 
+/// A data register or an S register: one with a SIMD complement.
+fn is_complemented(ureg: u32) -> bool {
+    ureg < 0x10 || (0x50..0x60).contains(&ureg)
+}
+
 /// Byte-addressed space: L1 byte space, L2 and the system MMRs.  The
 /// DAGs scale offsets and modifiers only for addresses in it.
 fn is_byte_space(a: u32) -> bool {
@@ -201,6 +210,7 @@ impl<'p> Machine<'p> {
             astat_y: Astat::default(),
             producers_y: [Producer::default(); 16],
             pey: false,
+            peyen_lag: false,
             i: [0; 16],
             m: [0; 16],
             b: [0; 16],
@@ -1483,10 +1493,12 @@ impl<'p> Machine<'p> {
         self.instret += 1;
         self.cycles += 1;
         let before = self.i;
+        let simd = self.peyen_lag;
+        self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
-        if self.mode1 & MODE1_PEYEN != 0 && !halted {
+        if simd && !halted {
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
         }
@@ -1558,9 +1570,14 @@ impl<'p> Machine<'p> {
             UregDagMove { compute: Some(_), .. } => {
                 return Err("SIMD transfer of a non-data register with a compute is not modelled".into())
             }
+            // A write of a data register, or of an S register, writes its
+            // complement too: an immediate, or a register PEy reads from its
+            // own file (Programming Reference, Type 17 and Table 4-24).
+            LoadImm { ureg, .. } => is_complemented(ureg),
+            URegMove { dest, .. } | UregTransfer { dst_ureg: dest, compute: None, .. } => is_complemented(dest),
             // No data register, so nothing for PEy to do.
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
-            UregDagMove { .. } | UregMemAccess { .. } | URegMove { .. } | UregTransfer { compute: None, .. } => false,
+            UregDagMove { .. } | UregMemAccess { .. } => false,
             _ => return Err("instruction not modelled in SIMD mode".into()),
         };
         if !doubled {
@@ -1585,6 +1602,7 @@ impl<'p> Machine<'p> {
     }
 
     fn exec(&mut self, instr: &Instruction, pc: u32, next: u32, in_delay: bool) -> Result<bool, String> {
+
         use Instruction::*;
         let is_branch = matches!(
             instr,
@@ -2255,5 +2273,29 @@ mod tests {
         ]);
         assert_eq!((m.rf(2), m.rf(3), m.rf(4)), (3, 6, 10));
         assert_eq!(m.i[0], 0x2C0008);
+    }
+
+    /// A MODE1 write takes effect an instruction late: the instruction
+    /// right after `BIT SET MODE1 PEYEN` still runs on PEx alone, the one
+    /// after `BIT CLR` still on both.
+    #[test]
+    fn peyen_takes_effect_an_instruction_late() {
+        let m = run(&[
+            "R1 = 3",
+            "S1 = 5",
+            "BIT SET MODE1 0x200000",
+            "R1 = R1 + R1",
+            "R2 = PASS R1",
+            "BIT CLR MODE1 0x200000",
+            "R2 = R2 + R2",
+            "R3 = R2 + R2",
+            "R4 = S1",
+            "R5 = S2",
+            "R6 = S3",
+        ]);
+        // S1 stays 5: the add ran on PEx alone.  S2 = S1 = 5, doubled by
+        // the add after BIT CLR, and S3 untouched by the SISD add after it.
+        assert_eq!((m.rf(1), m.rf(2), m.rf(3)), (6, 12, 24));
+        assert_eq!((m.rf(4), m.rf(5), m.rf(6)), (5, 10, 0));
     }
 }
