@@ -250,26 +250,39 @@ fn merge(run: &[MachInstr]) -> Option<Instruction> {
     build(&all)
 }
 
-/// Whether merging `run` puts a float result or a loaded value, made
-/// before the run's last instruction, right before a compute of `next`
-/// that reads it: that costs a stall cycle the separate instructions did
-/// not (Programming Reference, table 4-36).
-fn brings_forward(run: &[MachInstr], next: Option<&MachInstr>) -> bool {
-    let Some(next) = next.and_then(|mi| parts(&mi.instr)) else { return false };
-    let reads: HashSet<u32> = next.computes.iter().flat_map(crate::regalloc::compute_uses).collect();
-    run[..run.len() - 1].iter().filter_map(|mi| parts(&mi.instr)).any(|p| {
-        let fp = p
-            .computes
-            .iter()
-            .filter(|c| matches!(c, ComputeOp::Falu(_) | ComputeOp::Mul(MulOp::FMul { .. }) | ComputeOp::Multi(MultiOp::MulAlu { fp: true, .. })))
-            .flat_map(crate::regalloc::compute_defs);
-        let loaded = p.moves.iter().filter_map(|m| match *m {
-            Move::Post { write: false, dreg, .. } => Some(dreg),
-            Move::Offset { access, dreg, .. } if !access.write => Some(dreg),
-            _ => None,
-        });
-        fp.chain(loaded).any(|r| reads.contains(&r))
-    })
+/// The stall cycle `b` waits for `a` right before it: a float result
+/// (Programming Reference, table 4-36) or a loaded value (measured on the
+/// part, as selsim models it) that a compute of `b` reads.
+fn stall(a: &Instruction, b: &Instruction) -> u32 {
+    let (Some(pa), Some(pb)) = (parts(a), parts(b)) else { return 0 };
+    let reads: HashSet<u32> = pb.computes.iter().flat_map(crate::regalloc::compute_uses).collect();
+    let fp = pa
+        .computes
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                ComputeOp::Falu(_) | ComputeOp::Mul(MulOp::FMul { .. }) | ComputeOp::Multi(MultiOp::MulAlu { fp: true, .. })
+            )
+        })
+        .flat_map(crate::regalloc::compute_defs);
+    let loaded = pa.moves.iter().filter_map(|m| match *m {
+        Move::Post { write: false, dreg, .. } => Some(dreg),
+        Move::Offset { access, dreg, .. } if !access.write => Some(dreg),
+        _ => None,
+    });
+    let mut made = fp.chain(loaded);
+    u32::from(made.any(|r| reads.contains(&r)))
+}
+
+/// Whether `merged` takes fewer cycles than the `run` it replaces, each
+/// followed by `next`.
+fn saves_cycles(run: &[MachInstr], merged: &Instruction, next: Option<&MachInstr>) -> bool {
+    let after = |i: &Instruction| next.map_or(0, |n| stall(i, &n.instr));
+    let apart: u32 = run.windows(2).map(|w| stall(&w[0].instr, &w[1].instr)).sum::<u32>()
+        + after(&run[run.len() - 1].instr)
+        + run.len() as u32;
+    1 + after(merged) < apart
 }
 
 /// Merge runs of up to four neighbouring instructions.  No run crosses an
@@ -289,6 +302,19 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
             delay.insert(i + 2);
         }
     }
+    // What runs after instruction i: the loop's first instruction after
+    // its last, where it goes round most often.
+    let mut wraps: HashMap<usize, usize> = HashMap::new();
+    for (d, mi) in instrs.iter().enumerate() {
+        if let Instruction::DoLoop { end_pc, .. } = mi.instr {
+            if let Some(&e) = label_map.get(&end_pc) {
+                if e > d + 1 {
+                    wraps.insert(e - 1, d + 1);
+                }
+            }
+        }
+    }
+    let follows = |i: usize| instrs.get(wraps.get(&i).copied().unwrap_or(i + 1));
     let mut out = Vec::with_capacity(instrs.len());
     let mut new_at = Vec::with_capacity(instrs.len() + 1);
     let mut i = 0;
@@ -303,10 +329,7 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
             {
                 continue;
             }
-            if brings_forward(&instrs[i..end], instrs.get(end)) {
-                continue;
-            }
-            if let Some(m) = merge(&instrs[i..end]) {
+            if let Some(m) = merge(&instrs[i..end]).filter(|m| saves_cycles(&instrs[i..end], m, follows(end - 1))) {
                 merged = Some(m);
                 taken = len;
                 break;
