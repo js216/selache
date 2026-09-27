@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MIT
+// cctest_perf_float_calls.c --- cctest case perf_float_calls
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @expect 0x8c58 */
+/* @max_ticks 28214 */
+/* @slow_without graph,hoist */
+
+// A small float helper called once per sample: its constants and sums\n// outside any loop of its own.
+
+#include <stdint.h>
+
+float level(float x, float y);
+
+float level(float x, float y)
+{
+   const float r = x * x + y * y;
+   return (r - 5.0F) * 0.5F + 0.25F;
+}
+
+int test_main(void)
+{
+   float s = 0.0F;
+   for (int i = 0; i < 800; i++)
+      s += level((float)(i & 15), (float)((i >> 4) & 7));
+   return (int)s;
+}

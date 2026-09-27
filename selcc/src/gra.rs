@@ -1018,7 +1018,9 @@ fn colour(
     // SELCC_NO=groups: no votes.
     let steer = !crate::switches::off("groups");
     for (i, mi) in instrs.iter().enumerate() {
-        if mi.is_asm() || !steer {
+        // Outside a loop a pair saves one cycle once, and a group register
+        // can cost a callee-saved save and restore: vote in loops only.
+        if mi.is_asm() || !steer || depth[i] == 0 {
             continue;
         }
         let w = 10f64.powi(depth[i].min(6) as i32);
