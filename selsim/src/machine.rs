@@ -187,6 +187,19 @@ pub struct Machine<'p> {
     /// L1 blocks the running instruction has accessed data in, a bit
     /// per block.
     data_blocks: u8,
+    /// Cycle counts at which the last three instructions entered the
+    /// stage where they execute, most recent first, and whether a flush
+    /// emptied the pipeline behind the last one.
+    y_hist: [u64; 3],
+    refill: bool,
+    /// When the running instruction entered the stage where it issued
+    /// its memory request, three instructions earlier.
+    cur_x: u64,
+    /// When the L2 port takes the next write, and when every write
+    /// issued so far has completed.
+    l2_write_free: u64,
+    l2_writes_done: u64,
+    l2_reads_done: u64,
     /// A per-instruction trace on stderr.
     pub trace: bool,
     /// Called with the PC before each instruction; used to meter code.
@@ -214,6 +227,16 @@ fn is_complemented(ureg: u32) -> bool {
 /// DAGs scale offsets and modifiers only for addresses in it.
 fn is_byte_space(a: u32) -> bool {
     (0x0024_0000..0x0040_0000).contains(&a) || a >= 0x2000_0000
+}
+
+/// L2 SRAM and ROM.
+fn is_l2(byte: u32) -> bool {
+    (0x2000_0000..0x3000_0000).contains(&byte)
+}
+
+/// The first cycle at or after `c` on a SYSCLK edge (SYSCLK is CCLK/2).
+fn sysclk_edge(c: u64) -> u64 {
+    (c + 1) & !1
 }
 
 /// The L1 block a byte address is in: blocks 0-3 start at 0x240000,
@@ -262,6 +285,12 @@ impl<'p> Machine<'p> {
             dag_immediate: false,
             frame_ready: [0; 2],
             data_blocks: 0,
+            y_hist: [0; 3],
+            refill: false,
+            cur_x: 0,
+            l2_write_free: 0,
+            l2_writes_done: 0,
+            l2_reads_done: 0,
             trace: false,
             watch: None,
             watch_store: None,
@@ -323,6 +352,9 @@ impl<'p> Machine<'p> {
         match self.phys(a)? {
             Some(p) => {
                 self.note_block(p);
+                if is_l2(p) {
+                    self.l2_read();
+                }
                 Ok(u32::from_le_bytes([
                     self.peek8(p),
                     self.peek8(p + 1),
@@ -349,6 +381,40 @@ impl<'p> Machine<'p> {
     /// ("multicycle"); on the board two TIMER0 reads back to back sample
     /// 64 cycles apart (xtest/simcal_mb.py, mmr_b2b).
     const SMMR_READ_STALL: u64 = 63;
+
+    /// L2 timing, from the board (xtest/simcal_mb.py set 2; the
+    /// Programming Reference says only that L2 accesses are multicycle
+    /// and the HRM that L2 runs on SYSCLK, half the core clock here).
+    /// A read issues its request three stages before it executes, so up
+    /// to four reads within four instructions overlap; its data arrive
+    /// 22 cycles after the request, on a SYSCLK edge, and the read waits
+    /// for them where it executes.  A read also waits until every
+    /// earlier L2 write has completed, 26 cycles after its request.
+    /// Writes are posted: the port takes one every other cycle, and a
+    /// write's request waits until L2 has sent the data of every earlier
+    /// read, one SYSCLK before the core has them.
+    const L2_READ_LATENCY: u64 = 22;
+    const L2_WRITE_LATENCY: u64 = 26;
+    const L2_WRITE_INTERVAL: u64 = 2;
+
+    fn l2_read(&mut self) {
+        let request = self.cur_x.max(self.l2_writes_done);
+        let data = sysclk_edge(request + Self::L2_READ_LATENCY);
+        self.l2_reads_done = self.l2_reads_done.max(data);
+        self.cycles = self.cycles.max(data);
+    }
+
+    fn l2_write(&mut self) {
+        if self.cycles < self.l2_write_free {
+            let wait = self.l2_write_free - self.cycles;
+            self.cycles += wait;
+            self.cur_x += wait;
+        }
+        self.l2_write_free = self.cycles + Self::L2_WRITE_INTERVAL;
+        let request = self.cur_x.max(self.l2_reads_done.saturating_sub(2));
+        let done = sysclk_edge(request + Self::L2_WRITE_LATENCY);
+        self.l2_writes_done = self.l2_writes_done.max(done);
+    }
 
     fn note_block(&mut self, p: u32) {
         if let Some(b) = l1_block(p) {
@@ -381,6 +447,9 @@ impl<'p> Machine<'p> {
         match self.phys(a)? {
             Some(p) => {
                 self.note_block(p);
+                if is_l2(p) {
+                    self.l2_write();
+                }
                 for (k, b) in v.to_le_bytes().iter().enumerate() {
                     self.poke8(p + k as u32, *b);
                 }
@@ -1606,6 +1675,8 @@ impl<'p> Machine<'p> {
     fn flush(&mut self, cond: u8, delayed: bool) {
         let lost = if cond == 31 { 6 } else { 11 };
         self.cycles += lost - if delayed { 2 } else { 0 };
+        // A delayed branch refills after its two slots.
+        self.refill |= !delayed;
     }
 
     fn resolve(pc: u32, t: BranchTarget) -> u32 {
@@ -1664,6 +1735,13 @@ impl<'p> Machine<'p> {
         self.pc = next;
         self.instret += 1;
         self.cycles += 1;
+        let y = self.cycles;
+        if self.refill {
+            self.y_hist = [y.saturating_sub(1), y.saturating_sub(2), y.saturating_sub(3)];
+            self.refill = false;
+        }
+        self.cur_x = self.y_hist[2];
+        self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
         let before = self.i;
         let simd = self.peyen_lag;
         self.simd = simd;
@@ -1715,6 +1793,7 @@ impl<'p> Machine<'p> {
                     self.pcstk.pop();
                     // E2-active termination flushes the pipeline.
                     self.cycles += 11;
+                    self.refill = true;
                 } else {
                     self.pc = lp.start;
                 }
@@ -1735,6 +1814,7 @@ impl<'p> Machine<'p> {
                 if left <= 1 {
                     self.pending = None;
                     self.pc = target;
+                    self.refill = true;
                 } else {
                     self.pending = Some((target, left - 1));
                 }
@@ -2357,6 +2437,39 @@ mod tests {
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "R1 = DM(I0, M5)"]), base + 1 + 3);
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "NOP", "NOP", "NOP", "R1 = DM(I0, M5)"]), base + 4);
         assert_eq!(with(&["I0 = 0x2C0000", "R1 = DM(I0, M5)"]), base);
+    }
+
+    /// An L2 read waits for its data, 22 cycles after a request issued
+    /// three instructions before it; reads within four instructions share
+    /// the wait; a read after an L2 write waits for the write. With the
+    /// write test below. Corpus median |board/sim - 1| (xtest/simcal.py,
+    /// train / held-out): 0.149 / 0.166 without, 0.051 / 0.048 with.
+    #[test]
+    fn an_l2_read_waits_for_its_data() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["I0 = 0x20000000", "R0 = 1", "NOP", "NOP", "NOP"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["R1 = R0", "NOP"]);
+        let one = with(&["R1 = DM(I0, M5)", "NOP"]) - base;
+        assert!((19..=20).contains(&one), "{one}");
+        let two = with(&["R1 = DM(I0, M5)", "R2 = DM(I0, M5)"]) - base;
+        assert!(two <= one + 1, "{two}");
+        let after_write = with(&["DM(I0, M5) = R0", "R1 = DM(I0, M5)"]) - base;
+        assert!(after_write >= 26 + 22 - 4, "{after_write}");
+    }
+
+    /// Back-to-back L2 writes go one every other cycle.
+    #[test]
+    fn l2_writes_go_every_other_cycle() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["I0 = 0x20000000", "R0 = 1"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let four = ["DM(I0, M5) = R0"; 4];
+        assert_eq!(with(&four), with(&["NOP"; 4]) + 3);
     }
 
     /// Back-to-back TIMER0 reads sample 64 cycles apart. Corpus median
