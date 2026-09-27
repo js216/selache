@@ -218,6 +218,8 @@ pub struct Machine<'p> {
     l2_write_free: u64,
     l2_writes_done: u64,
     l2_reads_done: u64,
+    /// Instruction count of the last compute, which sets the flags.
+    flags_instret: u64,
     /// A per-instruction trace on stderr.
     pub trace: bool,
     /// Called with the PC before each instruction; used to meter code.
@@ -303,6 +305,7 @@ impl<'p> Machine<'p> {
             dag_immediate: false,
             frame_ready: [0; 2],
             data_blocks: 0,
+            flags_instret: 0,
             y_hist: [0; 3],
             refill: false,
             cur_x: 0,
@@ -1584,6 +1587,21 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// Programming Reference table 4-36: a conditional compute or
+    /// register read whose condition the instruction before set leaves
+    /// its result a cycle late for the next compute (on the board too:
+    /// xtest/simcal_mb.py set 3, c0_j_ifadd_use against c0_j_comp_ifadd).
+    fn cond_set_just_before(&self, cond: u8) -> bool {
+        cond != 31 && self.flags_instret + 1 == self.instret
+    }
+
+    fn mark_cond_late(&mut self) {
+        let now = self.instret;
+        for p in self.producers.iter_mut().filter(|p| p.at == now) {
+            p.cond = true;
+        }
+    }
+
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
         // Programming Reference table 4-36: a float ALU or multiplier
         // result feeding the next compute costs one cycle; on the board a
@@ -1613,6 +1631,7 @@ impl<'p> Machine<'p> {
             }
         }
         self.cycles += stall;
+        self.flags_instret = self.instret;
         match op {
             ComputeOp::Alu(a) => self.alu(a),
             ComputeOp::Falu(f) => self.falu(f),
@@ -1962,7 +1981,11 @@ impl<'p> Machine<'p> {
             }
             Compute { cond, compute } => {
                 if self.cond(cond)? {
+                    let late = self.cond_set_just_before(cond);
                     self.compute(&compute)?;
+                    if late {
+                        self.mark_cond_late();
+                    }
                 }
             }
             Branch {
@@ -2250,10 +2273,18 @@ impl<'p> Machine<'p> {
                     if let Some(c) = compute {
                         self.compute(&c)?;
                     }
+                    let late = self.cond_set_just_before(cond);
                     if data {
                         self.set_r40(dst_ureg, v40);
+                        self.producers[(dst_ureg & 15) as usize] = Producer {
+                            at: self.instret,
+                            ..Producer::default()
+                        };
                     } else {
                         self.set_ureg(dst_ureg, v)?;
+                    }
+                    if late {
+                        self.mark_cond_late();
                     }
                 }
             }
@@ -2543,6 +2574,22 @@ mod tests {
         assert_eq!(with(&["USTAT1 = R3"]), base + 1);
         assert_eq!(with(&["R0 = R3"]), base);
         assert_eq!(with(&["DM(I0, M5) = R3"]), base);
+    }
+
+    /// A conditional compute right after the compare that sets its
+    /// condition leaves its result a cycle late for the next compute.
+    /// Corpus median |board/sim - 1| (xtest/simcal.py, train / held-out):
+    /// 0.050 / 0.048 without, 0.045 / 0.043 with.
+    #[test]
+    fn a_conditional_compute_after_its_compare_is_late() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["R1 = 3", "R4 = 5"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R4 + R1"]);
+        assert_eq!(with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
+        assert_eq!(with(&["COMP(R1, R4)", "NOP", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
     }
 
     /// Back-to-back TIMER0 reads sample 64 cycles apart. Corpus median
