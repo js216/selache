@@ -4964,7 +4964,11 @@ fn emit_function_with(
         }
         o
     };
-    let optimized = pack_multifunction(&optimized, &mut label_map);
+    let optimized = if skipping("pack") {
+        pack_multifunction(&optimized, &mut label_map)
+    } else {
+        crate::pack::pack(&optimized, &mut label_map)
+    };
     if !simd_regions_clean(&optimized) {
         return Err(Error::SimdRetry);
     }

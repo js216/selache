@@ -18,6 +18,7 @@ pub mod lex;
 pub mod loops;
 pub mod lower;
 pub mod mach;
+pub mod pack;
 pub mod parse;
 pub mod preproc;
 pub mod regalloc;

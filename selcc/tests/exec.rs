@@ -920,7 +920,7 @@ fn walks_take_both_dags() {
     assert_eq!(run.r0, 3, "{}", run.asm);
     if graph() {
         let body = loop_body(&run.asm, "mix");
-        assert!(body.iter().any(|l| l.contains("PM (I")), "no walk on DAG2:\n{}", body.join("\n"));
+        assert!(body.iter().any(|l| l.contains("PM (I") || l.contains("PM(I")), "no walk on DAG2:\n{}", body.join("\n"));
         dag_regs_restored(&run.asm);
     }
 }
