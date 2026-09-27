@@ -26,9 +26,10 @@ how wide each immediate is, which decide whether a short form exists.
 Labels are defined after the instruction: defined before, a DO loop ends
 behind its own header.
 
-Three outcomes are not failures.  `deferred` is an instruction either
-side relocated: the linker has yet to patch the field, so the unlinked
-words say nothing.  `reject` is both sides refusing the line, and
+Four outcomes are not failures.  `longer`, under --visa, is selas
+keeping a longer form where easm21k has a shorter one.  `deferred` is an
+instruction either side relocated: the linker has yet to patch the
+field, so the unlinked words say nothing.  `reject` is both sides refusing the line, and
 `easm-only` is selas refusing a line easm21k takes: a missing form, not a
 wrong one.  `mismatch` means the two disagree about a word they both
 finished, and a line selas encodes that easm21k refuses is a failure too:
@@ -165,6 +166,10 @@ def check(item):
         # same-section labels selas resolves itself -- neither is an
         # encoding disagreement, and neither can be judged before a link.
         return sh, text, "deferred", vw, sw
+    if VISA and vw != sw and len(sw) > len(vw):
+        # selas kept a longer form where easm21k found a shorter one: not
+        # a wrong word, and the 48-bit check vouches for the fields.
+        return sh, text, "longer", vw, sw
     return sh, text, ("ok" if vw == sw else "mismatch"), vw, sw
 
 
@@ -203,7 +208,7 @@ def main():
             print(f"MISMATCH {sh}\n    {text}\n      easm21k={vw}  selas={sw}")
         else:
             print(f"SELAS ACCEPTS WHAT EASM21K REFUSES {sh}\n    {text}\n      selas={sw}")
-    for label in ("deferred", "reject", "easm-only"):
+    for label in ("deferred", "reject", "easm-only", "longer"):
         shapes = {r[0] for r in results if r[2] == label}
         if shapes:
             print(f"{label}: {len(shapes)} shapes")
