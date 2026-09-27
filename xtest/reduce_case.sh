@@ -98,7 +98,7 @@ interesting()
    sshpass -e scp -O -o StrictHostKeyChecking=no "$W/c.ldr" \
       "root@$B:/tmp/reduce_case.ldr" >/dev/null 2>&1 || return 1
    sel=$(sshpass -e ssh -o StrictHostKeyChecking=no "root@$B" \
-      "$BOARD_BIN/dsp_load spirun /tmp/reduce_case.ldr 15000 2>/dev/null | awk '/^got/{print \$2}'" 2>/dev/null)
+      "$BOARD_BIN/dsp_load -b 115200 spirun /tmp/reduce_case.ldr 15000 2>/dev/null | awk '/^got/{print \$2}'" 2>/dev/null)
    # Two oracles.  By default the case has to answer, and answer
    # differently from the host.  With HANG=1 the case is interesting when
    # selcc's output never comes back at all -- the shape

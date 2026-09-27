@@ -28,6 +28,9 @@ set -u
 SPOOL=${1:-/tmp/fuzz}
 BOARD_BIN=${BOARD_BIN:-/tmp}
 loader=${DSP_LOAD:-$BOARD_BIN/dsp_load}
+# The harness's UART runs at 115200 (uart_init with BOARD_BAUD_DIV); the
+# loader otherwise reads a booted program at its own default rate.
+baud=${DSP_BAUD:-115200}
 # How long to wait for a case to print its answer.  The cycle counter is
 # 32 bits at `ticks_per_ms` below, so it wraps after 40.2 s and any longer
 # run reports a tick count that is simply wrong.  Stay under that, so every
@@ -125,7 +128,7 @@ run_case()
 
    t0=$(now_cs)
    : > "$LOADER_LOG"
-   out=$(locked "$loader" "$cmd" "$f" "$wait_ms" 2>> "$LOADER_LOG")
+   out=$(locked "$loader" -b "$baud" "$cmd" "$f" "$wait_ms" 2>> "$LOADER_LOG")
    t1=$(now_cs)
    ms=$(((t1 - t0) * 10))
    try1_ms=$ms
@@ -138,7 +141,7 @@ run_case()
    # it prints has wrapped and is not reported.
    slow=
    if [ -z "$got" ]; then
-      out=$(locked "$loader" "$cmd" "$f" "$slow_wait_ms" 2>> "$LOADER_LOG")
+      out=$(locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" 2>> "$LOADER_LOG")
       printf '== try 2, %s ms budget ==\n%s\n' "$slow_wait_ms" "$out" >> "$LOADER_LOG"
       got=$(echo "$out" | awk '/^got /{print $2; exit}')
       [ -n "$got" ] && slow=1

@@ -52,7 +52,7 @@ run_one()
    sshpass -e scp -O -o StrictHostKeyChecking=no "$W/c.ldr" \
       "root@$B:/tmp/pass_bisect.ldr" >/dev/null 2>&1 || return 1
    sshpass -e ssh -o StrictHostKeyChecking=no "root@$B" \
-      "$BOARD_BIN"'/dsp_load spirun /tmp/pass_bisect.ldr 20000 2>/dev/null | awk "/^got/{print \$2}"' 2>/dev/null
+      "$BOARD_BIN"'/dsp_load -b 115200 spirun /tmp/pass_bisect.ldr 20000 2>/dev/null | awk "/^got/{print \$2}"' 2>/dev/null
 }
 ok() { [ "$(run_one "$(printf '%s,' "$@")")" = "$host" ]; }
 
