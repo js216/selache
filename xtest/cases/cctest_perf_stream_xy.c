@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xd3bc000 */
-/* @max_ticks 103280 */
+/* @exp_ticks 0xa6c2 */
+/* @max_ticks 103146 */
 /* @slow_without circptr,dag_walks,forward_copies,graph,hoist,hwloops,schedule_loops */
 
 // X and Y rings turned by an angle into records of two floats, as the

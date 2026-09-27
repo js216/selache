@@ -4840,6 +4840,14 @@ fn emit_function_with(
     let ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.
     let ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir) } else { ir };
+    // What the walks and schedules set up inside an outer loop, set up
+    // before it.  SELCC_NO=dag_setup: DAG set-up stays in the loop.
+    let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    let ir = if run("dag_walks") && graph && !off("dag_setup") { crate::loops::hoist_dag_setup(&ir) } else { ir };
+    // SELCC_NO=unswitch: invariant tests stay in the loops around loops.
+    let ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir)) } else { ir };
+    // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
+    let ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
@@ -5000,6 +5008,12 @@ fn emit_function_with(
     if !simd_regions_clean(&optimized) {
         return Err(Error::SimdRetry);
     }
+    // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
+    let optimized = if crate::switches::off("simd_edges") {
+        optimized
+    } else {
+        crate::simd::fill_mode_slots(&optimized, &mut label_map)
+    };
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} after adjust ===", func.name);
         for (i, mi) in adjusted.iter().enumerate() {

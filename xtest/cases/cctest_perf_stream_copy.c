@@ -2,9 +2,9 @@
 // cctest_perf_stream_copy.c --- cctest case perf_stream_copy
 // Copyright (c) 2026 Jakob Kastelic
 
-/* @expect 0xd8406eb9 */
-/* @max_ticks 21895 */
-/* @slow_without dag_walks,graph,hoist,hwloops,index_walks */
+/* @expect 0xb28a54d1 */
+/* @max_ticks 21518 */
+/* @slow_without dag_walks,forward_copies,graph,hoist,hwloops,index_walks */
 
 // Words copied from one buffer to another, as the stream fills its slots.
 
@@ -25,7 +25,7 @@ int test_main(void)
       a[k] = (k * 2654435761U) ^ (k >> 3U);
    uint32_t sum = 0U;
    for (unsigned rep = 0U; rep < 16U; rep++) {
-      stream_copy(&b[rep], &a[rep * 3U], 480U);
+      stream_copy(&b[rep], &a[rep * 2U], 480U);
       sum = (sum * 3U) ^ b[rep] ^ b[rep + 479U];
    }
    for (unsigned k = 0U; k < 512U; k++)

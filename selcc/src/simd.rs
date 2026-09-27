@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{IrOp, Label, VReg};
+use crate::ir::{DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, source_vregs};
 use crate::loops::{each_hardware_loop, label_positions, straight_body};
 
@@ -315,11 +315,10 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
     }
     // Everything else runs once: it may read a first half, never write
     // one or touch a second.
-    for k in lo..hi {
+    for (k, op) in ops.iter().enumerate().take(hi).skip(lo) {
         if p.in_pair.contains(&k) {
             continue;
         }
-        let op = &ops[k];
         if !scalar_ok(op)
             || dest_vregs(op).iter().any(|v| p.twin.contains_key(v) || p.first.contains_key(v) || p.broadcast.contains(v))
             || source_vregs(op).iter().any(|v| p.first.contains_key(v))
@@ -329,6 +328,7 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
     }
     let outside = |v: VReg| (0..ops.len()).any(|k| (k < lo || k >= hi) && source_vregs(&ops[k]).contains(&v));
     let mut before = Vec::new();
+    let mut inside = Vec::new();
     let mut after = Vec::new();
     let mut firsts: Vec<VReg> = p.twin.keys().copied().collect();
     firsts.sort_unstable();
@@ -338,8 +338,14 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
         // defined there.
         let da = p.defs(a);
         let live_in = da.is_empty() || p.users(a).first().is_some_and(|&u| u <= da[0]);
-        if live_in {
-            before.push(IrOp::SetTwin(a, b));
+        // Both halves the same constant: one immediate load in SIMD mode
+        // sets both (Programming Reference, Type 17).
+        // SELCC_NO=simd_edges: SetTwin for those too.
+        let consts = !crate::switches::off("simd_edges");
+        match (entry_constant(ops, h, a), entry_constant(ops, h, b)) {
+            (Some(x), Some(y)) if consts && live_in && x == y => inside.push(IrOp::LoadImm(a, x)),
+            _ if live_in => before.push(IrOp::SetTwin(a, b)),
+            _ => {}
         }
         if outside(b) {
             after.push(IrOp::GetTwin(b, a));
@@ -360,6 +366,7 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
     out.extend_from_slice(&ops[..h]);
     out.extend(before);
     out.push(IrOp::Simd(true));
+    out.extend(inside);
     out.push(ops[h].clone());
     out.extend((lo..hi).filter(|k| !seconds.contains(k)).map(|k| ops[k].clone()));
     out.push(ops[e].clone());
@@ -400,6 +407,219 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
     Some(out)
 }
 
+/// Two operations right after a SIMD region, the same operation on the
+/// first halves of two pairs and on their second halves, as one
+/// operation inside the region: a sum of four lanes becomes a SIMD add
+/// and one add after it.  Only where no other path joins in between.
+pub fn reduce_in_regions(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut ops = ops.to_vec();
+    while let Some(new) = reduce_once(&ops) {
+        ops = new;
+    }
+    ops
+}
+
+fn reduce_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
+    let jumped: HashSet<Label> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+            _ => None,
+        })
+        .collect();
+    let lanes = |op: &IrOp| -> Option<(u8, VReg, VReg, VReg)> {
+        match *op {
+            IrOp::FAdd(d, a, b) => Some((0, d, a, b)),
+            IrOp::FSub(d, a, b) => Some((1, d, a, b)),
+            IrOp::FMul(d, a, b) => Some((2, d, a, b)),
+            IrOp::Add(d, a, b) => Some((3, d, a, b)),
+            IrOp::Sub(d, a, b) => Some((4, d, a, b)),
+            _ => None,
+        }
+    };
+    for x in 0..ops.len() {
+        if ops[x] != IrOp::Simd(false) {
+            continue;
+        }
+        let g = x + 1 + ops[x + 1..].iter().take_while(|op| matches!(op, IrOp::GetTwin(..))).count();
+        // second half -> first half
+        let first: HashMap<VReg, VReg> = ops[x + 1..g]
+            .iter()
+            .filter_map(|op| if let IrOp::GetTwin(b, a) = *op { Some((b, a)) } else { None })
+            .collect();
+        let twin: HashMap<VReg, VReg> = first.iter().map(|(&b, &a)| (a, b)).collect();
+        // The straight run after the region, no path joining it.
+        let end = (g..ops.len())
+            .find(|&k| match &ops[k] {
+                IrOp::Label(l) => jumped.contains(l),
+                op => !crate::loops::is_pure(op) && !matches!(op, IrOp::Label(_) | IrOp::Dag(DagOp::Get { .. })),
+            })
+            .unwrap_or(ops.len());
+        // What a vreg copies, back to a pair half, in the run.
+        let root = |v: VReg, at: usize| -> VReg {
+            let (mut v, mut at) = (v, at);
+            while let Some(k) = (g..at).rev().find(|&k| dest_vregs(&ops[k]).contains(&v)) {
+                match ops[k] {
+                    IrOp::Copy(_, s) => {
+                        v = s;
+                        at = k;
+                    }
+                    _ => break,
+                }
+            }
+            v
+        };
+        for i in g..end {
+            let Some((kind, t1, x1, x2)) = lanes(&ops[i]) else { continue };
+            let (a1, a2) = (root(x1, i), root(x2, i));
+            let (Some(&b1), Some(&b2)) = (twin.get(&a1), twin.get(&a2)) else { continue };
+            let Some(j) = (g..end).find(|&j| {
+                matches!(lanes(&ops[j]), Some((k, _, p, q)) if k == kind && root(p, j) == b1 && root(q, j) == b2)
+            }) else {
+                continue;
+            };
+            let Some((_, t2, _, _)) = lanes(&ops[j]) else { continue };
+            let names = [t1, t2, a1, a2, b1, b2];
+            // Nothing else in the run sets these, and the results are not
+            // read before they were made.
+            let clash = (g..end).any(|k| {
+                k != i && k != j && dest_vregs(&ops[k]).iter().any(|v| names.contains(v))
+                    || (k < i.max(j) && k != i && k != j && source_vregs(&ops[k]).iter().any(|v| *v == t1 || *v == t2))
+            });
+            if clash || t1 == t2 || [a1, a2, b1, b2].contains(&t1) || [a1, a2, b1, b2].contains(&t2) {
+                continue;
+            }
+            let mut out = ops[..x].to_vec();
+            out.push(match kind {
+                0 => IrOp::FAdd(t1, a1, a2),
+                1 => IrOp::FSub(t1, a1, a2),
+                2 => IrOp::FMul(t1, a1, a2),
+                3 => IrOp::Add(t1, a1, a2),
+                _ => IrOp::Sub(t1, a1, a2),
+            });
+            out.extend_from_slice(&ops[x..g]);
+            out.push(IrOp::GetTwin(t2, t1));
+            out.extend((g..ops.len()).filter(|&k| k != i && k != j).map(|k| ops[k].clone()));
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// Fill the NOP after each switch of MODE1.PEYEN, which takes effect an
+/// instruction late: the SISD instruction before `BIT SET` runs there
+/// just as well, and so does a register move after `BIT CLR` -- in SIMD
+/// mode it also copies between S registers, which hold nothing once the
+/// region ends.
+pub fn fill_mode_slots(
+    instrs: &[crate::mach::MachInstr],
+    label_map: &mut std::collections::HashMap<crate::ir::Label, usize>,
+) -> Vec<crate::mach::MachInstr> {
+    use selinstr::encode::Instruction as I;
+    let switch = |k: usize| match instrs.get(k).map(|mi| &mi.instr) {
+        Some(I::BitOp { op, sreg: 0x02, data }) if data & crate::target::MODE1_PEYEN != 0 => Some(*op == 0),
+        _ => None,
+    };
+    let nop = |k: usize| matches!(instrs.get(k).map(|mi| &mi.instr), Some(I::Nop));
+    let landed: HashSet<usize> = label_map.values().copied().collect();
+    let data = |r: u32| r < 0x10 || (0x50..0x60).contains(&r);
+    let plain = |k: usize| {
+        let mi = &instrs[k];
+        mi.reloc.is_none()
+            && !mi.is_asm()
+            && !matches!(
+                mi.instr,
+                I::Nop
+                    | I::BitOp { .. }
+                    | I::Branch { .. }
+                    | I::CJump { .. }
+                    | I::IndirectBranch { .. }
+                    | I::Return { .. }
+                    | I::DoLoop { .. }
+                    | I::DoUntil { .. }
+                    | I::Rframe
+            )
+    };
+    let delayed = |k: usize| {
+        (k.saturating_sub(2)..k).any(|j| {
+            matches!(
+                instrs[j].instr,
+                I::Branch { delayed: true, .. } | I::CJump { delayed: true, .. } | I::Return { delayed: true, .. } | I::IndirectBranch { delayed: true, .. }
+            )
+        })
+    };
+    // order[k]: the old instruction at new position k.
+    let mut order: Vec<usize> = (0..instrs.len()).collect();
+    let mut gone: HashSet<usize> = HashSet::new();
+    for k in 0..instrs.len() {
+        if !nop(k + 1) || landed.contains(&k) || landed.contains(&(k + 1)) {
+            continue;
+        }
+        match switch(k) {
+            Some(true) if k > 0 && plain(k - 1) && !delayed(k - 1) && !gone.contains(&(k - 1)) => {
+                order[k - 1] = k;
+                order[k] = k - 1;
+                gone.insert(k + 1);
+            }
+            Some(false)
+                if k + 2 < instrs.len()
+                    && !landed.contains(&(k + 2))
+                    && matches!(instrs[k + 2].instr, I::URegMove { dest, src } if data(dest) && data(src))
+                    && instrs[k + 2].reloc.is_none() =>
+            {
+                order[k + 1] = k + 2;
+                order[k + 2] = k + 1;
+                gone.insert(k + 1);
+            }
+            _ => {}
+        }
+    }
+    // No label lands on a moved pair's second place or a removed NOP, so
+    // each lands as far back as the NOPs before it were.
+    for pos in label_map.values_mut() {
+        *pos -= gone.iter().filter(|&&g| g < *pos).count();
+    }
+    let kept: Vec<usize> = order.into_iter().filter(|o| !gone.contains(o)).collect();
+    kept.iter().map(|&o| instrs[o].clone()).collect()
+}
+
+/// The constant `v` holds on the way into `ops[h]`, as the code falling
+/// through to it sets it: no label on the way, where other paths join.
+fn entry_constant(ops: &[IrOp], h: usize, v: VReg) -> Option<i64> {
+    let defs = crate::loops::def_counts(ops);
+    let mut v = v;
+    let mut k = h;
+    while k > 0 {
+        k -= 1;
+        match &ops[k] {
+            // Past a join only a value set once is known.
+            IrOp::Label(_) | IrOp::Branch(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => {
+                return crate::loops::constant(ops, &defs, v)
+            }
+            op if dest_vregs(op).contains(&v) => match *op {
+                IrOp::LoadImm(_, c) => return Some(c),
+                IrOp::Copy(_, s) => v = s,
+                _ => return None,
+            },
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Where the set-up of a SIMD region entered right before `ops[h]`
+/// starts: its twins set, the mode switched, its constants loaded.  `h`
+/// itself if there is none.
+pub fn region_start(ops: &[IrOp], h: usize) -> usize {
+    let consts = (0..h).rev().take_while(|&k| matches!(ops[k], IrOp::LoadImm(..))).count();
+    let k = h - consts;
+    if k == 0 || ops[k - 1] != IrOp::Simd(true) {
+        return h - (0..h).rev().take_while(|&k| matches!(ops[k], IrOp::SetTwin(..) | IrOp::Simd(true))).count();
+    }
+    k - (0..k).rev().take_while(|&j| matches!(ops[j], IrOp::SetTwin(..) | IrOp::Simd(true))).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +627,31 @@ mod tests {
     /// A body that adds neighbouring words into two sums is one SIMD add.
     #[test]
     fn neighbouring_words_pair() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Copy(2, 1),
+            IrOp::Load(3, 12, 0),
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::Load(4, 10, 0),
+            IrOp::FAdd(5, 2, 4),
+            IrOp::Copy(2, 5),
+            IrOp::Load(6, 10, 4),
+            IrOp::FAdd(7, 3, 6),
+            IrOp::Copy(3, 7),
+            IrOp::Label(9),
+            IrOp::FAdd(8, 2, 3),
+            IrOp::Ret(Some(8)),
+        ];
+        let out = pair_lanes(&ops);
+        assert!(out.contains(&IrOp::Simd(true)) && out.contains(&IrOp::Simd(false)), "{out:?}");
+        assert!(out.contains(&IrOp::SetTwin(2, 3)) && out.contains(&IrOp::GetTwin(3, 2)), "{out:?}");
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Load(6, ..))), "{out:?}");
+    }
+
+    /// Sums that both start at zero start in SIMD mode, one immediate
+    /// load setting both halves.
+    #[test]
+    fn a_pair_of_zeros_is_one_load() {
         let ops = vec![
             IrOp::LoadImm(1, 0),
             IrOp::Copy(2, 1),
@@ -423,9 +668,46 @@ mod tests {
             IrOp::Ret(Some(8)),
         ];
         let out = pair_lanes(&ops);
-        assert!(out.contains(&IrOp::Simd(true)) && out.contains(&IrOp::Simd(false)), "{out:?}");
-        assert!(out.contains(&IrOp::SetTwin(2, 3)) && out.contains(&IrOp::GetTwin(3, 2)), "{out:?}");
-        assert!(!out.iter().any(|op| matches!(op, IrOp::Load(6, ..))), "{out:?}");
+        let on = out.iter().position(|op| *op == IrOp::Simd(true)).expect("a SIMD region");
+        assert_eq!(out[on + 1], IrOp::LoadImm(2, 0), "{out:?}");
+        assert!(!out.iter().any(|op| matches!(op, IrOp::SetTwin(..))), "{out:?}");
+    }
+
+    /// Adding the first halves of two pairs and the second halves after
+    /// the region is one SIMD add inside it.
+    #[test]
+    fn lane_sums_move_into_the_region() {
+        let ops = vec![
+            IrOp::Simd(false),
+            IrOp::GetTwin(2, 1),
+            IrOp::GetTwin(4, 3),
+            IrOp::Copy(5, 1),
+            IrOp::FAdd(6, 5, 3),
+            IrOp::FAdd(7, 2, 4),
+            IrOp::FAdd(8, 6, 7),
+            IrOp::Ret(Some(8)),
+        ];
+        let out = reduce_in_regions(&ops);
+        assert_eq!(out[0], IrOp::FAdd(6, 1, 3), "{out:?}");
+        assert!(out.contains(&IrOp::GetTwin(7, 6)), "{out:?}");
+        assert!(!out.contains(&IrOp::FAdd(7, 2, 4)), "{out:?}");
+    }
+
+    /// The NOP after `BIT SET` takes the instruction before it, the NOP
+    /// after `BIT CLR` the register move after it.
+    #[test]
+    fn mode_switch_slots_are_filled() {
+        use selinstr::encode::Instruction as I;
+        let plain = |instr| crate::mach::MachInstr { instr, reloc: None };
+        let set = I::BitOp { op: 0, sreg: 0x02, data: crate::target::MODE1_PEYEN };
+        let clr = I::BitOp { op: 1, sreg: 0x02, data: crate::target::MODE1_PEYEN };
+        let mv = I::URegMove { dest: 1, src: 2 };
+        let back = I::URegMove { dest: 3, src: 0x52 };
+        let instrs = vec![plain(mv), plain(set), plain(I::Nop), plain(I::Nop), plain(clr), plain(I::Nop), plain(back), plain(I::Nop)];
+        let mut labels = HashMap::from([(1, 3), (2, 7)]);
+        let out: Vec<I> = fill_mode_slots(&instrs, &mut labels).into_iter().map(|mi| mi.instr).collect();
+        assert_eq!(out, vec![set, mv, I::Nop, clr, back, I::Nop]);
+        assert_eq!(labels, HashMap::from([(1, 2), (2, 5)]));
     }
 
     /// A store that is not one of a pair would write the next word too.

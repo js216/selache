@@ -786,6 +786,19 @@ fn a_branch_free_zero_count() {
     }
 }
 
+/// The text of `func` in `asm`.
+fn function<'a>(asm: &'a str, func: &str) -> &'a str {
+    let f = &asm[asm.find(&format!("{func}.:")).unwrap()..];
+    &f[..f.find("JUMP (M14,I12)").unwrap()]
+}
+
+/// `func` steps its rings on DAGs: nothing computes a wrap with the
+/// conditional moves `__builtin_circptr` is otherwise.
+fn rings_on_dags(asm: &str, func: &str) {
+    let f = function(asm, func);
+    assert!(!f.contains("IF GE R") && !f.contains("IF LT R"), "a ring step is not on a DAG:\n{f}");
+}
+
 /// A circular walk read at an offset from the pointer, as C's `x[1]` is,
 /// with its one step round the ring by `__builtin_circptr`: a pair of
 /// taps a turn of a decimating FIR over a ring that wraps.
@@ -813,8 +826,7 @@ fn a_circular_walk_with_offsets() {
     let run = run(src);
     assert_eq!(run.r0, 0, "{}", run.asm);
     if graph() {
-        let body = loop_body(&run.asm, "fir");
-        assert!(!body.iter().any(|l| l.contains("COMP")), "the ring step is not on a DAG:\n{}", body.join("\n"));
+        rings_on_dags(&run.asm, "fir");
     }
 }
 
@@ -860,6 +872,49 @@ fn a_walk_carries_on_in_the_next_run() {
                  mv(y, a, 4, 3);
                  return y[0] + 16 * y[1] + 256 * y[2] + 4096 * y[3]; }";
     assert_eq!(run(src).r0, 0x1f5c3);
+}
+
+/// A counted loop around a counted loop: both on the loop hardware, the
+/// outer loop's pointers on DAGs.  A row pointer steps round a ring of
+/// nine words, and the inner loop reads through a copy of it; the result
+/// pointer steps once a row.
+/// A third loop inside is left a compare-and-branch loop.
+#[test]
+fn a_loop_around_a_loop() {
+    let src = "int ring[10], out[8];
+               static void rows(int *o, const int *w, int n, int m)
+               { for (int j = 0; j < n; j++) {
+                   const int *x = w; int s = 0;
+                   for (int k = 0; k < m; k++) s += x[k] * (k + 1);
+                   *o++ = s;
+                   w = __builtin_circptr(w, 12, ring, 36); } }
+               static int deep(int n)
+               { int s = 0;
+                 for (int a = 0; a < n; a++)
+                   for (int b = 0; b < n; b++)
+                     for (int c = 0; c < n; c++) s += a * 100 + b * 10 + c;
+                 return s; }
+               int main(void) {
+                 for (int i = 0; i < 10; i++) ring[i] = i * i - 7;
+                 rows(out, &ring[6], 8, 3);
+                 int bad = 0;
+                 for (int j = 0; j < 8; j++) {
+                   int s = 0;
+                   for (int k = 0; k < 3; k++) s += ring[(6 + 3 * j) % 9 + k] * (k + 1);
+                   bad += s != out[j]; }
+                 return bad * 1000 + (deep(4) == 10656); }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+    if graph() {
+        let f = function(&run.asm, "rows");
+        let labels: Vec<&str> = f.lines().filter_map(|l| l.strip_suffix(':')).collect();
+        let back = f.lines().filter_map(|l| l.trim().strip_prefix("JUMP ")).any(|t| {
+            let t = t.trim_end_matches(';');
+            labels.iter().position(|&l| l == t).is_some_and(|p| f.find(&format!("JUMP {t}")) > f.find(&format!("{}:", labels[p])))
+        });
+        assert!(!back, "both loops on the loop hardware:\n{f}");
+        rings_on_dags(&run.asm, "rows");
+    }
 }
 
 /// Two halves of a loop's work on neighbouring words run as one SIMD

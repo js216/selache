@@ -2,8 +2,8 @@
 // cctest_perf_dot_pairs.c --- cctest case perf_dot_pairs
 // Copyright (c) 2026 Jakob Kastelic
 
-/* @expect 0x7e0a4d60 */
-/* @max_ticks 22310 */
+/* @expect 0xb086ac00 */
+/* @max_ticks 22169 */
 /* @slow_without dag2,dag_walks,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,pipeline */
 
 // A float dot product as two sums, even and odd terms.
@@ -34,6 +34,6 @@ int test_main(void)
    }
    uint32_t sum = 0U;
    for (unsigned rep = 0U; rep < 32U; rep++)
-      sum = (sum * 3U) ^ (uint32_t)(int32_t)dot2(&a[rep * 2U], &b[rep * 4U], 200U);
+      sum = (sum * 3U) ^ (uint32_t)(int32_t)dot2(&a[rep * 2U], &b[rep * 3U], 200U);
    return (int)sum;
 }

@@ -3,8 +3,9 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x9d3b9400 */
-/* @max_ticks 37426 */
-/* @slow_without dag_walks,fold_bitfields,fuse,graph,hwloops,index_walks,pass_elision */
+/* @exp_ticks 0x5220 */
+/* @max_ticks 36502 */
+/* @slow_without dag2,dag_walks,fold_bitfields,forward_copies,fuse,graph,hwloops,index_walks,pass_elision */
 
 // Two arrays of half-words packed into words, low and high halves.
 

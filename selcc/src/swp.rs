@@ -188,7 +188,7 @@ fn edges(body: &[IrOp]) -> Option<Vec<Edge>> {
 
 fn schedule(body: &[IrOp], es: &[Edge], ii: i64) -> Option<Schedule> {
     let n = body.len();
-    let res: Vec<Vec<usize>> = body.iter().map(|op| slots(op)).collect::<Option<_>>()?;
+    let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
     // Priority: the longest same-iteration path to the end.
     let mut height = vec![0i64; n];
     for _ in 0..n {
@@ -316,7 +316,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrO
     let (sv, k1, kc) = (fresh(), fresh(), fresh());
     // The test and the kernel's count run before a SIMD region around the
     // loop starts; each path enters the region on its own.
-    let p0 = h - (0..h).rev().take_while(|&k| matches!(ops[k], IrOp::SetTwin(..) | IrOp::Simd(true))).count();
+    let p0 = crate::simd::region_start(ops, h);
     let mut out = ops[..p0].to_vec();
     out.push(IrOp::LoadImm(sv, stages));
     // After an unsigned compare LT is the unsigned less-than, as the
