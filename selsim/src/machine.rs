@@ -184,6 +184,9 @@ pub struct Machine<'p> {
     /// Cycle count from which a register read of I6 and I7 sees what
     /// CJUMP or RFRAME wrote.
     frame_ready: [u64; 2],
+    /// L1 blocks the running instruction has accessed data in, a bit
+    /// per block.
+    data_blocks: u8,
     /// A per-instruction trace on stderr.
     pub trace: bool,
     /// Called with the PC before each instruction; used to meter code.
@@ -211,6 +214,12 @@ fn is_complemented(ureg: u32) -> bool {
 /// DAGs scale offsets and modifiers only for addresses in it.
 fn is_byte_space(a: u32) -> bool {
     (0x0024_0000..0x0040_0000).contains(&a) || a >= 0x2000_0000
+}
+
+/// The L1 block a byte address is in: blocks 0-3 start at 0x240000,
+/// 0x2C0000, 0x300000 and 0x380000 (link.ldf, the part's memory map).
+fn l1_block(byte: u32) -> Option<u32> {
+    (0x0024_0000..0x0040_0000).contains(&byte).then_some((byte >> 19) & 3)
 }
 
 impl<'p> Machine<'p> {
@@ -252,6 +261,7 @@ impl<'p> Machine<'p> {
             dag_ready: [0; 32],
             dag_immediate: false,
             frame_ready: [0; 2],
+            data_blocks: 0,
             trace: false,
             watch: None,
             watch_store: None,
@@ -311,17 +321,26 @@ impl<'p> Machine<'p> {
     pub fn read32(&mut self, a: u32) -> Result<u32, String> {
         let a = self.implicit(a);
         match self.phys(a)? {
-            Some(p) => Ok(u32::from_le_bytes([
-                self.peek8(p),
-                self.peek8(p + 1),
-                self.peek8(p + 2),
-                self.peek8(p + 3),
-            ])),
+            Some(p) => {
+                self.note_block(p);
+                Ok(u32::from_le_bytes([
+                    self.peek8(p),
+                    self.peek8(p + 1),
+                    self.peek8(p + 2),
+                    self.peek8(p + 3),
+                ]))
+            }
             None => Ok(match a {
                 UART0_STAT => UART_STAT_THRE,
                 TIMER0_TMR0_CNT => self.cycles as u32,
                 _ => self.mmr.get(&a).copied().unwrap_or(0),
             }),
+        }
+    }
+
+    fn note_block(&mut self, p: u32) {
+        if let Some(b) = l1_block(p) {
+            self.data_blocks |= 1 << b;
         }
     }
 
@@ -349,6 +368,7 @@ impl<'p> Machine<'p> {
         }
         match self.phys(a)? {
             Some(p) => {
+                self.note_block(p);
                 for (k, b) in v.to_le_bytes().iter().enumerate() {
                     self.poke8(p + k as u32, *b);
                 }
@@ -1636,12 +1656,24 @@ impl<'p> Machine<'p> {
         let simd = self.peyen_lag;
         self.simd = simd;
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
+        self.data_blocks = 0;
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
         if simd && !halted {
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        }
+        // The L1 blocks are single-ported and a data access takes the
+        // block from the instruction fetch (Programming Reference, Memory
+        // Block Arbitration and table 4-35): data in the block the code
+        // runs from costs a cycle.  On the board it is one cycle for a
+        // read or a write, 16- or 48-bit code (xtest/simcal_mb.py set 1,
+        // c0_*_b0 and c1_*_b1 against the other blocks).
+        if let Some(cb) = l1_block(pc.wrapping_mul(2)) {
+            if self.data_blocks & (1 << cb) != 0 {
+                self.cycles += 1;
+            }
         }
         if halted {
             return Ok(false);
@@ -2246,15 +2278,20 @@ mod tests {
     /// A program of 48-bit instructions at consecutive addresses from
     /// 0x100, ending in IDLE.
     fn program(lines: &[&str]) -> Program {
+        program_at(0x100, lines)
+    }
+
+    /// The same, from short-word address `base`.
+    fn program_at(base: u32, lines: &[&str]) -> Program {
         let mut p = Program {
-            entry: 0x100,
+            entry: base,
             ..Program::default()
         };
         for (k, text) in lines.iter().chain(std::iter::once(&"IDLE")).enumerate() {
             let instr = selas::asmparse::parse_standalone(text).map_err(|_| text.to_string());
             assert!(instr.is_ok(), "cannot parse `{text}`");
             p.code.insert(
-                0x100 + k as u32,
+                base + k as u32,
                 Decoded {
                     instr,
                     len: 1,
@@ -2308,6 +2345,23 @@ mod tests {
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "R1 = DM(I0, M5)"]), base + 1 + 3);
         assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "NOP", "NOP", "NOP", "R1 = DM(I0, M5)"]), base + 4);
         assert_eq!(with(&["I0 = 0x2C0000", "R1 = DM(I0, M5)"]), base);
+    }
+
+    /// Code in L1 block 0 (short-word 0x120000) pays a cycle for data in
+    /// block 0, none for data in block 1. Corpus median |board/sim - 1|
+    /// (xtest/simcal.py, train / held-out): 0.354 / 0.350 without, 0.293 /
+    /// 0.287 with.
+    #[test]
+    fn data_in_the_code_block_costs_a_cycle() {
+        let at = |lines: &[&str]| {
+            let p = Box::leak(Box::new(program_at(0x12_0000, lines)));
+            let mut m = Machine::new(p);
+            assert_eq!(m.run(100), Stop::Halted);
+            m.cycles
+        };
+        let b0 = ["I0 = 0x240000", "I1 = 0x2C0000", "R0 = DM(I0, M5)", "DM(I0, M5) = R0"];
+        let b1 = ["I0 = 0x240000", "I1 = 0x2C0000", "R0 = DM(I1, M5)", "DM(I1, M5) = R0"];
+        assert_eq!(at(&b0), at(&b1) + 2);
     }
 
     /// A register transfer into a DAG register stalls as a load does;
