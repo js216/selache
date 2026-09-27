@@ -1938,10 +1938,12 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
 
     let text = asm_substitute(&spec, &values)?;
     let block = ctx.asm_blocks.len();
-    // Local labels, `name:` before a statement, become `.L_asmN_name`:
-    // unique to this expansion of the statement, however often an
-    // inlined function repeats it.
-    let local = |name: &str| format!(".L_asm{block}_{name}");
+    // Local labels, `name:` before a statement, become
+    // `.L_asm_FUNC_N_name`: unique to this expansion of the statement,
+    // however often an inlined function repeats it, and to this function,
+    // as N restarts in each and the labels share the file.
+    let func = ctx.func_name.clone();
+    let local = |name: &str| format!(".L_asm_{func}_{block}_{name}");
     let mut body = Vec::new();
     let mut labels: Vec<(usize, String)> = Vec::new();
     let mut refs: Vec<(Option<String>, String)> = Vec::new();

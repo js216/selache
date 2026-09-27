@@ -712,6 +712,42 @@ fn asm_local_labels() {
     assert!(labels >= 3, "{}", run.asm);
 }
 
+/// The same label in the first `asm` statement of two functions is two
+/// labels: the statement numbers restart in each function, and a shared
+/// name sent one function's jump into the other.
+#[test]
+fn asm_labels_are_per_function() {
+    let src = r#"
+        int down(int n)
+        {
+            int r;
+            asm("%0 = PASS %1; top: %0 = %0 - 1; IF GT JUMP top" : "=r"(r) : "r"(n));
+            return r;
+        }
+        int twice(int n)
+        {
+            int r;
+            asm("%0 = PASS %1; COMP(%0, %0); IF EQ JUMP top; %0 = PASS %0; top: %0 = %0 + %0" : "=r"(r) : "r"(n));
+            return r;
+        }
+        volatile int four = 4, six = 6;
+        int main(void)
+        {
+            return down(four) | twice(six) << 8;
+        }"#;
+    let run = run(src);
+    assert_eq!(run.r0, 12 << 8, "{}", run.asm);
+    let mut labels: Vec<&str> = run
+        .asm
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(".L_asm") && l.ends_with("top:"))
+        .collect();
+    assert_eq!(labels.len(), 2, "{}", run.asm);
+    labels.dedup();
+    assert_eq!(labels.len(), 2, "one label for two functions:\n{}", run.asm);
+}
+
 /// A jump or loop out of an `asm` statement, or to a place given as a
 /// number, is refused: the compiler could not follow it.
 #[test]
