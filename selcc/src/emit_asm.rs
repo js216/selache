@@ -4867,6 +4867,8 @@ fn emit_function_with(
     }
     // SELCC_NO=fold_bitfields: no FDEP.
     let ir = if run("fold_bitfields") && graph && !off("fold_bitfields") { crate::loops::fold_bitfields(&ir) } else { ir };
+    // SELCC_NO=known_bits: masks of bits known zero stay.
+    let ir = if graph && !off("known_bits") { crate::loops::drop_known_masks(&ir) } else { ir };
     let ir = dead(ir);
     let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
     let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };

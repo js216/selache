@@ -221,6 +221,72 @@ fn find_loops(ops: &[IrOp], nested_ok: bool) -> Vec<Loop> {
     out
 }
 
+/// An AND with a constant that keeps every bit its other operand may
+/// have set is that operand.  Which bits may be set is followed through
+/// constants, copies, ANDs, ORs and XORs, shifts by a constant, a byte of
+/// a 64-bit value and an unsigned bit field, for vregs set once.
+pub fn drop_known_masks(ops: &[IrOp]) -> Vec<IrOp> {
+    let defs = def_counts(ops);
+    let mut may: HashMap<VReg, u32> = HashMap::new();
+    let get = |may: &HashMap<VReg, u32>, v: VReg| may.get(&v).copied().unwrap_or(u32::MAX);
+    let shift = |m: u32, n: i64, arith: bool| -> u32 {
+        if arith && n < 0 && m & 0x8000_0000 != 0 {
+            u32::MAX
+        } else if n >= 32 || n <= -32 {
+            0
+        } else if n >= 0 {
+            m << n
+        } else {
+            m >> -n
+        }
+    };
+    // Each pass can only narrow what a vreg may hold; a few settle it.
+    for _ in 0..4 {
+        let mut changed = false;
+        for op in ops {
+            let (d, m) = match *op {
+                IrOp::LoadImm(d, c) => (d, c as u32),
+                IrOp::Copy(d, s) => (d, get(&may, s)),
+                IrOp::BitAnd(d, a, b) => (d, get(&may, a) & get(&may, b)),
+                IrOp::BitOr(d, a, b) | IrOp::BitXor(d, a, b) => (d, get(&may, a) | get(&may, b)),
+                IrOp::Shl(d, a, b) | IrOp::Lshr(d, a, b) => match constant(ops, &defs, b) {
+                    Some(n) => (d, shift(get(&may, a), n, false)),
+                    None => continue,
+                },
+                IrOp::Shr(d, a, b) => match constant(ops, &defs, b) {
+                    Some(n) => (d, shift(get(&may, a), n, true)),
+                    None => continue,
+                },
+                IrOp::ExtractByte64(d, ..) => (d, 0xFF),
+                IrOp::BitFieldExtract { dst, len, signed: false, .. } if len < 32 => (dst, (1u32 << len) - 1),
+                _ => continue,
+            };
+            if defs.get(&d) == Some(&1) && get(&may, d) != m {
+                may.insert(d, m);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    ops.iter()
+        .map(|op| match *op {
+            IrOp::BitAnd(d, a, b) => {
+                let keeps = |x: VReg, k: VReg| constant(ops, &defs, k).is_some_and(|m| get(&may, x) & !(m as u32) == 0);
+                if keeps(a, b) {
+                    IrOp::Copy(d, a)
+                } else if keeps(b, a) {
+                    IrOp::Copy(d, b)
+                } else {
+                    op.clone()
+                }
+            }
+            _ => op.clone(),
+        })
+        .collect()
+}
+
 /// Move loop-invariant pure operations to just before each loop.  Only
 /// innermost loops: before a loop with a loop inside, hoisted code would
 /// run each time round the loop around it even where the inner loop runs
@@ -2484,6 +2550,32 @@ mod tests {
             IrOp::Ret(None),
         ];
         assert_eq!(hoist_invariants(&ops), ops);
+    }
+
+    /// An AND that keeps every bit a byte extract or a logical right
+    /// shift can leave is dropped; one that clears a bit that may be set
+    /// stays.
+    #[test]
+    fn masks_of_known_zero_bits_go() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0xFF),
+            IrOp::ExtractByte64(2, 10, 11),
+            IrOp::BitAnd(3, 2, 1),
+            IrOp::LoadImm(4, -8),
+            IrOp::Lshr(5, 12, 4),
+            IrOp::LoadImm(6, 0xFF_FFFF),
+            IrOp::BitAnd(7, 5, 6),
+            IrOp::LoadImm(8, 0x7F),
+            IrOp::BitAnd(9, 2, 8),
+            IrOp::Shr(13, 12, 4),
+            IrOp::BitAnd(14, 13, 6),
+            IrOp::Ret(None),
+        ];
+        let out = drop_known_masks(&ops);
+        assert_eq!(out[2], IrOp::Copy(3, 2));
+        assert_eq!(out[6], IrOp::Copy(7, 5));
+        assert_eq!(out[8], IrOp::BitAnd(9, 2, 8));
+        assert_eq!(out[10], IrOp::BitAnd(14, 13, 6));
     }
 
     /// A constant bound set in the loop's own test, as it stands when

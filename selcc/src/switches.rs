@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 33] = [
+pub const SWITCHES: [(&str, &str); 34] = [
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
@@ -33,6 +33,7 @@ pub const SWITCHES: [(&str, &str); 33] = [
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
     ("inline_small", "a void helper of a statement or two is inlined only where it is called once"),
+    ("known_bits", "an AND that clears only bits known to be zero is kept"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
