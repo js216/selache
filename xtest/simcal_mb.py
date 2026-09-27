@@ -16,10 +16,11 @@ Set 1 covers fetch width, same-block conflicts, L2 access and DAG
 write-to-use; set 2 the L2 read and write timing, L2 code fetch and PM
 accesses; set 3 branches, loops, compute-to-use and more L2 code fetch; set 4 how
 unconditional and not-taken branches interact; set 5 C loops (calls,
-int and char loads and stores to L1 and L2), timed from C.
+int and char loads and stores to L1 and L2), timed from C; set 6 how a
+system MMR read overlaps what follows it ("jn": 4 copies a pass).
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6 <case.c>
 """
 
 import sys
@@ -194,6 +195,18 @@ def set4():
         v(name, B0, "raw", q("R2 = 256; " + text))
 
 
+def set6():
+    for k in (0, 1, 2, 3, 4, 6, 8, 16, 32, 64, 80):
+        v(f"mmr_nop{k}", B0, "jn", "R0 = DM(M5, I1); " + N * k)
+    for k in (0, 4, 16):
+        v(f"mmr_use_nop{k}", B0, "jn", "R0 = DM(M5, I1); R3 = R0 + R1; " + N * k)
+        v(f"mmr_rd_b1_nop{k}", B0, "jn", "R0 = DM(M5, I1); R3 = DM(I0, M5); " + N * k)
+        v(f"mmr_rd_l2_nop{k}", B0, "jn", "R0 = DM(M5, I1); R3 = DM(I2, M5); " + N * k)
+    v("mmr_wr_b1_nop4", B0, "jn", "R0 = DM(M5, I1); DM(I0, M5) = R1; " + N * 4)
+    v("mmr_jump_nop4", B0, "raw", '"R2 = 64; {L}t: R0 = DM(M5, I1); JUMP {L}a; {L}a: NOP; NOP; NOP; NOP; R2 = R2 - 1; NOP; NOP; NOP; NOP; NOP; IF NE JUMP {L}t;"')
+    v("nommr_jump_nop4", B0, "raw", '"R2 = 64; {L}t: R0 = R1; JUMP {L}a; {L}a: NOP; NOP; NOP; NOP; R2 = R2 - 1; NOP; NOP; NOP; NOP; NOP; IF NE JUMP {L}t;"')
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -229,13 +242,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[16];", "static int bufl2[1024];", "",
@@ -246,6 +259,8 @@ for name, sec, style, body in V:
         core = '"%0 = DM(M5, I1);" "%1 = DM(M5, I1);"'
     elif style == "j":
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X64("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
+    elif style == "jn":
+        core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X4("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
     elif style == "raw":
         core = '"%0 = DM(M5, I1);" ' + body.replace("{L}", name + "_") + ' "%1 = DM(M5, I1);"'
     else:

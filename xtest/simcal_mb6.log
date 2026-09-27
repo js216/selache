@@ -1,0 +1,25 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb mmr_nop0 551
+mb mmr_nop1 551
+mb mmr_nop2 551
+mb mmr_nop3 551
+mb mmr_nop4 551
+mb mmr_nop6 600
+mb mmr_nop8 615
+mb mmr_nop16 679
+mb mmr_nop32 807
+mb mmr_nop64 1063
+mb mmr_nop80 1191
+mb mmr_use_nop0 551
+mb mmr_rd_b1_nop0 551
+mb mmr_rd_l2_nop0 679
+mb mmr_use_nop4 599
+mb mmr_rd_b1_nop4 599
+mb mmr_rd_l2_nop4 743
+mb mmr_use_nop16 679
+mb mmr_rd_b1_nop16 679
+mb mmr_rd_l2_nop16 807
+mb mmr_wr_b1_nop4 599
+mb mmr_jump_nop4 711
+mb nommr_jump_nop4 207
+got 55 ticks 45cf22
