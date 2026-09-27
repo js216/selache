@@ -85,39 +85,13 @@ unsigned int __sel_umod32_c(unsigned int dividend, unsigned int divisor)
     return remainder;
 }
 
-/* Unsigned 64-bit division: returns the quotient by value (no out-pointers).
-   The earlier two-out-pointer form (`*quotient`/`*remainder`) miscompiled the
-   quotient store, so callers now derive the remainder as
-   `dividend - quotient*divisor`. */
+/* Unsigned 64-bit division.  The unsigned operator is ___udiv64, the
+   assembly divider in runtime.s, which skips the dividend's leading zeros;
+   a bit-at-a-time loop here in C cost about 2700 instructions a call. */
 static unsigned long long udiv_u64(unsigned long long dividend,
                                    unsigned long long divisor)
 {
-    unsigned long long q = 0;
-    unsigned long long r = 0;
-    int i;
-
-    /* Fast path: both operands fit in 32 bits -> use the 32-bit divider. */
-    if ((dividend >> 32) == 0ULL && (divisor >> 32) == 0ULL) {
-        unsigned int r32;
-        return (unsigned long long)udivmod32((unsigned int)dividend,
-                                             (unsigned int)divisor, &r32);
-    }
-
-    if (divisor > dividend) {
-        return 0ULL;
-    }
-
-    for (i = 0; i < 64; i++) {
-        r = (r << 1) | (dividend >> 63);
-        dividend <<= 1;
-        q <<= 1;
-        if (r >= divisor) {
-            r -= divisor;
-            q |= 1ULL;
-        }
-    }
-
-    return q;
+    return dividend / divisor;
 }
 
 
