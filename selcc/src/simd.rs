@@ -350,6 +350,11 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
     for v in bs {
         before.push(IrOp::SetTwin(v, v));
     }
+    // SELCC_NO=twins: nothing moves between R and S registers, so only
+    // pairs that live and die in the body.
+    if crate::switches::off("twins") && !(before.is_empty() && after.is_empty()) {
+        return None;
+    }
     let seconds: HashSet<usize> = p.op_twin.values().copied().collect();
     let mut out = Vec::with_capacity(ops.len() + before.len() + after.len() + 2);
     out.extend_from_slice(&ops[..h]);

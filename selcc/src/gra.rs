@@ -1015,8 +1015,10 @@ fn colour(
     // Reference, Multifunction Computations).  Each such operand votes
     // for its group, weighted like its cost.
     let mut votes = vec![[0f64; 4]; nv];
+    // SELCC_NO=groups: no votes.
+    let steer = !crate::switches::off("groups");
     for (i, mi) in instrs.iter().enumerate() {
-        if mi.is_asm() {
+        if mi.is_asm() || !steer {
             continue;
         }
         let w = 10f64.powi(depth[i].min(6) as i32);

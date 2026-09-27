@@ -24,6 +24,7 @@ pub mod preproc;
 pub mod regalloc;
 pub mod simd;
 pub mod swp;
+pub mod switches;
 pub mod target;
 pub mod token;
 pub mod types;

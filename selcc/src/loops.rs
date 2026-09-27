@@ -1216,7 +1216,10 @@ fn trace_walk(
                 at.insert(*d, o);
                 w.dropped.push(i);
             }
-            IrOp::Call(d, name, args) if name == crate::lower::CIRCPTR && at.contains_key(&args[0]) => {
+            // SELCC_NO=circptr: expand_circptr computes it instead.
+            IrOp::Call(d, name, args)
+                if name == crate::lower::CIRCPTR && at.contains_key(&args[0]) && !crate::switches::off("circptr") =>
+            {
                 let (incr, base, len) = (args[1], args[2], args[3]);
                 if w.circ.is_some_and(|c| c != (base, len))
                     || *d == p
@@ -1288,6 +1291,15 @@ fn trace_walk(
         if cur != w.total {
             return None;
         }
+        // SELCC_NO=circ_offsets: every access where a step leaves the
+        // pointer, none at an offset from it.
+        if crate::switches::off("circ_offsets") {
+            let at_pointer: Vec<Offset> =
+                w.circ_steps.iter().flat_map(|&(_, from, to)| [from, to]).chain([Offset::ZERO]).collect();
+            if w.accesses.iter().any(|(_, o)| !at_pointer.contains(o)) {
+                return None;
+            }
+        }
     }
     Some(w)
 }
@@ -1304,6 +1316,11 @@ pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
     // and a PM access of the other can share an instruction.
     let mut i_free: Vec<u8> = vec![0, 8, 1, 9, 2, 10, 3, 11, 5];
     let mut m_free: Vec<u8> = vec![0, 1, 2, 3, 4, 8, 9, 10, 11, 12];
+    // SELCC_NO=dag2: DAG1 only.
+    if crate::switches::off("dag2") {
+        i_free.retain(|&i| i < 8);
+        m_free.retain(|&m| m < 8);
+    }
     each_hardware_loop(ops, &mut |ops, h, e, end_label| {
         walk_loop(ops, h, e, end_label, &mut i_free, &mut m_free)
     })

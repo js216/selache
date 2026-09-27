@@ -148,6 +148,10 @@ fn multifunction(a: ComputeOp, b: ComputeOp) -> Option<ComputeOp> {
 
 /// One instruction that does all of `p`, if one can.
 fn build(p: &Parts) -> Option<Instruction> {
+    // SELCC_NO=multifunction: one compute and one data move at most.
+    if crate::switches::off("multifunction") && (p.computes.len() > 1 || p.moves.len() > 1) {
+        return None;
+    }
     let compute = match p.computes[..] {
         [] => None,
         [c] => Some(c),

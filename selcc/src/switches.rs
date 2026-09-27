@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0
+// switches.rs --- SELCC_NO: turn optimizations off one at a time
+// Copyright (c) 2026 Jakob Kastelic
+
+//! `SELCC_NO=<name>[,<name>...]` turns off the named optimizations, each
+//! leaving correct code that is slower.  `xtest/perfchk.py` builds each
+//! performance case once per switch its `@slow_without` names and checks
+//! that the case goes over its `@max_ticks` budget: every optimization is
+//! proven by a case that needs it.  Each name is documented at its gate.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+/// Every switch, with what turning it off leaves.
+pub const SWITCHES: [(&str, &str); 23] = [
+    ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
+    ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
+    ("conditional_arith", "a conditional add or subtract is a branch around it"),
+    ("dag2", "pointer walks use DAG1 only"),
+    ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
+    ("falu_builtins", "clipf, copysignf, fminf, fmaxf builtins are compares and moves"),
+    ("flag_tests", "a zero test is a compare, not the flags of the compute before"),
+    ("fold_bitfields", "bit-field inserts are masks and shifts, not FDEP"),
+    ("forward_copies", "copies are not forwarded to their readers in the IR"),
+    ("fuse", "no two instructions are merged into one"),
+    ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
+    ("groups", "the allocator does not steer operands into the multifunction register groups"),
+    ("hoist", "loop-invariant computations stay in their loops"),
+    ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
+    ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
+    ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
+    ("number_values", "no value numbering: a value computed twice is computed twice"),
+    ("pair_lanes", "no SIMD: neighbouring loop halves are not paired onto PEx and PEy"),
+    ("pass_elision", "register copies after allocation are kept, not renamed away"),
+    ("pipeline", "hardware loops are not modulo-scheduled"),
+    ("remove_dead", "dead loop counters and other dead values are left in"),
+    ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
+    ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
+];
+
+fn names() -> &'static HashSet<String> {
+    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let set: HashSet<String> = std::env::var("SELCC_NO")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        // A name that is no switch turns nothing off, and a case run
+        // "without" it would prove nothing: say so.
+        for n in &set {
+            if !SWITCHES.iter().any(|(s, _)| s == n) {
+                eprintln!("selcc: SELCC_NO: no switch named {n}");
+            }
+        }
+        set
+    })
+}
+
+/// Whether SELCC_NO turns off the optimization `name`.
+pub fn off(name: &str) -> bool {
+    debug_assert!(SWITCHES.iter().any(|(s, _)| *s == name), "no switch named {name}");
+    names().contains(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switches_are_sorted_and_distinct() {
+        assert!(SWITCHES.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+}
