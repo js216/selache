@@ -1,4 +1,5 @@
 /* @expect 0x2c69 */
+/* @exp_ticks 0x2f */
 struct S {
    unsigned int f0 : 13;
    signed int f1 : 9;

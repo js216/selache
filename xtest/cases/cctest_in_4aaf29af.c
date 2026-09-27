@@ -1,4 +1,5 @@
 /* @expect 0x28d39400 */
+/* @exp_ticks 0x29 */
 
 
 static long sv[3] = {58};

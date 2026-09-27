@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1e1caea2 */
+/* @exp_ticks 0x532 */
 
 /* FLOAT reads its operand as signed, so a value from 2^31 up needs
    correcting.  The sequence that did it halved the value with its low

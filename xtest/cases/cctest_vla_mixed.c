@@ -1,4 +1,5 @@
 /* @expect 0x2e5 */
+/* @exp_ticks 0x1ba */
 static volatile int s3 = 3, s4 = 4, s2 = 2;
 int test_main(void)
 {

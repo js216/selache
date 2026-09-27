@@ -1,4 +1,5 @@
 /* @expect 0x38ff0550 */
+/* @exp_ticks 0x67 */
 struct t0 {
    int m0;
    short m1;

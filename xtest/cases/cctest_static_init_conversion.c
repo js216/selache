@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfff */
+/* @exp_ticks 0x49 */
 
 /* Static initializers are folded by their own evaluator, which carried a
  * float as the i32 of its bit pattern and then did integer arithmetic on

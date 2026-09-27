@@ -1,4 +1,5 @@
 /* @expect 0x270f2344 */
+/* @exp_ticks 0x29 */
 struct t0 {
    int m0;
    unsigned int m1;

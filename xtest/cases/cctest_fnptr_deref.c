@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0xe2 */
 
 /* `(*fp)(x)` -- the spelling that predates the sugar -- read memory at
    the callee's entry and jumped to whatever instruction word was there.

@@ -1,4 +1,5 @@
 /* @expect 0x235c0a84 */
+/* @exp_ticks 0x9c */
 
 
 static unsigned wide(unsigned short p0, long p1, unsigned char p2, unsigned long p3, signed char p4, short p5)

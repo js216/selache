@@ -1,4 +1,5 @@
 /* @expect 0x178e8fa0 */
+/* @exp_ticks 0x78 */
 struct t0 {
    signed char m0[3];
    long long m1[2];

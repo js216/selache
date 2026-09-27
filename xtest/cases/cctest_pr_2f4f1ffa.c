@@ -1,4 +1,5 @@
 /* @expect 0x2da7d */
+/* @exp_ticks 0x27 */
 #include <stdint.h>
 
 static signed char v0 = -127;

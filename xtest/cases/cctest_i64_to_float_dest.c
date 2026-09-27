@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x364887e0 */
+/* @exp_ticks 0x26b */
 
 /* A 64-bit integer reaching a float destination that is not a cast or an
    arithmetic operand: an assignment, a return, an argument, a float

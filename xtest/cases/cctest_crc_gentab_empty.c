@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
+/* @exp_ticks 0x58 */
 
 /* The generator is called, but its body builds nothing -- so the table
  * stays zeroed and the eight shifts in `transparent_crc` walk

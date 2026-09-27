@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x6c */
+/* @exp_ticks 0xd6 */
 
 #include <stdarg.h>
 #include <stdio.h>

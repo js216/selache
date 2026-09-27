@@ -1,4 +1,5 @@
 /* @expect 0x14485376 */
+/* @exp_ticks 0xce8 */
 #include <stdio.h>
 
 static char buf[80];

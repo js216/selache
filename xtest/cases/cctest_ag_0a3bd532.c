@@ -1,4 +1,5 @@
 /* @expect 0x10bfb35f */
+/* @exp_ticks 0xce */
 struct s0 {
    int m0[2];
    int m1[2];

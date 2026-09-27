@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfff */
+/* @exp_ticks 0x8f */
 
 /* A pointer initialized with a string literal holds the string's address.
  * selcc packed the literal's bytes into the pointer slot instead, so

@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0x146 */
 
 /* Reduced from a csmith case that hung on the DSP: the loop-invariant
  * frame-address hoist turned three addresses into a dozen copies of one

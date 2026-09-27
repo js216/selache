@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0xa8 */
 
 /* Taking a member of a struct rvalue -- `(c ? x : y).a`, `f().b` -- was
    refused: `lower_lvalue_addr` has no arm for an expression that is not

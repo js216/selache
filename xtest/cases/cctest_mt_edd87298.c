@@ -1,4 +1,5 @@
 /* @expect 0x55 */
+/* @exp_ticks 0x71f */
 #include <math.h>
 
 int test_main(void)

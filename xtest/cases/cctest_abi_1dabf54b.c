@@ -1,4 +1,5 @@
 /* @expect 0x1d65b27c */
+/* @exp_ticks 0x2d3 */
 struct w2 {
    int f0;
    int f1;

@@ -6,6 +6,7 @@
 // first evaluation and the body never runs.
 
 /* @expect 0x5a5a */
+/* @exp_ticks 0x1d */
 
 static unsigned long long g = 2;
 static int l = 0;

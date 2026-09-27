@@ -1,4 +1,5 @@
 /* @expect 0x3b8aa8a0 */
+/* @exp_ticks 0x30 */
 struct t0 {
    unsigned short m0;
    unsigned char m1;

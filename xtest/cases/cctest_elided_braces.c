@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfff */
+/* @exp_ticks 0x2c */
 
 /* C99 6.7.9p17: an aggregate member or element that is not itself given a
  * brace list takes as many of the following initializers as it needs.

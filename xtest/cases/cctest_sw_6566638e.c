@@ -1,4 +1,5 @@
 /* @expect 0x259e5c3c */
+/* @exp_ticks 0x16a */
 static unsigned dispatch(long long k)
 {
    unsigned acc = 0u;

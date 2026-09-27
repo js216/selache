@@ -1,4 +1,5 @@
 /* @expect 0x3c7c28d4 */
+/* @exp_ticks 0xd9 */
 static volatile long long gv[9] = {204LL, -25268LL, -5601LL, 1501954955LL, 856363398LL, -1651643691LL, 5971LL, -1860782382LL, 25042LL};
 
 static unsigned sink(unsigned char p0, short p1, int p2, long p3, unsigned int p4, long p5, int p6, long p7, short p8)

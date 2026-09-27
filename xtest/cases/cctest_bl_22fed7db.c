@@ -1,4 +1,5 @@
 /* @expect 0x8b8becbe */
+/* @exp_ticks 0x17 */
 #include <stdint.h>
 
 struct S {

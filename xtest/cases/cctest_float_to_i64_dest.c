@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2404be2c */
+/* @exp_ticks 0x729 */
 
 /* A float reaching a 64-bit integer destination.  An explicit cast and
    the arithmetic paths were the visible half; these are the ones that

@@ -1,4 +1,5 @@
 /* @expect 0x3861e45 */
+/* @exp_ticks 0x285 */
 /* C99 6.7.8: a designator sets where initialization continues from, an
  * unmentioned member is zeroed, and a later initializer for the same
  * object overrides an earlier one. */

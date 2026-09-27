@@ -1,4 +1,5 @@
 /* @expect 0x1 */
+/* @exp_ticks 0x17 */
 /* C99 6.3.1.8: `unsigned long | int` is an unsigned long, so the result
  * of `4 | -18` is 4294967278, and comparing it against a long long --
  * which can represent every unsigned long -- converts it unchanged.

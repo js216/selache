@@ -1,4 +1,5 @@
 /* @expect 0xfffff506 */
+/* @exp_ticks 0x28 */
 #include <stdint.h>
 
 static unsigned char v0 = 213;

@@ -1,4 +1,5 @@
 /* @expect 0x154505dc */
+/* @exp_ticks 0x2f */
 
 
 static signed char sv[2] = {67, 72};

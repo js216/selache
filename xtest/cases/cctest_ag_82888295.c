@@ -1,4 +1,5 @@
 /* @expect 0x1bc396ff */
+/* @exp_ticks 0x220 */
 struct s0 {
    unsigned long m0;
    long m1;

@@ -1,4 +1,5 @@
 /* @expect 0x1ff7b17a */
+/* @exp_ticks 0xeb */
 struct s0 {
    short m0;
 };

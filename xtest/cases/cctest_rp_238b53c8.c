@@ -1,4 +1,5 @@
 /* @expect 0x10cb494d */
+/* @exp_ticks 0x96 */
 static volatile int gv[6] = {20, 41, -40, 27, -80, -18};
 
 static unsigned churn(int a, int b)

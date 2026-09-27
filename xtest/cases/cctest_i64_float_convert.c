@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0xab5 */
 
 /* The machine converts 32 bits at a time, so a 64-bit integer reaching
    a float had its high word dropped and the low word converted as a
