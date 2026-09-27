@@ -128,6 +128,8 @@ struct Producer {
     /// A float ALU or multiplier result (forwarding stall to the next
     /// compute).
     fp_compute: bool,
+    /// A value loaded from memory.
+    load: bool,
 }
 
 pub struct Machine<'p> {
@@ -420,6 +422,7 @@ impl<'p> Machine<'p> {
                 self.producers[n] = Producer {
                     at: self.instret,
                     fp_compute: false,
+                    load: false,
                 };
             }
             1 => self.i[n] = v,
@@ -580,7 +583,11 @@ impl<'p> Machine<'p> {
             self.set_ureg(ureg & !1, w)?;
             return self.set_ureg(ureg | 1, w2);
         }
-        self.set_ureg(ureg, w)
+        self.set_ureg(ureg, w)?;
+        if ureg < 0x10 {
+            self.producers[(ureg & 15) as usize].load = true;
+        }
+        Ok(())
     }
 
     fn store_value(&self, ureg: u32) -> Result<u32, String> {
@@ -615,6 +622,7 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
+            load: false,
         };
     }
 
@@ -754,6 +762,7 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: true,
+            load: false,
         };
     }
 
@@ -892,6 +901,7 @@ impl<'p> Machine<'p> {
                 self.producers[(rn & 15) as usize] = Producer {
                     at: self.instret,
                     fp_compute: true,
+                    load: false,
                 };
             }
             Copysign { rn, rx, ry } => {
@@ -929,6 +939,7 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
+            load: false,
         };
     }
 
@@ -956,6 +967,7 @@ impl<'p> Machine<'p> {
                 self.producers[(rn & 15) as usize] = Producer {
                     at: self.instret,
                     fp_compute: true,
+                    load: false,
                 };
             }
             MulSsi { rn, rx, ry } => {
@@ -1024,6 +1036,7 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
+            load: false,
         };
     }
 
@@ -1162,6 +1175,7 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
+            load: false,
         };
     }
 
@@ -1324,16 +1338,46 @@ impl<'p> Machine<'p> {
         v
     }
 
+    /// The two operands of a compute's multiply, if it has one.
+    fn mul_operands(op: &ComputeOp) -> Option<(u32, u32)> {
+        match *op {
+            ComputeOp::Mul(MulOp::FMul { rx, ry, .. })
+            | ComputeOp::Mul(MulOp::MulSsi { rx, ry, .. })
+            | ComputeOp::Mul(MulOp::MulSsf { rx, ry, .. })
+            | ComputeOp::Mul(MulOp::MacSsf { rx, ry, .. }) => Some((rx, ry)),
+            ComputeOp::Multi(MultiOp::MulAlu { rxm, rym, .. })
+            | ComputeOp::Multi(MultiOp::MulDualAddSub { rxm, rym, .. }) => Some((rxm, rym + 4)),
+            _ => None,
+        }
+    }
+
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
         // Programming Reference table 4-36: a float ALU or multiplier
-        // result feeding the next compute costs one cycle.
+        // result feeding the next compute costs one cycle.  So does a
+        // value loaded by the instruction before: measured on the part
+        // (the firmware's stream and chain loops were laid out around it),
+        // not in the table.  A multiply whose operands both come from
+        // computes forwarded from the instruction before costs two, from
+        // the one before that one.
+        let mut stall = 0u64;
         for r in Self::compute_reads(op) {
             let p = self.producers[(r & 15) as usize];
-            if p.fp_compute && p.at + 1 == self.instret {
-                self.cycles += 1;
-                break;
+            if (p.fp_compute || p.load) && p.at + 1 == self.instret {
+                stall = 1;
             }
         }
+        if let Some((x, y)) = Self::mul_operands(op) {
+            let (px, py) = (self.producers[(x & 15) as usize], self.producers[(y & 15) as usize]);
+            if px.fp_compute && py.fp_compute {
+                let near = |p: Producer| self.instret - p.at.min(self.instret);
+                match (near(px), near(py)) {
+                    (1, 1) => stall = stall.max(2),
+                    (a, b) if a <= 2 && b <= 2 => stall = stall.max(1),
+                    _ => {}
+                }
+            }
+        }
+        self.cycles += stall;
         match op {
             ComputeOp::Alu(a) => self.alu(a),
             ComputeOp::Falu(f) => self.falu(f),
@@ -2297,5 +2341,29 @@ mod tests {
         // the add after BIT CLR, and S3 untouched by the SISD add after it.
         assert_eq!((m.rf(1), m.rf(2), m.rf(3)), (6, 12, 24));
         assert_eq!((m.rf(4), m.rf(5), m.rf(6)), (5, 10, 0));
+    }
+
+    /// A load's register read by the next instruction's compute costs a
+    /// stall cycle; one instruction later it costs none.
+    #[test]
+    fn a_load_used_next_stalls() {
+        let base = [
+            "I0 = 0x2C0000",
+            "M0 = 1",
+            "R1 = 3",
+            "DM(I0, M0) = R1",
+            "I0 = 0x2C0000",
+        ];
+        let next: Vec<&str> = base.iter().copied().chain(["R2 = DM(I0, M0)", "R3 = R2 + R2"]).collect();
+        let later: Vec<&str> = base.iter().copied().chain(["R2 = DM(I0, M0)", "NOP", "R3 = R2 + R2"]).collect();
+        let (a, b) = (run(&next), run(&later));
+        assert_eq!(a.cycles - a.instret, 1 + b.cycles - b.instret);
+    }
+
+    /// A multiply of two values just made by the ALU waits two cycles.
+    #[test]
+    fn dual_forwarding_to_the_multiplier_stalls_twice() {
+        let m = run(&["R0 = 0x40000000", "R1 = 0x3F800000", "F2 = F0 + F1, F3 = F0 - F1", "F4 = F2 * F3"]);
+        assert_eq!(m.cycles - m.instret, 2);
     }
 }
