@@ -31,7 +31,7 @@ use crate::ir_opt::{dest_vregs, fresh_vreg, op_writes_flags, source_vregs};
 
 /// An operation that only computes its destination from its operands:
 /// no memory, no flags consumer, no call.  Division is a runtime call.
-fn is_pure(op: &IrOp) -> bool {
+pub(crate) fn is_pure(op: &IrOp) -> bool {
     matches!(
         op,
         IrOp::LoadImm(..)
@@ -64,7 +64,7 @@ fn is_pure(op: &IrOp) -> bool {
     )
 }
 
-fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
+pub(crate) fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
     ops.iter()
         .enumerate()
         .filter_map(|(i, op)| match op {
@@ -129,7 +129,7 @@ pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
 }
 
 /// Number of definitions of each vreg in the whole function.
-fn def_counts(ops: &[IrOp]) -> HashMap<VReg, usize> {
+pub(crate) fn def_counts(ops: &[IrOp]) -> HashMap<VReg, usize> {
     let mut m = HashMap::new();
     for op in ops {
         for d in dest_vregs(op) {
@@ -271,7 +271,7 @@ struct Induction {
 }
 
 /// The constant a vreg holds, when its only definition is a `LoadImm`.
-fn constant(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg) -> Option<i64> {
+pub(crate) fn constant(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg) -> Option<i64> {
     if defs.get(&v) != Some(&1) {
         return None;
     }
@@ -283,7 +283,7 @@ fn constant(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg) -> Option<i64> {
 
 /// The vreg `v` is a copy of at `at`, following copies back within the
 /// loop body: the last definition of `v` before `at` in `lo..at`.
-fn copy_source(ops: &[IrOp], lo: usize, at: usize, v: VReg) -> Option<(VReg, usize)> {
+pub(crate) fn copy_source(ops: &[IrOp], lo: usize, at: usize, v: VReg) -> Option<(VReg, usize)> {
     let def = (lo..at).rev().find(|&i| dest_vregs(&ops[i]).contains(&v))?;
     match ops[def] {
         IrOp::Copy(_, s) => Some((s, def)),
@@ -1703,7 +1703,7 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
 /// A body with no branch, no call and nothing isel makes a call of:
 /// control goes through it top to bottom, and no other code runs while
 /// it does.
-fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
+pub(crate) fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
     (lo..hi).all(|i| match &ops[i] {
         IrOp::Branch(_)
         | IrOp::BranchCond(..)
@@ -1723,7 +1723,7 @@ fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
 
 /// The hardware loops of `ops`, each once, as `f` rewrites them: `f`
 /// gets the loop op's index, its end label's and the label.
-fn each_hardware_loop(
+pub(crate) fn each_hardware_loop(
     ops: &[IrOp],
     f: &mut dyn FnMut(&[IrOp], usize, usize, Label) -> Option<Vec<IrOp>>,
 ) -> Vec<IrOp> {

@@ -4586,7 +4586,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 24] = [
+const IR_PASS_NAMES: [&str; 25] = [
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
     "constant_fold",
@@ -4604,6 +4604,7 @@ const IR_PASS_NAMES: [&str; 24] = [
     "hoist_invariants",
     "index_walks",
     "number_values",
+    "pair_lanes",
     "promote_frame_slots",
     "propagate_copies",
     "remove_dead",
@@ -4631,6 +4632,19 @@ fn emit_function_instrs(
     func: &Function,
     global_types: &HashMap<String, crate::types::Type>,
     unit: &UnitCtx<'_>,
+) -> Result<FnEmitResult> {
+    match emit_function_with(func, global_types, unit, true) {
+        Err(Error::SimdRetry) => emit_function_with(func, global_types, unit, false),
+        other => other,
+    }
+}
+
+/// `emit_function_instrs`, with SIMD regions allowed or not.
+fn emit_function_with(
+    func: &Function,
+    global_types: &HashMap<String, crate::types::Type>,
+    unit: &UnitCtx<'_>,
+    simd: bool,
 ) -> Result<FnEmitResult> {
     let lower_unit = lower::LowerUnitCtx {
         known_functions: unit.known_functions,
@@ -4801,6 +4815,7 @@ fn emit_function_instrs(
     } else {
         ir
     };
+    let ir = if run("pair_lanes") && graph && simd { crate::simd::pair_lanes(&ir) } else { ir };
     let ir = if run("dag_walks") && graph { crate::loops::dag_walks(&ir) } else { ir };
     let ir = if run("schedule_loops") && graph { crate::loops::schedule_loops(&ir) } else { ir };
 
@@ -4867,12 +4882,12 @@ fn emit_function_instrs(
         } else {
             regalloc::allocate
         };
-    let (allocated, _spill_count, alloc_map) = allocator(
-        &isel_result.instrs,
-        num_params,
-        reserves_r1,
-        &isel_result.label_positions,
-    );
+    let (allocated, _spill_count, alloc_map) = if graph_allocator_for(&func.name) {
+        crate::gra::try_allocate(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
+            .ok_or(Error::SimdRetry)?
+    } else {
+        allocator(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
+    };
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} after regalloc ===", func.name);
         for (i, mi) in allocated.iter().enumerate() {
@@ -4950,6 +4965,9 @@ fn emit_function_instrs(
         o
     };
     let optimized = pack_multifunction(&optimized, &mut label_map);
+    if !simd_regions_clean(&optimized) {
+        return Err(Error::SimdRetry);
+    }
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} after adjust ===", func.name);
         for (i, mi) in adjusted.iter().enumerate() {
@@ -7181,6 +7199,47 @@ fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &std::collections
         }
     }
     false
+}
+
+/// Whether each SIMD region holds only what the pairing put there.  In
+/// SIMD mode a store also writes the word after its address from the S
+/// register: a spill or a frame access there would overwrite the next
+/// slot, and a call would run its callee in SIMD mode.
+fn simd_regions_clean(instrs: &[MachInstr]) -> bool {
+    let mode = |mi: &MachInstr| match mi.instr {
+        Instruction::BitOp { op, sreg: 0x02, data } if data & target::MODE1_PEYEN != 0 => Some(op == 0),
+        _ => None,
+    };
+    let mut inside = false;
+    for mi in instrs {
+        if let Some(on) = mode(mi) {
+            inside = on;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let frame = |i: u8| i == target::FRAME_PTR || i == target::STACK_PTR;
+        let bad = mi.is_asm()
+            || match mi.instr {
+                Instruction::ComputeLoadStore { access, .. } => frame(access.i_reg) && !access.pm,
+                Instruction::UregDagMove { pm, i_reg, .. } | Instruction::UregMemAccess { pm, i_reg, .. } => {
+                    !pm && frame(i_reg)
+                }
+                Instruction::DualMove { dm, .. } => frame(dm.i_reg),
+                Instruction::ImmStore { .. }
+                | Instruction::CJump { .. }
+                | Instruction::IndirectBranch { .. }
+                | Instruction::Return { .. }
+                | Instruction::Rframe => true,
+                Instruction::Branch { call, .. } => call,
+                _ => false,
+            };
+        if bad {
+            return false;
+        }
+    }
+    true
 }
 
 fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {

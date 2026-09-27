@@ -2108,6 +2108,9 @@ pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
             | IrOp::Nop
             | IrOp::KeepAlive(_)
             | IrOp::Dag(_)
+            | IrOp::Simd(_)
+            | IrOp::SetTwin(..)
+            | IrOp::GetTwin(..)
     )
 }
 
@@ -3937,6 +3940,8 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Falu2(_, d, _, _) => vec![*d],
         IrOp::CondArith { dst, .. } => vec![*dst],
         IrOp::Test(_) => Vec::new(),
+        IrOp::Simd(_) | IrOp::SetTwin(..) => Vec::new(),
+        IrOp::GetTwin(b, _) => vec![*b],
         IrOp::KeepAlive(_) => Vec::new(),
         IrOp::AsmOut(d, _) => vec![*d],
         IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
@@ -4033,6 +4038,9 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Falu2(_, _, a, b) => vec![*a, *b],
         IrOp::CondArith { dst, a, b, .. } => vec![*dst, *a, *b],
         IrOp::Test(v) => vec![*v],
+        IrOp::Simd(_) => Vec::new(),
+        IrOp::SetTwin(a, b) => vec![*a, *b],
+        IrOp::GetTwin(_, a) => vec![*a],
         IrOp::KeepAlive(v) => vec![*v],
         IrOp::BitFieldExtract { src, .. } => vec![*src],
         // The deposit ORs into `base`, so it reads it as well.
@@ -4162,6 +4170,7 @@ fn has_side_effects(op: &IrOp) -> bool {
             // register until it does.
             | IrOp::AsmOut(..)
     ) || matches!(op, IrOp::Dag(d) if !matches!(d, crate::ir::DagOp::Get { .. }))
+        || matches!(op, IrOp::Simd(_) | IrOp::SetTwin(..))
 }
 
 // ---------------------------------------------------------------------------

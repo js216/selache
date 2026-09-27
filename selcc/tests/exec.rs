@@ -844,3 +844,55 @@ fn a_circular_walk_stepped_twice() {
         assert!(!body.iter().any(|l| l.contains("COMP")), "the ring steps are not on a DAG:\n{}", body.join("\n"));
     }
 }
+
+/// Two halves of a loop's work on neighbouring words run as one SIMD
+/// body: a dot product kept as even and odd sums, a scale-and-offset of
+/// pairs in place.  A body whose halves differ -- a complex product, where
+/// each half reads both words -- stays scalar, and so does a copy from one
+/// pointer to another, where the store of the first half may be the word
+/// the second half reads: here it is.
+#[test]
+fn neighbouring_halves_run_in_simd() {
+    let src = "float a[16], b[16], c[16];
+               float dot(const float *x, const float *y, int n)
+               { float e = 0.0F, o = 0.0F;
+                 for (int k = 0; k < n; k++) { e += x[0] * y[0]; o += x[1] * y[1]; x += 2; y += 2; }
+                 return e + 2.0F * o; }
+               void scale(float *d, float k, float m, int n)
+               { for (int i = 0; i < n; i++) { d[0] = d[0] * k + m; d[1] = d[1] * k + m; d += 2; } }
+               void scale2(float *d, const float *s, float k, float m, int n)
+               { for (int i = 0; i < n; i++) { d[0] = s[0] * k + m; d[1] = s[1] * k + m; d += 2; s += 2; } }
+               float cmag(const float *z, int n)
+               { float re = 0.0F, im = 0.0F;
+                 for (int k = 0; k < n; k++) { re += z[0] * z[0] - z[1] * z[1]; im += z[0] * z[1]; z += 2; }
+                 return re + im; }
+               int main(void) {
+                 for (int i = 0; i < 16; i++) { a[i] = (float)i; b[i] = 0.5F * (float)(i + 1); }
+                 float e = 0.0F, o = 0.0F;
+                 for (int i = 0; i < 16; i += 2) { e += a[i] * b[i]; o += a[i + 1] * b[i + 1]; }
+                 int r = dot(a, b, 8) == e + 2.0F * o;
+                 for (int i = 0; i < 16; i++) c[i] = a[i];
+                 scale(c, 3.0F, 1.0F, 8);
+                 int ok = 1;
+                 for (int i = 0; i < 16; i++) ok = ok && c[i] == (float)i * 3.0F + 1.0F;
+                 scale2(c + 1, c, 2.0F, 0.0F, 7);
+                 float w = a[0] * 3.0F + 1.0F;
+                 for (int i = 1; i < 15; i++) { w = w * 2.0F; ok = ok && c[i] == w; }
+                 r = r * 2 + ok;
+                 float re = 0.0F, im = 0.0F;
+                 for (int i = 0; i < 16; i += 2) { re += a[i] * a[i] - a[i + 1] * a[i + 1]; im += a[i] * a[i + 1]; }
+                 r = r * 2 + (cmag(a, 8) == re + im);
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 7, "{}", run.asm);
+    if graph() {
+        let simd_in = |f: &str| {
+            let body = &run.asm[run.asm.find(&format!("{f}.:")).unwrap()..];
+            let body = &body[..body.find(".GLOBAL").unwrap_or(body.len())];
+            body.contains("BIT SET MODE1 0x200000")
+        };
+        assert!(simd_in("dot") && simd_in("scale"), "{}", run.asm);
+        // Its halves differ; the other's stores may be where it reads.
+        assert!(!simd_in("cmag") && !simd_in("scale2"), "{}", run.asm);
+    }
+}

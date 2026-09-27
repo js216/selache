@@ -21,6 +21,7 @@ pub mod mach;
 pub mod parse;
 pub mod preproc;
 pub mod regalloc;
+pub mod simd;
 pub mod target;
 pub mod token;
 pub mod types;

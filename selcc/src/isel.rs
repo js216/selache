@@ -115,6 +115,39 @@ pub fn select_with_name(
 
             IrOp::Dag(d) => select_dag(&mut instrs, d),
 
+            // A mode change takes effect an instruction late
+            // (Programming Reference, Alternate Data Registers).
+            IrOp::Simd(on) => {
+                instrs.push(MachInstr {
+                    instr: Instruction::BitOp {
+                        op: if *on { 0 } else { 1 },
+                        sreg: 0x02,
+                        data: target::MODE1_PEYEN,
+                    },
+                    reloc: None,
+                });
+                instrs.push(MachInstr {
+                    instr: Instruction::Nop,
+                    reloc: None,
+                });
+            }
+
+            IrOp::SetTwin(a, b) => instrs.push(MachInstr {
+                instr: Instruction::URegMove {
+                    dest: target::TWIN_TAG | *a,
+                    src: *b,
+                },
+                reloc: None,
+            }),
+
+            IrOp::GetTwin(b, a) => instrs.push(MachInstr {
+                instr: Instruction::URegMove {
+                    dest: *b,
+                    src: target::TWIN_TAG | *a,
+                },
+                reloc: None,
+            }),
+
             // Passing x through the ALU sets AZ as comparing it with zero
             // does (Programming Reference, table 3-2).
             IrOp::Test(v) => {
@@ -4317,6 +4350,11 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                 bump(*c);
             }
             IrOp::Test(v) => bump(*v),
+            IrOp::Simd(_) => {}
+            IrOp::SetTwin(a, b) | IrOp::GetTwin(a, b) => {
+                bump(*a);
+                bump(*b);
+            }
             IrOp::CondArith { dst, a, b, .. } => {
                 bump(*dst);
                 bump(*a);

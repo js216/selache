@@ -63,9 +63,15 @@ enum Slot {
     /// Not a data register: an I or M register, or R2's fixed encoding
     /// handled as a physical register all the same.
     Other,
+    /// The S register paired with a vreg's: it reads the vreg's
+    /// assignment, so it keeps the vreg live.
+    Twin(u32),
 }
 
 fn classify(v: u32) -> Slot {
+    if (target::TWIN_TAG..target::TWIN_TAG + 0x1000_0000).contains(&v) {
+        return Slot::Twin(v - target::TWIN_TAG);
+    }
     if (0xC000_0000..0xC000_0010).contains(&v) {
         return Slot::Phys((v & 0xF) as u8);
     }
@@ -93,6 +99,8 @@ fn resolve(v: u32, map: &dyn Fn(u32) -> u8) -> u32 {
         Slot::Virt(x) => map(x) as u32,
         Slot::Phys(p) => p as u32,
         Slot::Other => v & !target::UREG_FIXED_TAG,
+        // S0-S15 are universal registers 0x50-0x5F.
+        Slot::Twin(x) => 0x50 | map(x) as u32,
     }
 }
 
@@ -683,6 +691,11 @@ fn effects(instrs: &[MachInstr]) -> Vec<Effect> {
                 Role::UseDef => (true, true),
             };
             match classify(v) {
+                Slot::Twin(x) => {
+                    if !e.vuses.contains(&x) {
+                        e.vuses.push(x);
+                    }
+                }
                 Slot::Virt(x) => {
                     if is_use && !e.vuses.contains(&x) {
                         e.vuses.push(x);
@@ -751,7 +764,7 @@ fn copy_of(instr: &Instruction) -> Option<(Slot, Slot)> {
     };
     let (d, s) = (classify(d), classify(s));
     match (d, s) {
-        (Slot::Other, _) | (_, Slot::Other) => None,
+        (Slot::Other, _) | (_, Slot::Other) | (Slot::Twin(_), _) | (_, Slot::Twin(_)) => None,
         _ => Some((d, s)),
     }
 }
@@ -1131,7 +1144,7 @@ fn colour(
         let hinted = g.hints[v].iter().find_map(|h| match *h {
             Slot::Virt(o) => colour[rep[ids[&o]]].filter(|&c| free(c)),
             Slot::Phys(p) => Some(p).filter(|&c| ALLOCATABLE.contains(&c) && free(c)),
-            Slot::Other => None,
+            Slot::Other | Slot::Twin(_) => None,
         });
         let pick = hinted.or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
         let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
@@ -1313,9 +1326,31 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
 pub fn allocate(
     instrs: &[MachInstr],
     num_params: u32,
-    _reserves_r1: bool,
+    reserves_r1: bool,
     label_positions: &[(u32, usize)],
 ) -> (Vec<MachInstr>, u32, Vec<usize>) {
+    try_allocate(instrs, num_params, reserves_r1, label_positions)
+        .expect("regalloc: a SIMD pair would have to be spilled")
+}
+
+/// `allocate`, or `None` where a vreg a SIMD pair lives in would have to be
+/// spilled: its S register goes with its R register, and a spill keeps
+/// only the R register's half.
+pub fn try_allocate(
+    instrs: &[MachInstr],
+    num_params: u32,
+    _reserves_r1: bool,
+    label_positions: &[(u32, usize)],
+) -> Option<(Vec<MachInstr>, u32, Vec<usize>)> {
+    let paired: BTreeSet<u32> = instrs
+        .iter()
+        .filter(|mi| !mi.is_asm())
+        .flat_map(|mi| fields(&mi.instr))
+        .filter_map(|(v, _)| match classify(v) {
+            Slot::Twin(x) => Some(x),
+            _ => None,
+        })
+        .collect();
     // The parameters arrive in the argument registers; copy each one the
     // body reads into its vreg on entry, so the vreg can live anywhere.
     let used: BTreeSet<u32> = instrs
@@ -1323,7 +1358,7 @@ pub fn allocate(
         .filter(|mi| !mi.is_asm())
         .flat_map(|mi| fields(&mi.instr))
         .filter_map(|(v, _)| match classify(v) {
-            Slot::Virt(x) => Some(x),
+            Slot::Virt(x) | Slot::Twin(x) => Some(x),
             _ => None,
         })
         .collect();
@@ -1357,7 +1392,7 @@ pub fn allocate(
             *v += 1;
         }
     };
-    let mut unspillable: BTreeSet<u32> = BTreeSet::new();
+    let mut unspillable: BTreeSet<u32> = paired.clone();
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
     let map = loop {
         let mut label_at = label_of(&index);
@@ -1372,6 +1407,9 @@ pub fn allocate(
             Err(vs) => {
                 let mut new_spills = BTreeMap::new();
                 for v in vs {
+                    if paired.contains(&v) {
+                        return None;
+                    }
                     if unspillable.contains(&v) {
                         panic!("regalloc: cannot colour vreg {v}, which is itself a spill temporary");
                     }
@@ -1441,7 +1479,7 @@ pub fn allocate(
         .iter()
         .map(|&x| moved.get(x).copied().unwrap_or(out.len()))
         .collect();
-    (out, slots.len() as u32, index)
+    Some((out, slots.len() as u32, index))
 }
 
 #[cfg(test)]

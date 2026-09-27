@@ -32,6 +32,9 @@ pub enum Error {
         msg: String,
     },
     UnknownOption(String),
+    /// A SIMD region the allocator could not keep free of spill code: the
+    /// function is compiled again without one.
+    SimdRetry,
     /// A diagnostic that only knew a line, tagged with the file it came from.
     /// Wrapping at the entry point keeps the file out of the eighty-odd
     /// places a diagnostic is raised.
@@ -74,6 +77,7 @@ impl fmt::Display for Error {
             }
             Error::Compile { msg } => write!(f, "error: {msg}"),
             Error::UnknownOption(o) => write!(f, "error: unrecognised option {o}"),
+            Error::SimdRetry => write!(f, "error: a SIMD region needs spill code"),
             Error::InFile { file, inner } => write!(f, "{file}:{inner}"),
         }
     }
