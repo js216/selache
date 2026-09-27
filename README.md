@@ -21,9 +21,18 @@ Utilities:
   disassembly, archive browsing
 - **selhex**: convert Intel HEX32 to Motorola S-record
 - **selinit**: generate runtime memory initializer tables
-- **selmem**: report memory usage vs. processor memory map
+- **selmem**: build the boot-time memory initializer stream into seg_init
 - **selpatch**: extract or replace raw section content in ELF
 - **selsyms**: print global/weak symbols as LDF RESOLVE() lines
+- **selsim**: run a linked executable on the host, UART0 to stdout
+
+Tests (xtest/):
+
+- **sweep.sh**: run the case corpus on a board, answers and
+  `@exp_ticks` cycle budgets
+- **fuzz_host.sh**, **fuzz_board.sh**: csmith fuzzing, host and board halves
+- **budgets.py**: record and check the corpus's cycle budgets
+- **hostcyc.py**: cycles gcc -O2 takes for a case on the host
 
 ### Getting Started
 
