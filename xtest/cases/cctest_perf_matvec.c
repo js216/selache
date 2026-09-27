@@ -4,7 +4,7 @@
 
 /* @expect 0x5351ee98 */
 /* @exp_ticks 0x5010 */
-/* @max_ticks 75002 */
+/* @max_ticks 68824 */
 /* @slow_without dag_walks,fuse,graph,hoist,hwloops,index_walks,outer_loops,pair_lanes,remove_dead,simd_edges,twins,unswitch */
 
 // A matrix times a vector, row by row, each row summed as four partial

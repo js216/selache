@@ -4,8 +4,8 @@
 
 /* @expect 0x1897de00 */
 /* @exp_ticks 0x2cda */
-/* @max_ticks 15827 */
-/* @slow_without circptr,dag2,dag_setup,dag_walks,forward_copies,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,outer_loops,outer_walks,pair_lanes,pipeline,remove_dead,twins,unswitch */
+/* @max_ticks 14985 */
+/* @slow_without circptr,dag2,dag_setup,dag_walks,forward_copies,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,outer_loops,outer_walks,pair_lanes,pipeline,remove_dead,schedule_loops,twins,unswitch */
 
 // A decimating FIR over a circular input ring, four taps a step.
 

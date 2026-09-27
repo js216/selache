@@ -4,8 +4,8 @@
 
 /* @expect 0x9d3b9400 */
 /* @exp_ticks 0x5220 */
-/* @max_ticks 36502 */
-/* @slow_without dag2,dag_walks,fold_bitfields,forward_copies,fuse,graph,hwloops,index_walks,pass_elision */
+/* @max_ticks 29679 */
+/* @slow_without dag2,dag_walks,fold_bitfields,fuse,graph,hoist,hwloops,index_walks,pass_elision */
 
 // Two arrays of half-words packed into words, low and high halves.
 

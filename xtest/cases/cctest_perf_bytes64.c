@@ -4,7 +4,7 @@
 
 /* @expect 0xa56dc722 */
 /* @exp_ticks 0x8595 */
-/* @max_ticks 95099 */
+/* @max_ticks 88323 */
 /* @slow_without extract_byte,graph,hoist,hwloops */
 
 // The bytes of 64-bit values, taken one at a time and weighed by their place.

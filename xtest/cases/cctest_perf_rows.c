@@ -4,7 +4,7 @@
 
 /* @expect 0x6314836 */
 /* @exp_ticks 0xdbd3 */
-/* @max_ticks 148962 */
+/* @max_ticks 134126 */
 /* @slow_without circptr,dag_walks,forward_copies,graph,hoist,hwloops,index_walks,outer_loops,outer_walks */
 
 // Short weighted sums of rows that start round a ring, one result a row.
