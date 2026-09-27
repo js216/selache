@@ -33,7 +33,7 @@ set -u
 # results: it has made passing cases report a wrong answer and has
 # corrupted a reduction mid-run.  Take an exclusive lock for the whole
 # run rather than relying on whoever starts the next job to remember.
-BOARD_LOCK=${BOARD_LOCK:-/tmp/sr835-board.lock}
+BOARD_LOCK=${BOARD_LOCK:-/tmp/sel-board.lock}
 if [ -z "${BOARD_LOCK_HELD:-}" ]; then
    export BOARD_LOCK_HELD=1
    # flock execs the command itself, with no shell and no PATH search, so

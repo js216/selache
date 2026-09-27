@@ -18,8 +18,8 @@
 #
 # The Makefile's CCES paths point at an install that is not here, so
 # they are overridden below rather than edited; BOARD_BAUD_DIV has to be
-# the SR835's 928 in CFLAGS_TARGET too, which the cces lane otherwise
-# hardcodes to the eval board's 814.
+# the board's in CFLAGS_TARGET too (928 where SCLK0 is 106.875 MHz), which
+# the cces lane otherwise hardcodes to the eval board's 814.
 set -u
 
 GEN=${1:?usage: ccescmp.sh <generator> [count] [seed]}

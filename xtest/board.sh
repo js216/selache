@@ -14,7 +14,7 @@ export SSHPASS=${BOARD_PW:-root}
 # One case per connection would spend seconds of ssh handshake on a
 # hundred-millisecond boot, so the connection is shared across the run.  The
 # loop above it still sends one case at a time.
-SSHCTL=/tmp/.sr835-board-$$
+SSHCTL=/tmp/.sel-board-$$
 SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 SSHOPT="$SSHOPT -o LogLevel=ERROR -o ConnectTimeout=10"
 SSHOPT="$SSHOPT -o ControlMaster=auto -o ControlPath=$SSHCTL -o ControlPersist=120"

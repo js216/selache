@@ -39,7 +39,7 @@ CFLAGS_TARGET := -proc ADSP-21569 -si-revision any -char-size-8 -swc \
                  -no-std-inc -DBOARD_BAUD_DIV=814U -I. -I$(LIBSEL_INC)
 # SEL_PROC picks the part our own toolchain targets; CCES is licensed for
 # ADSP-21569 only, so its flags above stay fixed.  BAUD_DIV is 814 on the eval
-# board and 928 on the SR835, whose SCLK0 is 106.875 MHz.
+# board and 928 on a board whose SCLK0 is 106.875 MHz.
 SEL_PROC      ?= ADSP-21569
 BAUD_DIV      ?= 814
 SELCC_FLAGS   := -proc $(SEL_PROC) -char-size-8 \

@@ -57,7 +57,7 @@ ticks_per_ms=106875
 # same lock sweep.sh takes.  Per case, not for the whole run: this program
 # never exits on its own, and holding the lock for the run would shut every
 # sweep out forever.
-BOARD_LOCK=${BOARD_LOCK:-/tmp/sr835-board.lock}
+BOARD_LOCK=${BOARD_LOCK:-/tmp/sel-board.lock}
 locked() { flock "$BOARD_LOCK" "$@"; }
 
 if [ ! -x "$loader" ]; then
