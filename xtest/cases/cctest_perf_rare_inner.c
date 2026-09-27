@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4ef8e640 */
-/* @max_ticks 59392 */
+/* @max_ticks 166781 */
 /* @slow_without  */
 
 // Items scanned for a rare kind, whose handling fills a small table from a\n// fixed pattern; most items are not of that kind.

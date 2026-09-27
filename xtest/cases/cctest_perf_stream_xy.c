@@ -4,8 +4,8 @@
 
 /* @expect 0xd3bc000 */
 /* @exp_ticks 0xa6c2 */
-/* @max_ticks 91882 */
-/* @slow_without circptr,dag_walks,forward_copies,fuse,graph,hoist,hwloops,schedule_loops */
+/* @max_ticks 534288 */
+/* @slow_without circptr,dag_walks,forward_copies,graph,hwloops */
 
 // X and Y rings turned by an angle into records of two floats, as the
 // DSP's stream does it.

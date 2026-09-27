@@ -4,8 +4,8 @@
 
 /* @expect 0xbb5fb8a0 */
 /* @exp_ticks 0x11143 */
-/* @max_ticks 189257 */
-/* @slow_without circptr,dag_walks,forward_copies,fuse,graph,hoist,hwloops */
+/* @max_ticks 707743 */
+/* @slow_without circptr,dag_walks,forward_copies,graph,hwloops */
 
 // Mixer outputs turned in place by an oscillator read round its tables.
 

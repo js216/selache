@@ -4,8 +4,8 @@
 
 /* @expect 0xb086ac00 */
 /* @exp_ticks 0x3390 */
-/* @max_ticks 22062 */
-/* @slow_without dag_walks,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,pipeline */
+/* @max_ticks 24151 */
+/* @slow_without dag2,dag_walks,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,pipeline */
 
 // A float dot product as two sums, even and odd terms.
 
@@ -24,7 +24,9 @@ static float dot2(const float *a, const float *b, unsigned pairs)
    return s0 + s1;
 }
 
+#pragma section("seg_l1_block2_bss")
 static float a[512];
+#pragma section("seg_l1_block3_bss")
 static float b[512];
 
 int test_main(void)

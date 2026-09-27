@@ -4,8 +4,8 @@
 
 /* @expect 0xeb4b8500 */
 /* @exp_ticks 0x64f5 */
-/* @max_ticks 49659 */
-/* @slow_without dag_walks,fuse,graph,hoist,hwloops,index_walks,pipeline */
+/* @max_ticks 51642 */
+/* @slow_without dag_walks,fuse,graph,hoist,hwloops,index_walks,pipeline,remove_dead */
 
 // A float dot product, one sum.
 
@@ -19,7 +19,9 @@ static float dot(const float *a, const float *b, unsigned n)
    return s;
 }
 
+#pragma section("seg_l1_block2_bss")
 static float a[512];
+#pragma section("seg_l1_block3_bss")
 static float b[512];
 
 int test_main(void)

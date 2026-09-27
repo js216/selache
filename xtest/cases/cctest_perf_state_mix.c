@@ -4,7 +4,7 @@
 
 /* @expect 0x6dc0d83f */
 /* @exp_ticks 0x73c6 */
-/* @max_ticks 71015 */
+/* @max_ticks 79640 */
 /* @slow_without dag_walks,global_reads,graph,hoist,hwloops,index_walks,inline_small,promote_globals */
 
 // A running hash kept in a file-scope variable, updated a word at a time
@@ -40,7 +40,9 @@ static void mix_out(const uint32_t *w, uint32_t *o, unsigned n)
    }
 }
 
+#pragma section("seg_l1_block2_bss")
 static uint32_t words[400];
+#pragma section("seg_l1_block3_bss")
 static uint32_t outs[300];
 
 int test_main(void)

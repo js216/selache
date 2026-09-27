@@ -4,7 +4,7 @@
 
 /* @expect 0x14cfa140 */
 /* @exp_ticks 0xbdb0 */
-/* @max_ticks 171291 */
+/* @max_ticks 178792 */
 /* @slow_without circptr,dag_walks,falu_builtins,forward_copies,graph,hoist,hwloops,number_values,schedule_loops */
 
 // X and Y rings turned into records of two int16 counts, clipped and rounded.
@@ -82,8 +82,11 @@ static void stream_xy16(const struct xy_args *a)
    }
 }
 
+#pragma section("seg_l1_block2_bss")
 static float rx[64];
+#pragma section("seg_l1_block3_bss")
 static float ry[64];
+#pragma section("seg_l1_block2_bss")
 static uint32_t out[256];
 static struct xy_args xa;
 

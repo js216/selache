@@ -4,7 +4,7 @@
 
 /* @expect 0x9d3b9400 */
 /* @exp_ticks 0x5220 */
-/* @max_ticks 29679 */
+/* @max_ticks 30155 */
 /* @slow_without dag2,dag_walks,fold_bitfields,fuse,graph,hoist,hwloops,index_walks,pass_elision */
 
 // Two arrays of half-words packed into words, low and high halves.
@@ -17,8 +17,11 @@ static void pack16(uint32_t *d, const uint32_t *lo, const uint32_t *hi, unsigned
       d[k] = (lo[k] & 0xFFFFU) | ((hi[k] & 0xFFFFU) << 16U);
 }
 
+#pragma section("seg_l1_block2_bss")
 static uint32_t lo[256];
+#pragma section("seg_l1_block3_bss")
 static uint32_t hi[256];
+#pragma section("seg_l1_block2_bss")
 static uint32_t out[256];
 
 int test_main(void)

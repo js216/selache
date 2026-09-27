@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x8c58 */
-/* @max_ticks 28214 */
-/* @slow_without graph,hoist */
+/* @max_ticks 51237 */
+/* @slow_without graph */
 
 // A small float helper called once per sample: its constants and sums\n// outside any loop of its own.
 

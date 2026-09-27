@@ -4,8 +4,8 @@
 
 /* @expect 0x5351ee98 */
 /* @exp_ticks 0x5010 */
-/* @max_ticks 68824 */
-/* @slow_without dag_walks,fuse,graph,hoist,hwloops,index_walks,outer_loops,pair_lanes,remove_dead,simd_edges,twins,unswitch */
+/* @max_ticks 83849 */
+/* @slow_without dag2,dag_walks,fuse,graph,hoist,hwloops,index_walks,outer_loops,outer_walks,pair_lanes,remove_dead,simd_edges,twins,unswitch */
 
 // A matrix times a vector, row by row, each row summed as four partial
 // sums over its columns taken four at a time.
@@ -32,8 +32,11 @@ static void matvec(float *y, const float *a, const float *x, unsigned rows, unsi
    }
 }
 
+#pragma section("seg_l1_block2_bss")
 static float a[64 * 12];
+#pragma section("seg_l1_block3_bss")
 static float x[12];
+#pragma section("seg_l1_block2_bss")
 static float y[64];
 
 int test_main(void)

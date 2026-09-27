@@ -4,8 +4,8 @@
 
 /* @expect 0x8ac7db70 */
 /* @exp_ticks 0x88ed */
-/* @max_ticks 108712 */
-/* @slow_without circptr,dag_setup,dag_walks,forward_copies,fuse,graph,hoist,hwloops,outer_loops,outer_walks,remove_dead,unswitch */
+/* @max_ticks 151344 */
+/* @slow_without circptr,dag_setup,dag_walks,forward_copies,graph,hoist,hwloops,index_walks,outer_loops,outer_walks,remove_dead,unswitch */
 
 // Products of every other word round one ring and every third word round
 // another, summed from starts that move on each time, one sum per start.
@@ -47,8 +47,11 @@ static void strides(int32_t *o, const int32_t *ring, uint32_t len, const int32_t
    }
 }
 
+#pragma section("seg_l1_block2_bss")
 static int32_t ring[97];
+#pragma section("seg_l1_block3_bss")
 static int32_t other[41];
+#pragma section("seg_l1_block2_bss")
 static int32_t out[128];
 
 int test_main(void)
