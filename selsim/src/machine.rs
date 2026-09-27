@@ -147,6 +147,8 @@ pub struct Machine<'p> {
     /// of MODE1 takes effect an instruction late (Programming Reference,
     /// Alternate Data Registers).
     peyen_lag: bool,
+    /// Whether the instruction executing runs in SIMD mode.
+    simd: bool,
     pub i: [u32; 16],
     pub m: [u32; 16],
     pub b: [u32; 16],
@@ -213,6 +215,7 @@ impl<'p> Machine<'p> {
             producers_y: [Producer::default(); 16],
             pey: false,
             peyen_lag: false,
+            simd: false,
             i: [0; 16],
             m: [0; 16],
             b: [0; 16],
@@ -503,6 +506,18 @@ impl<'p> Machine<'p> {
             16..=30 => !base(c - 16)?,
             _ => return Err(format!("condition code {c}")),
         })
+    }
+
+    /// A branch's condition: in SIMD mode it has to hold in both PEx and
+    /// PEy (Programming Reference, Conditional Branches, Table 4-32).
+    fn cond_both(&mut self, c: u8) -> Result<bool, String> {
+        if !self.simd || !self.cond(c)? {
+            return self.cond(c);
+        }
+        std::mem::swap(&mut self.astat, &mut self.astat_y);
+        let y = self.cond(c);
+        std::mem::swap(&mut self.astat, &mut self.astat_y);
+        y
     }
 
     // ------------------------------------------------------------------
@@ -1538,6 +1553,7 @@ impl<'p> Machine<'p> {
         self.cycles += 1;
         let before = self.i;
         let simd = self.peyen_lag;
+        self.simd = simd;
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         let halted = self
             .exec(&instr, pc, next, in_delay)
@@ -1621,6 +1637,7 @@ impl<'p> Machine<'p> {
             URegMove { dest, .. } | UregTransfer { dst_ureg: dest, compute: None, .. } => is_complemented(dest),
             // No data register, so nothing for PEy to do.
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
+            Branch { call: false, .. } => false,
             UregDagMove { .. } | UregMemAccess { .. } => false,
             _ => return Err("instruction not modelled in SIMD mode".into()),
         };
@@ -1694,7 +1711,7 @@ impl<'p> Machine<'p> {
                 if ci {
                     return Err("(CI) is not modelled".into());
                 }
-                if self.cond(cond)? {
+                if self.cond_both(cond)? {
                     let t = Self::resolve(pc, target);
                     if la {
                         self.loop_abort()?;
@@ -2341,6 +2358,30 @@ mod tests {
         // the add after BIT CLR, and S3 untouched by the SISD add after it.
         assert_eq!((m.rf(1), m.rf(2), m.rf(3)), (6, 12, 24));
         assert_eq!((m.rf(4), m.rf(5), m.rf(6)), (5, 10, 0));
+    }
+
+    /// In SIMD mode a conditional jump is taken only where its condition
+    /// holds in both PEx and PEy.
+    #[test]
+    fn a_simd_jump_needs_both_conditions() {
+        let jumps = |s1: &str| {
+            let m = run(&[
+                "R1 = 3",
+                s1,
+                "R2 = 3",
+                "S2 = 3",
+                "BIT SET MODE1 0x200000",
+                "NOP",
+                "COMP (R1, R2)",
+                "IF EQ JUMP (PC, 2)",
+                "R7 = 1",
+                "BIT CLR MODE1 0x200000",
+                "NOP",
+            ]);
+            m.rf(7) == 0
+        };
+        assert!(jumps("S1 = 3"));
+        assert!(!jumps("S1 = 4"));
     }
 
     /// A load's register read by the next instruction's compute costs a
