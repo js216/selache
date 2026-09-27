@@ -1829,7 +1829,9 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             continue;
         }
         for (base, t) in [(x, y), (y, x)] {
-            if base == 0 || defined_in.contains(&base) || !defined_in.contains(&t) {
+            // Vreg 0 here is the first parameter: only a load's or a
+            // store's base 0 means the frame.
+            if defined_in.contains(&base) || !defined_in.contains(&t) {
                 continue;
             }
             let Some(td) = (lo..j).rev().find(|&i| dest_vregs(&ops[i]).contains(&t)) else { continue };
