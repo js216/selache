@@ -785,3 +785,35 @@ fn a_branch_free_zero_count() {
         assert_eq!(body.len(), 3, "skip loop:\n{}", body.join("\n"));
     }
 }
+
+/// A circular walk read at an offset from the pointer, as C's `x[1]` is,
+/// with its one step round the ring by `__builtin_circptr`: a pair of
+/// taps a turn of a decimating FIR over a ring that wraps.
+#[test]
+fn a_circular_walk_with_offsets() {
+    let src = "int ring[16], co[8], out[8];
+               static void fir(const int *w, int n, int pairs, int ratio)
+               { for (int j = 0; j < n; j++) {
+                   const int *x = w; const int *c = co; int s0 = 0, s1 = 0;
+                   for (int k = 0; k < pairs; k++) {
+                     s0 += c[0] * x[0]; s1 += c[1] * x[1];
+                     x = __builtin_circptr(x, 8, ring, 64); c += 2; }
+                   out[j] = s0 + s1;
+                   w = __builtin_circptr(w, ratio * 4, ring, 64); } }
+               int main(void) {
+                 for (int i = 0; i < 16; i++) ring[i] = i * i - 20;
+                 for (int k = 0; k < 8; k++) co[k] = k + 1;
+                 fir(&ring[10], 5, 4, 2);
+                 int bad = 0;
+                 for (int j = 0; j < 5; j++) {
+                   int want = 0;
+                   for (int k = 0; k < 8; k++) want += co[k] * ring[(10 + 2 * j + k) & 15];
+                   bad += out[j] != want; }
+                 return bad; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0, "{}", run.asm);
+    if graph() {
+        let body = loop_body(&run.asm, "fir");
+        assert!(!body.iter().any(|l| l.contains("COMP")), "the ring step is not on a DAG:\n{}", body.join("\n"));
+    }
+}

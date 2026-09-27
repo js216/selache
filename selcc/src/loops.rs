@@ -1102,6 +1102,10 @@ struct Walk {
     total: Offset,
     /// The ops that only compute the pointer.
     dropped: Vec<usize>,
+    /// Where a circular walk takes its one step.
+    step_at: Option<usize>,
+    /// Where its `__builtin_circptr` moves the pointer from and to.
+    circ_move: Option<(Offset, Offset)>,
 }
 
 /// The vreg holding `v / 4` for a byte count `v` that is visibly a
@@ -1159,6 +1163,8 @@ fn trace_walk(
         accesses: Vec::new(),
         total: Offset::ZERO,
         dropped: Vec::new(),
+        step_at: None,
+        circ_move: None,
     };
     // Vregs holding the pointer at some offset, `p` itself included.
     let mut at: HashMap<VReg, Offset> = HashMap::from([(p, Offset::ZERO)]);
@@ -1214,6 +1220,7 @@ fn trace_walk(
                 }
                 w.circ = Some((base, len));
                 let o = at[&args[0]].plus(stride_of(&mut w, incr, 1)?);
+                w.circ_move = Some((at[&args[0]], o));
                 at.insert(*d, o);
                 w.dropped.push(i);
             }
@@ -1257,24 +1264,23 @@ fn trace_walk(
         }
     }
     if w.circ.is_some() {
-        // Circular addressing wraps post-modifies only: every access is
-        // at the pointer as it stands, and the step is the whole move.
-        let mut cur = Offset::ZERO;
-        let mut stepped = false;
-        for i in lo..hi {
-            if w.dropped.contains(&i) && matches!(ops[i], IrOp::Call(..)) {
-                stepped = true;
-                cur = w.total;
-            }
-            if let Some(&(_, a)) = w.accesses.iter().find(|(k, _)| *k == i) {
-                if a != cur {
-                    return None;
-                }
-            }
-        }
-        if !stepped || w.dropped.iter().any(|&i| matches!(ops[i], IrOp::Add(..) | IrOp::Sub(..))) {
+        // Circular addressing wraps what moves I, a post-modify or a
+        // MODIFY, and nothing else: one step, the whole move, and every
+        // access an offset from the pointer as it stands before or after
+        // it, which is what C reads there too.
+        let steps: Vec<usize> = w
+            .dropped
+            .iter()
+            .copied()
+            .filter(|&i| matches!(ops[i], IrOp::Call(..)))
+            .collect();
+        let [step] = steps[..] else { return None };
+        // The step moves the pointer as it stands to where the iteration
+        // leaves it: other arithmetic on it only names an address.
+        if w.circ_move != Some((Offset::ZERO, w.total)) {
             return None;
         }
+        w.step_at = Some(step);
     }
     Some(w)
 }
@@ -1385,37 +1391,63 @@ fn walk_loop(
             m_of.insert(d, m);
             Some(m)
         };
-        let mut cur = Offset::ZERO;
-        let n = w.accesses.len();
-        for (k, &(at, addr)) in w.accesses.iter().enumerate() {
-            let rel = addr.minus(cur);
-            if rel.steps != 0 || rel.bytes % 4 != 0 {
-                return None;
+        if let Some(step_at) = w.step_at {
+            // The last access before the step, if it is at the pointer,
+            // takes the step as its post-modify; otherwise a MODIFY does.
+            let before: Vec<usize> = (0..w.accesses.len()).filter(|&k| w.accesses[k].0 < step_at).collect();
+            let carrier = before.last().copied().filter(|&k| w.accesses[k].1 == Offset::ZERO);
+            let m = m_for(w.total, &mut pre)?;
+            for (k, &(at, addr)) in w.accesses.iter().enumerate() {
+                let cur = if at < step_at { Offset::ZERO } else { w.total };
+                let rel = addr.minus(cur);
+                if rel.steps != 0 || rel.bytes % 4 != 0 {
+                    return None;
+                }
+                let post = (carrier == Some(k)).then_some(m);
+                let off = (rel.bytes / 4) as i32;
+                let op = match ops[at] {
+                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off },
+                    IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: post, off },
+                    _ => unreachable!(),
+                };
+                new_op.insert(at, IrOp::Dag(op));
             }
-            let next = if k + 1 < n { w.accesses[k + 1].1 } else { w.total };
-            let m = if rel == Offset::ZERO && next != addr {
-                m_for(next.minus(addr), &mut pre)
-            } else {
-                None
-            };
-            if m.is_some() {
-                cur = next;
+            if carrier.is_none() {
+                new_op.insert(step_at, IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
             }
-            let off = (rel.bytes / 4) as i32;
-            let op = match ops[at] {
-                IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m, off },
-                IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m, off },
-                _ => unreachable!(),
-            };
-            new_op.insert(at, IrOp::Dag(op));
-        }
-        if cur != w.total {
-            let d = w.total.minus(cur);
-            if d.steps == 0 && d.bytes % 4 == 0 && w.circ.is_none() {
-                tail.push(IrOp::Dag(crate::ir::DagOp::Modify { i, m: None, words: (d.bytes / 4) as i32 }));
-            } else {
-                let m = m_for(d, &mut pre)?;
-                tail.push(IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
+        } else {
+            let mut cur = Offset::ZERO;
+            let n = w.accesses.len();
+            for (k, &(at, addr)) in w.accesses.iter().enumerate() {
+                let rel = addr.minus(cur);
+                if rel.steps != 0 || rel.bytes % 4 != 0 {
+                    return None;
+                }
+                let next = if k + 1 < n { w.accesses[k + 1].1 } else { w.total };
+                let m = if rel == Offset::ZERO && next != addr {
+                    m_for(next.minus(addr), &mut pre)
+                } else {
+                    None
+                };
+                if m.is_some() {
+                    cur = next;
+                }
+                let off = (rel.bytes / 4) as i32;
+                let op = match ops[at] {
+                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m, off },
+                    IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m, off },
+                    _ => unreachable!(),
+                };
+                new_op.insert(at, IrOp::Dag(op));
+            }
+            if cur != w.total {
+                let d = w.total.minus(cur);
+                if d.steps == 0 && d.bytes % 4 == 0 {
+                    tail.push(IrOp::Dag(crate::ir::DagOp::Modify { i, m: None, words: (d.bytes / 4) as i32 }));
+                } else {
+                    let m = m_for(d, &mut pre)?;
+                    tail.push(IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
+                }
             }
         }
         let circ = match w.circ {
@@ -1441,10 +1473,11 @@ fn walk_loop(
     out.push(ops[h].clone());
     let body_start = out.len();
     for k in lo..hi {
-        if dropped.contains(&k) {
-            continue;
+        if let Some(op) = new_op.remove(&k) {
+            out.push(op);
+        } else if !dropped.contains(&k) {
+            out.push(ops[k].clone());
         }
-        out.push(new_op.remove(&k).unwrap_or_else(|| ops[k].clone()));
     }
     out.extend(tail);
     // The DO ends on the body's last instruction.
