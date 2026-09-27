@@ -29,7 +29,9 @@ use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, Shif
 //   op 4  Rn = NOT Ry   (Alu Not)
 //   op 5  Rn = Ry + 1   (Alu Inc)
 //   op 6  Rn = Ry - 1   (Alu Dec)
-//   op 7  Rn = Rn + Ry + ci  (Alu AddCi)
+//   op 7  not add-with-carry: easm21k writes `Rn = Rn + Ry + CI` as
+//         32-bit Type 2b (`0180 5nry`), and op 7 on the board drops the
+//         carry
 //   op 8  Fn = Fn + Fy  (Falu Add)
 //   op 9  Fn = Fn - Fy  (Falu Sub)
 //   op 11 comp(Fx, Fy)  (Falu Comp)
@@ -37,7 +39,7 @@ use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, Shif
 //   op 13 Rn = Rn OR Ry  (Alu Or)
 //   op 14 Rn = Rn XOR Ry (Alu Xor)
 //   op 15 Fn = Fn * Fy   (Mul FMul)
-// Other ops (10, plus the 8/9 int-Neg/int-Abs aliases the older table
+// Other ops (7, 10, plus the 8/9 int-Neg/int-Abs aliases the older table
 // contained) round-trip cleanly inside this crate but do not match
 // hardware semantics, so they are intentionally absent from
 // `try_type2c`. Falu Pass also has no Type 2c form: easm21k routes
@@ -179,9 +181,6 @@ fn try_type2c(compute: &ComputeOp) -> Option<u16> {
         ComputeOp::Alu(AluOp::Not { rn, rx }) if rn < 16 && rx < 16 => (4, rn, rx),
         ComputeOp::Alu(AluOp::Inc { rn, rx }) if rn < 16 && rx < 16 => (5, rn, rx),
         ComputeOp::Alu(AluOp::Dec { rn, rx }) if rn < 16 && rx < 16 => (6, rn, rx),
-        ComputeOp::Alu(AluOp::AddCi { rn, rx, ry }) if rn == rx && rn < 16 && ry < 16 => {
-            (7, rn, ry)
-        }
         // Abs and Neg are intentionally *not* compressed into the
         // Type 2c short-compute form. The 16-bit opcode-8/9 encoding
         // round-trips fine inside this crate, but the SHARC+ core
@@ -865,6 +864,19 @@ mod tests {
             }
             _ => panic!("expected 16-bit"),
         }
+    }
+
+    /// `Rn = Rn + Ry + CI` has no short form: easm21k 3.1.0 writes
+    /// `R5 = R5 + R9 + CI` as 0x0180_5559, and the 16-bit op 7 lost the
+    /// carry of a 64-bit add on the board.
+    #[test]
+    fn add_with_carry_stays_32_as_easm21k_writes_it() {
+        let instr = Instruction::Compute {
+            cond: 31,
+            compute: ComputeOp::Alu(AluOp::AddCi { rn: 5, rx: 5, ry: 9 }),
+        };
+        let isa = encode_isa(&instr);
+        assert!(matches!(visa_encode(&instr, &isa), VisaEncoded::W32(0x0180_5559)));
     }
 
     #[test]

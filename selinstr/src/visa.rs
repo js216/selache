@@ -402,7 +402,9 @@ fn decode_type2c(parcel: u16) -> String {
 /// previous table had several rows in the wrong slot (op 4 was
 /// labelled FAdd, op 8 labelled int Neg, op 11 labelled FPass, op 15
 /// labelled int Not) which made encode/decode round-trip cleanly but
-/// disagreed with what the SHARC+ core actually executes.
+/// disagreed with what the SHARC+ core actually executes.  Op 7 is not
+/// add-with-carry, which the board showed dropping the carry, and what it
+/// does is not established, so it reads as unknown like op 10.
 fn decode_short_compute(parcel: u16) -> String {
     let op = (parcel >> 8) & 0x1F;
     let rn = (parcel >> 4) & 0xF;
@@ -415,7 +417,6 @@ fn decode_short_compute(parcel: u16) -> String {
         4 => format!("r{rn}=not r{ry}"),
         5 => format!("r{rn}=r{ry}+1"),
         6 => format!("r{rn}=r{ry}-1"),
-        7 => format!("r{rn}=r{rn}+r{ry}+ci"),
         8 => format!("f{rn}=f{rn}+f{ry}"),
         9 => format!("f{rn}=f{rn}-f{ry}"),
         11 => format!("comp (f{rn},f{ry})"),
