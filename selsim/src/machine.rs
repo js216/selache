@@ -176,6 +176,14 @@ pub struct Machine<'p> {
     pub instret: u64,
     pub cycles: u64,
     producers: [Producer; 16],
+    /// Cycle count from which each DAG register (I0-I15, then M0-M15)
+    /// can feed an address.
+    dag_ready: [u64; 32],
+    /// Stall a DAG register written now imposes on its next use.
+    dag_latency: u64,
+    /// Cycle count from which a register read of I6 and I7 sees what
+    /// CJUMP or RFRAME wrote.
+    frame_ready: [u64; 2],
     /// A per-instruction trace on stderr.
     pub trace: bool,
     /// Called with the PC before each instruction; used to meter code.
@@ -241,6 +249,9 @@ impl<'p> Machine<'p> {
             instret: 0,
             cycles: 0,
             producers: [Producer::default(); 16],
+            dag_ready: [0; 32],
+            dag_latency: 0,
+            frame_ready: [0; 2],
             trace: false,
             watch: None,
             watch_store: None,
@@ -428,8 +439,14 @@ impl<'p> Machine<'p> {
                     load: false,
                 };
             }
-            1 => self.i[n] = v,
-            2 => self.m[n] = v,
+            1 => {
+                self.i[n] = v;
+                self.dag_written(n, self.dag_latency);
+            }
+            2 => {
+                self.m[n] = v;
+                self.dag_written(16 + n, self.dag_latency);
+            }
             3 => self.l[n] = v,
             4 => self.b[n] = v,
             5 => self.s[n] = (v as u64) << 8,
@@ -463,6 +480,7 @@ impl<'p> Machine<'p> {
             self.producers[(dst & 15) as usize] = self.producers[(src & 15) as usize];
             return Ok(());
         }
+        self.frame_read_wait(src);
         let v = self.ureg(src)?;
         self.set_ureg(dst, v)
     }
@@ -550,6 +568,7 @@ impl<'p> Machine<'p> {
     /// Post-modify: the address is I; I moves by the scaled modifier and
     /// wraps if L is set.
     fn post_modify(&mut self, n: usize, modv: i32) -> u32 {
+        self.dag_wait(n);
         let addr = self.i[n];
         let s = self.scale_for(addr);
         let len = if self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7 {
@@ -563,7 +582,8 @@ impl<'p> Machine<'p> {
     }
 
     /// Pre-modify: I plus the scaled modifier, I unchanged.
-    fn pre_modify(&self, n: usize, modv: i32) -> u32 {
+    fn pre_modify(&mut self, n: usize, modv: i32) -> u32 {
+        self.dag_wait(n);
         let addr = self.i[n];
         (addr as i64 + modv as i64 * self.scale_for(addr)) as u32
     }
@@ -572,6 +592,7 @@ impl<'p> Machine<'p> {
     /// circular whatever CBUFEN says.
     /// `Idst = MODIFY(In, v)`: circular per In's B and L.
     fn modify(&mut self, n: usize, dst: usize, v: i32, width: MemWidth) {
+        self.dag_wait(n);
         let addr = self.i[n];
         let s = match width {
             MemWidth::Normal => 1,
@@ -588,7 +609,41 @@ impl<'p> Machine<'p> {
         self.i[dst] = self.wrap(n, addr as i64 + v as i64 * s, len);
     }
 
+    /// Programming Reference table 4-38: a DAG register loaded from
+    /// memory stalls a use in the next instruction four cycles.
+    const DAG_LOAD_STALL: u64 = 4;
+
+    /// Programming Reference table 4-40: I6 written by CJUMP, or I6 and
+    /// I7 by RFRAME, stall a use in the next instruction six cycles.
+    const DAG_FRAME_STALL: u64 = 6;
+
+    /// A read of I6 or I7 as a register waits out CJUMP and RFRAME
+    /// (table 4-40).
+    fn frame_read_wait(&mut self, u: u32) {
+        if u == 0x16 || u == 0x17 {
+            self.cycles = self.cycles.max(self.frame_ready[(u & 1) as usize]);
+        }
+    }
+
+    /// DAG register `k` (I0-I15, then M0-M15) was written by the
+    /// instruction running now; a use `stall` cycles or fewer later waits.
+    fn dag_written(&mut self, k: usize, stall: u64) {
+        self.dag_ready[k] = self.cycles + 1 + stall;
+    }
+
+    /// An address about to be formed from DAG register `k` waits for it.
+    fn dag_wait(&mut self, k: usize) {
+        self.cycles = self.cycles.max(self.dag_ready[k]);
+    }
+
     fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
+        self.dag_latency = Self::DAG_LOAD_STALL;
+        let r = self.load_ureg_now(ureg, addr, lw);
+        self.dag_latency = 0;
+        r
+    }
+
+    fn load_ureg_now(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
         let w = self.read32(addr)?;
         if lw {
             let w2 = self.read32(addr + if is_byte_space(addr) { 4 } else { 1 })?;
@@ -605,7 +660,8 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
-    fn store_value(&self, ureg: u32) -> Result<u32, String> {
+    fn store_value(&mut self, ureg: u32) -> Result<u32, String> {
+        self.frame_read_wait(ureg);
         self.ureg(ureg)
     }
 
@@ -1688,6 +1744,10 @@ impl<'p> Machine<'p> {
             Nop | Sync => {}
             Idle | EmuIdle => return Ok(true),
             Rframe => {
+                self.dag_wait(6);
+                self.dag_written(6, Self::DAG_FRAME_STALL);
+                self.dag_written(7, Self::DAG_FRAME_STALL);
+                self.frame_ready = [self.dag_ready[6], self.dag_ready[7]];
                 self.i[7] = self.i[6];
                 let saved = self.read32(self.i[6])?;
                 self.i[6] = saved;
@@ -1820,6 +1880,8 @@ impl<'p> Machine<'p> {
             DualMove { compute, dm, pm } => {
                 let dm_val = if dm.write { Some(self.rf(dm.dreg)) } else { None };
                 let pm_val = if pm.write { Some(self.rf(pm.dreg)) } else { None };
+                self.dag_wait(16 + (dm.m_reg & 7) as usize);
+                self.dag_wait(24 + (pm.m_reg & 7) as usize);
                 let dm_addr = self.post_modify((dm.i_reg & 7) as usize, self.m[(dm.m_reg & 7) as usize] as i32);
                 let pm_addr =
                     self.post_modify(8 + (pm.i_reg & 7) as usize, self.m[8 + (pm.m_reg & 7) as usize] as i32);
@@ -1870,6 +1932,10 @@ impl<'p> Machine<'p> {
                     }
                 }
                 if taken {
+                    // Table 4-40: the load-to-use stall holds for an
+                    // indirect branch too.
+                    self.dag_wait(8 + (pm_i & 7) as usize);
+                    self.dag_wait(24 + (pm_m & 7) as usize);
                     self.flush(cond, delayed);
                     let t = self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]);
                     if call {
@@ -1911,6 +1977,9 @@ impl<'p> Machine<'p> {
                 }
             }
             CJump { addr, delayed } => {
+                self.dag_wait(7);
+                self.dag_written(6, Self::DAG_FRAME_STALL);
+                self.frame_ready[0] = self.dag_ready[6];
                 self.r[2] = (self.i[6] as u64) << 8;
                 self.i[6] = self.i[7];
                 if !delayed {
@@ -1931,6 +2000,7 @@ impl<'p> Machine<'p> {
             } => {
                 if self.cond(cond)? {
                     let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                    self.dag_wait(16 + ((m_reg & 7) + if pm { 8 } else { 0 }) as usize);
                     let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
                     let store = if write { Some(self.store_value(ureg)?) } else { None };
                     let addr = if post_modify {
@@ -1960,6 +2030,7 @@ impl<'p> Machine<'p> {
                     let base = if pm { 8 } else { 0 };
                     let n = ((i_reg & 7) + base) as usize;
                     let d = ((dst & 7) + base) as usize;
+                    self.dag_wait(16 + ((m_reg & 7) + base) as usize);
                     let mv = self.m[((m_reg & 7) + base) as usize] as i32;
                     if let Some(c) = compute {
                         self.compute(&c)?;
@@ -1979,6 +2050,7 @@ impl<'p> Machine<'p> {
                     // writes.
                     let data = (dst_ureg >> 4) & 0xF == 0 && (src_ureg >> 4) & 0xF == 0;
                     let v40 = self.r40(src_ureg);
+                    self.frame_read_wait(src_ureg);
                     let v = self.ureg(src_ureg)?;
                     if let Some(c) = compute {
                         self.compute(&c)?;
@@ -2033,6 +2105,7 @@ impl<'p> Machine<'p> {
                 value,
             } => {
                 let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                self.dag_wait(16 + ((m_reg & 7) + if pm { 8 } else { 0 }) as usize);
                 let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
                 let addr = self.post_modify(n, mv);
                 self.write32(addr, value)?;
@@ -2197,6 +2270,39 @@ mod tests {
         assert_eq!(cycles(&["R0 = R0 - R0", "IF EQ JUMP (PC, 2)", "NOP", "NOP"]), 2 + 11 + 1 + 1);
         assert_eq!(cycles(&["R0 = R0 - R0", "IF EQ JUMP (PC, 4) (DB)", "NOP", "NOP", "NOP", "NOP"]), 2 + 9 + 2 + 1 + 1);
         assert_eq!(cycles(&["R0 = 1", "R0 = PASS R0", "IF EQ JUMP (PC, 2)", "NOP", "NOP"]), 5 + 1);
+    }
+
+    /// An I register loaded from memory stalls the next address four
+    /// cycles, less one per instruction between (table 4-38); loaded with
+    /// an immediate it does not stall. The numbers include the CJUMP and
+    /// RFRAME stalls below. Corpus median |board/sim - 1| (xtest/simcal.py,
+    /// train / held-out): 0.553 / 0.557 without, 0.498 / 0.498 with.
+    #[test]
+    fn a_dag_register_load_stalls_its_use() {
+        let setup = ["I1 = 0x2C0000", "R0 = 0x2C0000", "DM(I1, M5) = R0", "M5 = 0"];
+        let with = |tail: &[&str]| {
+            let mut v: Vec<&str> = setup.to_vec();
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["R2 = DM(I1, M5)", "R1 = DM(I1, M5)"]);
+        assert_eq!(with(&["I0 = DM(I1, M5)", "R1 = DM(I0, M5)"]), base + 4);
+        assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "R1 = DM(I0, M5)"]), base + 1 + 3);
+        assert_eq!(with(&["I0 = DM(I1, M5)", "NOP", "NOP", "NOP", "NOP", "R1 = DM(I0, M5)"]), base + 4);
+        assert_eq!(with(&["I0 = 0x2C0000", "R1 = DM(I0, M5)"]), base);
+    }
+
+    /// RFRAME writes I6 and I7; reading either in the next instruction
+    /// waits six cycles (table 4-40).
+    #[test]
+    fn rframe_stalls_a_read_of_i6() {
+        let setup = ["I6 = 0x2C0000", "R0 = 0x2C0010", "DM(I6, M5) = R0", "M5 = 0"];
+        let with = |tail: &[&str]| {
+            let mut v: Vec<&str> = setup.to_vec();
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        assert_eq!(with(&["RFRAME", "R2 = I6"]), with(&["RFRAME", "R2 = I5"]) + 6);
     }
 
     #[test]
