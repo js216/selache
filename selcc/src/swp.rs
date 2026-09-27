@@ -52,12 +52,18 @@ fn slots(op: &IrOp) -> Option<Vec<usize>> {
 }
 
 /// A float result a compute reads the instruction after it was made
-/// costs a stall (Programming Reference, table 4-36); a load does not.
+/// costs a stall (Programming Reference, table 4-36).  A load costs none,
+/// but is placed a cycle further ahead of its reader all the same: it
+/// then shares an instruction with an older iteration's arithmetic, and
+/// requests to L2, whose data take some twenty cycles, overlap more
+/// (selsim, board-timed).  A loop of few iterations pays for the extra
+/// stage.
 fn latency(from: &IrOp, to: &IrOp) -> i64 {
     let to_compute = !matches!(to, IrOp::Dag(_) | IrOp::Copy(..));
     let slow = matches!(
         from,
-        IrOp::FMul(..)
+        IrOp::Dag(DagOp::Load { .. })
+            | IrOp::FMul(..)
             | IrOp::FAdd(..)
             | IrOp::FSub(..)
             | IrOp::FNeg(..)
