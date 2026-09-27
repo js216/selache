@@ -128,8 +128,6 @@ struct Producer {
     /// A float ALU or multiplier result (forwarding stall to the next
     /// compute).
     fp_compute: bool,
-    /// A value loaded from memory.
-    load: bool,
     /// A fixed-point multiplier result.
     mul: bool,
     /// Written by a conditional compute or transfer whose condition the
@@ -140,7 +138,7 @@ struct Producer {
 impl Producer {
     /// Table 4-36: the next compute reading it waits a cycle.
     fn late_for_compute(self) -> bool {
-        self.fp_compute || self.load || self.mul || self.cond
+        self.fp_compute || self.mul || self.cond
     }
 
     /// Table 4-43: moving it out of the PE in the next instruction waits
@@ -567,7 +565,6 @@ impl<'p> Machine<'p> {
                 self.producers[n] = Producer {
                     at: self.instret,
                     fp_compute: false,
-                    load: false,
                     mul: false,
                     cond: false,
                 };
@@ -822,11 +819,7 @@ impl<'p> Machine<'p> {
             self.set_ureg(ureg & !1, w)?;
             return self.set_ureg(ureg | 1, w2);
         }
-        self.set_ureg(ureg, w)?;
-        if ureg < 0x10 {
-            self.producers[(ureg & 15) as usize].load = true;
-        }
-        Ok(())
+        self.set_ureg(ureg, w)
     }
 
     fn store_value(&mut self, ureg: u32) -> Result<u32, String> {
@@ -862,7 +855,6 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
-            load: false,
             mul: false,
             cond: false,
         };
@@ -1004,7 +996,6 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: true,
-            load: false,
             mul: false,
             cond: false,
         };
@@ -1145,7 +1136,6 @@ impl<'p> Machine<'p> {
                 self.producers[(rn & 15) as usize] = Producer {
                     at: self.instret,
                     fp_compute: true,
-                    load: false,
                     mul: false,
                     cond: false,
                 };
@@ -1185,7 +1175,6 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
-            load: false,
             mul: true,
             cond: false,
         };
@@ -1215,7 +1204,6 @@ impl<'p> Machine<'p> {
                 self.producers[(rn & 15) as usize] = Producer {
                     at: self.instret,
                     fp_compute: true,
-                    load: false,
                     mul: false,
                     cond: false,
                 };
@@ -1286,7 +1274,6 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
-            load: false,
             mul: false,
             cond: false,
         };
@@ -1427,7 +1414,6 @@ impl<'p> Machine<'p> {
         self.producers[(rn & 15) as usize] = Producer {
             at: self.instret,
             fp_compute: false,
-            load: false,
             mul: true,
             cond: false,
         };
@@ -1624,10 +1610,12 @@ impl<'p> Machine<'p> {
         // Programming Reference table 4-36: a float ALU or multiplier
         // result feeding the next compute costs one cycle; on the board a
         // fixed-point product does too (xtest/simcal_mb.py set 3,
-        // c0_j_imul_use and c0_j_imul_mul).  So does a
-        // value loaded by the instruction before: measured on the part
-        // (the firmware's stream and chain loops were laid out around it),
-        // not in the table.  A multiply whose operands both come from
+        // c0_j_imul_use and c0_j_imul_mul).  A value loaded by the
+        // instruction before costs nothing: the table has no such row, a
+        // load merged into the instruction before its reader saved the
+        // cycle on the board (optx_redundant_load, one an iteration), and
+        // without the rule simcal.py's median error over the corpus falls
+        // from 2.7% to 2.4%.  A multiply whose operands both come from
         // computes forwarded from the instruction before costs two, from
         // the one before that one.
         let mut stall = 0u64;
@@ -2952,10 +2940,10 @@ mod tests {
         assert!(!jumps("S1 = 4"));
     }
 
-    /// A load's register read by the next instruction's compute costs a
-    /// stall cycle; one instruction later it costs none.
+    /// A load's register read by the next instruction's compute costs no
+    /// stall, as the table and the board say.
     #[test]
-    fn a_load_used_next_stalls() {
+    fn a_load_used_next_does_not_stall() {
         let base = [
             "I0 = 0x2C0000",
             "M0 = 1",
@@ -2966,7 +2954,7 @@ mod tests {
         let next: Vec<&str> = base.iter().copied().chain(["R2 = DM(I0, M0)", "R3 = R2 + R2"]).collect();
         let later: Vec<&str> = base.iter().copied().chain(["R2 = DM(I0, M0)", "NOP", "R3 = R2 + R2"]).collect();
         let (a, b) = (run(&next), run(&later));
-        assert_eq!(a.cycles - a.instret, 1 + b.cycles - b.instret);
+        assert_eq!(a.cycles - a.instret, b.cycles - b.instret);
     }
 
     /// A multiply of two values just made by the ALU waits two cycles.
