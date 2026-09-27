@@ -308,13 +308,14 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
     // cover in cycles (an instruction and the stall into what follows it).  Merging the first run that can be merged
     // splits pairs the schedule meant to share an instruction.
     let n = instrs.len();
-    // (cycles, stalls, instructions, run length, merged instruction): at
-    // equal cycles fewer stalls, then fewer instructions.
+    // (cycles, instructions, stalls, run length, merged instruction): at
+    // equal cycles fewer instructions -- memory requests closer together
+    // overlap more of an L2 access's latency (selsim's board-timed L2).
     type Cover = (u32, u32, u32, usize, Option<Instruction>);
     let mut best: Vec<Cover> = vec![(0, 0, 0, 1, None); n + 1];
     for i in (0..n).rev() {
         let st = follows(i).map_or(0, |f| stall(&instrs[i].instr, &f.instr));
-        let mut choice: Cover = (1 + st + best[i + 1].0, st + best[i + 1].1, 1 + best[i + 1].2, 1, None);
+        let mut choice: Cover = (1 + st + best[i + 1].0, 1 + best[i + 1].1, st + best[i + 1].2, 1, None);
         for len in 2..=4 {
             let end = i + len;
             if end > n || (i + 1..end).any(|k| targets.contains(&k)) || (i..end).any(|k| delay.contains(&k)) {
@@ -322,7 +323,7 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
             }
             let Some(m) = merge(&instrs[i..end]) else { continue };
             let st = follows(end - 1).map_or(0, |f| stall(&m, &f.instr));
-            let c: Cover = (1 + st + best[end].0, st + best[end].1, 1 + best[end].2, len, Some(m));
+            let c: Cover = (1 + st + best[end].0, 1 + best[end].1, st + best[end].2, len, Some(m));
             if (c.0, c.1, c.2) < (choice.0, choice.1, choice.2) {
                 choice = c;
             }
