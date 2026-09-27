@@ -130,6 +130,24 @@ struct Producer {
     fp_compute: bool,
     /// A value loaded from memory.
     load: bool,
+    /// A fixed-point multiplier result.
+    mul: bool,
+    /// Written by a conditional compute or transfer whose condition the
+    /// instruction before set.
+    cond: bool,
+}
+
+impl Producer {
+    /// Table 4-36: the next compute reading it waits a cycle.
+    fn late_for_compute(self) -> bool {
+        self.fp_compute || self.load || self.mul || self.cond
+    }
+
+    /// Table 4-43: moving it out of the PE in the next instruction waits
+    /// a cycle.
+    fn late_for_move(self) -> bool {
+        self.fp_compute || self.mul
+    }
 }
 
 pub struct Machine<'p> {
@@ -538,6 +556,8 @@ impl<'p> Machine<'p> {
                     at: self.instret,
                     fp_compute: false,
                     load: false,
+                    mul: false,
+                    cond: false,
                 };
             }
             1 => {
@@ -589,8 +609,22 @@ impl<'p> Machine<'p> {
             return Ok(());
         }
         self.frame_read_wait(src);
+        self.move_out_wait(src);
         let v = self.ureg(src)?;
         self.set_ureg(dst, v)
+    }
+
+    /// Programming Reference table 4-43: a float ALU or multiplier result
+    /// moved to a register outside the PE by the next instruction waits
+    /// a cycle (on the board too, for a fixed-point product: xtest
+    /// simcal_mb.py set 3, c0_j_imul_ustat and c0_j_fadd_ustat).
+    fn move_out_wait(&mut self, src: u32) {
+        if (src >> 4) & 0xF == 0 {
+            let p = self.producers[(src & 15) as usize];
+            if p.late_for_move() && p.at + 1 == self.instret {
+                self.cycles += 1;
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -808,6 +842,8 @@ impl<'p> Machine<'p> {
             at: self.instret,
             fp_compute: false,
             load: false,
+            mul: false,
+            cond: false,
         };
     }
 
@@ -948,6 +984,8 @@ impl<'p> Machine<'p> {
             at: self.instret,
             fp_compute: true,
             load: false,
+            mul: false,
+            cond: false,
         };
     }
 
@@ -1087,6 +1125,8 @@ impl<'p> Machine<'p> {
                     at: self.instret,
                     fp_compute: true,
                     load: false,
+                    mul: false,
+                    cond: false,
                 };
             }
             Copysign { rn, rx, ry } => {
@@ -1125,6 +1165,8 @@ impl<'p> Machine<'p> {
             at: self.instret,
             fp_compute: false,
             load: false,
+            mul: true,
+            cond: false,
         };
     }
 
@@ -1153,6 +1195,8 @@ impl<'p> Machine<'p> {
                     at: self.instret,
                     fp_compute: true,
                     load: false,
+                    mul: false,
+                    cond: false,
                 };
             }
             MulSsi { rn, rx, ry } => {
@@ -1222,6 +1266,8 @@ impl<'p> Machine<'p> {
             at: self.instret,
             fp_compute: false,
             load: false,
+            mul: false,
+            cond: false,
         };
     }
 
@@ -1361,6 +1407,8 @@ impl<'p> Machine<'p> {
             at: self.instret,
             fp_compute: false,
             load: false,
+            mul: true,
+            cond: false,
         };
     }
 
@@ -1538,7 +1586,9 @@ impl<'p> Machine<'p> {
 
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
         // Programming Reference table 4-36: a float ALU or multiplier
-        // result feeding the next compute costs one cycle.  So does a
+        // result feeding the next compute costs one cycle; on the board a
+        // fixed-point product does too (xtest/simcal_mb.py set 3,
+        // c0_j_imul_use and c0_j_imul_mul).  So does a
         // value loaded by the instruction before: measured on the part
         // (the firmware's stream and chain loops were laid out around it),
         // not in the table.  A multiply whose operands both come from
@@ -1547,7 +1597,7 @@ impl<'p> Machine<'p> {
         let mut stall = 0u64;
         for r in Self::compute_reads(op) {
             let p = self.producers[(r & 15) as usize];
-            if (p.fp_compute || p.load) && p.at + 1 == self.instret {
+            if p.late_for_compute() && p.at + 1 == self.instret {
                 stall = 1;
             }
         }
@@ -2193,6 +2243,9 @@ impl<'p> Machine<'p> {
                     let data = (dst_ureg >> 4) & 0xF == 0 && (src_ureg >> 4) & 0xF == 0;
                     let v40 = self.r40(src_ureg);
                     self.frame_read_wait(src_ureg);
+                    if !data {
+                        self.move_out_wait(src_ureg);
+                    }
                     let v = self.ureg(src_ureg)?;
                     if let Some(c) = compute {
                         self.compute(&c)?;
@@ -2470,6 +2523,26 @@ mod tests {
         };
         let four = ["DM(I0, M5) = R0"; 4];
         assert_eq!(with(&four), with(&["NOP"; 4]) + 3);
+    }
+
+    /// A fixed-point product used by the next compute, or moved out of the
+    /// PE by the next instruction, costs a cycle; moved within the PE or
+    /// stored it does not. Within 10%: 0.833 / 0.852 without, 0.836 / 0.856
+    /// with. Corpus median |board/sim - 1| (xtest/simcal.py, train /
+    /// held-out): 0.051 / 0.048 without, 0.050 / 0.048 with.
+    #[test]
+    fn a_fixed_point_product_is_late() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["R1 = 3", "R4 = 5", "I0 = 0x2C0000", "R3 = R1 * R4 (SSI)"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["R0 = R4 + R1"]);
+        assert_eq!(with(&["R0 = R3 + R1"]), base + 1);
+        assert_eq!(with(&["R0 = R3 * R1 (SSI)"]), base + 1);
+        assert_eq!(with(&["USTAT1 = R3"]), base + 1);
+        assert_eq!(with(&["R0 = R3"]), base);
+        assert_eq!(with(&["DM(I0, M5) = R3"]), base);
     }
 
     /// Back-to-back TIMER0 reads sample 64 cycles apart. Corpus median
