@@ -329,6 +329,19 @@ pub enum IrOp {
     /// dst = one of the float ALU's two-operand functions of lhs, rhs;
     /// `lower::FALU_BUILTINS` names them for C.
     Falu2(Falu2, VReg, VReg, VReg),
+    /// Set the flags as `Cmp(x, 0)` would for an `Eq` or `Ne` reader, by
+    /// passing `x` through the ALU; see `loops::flag_tests`.
+    Test(VReg),
+    /// `if cond { dst = a + b }`, or `a - b` with `sub`: `dst` keeps its
+    /// value otherwise, so it is read as well as written.  Reads the flags
+    /// of the most recent compare, as `CondMove` does.
+    CondArith {
+        dst: VReg,
+        a: VReg,
+        b: VReg,
+        cond: Cond,
+        sub: bool,
+    },
 }
 
 /// Two-operand float ALU functions, with the Programming Reference's
@@ -592,6 +605,12 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 record_used(*a, &mut used);
                 record_used(*b, &mut used);
                 record_used(*c, &mut used);
+            }
+            IrOp::Test(v) => record_used(*v, &mut used),
+            IrOp::CondArith { dst, a, b, .. } => {
+                record_used(*dst, &mut used);
+                record_used(*a, &mut used);
+                record_used(*b, &mut used);
             }
 
             // ---- 64-bit ops: lo halves are pair anchors. -------
@@ -920,6 +939,14 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::StackArgAddr(d, k) => IrOp::StackArgAddr(apply(*d), *k),
         IrOp::Dag(d) => IrOp::Dag(d.map(&mut |v| apply(v))),
         IrOp::Falu2(f, a, b, c) => IrOp::Falu2(*f, apply(*a), apply(*b), apply(*c)),
+        IrOp::Test(v) => IrOp::Test(apply(*v)),
+        IrOp::CondArith { dst, a, b, cond, sub } => IrOp::CondArith {
+            dst: apply(*dst),
+            a: apply(*a),
+            b: apply(*b),
+            cond: *cond,
+            sub: *sub,
+        },
         IrOp::LoadImm64(d, x) => IrOp::LoadImm64(apply(*d), *x),
         IrOp::Copy64(a, b) => IrOp::Copy64(apply(*a), apply(*b)),
         IrOp::Add64(a, b, c) => IrOp::Add64(apply(*a), apply(*b), apply(*c)),

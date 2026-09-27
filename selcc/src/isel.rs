@@ -115,6 +115,36 @@ pub fn select_with_name(
 
             IrOp::Dag(d) => select_dag(&mut instrs, d),
 
+            // Passing x through the ALU sets AZ as comparing it with zero
+            // does (Programming Reference, table 3-2).
+            IrOp::Test(v) => {
+                instrs.push(MachInstr {
+                    instr: Instruction::Compute {
+                        cond: target::COND_TRUE,
+                        compute: ComputeOp::Alu(AluOp::Pass {
+                            rn: *v as u32,
+                            rx: *v as u32,
+                        }),
+                    },
+                    reloc: None,
+                });
+            }
+
+            IrOp::CondArith { dst, a, b, cond, sub } => {
+                let (rn, rx, ry) = (*dst as u32, *a as u32, *b as u32);
+                instrs.push(MachInstr {
+                    instr: Instruction::Compute {
+                        cond: ir_cond_to_sharc(*cond),
+                        compute: ComputeOp::Alu(if *sub {
+                            AluOp::Sub { rn, rx, ry }
+                        } else {
+                            AluOp::Add { rn, rx, ry }
+                        }),
+                    },
+                    reloc: None,
+                });
+            }
+
             IrOp::Falu2(f, dst, lhs, rhs) => {
                 let (rn, rx, ry) = (*dst as u32, *lhs as u32, *rhs as u32);
                 let op = match f {
@@ -4285,6 +4315,12 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                 bump(*a);
                 bump(*b);
                 bump(*c);
+            }
+            IrOp::Test(v) => bump(*v),
+            IrOp::CondArith { dst, a, b, .. } => {
+                bump(*dst);
+                bump(*a);
+                bump(*b);
             }
             IrOp::AsmOut(d, _) => bump(*d),
             IrOp::BitFieldExtract { dst, src, .. } => {

@@ -754,3 +754,31 @@ fn a_loop_ending_in_an_if() {
                int main(void) { return (int)udiv(a, b); }";
     assert_eq!(exec(src), 1000003 / 7);
 }
+
+/// Counting the words before the first nonzero one without a branch: the
+/// comparison with zero reuses the flags of the OR before it, and its 0 or
+/// 1 is added conditionally, three instructions a word.  Also a count up
+/// by a signed compare and one down, which keep their compares.
+#[test]
+fn a_branch_free_zero_count() {
+    let src = "#include <stdint.h>
+               volatile uint32_t ring[8];
+               unsigned skip(const volatile uint32_t *p, unsigned n)
+               { uint32_t seen = 0; unsigned zeros = 0;
+                 for (unsigned k = 0; k < n; k++) {
+                   seen |= *p; p = __builtin_circptr(p, 4, ring, 32); zeros += (seen == 0U); }
+                 return zeros; }
+               int below(const int *p, int n, int lim)
+               { int c = 100; for (int k = 0; k < n; k++) c -= (p[k] < lim); return c; }
+               int vals[6] = {5, -3, 9, 0, -7, 2};
+               int main(void) {
+                 ring[5] = 0; ring[6] = 0; ring[7] = 0; ring[0] = 0; ring[1] = 4; ring[2] = 0;
+                 unsigned a = skip(&ring[5], 7), b = skip(&ring[2], 3), c = skip(&ring[1], 1);
+                 return (int)(a | b << 4 | c << 8) | below(vals, 6, 1) << 12; }";
+    let run = run(src);
+    assert_eq!(run.r0, 4 | 3 << 4 | 0 << 8 | 97 << 12, "{}", run.asm);
+    if graph() {
+        let body = loop_body(&run.asm, "skip");
+        assert_eq!(body.len(), 3, "skip loop:\n{}", body.join("\n"));
+    }
+}

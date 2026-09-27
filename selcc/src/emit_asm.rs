@@ -4586,8 +4586,9 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 22] = [
+const IR_PASS_NAMES: [&str; 24] = [
     "canonicalize_frame_indirect_accesses",
+    "conditional_arith",
     "constant_fold",
     "counted_loops",
     "cse_constant_loads",
@@ -4596,6 +4597,7 @@ const IR_PASS_NAMES: [&str; 22] = [
     "dead_code_eliminate",
     "detect_hardware_loops",
     "elide_noop_hardware_loops",
+    "flag_tests",
     "fold_bitfields",
     "forward_copies",
     "forward_stack_loads",
@@ -4810,6 +4812,16 @@ fn emit_function_instrs(
     let ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };
     // Not an optimisation: no instruction computes it.
     let ir = ir_opt::expand_circptr(&ir);
+    let ir = if run("conditional_arith") && graph {
+        crate::loops::remove_dead(&crate::loops::conditional_arith(&ir))
+    } else {
+        ir
+    };
+    let ir = if run("flag_tests") && graph {
+        crate::loops::remove_dead(&crate::loops::flag_tests(&ir))
+    } else {
+        ir
+    };
 
     // Compress the live vreg set below bit 7 before instruction selection
     // truncates `VReg` (u32) to `u8`.  The ureg fields in `MachInstr`

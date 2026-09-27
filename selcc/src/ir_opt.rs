@@ -3935,6 +3935,8 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
         IrOp::Dag(d) => d.dests(),
         IrOp::Falu2(_, d, _, _) => vec![*d],
+        IrOp::CondArith { dst, .. } => vec![*dst],
+        IrOp::Test(_) => Vec::new(),
         IrOp::KeepAlive(_) => Vec::new(),
         IrOp::AsmOut(d, _) => vec![*d],
         IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
@@ -4029,6 +4031,8 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
     match op {
         IrOp::Dag(d) => d.sources(),
         IrOp::Falu2(_, _, a, b) => vec![*a, *b],
+        IrOp::CondArith { dst, a, b, .. } => vec![*dst, *a, *b],
+        IrOp::Test(v) => vec![*v],
         IrOp::KeepAlive(v) => vec![*v],
         IrOp::BitFieldExtract { src, .. } => vec![*src],
         // The deposit ORs into `base`, so it reads it as well.

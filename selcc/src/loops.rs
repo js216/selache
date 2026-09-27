@@ -19,6 +19,8 @@
 //! * `index_walks` turns indexing by a loop counter into stepped
 //!   pointers;
 //! * `schedule_loops` orders loop bodies around float stalls;
+//! * `conditional_arith` counts a comparison in with a conditional add;
+//! * `flag_tests` tests a value against zero without a zero register;
 //! * `dag_walks` keeps the pointers a hardware loop walks in DAG
 //!   registers.
 
@@ -106,7 +108,7 @@ fn successors(ops: &[IrOp]) -> Vec<Vec<usize>> {
 /// conditional sees.
 pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
     let n = ops.len();
-    let reads = |op: &IrOp| matches!(op, IrOp::BranchCond(..) | IrOp::CondMove(..));
+    let reads = |op: &IrOp| matches!(op, IrOp::BranchCond(..) | IrOp::CondMove(..) | IrOp::CondArith { .. });
     let succ = successors(ops);
     let mut need_in = vec![false; n];
     let mut need_out = vec![false; n];
@@ -889,6 +891,143 @@ pub fn seal_loop_ends(ops: &[IrOp]) -> Vec<IrOp> {
             out.push(IrOp::Nop);
         }
         out.push(op.clone());
+    }
+    out
+}
+
+/// `r = z + (c ? 1 : 0)`, the value a comparison gives counted in, as a
+/// conditional add: `r = z` before the compare, `if c { r = r + 1 }` where
+/// the 0-or-1 was chosen.  Likewise `z - (c ? 1 : 0)`.
+pub fn conditional_arith(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut ops = ops.to_vec();
+    loop {
+        let Some(new) = conditional_arith_once(&ops) else { return ops };
+        ops = new;
+    }
+}
+
+fn conditional_arith_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
+    let defs = def_counts(ops);
+    let live = flags_live_out(ops);
+    let no_label = |a: usize, b: usize| !(a..b).any(|k| matches!(ops[k], IrOp::Label(_)));
+    for (m, op) in ops.iter().enumerate() {
+        let IrOp::CondMove(t, one, cond) = *op else { continue };
+        if constant(ops, &defs, one) != Some(1) || defs.get(&t) != Some(&2) {
+            continue;
+        }
+        // The 0 it started from.
+        let Some(i0) = (0..m).rev().find(|&k| dest_vregs(&ops[k]).contains(&t)) else { continue };
+        let zero = match ops[i0] {
+            IrOp::LoadImm(_, 0) => true,
+            IrOp::Copy(_, z) => constant(ops, &defs, z) == Some(0),
+            _ => false,
+        };
+        if !zero || !no_label(i0 + 1, m + 1) {
+            continue;
+        }
+        // Its one reader, the sum.
+        let readers: Vec<usize> = (0..ops.len())
+            .filter(|&k| k != m && source_vregs(&ops[k]).contains(&t))
+            .collect();
+        let [u] = readers[..] else { continue };
+        if u <= m || !no_label(m + 1, u + 1) {
+            continue;
+        }
+        let (r, z, sub) = match ops[u] {
+            IrOp::Add(r, z, x) if x == t && z != t => (r, z, false),
+            IrOp::Add(r, x, z) if x == t && z != t => (r, z, false),
+            IrOp::Sub(r, z, x) if x == t && z != t => (r, z, true),
+            _ => continue,
+        };
+        if defs.get(&r) != Some(&1)
+            || (i0..u).any(|k| source_vregs(&ops[k]).contains(&r))
+            || (i0 + 1..u).any(|k| dest_vregs(&ops[k]).contains(&z))
+        {
+            continue;
+        }
+        // `r = z` is an ALU pass: it may not take the place of an
+        // operation that left the flags alone while they are still to
+        // be read.
+        if !op_writes_flags(&ops[i0]) && i0 > 0 && live[i0 - 1] {
+            continue;
+        }
+        let mut out = ops.to_vec();
+        out[i0] = IrOp::Copy(r, z);
+        out[m] = IrOp::CondArith {
+            dst: r,
+            a: r,
+            b: one,
+            cond,
+            sub,
+        };
+        out.remove(u);
+        return Some(out);
+    }
+    None
+}
+
+/// A compare with zero whose flags are only read for `Eq` or `Ne` as a
+/// `Test`: passing the value through the ALU sets AZ the same way, and
+/// needs no register holding zero.
+pub fn flag_tests(ops: &[IrOp]) -> Vec<IrOp> {
+    let defs = def_counts(ops);
+    let live = flags_live_out(ops);
+    let labels = label_positions(ops);
+    let is_zero = |v: VReg| constant(ops, &defs, v) == Some(0);
+    let eq_only = |c: &Cond| matches!(c, Cond::Eq | Cond::Ne | Cond::NonZero);
+    let mut out = ops.to_vec();
+    for (c, op) in ops.iter().enumerate() {
+        let x = match *op {
+            IrOp::Cmp(a, b) | IrOp::UCmp(a, b) if is_zero(b) => a,
+            IrOp::Cmp(a, b) | IrOp::UCmp(a, b) if is_zero(a) => b,
+            _ => continue,
+        };
+        // A copy taken only to be compared: test what it was taken of,
+        // and the copy goes.
+        let reads = |v: VReg| ops.iter().filter(|o| source_vregs(o).contains(&v)).count();
+        let mut x = x;
+        let mut at = c;
+        while let Some(d) = (0..at).rev().find(|&k| dest_vregs(&ops[k]).contains(&x) || matches!(ops[k], IrOp::Label(_))) {
+            match ops[d] {
+                IrOp::Copy(_, y) if reads(x) == 1 && (d + 1..c).all(|k| !dest_vregs(&ops[k]).contains(&y)) => {
+                    x = y;
+                    at = d;
+                }
+                _ => break,
+            }
+        }
+        // Every reader of these flags wants only equality.
+        let mut ok = true;
+        for j in c + 1..ops.len() {
+            match &ops[j] {
+                IrOp::BranchCond(k, l) => {
+                    let at_target = labels.get(l).is_some_and(|&t| live[t]);
+                    if !eq_only(k) || at_target {
+                        ok = false;
+                        break;
+                    }
+                }
+                IrOp::CondMove(_, _, k) | IrOp::CondArith { cond: k, .. } => {
+                    if !eq_only(k) {
+                        ok = false;
+                        break;
+                    }
+                }
+                IrOp::Label(_) | IrOp::Branch(_) => {
+                    ok = !live[j];
+                    break;
+                }
+                other if op_writes_flags(other) => break,
+                IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => {
+                    ok = false;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if ok {
+            out[c] = IrOp::Test(x);
+        }
     }
     out
 }
