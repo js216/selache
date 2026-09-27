@@ -4835,7 +4835,7 @@ fn emit_function_with(
     let ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
     // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
     // are gated inside.
-    let ir = if run("dag_walks") && graph && !off("dag_walks") { crate::loops::dag_walks(&ir) } else { ir };
+    let ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };
     // SELCC_NO=schedule_loops: bodies keep their order.
     let ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.

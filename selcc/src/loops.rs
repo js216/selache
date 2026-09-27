@@ -662,7 +662,11 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     }
     // Mark from what is observable back through the definitions each
     // read can see.
-    let mut live: Vec<bool> = ops.iter().map(|op| !is_pure(op)).collect();
+    // Reading an I register back has no effect but its result.
+    let mut live: Vec<bool> = ops
+        .iter()
+        .map(|op| !is_pure(op) && !matches!(op, IrOp::Dag(crate::ir::DagOp::Get { .. })))
+        .collect();
     let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
     while let Some(i) = stack.pop() {
         let b = block_of[i];
@@ -1505,13 +1509,10 @@ fn walk_loop(
             None => None,
         };
         pre.push(IrOp::Dag(crate::ir::DagOp::Init { i, addr: w.p, circ }));
-        let read_after = ops
-            .iter()
-            .enumerate()
-            .any(|(k, op)| (k < lo || k >= hi) && source_vregs(op).contains(&w.p));
-        if read_after {
-            post.push(IrOp::Dag(crate::ir::DagOp::Get { dst: w.p, i }));
-        }
+        // The pointer as the walk leaves it: read after the loop, or by
+        // the next run of the loop where a loop goes round this one.
+        // `remove_dead` drops it where nothing reads it.
+        post.push(IrOp::Dag(crate::ir::DagOp::Get { dst: w.p, i }));
         if circ.is_some() {
             post.push(IrOp::Dag(crate::ir::DagOp::End { i }));
         }

@@ -845,6 +845,23 @@ fn a_circular_walk_stepped_twice() {
     }
 }
 
+/// A pointer an inner loop walks and leaves where the next run of it,
+/// from the loop around, carries on: the walk hands its end back.
+#[test]
+fn a_walk_carries_on_in_the_next_run() {
+    let src = "int a[64], y[8];
+               void mv(int *y, const int *a, unsigned rows, unsigned m)
+               { for (unsigned i = 0U; i < rows; i++) {
+                   int s = 0;
+                   for (unsigned k = 0U; k < m; k++) { s += a[0]; a += 1; }
+                   y[i] = s; } }
+               int main(void) {
+                 for (int k = 0; k < 64; k++) a[k] = k;
+                 mv(y, a, 4, 3);
+                 return y[0] + 16 * y[1] + 256 * y[2] + 4096 * y[3]; }";
+    assert_eq!(run(src).r0, 0x1f5c3);
+}
+
 /// Two halves of a loop's work on neighbouring words run as one SIMD
 /// body: a dot product kept as even and odd sums, a scale-and-offset of
 /// pairs in place.  A body whose halves differ -- a complex product, where
