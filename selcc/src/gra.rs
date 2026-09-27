@@ -1292,7 +1292,8 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
             | Instruction::ImmStore { .. } => {}
             Instruction::ComputeLoadStore { compute: None, cond, .. }
             | Instruction::UregDagMove { compute: None, cond, .. }
-            | Instruction::UregTransfer { compute: None, cond, .. } => {
+            | Instruction::UregTransfer { compute: None, cond, .. }
+            | Instruction::DagModify { compute: None, cond, .. } => {
                 if cond != target::COND_TRUE {
                     return true;
                 }
