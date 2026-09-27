@@ -13,9 +13,10 @@
    or a negative value on error. */
 int putchar(const int c);
 
-/* Minimal printf supporting %s, %c, %d, %u, %x (with optional
-   zero-pad and width). Output is routed through putchar. */
+/* The C99 conversions, flags, widths, precisions and length modifiers;
+   printf and vprintf write through putchar. */
 int printf(const char *fmt, ...);
+int vprintf(const char *fmt, va_list ap);
 
 int snprintf(char *buf, size_t size, const char *fmt, ...);
 int sprintf(char *buf, const char *fmt, ...);
