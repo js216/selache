@@ -62,7 +62,7 @@ BAUD_DIV=${BAUD_DIV:-928}
 # test_main costs there, and how many times gcc -O2's cycles a case may take.
 CCLK_PER_TICK=${CCLK_PER_TICK:-8}
 HARNESS_CYCLES=${HARNESS_CYCLES:-120}
-HOST_RATIO=${HOST_RATIO:-8}
+HOST_RATIO=${HOST_RATIO:-6}
 # A selcc bug on a pathological declaration has twice eaten the machine's
 # memory before it faulted.  6 GB is far more than any real case needs.
 SELCC_VM_KB=${SELCC_VM_KB:-6291456}
@@ -313,9 +313,9 @@ print(r["status"],
    #
    # A right answer is not enough: the case must also run in at most
    # HOST_RATIO times the core cycles gcc -O2's code takes for it here,
-   # after the harness's own cost.  Across 300 corpus cases on 2026-09-27
-   # the ratio had a median of 4.0 and a 90th percentile of 7.1; above 8
-   # lie the cases where selcc misses something gcc does.
+   # after the harness's own cost.  The limit only ever tightens, to the
+   # 90th percentile of 300 corpus cases as selcc improves: 8 at a median
+   # of 4.0 (62fcb72), 6 at a median of 3.2 (66bea3f), on 2026-09-27.
    cyc=$(printf '%s' "$res" | sed -n 's/.*cyc=\([0-9]*\).*/\1/p')
    if ! host=$(python3 hostcyc.py "draft_cases/$name.c" 15 2>>"$LOG"); then
       say "$tag ${lines}L e=$expect NOHOSTCYC"
