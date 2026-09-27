@@ -7074,7 +7074,9 @@ fn eliminate_dead_copies(
 
     let mut removed = Vec::new();
     for (i, mi) in instrs.iter().enumerate() {
-        let Some((dst, src)) = is_pass_copy(&mi.instr).filter(|_| !mi.is_asm()) else {
+        let Some((dst, src)) =
+            is_pass_copy(&mi.instr).filter(|_| !mi.is_asm() && !crate::gra::flags_read_after(instrs, i))
+        else {
             continue;
         };
         if dst == src {
@@ -7131,6 +7133,47 @@ fn eliminate_dead_copies(
     result
 }
 
+/// Whether `Rx = PASS Rx` at `i` leaves ASTAT as it found it: the last
+/// instruction to write ASTAT before it was an AND, OR, XOR, NOT or PASS
+/// that produced Rx, and those set AZ, AV, AN, AC, AS and AI exactly as
+/// PASS does (Programming Reference, table 3-2).
+fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &std::collections::HashSet<usize>) -> bool {
+    use selinstr::encode::AluOp;
+    let Some((x, _)) = is_pass_copy(&instrs[i].instr) else { return false };
+    for j in (0..i).rev() {
+        if targets.contains(&(j + 1)) || instrs[j].is_asm() {
+            return false;
+        }
+        let writes_x = instr_writes_reg(&instrs[j].instr, x);
+        match instrs[j].instr {
+            Instruction::Compute {
+                cond,
+                compute: ComputeOp::Alu(op),
+            } if cond == target::COND_TRUE => {
+                return match op {
+                    AluOp::And { rn, .. }
+                    | AluOp::Or { rn, .. }
+                    | AluOp::Xor { rn, .. }
+                    | AluOp::Not { rn, .. }
+                    | AluOp::Pass { rn, .. } => rn == x,
+                    _ => false,
+                };
+            }
+            // Neither touches ASTAT.
+            Instruction::LoadImm { .. }
+            | Instruction::URegMove { .. }
+            | Instruction::Modify { .. }
+            | Instruction::UregMemAccess { .. }
+            | Instruction::UregAbsAccess { .. }
+            | Instruction::ComputeLoadStore { compute: None, cond: target::COND_TRUE, .. }
+            | Instruction::UregDagMove { compute: None, cond: target::COND_TRUE, .. }
+                if !writes_x => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
     let mut use_count: HashMap<u32, u32> = HashMap::new();
     for mi in instrs {
@@ -7161,7 +7204,11 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
             continue;
         }
 
-        if let Some((dst, src)) = is_pass_copy(&instrs[i].instr).filter(|_| !instrs[i].is_asm()) {
+        // A copy is also an ALU pass, which sets the flags: one whose
+        // flags are read is a test, and stays.
+        if let Some((dst, src)) = is_pass_copy(&instrs[i].instr)
+            .filter(|_| !instrs[i].is_asm() && !crate::gra::flags_read_after(instrs, i))
+        {
             if dst == src {
                 removed.push(i);
                 i += 1;
@@ -7257,9 +7304,13 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
         *pos -= shift;
     }
 
+    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
     let mut self_copy_indices = Vec::new();
     for (i, mi) in result.iter().enumerate() {
-        if let Some((dst, src)) = is_pass_copy(&mi.instr).filter(|_| !mi.is_asm()) {
+        if let Some((dst, src)) = is_pass_copy(&mi.instr).filter(|_| {
+            !mi.is_asm()
+                && (!crate::gra::flags_read_after(&result, i) || pass_repeats_flags(&result, i, &targets))
+        }) {
             if dst == src {
                 self_copy_indices.push(i);
             }
@@ -7944,6 +7995,34 @@ mod tests {
     // ----------------------------------------------------------------
     // Static checks on the emitted asm text shape.
     // ----------------------------------------------------------------
+
+    /// `R1 = PASS R1` sets the flags an `IF EQ` reads: it is a test, not
+    /// a copy, unless an OR that produced R1 left the flags just so.
+    #[test]
+    fn a_self_pass_read_for_its_flags_stays() {
+        use selinstr::encode::AluOp;
+        let alu = |cond, op| MachInstr {
+            instr: Instruction::Compute {
+                cond,
+                compute: ComputeOp::Alu(op),
+            },
+            reloc: None,
+        };
+        let test = alu(target::COND_TRUE, AluOp::Pass { rn: 1, rx: 1 });
+        let use_flags = alu(target::COND_EQ, AluOp::Add { rn: 0, rx: 0, ry: 5 });
+        let after_add = vec![
+            alu(target::COND_TRUE, AluOp::Add { rn: 1, rx: 1, ry: 3 }),
+            test.clone(),
+            use_flags.clone(),
+        ];
+        assert_eq!(eliminate_copies(&after_add, &mut HashMap::new()).len(), 3);
+        let after_or = vec![
+            alu(target::COND_TRUE, AluOp::Or { rn: 1, rx: 1, ry: 3 }),
+            test,
+            use_flags,
+        ];
+        assert_eq!(eliminate_copies(&after_or, &mut HashMap::new()).len(), 2);
+    }
 
     /// A frame address's bracket, a spill to slot 0, and the next
     /// bracket read closer, access(0), opener: the shape of a large

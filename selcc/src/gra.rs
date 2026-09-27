@@ -1269,7 +1269,7 @@ fn spill(
 
 /// Whether ALU flags written at `i` can be read before being written
 /// again.  Conservative: anything unusual counts as a read.
-fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
+pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
     for mi in &instrs[i + 1..] {
         if mi.is_asm() {
             return true;
