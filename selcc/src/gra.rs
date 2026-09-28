@@ -915,6 +915,28 @@ fn multifunction_operands(instr: &Instruction) -> Vec<(u32, usize)> {
     }
 }
 
+thread_local! {
+    /// Whether colouring steers operands into the multifunction groups;
+    /// `emit_asm` compiles a function both ways where that may matter.
+    static STEER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Whether colouring has put a vreg in a group for its votes.
+    static STEERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether colouring put any vreg in a multifunction group since the last
+/// call, and clear that.
+pub fn took_steering() -> bool {
+    STEERED.with(|s| s.replace(false))
+}
+
+/// Run `f` with group steering on or off.
+pub fn with_steering<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let old = STEER.with(|s| s.replace(on));
+    let r = f();
+    STEER.with(|s| s.set(old));
+    r
+}
+
 /// One round: colour what can be coloured.  `Err` carries the vregs to
 /// spill.
 fn colour(
@@ -1016,7 +1038,7 @@ fn colour(
     // for its group, weighted like its cost.
     let mut votes = vec![[0f64; 4]; nv];
     // SELCC_NO=groups: no votes.
-    let steer = !crate::switches::off("groups");
+    let steer = STEER.with(|s| s.get()) && !crate::switches::off("groups");
     for (i, mi) in instrs.iter().enumerate() {
         // Outside a loop a pair saves one cycle once, and a group register
         // can cost a callee-saved save and restore: vote in loops only.
@@ -1201,6 +1223,9 @@ fn colour(
         });
         let group = preferred[v].map(|(k, _)| k);
         let in_group = group.and_then(|k| ALLOCATABLE.iter().copied().find(|&r| r / 4 == k && free(r)));
+        if in_group.is_some() {
+            STEERED.with(|s| s.set(true));
+        }
         // A vreg with no group of its own keeps out of the groups its
         // uncoloured neighbours want.
         let wanted = |k: u8| -> f64 {

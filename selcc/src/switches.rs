@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 32] = [
+pub const SWITCHES: [(&str, &str); 33] = [
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
@@ -27,6 +27,7 @@ pub const SWITCHES: [(&str, &str); 32] = [
     ("fuse", "no two instructions are merged into one"),
     ("global_reads", "a global read again, with no store between, is loaded again"),
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
+    ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("hoist", "loop-invariant computations stay in their loops"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),

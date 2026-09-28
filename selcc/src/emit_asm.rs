@@ -4568,6 +4568,11 @@ struct FnEmitResult {
     /// symbolically at assembly time. Multiple labels may share a
     /// position (adjacent basic-block boundaries).
     label_insertions: HashMap<usize, Vec<String>>,
+    /// `estimate_cost` of the body, and two instructions for each register
+    /// the prologue saves and the epilogue restores.
+    cost: f64,
+    /// Whether allocation steered any operand into a multifunction group.
+    steered: bool,
 }
 
 /// TU-wide context reused across every function lowering: struct /
@@ -4644,10 +4649,41 @@ fn emit_function_instrs(
     global_types: &HashMap<String, crate::types::Type>,
     unit: &UnitCtx<'_>,
 ) -> Result<FnEmitResult> {
-    match emit_function_with(func, global_types, unit, true) {
-        Err(Error::SimdRetry) => emit_function_with(func, global_types, unit, false),
-        other => other,
+    let once = |steer: bool| {
+        crate::gra::with_steering(steer, || match emit_function_with(func, global_types, unit, true) {
+            Err(Error::SimdRetry) => emit_function_with(func, global_types, unit, false),
+            other => other,
+        })
+    };
+    crate::gra::took_steering();
+    let steered = once(true)?;
+    // Steering operands into the multifunction groups can cost more than
+    // it saves: the ALU's groups are callee-saved registers, saved and
+    // restored on every call.  Where it placed any operand, compare with
+    // the function compiled without it and keep the cheaper.
+    // SELCC_NO=group_cost: the steered compilation is kept.
+    if !steered.steered || crate::switches::off("group_cost") {
+        return Ok(steered);
     }
+    let plain = once(false)?;
+    Ok(if plain.cost < steered.cost { plain } else { steered })
+}
+
+/// About the cycles a call of the function takes, to choose between two
+/// compilations of it: each instruction ten times for every hardware loop
+/// around it.
+fn estimate_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> f64 {
+    let mut depth = vec![0i32; instrs.len() + 1];
+    for (d, mi) in instrs.iter().enumerate() {
+        if let Instruction::DoLoop { end_pc, .. } = mi.instr {
+            if let Some(&e) = label_map.get(&end_pc) {
+                for x in depth.iter_mut().take(e.min(instrs.len())).skip(d + 1) {
+                    *x += 1;
+                }
+            }
+        }
+    }
+    instrs.iter().enumerate().map(|(i, _)| 10f64.powi(depth[i].min(6))).sum()
 }
 
 /// `emit_function_instrs`, with SIMD regions allowed or not.
@@ -5034,6 +5070,8 @@ fn emit_function_with(
     if !simd_regions_clean(&optimized) {
         return Err(Error::SimdRetry);
     }
+    let cost = estimate_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
+    let steered = crate::gra::took_steering();
     // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
     let optimized = if crate::switches::off("simd_edges") {
         optimized
@@ -5198,6 +5236,8 @@ fn emit_function_with(
         wide_strings,
         static_locals,
         label_insertions: new_label_insertions,
+        cost,
+        steered,
     })
 }
 
