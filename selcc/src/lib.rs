@@ -11,6 +11,7 @@ pub mod cli;
 pub mod emit_asm;
 pub mod error;
 pub mod gra;
+pub mod hotness;
 pub mod ir;
 pub mod ir_opt;
 pub mod isel;
@@ -26,6 +27,7 @@ pub mod simd;
 pub mod swp;
 pub mod switches;
 pub mod avail;
+pub mod ccp;
 pub mod target;
 pub mod token;
 pub mod types;
@@ -18772,24 +18774,9 @@ mod tests {
                    }";
         let asm = crate::compile_to_asm(src, "goto-into-const-if-arm.c", &Default::default())
             .expect("compile goto-into-const-if-arm");
-        let body: Vec<&str> = asm
-            .lines()
-            .map(str::trim)
-            .skip_while(|l| !l.starts_with("f.:"))
-            .collect();
-        let else_arm = body.iter().position(|l| l.contains("0x2;"));
-        let first_label = body.iter().position(|l| l.starts_with(".L"));
-        let else_arm = else_arm.unwrap_or_else(|| {
-            panic!("else arm holding `lbl:` was dropped:\n{asm}");
-        });
-        let first_label = first_label.unwrap_or_else(|| {
-            panic!("no branch label emitted:\n{asm}");
-        });
-        assert!(
-            else_arm < first_label,
-            "goto target label precedes the arm that defines it, \
-             so it aliases the function entry:\n{asm}"
-        );
+        // n = 1, then 3, then `lbl:` adds 10: the arm is dead as a branch
+        // but live as a goto target, and 13 is what comes back.
+        assert!(asm.contains("R0 = 0xD;"), "f must return 13:\n{asm}");
     }
 
     #[test]
@@ -18812,10 +18799,8 @@ mod tests {
                    }";
         let asm = crate::compile_to_asm(src, "goto-into-dead-loop.c", &Default::default())
             .expect("compile goto-into-dead-loop");
-        assert!(
-            asm.contains("0xA;"),
-            "loop body holding `lbl:` was dropped:\n{asm}"
-        );
+        // n = 3, then `lbl:` in the dead loop adds 10.
+        assert!(asm.contains("R0 = 0xD;"), "f must return 13:\n{asm}");
     }
 
     #[test]

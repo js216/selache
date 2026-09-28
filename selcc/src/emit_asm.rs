@@ -685,56 +685,6 @@ pub fn emit_module_sections(
     // Initialised data and the zero-filled bss below share `mem_l1_block1`
     // with block1's code, so they are placed against one running budget:
     // whatever no longer fits goes to L2 rather than overflowing the link.
-    let mut dmda_budget = block1_data_budget(block1_bytes_used);
-    let data_preferred: Vec<&'static str> =
-        data_entries.iter().map(data_section_for_entry).collect();
-    let data_words_each: Vec<usize> = data_entries.iter().map(|e| e.values.len()).collect();
-    let mut data_sections: Vec<String> =
-        assign_data_sections(&data_preferred, &data_words_each, dmda_budget)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-
-    for (i, e) in data_entries.iter().enumerate() {
-        if let Some(want) = pragma_sections.get(&e.name) {
-            data_sections[i] = want.clone();
-        }
-    }
-
-    dmda_budget = dmda_budget.saturating_sub(
-        data_sections
-            .iter()
-            .zip(&data_words_each)
-            .filter(|(section, _)| *section == "seg_dmda")
-            .map(|(_, words)| words.saturating_mul(4))
-            .sum::<usize>(),
-    );
-
-    let mut data_used: Vec<String> = data_sections.clone();
-    data_used.sort();
-    data_used.dedup();
-
-    for section in &data_used {
-        let section_entries: Vec<&DataEntry> = data_entries
-            .iter()
-            .zip(&data_sections)
-            .filter(|(_, assigned)| *assigned == section)
-            .map(|(e, _)| e)
-            .collect();
-        if section_entries.is_empty() {
-            continue;
-        }
-        let _ = writeln!(out, ".SECTION/DOUBLE32 {section};");
-        for e in section_entries {
-            let sym = with_abi_suffix(&e.name);
-            if !e.is_static {
-                let _ = writeln!(out, ".GLOBAL {sym};");
-            }
-            emit_var_bytes(&mut out, &sym, &e.values, &e.interior, &e.subword_syms);
-        }
-        out.push_str(".ENDSEG;\n\n");
-    }
-
     // BSS: uninitialized globals and static locals.
     // Skip names already emitted in the data section (tentative + init).
     let data_names: HashSet<String> = data_entries.iter().map(|e| e.name.clone()).collect();
@@ -764,6 +714,112 @@ pub fn emit_module_sections(
             ));
         }
     }
+
+    let mut literals: Vec<(String, Vec<InitWord>)> = Vec::new();
+    for (i, s) in all_strings.iter().enumerate() {
+        let mut bytes: Vec<u8> = crate::lex::literal_bytes(s);
+        bytes.push(0);
+        literals.push((
+            with_abi_suffix(&format!(".str{i}")),
+            pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
+        ));
+    }
+    for (i, ws) in all_wide_strings.iter().enumerate() {
+        let mut words: Vec<u32> = ws.clone();
+        words.push(0);
+        literals.push((
+            with_abi_suffix(&format!(".wstr{i}")),
+            words.into_iter().map(InitWord::Num).collect(),
+        ));
+    }
+
+    // Initialised data, the zero-filled bss and the string literals share
+    // `mem_l1_block1` with block1's code, so they are placed against one
+    // budget: what does not fit goes to L2 rather than overflowing the
+    // link, and the room goes to the objects estimated to be read most
+    // often per byte.
+    let lit_names: Vec<String> = all_strings
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!(".str{i}"))
+        .chain(all_wide_strings.iter().enumerate().map(|(i, _)| format!(".wstr{i}")))
+        .collect();
+    let placed: Vec<(&str, usize)> = data_entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.values.len()))
+        .chain(bss_entries.iter().map(|(name, sz, _)| (name.as_str(), data_words(*sz))))
+        .chain(lit_names.iter().map(String::as_str).zip(literals.iter().map(|(_, w)| w.len())))
+        .collect();
+    let machine_refs: Vec<(String, Vec<String>)> = compiled
+        .iter()
+        .map(|c| {
+            let syms = c
+                .instrs
+                .iter()
+                .filter_map(|mi| mi.reloc.as_ref().map(|r| r.symbol.clone()))
+                .collect();
+            (c.name.clone(), syms)
+        })
+        .collect();
+    // SELCC_NO=hot_data: every object equally warm, so declaration order.
+    let heat = if crate::switches::off("hot_data") {
+        HashMap::new()
+    } else {
+        crate::hotness::data_hotness(unit, &machine_refs)
+    };
+    let pinned_l1_bytes: usize = placed
+        .iter()
+        .filter(|(name, _)| pragma_sections.get(*name).is_some_and(|s| s == "seg_dmda"))
+        .map(|(_, words)| words.saturating_mul(4))
+        .sum();
+    let free: Vec<usize> = (0..placed.len())
+        .filter(|&i| !pragma_sections.contains_key(placed[i].0))
+        .collect();
+    let free_words: Vec<usize> = free.iter().map(|&i| placed[i].1).collect();
+    let free_heat: Vec<f64> = free
+        .iter()
+        .map(|&i| heat.get(placed[i].0).copied().unwrap_or(0.0))
+        .collect();
+    let mut sections: Vec<String> = placed
+        .iter()
+        .map(|(name, _)| pragma_sections.get(*name).cloned().unwrap_or_default())
+        .collect();
+    let budget = block1_data_budget(block1_bytes_used).saturating_sub(pinned_l1_bytes);
+    for (&i, section) in free
+        .iter()
+        .zip(assign_data_sections(&free_words, &free_heat, budget))
+    {
+        section.clone_into(&mut sections[i]);
+    }
+    let mut bss_sections: Vec<String> = sections.split_off(data_entries.len());
+    let literal_sections: Vec<String> = bss_sections.split_off(bss_entries.len());
+    let data_sections: Vec<String> = sections;
+
+    let mut data_used: Vec<String> = data_sections.clone();
+    data_used.sort();
+    data_used.dedup();
+
+    for section in &data_used {
+        let section_entries: Vec<&DataEntry> = data_entries
+            .iter()
+            .zip(&data_sections)
+            .filter(|(_, assigned)| *assigned == section)
+            .map(|(e, _)| e)
+            .collect();
+        if section_entries.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, ".SECTION/DOUBLE32 {section};");
+        for e in section_entries {
+            let sym = with_abi_suffix(&e.name);
+            if !e.is_static {
+                let _ = writeln!(out, ".GLOBAL {sym};");
+            }
+            emit_var_bytes(&mut out, &sym, &e.values, &e.interior, &e.subword_syms);
+        }
+        out.push_str(".ENDSEG;\n\n");
+    }
+
     // Every interior label must belong to something the emitter will
     // declare.  Dropping a request whose target is neither initialised data
     // nor zero-filled only surfaces as `unresolved symbol` at link time.
@@ -808,16 +864,6 @@ pub fn emit_module_sections(
         }
     }
 
-    let bss_preferred: Vec<&'static str> = bss_entries
-        .iter()
-        .map(|(_, sz, is_static)| data_section_for_static_words(*is_static, data_words(*sz)))
-        .collect();
-    let bss_words_each: Vec<usize> = bss_entries.iter().map(|(_, sz, _)| data_words(*sz)).collect();
-    let mut bss_sections: Vec<String> = assign_data_sections(&bss_preferred, &bss_words_each, dmda_budget)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-
     // An uninitialised global that spills out of L1 belongs in the region
     // the runtime clears, not the one the boot image carries: every byte of
     // it is zero, and sending those over the boot link is time spent on
@@ -828,20 +874,6 @@ pub fn emit_module_sections(
         }
     }
 
-    for (i, (name, _, _)) in bss_entries.iter().enumerate() {
-        if let Some(want) = pragma_sections.get(name) {
-            bss_sections[i] = want.clone();
-        }
-    }
-
-    dmda_budget = dmda_budget.saturating_sub(
-        bss_sections
-            .iter()
-            .zip(&bss_words_each)
-            .filter(|(section, _)| *section == "seg_dmda")
-            .map(|(_, words)| words.saturating_mul(4))
-            .sum::<usize>(),
-    );
 
     let mut bss_used: Vec<String> = bss_sections.clone();
     bss_used.sort();
@@ -898,27 +930,8 @@ pub fn emit_module_sections(
     // both work with the same access pattern.  Wide strings (`L"..."`)
     // are already 32-bit per character and remain unpacked.
     //
-    let mut literals: Vec<(String, Vec<InitWord>)> = Vec::new();
-    for (i, s) in all_strings.iter().enumerate() {
-        let mut bytes: Vec<u8> = crate::lex::literal_bytes(s);
-        bytes.push(0);
-        literals.push((
-            with_abi_suffix(&format!(".str{i}")),
-            pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
-        ));
-    }
-    for (i, ws) in all_wide_strings.iter().enumerate() {
-        let mut words: Vec<u32> = ws.clone();
-        words.push(0);
-        literals.push((
-            with_abi_suffix(&format!(".wstr{i}")),
-            words.into_iter().map(InitWord::Num).collect(),
-        ));
-    }
     if !literals.is_empty() {
-        let preferred: Vec<&'static str> = vec!["seg_dmda"; literals.len()];
-        let words_each: Vec<usize> = literals.iter().map(|(_, w)| w.len()).collect();
-        let sections = assign_data_sections(&preferred, &words_each, dmda_budget);
+        let sections = &literal_sections;
         for section in ["seg_dmda", "seg_l2"] {
             if !sections.iter().any(|s| *s == section) {
                 continue;
@@ -930,7 +943,7 @@ pub fn emit_module_sections(
             // and produce "multiply defined symbol" errors at link time when
             // two object files each contain a `.str0.`. Internal references
             // within the same .s file resolve fine without `.GLOBAL`.
-            for ((name, words), assigned) in literals.iter().zip(&sections) {
+            for ((name, words), assigned) in literals.iter().zip(sections.iter()) {
                 if *assigned != section {
                     continue;
                 }
@@ -1558,18 +1571,6 @@ fn data_words(size_bytes: u32) -> usize {
     size_bytes.div_ceil(4).max(1) as usize
 }
 
-fn data_section_for_entry(entry: &DataEntry) -> &'static str {
-    data_section_for_static_words(entry.is_static, entry.values.len())
-}
-
-/// Every object prefers L1, static or not and whatever its size: a read
-/// from L2 costs about 24 cycles on the board, and nothing here knows
-/// whether a table is walked or looked up at random.  The byte budget in
-/// `assign_data_sections` spills what does not fit.
-fn data_section_for_static_words(_is_static: bool, _words: usize) -> &'static str {
-    "seg_dmda"
-}
-
 /// Room left in `mem_l1_block1` for `seg_dmda` once `block1_sw_code` has
 /// taken its share.
 fn block1_data_budget(block1_code_bytes: usize) -> usize {
@@ -1579,32 +1580,24 @@ fn block1_data_budget(block1_code_bytes: usize) -> usize {
         .saturating_sub(BLOCK1_DATA_MARGIN)
 }
 
-/// Assign each entry a data section, spilling to `seg_l2` once the
-/// `seg_dmda` budget is spent. `sections[i]` is the section for
-/// `words[i]`; the caller passes the words each entry occupies in the
-/// order they are emitted.
-fn assign_data_sections(
-    preferred: &[&'static str],
-    words: &[usize],
-    budget: usize,
-) -> Vec<&'static str> {
+/// Assign each object `seg_dmda` or `seg_l2`: L1 goes first to the
+/// objects with the most estimated reads per byte (`heat[i]` for the
+/// `words[i]` words of object `i`), ties in the order given, and what does
+/// not fit in `budget` bytes goes to L2.
+fn assign_data_sections(words: &[usize], heat: &[f64], budget: usize) -> Vec<&'static str> {
+    let density = |i: usize| heat[i] / words[i].max(1) as f64;
+    let mut order: Vec<usize> = (0..words.len()).collect();
+    order.sort_by(|&a, &b| density(b).total_cmp(&density(a)));
+    let mut sections = vec!["seg_l2"; words.len()];
     let mut used = 0usize;
-    preferred
-        .iter()
-        .zip(words)
-        .map(|(section, words)| {
-            if *section != "seg_dmda" {
-                return *section;
-            }
-            let bytes = words.saturating_mul(4);
-            if used.saturating_add(bytes) > budget {
-                "seg_l2"
-            } else {
-                used = used.saturating_add(bytes);
-                "seg_dmda"
-            }
-        })
-        .collect()
+    for i in order {
+        let bytes = words[i].saturating_mul(4);
+        if used.saturating_add(bytes) <= budget {
+            used = used.saturating_add(bytes);
+            sections[i] = "seg_dmda";
+        }
+    }
+    sections
 }
 
 /// Walk a global initializer expression, recording every function-name
@@ -4592,7 +4585,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 26] = [
+const IR_PASS_NAMES: [&str; 28] = [
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
     "constant_fold",
@@ -4613,8 +4606,10 @@ const IR_PASS_NAMES: [&str; 26] = [
     "pair_lanes",
     "pipeline",
     "promote_frame_slots",
+    "propagate_constants",
     "propagate_copies",
     "remove_dead",
+    "remove_unreachable",
     "remove_unreferenced_labels",
     "schedule_loops",
     "strength_reduce_constant_udivmod",
@@ -4744,6 +4739,19 @@ fn emit_function_with(
         };
     }
 
+    // A global that is not volatile and one word wide: what a read of it
+    // gives is what was last read or written, while nothing else writes
+    // memory.
+    let plain = |name: &str| {
+        fn volatile(t: &crate::types::Type) -> bool {
+            match t {
+                crate::types::Type::Volatile(_) => true,
+                crate::types::Type::Const(inner) => volatile(inner),
+                _ => false,
+            }
+        }
+        global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
+    };
     let mut ir = ir_pass!(
         lower_result.ops,
         "canonicalize_frame_indirect_accesses",
@@ -4757,6 +4765,11 @@ fn emit_function_with(
         ir = ir_pass!(ir, "canonicalize_frame_indirect_accesses", ir_opt::canonicalize_frame_indirect_accesses);
         ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+        if run("propagate_constants") {
+            ir = crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain);
+        }
+        ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
+        ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
     }
     let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     // SELCC_NO=hwloops: no hardware loops, here or in counted_loops.
@@ -4765,6 +4778,10 @@ fn emit_function_with(
     ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     if !func.is_variadic {
+        if run("propagate_constants") {
+            ir = crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain);
+        }
+        ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
         ir = ir_pass!(ir, "remove_unreferenced_labels", ir_opt::remove_unreferenced_labels);
         ir = ir_pass!(ir, "forward_stack_loads", ir_opt::forward_stack_loads);
         ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
@@ -4829,19 +4846,6 @@ fn emit_function_with(
         ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects)
     } else {
         ir
-    };
-    // A global that is not volatile and one word wide: what a read of it
-    // gives is what was last read or written, while nothing else writes
-    // memory.
-    let plain = |name: &str| {
-        fn volatile(t: &crate::types::Type) -> bool {
-            match t {
-                crate::types::Type::Volatile(_) => true,
-                crate::types::Type::Const(inner) => volatile(inner),
-                _ => false,
-            }
-        }
-        global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
     };
     // Loop work on the promoted IR: invariants out, counted loops onto
     // the loop hardware, and the counters those leave behind removed.
@@ -9917,19 +9921,18 @@ mod tests {
         assert!(roomy + LIBSEL_BLOCK1_BYTES + BLOCK1_DATA_MARGIN <= MEM_L1_BLOCK1_BYTES);
         assert!(BLOCK1_CODE_BYTE_BUDGET + LIBSEL_BLOCK1_BYTES <= MEM_L1_BLOCK1_BYTES);
 
-        let preferred = ["seg_dmda", "seg_dmda", "seg_l2", "seg_dmda"];
-        let words = [1_000usize, 1_000, 1_000, 1_000];
-        // Three 4000-byte `seg_dmda` entries against a 6000-byte budget:
-        // the first fits, the rest go to L2, and an entry already bound
-        // for L2 is left alone.
+        let words = [1_000usize, 1_000, 256, 1_000];
+        let heat = [1.0, 0.0, 1_000.0, 1.0];
+        // Against a 6000-byte budget the most-read words go first: the
+        // small hot table, then the first of the two equally warm ones.
         assert_eq!(
-            assign_data_sections(&preferred, &words, 6_000),
-            vec!["seg_dmda", "seg_l2", "seg_l2", "seg_l2"]
+            assign_data_sections(&words, &heat, 6_000),
+            vec!["seg_dmda", "seg_l2", "seg_dmda", "seg_l2"]
         );
         // With room for everything nothing is moved.
         assert_eq!(
-            assign_data_sections(&preferred, &words, 64_000),
-            vec!["seg_dmda", "seg_dmda", "seg_l2", "seg_dmda"]
+            assign_data_sections(&words, &heat, 64_000),
+            vec!["seg_dmda"; 4]
         );
     }
 

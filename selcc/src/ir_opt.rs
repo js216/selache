@@ -516,7 +516,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
 
             IrOp::Shl(dst, lhs, rhs) => {
                 let lv = known.get(lhs).copied();
-                let rv = known.get(rhs).copied();
+                let rv = known.get(rhs).copied().filter(|b| (0..=31).contains(b));
                 if let (Some(a), Some(b)) = (lv, rv) {
                     let folded = w32(a.wrapping_shl(b as u32));
                     result.push(IrOp::LoadImm(*dst, folded));
@@ -536,18 +536,12 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
 
             IrOp::Shr(dst, lhs, rhs) => {
                 let lv = known.get(lhs).copied();
-                let rv = known.get(rhs).copied();
+                let rv = known.get(rhs).copied().filter(|b| (-31..=0).contains(b));
                 if let (Some(a), Some(b)) = (lv, rv) {
-                    // IrOp::Shr maps to SHARC+ ASHIFT: positive b =
-                    // left shift, negative b = arithmetic right shift.
-                    // Fold in 32-bit signed arithmetic so the sign
-                    // bit propagates the same way hardware does.
-                    let a32 = a as i32;
-                    let folded = if b < 0 {
-                        a32.wrapping_shr((-b) as u32) as i64
-                    } else {
-                        ((a32 as u32).wrapping_shr(b as u32)) as i32 as i64
-                    };
+                    // IrOp::Shr maps to SHARC+ ASHIFT, where a negative
+                    // count is an arithmetic right shift.  Only the counts
+                    // a C right shift produces are folded.
+                    let folded = ((a as i32) >> -b) as i64;
                     result.push(IrOp::LoadImm(*dst, folded));
                     known.insert(*dst, folded);
                     mark_consumed(&use_counts, &mut consumed, *lhs);
@@ -559,18 +553,12 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
 
             IrOp::Lshr(dst, lhs, rhs) => {
                 let lv = known.get(lhs).copied();
-                let rv = known.get(rhs).copied();
+                let rv = known.get(rhs).copied().filter(|b| (-31..=0).contains(b));
                 if let (Some(a), Some(b)) = (lv, rv) {
-                    // IrOp::Lshr maps to SHARC+ LSHIFT: positive b =
-                    // left shift, negative b = logical right shift
-                    // (zero-fills high bits). Fold in 32-bit unsigned
-                    // arithmetic to match the hardware.
-                    let a32 = a as u32;
-                    let folded = if b < 0 {
-                        a32.wrapping_shr((-b) as u32) as i64
-                    } else {
-                        a32.wrapping_shl(b as u32) as i32 as i64
-                    };
+                    // IrOp::Lshr maps to SHARC+ LSHIFT, where a negative
+                    // count is a logical right shift.  Only the counts a C
+                    // right shift produces are folded.
+                    let folded = w32(((a as u32) >> -b) as i64);
                     result.push(IrOp::LoadImm(*dst, folded));
                     known.insert(*dst, folded);
                     mark_consumed(&use_counts, &mut consumed, *lhs);
@@ -2900,6 +2888,136 @@ pub fn elide_noop_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     }
 
     out
+}
+
+/// Send each jump straight to where it ends up: a jump to a label that
+/// only jumps on goes to that jump's target, and a jump to the label right
+/// after it goes nowhere.  Folding a test away leaves both behind.
+pub fn thread_jumps(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("thread_jumps") {
+        return ops.to_vec();
+    }
+    let at: HashMap<Label, usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, op)| match op {
+            IrOp::Label(l) => Some((*l, i)),
+            _ => None,
+        })
+        .collect();
+    // A hardware loop's end is where its count is taken: a jump there
+    // is a `continue`, and must arrive.
+    let loop_ends: HashSet<Label> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+            _ => None,
+        })
+        .collect();
+    // Where a jump to `l` lands: past any labels, and on through any
+    // unconditional jumps found there.
+    let resolve = |mut l: Label| -> Label {
+        let mut seen = HashSet::new();
+        while seen.insert(l) && !loop_ends.contains(&l) {
+            let Some(&start) = at.get(&l) else { break };
+            let mut i = start;
+            while let Some(IrOp::Label(k)) = ops.get(i) {
+                if loop_ends.contains(k) {
+                    return l;
+                }
+                i += 1;
+            }
+            match ops.get(i) {
+                Some(IrOp::Branch(next)) => l = *next,
+                _ => break,
+            }
+        }
+        l
+    };
+    let mut out: Vec<IrOp> = ops
+        .iter()
+        .map(|op| match op {
+            IrOp::Branch(l) => IrOp::Branch(resolve(*l)),
+            IrOp::BranchCond(c, l) => IrOp::BranchCond(*c, resolve(*l)),
+            _ => op.clone(),
+        })
+        .collect();
+    let mut keep = vec![true; out.len()];
+    for (i, op) in out.iter().enumerate() {
+        if let IrOp::Branch(l) = op {
+            let mut j = i + 1;
+            while let Some(IrOp::Label(k)) = out.get(j) {
+                if k == l {
+                    keep[i] = false;
+                    break;
+                }
+                j += 1;
+            }
+        }
+    }
+    let mut k = keep.into_iter();
+    out.retain(|_| k.next().unwrap_or(true));
+    out
+}
+
+/// Drop every op no path from the entry reaches: what follows a return
+/// or an unconditional branch up to a label nothing live jumps to.  A
+/// branch left behind a `return` keeps its target label referenced, so
+/// `remove_unreferenced_labels` alone never frees the code after
+/// `if (p) return 1; else return 2;`.
+pub fn remove_unreachable(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("unreachable") {
+        return ops.to_vec();
+    }
+    // Dropping code can leave a jump to what now follows it, so thread
+    // and prune until neither changes anything.
+    let mut cur = ops.to_vec();
+    loop {
+        let next = reachable_only(&thread_jumps(&cur));
+        if next == cur {
+            return next;
+        }
+        cur = next;
+    }
+}
+
+fn reachable_only(ops: &[IrOp]) -> Vec<IrOp> {
+    let at: HashMap<Label, usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, op)| match op {
+            IrOp::Label(l) => Some((*l, i)),
+            _ => None,
+        })
+        .collect();
+    let mut live = vec![false; ops.len()];
+    let mut work = vec![0usize];
+    while let Some(i) = work.pop() {
+        if i >= ops.len() || live[i] {
+            continue;
+        }
+        live[i] = true;
+        let mut target = |l: &Label| {
+            if let Some(&t) = at.get(l) {
+                work.push(t);
+            }
+        };
+        match &ops[i] {
+            IrOp::Ret(_) | IrOp::RetStruct { .. } => {}
+            IrOp::Branch(l) => target(l),
+            IrOp::BranchCond(_, l)
+            | IrOp::HardwareLoop { end_label: l, .. }
+            | IrOp::HardwareLoopReg { end_label: l, .. } => {
+                target(l);
+                work.push(i + 1);
+            }
+            _ => work.push(i + 1),
+        }
+    }
+    ops.iter()
+        .zip(live)
+        .filter_map(|(op, live)| live.then(|| op.clone()))
+        .collect()
 }
 
 /// Drop labels that are no longer targeted by any control-flow op.
@@ -5260,6 +5378,40 @@ mod tests {
                 .any(|op| matches!(op, IrOp::HardwareLoop { .. })),
             "loop must remain when body definitions are live afterward: {result:?}"
         );
+    }
+
+    #[test]
+    fn code_after_both_arms_return_goes() {
+        // if (p) return 1; else return 2; ext(); return 3;
+        let ops = vec![
+            IrOp::Test(0),
+            IrOp::BranchCond(Cond::Eq, 0),
+            IrOp::LoadImm(1, 1),
+            IrOp::Ret(Some(1)),
+            IrOp::Branch(1),
+            IrOp::Label(0),
+            IrOp::LoadImm(2, 2),
+            IrOp::Ret(Some(2)),
+            IrOp::Label(1),
+            IrOp::Call(4, "ext".into(), vec![]),
+            IrOp::LoadImm(7, 3),
+            IrOp::Ret(Some(7)),
+        ];
+        let result = remove_unreachable(&ops);
+        let mut want = ops[..4].to_vec();
+        want.extend_from_slice(&ops[5..8]);
+        assert_eq!(result, want);
+    }
+
+    #[test]
+    fn a_loop_end_stays_while_its_loop_does() {
+        let ops = vec![
+            IrOp::HardwareLoop { count: 4, end_label: 3 },
+            IrOp::Ret(None),
+            IrOp::Label(3),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(remove_unreachable(&ops), ops);
     }
 
     #[test]

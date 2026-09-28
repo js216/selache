@@ -12,9 +12,10 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 39] = [
+pub const SWITCHES: [(&str, &str); 43] = [
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
+    ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
@@ -32,6 +33,7 @@ pub const SWITCHES: [(&str, &str); 39] = [
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("hoist", "loop-invariant computations stay in their loops"),
+    ("hot_data", "L1 data goes to objects in the order they are declared, not the most-read first"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
     ("index_reuse", "the scratch index register I4 is set again before each access through it"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
@@ -49,7 +51,9 @@ pub const SWITCHES: [(&str, &str); 39] = [
     ("remove_dead", "dead loop counters and other dead values are left in"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
+    ("thread_jumps", "a jump to a jump is taken twice, and a jump to the next op is kept"),
     ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
+    ("unreachable", "code no path reaches is compiled and emitted"),
     ("unswitch", "an invariant test in a loop around a loop stays in it"),
     ("zero_init", "an all-zero aggregate initializer copies a template of zeros"),
 ];
