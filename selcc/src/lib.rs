@@ -15560,8 +15560,8 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
         }
         // A void helper of a statement or two is small enough to copy to
         // every site, as the expression helpers above are.
-        // SELCC_NO=inline_small: only a helper called once.
-        let sites_ok = calls == 1 || (calls <= INLINE_CALL_SITE_LIMIT && !crate::switches::off("inline_small"));
+        // SELCC_NO=inline_calls: only a helper called once.
+        let sites_ok = calls == 1 || (calls <= INLINE_CALL_SITE_LIMIT && !crate::switches::off("inline_calls"));
         if sites_ok && is_simple_void_expr_helper(f) {
             inline_void_fns.insert(
                 f.name.clone(),
@@ -18781,18 +18781,16 @@ mod tests {
             .map(str::trim)
             .skip_while(|l| !l.starts_with("f.:"))
             .collect();
-        let else_arm = body.iter().position(|l| l.contains("0x2;"));
+        // The path through the goto sets `n` to 3 and then adds 10; the
+        // arm's own `n = 2` is on no path and may go, but `lbl:` may not.
+        assert!(asm.contains("0xD;"), "the goto into the arm should reach `n += 10`:\n{asm}");
         let first_label = body.iter().position(|l| l.starts_with(".L"));
-        let else_arm = else_arm.unwrap_or_else(|| {
-            panic!("else arm holding `lbl:` was dropped:\n{asm}");
-        });
         let first_label = first_label.unwrap_or_else(|| {
             panic!("no branch label emitted:\n{asm}");
         });
         assert!(
-            else_arm < first_label,
-            "goto target label precedes the arm that defines it, \
-             so it aliases the function entry:\n{asm}"
+            first_label > 1,
+            "a label at the function entry: the goto target aliases it:\n{asm}"
         );
     }
 
