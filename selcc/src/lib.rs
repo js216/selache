@@ -163,6 +163,10 @@ fn compile_to_asm_in(
         ("eliminate_self_assignments", eliminate_self_assignments),
         ("promote_readonly_const_aggregate_locals", promote_readonly_const_aggregate_locals),
         ("prune_unused_static_fns", prune_unused_static_fns),
+        ("prune_write_only_statics", prune_write_only_statics),
+        ("prune_dead_local_assignments", prune_dead_local_assignments),
+        ("prune_dead_counted_loops", prune_dead_counted_loops),
+        ("prune_unused_static_fns", prune_unused_static_fns),
     ];
     let skip = std::env::var("SELCC_SKIP_PASSES").unwrap_or_default();
     let skip: Vec<&str> = skip
@@ -17256,6 +17260,484 @@ fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
     }
 }
 
+/// Drop the stores to a `static` object nothing reads.  Internal linkage
+/// (C99 6.2.2p3) puts every access in this translation unit, so an object
+/// whose only uses are statements assigning it, or an element of it, is
+/// never observed: those statements go, keeping any side effect of the
+/// value, and the loops that only fed them are left for the dead-code
+/// passes.  Volatile objects keep their stores (C99 6.7.3p6).  Anything
+/// else that names the object -- a read, `&`, a compound assignment, a
+/// use in a global's initializer, a local of the same name -- leaves it
+/// as it was.
+fn prune_write_only_statics(unit: &mut ast::TranslationUnit) {
+    let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
+    let candidates: Vec<String> = unit
+        .globals
+        .iter()
+        .filter(|g| g.is_static && !g.is_extern && !type_is_volatile(&g.ty, &typedefs))
+        .map(|g| g.name.clone())
+        .collect();
+    for name in candidates {
+        if unit
+            .globals
+            .iter()
+            .any(|g| g.init.as_ref().is_some_and(|e| expr_mentions_name(e, &name)))
+        {
+            continue;
+        }
+        if unit.functions.iter().any(|f| {
+            f.params.iter().any(|(p, _)| *p == name) || stmts_declare_name(&f.body, &name)
+        }) {
+            continue;
+        }
+        let mut bodies: Vec<Vec<ast::Stmt>> = unit.functions.iter().map(|f| f.body.clone()).collect();
+        let mut removed = 0usize;
+        for body in &mut bodies {
+            removed += drop_writes_to(body, &name);
+        }
+        if removed == 0 || bodies.iter().any(|b| stmts_mention_name(b, &name)) {
+            continue;
+        }
+        for (f, body) in unit.functions.iter_mut().zip(bodies) {
+            f.body = body;
+        }
+    }
+}
+
+/// Delete a `for` loop that provably ends and changes nothing anyone reads.
+/// C99 has no licence to assume a loop terminates (that is C11 6.8.5p6),
+/// so only a counted loop qualifies: a local integer counter stepped by a
+/// constant towards a constant bound it compares against, never assigned
+/// in the body.  Its effects must all be assignments to non-volatile local
+/// scalars whose address is never taken -- no call, no store to memory, no
+/// volatile access, no jump out -- and none of those locals may be named
+/// anywhere else in the function.  Inner loops go first, which can leave
+/// the loop around them deletable too.
+fn prune_dead_counted_loops(unit: &mut ast::TranslationUnit) {
+    let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
+    let volatile_globals: std::collections::HashSet<String> = unit
+        .globals
+        .iter()
+        .filter(|g| type_is_volatile(&g.ty, &typedefs))
+        .map(|g| g.name.clone())
+        .collect();
+    for f in &mut unit.functions {
+        if stmts_contain_goto_or_label(&f.body) {
+            continue;
+        }
+        let mut locals: std::collections::HashSet<String> =
+            f.params.iter().map(|(n, _)| n.clone()).collect();
+        let mut volatile_names: std::collections::HashSet<String> = f
+            .params
+            .iter()
+            .filter(|(_, ty)| type_is_volatile(ty, &typedefs))
+            .map(|(n, _)| n.clone())
+            .collect();
+        collect_local_decl_names(&f.body, &typedefs, &mut locals, &mut volatile_names);
+        volatile_names.extend(volatile_globals.iter().cloned());
+        let mut address_taken = std::collections::HashSet::new();
+        for stmt in &f.body {
+            collect_stmt_address_taken_idents(stmt, &mut address_taken);
+        }
+        let ok_local = |n: &str| {
+            locals.contains(n) && !volatile_names.contains(n) && !address_taken.contains(n)
+        };
+        // A counter narrower than 32 bits can wrap before its bound.
+        let mut wide: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (n, ty) in &f.params {
+            if is_wide_int(ty, &typedefs) {
+                wide.insert(n.clone());
+            }
+        }
+        collect_wide_int_locals(&f.body, &typedefs, &mut wide);
+        let ok_counter = |n: &str| ok_local(n) && wide.contains(n);
+        'again: loop {
+            let mut count = 0usize;
+            count_fors(&f.body, &mut count);
+            for k in 0..count {
+                let mut body = f.body.clone();
+                let mut written: Option<std::collections::HashSet<String>> = None;
+                let mut left = k;
+                visit_nth_for(&mut body, &mut left, &mut |stmt: &mut ast::Stmt| {
+                    if let Some(w) = dead_counted_loop_writes(stmt, &ok_counter, &ok_local, &volatile_names, &typedefs) {
+                        *stmt = ast::Stmt::Block(Vec::new());
+                        written = Some(w);
+                    }
+                });
+                let Some(w) = written else { continue };
+                if w.iter().any(|n| stmts_read_name(&body, n)) {
+                    continue;
+                }
+                f.body = body;
+                continue 'again;
+            }
+            break;
+        }
+    }
+}
+
+/// Whether `stmts` read `name`: a plain assignment to it is not a read,
+/// though its value may be.
+fn stmts_read_name(stmts: &[ast::Stmt], name: &str) -> bool {
+    fn strip(stmts: &mut [ast::Stmt], name: &str) {
+        for stmt in stmts.iter_mut() {
+            if let ast::Stmt::Expr(ast::Expr::Assign { target, value }) = stmt {
+                if ident_name(target) == Some(name) {
+                    *stmt = ast::Stmt::Expr((**value).clone());
+                    continue;
+                }
+            }
+            if let ast::Stmt::For { init: Some(init), .. } = stmt {
+                strip(std::slice::from_mut(init.as_mut()), name);
+            }
+            for_each_child_list_mut(stmt, &mut |c| strip(c, name));
+        }
+    }
+    let mut copy = stmts.to_vec();
+    strip(&mut copy, name);
+    stmts_mention_name(&copy, name)
+}
+
+fn count_fors(stmts: &[ast::Stmt], n: &mut usize) {
+    for stmt in stmts {
+        for_each_child_list(stmt, &mut |c| count_fors(c, n));
+        if matches!(stmt, ast::Stmt::For { .. }) {
+            *n += 1;
+        }
+    }
+}
+
+/// Calls `f` on the `k`-th `for` loop in post-order (inner loops first).
+fn visit_nth_for(stmts: &mut [ast::Stmt], k: &mut usize, f: &mut dyn FnMut(&mut ast::Stmt)) {
+    for stmt in stmts.iter_mut() {
+        if *k == usize::MAX {
+            return;
+        }
+        for_each_child_list_mut(stmt, &mut |c| visit_nth_for(c, k, f));
+        if *k == usize::MAX {
+            return;
+        }
+        if matches!(stmt, ast::Stmt::For { .. }) {
+            if *k == 0 {
+                f(stmt);
+                *k = usize::MAX;
+                return;
+            }
+            *k -= 1;
+        }
+    }
+}
+
+fn for_each_child_list(stmt: &ast::Stmt, f: &mut dyn FnMut(&[ast::Stmt])) {
+    use ast::Stmt::*;
+    match stmt {
+        If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            f(then_body);
+            if let Some(b) = else_body {
+                f(b);
+            }
+        }
+        While { body, .. } | DoWhile { body, .. } | Block(body) | DeclGroup(body) | Switch { body, .. } => f(body),
+        For { body, .. } => f(body),
+        Label(_, inner) => f(std::slice::from_ref(inner.as_ref())),
+        _ => {}
+    }
+}
+
+fn for_each_child_list_mut(stmt: &mut ast::Stmt, f: &mut dyn FnMut(&mut [ast::Stmt])) {
+    use ast::Stmt::*;
+    match stmt {
+        If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            f(then_body);
+            if let Some(b) = else_body {
+                f(b);
+            }
+        }
+        While { body, .. } | DoWhile { body, .. } | Block(body) | DeclGroup(body) | Switch { body, .. } => f(body),
+        For { body, .. } => f(body),
+        Label(_, inner) => f(std::slice::from_mut(inner.as_mut())),
+        _ => {}
+    }
+}
+
+/// For a counted `for` loop with no effect but on the locals `ok_local`
+/// allows: the names it assigns, counter included.
+fn dead_counted_loop_writes(
+    stmt: &ast::Stmt,
+    ok_counter: &dyn Fn(&str) -> bool,
+    ok_local: &dyn Fn(&str) -> bool,
+    volatile_names: &std::collections::HashSet<String>,
+    typedefs: &HashMap<String, types::Type>,
+) -> Option<std::collections::HashSet<String>> {
+    use ast::{BinaryOp::*, Expr::*};
+    let ast::Stmt::For {
+        init,
+        cond: Some(cond),
+        step: Some(step),
+        body,
+    } = stmt
+    else {
+        return None;
+    };
+    // The counter, and whether it counts up.
+    let (counter, up) = match step {
+        PostInc(t) | PreInc(t) => (ident_name(t)?, true),
+        PostDec(t) | PreDec(t) => (ident_name(t)?, false),
+        CompoundAssign { op: Add, target, value } if matches!(**value, IntLit(v, _) if v > 0) => {
+            (ident_name(target)?, true)
+        }
+        CompoundAssign { op: Sub, target, value } if matches!(**value, IntLit(v, _) if v > 0) => {
+            (ident_name(target)?, false)
+        }
+        _ => return None,
+    };
+    if !ok_counter(counter) {
+        return None;
+    }
+    // A bound well inside 32 bits is reached, stepping by a constant well
+    // inside it too, before the counter could overflow.
+    let small = |e: &ast::Expr| matches!(e, IntLit(v, _) if v.unsigned_abs() < 1 << 30);
+    let step_small = match step {
+        CompoundAssign { value, .. } => small(value),
+        _ => true,
+    };
+    let bounded = step_small
+        && match cond {
+            Binary { op, lhs, rhs } if ident_name(lhs) == Some(counter) && small(rhs) => {
+                if up { matches!(op, Lt | Le) } else { matches!(op, Gt | Ge) }
+            }
+            Binary { op, lhs, rhs } if ident_name(rhs) == Some(counter) && small(lhs) => {
+                if up { matches!(op, Gt | Ge) } else { matches!(op, Lt | Le) }
+            }
+            _ => false,
+        };
+    if !bounded {
+        return None;
+    }
+    let mut written = std::collections::HashSet::new();
+    written.insert(counter.to_owned());
+    if let Some(init) = init {
+        if !dead_effects_only(std::slice::from_ref(init.as_ref()), ok_local, volatile_names, typedefs, &mut written) {
+            return None;
+        }
+    }
+    let mut in_body = std::collections::HashSet::new();
+    if !dead_effects_only(body, ok_local, volatile_names, typedefs, &mut in_body) || in_body.contains(counter) {
+        return None;
+    }
+    written.extend(in_body);
+    Some(written)
+}
+
+/// An integer type of at least 32 bits.
+fn is_wide_int(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -> bool {
+    use types::Type;
+    match ty {
+        Type::Int | Type::Long | Type::LongLong | Type::ULongLong => true,
+        Type::Unsigned(inner) => is_wide_int(inner, typedefs),
+        Type::Typedef(n) => typedefs.get(n).is_some_and(|t| is_wide_int(t, typedefs)),
+        _ => false,
+    }
+}
+
+/// Names declared in `stmts` with a wide integer type; a name declared
+/// with any other type anywhere is left out.
+fn collect_wide_int_locals(
+    stmts: &[ast::Stmt],
+    typedefs: &HashMap<String, types::Type>,
+    wide: &mut std::collections::HashSet<String>,
+) {
+    let mut narrow = std::collections::HashSet::new();
+    fn walk(
+        stmts: &[ast::Stmt],
+        typedefs: &HashMap<String, types::Type>,
+        wide: &mut std::collections::HashSet<String>,
+        narrow: &mut std::collections::HashSet<String>,
+    ) {
+        for stmt in stmts {
+            if let ast::Stmt::VarDecl { name, ty, .. } = stmt {
+                if is_wide_int(ty, typedefs) {
+                    wide.insert(name.clone());
+                } else {
+                    narrow.insert(name.clone());
+                }
+            }
+            if let ast::Stmt::For { init: Some(init), .. } = stmt {
+                walk(std::slice::from_ref(init.as_ref()), typedefs, wide, narrow);
+            }
+            for_each_child_list(stmt, &mut |c| walk(c, typedefs, wide, narrow));
+        }
+    }
+    walk(stmts, typedefs, wide, &mut narrow);
+    for n in narrow {
+        wide.remove(&n);
+    }
+}
+
+fn ident_name(e: &ast::Expr) -> Option<&str> {
+    match e {
+        ast::Expr::Ident(n) => Some(n),
+        _ => None,
+    }
+}
+
+/// Whether `stmts` only assign `ok_local` scalars from pure, non-volatile
+/// values; the names assigned go into `written`.
+fn dead_effects_only(
+    stmts: &[ast::Stmt],
+    ok_local: &dyn Fn(&str) -> bool,
+    volatile_names: &std::collections::HashSet<String>,
+    typedefs: &HashMap<String, types::Type>,
+    written: &mut std::collections::HashSet<String>,
+) -> bool {
+    use ast::{Expr, Stmt};
+    let pure = |e: &Expr| expr_side_effect_free(e) && !expr_may_access_volatile(e, volatile_names, typedefs);
+    stmts.iter().all(|stmt| match stmt {
+        Stmt::Expr(e) => {
+            let (target, value) = match e {
+                Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
+                    (target.as_ref(), Some(value.as_ref()))
+                }
+                Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => (t.as_ref(), None),
+                _ => return false,
+            };
+            let Some(n) = ident_name(target) else { return false };
+            if !ok_local(n) || !value.is_none_or(|v| pure(v)) {
+                return false;
+            }
+            written.insert(n.to_owned());
+            true
+        }
+        Stmt::VarDecl {
+            name,
+            init,
+            is_static: false,
+            vla_dim: None,
+            ..
+        } => {
+            if !ok_local(name) || !init.as_ref().is_none_or(|e| pure(e)) {
+                return false;
+            }
+            written.insert(name.clone());
+            true
+        }
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            pure(cond)
+                && dead_effects_only(then_body, ok_local, volatile_names, typedefs, written)
+                && else_body
+                    .as_ref()
+                    .is_none_or(|b| dead_effects_only(b, ok_local, volatile_names, typedefs, written))
+        }
+        Stmt::Block(body) | Stmt::DeclGroup(body) => {
+            dead_effects_only(body, ok_local, volatile_names, typedefs, written)
+        }
+        _ => false,
+    })
+}
+
+/// Whether any statement in `stmts`, at any depth, declares `name`.
+fn stmts_declare_name(stmts: &[ast::Stmt], name: &str) -> bool {
+    use ast::Stmt::*;
+    stmts.iter().any(|stmt| match stmt {
+        VarDecl { name: n, .. } | Typedef { name: n, .. } => n == name,
+        EnumDecl(items) => items.iter().any(|(n, _)| n == name),
+        If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            stmts_declare_name(then_body, name)
+                || else_body.as_ref().is_some_and(|b| stmts_declare_name(b, name))
+        }
+        While { body, .. } | DoWhile { body, .. } | Block(body) | DeclGroup(body) | Switch { body, .. } => {
+            stmts_declare_name(body, name)
+        }
+        For { init, body, .. } => {
+            init.as_ref().is_some_and(|s| stmts_declare_name(std::slice::from_ref(s.as_ref()), name))
+                || stmts_declare_name(body, name)
+        }
+        Label(_, inner) => stmts_declare_name(std::slice::from_ref(inner.as_ref()), name),
+        _ => false,
+    })
+}
+
+/// `x = v` or `x[i]...[j] = v` with every index free of side effects and
+/// not naming `x`: the value, if the statement stores to `x`.
+fn write_to_name<'a>(expr: &'a ast::Expr, name: &str) -> Option<&'a ast::Expr> {
+    let ast::Expr::Assign { target, value } = expr else {
+        return None;
+    };
+    let mut t: &ast::Expr = target;
+    loop {
+        match t {
+            ast::Expr::Ident(n) if n == name => break,
+            ast::Expr::Index(base, idx)
+                if expr_side_effect_free(idx) && !expr_mentions_name(idx, name) =>
+            {
+                t = base;
+            }
+            _ => return None,
+        }
+    }
+    (!expr_mentions_name(value, name)).then_some(value)
+}
+
+/// Replaces each statement that only stores to `name` with its value's
+/// side effects (nothing, when it has none); returns how many.
+fn drop_writes_to(stmts: &mut Vec<ast::Stmt>, name: &str) -> usize {
+    use ast::Stmt;
+    let mut n = 0usize;
+    for stmt in stmts.iter_mut() {
+        match stmt {
+            Stmt::Expr(e) => {
+                if let Some(value) = write_to_name(e, name) {
+                    *stmt = if expr_side_effect_free(value) {
+                        Stmt::Block(Vec::new())
+                    } else {
+                        Stmt::Expr(value.clone())
+                    };
+                    n += 1;
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                n += drop_writes_to(then_body, name);
+                if let Some(b) = else_body {
+                    n += drop_writes_to(b, name);
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::Block(body)
+            | Stmt::DeclGroup(body)
+            | Stmt::Switch { body, .. }
+            | Stmt::For { body, .. } => n += drop_writes_to(body, name),
+            Stmt::Label(_, inner) => {
+                let mut one = vec![(**inner).clone()];
+                n += drop_writes_to(&mut one, name);
+                **inner = one.pop().expect("one statement");
+            }
+            _ => {}
+        }
+    }
+    n
+}
+
 /// Drop `static` functions (C11 6.2.2p3, internal linkage) that no
 /// externally-linked or reachable code references.
 ///
@@ -19705,6 +20187,89 @@ mod tests {
             &crate::ast::Expr::IntLit(1, crate::token::IntSuffix::None),
             "typedef'd signed int local must be sign-normalized before comparison"
         );
+    }
+
+    fn after(src: &str, passes: &[fn(&mut crate::ast::TranslationUnit)]) -> crate::ast::TranslationUnit {
+        let mut unit = crate::parse::parse(src).expect("parse");
+        for p in passes {
+            p(&mut unit);
+        }
+        unit
+    }
+
+    fn mentions(unit: &crate::ast::TranslationUnit, name: &str) -> bool {
+        unit.functions.iter().any(|f| crate::stmts_mention_name(&f.body, name))
+    }
+
+    fn has_for(stmts: &[crate::ast::Stmt]) -> bool {
+        let mut n = 0;
+        crate::count_fors(stmts, &mut n);
+        n > 0
+    }
+
+    /// A static nothing reads loses its stores; a call in a stored value
+    /// stays.
+    #[test]
+    fn write_only_static_stores_go() {
+        let u = after(
+            "static unsigned tab[256]; int g(void);
+             void fill(void) { int i; for (i = 0; i < 256; i++) tab[i] = i * 3u; tab[0] = g(); }
+             int f(void) { fill(); return 1; }",
+            &[crate::prune_write_only_statics],
+        );
+        assert!(!mentions(&u, "tab"), "{u:?}");
+        assert!(u.functions.iter().any(|f| crate::stmts_mention_name(&f.body, "g")), "the call went too");
+    }
+
+    /// Read anywhere, volatile, or shadowed by a local: the stores stay.
+    #[test]
+    fn statics_that_may_be_seen_keep_their_stores() {
+        for src in [
+            "static int t[4]; void w(void) { t[1] = 5; } int r(void) { return t[1]; }",
+            "static volatile int t[4]; void w(void) { t[1] = 5; }",
+            "static int t[4]; int *p = &t[0]; void w(void) { t[1] = 5; }",
+            "static int t[4]; int r(void) { int t[4]; t[1] = 5; return t[1]; } void w(void) { t[2] = 1; }",
+            "static int t[4]; void w(void) { t[1] += 5; }",
+        ] {
+            let u = after(src, &[crate::prune_write_only_statics]);
+            let stores = u.functions.iter().filter(|f| f.name == "w").any(|f| crate::stmts_mention_name(&f.body, "t"));
+            assert!(stores, "{src}");
+        }
+    }
+
+    /// A counted loop that only feeds locals nothing reads is gone, inner
+    /// loop and all.
+    #[test]
+    fn dead_counted_loops_go() {
+        let u = after(
+            "int f(void) {
+                 int i, j; unsigned c;
+                 for (i = 0; i < 256; i++) {
+                     c = (unsigned)i;
+                     for (j = 0; j < 8; j++) c = (c & 1u) ? ((c >> 1) ^ 0xEDB88320u) : (c >> 1);
+                 }
+                 return 7;
+             }",
+            &[crate::prune_dead_counted_loops],
+        );
+        assert!(!has_for(&u.functions[0].body), "{:?}", u.functions[0].body);
+    }
+
+    /// A loop whose result is read, that may not end, that stores to memory
+    /// or calls, stays.
+    #[test]
+    fn loops_with_an_effect_stay() {
+        for src in [
+            "int f(void) { int i, s = 0; for (i = 0; i < 100; i++) s = s + i; return s; }",
+            "int f(void) { unsigned char c; int x = 0; for (c = 0; c < 300; c++) x = x + 1; return 7; }",
+            "int g; int f(void) { int i; for (i = 0; i < 10; i++) g = i; return 7; }",
+            "int h(int); int f(void) { int i, x = 0; for (i = 0; i < 10; i++) x = h(i); return 7; }",
+            "int f(int n) { int i, x = 0; for (i = 0; i < n; i++) x = x + i; return 7; }",
+            "int f(void) { int i, x = 0; for (i = 0; i < 10; i++) { x = x + 1; i = i - 1; } return 7; }",
+        ] {
+            let u = after(src, &[crate::prune_dead_counted_loops]);
+            assert!(has_for(&u.functions.last().unwrap().body), "{src}");
+        }
     }
 
     #[test]
