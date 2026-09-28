@@ -267,6 +267,28 @@ fn pure_key(op: &IrOp, st: &State, cx: &Facts) -> Option<(VReg, Key)> {
     }
 }
 
+/// The value of the integer operation `tag` (as `pure_key` numbers them)
+/// on constant operands, where it wraps to 32 bits the way the register
+/// does; `None` for any other.
+fn fold(tag: u8, ops: &[Operand]) -> Option<i64> {
+    let imm = |k: usize| match ops.get(k) {
+        Some(Operand::Imm(x)) => Some(*x as i32),
+        _ => None,
+    };
+    let v = match tag {
+        0 => imm(0)?.wrapping_add(imm(1)?),
+        1 => imm(0)?.wrapping_sub(imm(1)?),
+        2 => imm(0)?.wrapping_mul(imm(1)?),
+        4 => imm(0)? & imm(1)?,
+        5 => imm(0)? | imm(1)?,
+        6 => imm(0)? ^ imm(1)?,
+        13 => imm(0)?.wrapping_neg(),
+        14 => !imm(0)?,
+        _ => return None,
+    };
+    Some(v as i64)
+}
+
 /// Whether `op` may write memory.
 fn writes_memory(op: &IrOp) -> bool {
     match op {
@@ -376,6 +398,18 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
     }
     if r.values {
         if let Some((d, key)) = pure_key(op, st, cx) {
+            // Of constants only: a constant too, loaded again where it is
+            // wanted like any other, never kept in a register to be reused.
+            if let Key::Op(tag, ops, imms) = &key {
+                if imms.is_empty() && ops.iter().all(|o| !matches!(o, Operand::Reg(_))) {
+                    st.kill(d, cx);
+                    if let Some(x) = fold(*tag, ops) {
+                        st.learn(Fact::Const(d, Operand::Imm(x)), cx);
+                        return IrOp::LoadImm(d, x);
+                    }
+                    return op.clone();
+                }
+            }
             return known(st, cx, d, key).unwrap_or_else(|| op.clone());
         }
     }
@@ -571,6 +605,23 @@ mod tests {
         assert_eq!(tail[0], IrOp::Copy(4, 3), "{tail:?}");
         assert_eq!(tail[1], IrOp::Add(6, 1, 8), "{tail:?}");
         assert_eq!(runs, 601);
+    }
+
+    /// An operation on constants is a constant: loaded where it is wanted,
+    /// not held in a register from one use to the next.
+    #[test]
+    fn an_operation_on_constants_is_a_constant() {
+        let ops = vec![
+            IrOp::LoadImm(1, 3),
+            IrOp::LoadImm(2, 4),
+            IrOp::Mul(3, 1, 2),
+            IrOp::Store(3, 7, 0),
+            IrOp::Mul(5, 1, 2),
+            IrOp::Ret(Some(5)),
+        ];
+        let out = reuse(&ops, &all());
+        assert_eq!(out[2], IrOp::LoadImm(3, 12), "{out:?}");
+        assert_eq!(out[4], IrOp::LoadImm(5, 12), "{out:?}");
     }
 
     /// Inside a SIMD region nothing is reused: a copy would move a pair.
