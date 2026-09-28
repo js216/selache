@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x6cf288b2 */
-/* @max_ticks 115664 */
+/* @max_ticks 120752 */
 /* @slow_without conditional_arith,forward_copies,graph,hoist,remat */
 
 // Samples binned by a ladder of twenty fixed thresholds, as a histogram

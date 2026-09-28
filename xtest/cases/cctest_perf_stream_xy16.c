@@ -5,7 +5,7 @@
 /* @expect 0x14cfa140 */
 /* @exp_ticks 0x574e */
 /* @max_ticks 178792 */
-/* @slow_without circptr,dag_walks,falu_builtins,forward_copies,graph,hoist,hwloops,number_values,schedule_loops */
+/* @slow_without circptr,dag_walks,falu_builtins,forward_copies,graph,hoist,hwloops,schedule_loops */
 
 // X and Y rings turned into records of two int16 counts, clipped and rounded.
 

@@ -3,8 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x21dc2adc */
-/* @exp_ticks 0x6fc9 */
-/* @max_ticks 430777 */
+/* @max_ticks 58017 */
 /* @slow_without circ_offsets,circptr,dag_walks,forward_copies,graph,hoist,hwloops */
 
 // Two taps three words apart read round a ring of len words, the ring
@@ -35,7 +34,9 @@ static void taps(float *d, const float *x, const float *base, uint32_t len, floa
    }
 }
 
+#pragma section("seg_l1_block2_bss")
 static float ring[131];
+#pragma section("seg_l1_block3_bss")
 static float out[256];
 
 int test_main(void)

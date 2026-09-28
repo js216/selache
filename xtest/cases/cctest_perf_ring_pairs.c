@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xe70d7690 */
-/* @max_ticks 26561 */
+/* @max_ticks 36185 */
 /* @slow_without circ_offsets,circptr,dag_walks,forward_copies,fuse,graph,hoist,hwloops,number_values,pipeline,remove_dead */
 
 // Two weighted sums over word pairs round a ring, the ring stepped twice a

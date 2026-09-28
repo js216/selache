@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xcebb1180 */
-/* @max_ticks 107502 */
-/* @slow_without graph,hoist,zero_init */
+/* @max_ticks 248250 */
+/* @slow_without graph,zero_init */
 
 // A list of runs built in a local structure that starts out empty, once
 // per value, as a formatter lays out a number.

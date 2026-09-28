@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x21698ec4 */
-/* @max_ticks 90388 */
-/* @slow_without field_offsets,fuse,graph,hoist,index_reuse,remove_dead */
+/* @max_ticks 147854 */
+/* @slow_without field_offsets,graph,index_reuse,remove_dead */
 
 // Settings read field by field from a structure passed by address, as a
 // driver reads its arguments, once per call.

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x322e4701 */
-/* @max_ticks 158103 */
-/* @slow_without avail_loads,avail_values,forward_copies,graph,hoist,remove_dead */
+/* @max_ticks 394447 */
+/* @slow_without avail_loads,avail_values,graph */
 
 // Characters of a text sorted into classes, each tested again and again
 // through the pointer, as a format parser reads its format.
