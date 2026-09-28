@@ -4,7 +4,7 @@
 
 /* @expect 0x6cf288b2 */
 /* @exp_ticks 0x3bc4 */
-/* @max_ticks 120752 */
+/* @max_ticks 120749 */
 /* @slow_without conditional_arith,forward_copies,graph,hoist,remat */
 
 // Samples binned by a ladder of twenty fixed thresholds, as a histogram

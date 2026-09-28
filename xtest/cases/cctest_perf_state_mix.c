@@ -4,7 +4,7 @@
 
 /* @expect 0x6dc0d83f */
 /* @exp_ticks 0x26e6 */
-/* @max_ticks 78421 */
+/* @max_ticks 78340 */
 /* @slow_without dag_walks,graph,hoist,hwloops,index_walks,inline_calls,promote_globals */
 
 // A running hash kept in a file-scope variable, updated a word at a time

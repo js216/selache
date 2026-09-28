@@ -4,7 +4,7 @@
 
 /* @expect 0x4ef8e640 */
 /* @exp_ticks 0x537f */
-/* @max_ticks 111405 */
+/* @max_ticks 96593 */
 /* @slow_without  */
 
 // Items scanned for a rare kind, whose handling fills a small table from a

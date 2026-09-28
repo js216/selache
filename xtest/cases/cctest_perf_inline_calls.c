@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xe0c61 */
-/* @max_ticks 200960 */
+/* @max_ticks 200958 */
 /* @slow_without inline_calls */
 
 // A saturating helper called from three places in a loop, and a mixing

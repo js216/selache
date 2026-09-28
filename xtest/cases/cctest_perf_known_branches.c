@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5be8a9b8 */
-/* @max_ticks 200962 */
+/* @max_ticks 200964 */
 /* @slow_without inline_calls,known_branches */
 
 // A step function choosing its rule by a mode argument, called with a

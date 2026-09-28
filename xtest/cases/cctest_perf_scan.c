@@ -4,7 +4,7 @@
 
 /* @expect 0x322e4701 */
 /* @exp_ticks 0xc09a */
-/* @max_ticks 394447 */
+/* @max_ticks 394236 */
 /* @slow_without avail_loads,avail_values,graph */
 
 // Characters of a text sorted into classes, each tested again and again
