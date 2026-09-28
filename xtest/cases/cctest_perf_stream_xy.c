@@ -4,7 +4,7 @@
 
 /* @expect 0xd3bc000 */
 /* @exp_ticks 0x9dee */
-/* @max_ticks 534288 */
+/* @max_ticks 96413 */
 /* @slow_without circptr,dag_walks,forward_copies,graph,hwloops */
 
 // X and Y rings turned by an angle into records of two floats, as the

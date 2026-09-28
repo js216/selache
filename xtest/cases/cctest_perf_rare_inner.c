@@ -4,10 +4,11 @@
 
 /* @expect 0x4ef8e640 */
 /* @exp_ticks 0x537f */
-/* @max_ticks 166781 */
+/* @max_ticks 111405 */
 /* @slow_without  */
 
-// Items scanned for a rare kind, whose handling fills a small table from a\n// fixed pattern; most items are not of that kind.
+// Items scanned for a rare kind, whose handling fills a small table from a
+// fixed pattern; most items are not of that kind.
 
 #include <stdint.h>
 

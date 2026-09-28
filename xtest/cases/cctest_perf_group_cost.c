@@ -12,7 +12,7 @@
 
 #include <stdint.h>
 
-float refine(float a, float x);
+__attribute__((noinline)) float refine(float a, float x);
 
 float refine(float a, float x)
 {
