@@ -8,6 +8,7 @@
 /* @slow_without extract_byte,graph,hoist,hwloops */
 
 // The bytes of 64-bit values, taken one at a time and weighed by their place.
+// Without hoist the board ran 34544 ticks against 34197: over, by 1%.
 
 #include <stdint.h>
 
