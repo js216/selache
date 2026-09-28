@@ -3,10 +3,12 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x8c58 */
+/* @exp_ticks 0x1905 */
 /* @max_ticks 51237 */
 /* @slow_without graph */
 
-// A small float helper called once per sample: its constants and sums\n// outside any loop of its own.
+// A small float helper called once per sample: its constants and sums
+// outside any loop of its own.
 
 #include <stdint.h>
 
