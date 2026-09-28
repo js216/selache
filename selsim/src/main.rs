@@ -13,6 +13,8 @@ Runs the program, writing what it sends to UART0 on stdout.
   -stats   print instructions and cycles on stderr
   -watch A report every store to hex address A on stderr
   -stores  report every store on stderr
+  -profile print the cycles spent per function and the costliest
+           instructions on stderr, each charged until the next begins
 Exit status: 0 halted, 2 fault, 3 instruction budget exhausted.";
 
 fn main() {
@@ -22,12 +24,14 @@ fn main() {
     let mut file = None;
     let mut watch = None;
     let mut stores = false;
+    let mut profile = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "-trace" => trace = true,
             "-stats" => stats = true,
             "-stores" => stores = true,
+            "-profile" => profile = true,
             "-watch" => {
                 watch = match args.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
                     Some(v) => Some(v),
@@ -75,7 +79,12 @@ fn main() {
             process::exit(1);
         }
     };
+    let steps: std::rc::Rc<std::cell::RefCell<Vec<(u32, u64)>>> = Default::default();
     let mut m = Machine::new(&prog);
+    if profile {
+        let log = steps.clone();
+        m.watch = Some(Box::new(move |pc, cycles| log.borrow_mut().push((pc, cycles))));
+    }
     m.trace = trace;
     m.watch_store = watch;
     m.log_stores = stores;
@@ -83,6 +92,11 @@ fn main() {
     print!("{}", String::from_utf8_lossy(&m.uart));
     if stats {
         eprintln!("selsim: {} instructions, {} cycles", m.instret, m.cycles);
+    }
+    if profile {
+        let end = m.cycles;
+        m.watch = None;
+        print_profile(&prog, &steps.borrow(), end);
     }
     match stop {
         Stop::Halted => {}
@@ -94,5 +108,41 @@ fn main() {
             eprintln!("selsim: {msg}");
             process::exit(2);
         }
+    }
+}
+
+/// Cycles per function and the costliest instructions: each step is
+/// charged the cycles until the next step began.
+fn print_profile(prog: &selsim::load::Program, steps: &[(u32, u64)], end: u64) {
+    use std::collections::HashMap;
+    let mut per_pc: HashMap<u32, (u64, u64)> = HashMap::new();
+    for (i, &(pc, at)) in steps.iter().enumerate() {
+        let next = steps.get(i + 1).map_or(end, |s| s.1);
+        let e = per_pc.entry(pc).or_default();
+        e.0 += next - at;
+        e.1 += 1;
+    }
+    let total: u64 = per_pc.values().map(|v| v.0).sum();
+    let mut per_fn: HashMap<String, (u64, u64)> = HashMap::new();
+    for (pc, (c, n)) in &per_pc {
+        let loc = prog.locate(*pc);
+        let f = loc.split('+').next().unwrap_or(&loc).to_owned();
+        let e = per_fn.entry(f).or_default();
+        e.0 += c;
+        e.1 += n;
+    }
+    let mut fns: Vec<_> = per_fn.into_iter().collect();
+    fns.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    eprintln!("selsim: profile, {total} cycles");
+    eprintln!("  {:>10} {:>6} {:>10}  function", "cycles", "%", "instrs");
+    for (f, (c, n)) in fns.iter().take(20) {
+        eprintln!("  {c:>10} {:>6.1} {n:>10}  {f}", 100.0 * *c as f64 / total.max(1) as f64);
+    }
+    let mut pcs: Vec<_> = per_pc.into_iter().collect();
+    pcs.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    eprintln!("  {:>10} {:>10} {:>8}  instruction", "cycles", "runs", "cyc/run");
+    for (pc, (c, n)) in pcs.iter().take(30) {
+        let text = prog.code.get(pc).map_or("?".to_owned(), |d| d.text.clone());
+        eprintln!("  {c:>10} {n:>10} {:>8.2}  {pc:08x} {:<24} {text}", *c as f64 / *n as f64, prog.locate(*pc));
     }
 }
