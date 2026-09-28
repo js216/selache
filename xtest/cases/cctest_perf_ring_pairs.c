@@ -9,6 +9,8 @@
 
 // Two weighted sums over word pairs round a ring, the ring stepped twice a
 // turn.
+// On the board, without remove_dead it ran 1.014 times its budget and
+// without pipeline 1.092 times: over, but only just.
 
 #include <stdint.h>
 

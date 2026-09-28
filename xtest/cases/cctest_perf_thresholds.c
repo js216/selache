@@ -9,6 +9,8 @@
 
 // Samples binned by a ladder of twenty fixed thresholds, as a histogram
 // with uneven bins is filled.
+// On the board, without hoist it ran 1.033 times its budget and without
+// remat 1.069 times: over, but only just.
 
 #include <stdint.h>
 
