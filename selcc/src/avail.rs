@@ -401,6 +401,17 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
             // Of constants only: a constant too, loaded again where it is
             // wanted like any other, never kept in a register to be reused.
             if let Key::Op(tag, ops, imms) = &key {
+                // Adding, or-ing or xor-ing zero, subtracting it, or
+                // multiplying by one: a copy.
+                let same = match (tag, ops.as_slice()) {
+                    (0 | 5 | 6, [Operand::Reg(x), Operand::Imm(0)] | [Operand::Imm(0), Operand::Reg(x)]) => Some(*x),
+                    (1, [Operand::Reg(x), Operand::Imm(0)]) => Some(*x),
+                    (2, [Operand::Reg(x), Operand::Imm(1)] | [Operand::Imm(1), Operand::Reg(x)]) => Some(*x),
+                    _ => None,
+                };
+                if let Some(x) = same {
+                    return step(st, &IrOp::Copy(d, x), r, cx);
+                }
                 if imms.is_empty() && ops.iter().all(|o| !matches!(o, Operand::Reg(_))) {
                     st.kill(d, cx);
                     if let Some(x) = fold(*tag, ops) {
@@ -622,6 +633,21 @@ mod tests {
         let out = reuse(&ops, &all());
         assert_eq!(out[2], IrOp::LoadImm(3, 12), "{out:?}");
         assert_eq!(out[4], IrOp::LoadImm(5, 12), "{out:?}");
+    }
+
+    /// Adding zero or multiplying by one is a copy.
+    #[test]
+    fn an_identity_is_a_copy() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(3, 7, 1),
+            IrOp::Mul(4, 2, 8),
+            IrOp::Ret(Some(3)),
+        ];
+        let out = reuse(&ops, &all());
+        assert_eq!(out[2], IrOp::Copy(3, 7), "{out:?}");
+        assert_eq!(out[3], IrOp::Copy(4, 8), "{out:?}");
     }
 
     /// Inside a SIMD region nothing is reused: a copy would move a pair.
