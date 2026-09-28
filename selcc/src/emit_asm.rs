@@ -1554,14 +1554,6 @@ struct DataEntry {
     is_static: bool,
 }
 
-/// A `static` object this size or larger prefers L2 over `mem_l1_block1`.
-/// Internal linkage means every reference is in this translation unit, so
-/// the compiler can see that a large table is walked rather than accessed
-/// at random, and the L1 block is worth more to the rest of the module.
-/// A cost preference, not a limit: the byte budgets below spill anything
-/// that does not fit regardless.
-const L2_STATIC_DATA_WORD_THRESHOLD: usize = 64;
-
 fn data_words(size_bytes: u32) -> usize {
     size_bytes.div_ceil(4).max(1) as usize
 }
@@ -1570,12 +1562,12 @@ fn data_section_for_entry(entry: &DataEntry) -> &'static str {
     data_section_for_static_words(entry.is_static, entry.values.len())
 }
 
-fn data_section_for_static_words(is_static: bool, words: usize) -> &'static str {
-    if is_static && words >= L2_STATIC_DATA_WORD_THRESHOLD {
-        "seg_l2"
-    } else {
-        "seg_dmda"
-    }
+/// Every object prefers L1, static or not and whatever its size: a read
+/// from L2 costs about 24 cycles on the board, and nothing here knows
+/// whether a table is walked or looked up at random.  The byte budget in
+/// `assign_data_sections` spills what does not fit.
+fn data_section_for_static_words(_is_static: bool, _words: usize) -> &'static str {
+    "seg_dmda"
 }
 
 /// Room left in `mem_l1_block1` for `seg_dmda` once `block1_sw_code` has
@@ -10116,82 +10108,23 @@ mod tests {
     }
 
     #[test]
-    fn large_static_data_routes_to_l2() {
-        let m = compile("static int big[64] = {1};\nint f() { return big[0]; }");
-        let l2 = m
-            .text
-            .find(".SECTION/DOUBLE32 seg_l2;")
-            .expect("missing L2 data section");
-        let big = m.text.find(".VAR big. = 0x00000001;").expect("missing big");
-        assert!(l2 < big, "large static data should be in L2:\n{}", m.text);
-
-        let small = compile("static int small[63] = {1, 2};\nint f() { return small[0]; }");
-        let dmda = small
-            .text
-            .find(".SECTION/DOUBLE32 seg_dmda;")
-            .expect("missing L1 data section");
-        let small_sym = small
-            .text
-            .find(".VAR small. = 0x00000001;")
-            .expect("missing small");
-        assert!(
-            dmda < small_sym,
-            "small static data should stay in L1:\n{}",
-            small.text
-        );
-        assert!(!small.text.contains(".SECTION/DOUBLE32 seg_l2;"));
-    }
-
-    #[test]
-    fn pointer_heavy__globals_remain_in_l2_data() {
-        let m = compile(
-            "static int target;
-             static int *g_ptrs[70] = {&target};
-             int f() { return *g_ptrs[0]; }",
-        );
-        let l2 = m
-            .text
-            .find(".SECTION/DOUBLE32 seg_l2;")
-            .expect("missing L2 data section");
-        let ptrs = m
-            .text
-            .find(".VAR g_ptrs. = target.;")
-            .expect("missing pointer table");
-        assert!(
-            l2 < ptrs,
-            "medium pointer-heavy globals should remain in L2 data:\n{}",
-            m.text
-        );
-    }
-
-    #[test]
-    fn problematic_generated_init_ranges_remain_in_l2_data() {
-        for words in [70, 74, 95, 96] {
-            let src = format!(
-                "static int __selcc_init_func_1_0[{words}] = {{1}};\n\
-                 int f() {{ return __selcc_init_func_1_0[0]; }}"
-            );
-            let m = compile(&src);
-            let l2 = m
-                .text
-                .find(".SECTION/DOUBLE32 seg_l2;")
-                .expect("missing L2 data section");
-            let init = m
-                .text
-                .find(".VAR __selcc_init_func_1_0. = 0x00000001;")
-                .expect("missing generated init blob");
-            assert!(
-                l2 < init,
-                "{words}-word generated init blob should remain in L2 data:\n{}",
-                m.text
-            );
+    fn static_tables_prefer_l1_until_it_is_full() {
+        // A 256-word table looked up at random -- a CRC table -- cost 24
+        // cycles a read from L2; in L1 it is one.
+        for src in [
+            "static unsigned t[256] = {1};\nunsigned f(int i) { return t[i & 255]; }",
+            "static int *p[70];\nint f(int i) { return *p[i]; }",
+        ] {
+            let m = compile(src);
+            assert!(m.text.contains(".SECTION/DOUBLE32 seg_dmda;"), "{src}:\n{}", m.text);
+            assert!(!m.text.contains(".SECTION/DOUBLE32 seg_l2;"), "{src}:\n{}", m.text);
         }
+        // One that cannot fit in the block still goes to L2.
+        let m = compile("static int huge[60000] = {1};\nint f(int i) { return huge[i]; }");
+        let l2 = m.text.find(".SECTION/DOUBLE32 seg_l2;").expect("missing L2 data section");
+        let huge = m.text.find(".VAR huge. = 0x00000001;").expect("missing huge");
+        assert!(l2 < huge, "{}", m.text);
     }
-
-    // ----------------------------------------------------------------
-    // Full round-trip tests: compile -> asm text -> selas -> bytes ->
-    // disasm. These replace the byte-level tests that lived in emit.rs.
-    // ----------------------------------------------------------------
 
     #[test]
     fn rt_return_42() {
