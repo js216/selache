@@ -13,7 +13,7 @@
 //!
 //! `*fmt` read in each of several tests reads the same byte once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use crate::ir::{IrOp, VReg};
 use crate::ir_opt::dest_vregs;
@@ -53,48 +53,178 @@ impl Key {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-struct State {
+/// One thing a state can know.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Fact {
     /// A vreg and the register it is a copy of.
-    eq: HashMap<VReg, VReg>,
+    Eq(VReg, VReg),
     /// What is available, and where.
-    have: HashMap<Key, VReg>,
-    /// Registers holding a constant.  A constant is loaded again where it
+    Have(Key, VReg),
+    /// A register holding a constant.  A constant is loaded again where it
     /// is wanted rather than kept in a register: that costs as little and
     /// holds no register over the distance.
-    consts: HashMap<VReg, Operand>,
+    Const(VReg, Operand),
+}
+
+/// Every fact any state has known, numbered, so that a state is a set of
+/// numbers: one bit per fact for each block, where a map of its own would
+/// hold, at every block, all the function has computed above it.
+#[derive(Default)]
+struct Facts {
+    list: Vec<Fact>,
+    number: HashMap<Fact, usize>,
+    /// The facts about a key, a copy, a constant: `Have` by key, `Eq` and
+    /// `Const` by the register they describe.
+    have: HashMap<Key, Vec<usize>>,
+    eq: HashMap<VReg, Vec<usize>>,
+    consts: HashMap<VReg, Vec<usize>>,
+    /// The facts a write to a register ends.
+    touching: HashMap<VReg, Vec<usize>>,
+    /// The facts a write to memory ends.
+    memory: Vec<usize>,
+}
+
+impl Facts {
+    fn number(&mut self, f: Fact) -> usize {
+        if let Some(&i) = self.number.get(&f) {
+            return i;
+        }
+        let i = self.list.len();
+        let mut touch = |v: VReg| self.touching.entry(v).or_default().push(i);
+        match &f {
+            Fact::Eq(d, v) => {
+                touch(*d);
+                if v != d {
+                    touch(*v);
+                }
+                self.eq.entry(*d).or_default().push(i);
+            }
+            Fact::Have(k, v) => {
+                touch(*v);
+                match k {
+                    Key::Op(_, ops, _) => {
+                        for o in ops {
+                            if let Operand::Reg(r) = o {
+                                if r != v {
+                                    touch(*r);
+                                }
+                            }
+                        }
+                    }
+                    Key::Load(Operand::Reg(r), _) if r != v => touch(*r),
+                    _ => {}
+                }
+                if k.memory() {
+                    self.memory.push(i);
+                }
+                self.have.entry(k.clone()).or_default().push(i);
+            }
+            Fact::Const(d, _) => {
+                touch(*d);
+                self.consts.entry(*d).or_default().push(i);
+            }
+        }
+        self.list.push(f.clone());
+        self.number.insert(f, i);
+        i
+    }
+
+    /// The fact of `list` that `st` holds.
+    fn held<'a>(&'a self, list: Option<&Vec<usize>>, st: &State) -> Option<&'a Fact> {
+        list?.iter().copied().find(|&i| st.has(i)).map(|i| &self.list[i])
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct State {
+    /// Which facts hold.
+    bits: Vec<u64>,
     /// Inside a SIMD region, where an operation works on a pair: a copy of
     /// a register would copy its S half as well, which holds something
     /// else.  Nothing there is rewritten or learnt.
     simd: bool,
 }
 
+impl PartialEq for State {
+    fn eq(&self, other: &State) -> bool {
+        let n = self.bits.len().max(other.bits.len());
+        self.simd == other.simd
+            && (0..n).all(|w| self.bits.get(w).copied().unwrap_or(0) == other.bits.get(w).copied().unwrap_or(0))
+    }
+}
+
 impl State {
-    fn canon(&self, v: VReg) -> VReg {
-        self.eq.get(&v).copied().unwrap_or(v)
+    fn has(&self, i: usize) -> bool {
+        self.bits.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
     }
 
-    fn operand(&self, v: VReg) -> Operand {
-        let r = self.canon(v);
-        self.consts.get(&r).cloned().unwrap_or(Operand::Reg(r))
+    fn set(&mut self, i: usize) {
+        if self.bits.len() <= i / 64 {
+            self.bits.resize(i / 64 + 1, 0);
+        }
+        self.bits[i / 64] |= 1 << (i % 64);
+    }
+
+    fn clear(&mut self, i: usize) {
+        if let Some(w) = self.bits.get_mut(i / 64) {
+            *w &= !(1 << (i % 64));
+        }
+    }
+
+    fn canon(&self, v: VReg, cx: &Facts) -> VReg {
+        match cx.held(cx.eq.get(&v), self) {
+            Some(Fact::Eq(_, r)) => *r,
+            _ => v,
+        }
+    }
+
+    fn konst(&self, v: VReg, cx: &Facts) -> Option<Operand> {
+        match cx.held(cx.consts.get(&v), self) {
+            Some(Fact::Const(_, k)) => Some(k.clone()),
+            _ => None,
+        }
+    }
+
+    fn have(&self, key: &Key, cx: &Facts) -> Option<VReg> {
+        match cx.held(cx.have.get(key), self) {
+            Some(Fact::Have(_, v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    fn learn(&mut self, f: Fact, cx: &mut Facts) {
+        let i = cx.number(f);
+        self.set(i);
+    }
+
+    fn operand(&self, v: VReg, cx: &Facts) -> Operand {
+        let r = self.canon(v, cx);
+        self.konst(r, cx).unwrap_or(Operand::Reg(r))
     }
 
     /// `v` is written: nothing it held or took part in is known now.
-    fn kill(&mut self, v: VReg) {
-        self.eq.retain(|k, r| *k != v && *r != v);
-        self.have.retain(|k, r| *r != v && !k.reads(v));
-        self.consts.remove(&v);
+    fn kill(&mut self, v: VReg, cx: &Facts) {
+        for &i in cx.touching.get(&v).into_iter().flatten() {
+            self.clear(i);
+        }
     }
 
-    fn kill_memory(&mut self) {
-        self.have.retain(|k, _| !k.memory());
+    fn kill_memory(&mut self, cx: &Facts) {
+        for &i in &cx.memory {
+            self.clear(i);
+        }
+    }
+
+    fn forget(&mut self) {
+        self.bits.clear();
     }
 
     fn meet(&mut self, other: &State) {
         self.simd |= other.simd;
-        self.consts.retain(|k, v| other.consts.get(k) == Some(v));
-        self.eq.retain(|k, v| other.eq.get(k) == Some(v));
-        self.have.retain(|k, v| other.have.get(k) == Some(v));
+        self.bits.truncate(other.bits.len());
+        for (w, o) in self.bits.iter_mut().zip(&other.bits) {
+            *w &= o;
+        }
     }
 }
 
@@ -107,8 +237,8 @@ pub struct Reuse<'a> {
 }
 
 /// `dst` and the key of the value a pure operation computes.
-fn pure_key(op: &IrOp, st: &State) -> Option<(VReg, Key)> {
-    let c = |v: &VReg| st.operand(*v);
+fn pure_key(op: &IrOp, st: &State, cx: &Facts) -> Option<(VReg, Key)> {
+    let c = |v: &VReg| st.operand(*v, cx);
     let bin = |tag: u8, d: &VReg, a: &VReg, b: &VReg| Some((*d, Key::Op(tag, vec![c(a), c(b)], Vec::new())));
     let un = |tag: u8, d: &VReg, a: &VReg| Some((*d, Key::Op(tag, vec![c(a)], Vec::new())));
     match op {
@@ -159,31 +289,29 @@ fn writes_memory(op: &IrOp) -> bool {
 }
 
 /// The state after `op`, and what `op` becomes.
-fn step(st: &mut State, op: &IrOp, r: &Reuse) -> IrOp {
+fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
     // A value computed before: a copy of where it is.
-    let known = |st: &mut State, d: VReg, key: Key| -> Option<IrOp> {
-        match st.have.get(&key).copied() {
+    let known = |st: &mut State, cx: &mut Facts, d: VReg, key: Key| -> Option<IrOp> {
+        match st.have(&key, cx) {
             Some(v) if v != d => {
-                let v = st.canon(v);
-                st.kill(d);
+                let v = st.canon(v, cx);
+                st.kill(d, cx);
                 if v != d {
-                    st.eq.insert(d, v);
+                    st.learn(Fact::Eq(d, v), cx);
                 }
                 Some(IrOp::Copy(d, v))
             }
             _ => {
-                st.kill(d);
+                st.kill(d, cx);
                 if !key.reads(d) {
-                    st.have.insert(key, d);
+                    st.learn(Fact::Have(key, d), cx);
                 }
                 None
             }
         }
     };
     if let IrOp::Simd(on) = op {
-        st.eq.clear();
-        st.have.clear();
-        st.consts.clear();
+        st.forget();
         st.simd = *on;
         return op.clone();
     }
@@ -194,78 +322,84 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse) -> IrOp {
         _ => None,
     };
     if let Some((d, k)) = konst {
-        st.kill(d);
+        st.kill(d, cx);
         if !st.simd {
-            st.consts.insert(d, k);
+            st.learn(Fact::Const(d, k), cx);
         }
         return op.clone();
     }
     if st.simd {
         if writes_memory(op) {
-            st.kill_memory();
+            st.kill_memory(cx);
         }
         for d in dest_vregs(op) {
-            st.kill(d);
+            st.kill(d, cx);
         }
         return op.clone();
     }
     match op {
         IrOp::Copy(d, s) => {
-            let v = st.canon(*s);
-            let k = st.consts.get(&v).cloned();
-            st.kill(*d);
+            let v = st.canon(*s, cx);
+            let k = st.konst(v, cx);
+            st.kill(*d, cx);
             if v != *d {
-                st.eq.insert(*d, v);
+                st.learn(Fact::Eq(*d, v), cx);
             }
             if let Some(k) = k {
-                st.consts.insert(*d, k);
+                st.learn(Fact::Const(*d, k), cx);
             }
             return op.clone();
         }
         IrOp::Load(d, b, k) if r.loads => {
-            let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b), *k) };
-            return known(st, *d, key).unwrap_or_else(|| op.clone());
+            let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k) };
+            return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
         IrOp::ReadGlobal(d, n) if (r.plain)(n) => {
-            return known(st, *d, Key::Global(n.clone())).unwrap_or_else(|| op.clone());
+            return known(st, cx, *d, Key::Global(n.clone())).unwrap_or_else(|| op.clone());
         }
         IrOp::Store(v, b, k) => {
-            st.kill_memory();
+            st.kill_memory(cx);
             if r.loads && v != b {
-                let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b), *k) };
-                st.have.insert(key, *v);
+                let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k) };
+                st.learn(Fact::Have(key, *v), cx);
             }
             return op.clone();
         }
         IrOp::StoreGlobal(v, n) => {
-            st.kill_memory();
+            st.kill_memory(cx);
             if (r.plain)(n) {
-                st.have.insert(Key::Global(n.clone()), *v);
+                st.learn(Fact::Have(Key::Global(n.clone()), *v), cx);
             }
             return op.clone();
         }
         _ => {}
     }
     if r.values {
-        if let Some((d, key)) = pure_key(op, st) {
-            return known(st, d, key).unwrap_or_else(|| op.clone());
+        if let Some((d, key)) = pure_key(op, st, cx) {
+            return known(st, cx, d, key).unwrap_or_else(|| op.clone());
         }
     }
     if writes_memory(op) {
-        st.kill_memory();
+        st.kill_memory(cx);
     }
     for d in dest_vregs(op) {
-        st.kill(d);
+        st.kill(d, cx);
     }
     op.clone()
 }
 
 /// Rewrite every operation whose value is available as a copy.
 pub fn reuse(ops: &[IrOp], r: &Reuse) -> Vec<IrOp> {
+    settle(ops, r).0
+}
+
+/// `reuse`, and how many times a block was run to settle the states.
+fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize) {
     let n = ops.len();
     if n == 0 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
+    let mut cx = Facts::default();
     let succ = crate::loops::successors(ops);
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, s) in succ.iter().enumerate() {
@@ -292,14 +426,36 @@ pub fn reuse(ops: &[IrOp], r: &Reuse) -> Vec<IrOp> {
         b
     };
     let end = |b: usize| starts.get(b + 1).copied().unwrap_or(n);
-    let mut ins: Vec<Option<State>> = vec![None; starts.len()];
-    let mut outs: Vec<Option<State>> = vec![None; starts.len()];
-    ins[0] = Some(State::default());
-    let mut work: Vec<usize> = (0..starts.len()).collect();
-    let mut queued: HashSet<usize> = work.iter().copied().collect();
-    while let Some(b) = work.pop() {
-        queued.remove(&b);
-        // The meet of what the predecessors hand on; the entry has none.
+    let block_succ = |b: usize| succ[end(b) - 1].iter().map(|&t| block_of[t]);
+    // Blocks in reverse postorder from the entry: taken in that order, a
+    // block comes after its predecessors except along back edges.  Taken
+    // last in, first out, a join could run before one of its predecessors
+    // and then again, with everything below it, when that one arrived.
+    let mut rpo_of = vec![usize::MAX; starts.len()];
+    let mut post = Vec::with_capacity(starts.len());
+    let mut seen = vec![false; starts.len()];
+    let mut stack: Vec<(usize, Vec<usize>)> = vec![(0, block_succ(0).collect())];
+    seen[0] = true;
+    while let Some((b, rest)) = stack.last_mut() {
+        match rest.pop() {
+            Some(t) if !seen[t] => {
+                seen[t] = true;
+                stack.push((t, block_succ(t).collect()));
+            }
+            Some(_) => {}
+            None => {
+                post.push(*b);
+                stack.pop();
+            }
+        }
+    }
+    for (i, &b) in post.iter().rev().enumerate() {
+        rpo_of[b] = i;
+    }
+    let order: Vec<usize> = post.iter().rev().copied().collect();
+    // The meet of what the predecessors hand on; the entry starts empty.
+    // None where no predecessor has been reached yet.
+    let entry = |b: usize, outs: &[Option<State>]| -> Option<State> {
         let mut st: Option<State> = if b == 0 { Some(State::default()) } else { None };
         for &p in &preds[starts[b]] {
             if let Some(o) = &outs[block_of[p]] {
@@ -309,34 +465,38 @@ pub fn reuse(ops: &[IrOp], r: &Reuse) -> Vec<IrOp> {
                 }
             }
         }
-        let Some(mut st) = st else { continue };
-        ins[b] = Some(st.clone());
+        st
+    };
+    let mut outs: Vec<Option<State>> = vec![None; starts.len()];
+    let mut work: BTreeSet<usize> = (0..order.len()).collect();
+    let mut runs = 0;
+    while let Some(i) = work.pop_first() {
+        let b = order[i];
+        runs += 1;
+        let Some(mut st) = entry(b, &outs) else { continue };
         for op in &ops[starts[b]..end(b)] {
-            step(&mut st, op, r);
+            step(&mut st, op, r, &mut cx);
         }
         if outs[b].as_ref() != Some(&st) {
             outs[b] = Some(st);
-            for &t in &succ[end(b) - 1] {
-                let tb = block_of[t];
-                if queued.insert(tb) {
-                    work.push(tb);
-                }
+            for t in block_succ(b) {
+                work.insert(rpo_of[t]);
             }
         }
     }
     let mut out = Vec::with_capacity(n);
     for b in 0..starts.len() {
-        match ins[b].clone() {
+        match entry(b, &outs).filter(|_| rpo_of[b] != usize::MAX) {
             Some(mut st) => {
                 for op in &ops[starts[b]..end(b)] {
-                    out.push(step(&mut st, op, r));
+                    out.push(step(&mut st, op, r, &mut cx));
                 }
             }
             // Reached by no path: leave it be.
             None => out.extend_from_slice(&ops[starts[b]..end(b)]),
         }
     }
-    out
+    (out, runs)
 }
 
 #[cfg(test)]
@@ -389,6 +549,28 @@ mod tests {
         let no_loads = Reuse { values: true, loads: false, plain: &|_| true };
         let plain = vec![IrOp::Load(3, 1, 0), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
         assert_eq!(reuse(&plain, &no_loads), plain);
+    }
+
+    /// A long run of branches around blocks that each overwrite a known
+    /// value, with no loop among them, runs each block once; what no block
+    /// touches is still known after it, and what one overwrites is not.
+    #[test]
+    fn a_long_chain_of_joins_settles_quickly() {
+        let mut ops = vec![IrOp::Add(3, 1, 2), IrOp::Add(5, 1, 8)];
+        for k in 0..300u32 {
+            ops.push(IrOp::Cmp(1, 9));
+            ops.push(IrOp::BranchCond(Cond::Eq, k));
+            ops.push(IrOp::Add(5, 5, 9));
+            ops.push(IrOp::Label(k));
+        }
+        ops.push(IrOp::Add(4, 1, 2));
+        ops.push(IrOp::Add(6, 1, 8));
+        ops.push(IrOp::Ret(None));
+        let (out, runs) = settle(&ops, &all());
+        let tail = &out[out.len() - 3..];
+        assert_eq!(tail[0], IrOp::Copy(4, 3), "{tail:?}");
+        assert_eq!(tail[1], IrOp::Add(6, 1, 8), "{tail:?}");
+        assert_eq!(runs, 601);
     }
 
     /// Inside a SIMD region nothing is reused: a copy would move a pair.
