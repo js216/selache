@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 39] = [
+pub const SWITCHES: [(&str, &str); 41] = [
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
@@ -35,8 +35,10 @@ pub const SWITCHES: [(&str, &str); 39] = [
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
     ("index_reuse", "the scratch index register I4 is set again before each access through it"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
+    ("inline_calls", "no call is inlined but the one-expression and one-statement helpers the front end takes"),
     ("inline_small", "a void helper of a statement or two is inlined only where it is called once"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
+    ("known_branches", "a branch on a compare of two constants stays, and so does the code it skips"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),

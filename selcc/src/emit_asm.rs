@@ -210,24 +210,112 @@ pub fn emit_module_sections(
     let mut failed_globals: Vec<String> = Vec::new();
 
     let unit_ctx = UnitCtx {
-        struct_defs: &unit.struct_defs,
-        struct_packs: &unit.struct_packs,
-        enum_constants: &unit.enum_constants,
-        typedefs: &unit.typedefs,
-        known_functions: &known_functions,
         variadic_callees: &unit.variadic_functions,
         variadic_named_counts: &unit.variadic_named_counts,
         complex_arg_callees: &complex_arg_reg_slots,
+    };
+    // Every function lowered first, so that calls between them can be
+    // inlined before any is compiled.
+    let lower_unit = lower::LowerUnitCtx {
+        known_functions: &known_functions,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
+        struct_packs: &unit.struct_packs,
         asm_specs: &unit.asm_specs,
     };
+    let mut lowered: Vec<crate::inline::Fn> = Vec::new();
+    let mut lowered_types = global_types.clone();
     for func in &unit.functions {
+        match lower::lower_function_with_known(
+            func,
+            &lowered_types,
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+            &lower_unit,
+        ) {
+            Ok(ir) => {
+                for sl in &ir.static_locals {
+                    lowered_types.insert(sl.symbol.clone(), sl.ty.clone());
+                }
+                let complex = func.params.iter().any(|(_, t)| t.is_complex());
+                let vla = func.param_vla_dims.iter().any(Option::is_some);
+                lowered.push(crate::inline::Fn {
+                    name: func.name.clone(),
+                    is_static: func.is_static,
+                    may_inline: !func.is_variadic && !complex && !vla && crate::inline_allowed(func),
+                    may_take: !func.is_variadic,
+                    ir,
+                });
+            }
+            Err(e) => {
+                eprintln!("selcc: {}: {e}", func.name);
+                skipped_functions.push(func.name.clone());
+            }
+        }
+    }
+    // SELCC_NO=inline_calls: no call is inlined here.
+    if !crate::switches::off("inline_calls") {
+        let fn_names: HashSet<String> = lowered.iter().map(|f| f.name.clone()).collect();
+        let mut taken: HashSet<String> = HashSet::new();
+        for f in &lowered {
+            for op in &f.ir.ops {
+                if let crate::ir::IrOp::LoadGlobal(_, n) = op {
+                    if fn_names.contains(n) {
+                        taken.insert(n.clone());
+                    }
+                }
+            }
+        }
+        let mut refs_work = Vec::new();
+        for global in &unit.globals {
+            if let Some(init) = &global.init {
+                collect_init_symbol_refs(init, &fn_names, &mut taken, &mut refs_work);
+            }
+        }
+        crate::inline::inline_calls(&mut lowered, &taken);
+    }
+    // A static function nothing names any more is not compiled; its
+    // static locals are still defined.
+    let named: HashSet<String> = {
+        let fn_names: HashSet<String> = lowered.iter().map(|f| f.name.clone()).collect();
+        let mut named: HashSet<String> = lowered.iter().filter(|f| !f.is_static).map(|f| f.name.clone()).collect();
+        let mut work: Vec<String> = named.iter().cloned().collect();
+        for global in &unit.globals {
+            if let Some(init) = &global.init {
+                collect_init_symbol_refs(init, &fn_names, &mut named, &mut work);
+            }
+        }
+        let by_name: HashMap<&str, &crate::inline::Fn> = lowered.iter().map(|f| (f.name.as_str(), f)).collect();
+        while let Some(n) = work.pop() {
+            let Some(f) = by_name.get(n.as_str()) else { continue };
+            for op in &f.ir.ops {
+                let r = match op {
+                    crate::ir::IrOp::Call(_, m, _) | crate::ir::IrOp::LoadGlobal(_, m) => Some(m),
+                    crate::ir::IrOp::CallStruct { name, .. } => Some(name),
+                    _ => None,
+                };
+                if let Some(m) = r {
+                    if fn_names.contains(m) && named.insert(m.clone()) {
+                        work.push(m.clone());
+                    }
+                }
+            }
+        }
+        named
+    };
+    let lowered: HashMap<String, lower::LowerResult> = lowered.into_iter().map(|f| (f.name, f.ir)).collect();
+    for func in &unit.functions {
+        let Some(lowered_fn) = lowered.get(&func.name) else { continue };
+        if func.is_static && !named.contains(&func.name) {
+            all_static_locals.extend(lowered_fn.static_locals.iter().cloned());
+            continue;
+        }
         let mut func_global_types = global_types.clone();
         for sl in &all_static_locals {
             func_global_types.insert(sl.symbol.clone(), sl.ty.clone());
         }
-        let fr = match emit_function_instrs(func, &func_global_types, &unit_ctx) {
+        let fr = match emit_function_instrs(func, lowered_fn, &func_global_types, &unit_ctx) {
             Ok(fr) => fr,
             Err(e) => {
                 eprintln!("selcc: {}: {e}", func.name);
@@ -4574,17 +4662,9 @@ struct FnEmitResult {
 /// per-function threading does not accumulate a new parameter each
 /// time the compiler learns a new TU-level fact.
 struct UnitCtx<'a> {
-    struct_defs: &'a [(String, Vec<(String, crate::types::Type)>)],
-    struct_packs: &'a [(String, u8)],
-    enum_constants: &'a [(String, i64)],
-    typedefs: &'a [(String, crate::types::Type)],
-    known_functions: &'a HashSet<String>,
     variadic_callees: &'a HashSet<String>,
     variadic_named_counts: &'a HashMap<String, usize>,
     complex_arg_callees: &'a HashMap<String, usize>,
-    function_return_types: &'a HashMap<String, crate::types::Type>,
-    function_param_types: &'a HashMap<String, Vec<crate::types::Type>>,
-    asm_specs: &'a [crate::ast::AsmSpec],
 }
 
 /// Run the per-function pipeline and return the final machine-instruction
@@ -4592,7 +4672,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 26] = [
+const IR_PASS_NAMES: [&str; 27] = [
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
     "constant_fold",
@@ -4613,6 +4693,7 @@ const IR_PASS_NAMES: [&str; 26] = [
     "pair_lanes",
     "pipeline",
     "promote_frame_slots",
+    "known_branches",
     "propagate_copies",
     "remove_dead",
     "remove_unreferenced_labels",
@@ -4638,12 +4719,13 @@ fn graph_allocator_for(name: &str) -> bool {
 
 fn emit_function_instrs(
     func: &Function,
+    lowered: &lower::LowerResult,
     global_types: &HashMap<String, crate::types::Type>,
     unit: &UnitCtx<'_>,
 ) -> Result<FnEmitResult> {
     let once = |steer: bool| {
-        crate::gra::with_steering(steer, || match emit_function_with(func, global_types, unit, true) {
-            Err(Error::SimdRetry) => emit_function_with(func, global_types, unit, false),
+        crate::gra::with_steering(steer, || match emit_function_with(func, lowered, global_types, unit, true) {
+            Err(Error::SimdRetry) => emit_function_with(func, lowered, global_types, unit, false),
             other => other,
         })
     };
@@ -4681,25 +4763,12 @@ fn estimate_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> f64
 /// `emit_function_instrs`, with SIMD regions allowed or not.
 fn emit_function_with(
     func: &Function,
+    lowered: &lower::LowerResult,
     global_types: &HashMap<String, crate::types::Type>,
     unit: &UnitCtx<'_>,
     simd: bool,
 ) -> Result<FnEmitResult> {
-    let lower_unit = lower::LowerUnitCtx {
-        known_functions: unit.known_functions,
-        function_return_types: unit.function_return_types,
-        function_param_types: unit.function_param_types,
-        struct_packs: unit.struct_packs,
-        asm_specs: unit.asm_specs,
-    };
-    let lower_result = lower::lower_function_with_known(
-        func,
-        global_types,
-        unit.struct_defs,
-        unit.enum_constants,
-        unit.typedefs,
-        &lower_unit,
-    )?;
+    let lower_result = lowered.clone();
     let strings = lower_result.strings;
     let wide_strings = lower_result.wide_strings;
     let static_locals = lower_result.static_locals;
@@ -4751,6 +4820,9 @@ fn emit_function_with(
     );
     ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
     ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+    if run("known_branches") {
+        ir = crate::inline::known_branches(ir);
+    }
     if !func.is_variadic {
         ir = ir_pass!(ir, "forward_stack_loads", ir_opt::forward_stack_loads);
         ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
@@ -4771,6 +4843,9 @@ fn emit_function_with(
         ir = ir_pass!(ir, "canonicalize_frame_indirect_accesses", ir_opt::canonicalize_frame_indirect_accesses);
         ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+        if run("known_branches") {
+            ir = crate::inline::known_branches(ir);
+        }
         // Each CSE leaves `Copy`s behind, and the next one keys on register
         // numbers, so the copies have to be folded away before the following
         // pass can see two computations as the same.  A byte gather nests
@@ -4875,6 +4950,8 @@ fn emit_function_with(
     // SELCC_NO=known_bits: masks of bits known zero stay.
     let ir = if graph && !off("known_bits") { crate::loops::drop_known_masks(&ir) } else { ir };
     let ir = dead(ir);
+    // The loop passes' zero-trip guards on counts now known.
+    let ir = if run("known_branches") { crate::inline::known_branches(ir) } else { ir };
     let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
     let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
     // Loads every path already made, reused before the loop passes see
@@ -10376,15 +10453,7 @@ mod tests {
         let asm = compile(
             "
             struct big5 { int a; int b; int c; int d; int e; };
-            static struct big5 make_big5(int base) {
-                struct big5 r;
-                r.a = base;
-                r.b = base + 1;
-                r.c = base + 2;
-                r.d = base + 3;
-                r.e = base + 4;
-                return r;
-            }
+            struct big5 make_big5(int base);
             int f(void) {
                 struct big5 s = make_big5(10);
                 return s.a + s.e;

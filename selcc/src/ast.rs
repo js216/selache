@@ -229,6 +229,8 @@ pub struct Function {
     pub body: Vec<Stmt>,
     pub is_static: bool,
     pub is_weak: bool,
+    /// Declared `__attribute__((noinline))`: never inlined.
+    pub is_noinline: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
