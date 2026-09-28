@@ -1077,10 +1077,10 @@ const MEM_L1_BLOCK1_BYTES: usize = 0x2_c000;
 
 /// What libsel itself puts in `mem_l1_block1`: the printf engine
 /// (libsel/src/stdio format.c, printf.c and vsnprintf.c, pinned to
-/// `seg_l1_block1_swco`), 25198 bytes of code as built on 2026-09-27, with
+/// `seg_l1_block1_swco`), 35432 bytes of code as built on 2026-09-28, with
 /// room for its alignment.  A module cannot see it, and without it a
 /// program whose own code or data fills block 1 overflowed at link.
-const LIBSEL_BLOCK1_BYTES: usize = 26 * 1024;
+const LIBSEL_BLOCK1_BYTES: usize = 36 * 1024;
 
 /// Code's share of `mem_l1_block1`, leaving libsel's share,
 /// `BLOCK1_DATA_MARGIN` and room for the data that segment also carries.
