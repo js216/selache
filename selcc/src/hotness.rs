@@ -43,21 +43,7 @@ pub fn data_hotness(
         .collect();
     let defined: HashSet<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
 
-    let mut per_fn: Vec<Counts> = Vec::with_capacity(unit.functions.len());
-    for func in &unit.functions {
-        let mut t = Tally {
-            func: &func.name,
-            globals: &globals,
-            defined: &defined,
-            scopes: vec![func.params.iter().map(|(n, _)| (n.clone(), None)).collect()],
-            freq: 1.0,
-            accesses: HashMap::new(),
-            calls: HashMap::new(),
-            addr_taken: HashSet::new(),
-        };
-        t.stmts(&func.body);
-        per_fn.push(t.finish());
-    }
+    let per_fn = tally_all(unit, &globals, &defined, &HashMap::new());
 
     let weights = function_weights(&unit.functions, &per_fn);
 
@@ -79,6 +65,112 @@ pub fn data_hotness(
     hot
 }
 
+
+fn tally_all(
+    unit: &TranslationUnit,
+    globals: &HashSet<&str>,
+    defined: &HashSet<&str>,
+    shapes: &HashMap<String, Shape>,
+) -> Vec<Counts> {
+    let mut per_fn: Vec<Counts> = Vec::with_capacity(unit.functions.len());
+    for func in &unit.functions {
+        let mut t = Tally {
+            func: &func.name,
+            globals,
+            defined,
+            scopes: vec![func.params.iter().map(|(n, _)| (n.clone(), None)).collect()],
+            freq: 1.0,
+            accesses: HashMap::new(),
+            calls: HashMap::new(),
+            addr_taken: HashSet::new(),
+            work: 0.0,
+            shapes,
+            escapes: HashMap::new(),
+        };
+        t.stmts(&func.body);
+        per_fn.push(t.finish());
+    }
+
+    per_fn
+}
+
+/// An object's size in words and its array dimensions, outermost first:
+/// what an address taken of it, or of a row of it, may be used to read.
+pub struct Shape {
+    pub words: f64,
+    pub dims: Vec<usize>,
+}
+
+/// What one unit knows of how its code runs, for the link to place it:
+/// per function, the statements a run takes, the calls it makes and the
+/// data it reads, each per run; and which functions have their address
+/// taken, so run by callers no call graph shows.
+pub struct Facts {
+    pub funcs: Vec<FnFacts>,
+    pub addr_taken: HashSet<String>,
+}
+
+pub struct FnFacts {
+    pub name: String,
+    pub is_static: bool,
+    pub work: f64,
+    pub calls: Vec<(String, f64)>,
+    pub uses: Vec<(String, f64)>,
+}
+
+/// The per-run facts of every function in the unit.  `machine_refs` adds,
+/// once a run, the objects only the generated code names.
+pub fn facts(
+    unit: &TranslationUnit,
+    machine_refs: &[(String, Vec<String>)],
+    shapes: &HashMap<String, Shape>,
+) -> Facts {
+    let globals: HashSet<&str> = unit.globals.iter().map(|g| g.name.as_str()).collect();
+    let defined: HashSet<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
+    let per_fn = tally_all(unit, &globals, &defined, shapes);
+    let mut addr_taken = HashSet::new();
+    let mut funcs = Vec::with_capacity(per_fn.len());
+    for (func, c) in unit.functions.iter().zip(per_fn) {
+        addr_taken.extend(c.addr_taken.iter().cloned());
+        let mut uses: HashMap<String, f64> = c.accesses;
+        for (sym, n) in c.escapes {
+            add(&mut uses, &sym, n);
+        }
+        if let Some((_, syms)) = machine_refs.iter().find(|(f, _)| f == &func.name) {
+            for sym in syms {
+                if !sym.starts_with(".L") && !globals.contains(sym.as_str()) && !is_static_local_of(sym, &func.name) {
+                    add(&mut uses, sym, 1.0);
+                }
+            }
+        }
+        let mut calls: Vec<(String, f64)> = c.calls.into_iter().collect();
+        calls.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut uses: Vec<(String, f64)> = uses.into_iter().collect();
+        uses.sort_by(|a, b| a.0.cmp(&b.0));
+        funcs.push(FnFacts { name: func.name.clone(), is_static: func.is_static, work: c.work, calls, uses });
+    }
+    // Initialisers of globals take function addresses too.
+    for g in &unit.globals {
+        if let Some(init) = &g.init {
+            collect_fn_names(init, &defined, &mut addr_taken);
+        }
+    }
+    Facts { funcs, addr_taken }
+}
+
+fn collect_fn_names(e: &Expr, defined: &HashSet<&str>, out: &mut HashSet<String>) {
+    match e {
+        Expr::Ident(n) if defined.contains(n.as_str()) => {
+            out.insert(n.clone());
+        }
+        Expr::AddrOf(x) | Expr::Cast(_, x) => collect_fn_names(x, defined, out),
+        Expr::InitList(xs) => xs.iter().for_each(|x| collect_fn_names(x, defined, out)),
+        Expr::DesignatedInit { value, .. } => collect_fn_names(value, defined, out),
+        Expr::ArrayDesignator { value, .. } => collect_fn_names(value, defined, out),
+        _ => {}
+    }
+}
+
 fn add(hot: &mut HashMap<String, f64>, sym: &str, n: f64) {
     let e = hot.entry(sym.to_string()).or_insert(0.0);
     *e = (*e + n).min(WEIGHT_CAP);
@@ -93,8 +185,12 @@ fn is_static_local_of(sym: &str, func: &str) -> bool {
 
 struct Counts {
     accesses: HashMap<String, f64>,
+    /// Reads assumed through addresses that leave the function.
+    escapes: HashMap<String, f64>,
     calls: HashMap<String, f64>,
     addr_taken: HashSet<String>,
+    /// Statements run per run of the function.
+    work: f64,
 }
 
 fn function_weights(funcs: &[Function], per_fn: &[Counts]) -> HashMap<String, f64> {
@@ -150,14 +246,19 @@ struct Tally<'a> {
     accesses: HashMap<String, f64>,
     calls: HashMap<String, f64>,
     addr_taken: HashSet<String>,
+    work: f64,
+    shapes: &'a HashMap<String, Shape>,
+    escapes: HashMap<String, f64>,
 }
 
 impl Tally<'_> {
     fn finish(self) -> Counts {
         Counts {
             accesses: self.accesses,
+            escapes: self.escapes,
             calls: self.calls,
             addr_taken: self.addr_taken,
+            work: self.work,
         }
     }
 
@@ -188,6 +289,7 @@ impl Tally<'_> {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        self.work = (self.work + self.freq).min(WEIGHT_CAP);
         match s {
             Stmt::Return(e) => {
                 if let Some(e) = e {
@@ -278,6 +380,64 @@ impl Tally<'_> {
         }
     }
 
+    /// The data symbol a name refers to here, if it is a global or a
+    /// static local.
+    fn object_sym(&self, name: &str) -> Option<String> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(slot) = scope.get(name) {
+                return slot.clone();
+            }
+        }
+        self.globals.contains(name).then(|| name.to_string())
+    }
+
+    /// An address of `sym`, or of a part of it `depth` subscripts in,
+    /// that leaves the expression: what it points at is taken to be read
+    /// once each time, as no analysis here follows it through casts,
+    /// structs and DMA descriptors.  An upper bound: such an object is
+    /// never ranked below what it is used for.
+    fn escape(&mut self, sym: &str, depth: usize) {
+        let Some(shape) = self.shapes.get(sym) else { return };
+        let mut words = shape.words;
+        for d in shape.dims.iter().take(depth) {
+            words /= (*d).max(1) as f64;
+        }
+        let f = self.freq;
+        add(&mut self.escapes, sym, f * words.max(1.0));
+    }
+
+    /// `a[i][j]`: the named object at the base, the subscripts, outermost
+    /// first.
+    fn index_chain<'e>(e: &'e Expr, subs: &mut Vec<&'e Expr>) -> Option<&'e str> {
+        match e {
+            Expr::Index(a, b) => {
+                let base = Self::index_chain(a, subs);
+                subs.push(b);
+                base
+            }
+            Expr::Ident(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// An indexed or bare array: read through, and if fewer subscripts
+    /// than dimensions, a row of it escapes.
+    fn indexed(&mut self, e: &Expr, addr: bool) -> bool {
+        let mut subs = Vec::new();
+        let Some(base) = Self::index_chain(e, &mut subs) else { return false };
+        self.ident(base);
+        if let Some(sym) = self.object_sym(base) {
+            let rank = self.shapes.get(&sym).map_or(0, |s| s.dims.len());
+            if addr || subs.len() < rank {
+                self.escape(&sym, subs.len());
+            }
+        }
+        for sub in subs {
+            self.expr(sub);
+        }
+        true
+    }
+
     fn ident(&mut self, name: &str) {
         for scope in self.scopes.iter().rev() {
             if let Some(slot) = scope.get(name) {
@@ -304,7 +464,15 @@ impl Tally<'_> {
             | Expr::StringLit(_)
             | Expr::WideStringLit(_)
             | Expr::CharLit(_) => {}
-            Expr::Ident(n) => self.ident(n),
+            Expr::Ident(_) | Expr::Index(..) => {
+                if !self.indexed(e, false) {
+                    if let Expr::Index(a, b) = e {
+                        self.expr(a);
+                        self.expr(b);
+                    }
+                }
+            }
+            Expr::AddrOf(x) if self.indexed(x, true) => {}
             Expr::Sizeof(_) => {}
             Expr::Call { name, args } => {
                 let f = self.freq;
@@ -341,7 +509,7 @@ impl Tally<'_> {
                 self.expr(target);
                 self.expr(value);
             }
-            Expr::Index(a, b) | Expr::Comma(a, b) => {
+            Expr::Comma(a, b) => {
                 self.expr(a);
                 self.expr(b);
             }

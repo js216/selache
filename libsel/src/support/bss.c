@@ -11,16 +11,32 @@
 
 extern char ldf_l2_bss_space[];
 extern char ldf_l2_bss_length[];
+extern char ldf_zero_b1_space[];
+extern char ldf_zero_b1_length[];
+extern char ldf_zero_b2_space[];
+extern char ldf_zero_b2_length[];
+extern char ldf_zero_b3_space[];
+extern char ldf_zero_b3_length[];
+extern char ldf_zero_l2_space[];
+extern char ldf_zero_l2_length[];
 
 void __sel_zero_bss(void);
 
-void __sel_zero_bss(void)
+static void zero(char *p, unsigned long n)
 {
-   char *p = ldf_l2_bss_space;
-   unsigned long n = (unsigned long)ldf_l2_bss_length;
-
    while (n-- != 0UL)
       *p++ = 0;
+}
+
+/* The link's zero-filled regions: the L2 bss, and those it placed objects
+   in by heat (link.ldf's *_auto_zero). */
+void __sel_zero_bss(void)
+{
+   zero(ldf_l2_bss_space, (unsigned long)ldf_l2_bss_length);
+   zero(ldf_zero_b1_space, (unsigned long)ldf_zero_b1_length);
+   zero(ldf_zero_b2_space, (unsigned long)ldf_zero_b2_length);
+   zero(ldf_zero_b3_space, (unsigned long)ldf_zero_b3_length);
+   zero(ldf_zero_l2_space, (unsigned long)ldf_zero_l2_length);
 }
 
 /* end file bss.c */

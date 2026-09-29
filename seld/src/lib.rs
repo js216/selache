@@ -12,6 +12,7 @@ pub mod ldf_parse;
 pub mod ldf_preproc;
 pub mod libs;
 pub mod output;
+pub mod place;
 pub mod relocate;
 pub mod resolve;
 pub mod script_eval;
@@ -326,7 +327,9 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     if opts.verbose {
         eprintln!("Performing section layout...");
     }
-    let mut link_layout = layout::layout(&ldf, &objects, &variables, entry_name, &live_sections)?;
+    let density = place::densities(&objects);
+    let mut link_layout =
+        layout::layout_by_heat(&ldf, &objects, &variables, entry_name, &live_sections, &density)?;
 
     if opts.verbose {
         eprintln!(
@@ -380,7 +383,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     let map_file = opts
         .map_file
         .as_ref()
-        .map(|_| generate_map(&ldf, &link_layout, &symtab, &usage));
+        .map(|_| generate_map(&ldf, &link_layout, &symtab, &usage, &objects));
 
     Ok(LinkOutput {
         image,
@@ -484,6 +487,7 @@ fn generate_map(
     link_layout: &layout::Layout,
     symtab: &resolve::SymbolTable,
     usage: &str,
+    objects: &[resolve::InputObject],
 ) -> String {
     let mut out = String::new();
     out.push_str("Linker Map File\n");
@@ -506,9 +510,13 @@ fn generate_map(
 
     out.push_str("\nPlaced Sections:\n");
     for ps in &link_layout.placed {
+        // Which input it was: needed to see where each object landed once
+        // placement is by heat rather than by name.
+        let obj = &objects[ps.object_idx];
+        let base = std::path::Path::new(&obj.path).file_name().and_then(|f| f.to_str()).unwrap_or(&obj.path);
         out.push_str(&format!(
-            "  {:<24} 0x{:08x}  size=0x{:x}  -> {}\n",
-            ps.output_name, ps.address, ps.size, ps.target_memory
+            "  {:<24} 0x{:08x}  size=0x{:x}  -> {}  {} {}\n",
+            ps.output_name, ps.address, ps.size, ps.target_memory, obj.section_names[ps.input_section_idx], base
         ));
     }
 

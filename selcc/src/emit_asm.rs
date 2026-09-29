@@ -79,6 +79,19 @@ pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> 
     emit_module_sections(unit, _char_size, &std::collections::HashMap::new())
 }
 
+struct CompiledFunction {
+    name: String,
+    instrs: Vec<MachInstr>,
+    // One position may carry multiple labels — e.g. when the
+    // end-of-if label and the start-of-next-loop label land on
+    // the same instruction. Using a single `String` here silently
+    // dropped all but one, leaving branches to the dropped label
+    // referencing an undefined symbol.
+    label_insertions: HashMap<usize, Vec<String>>,
+    is_static: bool,
+    is_weak: bool,
+}
+
 /// The same, with the sections `#pragma section` asked for.  A name given
 /// there wins over the size-based choice below, which is the point: a buffer
 /// a DMA engine has to reach cannot be left to land wherever it fits.
@@ -88,6 +101,9 @@ pub fn emit_module_sections(
     pragma_sections: &std::collections::HashMap<String, String>,
 ) -> Result<AsmModule> {
     let mut out = String::new();
+    // SELCC_NO=auto_place: this unit's own budgets place what the source
+    // did not.
+    let auto_place = !crate::switches::off("auto_place");
     let unit_tctx = UnitTypeCtx {
         struct_defs: &unit.struct_defs,
         struct_packs: &unit.struct_packs,
@@ -188,18 +204,6 @@ pub fn emit_module_sections(
     let mut all_strings: Vec<String> = Vec::new();
     let mut all_wide_strings: Vec<Vec<u32>> = Vec::new();
 
-    struct CompiledFunction {
-        name: String,
-        instrs: Vec<MachInstr>,
-        // One position may carry multiple labels — e.g. when the
-        // end-of-if label and the start-of-next-loop label land on
-        // the same instruction. Using a single `String` here silently
-        // dropped all but one, leaving branches to the dropped label
-        // referencing an undefined symbol.
-        label_insertions: HashMap<usize, Vec<String>>,
-        is_static: bool,
-        is_weak: bool,
-    }
     let mut compiled: Vec<CompiledFunction> = Vec::new();
     let mut skipped_functions: Vec<String> = Vec::new();
     // A global whose initializer cannot be built falls back to zero below so
@@ -516,6 +520,27 @@ pub fn emit_module_sections(
         let mut current_code_section: Option<&'static str> = None;
         for cf in &compiled {
             let sw_bytes = estimated_sw_bytes(&cf.instrs, &cf.label_insertions);
+            // A body the source placed nowhere goes in a section of its
+            // own, and the link, which alone sees every unit's code and how
+            // often each part runs, gives it a block (seld's auto
+            // placement).  SELCC_NO=auto_place: this unit's budgets decide.
+            if auto_place
+                && !pragma_sections.contains_key(&cf.name)
+                && is_spillable(&cf.name)
+                && split_runtime_code_section(&cf.name).is_none()
+            {
+                let sym = with_abi_suffix(&cf.name);
+                let _ = writeln!(out, ".SECTION/SW {AUTO_CODE}{sym};");
+                current_code_section = None;
+                if cf.is_weak {
+                    let _ = writeln!(out, ".WEAK {sym};");
+                } else if !cf.is_static {
+                    let _ = writeln!(out, ".GLOBAL {sym};");
+                }
+                let _ = writeln!(out, "{sym}:");
+                emit_body(&mut out, cf)?;
+                continue;
+            }
             // A section the source asked for wins over the budgets.
             if let Some(want) = pragma_sections.get(&cf.name) {
                 let Some(section) = CODE_SECTIONS.iter().find(|s| **s == want.as_str()) else {
@@ -594,30 +619,7 @@ pub fn emit_module_sections(
                 let _ = writeln!(out, ".GLOBAL {sym};");
             }
             let _ = writeln!(out, "{body_sym}:");
-            for (body_idx, mi) in cf.instrs.iter().enumerate() {
-                if let Some(lbls) = cf.label_insertions.get(&body_idx) {
-                    for lbl in lbls {
-                        let _ = writeln!(out, "{lbl}:");
-                    }
-                }
-                let line = emit_instr_line(mi)
-                    .map_err(|e| Error::NotImplemented(format!("encode: {e}")))?;
-                let _ = writeln!(out, "    {line};");
-            }
-            // Emit any trailing labels whose position sits at
-            // `instrs.len()`. Arises when a basic-block label is
-            // the last IR op in a function — e.g. `break_label`
-            // from `lower_for` on `for(;;){}`. Follow with a NOP
-            // so the label resolves to a real address; the branch
-            // that targets it is dead in these cases, but leaving
-            // the symbol unresolved sent the core to address 0.
-            let tail_idx = cf.instrs.len();
-            if let Some(lbls) = cf.label_insertions.get(&tail_idx) {
-                for lbl in lbls {
-                    let _ = writeln!(out, "{lbl}:");
-                }
-                let _ = writeln!(out, "    NOP;");
-            }
+            emit_body(&mut out, cf)?;
         }
         out.push_str(".ENDSEG;\n\n");
     }
@@ -879,6 +881,19 @@ pub fn emit_module_sections(
     {
         section.clone_into(&mut sections[i]);
     }
+    // Under auto placement each object the source placed nowhere gets a
+    // section of its own for the link to place: initialised data and
+    // literals as loaded data, the zero-filled as a region startup clears.
+    if auto_place {
+        for &i in &free {
+            let prefix = if (data_entries.len()..data_entries.len() + bss_entries.len()).contains(&i) {
+                AUTO_ZERO
+            } else {
+                AUTO_DATA
+            };
+            sections[i] = format!("{prefix}{}", with_abi_suffix(placed[i].0));
+        }
+    }
     let mut bss_sections: Vec<String> = sections.split_off(data_entries.len());
     let literal_sections: Vec<String> = bss_sections.split_off(bss_entries.len());
     let data_sections: Vec<String> = sections;
@@ -955,10 +970,15 @@ pub fn emit_module_sections(
     // An uninitialised global that spills out of L1 belongs in the region
     // the runtime clears, not the one the boot image carries: every byte of
     // it is zero, and sending those over the boot link is time spent on
-    // nothing.  L1 is left alone -- it is small, and nothing clears it.
-    for section in &mut bss_sections {
+    // nothing.  One kept in L1 carries its zeros, as nothing clears L1, but
+    // in a section of its own: the link, which alone sees every unit's
+    // share of the block, sends what does not fit to the cleared region
+    // rather than to L2 as loaded data.
+    for ((name, _, _), section) in bss_entries.iter().zip(&mut bss_sections) {
         if section == "seg_l2" {
             "seg_l2_bss".clone_into(section);
+        } else if section == "seg_dmda" && !pragma_sections.contains_key(name) {
+            "seg_dmda_bss".clone_into(section);
         }
     }
 
@@ -1020,10 +1040,10 @@ pub fn emit_module_sections(
     //
     if !literals.is_empty() {
         let sections = &literal_sections;
-        for section in ["seg_dmda", "seg_l2"] {
-            if !sections.iter().any(|s| *s == section) {
-                continue;
-            }
+        let mut used: Vec<&String> = sections.iter().collect();
+        used.sort();
+        used.dedup();
+        for section in used {
             let _ = writeln!(out, ".SECTION/DOUBLE32 {section};");
             // C99 6.4.5: string literals have static storage duration, but no
             // external linkage — they are anonymous and private to the
@@ -1032,13 +1052,33 @@ pub fn emit_module_sections(
             // two object files each contain a `.str0.`. Internal references
             // within the same .s file resolve fine without `.GLOBAL`.
             for ((name, words), assigned) in literals.iter().zip(sections.iter()) {
-                if *assigned != section {
+                if assigned != section {
                     continue;
                 }
                 emit_var_bytes(&mut out, name, words, &[], &[]);
             }
             out.push_str(".ENDSEG;\n");
         }
+    }
+
+    if auto_place {
+        let mut shapes: HashMap<String, crate::hotness::Shape> = HashMap::new();
+        let objects = unit
+            .globals
+            .iter()
+            .map(|g| (g.name.clone(), &g.ty))
+            .chain(all_static_locals.iter().map(|sl| (sl.symbol.clone(), &sl.ty)));
+        for (name, ty) in objects {
+            let mut dims = Vec::new();
+            let mut t = ty;
+            while let crate::types::Type::Array(elem, n) = t {
+                dims.push(n.unwrap_or(1));
+                t = elem;
+            }
+            let words = f64::from(crate::types::size_bytes_ctx(ty, &unit_tctx)) / 4.0;
+            shapes.insert(name, crate::hotness::Shape { words, dims });
+        }
+        emit_place_facts(&mut out, unit, &machine_refs, &shapes);
     }
 
     // Refuse to emit a module that is missing a function: a stub in its
@@ -1192,6 +1232,80 @@ fn split_runtime_code_section(name: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// The instructions of one compiled function, with its labels.
+fn emit_body(out: &mut String, cf: &CompiledFunction) -> Result<()> {
+    for (body_idx, mi) in cf.instrs.iter().enumerate() {
+        if let Some(lbls) = cf.label_insertions.get(&body_idx) {
+            for lbl in lbls {
+                let _ = writeln!(out, "{lbl}:");
+            }
+        }
+        let line = emit_instr_line(mi).map_err(|e| Error::NotImplemented(format!("encode: {e}")))?;
+        let _ = writeln!(out, "    {line};");
+    }
+    // Emit any trailing labels whose position sits at
+    // `instrs.len()`. Arises when a basic-block label is
+    // the last IR op in a function — e.g. `break_label`
+    // from `lower_for` on `for(;;){}`. Follow with a NOP
+    // so the label resolves to a real address; the branch
+    // that targets it is dead in these cases, but leaving
+    // the symbol unresolved sent the core to address 0.
+    let tail_idx = cf.instrs.len();
+    if let Some(lbls) = cf.label_insertions.get(&tail_idx) {
+        for lbl in lbls {
+            let _ = writeln!(out, "{lbl}:");
+        }
+        let _ = writeln!(out, "    NOP;");
+    }
+    Ok(())
+}
+
+/// What this unit knows of how often its code runs, for seld to place the
+/// auto sections by: a text record per line in a section the link reads
+/// and does not load.  `fn SYM WORK STATIC ADDR` gives a function's
+/// statements per run and whether its address is taken; `call CALLER
+/// CALLEE N` and `use FN SYM N`, the calls and data reads per run.
+fn emit_place_facts(
+    out: &mut String,
+    unit: &TranslationUnit,
+    machine_refs: &[(String, Vec<String>)],
+    shapes: &HashMap<String, crate::hotness::Shape>,
+) {
+    let facts = crate::hotness::facts(unit, machine_refs, shapes);
+    let mut text = String::new();
+    for f in &facts.funcs {
+        let sym = with_abi_suffix(&f.name);
+        let _ = writeln!(
+            text,
+            "fn {sym} {} {} {}",
+            f.work,
+            u8::from(f.is_static),
+            u8::from(facts.addr_taken.contains(&f.name))
+        );
+        for (callee, n) in &f.calls {
+            let _ = writeln!(text, "call {sym} {} {n}", with_abi_suffix(callee));
+        }
+        for (data, n) in &f.uses {
+            let _ = writeln!(text, "use {sym} {} {n}", with_abi_suffix(data));
+        }
+    }
+    let mut bytes = text.into_bytes();
+    bytes.push(0);
+    let words: Vec<InitWord> = pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect();
+    let _ = writeln!(out, ".SECTION/DOUBLE32 {PLACE_FACTS};");
+    emit_var_bytes(out, ".sel_place_text.", &words, &[], &[]);
+    out.push_str(".ENDSEG;\n");
+}
+
+/// The section `emit_place_facts` writes; seld's name for it too.
+const PLACE_FACTS: &str = ".sel_place";
+
+/// Section-name prefixes of what seld places: each object or function in a
+/// section of its own, named for its symbol.
+const AUTO_CODE: &str = "seg_auto_swco.";
+const AUTO_DATA: &str = "seg_auto_data.";
+const AUTO_ZERO: &str = "seg_auto_zero.";
 
 fn l2_body_symbol(name: &str) -> String {
     format!(".L_sel_l2_{name}")
@@ -8294,6 +8408,7 @@ mod tests {
             "seg_l1_block1_swco",
             "seg_swco",
             "seg_pmco",
+            "seg_auto_swco.*",
         ]
         .into_iter()
         .find_map(|section| code_section_bytes(&doj, &hdr, section))
@@ -8318,17 +8433,20 @@ mod tests {
         let strtab_start = strtab_shdr.sh_offset as usize;
         let strtab_end = strtab_start + strtab_shdr.sh_size as usize;
         let strtab = &data[strtab_start..strtab_end];
+        // `seg_auto_swco.*`: every such section, one after another.
+        let matches = |name: &str| target.strip_suffix('*').map_or(name == target, |p| name.starts_with(p));
+        let mut found: Option<Vec<u8>> = None;
         for i in 0..shnum {
             let off = shoff + i * shentsize;
             let shdr = selelf::elf::parse_section_header(&data[off..], hdr.ei_data);
             let name = selelf::elf::read_string_at(strtab, shdr.sh_name);
-            if name == target {
+            if matches(&name) {
                 let start = shdr.sh_offset as usize;
                 let end = start + shdr.sh_size as usize;
-                return Some(data[start..end].to_vec());
+                found.get_or_insert_with(Vec::new).extend_from_slice(&data[start..end]);
             }
         }
-        None
+        found
     }
 
     // ----------------------------------------------------------------
@@ -10179,7 +10297,7 @@ mod tests {
 
     #[test]
     fn data_section_has_var() {
-        let m = compile("int x = 10;\nint f() { return x; }");
+        let m = crate::switches::with_off("auto_place", || compile("int x = 10;\nint f() { return x; }"));
         assert!(m.text.contains(".SECTION/DOUBLE32 seg_dmda;"));
         assert!(m.text.contains(".VAR x. = 0x0000000A;"));
     }
@@ -10188,19 +10306,32 @@ mod tests {
     fn static_tables_prefer_l1_until_it_is_full() {
         // A 256-word table looked up at random -- a CRC table -- cost 24
         // cycles a read from L2; in L1 it is one.
-        for src in [
-            "static unsigned t[256] = {1};\nunsigned f(int i) { return t[i & 255]; }",
-            "static int *p[70];\nint f(int i) { return *p[i]; }",
+        // An uninitialised one is in L1 too, in the section of its own the
+        // link can send to the cleared region if the block runs out.
+        for (src, section) in [
+            ("static unsigned t[256] = {1};\nunsigned f(int i) { return t[i & 255]; }", "seg_dmda"),
+            ("static int *p[70];\nint f(int i) { return *p[i]; }", "seg_dmda_bss"),
         ] {
-            let m = compile(src);
-            assert!(m.text.contains(".SECTION/DOUBLE32 seg_dmda;"), "{src}:\n{}", m.text);
-            assert!(!m.text.contains(".SECTION/DOUBLE32 seg_l2;"), "{src}:\n{}", m.text);
+            let m = crate::switches::with_off("auto_place", || compile(src));
+            assert!(m.text.contains(&format!(".SECTION/DOUBLE32 {section};")), "{src}:\n{}", m.text);
+            assert!(!m.text.contains(".SECTION/DOUBLE32 seg_l2"), "{src}:\n{}", m.text);
         }
         // One that cannot fit in the block still goes to L2.
-        let m = compile("static int huge[60000] = {1};\nint f(int i) { return huge[i]; }");
+        let m = crate::switches::with_off("auto_place", || compile("static int huge[60000] = {1};\nint f(int i) { return huge[i]; }"));
         let l2 = m.text.find(".SECTION/DOUBLE32 seg_l2;").expect("missing L2 data section");
         let huge = m.text.find(".VAR huge. = 0x00000001;").expect("missing huge");
         assert!(l2 < huge, "{}", m.text);
+    }
+
+    /// With auto placement each function and object gets a section of its
+    /// own, named for it, and the unit records its facts for the link.
+    #[test]
+    fn auto_placement_gives_each_its_own_section() {
+        let m = compile("int x = 10;\nstatic int z[8];\nint f() { return x + z[x & 7]; }");
+        for section in ["seg_auto_swco.f.", "seg_auto_data.x.", "seg_auto_zero.z."] {
+            assert!(m.text.contains(&format!(".SECTION/SW {section};")) || m.text.contains(&format!(".SECTION/DOUBLE32 {section};")), "{section}:\n{}", m.text);
+        }
+        assert!(m.text.contains(".SECTION/DOUBLE32 .sel_place;"), "{}", m.text);
     }
 
     #[test]
@@ -10999,10 +11130,11 @@ mod tests {
 
     #[test]
     fn rt_static_local_emits_data() {
-        // A static local becomes a global-like data symbol in seg_dmda.
+        // A static local becomes a global-like data symbol, in a data
+        // section of its own for the link to place.
         let m = compile("int counter() { static int n = 0; n++; return n; }");
         assert!(
-            m.text.contains(".SECTION/DOUBLE32 seg_dmda;"),
+            m.text.contains(".SECTION/DOUBLE32 seg_auto_data._counter_n.;"),
             "expected data section, got:\n{}",
             m.text
         );

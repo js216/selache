@@ -9,6 +9,7 @@ use selelf::elf::{SHT_NOBITS, SHT_PROGBITS};
 use crate::error::{Error, Result};
 use crate::gc::LiveSections;
 use crate::ldf_ast::{Ldf, MemorySegment, OutputSection, SectionQualifier};
+use crate::place::Density;
 use crate::resolve::InputObject;
 
 const L2_BW_START: u32 = 0x2000_0000;
@@ -149,12 +150,32 @@ pub(crate) fn byte_stride_for_width(width: u32) -> u32 {
 /// both the placement loop and the orphan sweep: a dead section is
 /// not an error, it is simply not emitted. A live section that no
 /// LDF rule claims is still the `OrphanSection` error path.
+/// Whether an LDF input-section name matches a section: exactly, or by
+/// prefix when it ends in `*` (`seg_auto_swco.*`).
+pub fn section_matches(pattern: &str, name: &str) -> bool {
+    pattern.strip_suffix('*').map_or(pattern == name, |p| name.starts_with(p))
+}
+
 pub fn layout(
     ldf: &Ldf,
     objects: &[InputObject],
     variables: &HashMap<String, Vec<String>>,
     entry_name: Option<&str>,
     live_sections: &LiveSections,
+) -> Result<Layout> {
+    layout_by_heat(ldf, objects, variables, entry_name, live_sections, &Density::new())
+}
+
+/// The layout, with the sections a wildcard rule matches placed in order
+/// of `density` (heat per byte, `place.rs`), so the fast blocks go to what
+/// is used most.
+pub fn layout_by_heat(
+    ldf: &Ldf,
+    objects: &[InputObject],
+    variables: &HashMap<String, Vec<String>>,
+    entry_name: Option<&str>,
+    live_sections: &LiveSections,
+    density: &Density,
 ) -> Result<Layout> {
     let mut placed = Vec::new();
 
@@ -194,7 +215,7 @@ pub fn layout(
 
     // Process each processor's sections
     for proc in &ldf.processors {
-        for out_sec in &proc.sections {
+        for (at, out_sec) in proc.sections.iter().enumerate() {
             // Allocate the reserve (if any) for this output section
             // before claiming input sections. RESERVE grabs space at
             // the current cursor position; RESERVE_EXPAND grows the
@@ -205,12 +226,14 @@ pub fn layout(
             }
             place_output_section(
                 out_sec,
+                &proc.sections[at + 1..],
                 objects,
                 variables,
                 &mut cursors,
                 &mut placed,
                 &mut claimed,
                 live_sections,
+                density,
             )?;
         }
     }
@@ -269,6 +292,9 @@ pub fn layout(
                 continue;
             }
             if !live_sections.is_live(obj_idx, sec_idx) {
+                continue;
+            }
+            if sec_name == crate::place::PLACE_FACTS {
                 continue;
             }
             let sec = &obj.sections[sec_idx];
@@ -396,14 +422,28 @@ fn allocate_reserve(
     Ok(())
 }
 
+/// Whether an output section after this one also names input section
+/// `sec_name` of the object at `path`: one that does not fit here is then
+/// left for it.
+fn named_later(later: &[OutputSection], path: &str, sec_name: &str, variables: &HashMap<String, Vec<String>>) -> bool {
+    later.iter().any(|o| {
+        o.input_sections.iter().any(|spec| {
+            spec.sections.iter().any(|s| section_matches(s, sec_name))
+                && object_matches(path, &resolve_object_refs(&spec.objects, variables))
+        })
+    })
+}
+
 fn place_output_section(
     out_sec: &OutputSection,
+    later: &[OutputSection],
     objects: &[InputObject],
     variables: &HashMap<String, Vec<String>>,
     cursors: &mut HashMap<String, SegmentCursor>,
     placed: &mut Vec<PlacedSection>,
     claimed: &mut std::collections::HashSet<(usize, usize)>,
     live_sections: &LiveSections,
+    density: &Density,
 ) -> Result<()> {
     let cursor = cursors.get_mut(&out_sec.target_memory).ok_or_else(|| {
         Error::Parse(format!(
@@ -419,17 +459,28 @@ fn place_output_section(
         // Resolve which objects this spec refers to
         let obj_refs = resolve_object_refs(&input_spec.objects, variables);
 
+        // The matching sections, in object and section order; those a
+        // wildcard matches go hottest first.
+        let mut candidates: Vec<(usize, usize)> = Vec::new();
         for (obj_idx, obj) in objects.iter().enumerate() {
-            // Check if this object matches any of the references
             if !object_matches(&obj.path, &obj_refs) {
                 continue;
             }
-
-            // Find matching sections in this object
             for (sec_idx, sec_name) in obj.section_names.iter().enumerate() {
-                if !input_spec.sections.contains(sec_name) {
-                    continue;
+                if input_spec.sections.iter().any(|p| section_matches(p, sec_name)) {
+                    candidates.push((obj_idx, sec_idx));
                 }
+            }
+        }
+        if input_spec.sections.iter().any(|p| p.ends_with('*')) {
+            let heat = |k: &(usize, usize)| density.get(k).copied().unwrap_or(0.0);
+            candidates.sort_by(|a, b| heat(b).total_cmp(&heat(a)).then(a.cmp(b)));
+        }
+
+        for (obj_idx, sec_idx) in candidates {
+            let obj = &objects[obj_idx];
+            let sec_name = &obj.section_names[sec_idx];
+            {
                 // A given (object, section) pair is placed exactly
                 // once, by the first output-section rule that claims
                 // it. Subsequent rules that happen to match the same
@@ -480,7 +531,15 @@ fn place_output_section(
                 } else {
                     size
                 };
-                let addr = cursor.allocate(alloc_size, effective_align, &out_sec.name)?;
+                // An input section that does not fit goes to the next
+                // output section naming it, as a later rule for the same
+                // input is the LDF's way of saying where the rest may
+                // spill; with no such rule the overflow is an error.
+                let addr = match cursor.allocate(alloc_size, effective_align, &out_sec.name) {
+                    Ok(addr) => addr,
+                    Err(Error::LayoutOverflow { .. }) if named_later(later, &obj.path, sec_name, variables) => continue,
+                    Err(e) => return Err(e),
+                };
 
                 placed.push(PlacedSection {
                     output_name: out_sec.name.clone(),
@@ -733,6 +792,58 @@ mod tests {
         // then align(4) lifts it to 0x1004.
         let addr = cursor.allocate(4, 4, "sec2").unwrap();
         assert_eq!(addr, 0x1004);
+    }
+
+    /// Two objects' `seg_dmda`, 6 bytes each, against an 8-byte first
+    /// segment: the second goes to the later rule naming the same input,
+    /// and with no such rule the overflow stays an error.
+    #[test]
+    fn a_section_that_does_not_fit_spills_to_the_next_rule_naming_it() {
+        let ldf = |spill: &str| {
+            format!(
+                "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+                 MEMORY {{ small {{ TYPE(BW RAM) START(0x1000) END(0x1007) WIDTH(8) }}\n\
+                 big {{ TYPE(BW RAM) START(0x2000) END(0x2FFF) WIDTH(8) }} }}\n\
+                 PROCESSOR p0 {{ OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS {{\n\
+                 first BW {{ INPUT_SECTIONS( $OBJECTS(seg_dmda) ) }} > small\n{spill} }} }}\n"
+            )
+        };
+        let shdr = |sh_type: u32, sh_size: u32| selelf::elf::Elf32Shdr {
+            sh_name: 0,
+            sh_type,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 0,
+            sh_entsize: 0,
+        };
+        let obj = |path: &str| InputObject {
+            path: path.into(),
+            data: vec![0; 6],
+            sections: vec![shdr(0, 0), shdr(SHT_PROGBITS, 6)],
+            section_names: vec![String::new(), "seg_dmda".into()],
+            endian: selelf::elf::Endian::Little,
+        };
+        let objects = vec![obj("a.doj"), obj("b.doj")];
+        let live = LiveSections::all(&objects);
+        let mut vars = HashMap::new();
+        vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
+        let spilled = crate::ldf_parse::parse(
+            &ldf("second BW { INPUT_SECTIONS( $OBJECTS(seg_dmda) ) } > big"),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let l = layout(&spilled, &objects, &vars, None, &live).unwrap();
+        let at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
+        assert_eq!(at, [("first".to_string(), 0x1000), ("second".to_string(), 0x2000)]);
+        let alone = crate::ldf_parse::parse(&ldf(""), &HashMap::new()).unwrap();
+        assert!(matches!(
+            layout(&alone, &objects, &vars, None, &live),
+            Err(Error::LayoutOverflow { .. })
+        ));
     }
 
     #[test]

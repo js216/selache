@@ -21,6 +21,13 @@ pub struct LiveSections {
 }
 
 impl LiveSections {
+    /// Every section of every object live, for tests that lay out
+    /// objects without running the collector.
+    #[cfg(test)]
+    pub(crate) fn all(objects: &[InputObject]) -> LiveSections {
+        LiveSections { live: objects.iter().map(|o| vec![true; o.sections.len()]).collect() }
+    }
+
     /// Query whether a given `(object_idx, section_idx)` pair is live.
     /// Out-of-range indices return `false`, which keeps downstream
     /// callers simple: a caller iterating its own objects/sections
@@ -111,19 +118,19 @@ pub fn compute_liveness(
     // is itself a reference: the section is wanted even if nothing
     // in the code graph points at it. Gather the union of all
     // claimed section names once, then mark every match.
-    let mut claimed_names: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut claimed_names: Vec<&str> = Vec::new();
     for proc in &ldf.processors {
         for out_sec in &proc.sections {
             for spec in &out_sec.input_sections {
                 for name in &spec.sections {
-                    claimed_names.insert(name.as_str());
+                    claimed_names.push(name.as_str());
                 }
             }
         }
     }
     for (obj_idx, obj) in objects.iter().enumerate() {
         for (sec_idx, sec_name) in obj.section_names.iter().enumerate() {
-            if claimed_names.contains(sec_name.as_str()) {
+            if claimed_names.iter().any(|p| crate::layout::section_matches(p, sec_name)) {
                 live[obj_idx][sec_idx] = true;
             }
         }

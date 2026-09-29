@@ -988,7 +988,28 @@ impl Parser {
                 match self.peek().clone() {
                     Token::Ident(s) => {
                         self.advance();
-                        sections.push(s);
+                        // `seg_auto_swco.*`: a name continues through
+                        // dots and a closing `*`, which lex apart.
+                        let mut name = s;
+                        loop {
+                            match self.peek().clone() {
+                                Token::Dot => {
+                                    self.advance();
+                                    name.push('.');
+                                    if let Token::Ident(more) = self.peek().clone() {
+                                        self.advance();
+                                        name.push_str(&more);
+                                    }
+                                }
+                                Token::Star => {
+                                    self.advance();
+                                    name.push('*');
+                                    break;
+                                }
+                                _ => break,
+                            }
+                        }
+                        sections.push(name);
                     }
                     Token::Number(n) => {
                         self.advance();
@@ -1367,6 +1388,17 @@ mod tests {
 
     fn parse_str(src: &str) -> Ldf {
         parse(src, &HashMap::new()).unwrap()
+    }
+
+    /// A section name with dots and a closing `*` is one name, as the
+    /// auto-placement rules write them.
+    #[test]
+    fn dotted_and_wildcard_section_names() {
+        let ldf = parse_str(
+            "PROCESSOR p0 { SECTIONS { a SW { INPUT_SECTIONS( $OBJECTS(seg_auto_swco.* seg.x plain) ) } > m } }",
+        );
+        let sec = &ldf.processors[0].sections[0].input_sections[0].sections;
+        assert_eq!(sec, &["seg_auto_swco.*", "seg.x", "plain"]);
     }
 
     #[test]

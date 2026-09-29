@@ -61,17 +61,21 @@ PROCESSOR p0
          INPUT_SECTIONS( $OBJECTS(seg_l1_block1_swco seg_l1_block1_pmco) )
       } > mem_l1_block1
 
-      // Read-only string literals and other initialised data.
-      block1_data BW
-      {
-         INPUT_SECTION_ALIGN(4)
-         INPUT_SECTIONS( $OBJECTS(seg_dmda) )
-      } > mem_l1_block1
-
+      // Placed before the initialised data: only a program's own
+      // `seg_l1_bss` pragmas put anything here, and what they ask for
+      // must have L1, where data selcc chose L1 for can spill to L2.
       block1_bss NO_INIT BW
       {
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_l1_bss) )
+      } > mem_l1_block1
+
+      // Read-only string literals and other initialised data, and the
+      // zero-filled objects selcc kept in L1, carried as zeros.
+      block1_data BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_dmda seg_dmda_bss) )
       } > mem_l1_block1
 
       // Large DMA buffers land in L2 SRAM, which is always
@@ -89,13 +93,22 @@ PROCESSOR p0
          INPUT_SECTIONS( $OBJECTS(seg_l2) )
       } > mem_l2
 
+      // Initialised data selcc placed in L1 block 1 that does not fit
+      // there: each unit budgets L1 alone, and only the link sees them
+      // all.  Zero-filled objects that do not fit go to l2_bss instead.
+      l2_dmda_spill BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_dmda) )
+      } > mem_l2
+
       // ZERO_INIT rather than NO_INIT: the boot image carries none of it,
       // and the runtime clears it before main so that a static really does
       // start at zero the way C says it does.  startup.s reads these two.
       l2_bss ZERO_INIT BW
       {
          INPUT_SECTION_ALIGN(4)
-         INPUT_SECTIONS( $OBJECTS(seg_l2_bss) )
+         INPUT_SECTIONS( $OBJECTS(seg_l2_bss seg_dmda_bss) )
       } > mem_l2
 
       ldf_l2_bss_space  = SECTION_START(l2_bss);
@@ -147,5 +160,97 @@ PROCESSOR p0
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_l1_block3_bss) )
       } > mem_l1_block3
+
+      // What the source placed nowhere, after everything it did: selcc
+      // gives each such function and object a section of its own, and
+      // seld places them hottest per byte first (seld/src/place.rs), each
+      // into the first of these rules with room.  Code tries block0, then
+      // block2, then block1, which is data's first choice; data block1,
+      // block2, block3; what fits in no L1 block goes to L2.  The
+      // zero-filled regions are cleared before main (bss.c).
+      block0_auto_code SW
+      {
+         INPUT_SECTION_ALIGN(2)
+         FILL(0x1)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
+      } > mem_l1_block0
+
+      block1_auto_data BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_data.*) )
+      } > mem_l1_block1
+
+      block1_auto_zero ZERO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+      } > mem_l1_block1
+
+      block2_auto_code SW
+      {
+         INPUT_SECTION_ALIGN(2)
+         FILL(0x1)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
+      } > mem_l1_block2
+
+      block2_auto_data BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_data.*) )
+      } > mem_l1_block2
+
+      block2_auto_zero ZERO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+      } > mem_l1_block2
+
+      block3_auto_data BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_data.*) )
+      } > mem_l1_block3
+
+      block3_auto_zero ZERO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+      } > mem_l1_block3
+
+      block1_auto_code SW
+      {
+         INPUT_SECTION_ALIGN(2)
+         FILL(0x1)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
+      } > mem_l1_block1
+
+      l2_auto_code SW
+      {
+         INPUT_SECTION_ALIGN(2)
+         FILL(0x1)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
+      } > mem_l2
+
+      l2_auto_data BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_data.*) )
+      } > mem_l2
+
+      l2_auto_zero ZERO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(4)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+      } > mem_l2
+
+      ldf_zero_b1_space  = SECTION_START(block1_auto_zero);
+      ldf_zero_b1_length = SECTION_LENGTH(block1_auto_zero);
+      ldf_zero_b2_space  = SECTION_START(block2_auto_zero);
+      ldf_zero_b2_length = SECTION_LENGTH(block2_auto_zero);
+      ldf_zero_b3_space  = SECTION_START(block3_auto_zero);
+      ldf_zero_b3_length = SECTION_LENGTH(block3_auto_zero);
+      ldf_zero_l2_space  = SECTION_START(l2_auto_zero);
+      ldf_zero_l2_length = SECTION_LENGTH(l2_auto_zero);
    }
 }

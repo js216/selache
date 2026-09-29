@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 44] = [
+pub const SWITCHES: [(&str, &str); 45] = [
+    ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
     ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
@@ -82,7 +83,32 @@ fn names() -> &'static HashSet<String> {
 /// Whether SELCC_NO turns off the optimization `name`.
 pub fn off(name: &str) -> bool {
     debug_assert!(SWITCHES.iter().any(|(s, _)| *s == name), "no switch named {name}");
-    names().contains(name)
+    names().contains(name) || test_off(name)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_OFF: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+}
+
+#[cfg(test)]
+fn test_off(name: &str) -> bool {
+    TEST_OFF.with_borrow(|s| s.contains(name))
+}
+
+#[cfg(not(test))]
+fn test_off(_: &str) -> bool {
+    false
+}
+
+/// Run `f` with `name` off, as SELCC_NO would, on this thread only: for a
+/// test of what the compiler does without an optimization.
+#[cfg(test)]
+pub fn with_off<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    TEST_OFF.with_borrow_mut(|s| s.insert(name.to_string()));
+    let r = f();
+    TEST_OFF.with_borrow_mut(|s| s.remove(name));
+    r
 }
 
 #[cfg(test)]
