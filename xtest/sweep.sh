@@ -3,9 +3,13 @@
 # sweep.sh -- build every cctest case and run it on the DSP
 # Copyright (c) 2026 Jakob Kastelic
 #
-# usage: sweep.sh [ldr_dir] [logfile]
+# usage: sweep.sh [ldr_dir] [logfile] [from]
 #
 # Every argument has a default, so the whole corpus is just `sweep.sh`.
+# `from` restarts a stopped run: a case number as the log counts them, or a
+# case name.  Cases before it are skipped and the log is appended to, not
+# started over.  Give "" for an argument to keep its default:
+# `sweep.sh "" "" 600`.
 #
 # Each case is built immediately before it is run, and fed to the
 # fuzz_board.sh already running on the board -- the same program, the same
@@ -61,6 +65,7 @@ if [ -n "$DIR" ]; then BUILD_EACH=0; else DIR=$HERE/build/sel; BUILD_EACH=1; fi
 # way the Makefile spells it.
 MAKE_DIR=build/sel
 LOG=${2:+$(abspath "$2")}; LOG=${LOG:-$HERE/build/sweep.log}
+FROM=${3:-1}
 SEL_PROC=${SEL_PROC:-ADSP-21565}
 BAUD_DIV=${BAUD_DIV:-928}
 . "$HERE/board.sh"
@@ -78,14 +83,14 @@ stop_if_interrupted()
 {
    [ -e "$INTERRUPTED" ] || return 0
    [ -t 1 ] && printf '\n'
-   note "sweep: interrupted after $seen of $total; $pass passed, $fail failed"
+   note "sweep: interrupted at #$seen of $total; $pass passed, $fail failed; restart with from $seen"
    exit 130
 }
 
 # Resolve the log before anything changes directory, and start it empty.
 mkdir -p "$(dirname "$LOG")" || exit 1
 LOG=$(cd "$(dirname "$LOG")" && pwd)/$(basename "$LOG")
-: > "$LOG"; : > "$LOG.raw"
+[ "$FROM" = 1 ] && { : > "$LOG"; : > "$LOG.raw"; }
 
 note() { printf '%s\n' "$*"; printf '%s\n' "$*" >> "$LOG"; }
 
@@ -102,8 +107,16 @@ else
 fi
 total=${#ALL[@]}
 [ "$total" -gt 0 ] || { note "sweep: no cases to run"; exit 1; }
+case $FROM in
+   *[!0-9]*|'')
+      for k in "${!ALL[@]}"; do
+         [ "${ALL[$k]}" = "$FROM" ] && { FROM=$((k + 1)); break; }
+      done
+      case $FROM in *[!0-9]*|'') note "sweep: no case named $FROM"; exit 1 ;; esac ;;
+esac
+[ "$FROM" -ge 1 ] && [ "$FROM" -le "$total" ] || { note "sweep: from $FROM is not a case of 1..$total"; exit 1; }
 
-note "sweep: $total cases on $BOARD; log $LOG"
+note "sweep: $total cases on $BOARD, from #$FROM; log $LOG"
 note "# idx case wall_ms dsp_us cycles got verdict [why]"
 
 pass=0; fail=0; i=0
@@ -134,7 +147,7 @@ BARW=28
 progbar()
 {
    [ -t 1 ] || return 0
-   local done=$1 total=$2 el filled i bar rate eta
+   local done=$1 total=$2 el filled i bar rate eta ran
    el=$(( $(now_us) - STARTED_US ))
    [ "$el" -gt 0 ] || el=1
    filled=$((done * BARW / total))
@@ -144,8 +157,9 @@ progbar()
       if [ $i -lt $filled ]; then bar="$bar#"; else bar="$bar-"; fi
       i=$((i + 1))
    done
-   rate=$((done * 10000000 / el))          # cases per second, in tenths
-   eta=$(( (total - done) * (el / 1000) / done / 1000 ))
+   ran=$((done - FROM + 1))
+   rate=$((ran * 10000000 / el))           # cases per second, in tenths
+   eta=$(( (total - done) * (el / 1000) / ran / 1000 ))
    printf '\r[%s] %3d%%  %d/%d  %d.%d/s  ETA %dm%02ds  ' \
       "$bar" "$((done * 100 / total))" "$done" "$total" \
       "$((rate / 10))" "$((rate % 10))" "$((eta / 60))" "$((eta % 60))"
@@ -155,6 +169,7 @@ progbar()
 seen=0
 for name in "${ALL[@]}"; do
    seen=$((seen + 1))
+   [ "$seen" -lt "$FROM" ] && continue
 
    # The first case also builds libsel, so it takes noticeably longer than
    # the rest; after that `make` has almost nothing to do per case.
@@ -217,7 +232,7 @@ for name in "${ALL[@]}"; do
 done
 [ -t 1 ] && printf '\n'
 
-note "TOTAL: $pass passed, $fail failed (of $total)"
+note "TOTAL: $pass passed, $fail failed (of $((total - FROM + 1)) from #$FROM)"
 
 # Non-zero when anything failed, so a caller can tell without reading the log.
 [ "$fail" -eq 0 ]
