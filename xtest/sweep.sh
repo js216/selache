@@ -9,7 +9,8 @@
 # `from` restarts a stopped run: a case number as the log counts them, or a
 # case name.  Cases before it are skipped and the log is appended to, not
 # started over.  Give "" for an argument to keep its default:
-# `sweep.sh "" "" 600`.
+# `sweep.sh "" "" 600`.  Cases run in C-locale name order; a number is
+# refused unless every case the log numbers is at that number still.
 #
 # Each case is built immediately before it is run, and fed to the
 # fuzz_board.sh already running on the board -- the same program, the same
@@ -101,9 +102,9 @@ note() { printf '%s\n' "$*"; printf '%s\n' "$*" >> "$LOG"; }
 # case already run stays run.  `make sel` still builds them all, for filling
 # the tree in advance or for testing with no board attached.
 if [ "$BUILD_EACH" = 1 ]; then
-   mapfile -t ALL < <(cd "$HERE/cases" && ls *.c 2>/dev/null | sed 's/\.c$//')
+   mapfile -t ALL < <(cd "$HERE/cases" && LC_ALL=C ls *.c 2>/dev/null | sed 's/\.c$//')
 else
-   mapfile -t ALL < <(cd "$DIR" && ls *.0x*.ldr 2>/dev/null | sed 's/\.0x[0-9a-fA-F]*\.ldr$//')
+   mapfile -t ALL < <(cd "$DIR" && LC_ALL=C ls *.0x*.ldr 2>/dev/null | sed 's/\.0x[0-9a-fA-F]*\.ldr$//')
 fi
 total=${#ALL[@]}
 [ "$total" -gt 0 ] || { note "sweep: no cases to run"; exit 1; }
@@ -113,6 +114,15 @@ case $FROM in
          [ "${ALL[$k]}" = "$FROM" ] && { FROM=$((k + 1)); break; }
       done
       case $FROM in *[!0-9]*|'') note "sweep: no case named $FROM"; exit 1 ;; esac ;;
+   *)
+      while read -r idx nm _; do
+         k=${idx#\#}
+         case $k in ''|*[!0-9]*) continue ;; esac
+         if [ "${ALL[$((k - 1))]:-}" != "$nm" ]; then
+            note "sweep: the log's #$k is $nm, now #$k is ${ALL[$((k - 1))]:-nothing}; give a case name instead"
+            exit 1
+         fi
+      done < <(cat "$LOG.raw" 2>/dev/null) ;;
 esac
 [ "$FROM" -ge 1 ] && [ "$FROM" -le "$total" ] || { note "sweep: from $FROM is not a case of 1..$total"; exit 1; }
 
