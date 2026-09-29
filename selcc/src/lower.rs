@@ -1599,10 +1599,10 @@ pub fn lower_function_with_known(
     // If the function falls through without a return, emit an implicit one.
     // Check whether the code after the LAST label (the final basic block)
     // ends with Ret or unconditional Branch.  If the last op is itself a
-    // Label with nothing after it, the block is empty — which means
-    // fallthrough into it is possible and a return is needed, UNLESS
-    // every predecessor of that label is an unconditional Branch or Ret
-    // (e.g. a switch break label where all cases returned).
+    // Label with nothing after it, the block is empty and needs a return
+    // when anything reaches it: fallthrough, or a branch to it -- a
+    // `break` out of a final switch is an unconditional one.  Only a label
+    // nothing reaches (a switch whose every case returned) goes without.
     let last_label_pos = ctx.ops.iter().rposition(|op| matches!(op, IrOp::Label(_)));
     let needs_ret = match last_label_pos {
         None => {
@@ -1612,22 +1612,21 @@ pub fn lower_function_with_known(
                 .is_none_or(|op| !matches!(op, IrOp::Ret(_) | IrOp::RetStruct { .. }))
         }
         Some(pos) => {
-            let label_id = match &ctx.ops[pos] {
-                IrOp::Label(id) => *id,
-                _ => unreachable!(),
-            };
             let tail = &ctx.ops[pos + 1..];
             if tail.is_empty() {
                 // Empty block after the last label.  It needs a return
-                // if the label is reachable by fallthrough (preceding op
-                // is not a terminator) or by any conditional branch.
-                let fallthrough =
-                    pos == 0 || !matches!(&ctx.ops[pos - 1], IrOp::Ret(_) | IrOp::Branch(_));
-                let cond_target = ctx
-                    .ops
-                    .iter()
-                    .any(|op| matches!(op, IrOp::BranchCond(_, tgt) if *tgt == label_id));
-                fallthrough || cond_target
+                // if control can get there from the entry, falling through
+                // or by any branch; a branch left dead after a return does
+                // not count.
+                let succ = crate::loops::successors(&ctx.ops);
+                let mut seen = vec![false; ctx.ops.len()];
+                let mut work = vec![0usize];
+                while let Some(i) = work.pop() {
+                    if !std::mem::replace(&mut seen[i], true) {
+                        work.extend(&succ[i]);
+                    }
+                }
+                seen[pos]
             } else {
                 let last_tail = tail.iter().rev().find(|op| !matches!(op, IrOp::Nop));
                 last_tail.is_none_or(|op| {
@@ -13300,6 +13299,25 @@ fn lower_to_bool(ctx: &mut LowerCtx, val: VReg) -> VReg {
 mod tests {
     use super::*;
     use crate::parse;
+
+    /// A void function whose last block is reached only by jumps -- the
+    /// end of a final switch its cases `break` to, a `for (;;)` left by a
+    /// `break` from a block, a label only `goto`s reach -- still returns.
+    /// Without the return it ran on into whatever the assembler placed
+    /// next, and a caller's callee-saved registers came back wrong.
+    #[test]
+    fn a_last_block_reached_only_by_jumps_returns() {
+        for body in [
+            "switch (c) { case 0: s = 1; break; default: s = 2; break; }",
+            "switch (c) { case 2: s += 5; break; case 7: s -= 1; break; }",
+            "for (;;) { s += c; if (s > 40) { s = 0; break; } }",
+            "if (c) { s = 3; goto out; } s = 4; goto out; out:;",
+        ] {
+            let src = format!("volatile int s;\nvoid f(int c) {{ {body} }}\n");
+            let asm = crate::compile_to_asm(&src, "t.c", &Default::default()).expect("compiles");
+            assert!(asm.contains("JUMP (M14,I12)"), "{body}: no return\n{asm}");
+        }
+    }
 
     // Constant div, mod and shift used to be evaluated at 32 bits whatever
     // the operands' type, so the top half of a `long long` was discarded and
