@@ -4,7 +4,7 @@
 
 /* @expect 0x21dc2adc */
 /* @exp_ticks 0x1c4b */
-/* @max_ticks 58017 */
+/* @max_ticks 53327 */
 /* @slow_without circ_offsets,circptr,dag_walks,forward_copies,graph,hoist,hwloops */
 
 // Two taps three words apart read round a ring of len words, the ring

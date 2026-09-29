@@ -4,7 +4,7 @@
 
 /* @expect 0xddee1994 */
 /* @exp_ticks 0x17d8d */
-/* @max_ticks 776995 */
+/* @max_ticks 774029 */
 /* @slow_without extract_byte,graph,hoist,hwloops,known_bits,outer_loops,promote_globals */
 
 // A running hash over the bytes of 64-bit values, low byte first: the

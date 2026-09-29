@@ -12,7 +12,7 @@
 
 #include <stdint.h>
 
-float level(float x, float y);
+__attribute__((noinline)) float level(float x, float y);
 
 float level(float x, float y)
 {

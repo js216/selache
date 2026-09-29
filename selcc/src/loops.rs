@@ -978,7 +978,9 @@ pub fn fold_bitfields(ops: &[IrOp]) -> Vec<IrOp> {
 /// whose last operation went -- the counter update `remove_dead` found
 /// dead -- can end on a label, where an `if` in the body jumps: the label
 /// then lands after the DO's last instruction, and the jump leaves the
-/// loop with its entry still on the loop stack.
+/// loop with its entry still on the loop stack.  A copy after the label
+/// does not keep it inside: the allocator can give both sides one register
+/// and the copy goes.
 pub fn seal_loop_ends(ops: &[IrOp]) -> Vec<IrOp> {
     let labels = label_positions(ops);
     let mut before: HashSet<usize> = HashSet::new();
@@ -987,7 +989,7 @@ pub fn seal_loop_ends(ops: &[IrOp]) -> Vec<IrOp> {
             continue;
         };
         let Some(&e) = labels.get(end_label) else { continue };
-        let last = (h + 1..e).rev().find(|&i| !matches!(ops[i], IrOp::KeepAlive(_)));
+        let last = (h + 1..e).rev().find(|&i| !matches!(ops[i], IrOp::KeepAlive(_) | IrOp::Copy(..) | IrOp::Copy64(..)));
         if last.is_none_or(|i| matches!(ops[i], IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..))) {
             before.insert(e);
         }
@@ -2513,6 +2515,24 @@ fn op_is_runtime_call(op: &IrOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body ending on a label, then a copy the allocator may merge away,
+    /// still gets an instruction of its own at the end.
+    #[test]
+    fn a_loop_ending_in_a_copy_after_a_label_is_sealed() {
+        let ops = vec![
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::Cmp(1, 2),
+            IrOp::BranchCond(Cond::Lt, 5),
+            IrOp::Copy(3, 1),
+            IrOp::Label(5),
+            IrOp::Copy(4, 3),
+            IrOp::Label(9),
+            IrOp::Ret(Some(4)),
+        ];
+        let out = seal_loop_ends(&ops);
+        assert_eq!(out[6], IrOp::Nop, "{out:?}");
+    }
 
     #[test]
     fn a_loop_emptied_by_dead_code_goes() {

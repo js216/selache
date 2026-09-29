@@ -3260,9 +3260,17 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                     }
                 })
                 .collect();
+            let loop_labels: std::collections::HashSet<Label> = ops[label_top_idx..back_edge_idx]
+                .iter()
+                .filter_map(|op| if let IrOp::Label(l) = op { Some(*l) } else { None })
+                .collect();
             let has_body_branch = body.iter().any(|op| match op {
                 // break or continue
                 IrOp::Branch(target) if *target == end_label || *target == top_label => true,
+                // A jump out of the loop altogether, as a `return` of an
+                // inlined callee is: it leaves the entry on the loop stack
+                // as a `return` does.
+                IrOp::Branch(target) if !loop_labels.contains(target) => true,
                 // A conditional one leaves the body just the same: `if
                 // (x) break;` jumps past the loop's last instruction, so
                 // the loop ends early with its entry still on the loop
@@ -4101,7 +4109,6 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::Load(d, _, _)
         | IrOp::LoadGlobal(d, _)
         | IrOp::ReadGlobal(d, _)
-        | IrOp::ReadGlobal64(d, _)
         | IrOp::LoadString(d, _)
         | IrOp::LoadWideString(d, _)
         | IrOp::FAdd(d, _, _)
@@ -4138,6 +4145,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::Neg64(d, _)
         | IrOp::BitNot64(d, _)
         | IrOp::Load64(d, _, _)
+        | IrOp::ReadGlobal64(d, _)
         | IrOp::IntToLongLong(d, _)
         | IrOp::SExtToLongLong(d, _) => vec![*d, *d + 1],
 
@@ -4327,6 +4335,12 @@ mod tests {
         } else {
             t >> s
         }
+    }
+
+    /// A 64-bit read of a global writes both halves of its pair.
+    #[test]
+    fn a_64_bit_global_read_writes_the_pair() {
+        assert_eq!(dest_vregs(&IrOp::ReadGlobal64(4, "v".into())), vec![4, 5]);
     }
 
     #[test]
@@ -5467,6 +5481,37 @@ mod tests {
                 .iter()
                 .any(|op| matches!(op, IrOp::HardwareLoop { .. })),
             "a loop with a conditional break must stay software: {result:?}"
+        );
+    }
+
+    /// A jump out of the body to somewhere past the loop, as a `return`
+    /// of an inlined callee becomes, leaves the loop stack entry behind
+    /// as a return does.
+    #[test]
+    fn hardware_loop_rejects_a_jump_out() {
+        let ops = vec![
+            IrOp::LoadImm(0, 0),
+            IrOp::Store(0, 0, 0),
+            IrOp::Label(0),
+            IrOp::Load(1, 0, 0),
+            IrOp::LoadImm(2, 4),
+            IrOp::Cmp(1, 2),
+            IrOp::BranchCond(Cond::Ge, 1),
+            IrOp::StoreGlobal(1, "h".into()),
+            IrOp::Branch(5),
+            IrOp::Load(7, 0, 0),
+            IrOp::LoadImm(8, 1),
+            IrOp::Add(9, 7, 8),
+            IrOp::Store(9, 0, 0),
+            IrOp::Branch(0),
+            IrOp::Label(1),
+            IrOp::Label(5),
+            IrOp::Ret(None),
+        ];
+        let result = detect_hardware_loops(&ops);
+        assert!(
+            !result.iter().any(|op| matches!(op, IrOp::HardwareLoop { .. })),
+            "a loop jumped out of must stay software: {result:?}"
         );
     }
 

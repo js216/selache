@@ -351,15 +351,15 @@ fn dag_regs_restored(asm: &str) {
 #[test]
 fn pointer_walks() {
     let src = "int a[40], b[40];
-               static int *copy(int *d, const int *s, unsigned n)
+               static __attribute__((noinline)) int *copy(int *d, const int *s, unsigned n)
                { for (unsigned k = 0; k < n; k++) *d++ = *s++; return d; }
-               static int pairs(const int *p, int n)
+               static __attribute__((noinline)) int pairs(const int *p, int n)
                { int t = 0; for (int k = 0; k < n; k++) { t += p[0] * 3 + p[1]; p += 2; } return t; }
-               static int stride(const int *p, int step, int n)
+               static __attribute__((noinline)) int stride(const int *p, int step, int n)
                { int t = 0; for (int k = 0; k < n; k++) { t = t * 7 + *p; p += step; } return t; }
-               static void back(int *d, const int *s, int n)
+               static __attribute__((noinline)) void back(int *d, const int *s, int n)
                { d += n; for (int k = 0; k < n; k++) { --d; *d = *s + d[1] * 0; s += 3; } }
-               static int *fill(int *p, int n) { for (int k = 0; k < n; k++) *p++ = k; return p; }
+               static __attribute__((noinline)) int *fill(int *p, int n) { for (int k = 0; k < n; k++) *p++ = k; return p; }
                int main(void) {
                  for (int k = 0; k < 40; k++) { a[k] = k * k - 5; b[k] = 0; }
                  int *e = copy(b, a, 12);
@@ -387,15 +387,15 @@ fn circular_pointers() {
     let src = "#include <stdint.h>
                float ring[8], out[32];
                int ints[5] = {1, 2, 3, 4, 5};
-               static void turn(float *d, const float *x, unsigned step, unsigned n)
+               static __attribute__((noinline)) void turn(float *d, const float *x, unsigned step, unsigned n)
                { for (unsigned r = 0; r < n; r++) { const float v = *x;
                    x = __builtin_circptr(x, step * 4U, ring, 8U * 4U); *d++ = v * 2.0F; } }
-               static int back(const int *x, const int *base, int n)
+               static __attribute__((noinline)) int back(const int *x, const int *base, int n)
                { int t = 0; for (int r = 0; r < n; r++) { t = t * 3 + *x;
                    x = __builtin_circptr(x, -4, base, 20); } return t; }
-               static int stepped(const int *x, int step, int n)
+               static __attribute__((noinline)) int stepped(const int *x, int step, int n)
                { int t = 0; for (int r = 0; r < n; r++) { t += *x; x = __builtin_circptr(x, step * 4, ints, 20); } return t; }
-               static float sum(const float *p, int n)
+               static __attribute__((noinline)) float sum(const float *p, int n)
                { float t = 0.0F; for (int k = 0; k < n; k++) t += *p++; return t; }
                int main(void) {
                  for (int k = 0; k < 8; k++) ring[k] = (float)k;
@@ -866,7 +866,7 @@ fn rings_on_dags(asm: &str, func: &str) {
 #[test]
 fn a_circular_walk_with_offsets() {
     let src = "int ring[16], co[8], out[8];
-               static void fir(const int *w, int n, int pairs, int ratio)
+               static __attribute__((noinline)) void fir(const int *w, int n, int pairs, int ratio)
                { for (int j = 0; j < n; j++) {
                    const int *x = w; const int *c = co; int s0 = 0, s1 = 0;
                    for (int k = 0; k < pairs; k++) {
@@ -896,7 +896,7 @@ fn a_circular_walk_with_offsets() {
 #[test]
 fn a_circular_walk_stepped_twice() {
     let src = "int ring[12], out[4];
-               static int sum(const int *x, int n)
+               static __attribute__((noinline)) int sum(const int *x, int n)
                { int a = 0, b = 0;
                  for (int k = 0; k < n; k++) {
                    a += x[0] * 3 + x[1]; x = __builtin_circptr(x, 8, ring, 48);
@@ -1018,13 +1018,13 @@ fn a_walk_carries_on_in_the_next_run() {
 #[test]
 fn a_loop_around_a_loop() {
     let src = "int ring[10], out[8];
-               static void rows(int *o, const int *w, int n, int m)
+               static __attribute__((noinline)) void rows(int *o, const int *w, int n, int m)
                { for (int j = 0; j < n; j++) {
                    const int *x = w; int s = 0;
                    for (int k = 0; k < m; k++) s += x[k] * (k + 1);
                    *o++ = s;
                    w = __builtin_circptr(w, 12, ring, 36); } }
-               static int deep(int n)
+               static __attribute__((noinline)) int deep(int n)
                { int s = 0;
                  for (int a = 0; a < n; a++)
                    for (int b = 0; b < n; b++)

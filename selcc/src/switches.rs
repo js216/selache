@@ -37,7 +37,7 @@ pub const SWITCHES: [(&str, &str); 43] = [
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
     ("index_reuse", "the scratch index register I4 is set again before each access through it"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
-    ("inline_small", "a void helper of a statement or two is inlined only where it is called once"),
+    ("inline_calls", "no call is inlined but a one-expression helper with few callers, or a helper called once"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),

@@ -221,14 +221,23 @@ fn decide(cond: Cond, flags: &Flags) -> Option<bool> {
             (Kind::Signed32, Cond::Ge) => Some(w32(x) >= w32(y)),
             (Kind::Signed32, Cond::Le) => Some(w32(x) <= w32(y)),
             (Kind::Signed32, Cond::Gt) => Some(w32(x) > w32(y)),
-            (Kind::Unsigned32, Cond::Ult) => Some((x as u32) < (y as u32)),
-            (Kind::Unsigned32, Cond::Uge) => Some((x as u32) >= (y as u32)),
+            // After an unsigned compare the ordered conditions are
+            // unsigned: lowering emits `UCmp` then `Lt` for `u < v`, and the
+            // Programming Reference has `COMPU` set AN "if the unsigned
+            // operand in the Rx register is smaller than the operand in the
+            // Ry register".
+            (Kind::Unsigned32, Cond::Ult | Cond::Lt) => Some((x as u32) < (y as u32)),
+            (Kind::Unsigned32, Cond::Uge | Cond::Ge) => Some((x as u32) >= (y as u32)),
+            (Kind::Unsigned32, Cond::Le) => Some((x as u32) <= (y as u32)),
+            (Kind::Unsigned32, Cond::Gt) => Some((x as u32) > (y as u32)),
             (Kind::Signed64, Cond::Lt) => Some(x < y),
             (Kind::Signed64, Cond::Ge) => Some(x >= y),
             (Kind::Signed64, Cond::Le) => Some(x <= y),
             (Kind::Signed64, Cond::Gt) => Some(x > y),
-            (Kind::Unsigned64, Cond::Ult) => Some((x as u64) < (y as u64)),
-            (Kind::Unsigned64, Cond::Uge) => Some((x as u64) >= (y as u64)),
+            (Kind::Unsigned64, Cond::Ult | Cond::Lt) => Some((x as u64) < (y as u64)),
+            (Kind::Unsigned64, Cond::Uge | Cond::Ge) => Some((x as u64) >= (y as u64)),
+            (Kind::Unsigned64, Cond::Le) => Some((x as u64) <= (y as u64)),
+            (Kind::Unsigned64, Cond::Gt) => Some((x as u64) > (y as u64)),
             _ => None,
         }
     };
@@ -534,14 +543,12 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
     if crate::switches::off("ccp") {
         return ops.to_vec();
     }
-    // A hardware loop's back edge is not an op, and the SIMD and DAG forms
-    // come later; this runs on the plain form only.
+    // The SIMD and DAG forms come later; this runs on the plain form and
+    // hardware loops only.
     if ops.iter().any(|op| {
         matches!(
             op,
-            IrOp::HardwareLoop { .. }
-                | IrOp::HardwareLoopReg { .. }
-                | IrOp::Simd(_)
+            IrOp::Simd(_)
                 | IrOp::Dag(_)
                 | IrOp::CondArith { .. }
                 | IrOp::SetTwin(..)
@@ -558,7 +565,12 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
     for (i, op) in ops.iter().enumerate() {
         match op {
             IrOp::Label(_) if i > 0 => starts.push(i),
-            IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::Ret(_) | IrOp::RetStruct { .. } => starts.push(i + 1),
+            IrOp::Branch(_)
+            | IrOp::BranchCond(..)
+            | IrOp::Ret(_)
+            | IrOp::RetStruct { .. }
+            | IrOp::HardwareLoop { .. }
+            | IrOp::HardwareLoopReg { .. } => starts.push(i + 1),
             _ => {}
         }
     }
@@ -579,11 +591,35 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
         .collect();
     let end = |b: usize| starts.get(b + 1).copied().unwrap_or(ops.len());
 
+    // A hardware loop goes back to the top of its body from its end, an
+    // edge no op spells.  Whether the end label marks the body's last op
+    // or what follows it, the block it starts and every block leading
+    // into that one may go back: extra edges cost precision, never truth.
+    let mut back: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        let (IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }) = op else {
+            continue;
+        };
+        let (Some(&top), Some(&at_end)) = (block_of_start.get(&(i + 1)), block_at_label.get(end_label)) else {
+            continue;
+        };
+        back.entry(at_end).or_default().push(top);
+        for b in 0..starts.len() {
+            let last = &ops[end(b) - 1];
+            let falls = b + 1 == at_end
+                && !matches!(last, IrOp::Branch(_) | IrOp::Ret(_) | IrOp::RetStruct { .. });
+            let jumps = matches!(last, IrOp::Branch(l) | IrOp::BranchCond(_, l) if l == end_label);
+            if falls || jumps {
+                back.entry(b).or_default().push(top);
+            }
+        }
+    }
+
     // What leaves block `b` from state `st` at its last op.
     // What leaves block `b` from state `st` at its last op, and what each
     // edge learns about the value its test looked at.
     type Edge = (usize, Option<(VReg, Refine)>);
-    let successors = |b: usize, st: &State| -> Vec<Edge> {
+    let plain_successors = |b: usize, st: &State| -> Vec<Edge> {
         let last = end(b) - 1;
         let next = (b + 1 < starts.len()).then_some(b + 1);
         let to = |l: &Label| block_at_label.get(l).copied();
@@ -600,8 +636,16 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
                     None => taken.into_iter().chain(fall).collect(),
                 }
             }
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => {
+                next.into_iter().chain(to(end_label)).map(|t| (t, None)).collect()
+            }
             _ => next.map(|t| (t, None)).into_iter().collect(),
         }
+    };
+    let successors = |b: usize, st: &State| -> Vec<Edge> {
+        let mut edges = plain_successors(b, st);
+        edges.extend(back.get(&b).into_iter().flatten().map(|&t| (t, None)));
+        edges
     };
 
     let mut entry: Vec<Option<State>> = vec![None; starts.len()];
@@ -793,6 +837,47 @@ mod tests {
         let out = crate::ir_opt::remove_unreachable(&propagate_constants(&ops, &[(4, 4)], &|_| true));
         assert!(!out.iter().any(|op| matches!(op, IrOp::Call(_, n, _) if n == "g")), "{out:?}");
         assert!(out.iter().any(|op| matches!(op, IrOp::Call(_, n, _) if n == "f")), "{out:?}");
+    }
+
+    #[test]
+    fn an_unsigned_compare_orders_unsigned() {
+        // 0xFFFFFFFF is not below 5 unsigned.
+        let ops = vec![
+            IrOp::LoadImm(1, -1),
+            IrOp::LoadImm(2, 5),
+            IrOp::UCmp(1, 2),
+            IrOp::BranchCond(Cond::Lt, 7),
+            IrOp::Ret(Some(2)),
+            IrOp::Label(7),
+            IrOp::Ret(Some(1)),
+        ];
+        let out = crate::ir_opt::remove_unreachable(&propagate_constants(&ops, &[], &|_| true));
+        assert_eq!(out.last(), Some(&IrOp::Ret(Some(2))), "{out:?}");
+        assert!(!out.contains(&IrOp::Ret(Some(1))), "{out:?}");
+    }
+
+    #[test]
+    fn a_hardware_loop_carries_its_values_round() {
+        // s = 0; do 4 times { if (s == 3) g(); s = s + 1; }
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Store(1, 0, 4),
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::Load(2, 0, 4),
+            IrOp::LoadImm(3, 3),
+            IrOp::Cmp(2, 3),
+            IrOp::BranchCond(Cond::Ne, 1),
+            call(5, "g", vec![]),
+            IrOp::Label(1),
+            IrOp::Load(6, 0, 4),
+            IrOp::LoadImm(7, 1),
+            IrOp::Add(8, 6, 7),
+            IrOp::Store(8, 0, 4),
+            IrOp::Label(9),
+            IrOp::Ret(None),
+        ];
+        let out = crate::ir_opt::remove_unreachable(&propagate_constants(&ops, &[(4, 4)], &|_| true));
+        assert!(out.iter().any(|op| matches!(op, IrOp::Call(_, n, _) if n == "g")), "{out:?}");
     }
 
     #[test]

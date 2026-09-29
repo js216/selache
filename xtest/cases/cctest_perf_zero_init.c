@@ -4,7 +4,7 @@
 
 /* @expect 0xcebb1180 */
 /* @exp_ticks 0x779d */
-/* @max_ticks 248250 */
+/* @max_ticks 196266 */
 /* @slow_without graph,zero_init */
 
 // A list of runs built in a local structure that starts out empty, once

@@ -211,7 +211,7 @@ struct ScopeSnapshot {
 }
 
 /// A static local variable collected during lowering.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StaticLocal {
     /// Mangled symbol name (e.g., `_funcname_varname`).
     pub symbol: String,
@@ -1116,7 +1116,7 @@ fn clear_all_const_locals(ctx: &mut LowerCtx) {
 }
 
 /// Result of lowering a single function.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LowerResult {
     /// IR operations for the function body.
     pub ops: Vec<IrOp>,
@@ -1145,6 +1145,8 @@ pub struct LowerResult {
     /// Whether the function touches a volatile object anywhere: its loads
     /// then all stay as they are.
     pub saw_volatile: bool,
+    /// Frame slots allocated: every frame slot the body names is below it.
+    pub frame_size: u32,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -1691,6 +1693,7 @@ pub fn lower_function_with_known(
         asm_blocks: ctx.asm_blocks,
         frame_objects: ctx.frame_objects,
         saw_volatile: ctx.saw_volatile,
+        frame_size: ctx.frame_size,
     })
 }
 

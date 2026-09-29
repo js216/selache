@@ -123,6 +123,10 @@ struct Parser<'a> {
     known_struct_defs: std::collections::HashMap<String, Vec<(String, Type)>>,
     known_struct_packs: std::collections::HashMap<String, u8>,
     pending_weak_attr: bool,
+    /// `noinline` seen in an attribute of the declaration being parsed.
+    pending_noinline_attr: bool,
+    /// Functions declared or defined `noinline`.
+    noinline_names: std::collections::HashSet<String>,
     pending_packed_attr: bool,
     /// Effective `#pragma pack(N)` for the next struct/union declared
     /// at file scope.  `0` means natural alignment.  The preprocessor
@@ -155,6 +159,8 @@ impl<'a> Parser<'a> {
             known_struct_defs: std::collections::HashMap::new(),
             known_struct_packs: std::collections::HashMap::new(),
             pending_weak_attr: false,
+            pending_noinline_attr: false,
+            noinline_names: std::collections::HashSet::new(),
             pending_packed_attr: false,
             current_pack: 0,
             pack_stack: Vec::new(),
@@ -213,6 +219,8 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                 } else if matches!(&self.current, Token::Ident(name) if name == "weak") {
                     self.pending_weak_attr = true;
+                } else if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
+                    self.pending_noinline_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "packed") {
                     self.pending_packed_attr = true;
                 }
@@ -284,6 +292,9 @@ impl<'a> Parser<'a> {
                         }
                         if matches!(&self.current, Token::Ident(name) if name == "weak") {
                             self.pending_weak_attr = true;
+                        }
+                        if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
+                            self.pending_noinline_attr = true;
                         }
                         if matches!(&self.current, Token::Ident(name) if name == "packed") {
                             self.pending_packed_attr = true;
@@ -767,6 +778,7 @@ impl<'a> Parser<'a> {
             std::collections::HashMap::new();
         while self.current != Token::Eof {
             self.pending_weak_attr = false;
+            self.pending_noinline_attr = false;
             self.pending_packed_attr = false;
             self.skip_attributes()?;
             // Consume synthetic `#pragma pack(...)` markers emitted by
@@ -1010,11 +1022,15 @@ impl<'a> Parser<'a> {
                             body,
                             is_static,
                             is_weak,
+                            is_noinline: self.pending_noinline_attr,
                         });
                         continue;
                     }
                     self.expect(&Token::Semicolon)?;
                     declared_functions.insert(name.clone());
+                    if self.pending_noinline_attr {
+                        self.noinline_names.insert(name.clone());
+                    }
                     globals.push(GlobalDecl {
                         name,
                         ty: return_type,
@@ -1210,6 +1226,9 @@ impl<'a> Parser<'a> {
                         .insert(name.clone(), params.iter().map(|(_, t)| t.clone()).collect());
                     self.advance()?;
                     declared_functions.insert(name.clone());
+                    if self.pending_noinline_attr {
+                        self.noinline_names.insert(name.clone());
+                    }
                     globals.push(GlobalDecl {
                         name,
                         ty,
@@ -1230,6 +1249,7 @@ impl<'a> Parser<'a> {
                         body,
                         is_static,
                         is_weak,
+                        is_noinline: self.pending_noinline_attr,
                     });
                 }
             } else {
@@ -1343,6 +1363,9 @@ impl<'a> Parser<'a> {
         }
         for (name, n) in self.pending_block_extern_variadic_named.drain() {
             variadic_named_counts.entry(name).or_insert(n);
+        }
+        for f in &mut functions {
+            f.is_noinline |= self.noinline_names.contains(&f.name);
         }
         Ok(TranslationUnit {
             functions,

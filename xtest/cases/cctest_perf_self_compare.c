@@ -12,7 +12,7 @@
 int g = 7;
 unsigned int tab[64];
 
-static unsigned int slow(unsigned int x)
+__attribute__((noinline)) static unsigned int slow(unsigned int x)
 {
     unsigned int i, h = x;
 

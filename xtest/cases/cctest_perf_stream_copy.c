@@ -4,7 +4,7 @@
 
 /* @expect 0xb28a54d1 */
 /* @exp_ticks 0x36ff */
-/* @max_ticks 399055 */
+/* @max_ticks 21720 */
 /* @slow_without graph,hwloops */
 
 // Words copied from one buffer to another, as the stream fills its slots.

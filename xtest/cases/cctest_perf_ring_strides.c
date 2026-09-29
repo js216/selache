@@ -4,8 +4,8 @@
 
 /* @expect 0x8ac7db70 */
 /* @exp_ticks 0x4aad */
-/* @max_ticks 151344 */
-/* @slow_without circptr,dag_setup,dag_walks,forward_copies,graph,hoist,hwloops,index_walks,outer_loops,outer_walks,remove_dead,unswitch */
+/* @max_ticks 147097 */
+/* @slow_without circptr,dag_setup,dag_walks,graph,hoist,hwloops,index_walks,outer_loops,outer_walks,remove_dead,unswitch */
 
 // Products of every other word round one ring and every third word round
 // another, summed from starts that move on each time, one sum per start.

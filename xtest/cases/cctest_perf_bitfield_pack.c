@@ -4,7 +4,7 @@
 
 /* @expect 0x9d3b9400 */
 /* @exp_ticks 0xeb9 */
-/* @max_ticks 30155 */
+/* @max_ticks 29952 */
 /* @slow_without dag2,dag_walks,fold_bitfields,fuse,graph,hoist,hwloops,index_walks,pass_elision */
 
 // Two arrays of half-words packed into words, low and high halves.

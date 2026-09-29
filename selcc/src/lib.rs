@@ -12,6 +12,7 @@ pub mod emit_asm;
 pub mod error;
 pub mod gra;
 pub mod hotness;
+pub mod inline;
 pub mod ir;
 pub mod ir_opt;
 pub mod isel;
@@ -15164,13 +15165,16 @@ struct GuardedGen {
 /// of the body.
 const INLINE_CALL_SITE_LIMIT: usize = 4;
 
-/// Debug knob: when `SELCC_INLINE_ONLY` is set, only the comma-separated
-/// function names it lists may be inlined. Unset means no restriction. It
-/// exists to attribute a miscompile to one callee, the way
-/// `SELCC_SKIP_PASSES` attributes one to a pass.
-fn inline_allowed(name: &str) -> bool {
+/// Whether `f` may be inlined at all: not declared `noinline`, and, when
+/// the debug knob `SELCC_INLINE_ONLY` is set, among the comma-separated
+/// names it lists.  The knob exists to attribute a miscompile to one
+/// callee, the way `SELCC_SKIP_PASSES` attributes one to a pass.
+pub(crate) fn inline_allowed(f: &ast::Function) -> bool {
+    if f.is_noinline {
+        return false;
+    }
     match std::env::var("SELCC_INLINE_ONLY") {
-        Ok(list) => list.split(',').any(|n| n.trim() == name),
+        Ok(list) => list.split(',').any(|n| n.trim() == f.name),
         Err(_) => true,
     }
 }
@@ -15194,7 +15198,7 @@ fn inline_guarded_ternary_calls(unit: &mut ast::TranslationUnit) {
     let call_counts = direct_call_counts(unit);
     let mut helpers: HashMap<String, GuardedHelper> = HashMap::new();
     for f in &unit.functions {
-        if !inline_allowed(&f.name) {
+        if !inline_allowed(f) {
             continue;
         }
         // Each inlined site carries a copy of the body and its temps, so
@@ -15518,7 +15522,7 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
     let mut inline_indirect_fns: HashMap<String, InlineIndirectFn> = HashMap::new();
     let mut inline_void_fns: HashMap<String, InlineVoidFn> = HashMap::new();
     for f in &unit.functions {
-        if !inline_allowed(&f.name) {
+        if !inline_allowed(f) {
             continue;
         }
         if !f.is_static || f.is_variadic {
@@ -15558,8 +15562,8 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
         }
         // A void helper of a statement or two is small enough to copy to
         // every site, as the expression helpers above are.
-        // SELCC_NO=inline_small: only a helper called once.
-        let sites_ok = calls == 1 || (calls <= INLINE_CALL_SITE_LIMIT && !crate::switches::off("inline_small"));
+        // SELCC_NO=inline_calls: only a helper called once.
+        let sites_ok = calls == 1 || (calls <= INLINE_CALL_SITE_LIMIT && !crate::switches::off("inline_calls"));
         if sites_ok && is_simple_void_expr_helper(f) {
             inline_void_fns.insert(
                 f.name.clone(),
@@ -19793,18 +19797,60 @@ mod tests {
     }
 
     #[test]
-    fn do_not_inline_many_call_sites() {
-        let src = "static int inc(int x) { return x + 1; }
+    fn a_helper_over_the_threshold_stays_a_call() {
+        let src = "static int mix(int x) {
+                       int s = 0;
+                       for (int i = 0; i < x; i++) {
+                           s = s * 31 + (i ^ x) * 7 - (s >> 3) + (i & 5) * (x | 9) + (s ^ (i << 2));
+                           s = s * 17 + (i ^ (x >> 1)) * 5 - (s >> 5) + (i | 3) * (x & 12) + (s ^ (i << 3));
+                       }
+                       return s;
+                   }
                    int f(int x) {
-                       return inc(x) + inc(x + 1) + inc(x + 2) + inc(x + 3) + inc(x + 4);
+                       return mix(x) + mix(x + 1) + mix(x + 2) + mix(x + 3) + mix(x + 4);
                    }";
         let asm = crate::compile_to_asm(src, "inline-many-calls.c", &Default::default())
             .expect("compile inline-many-calls");
         assert!(
-            asm.contains("CJUMP inc."),
-            "helper with many call sites should not be inlined everywhere:\n{}",
+            asm.contains("CJUMP mix."),
+            "a helper costing more than the threshold should stay a call:\n{}",
             asm
         );
+    }
+
+    #[test]
+    fn constant_arguments_fold_through_an_inlined_body() {
+        let src = "static int pick(int k, int x) {
+                       int r = 0;
+                       for (int i = 0; i < 3; i++) {
+                           if (k > 2) r += x * 3; else r -= x;
+                       }
+                       return r;
+                   }
+                   int f(int x) { return pick(5, x) + pick(0, x); }";
+        let asm = crate::compile_to_asm(src, "inline-fold.c", &Default::default()).expect("compile inline-fold");
+        assert!(!asm.contains("CJUMP pick."), "pick should be inlined:\n{asm}");
+        assert!(!asm.contains("COMP"), "the tests on the constant argument should fold away:\n{asm}");
+    }
+
+    #[test]
+    fn noinline_keeps_a_call() {
+        let src = "static __attribute__((noinline)) int inc(int x) { return x + 1; }
+                   int f(int x) { return inc(x); }";
+        let asm = crate::compile_to_asm(src, "noinline.c", &Default::default()).expect("compile noinline");
+        assert!(asm.contains("CJUMP inc."), "a noinline helper should stay a call:\n{asm}");
+    }
+
+    #[test]
+    fn a_small_helper_goes_into_every_caller() {
+        let src = "static int inc(int x) { return x + 1; }
+                   int f(int x) {
+                       return inc(x) + inc(x + 1) + inc(x + 2) + inc(x + 3) + inc(x + 4);
+                   }";
+        let asm = crate::compile_to_asm(src, "inline-small-calls.c", &Default::default())
+            .expect("compile inline-small-calls");
+        assert!(!asm.contains("CJUMP inc."), "a helper under the threshold should be inlined:\n{}", asm);
+        assert!(!asm.contains("inc.:"), "a static helper inlined everywhere should not be emitted:\n{}", asm);
     }
 
     #[test]
