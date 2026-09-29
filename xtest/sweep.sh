@@ -7,10 +7,16 @@
 #
 # Every argument has a default, so the whole corpus is just `sweep.sh`.
 # `from` restarts a stopped run: a case number as the log counts them, or a
-# case name.  Cases before it are skipped and the log is appended to, not
-# started over.  Give "" for an argument to keep its default:
-# `sweep.sh "" "" 600`.  Cases run in C-locale name order; a number is
-# refused unless every case the log numbers is at that number still.
+# case name.  The log is appended to, not started over, and every case it
+# already has a verdict for is skipped, so a restart runs exactly what the
+# stopped run did not, whatever order either listed the cases in.  With no
+# verdicts in the log, the cases before `from` are skipped.  Give "" for an
+# argument to keep its default: `sweep.sh "" "" 600`.  Cases run in C-locale
+# name order.
+#
+# A failure is INCORRECT (a wrong answer, no answer, no build), SLOW (right
+# but over its @exp_ticks), or NOBUDGET (right, with no @exp_ticks to judge
+# it by); a wrong answer is INCORRECT however long it took.
 #
 # Each case is built immediately before it is run, and fed to the
 # fuzz_board.sh already running on the board -- the same program, the same
@@ -84,7 +90,7 @@ stop_if_interrupted()
 {
    [ -e "$INTERRUPTED" ] || return 0
    [ -t 1 ] && printf '\n'
-   note "sweep: interrupted at #$seen of $total; $pass passed, $fail failed; restart with from $seen"
+   note "sweep: interrupted at #$seen of $total; $(tally); restart with from $seen"
    exit 130
 }
 
@@ -114,22 +120,20 @@ case $FROM in
          [ "${ALL[$k]}" = "$FROM" ] && { FROM=$((k + 1)); break; }
       done
       case $FROM in *[!0-9]*|'') note "sweep: no case named $FROM"; exit 1 ;; esac ;;
-   *)
-      while read -r idx nm _; do
-         k=${idx#\#}
-         case $k in ''|*[!0-9]*) continue ;; esac
-         if [ "${ALL[$((k - 1))]:-}" != "$nm" ]; then
-            note "sweep: the log's #$k is $nm, now #$k is ${ALL[$((k - 1))]:-nothing}; give a case name instead"
-            exit 1
-         fi
-      done < <(cat "$LOG.raw" 2>/dev/null) ;;
 esac
+declare -A DONE=()
+if [ "$FROM" != 1 ]; then
+   while read -r idx nm _; do
+      case $idx in '#'[0-9]*) DONE[$nm]=1 ;; esac
+   done < <(cat "$LOG.raw" 2>/dev/null)
+fi
 [ "$FROM" -ge 1 ] && [ "$FROM" -le "$total" ] || { note "sweep: from $FROM is not a case of 1..$total"; exit 1; }
 
 note "sweep: $total cases on $BOARD, from #$FROM; log $LOG"
 note "# idx case wall_ms dsp_us cycles got verdict [why]"
 
-pass=0; fail=0; i=0
+pass=0; wrong=0; slow=0; nobudget=0; i=0
+tally() { printf '%s passed, %s incorrect, %s slow, %s without a budget' "$pass" "$wrong" "$slow" "$nobudget"; }
 SPOOL=${SPOOL:-/tmp/fuzz}
 
 # fuzz_board.sh has to be running already, exactly as it does for the fuzz
@@ -179,7 +183,11 @@ progbar()
 seen=0
 for name in "${ALL[@]}"; do
    seen=$((seen + 1))
-   [ "$seen" -lt "$FROM" ] && continue
+   if [ "${#DONE[@]}" -gt 0 ]; then
+      [ -n "${DONE[$name]:-}" ] && continue
+   elif [ "$seen" -lt "$FROM" ]; then
+      continue
+   fi
 
    # The first case also builds libsel, so it takes noticeably longer than
    # the rest; after that `make` has almost nothing to do per case.
@@ -188,7 +196,7 @@ for name in "${ALL[@]}"; do
               BAUD_DIV="$BAUD_DIV" >> "$LOG" 2>&1; then
          [ -t 1 ] && printf '\r%*s\r' 72 ''
          note "#$seen $name BUILDFAIL -- see $LOG"
-         fail=$((fail + 1))
+         wrong=$((wrong + 1))
          progbar "$seen" "$total"
          continue
       fi
@@ -201,7 +209,7 @@ for name in "${ALL[@]}"; do
    if [ -z "$f" ]; then
       [ -t 1 ] && printf '\r%*s\r' 72 ''
       note "#$seen $name BUILDFAIL -- no boot stream produced"
-      fail=$((fail + 1))
+      wrong=$((wrong + 1))
       progbar "$seen" "$total"
       continue
    fi
@@ -212,7 +220,7 @@ for name in "${ALL[@]}"; do
    verdict=$(printf '%s' "$res" | sed -n 's/.*status=\([A-Z]*\).*/\1/p')
    if [ -z "$verdict" ]; then
       note "#$seen $name NOANSWER -- is fuzz_board.sh running on $BOARD?"
-      fail=$((fail + 1))
+      wrong=$((wrong + 1))
       exit 1
    fi
 
@@ -236,13 +244,18 @@ for name in "${ALL[@]}"; do
    if [ "$verdict" = PASS ]; then
       pass=$((pass + 1)); printf '%s\n' "$line"
    else
-      fail=$((fail + 1)); note "$line"
+      case $verdict in
+         SLOW) slow=$((slow + 1)) ;;
+         NOBUDGET) nobudget=$((nobudget + 1)) ;;
+         *) wrong=$((wrong + 1)) ;;
+      esac
+      note "$line"
    fi
    progbar "$seen" "$total"
 done
 [ -t 1 ] && printf '\n'
 
-note "TOTAL: $pass passed, $fail failed (of $((total - FROM + 1)) from #$FROM)"
+note "TOTAL: $(tally)"
 
 # Non-zero when anything failed, so a caller can tell without reading the log.
-[ "$fail" -eq 0 ]
+[ $((wrong + slow + nobudget)) -eq 0 ]
