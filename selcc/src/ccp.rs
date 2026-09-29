@@ -648,6 +648,78 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
         edges
     };
 
+    // Registers and tracked slots live into each block, over every edge a
+    // branch could take.  A state carries only those into a block: a value
+    // no later op reads decides nothing, and a function inlining has made
+    // large held every register and slot it ever set in every block's
+    // state, which cost time and memory as blocks times locations.  A
+    // tracked slot is reached by plain loads and stores alone, so its
+    // liveness is exact; globals stay, as a call may read them.
+    let nb = starts.len();
+    let static_succ: Vec<Vec<usize>> = (0..nb)
+        .map(|b| {
+            let last = end(b) - 1;
+            let next = (b + 1 < nb).then_some(b + 1);
+            let to = |l: &Label| block_at_label.get(l).copied();
+            let mut succ: Vec<usize> = match &ops[last] {
+                IrOp::Ret(_) | IrOp::RetStruct { .. } => Vec::new(),
+                IrOp::Branch(l) => to(l).into_iter().collect(),
+                IrOp::BranchCond(_, l) => to(l).into_iter().chain(next).collect(),
+                IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => {
+                    next.into_iter().chain(to(end_label)).collect()
+                }
+                _ => next.into_iter().collect(),
+            };
+            succ.extend(back.get(&b).into_iter().flatten().copied());
+            succ
+        })
+        .collect();
+    let mut uses: Vec<HashSet<Loc>> = vec![HashSet::new(); nb];
+    let mut defs: Vec<HashSet<Loc>> = vec![HashSet::new(); nb];
+    for b in 0..nb {
+        for op in &ops[starts[b]..end(b)] {
+            let read = |loc: Loc, defs: &HashSet<Loc>, uses: &mut HashSet<Loc>| {
+                if !defs.contains(&loc) {
+                    uses.insert(loc);
+                }
+            };
+            for v in crate::ir_opt::source_vregs(op) {
+                read(Loc::Reg(v), &defs[b], &mut uses[b]);
+            }
+            if let Some((loc @ Loc::Slot(_), _, is_load)) = mem_loc(op, &cx) {
+                if is_load {
+                    read(loc, &defs[b], &mut uses[b]);
+                } else {
+                    defs[b].insert(loc);
+                }
+            }
+            defs[b].extend(dest_vregs(op).into_iter().map(Loc::Reg));
+        }
+    }
+    let mut live_in: Vec<HashSet<Loc>> = uses.clone();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in (0..nb).rev() {
+            for &s in &static_succ[b] {
+                if s == b {
+                    continue;
+                }
+                let add: Vec<Loc> =
+                    live_in[s].iter().filter(|v| !defs[b].contains(v) && !live_in[b].contains(v)).cloned().collect();
+                if !add.is_empty() {
+                    live_in[b].extend(add);
+                    changed = true;
+                }
+            }
+        }
+    }
+    let keep_live = |st: &mut State, s: usize| {
+        let live = |l: &Loc| matches!(l, Loc::Global(_)) || live_in[s].contains(l);
+        st.known.retain(|l, _| live(l));
+        st.ne.retain(|l, _| live(l));
+    };
+
     let mut entry: Vec<Option<State>> = vec![None; starts.len()];
     entry[0] = Some(State::default());
     let mut work: Vec<usize> = vec![0];
@@ -668,6 +740,7 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
             }
             out.flags = None;
             out.same.clear();
+            keep_live(&mut out, s);
             let changed = match &mut entry[s] {
                 Some(e) => e.meet(&out),
                 slot @ None => {

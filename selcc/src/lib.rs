@@ -18783,6 +18783,24 @@ mod tests {
         assert!(asm.contains("R0 = 0xD;"), "f must return 13:\n{asm}");
     }
 
+    /// A function of 600 blocks, each setting a local and calling a small
+    /// static: constant propagation carried every location ever set into
+    /// every block, and dead-code removal ran its dataflow over every
+    /// definition, so it took minutes and gigabytes (cctest_conv_from_float
+    /// never finished).  Seconds now; the bound is generous, the old cost
+    /// grew as the square.
+    #[test]
+    fn a_long_function_compiles_in_bounded_time() {
+        let mut src = String::from("volatile int sink;\nstatic int g(int x) { return x * 3 + 1; }\nint f(int a) {\n  int r = 0;\n");
+        for i in 0..600 {
+            src.push_str(&format!("  {{ int t{i} = g(a + {i}); if (t{i} == {}) r += t{i}; else sink = t{i}; }}\n", i * 7));
+        }
+        src.push_str("  return r; }\n");
+        let t0 = std::time::Instant::now();
+        crate::compile_to_asm(&src, "t.c", &Default::default()).expect("compiles");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "{:?}", t0.elapsed());
+    }
+
     #[test]
     fn initially_false_loop_holding_a_goto_target_is_not_pruned() {
         // `for (i = 5; i < 3; i++)` never runs, but its body defines a label

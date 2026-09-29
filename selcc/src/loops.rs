@@ -663,19 +663,32 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     // A conditional move may leave the old value in place: it defines
     // without killing.
     let kills = |op: &IrOp| !matches!(op, IrOp::CondMove(..));
-    // Definition sites, numbered.
+    // Definition sites, numbered, of the vregs defined more than once.
+    // One defined once is read only from that definition, so it needs no
+    // dataflow; tracking every vreg made the sets as wide as the function
+    // and the pass cost blocks times definitions.
+    let defs = def_counts(ops);
+    let mut only_def: HashMap<VReg, usize> = HashMap::new();
     let mut sites: Vec<usize> = Vec::new();
     let mut sites_of_vreg: HashMap<VReg, Vec<usize>> = HashMap::new();
     for (i, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
-            sites_of_vreg.entry(d).or_default().push(sites.len());
-            sites.push(i);
+            if defs.get(&d).copied().unwrap_or(0) > 1 {
+                sites_of_vreg.entry(d).or_default().push(sites.len());
+                sites.push(i);
+            } else {
+                only_def.insert(d, i);
+            }
         }
     }
     let words = sites.len().div_ceil(64).max(1);
-    let site_at = |i: usize, d: VReg| -> usize {
-        *sites_of_vreg[&d].iter().find(|&&k| sites[k] == i).expect("a definition site")
-    };
+    let mut site_index: HashMap<(usize, VReg), usize> = HashMap::new();
+    for (d, ks) in &sites_of_vreg {
+        for &k in ks {
+            site_index.insert((sites[k], *d), k);
+        }
+    }
+    let site_at = |i: usize, d: VReg| -> usize { site_index[&(i, d)] };
     // Basic blocks.
     let succ = successors(ops);
     let mut leader = vec![false; n];
@@ -719,6 +732,9 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     for b in 0..nb {
         for i in range(b) {
             for d in dest_vregs(&ops[i]) {
+                if !sites_of_vreg.contains_key(&d) {
+                    continue;
+                }
                 if kills(&ops[i]) {
                     for &k in &sites_of_vreg[&d] {
                         set(&mut kill[b], k);
@@ -730,22 +746,28 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
     // Reaching definitions at each block's entry.
+    // Blocks in program order first, which is nearly the order the facts
+    // flow in, then again only where a predecessor's changed; one buffer
+    // for the output, as allocating per visit dominated a long function.
     let mut inn = vec![vec![0u64; words]; nb];
     let mut out: Vec<Vec<u64>> = gen.clone();
-    let mut work: Vec<usize> = (0..nb).collect();
+    let mut work: Vec<usize> = (0..nb).rev().collect();
     let mut queued = vec![true; nb];
+    let mut o = vec![0u64; words];
     while let Some(b) = work.pop() {
         queued[b] = false;
-        let mut i_b = vec![0u64; words];
+        let i_b = &mut inn[b];
+        i_b.fill(0);
         for &p in &bpred[b] {
             for (a, x) in i_b.iter_mut().zip(&out[p]) {
                 *a |= *x;
             }
         }
-        let o: Vec<u64> = (0..words).map(|w| gen[b][w] | (i_b[w] & !kill[b][w])).collect();
-        inn[b] = i_b;
+        for w in 0..words {
+            o[w] = gen[b][w] | (i_b[w] & !kill[b][w]);
+        }
         if o != out[b] {
-            out[b] = o;
+            std::mem::swap(&mut out[b], &mut o);
             for &t in &bsucc[b] {
                 if !queued[t] {
                     queued[t] = true;
@@ -761,28 +783,48 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         .iter()
         .map(|op| !is_pure(op) && !matches!(op, IrOp::GetTwin(..) | IrOp::Dag(DagOp::Get { .. })))
         .collect();
+    // For each operand, the definitions earlier in its own block that it
+    // can see, and whether one of them kills every older one: found in one
+    // pass per block rather than by scanning back from every read, which
+    // cost the square of a block's length.
+    type Local = (VReg, Vec<usize>, bool);
+    let mut local: Vec<Vec<Local>> = vec![Vec::new(); n];
+    for b in 0..nb {
+        let mut cur: HashMap<VReg, (Vec<usize>, bool)> = HashMap::new();
+        for i in range(b) {
+            local[i] = source_vregs(&ops[i])
+                .into_iter()
+                .map(|v| {
+                    let (defs, covered) = cur.get(&v).cloned().unwrap_or_default();
+                    (v, defs, covered)
+                })
+                .collect();
+            for d in dest_vregs(&ops[i]) {
+                if kills(&ops[i]) {
+                    cur.insert(d, (vec![i], true));
+                } else {
+                    cur.entry(d).or_default().0.push(i);
+                }
+            }
+        }
+    }
     let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
     while let Some(i) = stack.pop() {
         let b = block_of[i];
-        let st = range(b).start;
-        for v in source_vregs(&ops[i]) {
+        for (v, defs, covered) in std::mem::take(&mut local[i]) {
             let reach = |d: usize, live: &mut Vec<bool>, stack: &mut Vec<usize>| {
                 if !live[d] {
                     live[d] = true;
                     stack.push(d);
                 }
             };
-            let mut covered = false;
-            for j in (st..i).rev() {
-                if dest_vregs(&ops[j]).contains(&v) {
-                    reach(j, &mut live, &mut stack);
-                    if kills(&ops[j]) {
-                        covered = true;
-                        break;
-                    }
-                }
+            for &j in &defs {
+                reach(j, &mut live, &mut stack);
             }
             if !covered {
+                if let Some(&j) = only_def.get(&v) {
+                    reach(j, &mut live, &mut stack);
+                }
                 for &k in sites_of_vreg.get(&v).map(|x| x.as_slice()).unwrap_or(&[]) {
                     if inn[b][k / 64] >> (k % 64) & 1 == 1 {
                         reach(sites[k], &mut live, &mut stack);
