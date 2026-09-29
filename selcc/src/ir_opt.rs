@@ -1582,6 +1582,14 @@ impl FrameFacts {
         self.origins.clear();
     }
 
+    /// Forget what a block boundary ends: everything but what `keep`
+    /// says still holds.
+    fn clear_except(&mut self, keep: &dyn Fn(VReg) -> bool) {
+        self.constants.retain(|v, _| keep(*v));
+        self.addrs.retain(|v, _| keep(*v));
+        self.origins.retain(|v, _| keep(*v));
+    }
+
     fn kill_dest(&mut self, dst: VReg) {
         self.constants.remove(&dst);
         self.addrs.remove(&dst);
@@ -1882,6 +1890,14 @@ fn remove_dead_frame_addr_calcs(ops: &[IrOp]) -> Vec<IrOp> {
 pub fn canonicalize_frame_indirect_accesses(ops: &[IrOp]) -> Vec<IrOp> {
     let mut facts = FrameFacts::default();
     let mut out = Vec::with_capacity(ops.len());
+    // A vreg written once holds the same address or constant wherever it
+    // is read, so what is known of it outlives the block.  An inlined
+    // callee reads its pointer argument inside its loops, blocks away from
+    // the `FrameAddr` the caller took.
+    // SELCC_NO=frame_blocks: known only in the block that took it.
+    let defs = crate::loops::def_counts(ops);
+    let across = !crate::switches::off("frame_blocks");
+    let once = |v: VReg| across && defs.get(&v) == Some(&1);
 
     for op in ops {
         match op {
@@ -1915,7 +1931,10 @@ pub fn canonicalize_frame_indirect_accesses(ops: &[IrOp]) -> Vec<IrOp> {
             | IrOp::StackRestore(_)
             | IrOp::StackAlloc(..) => {
                 out.push(op.clone());
-                facts.clear();
+                facts.clear_except(&once);
+                for d in dest_vregs(op) {
+                    facts.kill_dest(d);
+                }
             }
             _ => {
                 out.push(op.clone());
@@ -5392,6 +5411,25 @@ mod tests {
                 .any(|op| matches!(op, IrOp::HardwareLoop { .. })),
             "loop must remain when body definitions are live afterward: {result:?}"
         );
+    }
+
+    #[test]
+    fn a_frame_address_taken_before_a_loop_is_known_inside_it() {
+        // p = &v; q = p + 4; top: x = *q; ... goto top
+        let ops = vec![
+            IrOp::FrameAddr(1, 6),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 2),
+            IrOp::Label(0),
+            IrOp::Load(4, 3, 0),
+            IrOp::Test(4),
+            IrOp::BranchCond(Cond::Eq, 1),
+            IrOp::Branch(0),
+            IrOp::Label(1),
+            IrOp::Ret(Some(4)),
+        ];
+        let out = canonicalize_frame_indirect_accesses(&ops);
+        assert!(out.contains(&IrOp::Load(4, 0, 5)), "{out:?}");
     }
 
     #[test]

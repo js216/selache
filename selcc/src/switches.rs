@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 43] = [
+pub const SWITCHES: [(&str, &str); 44] = [
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
     ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
@@ -28,6 +28,7 @@ pub const SWITCHES: [(&str, &str); 43] = [
     ("flag_tests", "a zero test is a compare, not the flags of the compute before"),
     ("fold_bitfields", "bit-field inserts are masks and shifts, not FDEP"),
     ("forward_copies", "copies are not forwarded to their readers in the IR"),
+    ("frame_blocks", "a frame address is known only in the block that took it"),
     ("fuse", "no two instructions are merged into one"),
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),

@@ -6,10 +6,10 @@
 //! body, the way gcc and clang do at -O2:
 //!
 //! * a static function called from exactly one place, whose address is
-//!   never taken, goes into that place whatever its size (gcc's
-//!   `-finline-functions-called-once`, clang's bonus for the last call to
-//!   a static function); nothing else calls it, so its own body is then
-//!   never emitted;
+//!   never taken, goes into that place whatever its own size, within the
+//!   growth caps below (gcc's `-finline-functions-called-once`, clang's
+//!   bonus for the last call to a static function); nothing else calls
+//!   it, so its own body is then never emitted;
 //! * any other call goes in when the callee, with the arguments the call
 //!   passes as constants put in and folded, costs no more than
 //!   `THRESHOLD` units above what the call itself costs; a call inside a
@@ -366,7 +366,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
     let mut unit = unit0;
     // As gcc does: the small functions first, into every caller while each
     // is still its own size; then each function called once into its
-    // caller, whatever the size.
+    // caller, whatever its own size, within the growth caps.
     for once_phase in [false, true] {
         for &c in &order {
             if !fns[c].may_take {
@@ -429,16 +429,16 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                     b
                 };
                 let growth = body - op_cost(op);
+                // A callee called only here leaves the unit with its call.
+                let unit_growth = if once { growth - size[t] } else { growth };
                 let new_frame = frame + callee.frame_size as i64;
-                if !once_phase
-                    && (grown + growth > fn_cap
-                        || unit + growth > unit_cap
-                        || new_frame > frame_cap)
-                {
+                // gcc checks these limits on every edge, a callee called
+                // once included (`can_inline_edge_by_limits_p`).
+                if grown + growth > fn_cap || unit + unit_growth > unit_cap || new_frame > frame_cap {
                     continue;
                 }
                 grown += growth;
-                unit += if once { growth - size[t] } else { growth };
+                unit += unit_growth;
                 frame = new_frame;
                 take[i] = Some(t);
             }
