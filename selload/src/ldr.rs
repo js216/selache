@@ -506,6 +506,15 @@ struct LoadableSection {
     defer_until_after_l1: bool,
 }
 
+/// The core's views of L1 blocks 0 to 3, per the ADSP-2156x data sheet
+/// (Table 2, L1 addressing memory map): normal word and 48-bit ISA code
+/// from block 0 at 0x00090000 to block 3 ending at 0x000E7FFF, VISA short
+/// words from 0x00120000 to 0x001CFFFF, bytes from 0x00240000 to
+/// 0x0039FFFF.
+const L1_NW: std::ops::Range<u32> = 0x0008_0000..0x000E_8000;
+const L1_SW: std::ops::Range<u32> = 0x0010_0000..0x001D_0000;
+const L1_BW: std::ops::Range<u32> = 0x0024_0000..0x003A_0000;
+
 /// Collect loadable sections from an ELF executable.
 ///
 /// Returns sections with SHT_PROGBITS type, SHF_ALLOC flag, non-zero
@@ -578,14 +587,14 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         // of 4 and uses cc21k-style section names without `_bw`, so
         // fall back to the SHARC+ memory-map ranges to classify a
         // section that the linker did not annotate.
-        let in_pm_nw = (0x0008_0000..0x000C_0000).contains(&shdr.sh_addr);
-        let in_pm_sw = (0x0010_0000..0x0019_0000).contains(&shdr.sh_addr);
+        let in_pm_nw = L1_NW.contains(&shdr.sh_addr);
+        let in_pm_sw = L1_SW.contains(&shdr.sh_addr);
         // SW code placed in byte-addressed L2 is reported through the
         // core's PM short-word alias: on ADSP-21569, L2 byte address
         // 0x2000_0000 is encoded as PM SW address 0x00b8_0000. The
         // boot stream still has to target the byte/fabric address.
         let in_pm_sw_l2_alias = (0x00b8_0000..0x00c0_0000).contains(&shdr.sh_addr);
-        let in_bw_l1 = (0x0024_0000..0x0032_0000).contains(&shdr.sh_addr);
+        let in_bw_l1 = L1_BW.contains(&shdr.sh_addr);
         // L2 SRAM is byte-addressed and the LDF declares mem_l2 with
         // WIDTH(8); without this range check, sections placed in L2 by
         // a `BW`-typed output region (e.g. `l2_data`) would fall through
@@ -625,16 +634,15 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         // address the boot ROM's DMA engine uses. The SHARC+ ADSP-21569
         // exposes core 0's L1 SRAM through three different views:
         //
-        //   PM NW alias (0x00080000..0x000BFFFF) -- 48-bit instruction
-        //     slots, each costing 4 bytes in the underlying byte
-        //     store. The IVT lives here.
-        //   PM SW alias (0x00100000..0x0018FFFF) -- 32-bit short-word
-        //     instruction slots, 2 bytes per slot. SW PM code lives
-        //     here.
+        //   PM NW alias (L1_NW) -- 48-bit instruction slots, each
+        //     costing 4 bytes in the underlying byte store. The IVT
+        //     lives here.
+        //   PM SW alias (L1_SW) -- short-word instruction slots, 2
+        //     bytes per slot. SW PM code lives here.
         //   L2 PM SW alias (0x00B80000..0x00BFFFFF) -- 16-bit parcel
         //     executable view over L2 byte SRAM at 0x20000000.
-        //   BW L1 view  (0x00240000..0x0031FFFF) -- byte-addressed
-        //     L1 SRAM, used by data and SW PM section payloads.
+        //   BW L1 view (L1_BW) -- byte-addressed L1 SRAM, used by data
+        //     and SW PM section payloads.
         //
         // The boot ROM streams the image in via DMA, which sees L1
         // through the system fabric alias at 0x28000000 onward. So
@@ -644,20 +652,14 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         // fabric shift. L2 (0x20000000+) is already in the fabric
         // view; very small synthetic test addresses pass through
         // unchanged.
-        const PM_NW_START: u32 = 0x0008_0000;
-        const PM_NW_END: u32 = 0x000C_0000;
-        const PM_SW_START: u32 = 0x0010_0000;
-        const PM_SW_END: u32 = 0x0019_0000;
-        const BW_L1_START: u32 = 0x0024_0000;
-        const BW_L1_END: u32 = 0x0032_0000;
         const SYS_FABRIC_OFFSET: u32 = 0x2800_0000;
-        let translated = if (PM_NW_START..PM_NW_END).contains(&shdr.sh_addr) {
+        let translated = if in_pm_nw {
             shdr.sh_addr.saturating_mul(4) + SYS_FABRIC_OFFSET
-        } else if (PM_SW_START..PM_SW_END).contains(&shdr.sh_addr) {
+        } else if in_pm_sw {
             shdr.sh_addr.saturating_mul(2) + SYS_FABRIC_OFFSET
         } else if in_pm_sw_l2_alias {
             0x2000_0000 + (shdr.sh_addr - 0x00b8_0000).saturating_mul(2)
-        } else if (BW_L1_START..BW_L1_END).contains(&shdr.sh_addr) {
+        } else if in_bw_l1 {
             shdr.sh_addr + SYS_FABRIC_OFFSET
         } else {
             shdr.sh_addr
@@ -1279,6 +1281,22 @@ mod tests {
         // data block: 16 header + 64 data = 80
         // FINAL block: 16 header + 0 data = 16
         assert_eq!(blocks[0].argument, 80 + 16);
+    }
+
+    /// L1 block 3 through each of its views reaches the boot ROM at its
+    /// system-fabric address, its bytes encoded as block 1's are.
+    #[test]
+    fn test_block3_reaches_its_fabric_address() {
+        for (addr, want) in [(0x0038_0000, 0x2838_0000), (0x001C_0000, 0x2838_0000), (0x000E_0000, 0x2838_0000)] {
+            let data = vec![0x5A; 64];
+            let elf = make_test_elf(addr, &data);
+            let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+            assert_eq!(blocks[1].target_addr, want, "section at 0x{addr:08x}");
+        }
+        let data: Vec<u8> = (0..64).collect();
+        let block1 = generate_boot_stream(&make_test_elf(0x002C_0000, &data), &default_opts()).unwrap();
+        let block3 = generate_boot_stream(&make_test_elf(0x0038_0000, &data), &default_opts()).unwrap();
+        assert_eq!(block3[1].data, block1[1].data, "block 3 bytes encoded as block 1's");
     }
 
     #[test]
