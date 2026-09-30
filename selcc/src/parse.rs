@@ -168,10 +168,14 @@ impl<'a> Parser<'a> {
     }
 
     fn err(&self, msg: String) -> Error {
-        Error::Parse {
+        let e = Error::Parse {
             line: self.lexer.line(),
             col: self.lexer.col(),
             msg,
+        };
+        match self.lexer.file() {
+            Some(f) => e.in_file(f),
+            None => e,
         }
     }
 

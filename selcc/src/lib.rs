@@ -18838,6 +18838,13 @@ mod tests {
     }
 
     #[test]
+    fn an_error_after_an_include_names_its_own_line() {
+        let src = "#include <stdint.h>\nint a;\nint f(void) { return ( ; }\n";
+        let e = crate::compile_to_asm(src, "t.c", &Default::default()).expect_err("bad source");
+        assert!(format!("{e}").starts_with("t.c:3:"), "{e}");
+    }
+
+    #[test]
     fn initially_false_loop_holding_a_goto_target_is_not_pruned() {
         // `for (i = 5; i < 3; i++)` never runs, but its body defines a label
         // a later `goto` jumps to.  Replacing the loop with its init deleted

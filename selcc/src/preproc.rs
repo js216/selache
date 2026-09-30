@@ -225,6 +225,12 @@ impl Preprocessor {
         let source = join_line_continuations(&source);
 
         let mut output = String::new();
+        // A line marker, `# LINE "FILE"` as gcc writes them, tells the lexer
+        // where the text that follows came from, so an error in or after an
+        // included header names its own file and line.
+        if depth > 0 {
+            output.push_str(&line_marker(1, filename));
+        }
         let mut cond_stack: Vec<CondState> = Vec::new();
         let mut line_num: u32 = 1;
         let mut in_block_comment = false;
@@ -417,7 +423,10 @@ impl Preprocessor {
                     let included =
                         self.handle_include(rest.trim(), &current_filename, current_line, depth)?;
                     output.push_str(&included);
-                    output.push('\n');
+                    if !included.ends_with('\n') {
+                        output.push('\n');
+                    }
+                    output.push_str(&line_marker(line_num, &current_filename));
                     continue;
                 }
                 if let Some(rest) = strip_directive(directive, "error") {
@@ -547,7 +556,7 @@ impl Preprocessor {
                             current_filename = stripped[..end].to_string();
                         }
                     }
-                    output.push('\n');
+                    output.push_str(&line_marker(line_num, &current_filename));
                     continue;
                 }
                 // Unknown directive in active section -- ignore with blank line.
@@ -2619,6 +2628,11 @@ fn days_to_ymd(mut days: u64) -> (u64, u32, u32) {
 
 fn is_leap(year: u64) -> bool {
     (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+/// `# LINE "FILE"` and its newline: the next line is `line` of `file`.
+fn line_marker(line: u32, file: &str) -> String {
+    format!("# {line} \"{file}\"\n")
 }
 
 #[cfg(test)]

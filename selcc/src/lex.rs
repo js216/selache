@@ -10,6 +10,9 @@ pub struct Lexer<'a> {
     pos: usize,
     line: u32,
     col: u32,
+    /// The file the text at `pos` came from, once a line marker has named
+    /// one.
+    file: Option<String>,
 }
 
 impl<'a> Lexer<'a> {
@@ -19,7 +22,39 @@ impl<'a> Lexer<'a> {
             pos: 0,
             line: 1,
             col: 1,
+            file: None,
         }
+    }
+
+    /// The file named by the last line marker, if any.
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+
+    /// At the start of a line, a preprocessor line marker `# LINE "FILE"`:
+    /// take the position it gives and step over it.  No other `#` reaches
+    /// the lexer, since the preprocessor has consumed every directive.
+    fn line_marker(&mut self) -> bool {
+        if self.col != 1 || self.peek() != Some(b'#') {
+            return false;
+        }
+        let rest = &self.src[self.pos..];
+        let end = rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len());
+        let Ok(text) = std::str::from_utf8(&rest[1..end]) else {
+            return false;
+        };
+        let text = text.trim();
+        let digits = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+        let Ok(line) = text[..digits].parse::<u32>() else {
+            return false;
+        };
+        if let Some(name) = text[digits..].trim().strip_prefix('"').and_then(|t| t.split('"').next()) {
+            self.file = Some(name.to_string());
+        }
+        self.pos += (end + 1).min(rest.len());
+        self.line = line;
+        self.col = 1;
+        true
     }
 
     pub fn line(&self) -> u32 {
@@ -57,6 +92,9 @@ impl<'a> Lexer<'a> {
 
     fn skip_whitespace(&mut self) {
         while let Some(ch) = self.peek() {
+            if self.line_marker() {
+                continue;
+            }
             if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' {
                 self.advance();
             } else if ch == b'/' {
@@ -725,6 +763,16 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn next_token(&mut self) -> Result<Token, Error> {
+        match self.token() {
+            Err(e) => Err(match self.file.as_deref() {
+                Some(f) => e.in_file(f),
+                None => e,
+            }),
+            ok => ok,
+        }
+    }
+
+    fn token(&mut self) -> Result<Token, Error> {
         self.skip_whitespace();
 
         let ch = match self.peek() {
