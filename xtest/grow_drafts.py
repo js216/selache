@@ -63,7 +63,7 @@ def expect_of(stem):
 def record_exp_ticks(stem, ticks):
     src = DRAFT_DIR / f"{stem}.c"
     text = src.read_text()
-    budget = max(ticks + 8, (ticks * 11 + 9) // 10)
+    budget = ticks
     line = f"/* @exp_ticks 0x{budget:x} */"
     if re.search(r"@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)", text):
         text = re.sub(r"/\*\s*@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)\s*\*/",

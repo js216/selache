@@ -6,11 +6,12 @@
        budgets.py check  <sweep.log.raw>
        budgets.py missing
 
-record: every case the sweep ran with the right answer and no @exp_ticks
-gets one -- the ticks measured plus a tenth, and at least 8 more, as
-grow_drafts.py sets them.  A budget that exists is never changed: a case
-over its budget is a performance regression to find, and raising the
-budget is a decision for whoever finds its cause, made by hand.
+record: every case the sweep ran with the right answer gets the ticks it
+took as its @exp_ticks, if it had none or took fewer than its budget.  The
+board's count for one boot stream repeats exactly, so a budget is the
+count itself, with no margin, and it only ever comes down: the corpus is a
+ratchet.  A case over its budget is a performance regression to find;
+raising a budget is a decision for whoever finds its cause, made by hand.
 
 check: each case the sweep ran against its budget; exits non-zero if any
 is over or has none.
@@ -29,7 +30,7 @@ LINE = re.compile(r"#\d+ (\S+) status=(\w+) got=(\S+) exp=(\S+)(?: cyc=(\d+))?")
 
 
 def budget_for(ticks):
-    return max(ticks + 8, (ticks * 11 + 9) // 10)
+    return ticks
 
 
 def budget_of(src):
@@ -49,7 +50,7 @@ def runs(raw):
 
 
 def record(raw):
-    added = over = 0
+    added = lowered = over = 0
     for name, (got, exp, cyc) in sorted(runs(raw).items()):
         path = CASES / f"{name}.c"
         if not path.exists() or got != exp:
@@ -61,6 +62,9 @@ def record(raw):
                 over += 1
                 print(f"OVER {name}: {cyc} ticks, budget {b} "
                       f"({cyc / b:.2f}x) -- left as it is")
+            elif cyc < b:
+                path.write_text(TICKS.sub(f"@exp_ticks 0x{budget_for(cyc):x}", src, count=1))
+                lowered += 1
             continue
         line = f"/* @exp_ticks 0x{budget_for(cyc):x} */"
         new, n = EXPECT.subn(lambda m: m.group(1) + "\n" + line, src, count=1)
@@ -69,7 +73,8 @@ def record(raw):
             continue
         path.write_text(new)
         added += 1
-    print(f"budgets: {added} recorded, {over} cases over an existing budget")
+    print(f"budgets: {added} recorded, {lowered} lowered, "
+          f"{over} cases over an existing budget")
     return 0
 
 
