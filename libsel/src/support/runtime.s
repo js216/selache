@@ -94,28 +94,29 @@ __divrem_u32.:
       NOP;
 
 .u32_div_loop:
-      R0 = 0;                          // quotient
-      R1 = 0;                          // remainder
-      // Leading-zero loop reduction: only the significant bits of the
-      // dividend need shifting in; the top `LEFTZ(R4)` bits are zero and
-      // would shift 0 into a still-zero remainder (remainder < divisor),
-      // contributing only zero quotient bits. Pre-shift the dividend so its
-      // most-significant set bit is at bit 31, then iterate exactly
-      // nbits = 32 - LEFTZ(R4) times. Reaching here implies R4 >= R8 >= 1, so
-      // R4 != 0, LEFTZ(R4) <= 31 and nbits >= 1 (a zero LCNTR would loop 2**32
+      // One step per quotient bit: the divisor, shifted up until its top
+      // bit is under the dividend's, is subtracted wherever it fits and
+      // shifted back down a bit a step.  The quotient has
+      // LEFTZ(divisor) - LEFTZ(dividend) + 1 bits.  Reaching here implies
+      // R4 >= R8 >= 1 and R8 < 2**31, so the shifted divisor still fits in
+      // 32 bits and the count is at least 1 (a zero LCNTR would loop 2**32
       // times -- see SHARC+ CPR 4-40). LEFTZ semantics: SHARC+ CPR 24-13.
-      R5 = LEFTZ R4;                   // count leading zeros of dividend
-      R6 = 32;
-      R6 = R6 - R5;                    // nbits = 32 - lz  (>= 1)
-      R4 = LSHIFT R4 BY R5;            // normalize: MSB-set bit to bit 31
+      R5 = LEFTZ R4;                   // leading zeros of the dividend
+      R6 = LEFTZ R8;                   // leading zeros of the divisor
+      R6 = R6 - R5;                    // how far the divisor moves up
+      R8 = LSHIFT R8 BY R6;
+      R5 = 1;
+      R6 = R6 + R5;                    // quotient bits
+      R5 = -1;                         // shift count for the divisor
+      R0 = 0;                          // quotient
       LCNTR = R6, DO .u32_loop_end UNTIL LCE;
-            R4 = R4 + R4;              // dividend << 1 (AC = old bit31)
-            R1 = R1 + R1 + CI;         // remainder << 1 | old bit31
-            R0 = R0 + R0;              // quotient << 1 (AC discarded)
-            R3 = R1 - R8;              // trial remainder - divisor
-            IF AC R1 = R3;             // commit if no borrow
+            R0 = R0 + R0;              // quotient << 1
+            R3 = R4 - R8;              // trial subtract, AC = no borrow
+            IF AC R4 = R3;
+            IF AC R0 = BSET R0 BY 0;
 .u32_loop_end:
-            IF AC R0 = BSET R0 BY 0;   // and set a new quotient bit
+            R8 = LSHIFT R8 BY R5;      // divisor >> 1
+      R1 = R4;                         // what is left is the remainder
       R2 = DM(M6, I7);
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
@@ -204,25 +205,25 @@ __divrem_s32.:
       R1 = R4;
       JUMP .s32_fixup_signs;
 .s32_div_loop:
-      // Leading-zero loop reduction (see __divrem_u32). R5/R6 hold the sign
-      // masks across the loop, so the lz/nbits scratch lives in R3 (a loop-
-      // body scratch that is not read until after LCNTR is loaded). Reaching
-      // here implies |R4| >= |R8| >= 1, so R4 != 0 and nbits >= 1.
-      R3 = LEFTZ R4;                   // count leading zeros of |dividend|
-      R4 = LSHIFT R4 BY R3;            // normalize MSB-set bit to bit 31
-      R0 = 32;
-      R0 = R0 - R3;                    // nbits = 32 - lz  (>= 1)
-      R3 = R0;                         // hold nbits for LCNTR
+      // One step per quotient bit, as in __divrem_u32.  R5/R6 hold the sign
+      // masks across the loop, so the counts live in R1 and R2 (spilled at
+      // entry).  Reaching here implies |R4| >= |R8| >= 1 and |R8| < 2**31.
+      R3 = LEFTZ R4;                   // leading zeros of |dividend|
+      R1 = LEFTZ R8;                   // leading zeros of |divisor|
+      R1 = R1 - R3;                    // how far the divisor moves up
+      R8 = LSHIFT R8 BY R1;
+      R3 = 1;
+      R1 = R1 + R3;                    // quotient bits
+      R2 = -1;                         // shift count for the divisor
       R0 = 0;
-      R1 = 0;
-      LCNTR = R3, DO .s32_loop_end UNTIL LCE;
-            R4 = R4 + R4;
-            R1 = R1 + R1 + CI;
+      LCNTR = R1, DO .s32_loop_end UNTIL LCE;
             R0 = R0 + R0;
-            R3 = R1 - R8;
-            IF AC R1 = R3;
-.s32_loop_end:
+            R3 = R4 - R8;
+            IF AC R4 = R3;
             IF AC R0 = BSET R0 BY 0;
+.s32_loop_end:
+            R8 = LSHIFT R8 BY R2;
+      R1 = R4;
       JUMP .s32_fixup_signs;
 
 .s32_big_divisor:
@@ -303,32 +304,34 @@ __divrem_u64.:
       // here means dividend >= divisor.
       R4 = R13 OR R15;
       IF NE JUMP .u64_full;
-      // Leading-zero loop reduction for the 32-bit-operand case. Only R5/R6
-      // are off-limits inside __divrem_u64 (not in its clobber set); use the
-      // loop's own scratch R4/R8 for lz/nbits since they are not read until
-      // after LCNTR is loaded. Reaching here means dividend (R12) >= divisor
-      // (R14) >= 1, so R12 != 0, LEFTZ(R12) <= 31 and nbits >= 1.
-      R4 = LEFTZ R12;            // leading zeros of 32-bit dividend
-      R13 = LSHIFT R12 BY R4;    // normalize dividend into high word, MSB@bit63
-      R8 = 32;
-      R8 = R8 - R4;              // nbits = 32 - lz  (>= 1)
-      R12 = 0;                   // quotient accumulator
-      R0 = 0;
-      R1 = 0;
+      // One step per quotient bit, as in __divrem_u32: the divisor (R14)
+      // is shifted up under the dividend's (R12) top bit, subtracted where
+      // it fits and shifted back down.  Only R5/R6 are off-limits inside
+      // __divrem_u64 (not in its clobber set); R2 was spilled at entry.
+      // Reaching here means dividend >= divisor >= 1.  A divisor at or
+      // above 2**31 shifted up could not be held in 32 bits, so the quotient
+      // (0 or 1 there) is left to the full loop.
+      R14 = PASS R14;
+      IF LT JUMP .u64_full;
+      R4 = LEFTZ R12;            // leading zeros of the dividend
+      R8 = LEFTZ R14;            // leading zeros of the divisor
+      R8 = R8 - R4;              // how far the divisor moves up
+      R14 = LSHIFT R14 BY R8;
+      R4 = 1;
+      R8 = R8 + R4;              // quotient bits
+      R2 = -1;                   // shift count for the divisor
+      R0 = 0;                    // quotient
       LCNTR = R8, DO .u64_b32_end UNTIL LCE;
-            R12 = R12 + R12;
-            R13 = R13 + R13 + CI;
-            R0  = R0  + R0  + CI;
-            R1  = R1  + R1  + CI;
-            R4  = R0  - R14;
-            R8  = R1  - R15 + CI - 1;
-            IF AC R0 = R4;
-            IF AC R1 = R8;
+            R0 = R0 + R0;
+            R4 = R12 - R14;
+            IF AC R12 = R4;
+            IF AC R0 = BSET R0 BY 0;
 .u64_b32_end:
-            IF AC R12 = BSET R12 BY 0;
-      R14 = R0;                  // remainder low
-      R15 = R1;                  // remainder high (zero for 32-bit divisor)
-      R13 = 0;                   // quotient fits in 32 bits
+            R14 = LSHIFT R14 BY R2;
+      R14 = R12;                 // remainder low
+      R15 = 0;                   // remainder high
+      R12 = R0;                  // quotient low
+      R13 = 0;                   // quotient high
       R2 = DM(M6, I7);
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
@@ -338,20 +341,57 @@ __divrem_u64.:
 .u64_full:
       R15 = PASS R15;
       IF LT JUMP .u64_big_divisor;
-
-      R0 = 0;
-      R1 = 0;
-      LCNTR = 64, DO .u64_loop_end UNTIL LCE;
-            R12 = R12 + R12;           // shift dividend-low,  AC = old bit 31
-            R13 = R13 + R13 + CI;      // shift dividend-high, AC = old bit 63
-            R0  = R0  + R0  + CI;      // bring old bit 63 into remainder-low
-            R1  = R1  + R1  + CI;      // shift remainder-high
-            R4  = R0  - R14;           // trial - low (R4 is scratch here)
+      // One step per quotient bit, as in __divrem_u32: the divisor (R15:R14)
+      // is shifted up under the dividend's top bit, subtracted from what is
+      // left of the dividend (R1:R0) where it fits, and shifted back down.
+      // The quotient builds in R13:R12.  Reaching here means dividend >=
+      // divisor >= 1 and divisor < 2**63, so the shifted divisor fits.
+      R0 = R12;
+      R1 = R13;
+      R4 = LEFTZ R13;                  // leading zeros of the dividend
+      R13 = PASS R13;
+      IF NE JUMP .u64_lz_n_done;
+      R4 = LEFTZ R12;
+      R8 = 32;
+      R4 = R4 + R8;
+.u64_lz_n_done:
+      R8 = LEFTZ R15;                  // leading zeros of the divisor
+      R15 = PASS R15;
+      IF NE JUMP .u64_lz_d_done;
+      R8 = LEFTZ R14;
+      R2 = 32;
+      R8 = R8 + R2;
+.u64_lz_d_done:
+      R8 = R8 - R4;                    // how far the divisor moves up
+      R2 = 1;
+      R2 = R8 + R2;                    // quotient bits
+      R4 = 32;
+      R4 = R8 - R4;                    // shift count less 32
+      IF LT JUMP .u64_shift_small;
+      R15 = LSHIFT R14 BY R4;          // 32 or more: low word into high
+      R14 = 0;
+      JUMP .u64_shifted;
+.u64_shift_small:
+      R8 = PASS R8;
+      IF EQ JUMP .u64_shifted;
+      R15 = LSHIFT R15 BY R8;
+      R15 = R15 OR LSHIFT R14 BY R4;   // the bits carried out of the low word
+      R14 = LSHIFT R14 BY R8;
+.u64_shifted:
+      R12 = 0;
+      R13 = 0;
+      LCNTR = R2, DO .u64_loop_end UNTIL LCE;
+            R12 = R12 + R12;           // quotient << 1
+            R13 = R13 + R13 + CI;
+            R4  = R0  - R14;           // trial - low
             R8  = R1  - R15 + CI - 1;  // trial - high (SBC), AC = 64-bit >=
             IF AC R0 = R4;
             IF AC R1 = R8;
-.u64_loop_end:
             IF AC R12 = BSET R12 BY 0;
+            R14 = FEXT R14 BY 1:31;    // divisor >> 1
+            R14 = R14 OR FDEP R15 BY 31:1;
+.u64_loop_end:
+            R15 = FEXT R15 BY 1:31;
 
       R14 = R0;
       R15 = R1;
@@ -800,23 +840,23 @@ ___mod32.:
       R1 = R4;
       JUMP .mod32_fixup_signs;
 .mod32_div_loop:
-      R0 = 0;
-      R1 = 0;
-      // Leading-zero loop reduction (see __divrem_u32). R9 holds the dividend
-      // sign mask across the loop; R5/R6 are free scratch here. Reaching here
-      // implies |R4| >= |R8| >= 1, so R4 != 0 and nbits >= 1.
+      // One step per quotient bit, as in __divrem_u32, with no quotient
+      // kept. R9 holds the dividend sign mask across the loop; R5/R6 are free
+      // scratch here. Reaching here implies |R4| >= |R8| >= 1 and
+      // |R8| < 2**31.
       R5 = LEFTZ R4;
-      R6 = 32;
-      R6 = R6 - R5;                    // nbits = 32 - lz  (>= 1)
-      R4 = LSHIFT R4 BY R5;            // normalize MSB-set bit to bit 31
+      R6 = LEFTZ R8;
+      R6 = R6 - R5;                    // how far the divisor moves up
+      R8 = LSHIFT R8 BY R6;
+      R5 = 1;
+      R6 = R6 + R5;                    // quotient bits
+      R5 = -1;
       LCNTR = R6, DO .mod32_loop_end UNTIL LCE;
-            R4 = R4 + R4;
-            R1 = R1 + R1 + CI;
-            R0 = R0 + R0;
-            R3 = R1 - R8;
-            IF AC R1 = R3;
+            R3 = R4 - R8;
+            IF AC R4 = R3;
 .mod32_loop_end:
-            IF AC R0 = BSET R0 BY 0;
+            R8 = LSHIFT R8 BY R5;
+      R1 = R4;
       JUMP .mod32_fixup_signs;
 
 .mod32_big_divisor:
@@ -880,22 +920,21 @@ ___umod32.:
       RFRAME;
       NOP;
 .umod32_div_loop:
-      R0 = 0;
-      R1 = 0;
-      // Leading-zero loop reduction (see __divrem_u32). R5/R6 are free scratch.
+      // One step per quotient bit, as in __divrem_u32, with no quotient
+      // kept. R5/R6 are free scratch.
       R5 = LEFTZ R4;
-      R6 = 32;
-      R6 = R6 - R5;                    // nbits = 32 - lz  (>= 1)
-      R4 = LSHIFT R4 BY R5;            // normalize MSB-set bit to bit 31
+      R6 = LEFTZ R8;
+      R6 = R6 - R5;                    // how far the divisor moves up
+      R8 = LSHIFT R8 BY R6;
+      R5 = 1;
+      R6 = R6 + R5;                    // quotient bits
+      R5 = -1;
       LCNTR = R6, DO .umod32_loop_end UNTIL LCE;
-            R4 = R4 + R4;
-            R1 = R1 + R1 + CI;
-            R0 = R0 + R0;
-            R3 = R1 - R8;
-            IF AC R1 = R3;
+            R3 = R4 - R8;
+            IF AC R4 = R3;
 .umod32_loop_end:
-            IF AC R0 = BSET R0 BY 0;
-      R0 = R1;
+            R8 = LSHIFT R8 BY R5;
+      R0 = R4;
       R2 = DM(M6, I7);
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
