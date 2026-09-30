@@ -229,10 +229,22 @@ pub fn emit_module_sections(
     };
     let mut lowered: Vec<crate::inline::Fn> = Vec::new();
     let mut lowered_types = global_types.clone();
+    // Where each global is first declared: a function sees only those
+    // declared above it.
+    let mut first_decl: HashMap<&str, usize> = HashMap::new();
+    for (i, g) in unit.globals.iter().enumerate() {
+        first_decl.entry(g.name.as_str()).or_insert(i);
+    }
     for func in &unit.functions {
+        let seen = func.globals_before;
+        let in_scope: HashMap<String, crate::types::Type> = lowered_types
+            .iter()
+            .filter(|(n, _)| first_decl.get(n.as_str()).is_none_or(|&k| k < seen))
+            .map(|(n, t)| (n.clone(), t.clone()))
+            .collect();
         match lower::lower_function_with_known(
             func,
-            &lowered_types,
+            &in_scope,
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,

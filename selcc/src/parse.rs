@@ -1027,6 +1027,7 @@ impl<'a> Parser<'a> {
                             is_static,
                             is_weak,
                             is_noinline: self.pending_noinline_attr,
+                            globals_before: globals.len(),
                         });
                         continue;
                     }
@@ -1254,6 +1255,7 @@ impl<'a> Parser<'a> {
                         is_static,
                         is_weak,
                         is_noinline: self.pending_noinline_attr,
+                        globals_before: globals.len(),
                     });
                 }
             } else {

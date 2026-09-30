@@ -231,6 +231,9 @@ pub struct Function {
     pub is_weak: bool,
     /// Declared `__attribute__((noinline))`: never inlined.
     pub is_noinline: bool,
+    /// How many of the unit's `globals` came before it in the source: only
+    /// those are in scope in its body.
+    pub globals_before: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -18014,6 +18014,23 @@ mod tests {
         assert!(crate::compile_to_asm(main_out, "main.c", &Default::default()).is_err());
     }
 
+    /// C99 6.2.1: a file-scope identifier's scope begins at its declarator,
+    /// so a function above the declaration cannot name it; one below can,
+    /// and so can one below an `extern` declaration of it.
+    #[test]
+    fn a_global_is_in_scope_only_after_its_declaration() {
+        let above = "int f(void) { return x; }\nstatic int x = 3;\n";
+        assert!(crate::compile_to_asm(above, "above.c", &Default::default()).is_err());
+        let address = "int *f(void) { return &x; }\nint x;\n";
+        assert!(crate::compile_to_asm(address, "address.c", &Default::default()).is_err());
+        let store = "void f(void) { x = 1; }\nint x;\n";
+        assert!(crate::compile_to_asm(store, "store.c", &Default::default()).is_err());
+        let below = "static int x = 3;\nint f(void) { return x; }\n";
+        assert!(crate::compile_to_asm(below, "below.c", &Default::default()).is_ok());
+        let ext = "extern int x;\nint f(void) { return x; }\nint x = 3;\n";
+        assert!(crate::compile_to_asm(ext, "extern.c", &Default::default()).is_ok());
+    }
+
     // C99 6.3.1.8: `int16 ^ uint32` has type uint32, so widening the folded
     // result to uint64 must zero-extend.  `eval_const_int_expr` works in i64
     // and left the value negative, which promoted the folded literal to

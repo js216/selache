@@ -1194,6 +1194,11 @@ pub struct LowerUnitCtx<'a> {
     pub struct_packs: &'a [(String, u8)],
 }
 
+/// A name used where no declaration before it is in scope.
+fn undeclared(name: &str) -> Error {
+    Error::Compile { msg: format!("'{name}' undeclared") }
+}
+
 /// Lower a single function with a set of known function names for
 /// implicit declaration checking and a map of callee return types used
 /// to route struct-by-value returns through the correct ABI path.
@@ -5504,7 +5509,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 ctx.emit(IrOp::LoadGlobal(dst, name.clone()));
                 Ok(dst)
             } else {
-                Err(Error::NotImplemented(format!("undefined variable: {name}")))
+                Err(undeclared(name))
             }
         }
         Expr::StringLit(s) => {
@@ -5916,9 +5921,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         } else if ctx.globals.contains_key(name) {
                             ctx.emit(IrOp::WriteGlobal64(val, name.clone()));
                         } else {
-                            return Err(Error::NotImplemented(format!(
-                                "undefined variable: {name}"
-                            )));
+                            return Err(undeclared(name));
                         }
                     }
                     Expr::Deref(inner) => {
@@ -5982,7 +5985,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     } else if ctx.globals.contains_key(name) {
                         ctx.emit(IrOp::StoreGlobal(val, name.clone()));
                     } else {
-                        return Err(Error::NotImplemented(format!("undefined variable: {name}")));
+                        return Err(undeclared(name));
                     }
                 }
                 Expr::Deref(inner) => {
