@@ -22,8 +22,9 @@
 # Per case: csmith generates it, gcc and clang must agree on what it returns
 # (with UBSan clean, which is what rejects the undefined ones), selcc builds
 # it for the part, it goes to the board's fuzz_board.sh, and the board's
-# answer must match the hosts' -- in at most HOST_RATIO times the cycles
-# gcc -O2's code takes for it on this host (hostcyc.py).
+# answer must match the hosts'.  Speed is the corpus's business: its cases
+# carry `@exp_ticks` budgets that sweep.sh enforces and budgets.py only ever
+# lowers.
 #
 # Stops at the first failure of any kind and keeps everything needed to work
 # on it -- source, assembly, objects, boot stream and a repro line -- under
@@ -49,7 +50,7 @@ while getopts "s:n:1b:p:e:h" opt; do
       b) BOARD=$OPTARG ;;
       p) PROFILE=$OPTARG ;;
       e) EMI_N=$OPTARG ;;
-      h) sed -n '3,30p' "$0"; exit 0 ;;
+      h) sed -n '3,31p' "$HERE/fuzz_host.sh"; exit 0 ;;
       *) exit 2 ;;
    esac
 done
@@ -58,11 +59,6 @@ done
 
 SEL_PROC=${SEL_PROC:-ADSP-21565}
 BAUD_DIV=${BAUD_DIV:-928}
-# Core cycles per timer tick (SCLK0) on the board, the cycles an empty
-# test_main costs there, and how many times gcc -O2's cycles a case may take.
-CCLK_PER_TICK=${CCLK_PER_TICK:-8}
-HARNESS_CYCLES=${HARNESS_CYCLES:-120}
-HOST_RATIO=${HOST_RATIO:-6}
 # A selcc bug on a pathological declaration has twice eaten the machine's
 # memory before it faulted.  6 GB is far more than any real case needs.
 SELCC_VM_KB=${SELCC_VM_KB:-6291456}
@@ -306,30 +302,6 @@ print(r["status"],
    if [ "$bstatus" != PASS ]; then
       say "$line"
       keep_failure "$stem" "$seed" "$profile" "board said $bstatus: $res" "$argv"
-      exit 1
-   fi
-
-   # --- speed against gcc -O2 on this host
-   #
-   # A right answer is not enough: the case must also run in at most
-   # HOST_RATIO times the core cycles gcc -O2's code takes for it here,
-   # after the harness's own cost.  The limit only ever tightens, to the
-   # 90th percentile of 300 corpus cases as selcc improves: 8 at a median
-   # of 4.0 (62fcb72), 6 at a median of 3.2 (66bea3f), on 2026-09-27.
-   cyc=$(printf '%s' "$res" | sed -n 's/.*cyc=\([0-9]*\).*/\1/p')
-   if ! host=$(python3 hostcyc.py "draft_cases/$name.c" 15 2>>"$LOG"); then
-      say "$tag ${lines}L e=$expect NOHOSTCYC"
-      keep_failure "$stem" "$seed" "$profile" "hostcyc.py could not count host cycles" "$argv"
-      exit 1
-   fi
-   hcyc=$(printf '%s' "$host" | awk '{print $4}')
-   core=$(( ${cyc:-0} * CCLK_PER_TICK - HARNESS_CYCLES ))
-   ratio=$(awk -v c="$core" -v h="$hcyc" 'BEGIN{printf "%.1f", c / (h > 0 ? h : 1)}')
-   line=${line/"e=$expect $bstatus"/"e=$expect x$ratio $bstatus"}
-   if [ -z "$cyc" ] || [ "$core" -gt $(( HOST_RATIO * hcyc )) ]; then
-      say "${line/PASS/SLOW}"
-      keep_failure "$stem" "$seed" "$profile" \
-         "$core core cycles, over $HOST_RATIO x gcc -O2's $hcyc: $res" "$argv"
       exit 1
    fi
 

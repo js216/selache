@@ -32,7 +32,6 @@ Tests (xtest/):
   `@exp_ticks` cycle budgets
 - **fuzz_host.sh**, **fuzz_board.sh**: csmith fuzzing, host and board halves
 - **budgets.py**: record and check the corpus's cycle budgets
-- **hostcyc.py**: cycles gcc -O2 takes for a case on the host
 
 ### Getting Started
 
