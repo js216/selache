@@ -3,8 +3,11 @@
 # fuzz_host.sh -- host half of the csmith fuzz harness: make cases, ship them
 # Copyright (c) 2026 Jakob Kastelic
 #
-# usage: fuzz_host.sh [-s SEED] [-n INDEX] [-1] [-b BOARD] [-p PROFILE]
+# usage: fuzz_host.sh [--forever] [-s SEED] [-n INDEX] [-1] [-b BOARD] [-p PROFILE]
 #
+#   --forever  keep going past failures: each is kept as it would be, and
+#              logged one line to build/fuzz/failures.log; a board that
+#              stops answering is waited for.  For a run left for days.
 #   -s SEED    master seed (default: random, and always printed)
 #   -n INDEX   start at this case index rather than 0
 #   -1         run exactly one case and exit (with -s/-n, reproduces one)
@@ -28,7 +31,8 @@
 #
 # Stops at the first failure of any kind and keeps everything needed to work
 # on it -- source, assembly, objects, boot stream and a repro line -- under
-# build/fuzz/failed/<stem>/.
+# build/fuzz/failed/<stem>/.  With --forever it keeps the same and carries
+# on; build/fuzz/failures.log lists them, and every summary counts them.
 
 set -u
 
@@ -38,6 +42,12 @@ cd "$(dirname "$0")" || exit 2
 
 PROFILE=
 ONE=0
+FOREVER=0
+args=()
+for a in "$@"; do
+   if [ "$a" = --forever ]; then FOREVER=1; else args+=("$a"); fi
+done
+set -- "${args[@]+"${args[@]}"}"
 INDEX=0
 SEED=
 
@@ -50,7 +60,7 @@ while getopts "s:n:1b:p:e:h" opt; do
       b) BOARD=$OPTARG ;;
       p) PROFILE=$OPTARG ;;
       e) EMI_N=$OPTARG ;;
-      h) sed -n '3,31p' "$HERE/fuzz_host.sh"; exit 0 ;;
+      h) sed -n '3,35p' "$HERE/fuzz_host.sh"; exit 0 ;;
       *) exit 2 ;;
    esac
 done
@@ -66,6 +76,8 @@ SELCC_VM_KB=${SELCC_VM_KB:-6291456}
 WORK=build/fuzz
 FAILED=$WORK/failed
 LOG=$WORK/fuzz.log
+FAILURES=$WORK/failures.log
+fails=0
 mkdir -p "$WORK" "$FAILED" draft_cases || exit 2
 
 . "$HERE/board.sh"
@@ -120,6 +132,11 @@ keep_failure()
       echo "  make drafts-sel SEL_PROC=$SEL_PROC BAUD_DIV=$BAUD_DIV \\"
       echo "       DRAFT_NAMES=cctest_csmith_$stem"
    } > "$d/repro.txt"
+   if [ "$FOREVER" = 1 ]; then
+      printf '%s #%05d %s %s -- %s\n' "$(date -Is)" "$i" "$stem" "$d" "$reason" >> "$FAILURES"
+      echo "fuzz_host: FAILURE kept in $d -- $reason"
+      return
+   fi
    echo
    echo "fuzz_host: stopped -- $reason"
    sed 's/^/  /' "$d/repro.txt"
@@ -127,8 +144,19 @@ keep_failure()
    echo "  full log: $LOG"
 }
 
+# With --forever, a failure kept is counted and the run goes on: true, and
+# the case's drafts go, as a passing case's do.  Without, false.
+failed()
+{
+   [ "$FOREVER" = 1 ] || return 1
+   fails=$((fails + 1))
+   rm -f "draft_cases/$name.c" build/drafts/sel/"$name".*
+   return 0
+}
+
 echo "fuzz_host: master seed $SEED (rerun this run with -s $SEED)"
 echo "fuzz_host: board $BOARD, spool $SPOOL, log $LOG"
+[ "$FOREVER" = 1 ] && echo "fuzz_host: --forever: failures kept and listed in $FAILURES"
 note "=== run started $(date -Is) master seed $SEED board $BOARD ==="
 # Names the fields of every case line below, in order.  g/h/b/d are seconds.
 say "# idx seed prof lines g=gen h=cc b=build d=dsp [s] e=expect verdict ok/rj"
@@ -151,12 +179,16 @@ summary()
    local now el rate
    now=$(date +%s); el=$(( now - started ))
    [ "$el" -gt 0 ] || el=1
-   rate=$(awk -v n="$((ok + rj))" -v s="$el" 'BEGIN{printf "%.1f", n*60/s}')
+   rate=$(awk -v n="$((ok + rj + fails))" -v s="$el" 'BEGIN{printf "%.1f", n*60/s}')
    echo
    printf 'fuzz_host: %d cases in %dm%02ds (%s/min) from master seed %d\n' \
-      "$((ok + rj))" "$((el / 60))" "$((el % 60))" "$rate" "$SEED"
+      "$((ok + rj + fails))" "$((el / 60))" "$((el % 60))" "$rate" "$SEED"
    printf 'fuzz_host: %d passed, %d rejected before the board, next index %d\n' \
       "$ok" "$rj" "$i"
+   if [ "$fails" -gt 0 ]; then
+      printf 'fuzz_host: %d FAILED, each kept under %s and listed in %s\n' \
+         "$fails" "$FAILED" "$FAILURES"
+   fi
 }
 # A Ctrl-C reaches the whole process group, so whatever child is in flight
 # dies with it.  Handling the signal alone is not enough: bash defers the trap
@@ -178,7 +210,7 @@ stop_if_interrupted()
    [ -e "$INTERRUPTED" ] || return 0
    rm -f "$INTERRUPTED"
    summary
-   exit 0
+   exit $((fails > 0))
 }
 
 while :; do
@@ -203,6 +235,7 @@ while :; do
    if [ -z "$rep" ]; then
       say "$tag GENFAIL new_csmith.py produced no report"
       keep_failure "$stem" "$seed" "$profile" "generator produced no report" ""
+      if failed; then i=$((i + 1)); [ "$ONE" = 1 ] && break; continue; fi
       exit 1
    fi
 
@@ -251,6 +284,7 @@ print(r["status"],
       fi
       say "$tag ${lines}L BUILDFAIL selcc/selas/seld/selload -- see the log"
       keep_failure "$stem" "$seed" "$profile" "build failed" "$argv"
+      if failed; then i=$((i + 1)); [ "$ONE" = 1 ] && break; continue; fi
       exit 1
    fi
    t1=$(date +%s.%N)
@@ -260,6 +294,7 @@ print(r["status"],
    if [ -z "$ldr" ]; then
       say "$tag ${lines}L BUILDFAIL no boot stream produced"
       keep_failure "$stem" "$seed" "$profile" "no .ldr produced" "$argv"
+      if failed; then i=$((i + 1)); [ "$ONE" = 1 ] && break; continue; fi
       exit 1
    fi
 
@@ -292,6 +327,18 @@ print(r["status"],
       say "$tag ${lines}L g$csmith_s b$build_s d$dsp_s e=$expect NORESPONSE"
       keep_failure "$stem" "$seed" "$profile" \
          "board never answered twice (is fuzz_board.sh running?)" "$argv"
+      if failed; then
+         # Nothing more runs until it answers again; the case may be what
+         # stopped it, so the run goes on from the next.
+         until board_serving; do
+            note "waiting for the board ($(date -Is))"
+            sleep 60
+            stop_if_interrupted
+         done
+         i=$((i + 1))
+         [ "$ONE" = 1 ] && break
+         continue
+      fi
       exit 1
    fi
 
@@ -302,6 +349,7 @@ print(r["status"],
    if [ "$bstatus" != PASS ]; then
       say "$line"
       keep_failure "$stem" "$seed" "$profile" "board said $bstatus: $res" "$argv"
+      if failed; then i=$((i + 1)); [ "$ONE" = 1 ] && break; continue; fi
       exit 1
    fi
 
@@ -346,6 +394,12 @@ print(r["status"],
       if [ $? -ne 0 ]; then
          say "$etag BUILDFAIL selcc/selas/seld/selload -- see the log"
          keep_failure "$stem" "$seed" "$profile" "EMI variant $ev failed to build" "$argv"
+         cp -f "draft_cases/$ev.c" build/drafts/sel/"$ev".* "$FAILED/$stem/" 2>/dev/null
+         if [ "$FOREVER" = 1 ]; then
+            fails=$((fails + 1))
+            rm -f "draft_cases/$ev.c" build/drafts/sel/"$ev".*
+            continue
+         fi
          exit 1
       fi
       eldr=$(ls build/drafts/sel/"$ev".0x*.ldr 2>/dev/null | head -1)
@@ -362,6 +416,12 @@ print(r["status"],
          note "board: $eres"
          say "$etag e=$expect ${estatus:-NORESPONSE} (host agrees with parent)"
          keep_failure "$stem" "$seed" "$profile" "EMI variant $ev: $eres" "$argv"
+         cp -f "draft_cases/$ev.c" build/drafts/sel/"$ev".* "$FAILED/$stem/" 2>/dev/null
+         if [ "$FOREVER" = 1 ]; then
+            fails=$((fails + 1))
+            rm -f "draft_cases/$ev.c" build/drafts/sel/"$ev".*
+            continue
+         fi
          exit 1
       else
          rj=$((rj + 1))
@@ -379,5 +439,6 @@ print(r["status"],
 done
 
 summary
+exit $((fails > 0))
 
 # end file fuzz_host.sh
