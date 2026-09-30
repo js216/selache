@@ -769,41 +769,80 @@ fn copy_of(instr: &Instruction) -> Option<(Slot, Slot)> {
     }
 }
 
-/// A fixed-size set of small integers.
-#[derive(Clone, PartialEq, Eq)]
-struct Bits(Vec<u64>);
+/// A set of small integers that is emptied and walked in the time of its
+/// members, not of its range.
+struct SparseSet {
+    members: Vec<usize>,
+    at: Vec<u32>,
+}
 
-impl Bits {
-    fn new(n: usize) -> Self {
-        Bits(vec![0; n.div_ceil(64)])
+impl SparseSet {
+    fn new(range: usize) -> Self {
+        SparseSet { members: Vec::new(), at: vec![u32::MAX; range] }
     }
-    fn set(&mut self, i: usize) {
-        self.0[i / 64] |= 1 << (i % 64);
-    }
-    fn has(&self, i: usize) -> bool {
-        self.0[i / 64] & (1 << (i % 64)) != 0
-    }
-    fn unset(&mut self, i: usize) {
-        self.0[i / 64] &= !(1 << (i % 64));
-    }
-    fn union_with(&mut self, o: &Bits) {
-        for (a, b) in self.0.iter_mut().zip(&o.0) {
-            *a |= *b;
+    fn insert(&mut self, x: usize) {
+        if self.at[x] == u32::MAX {
+            self.at[x] = self.members.len() as u32;
+            self.members.push(x);
         }
     }
-    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().enumerate().flat_map(|(w, &bits)| {
-            let mut b = bits;
-            std::iter::from_fn(move || {
-                if b == 0 {
-                    return None;
-                }
-                let t = b.trailing_zeros() as usize;
-                b &= b - 1;
-                Some(w * 64 + t)
-            })
-        })
+    fn remove(&mut self, x: usize) {
+        let k = self.at[x];
+        if k != u32::MAX {
+            let last = self.members.pop().expect("member");
+            if last != x {
+                self.members[k as usize] = last;
+                self.at[last] = k;
+            }
+            self.at[x] = u32::MAX;
+        }
     }
+    fn clear(&mut self) {
+        for &x in &self.members {
+            self.at[x] = u32::MAX;
+        }
+        self.members.clear();
+    }
+}
+
+/// `a` with `b`, both ascending.
+fn union_sorted(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+/// `a` without `b`, both ascending.
+fn minus_sorted(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let mut j = 0;
+    a.iter()
+        .copied()
+        .filter(|&x| {
+            while j < b.len() && b[j] < x {
+                j += 1;
+            }
+            j >= b.len() || b[j] != x
+        })
+        .collect()
 }
 
 /// Instructions that must run back to back, so spill code goes before
@@ -894,7 +933,7 @@ fn successors(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<Vec<
 }
 
 struct Graph {
-    adj: Vec<Bits>,
+    adj: Vec<BTreeSet<usize>>,
     forbid: Vec<u16>,
     hints: Vec<Vec<Slot>>,
 }
@@ -964,60 +1003,79 @@ fn colour(
     let universe = nv + 16;
     let phys = |p: usize| nv + p;
 
-    // Liveness.
+    // Liveness, per basic block: one starts at the first instruction, at
+    // each reached other than by falling through, and after each that does
+    // other than fall through.  Sets are ascending lists: a large function
+    // has many values but few live at once.
     let succ = successors(instrs, label_at);
     let n = instrs.len();
-    let mut live_in: Vec<Bits> = vec![Bits::new(universe); n];
-    let mut live_out: Vec<Bits> = vec![Bits::new(universe); n];
-    let use_sets: Vec<Bits> = eff
-        .iter()
-        .map(|e| {
-            let mut b = Bits::new(universe);
-            for v in &e.vuses {
-                b.set(ids[v]);
+    let slots_of = |e: &Effect, defs: bool| -> Vec<usize> {
+        let (vs, ps) = if defs { (&e.vdefs, e.pdefs) } else { (&e.vuses, e.puses) };
+        let mut out: Vec<usize> = vs.iter().map(|v| ids[v]).collect();
+        out.extend((0..16).filter(|p| ps & (1 << p) != 0).map(phys));
+        out
+    };
+    let uses: Vec<Vec<usize>> = eff.iter().map(|e| slots_of(e, false)).collect();
+    let defs_at: Vec<Vec<usize>> = eff.iter().map(|e| slots_of(e, true)).collect();
+    let mut starts = vec![false; n];
+    for i in 0..n {
+        if i == 0 {
+            starts[i] = true;
+        }
+        for &t in &succ[i] {
+            if t != i + 1 && t < n {
+                starts[t] = true;
             }
-            for p in 0..16 {
-                if e.puses & (1 << p) != 0 {
-                    b.set(phys(p));
-                }
-            }
-            b
-        })
-        .collect();
-    let def_sets: Vec<Bits> = eff
-        .iter()
-        .map(|e| {
-            let mut b = Bits::new(universe);
-            for v in &e.vdefs {
-                b.set(ids[v]);
-            }
-            for p in 0..16 {
-                if e.pdefs & (1 << p) != 0 {
-                    b.set(phys(p));
-                }
-            }
-            b
-        })
-        .collect();
+        }
+        if i + 1 < n && succ[i].as_slice() != [i + 1] {
+            starts[i + 1] = true;
+        }
+    }
+    let block_start: Vec<usize> = (0..n).filter(|&i| starts[i]).collect();
+    let nb = block_start.len();
+    let block_end = |b: usize| block_start.get(b + 1).copied().unwrap_or(n);
+    let mut block_of = vec![0usize; n];
+    for (b, &start) in block_start.iter().enumerate() {
+        for x in &mut block_of[start..block_end(b)] {
+            *x = b;
+        }
+    }
+    let block_succ: Vec<Vec<usize>> = (0..nb).map(|b| succ[block_end(b) - 1].iter().map(|&t| block_of[t]).collect()).collect();
+    let sorted = |mut v: Vec<usize>| {
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let mut gen_: Vec<Vec<usize>> = Vec::with_capacity(nb);
+    let mut kill: Vec<Vec<usize>> = Vec::with_capacity(nb);
+    for (b, &start) in block_start.iter().enumerate() {
+        let mut g_: Vec<usize> = Vec::new();
+        let mut k_: Vec<usize> = Vec::new();
+        for i in (start..block_end(b)).rev() {
+            let d = sorted(defs_at[i].clone());
+            g_ = union_sorted(&minus_sorted(&g_, &d), &sorted(uses[i].clone()));
+            k_ = union_sorted(&k_, &d);
+        }
+        gen_.push(g_);
+        kill.push(k_);
+    }
+    let mut live_in: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    let mut live_out: Vec<Vec<usize>> = vec![Vec::new(); nb];
     let mut changed = true;
     while changed {
         changed = false;
-        for i in (0..n).rev() {
-            let mut out = Bits::new(universe);
-            for &s in &succ[i] {
-                out.union_with(&live_in[s]);
+        for b in (0..nb).rev() {
+            let mut out: Vec<usize> = Vec::new();
+            for &t in &block_succ[b] {
+                out = union_sorted(&out, &live_in[t]);
             }
-            let mut inn = out.clone();
-            for (w, d) in inn.0.iter_mut().zip(&def_sets[i].0) {
-                *w &= !*d;
-            }
-            inn.union_with(&use_sets[i]);
-            if out != live_out[i] {
-                live_out[i] = out;
+            let inn = union_sorted(&gen_[b], &minus_sorted(&out, &kill[b]));
+            if out != live_out[b] {
+                live_out[b] = out;
                 changed = true;
             }
-            if inn != live_in[i] {
-                live_in[i] = inn;
+            if inn != live_in[b] {
+                live_in[b] = inn;
                 changed = true;
             }
         }
@@ -1025,7 +1083,7 @@ fn colour(
 
     // Interference.
     let mut g = Graph {
-        adj: vec![Bits::new(nv); nv],
+        adj: vec![BTreeSet::new(); nv],
         forbid: vec![1 << 2; nv],
         hints: vec![Vec::new(); nv],
     };
@@ -1057,41 +1115,6 @@ fn colour(
         for v in e.vuses.iter().chain(&e.vdefs) {
             cost[ids[v]] += w;
         }
-        let copy_src = match e.copy {
-            Some((_, s)) => Some(s),
-            None => None,
-        };
-        let exempt = |x: usize| -> bool {
-            match copy_src {
-                Some(Slot::Virt(s)) => x < nv && ids[&s] == x,
-                Some(Slot::Phys(p)) => x == phys(p as usize),
-                _ => false,
-            }
-        };
-        // Definitions interfere with what is live after, and with each
-        // other.
-        let mut defs: Vec<usize> = e.vdefs.iter().map(|v| ids[v]).collect();
-        for p in 0..16 {
-            if e.pdefs & (1 << p) != 0 {
-                defs.push(phys(p));
-            }
-        }
-        for &d in &defs {
-            for x in live_out[i].iter().chain(defs.iter().copied()) {
-                if x == d || exempt(x) {
-                    continue;
-                }
-                match (d < nv, x < nv) {
-                    (true, true) => {
-                        g.adj[d].set(x);
-                        g.adj[x].set(d);
-                    }
-                    (true, false) => g.forbid[d] |= 1 << (x - nv),
-                    (false, true) => g.forbid[x] |= 1 << (d - nv),
-                    (false, false) => {}
-                }
-            }
-        }
         if let Some((d, s)) = e.copy {
             match (d, s) {
                 (Slot::Virt(a), Slot::Virt(b)) => {
@@ -1102,6 +1125,49 @@ fn colour(
                     g.hints[ids[&a]].push(Slot::Phys(p));
                 }
                 _ => {}
+            }
+        }
+    }
+    // Each block backwards from what is live out of it: definitions
+    // interfere with what is live after them, and with each other.
+    let mut live = SparseSet::new(universe);
+    for b in 0..nb {
+        live.clear();
+        for &x in &live_out[b] {
+            live.insert(x);
+        }
+        for i in (block_start[b]..block_end(b)).rev() {
+            let e = &eff[i];
+            let copy_src = e.copy.map(|(_, s)| s);
+            let exempt = |x: usize| -> bool {
+                match copy_src {
+                    Some(Slot::Virt(s)) => x < nv && ids[&s] == x,
+                    Some(Slot::Phys(p)) => x == phys(p as usize),
+                    _ => false,
+                }
+            };
+            let defs = &defs_at[i];
+            for &d in defs {
+                for &x in live.members.iter().chain(defs.iter()) {
+                    if x == d || exempt(x) {
+                        continue;
+                    }
+                    match (d < nv, x < nv) {
+                        (true, true) => {
+                            g.adj[d].insert(x);
+                            g.adj[x].insert(d);
+                        }
+                        (true, false) => g.forbid[d] |= 1 << (x - nv),
+                        (false, true) => g.forbid[x] |= 1 << (d - nv),
+                        (false, false) => {}
+                    }
+                }
+            }
+            for &d in defs {
+                live.remove(d);
+            }
+            for &u in &uses[i] {
+                live.insert(u);
             }
         }
     }
@@ -1127,28 +1193,24 @@ fn colour(
     let k_all = ALLOCATABLE.len();
     for &(_, a, b) in &pairs {
         let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
-        if ra == rb || g.adj[ra].has(rb) {
+        if ra == rb || g.adj[ra].contains(&rb) {
             continue;
         }
         let merged_forbid = g.forbid[ra] | g.forbid[rb];
         let allowed = ALLOCATABLE.iter().filter(|&&r| merged_forbid & (1 << r) == 0).count();
-        let mut neigh = g.adj[ra].clone();
-        neigh.union_with(&g.adj[rb]);
-        let significant = neigh.iter().filter(|&n| g.adj[n].iter().count() >= k_all).count();
+        let significant = g.adj[ra].union(&g.adj[rb]).filter(|&&n| g.adj[n].len() >= k_all).count();
         if allowed == 0 || significant >= allowed {
             continue;
         }
         // Merge rb into ra.
         rep[rb] = ra;
-        let nb: Vec<usize> = g.adj[rb].iter().collect();
-        for n in nb {
-            g.adj[n].unset(rb);
+        for n in std::mem::take(&mut g.adj[rb]) {
+            g.adj[n].remove(&rb);
             if n != ra {
-                g.adj[n].set(ra);
-                g.adj[ra].set(n);
+                g.adj[n].insert(ra);
+                g.adj[ra].insert(n);
             }
         }
-        g.adj[rb] = Bits::new(nv);
         g.forbid[ra] = merged_forbid;
         let h = std::mem::take(&mut g.hints[rb]);
         g.hints[ra].extend(h);
@@ -1165,15 +1227,21 @@ fn colour(
 
     // Simplify with optimistic colouring.
     let k_of = |v: usize| (ALLOCATABLE.iter().filter(|&&r| g.forbid[v] & (1 << r) == 0).count()) as i64;
-    let mut degree: Vec<i64> = (0..nv).map(|v| g.adj[v].iter().count() as i64).collect();
+    let mut degree: Vec<i64> = (0..nv).map(|v| g.adj[v].len() as i64).collect();
     // Coalesced-away nodes take no part.
     let mut removed: Vec<bool> = (0..nv).map(|v| members[v].is_empty()).collect();
     let live_nodes = removed.iter().filter(|&&r| !r).count();
     let mut stack = Vec::with_capacity(nv);
+    // The nodes left, least degree first: no node of degree K or more can
+    // be trivially coloured.
+    let k_most = ALLOCATABLE.len() as i64;
+    let mut by_degree: BTreeSet<(i64, usize)> = (0..nv).filter(|&v| !removed[v]).map(|v| (degree[v], v)).collect();
     for _ in 0..live_nodes {
-        let pick = (0..nv)
-            .filter(|&v| !removed[v] && degree[v] < k_of(v))
-            .min_by_key(|&v| degree[v])
+        let pick = by_degree
+            .iter()
+            .take_while(|&&(d, _)| d < k_most)
+            .find(|&&(d, v)| d < k_of(v))
+            .map(|&(_, v)| v)
             .or_else(|| {
                 (0..nv).filter(|&v| !removed[v]).min_by(|&a, &b| {
                     let ca = if unspillable.contains(&vregs[a]) { f64::INFINITY } else { cost[a] / (degree[a] + 1) as f64 };
@@ -1183,10 +1251,13 @@ fn colour(
             });
         let Some(v) = pick else { break };
         removed[v] = true;
+        by_degree.remove(&(degree[v], v));
         stack.push(v);
-        for x in g.adj[v].iter() {
+        for &x in g.adj[v].iter() {
             if !removed[x] {
+                by_degree.remove(&(degree[x], x));
                 degree[x] -= 1;
+                by_degree.insert((degree[x], x));
             }
         }
     }
@@ -1210,7 +1281,7 @@ fn colour(
     let mut spills = Vec::new();
     while let Some(v) = stack.pop() {
         let mut taken = g.forbid[v];
-        for x in g.adj[v].iter() {
+        for &x in g.adj[v].iter() {
             if let Some(c) = colour[x] {
                 taken |= 1 << c;
             }
@@ -1229,7 +1300,7 @@ fn colour(
         // A vreg with no group of its own keeps out of the groups its
         // uncoloured neighbours want.
         let wanted = |k: u8| -> f64 {
-            g.adj[v].iter().filter(|&x| colour[x].is_none()).map(|x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
+            g.adj[v].iter().filter(|&&x| colour[x].is_none()).map(|&x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
         };
         let aside = if group.is_none() {
             ALLOCATABLE
@@ -1255,7 +1326,7 @@ fn colour(
                     .filter(|&c| g.forbid[v] & (1 << c) == 0)
                     .filter_map(|c| {
                         let holders: Vec<usize> =
-                            g.adj[v].iter().filter(|&x| colour[x] == Some(c)).collect();
+                            g.adj[v].iter().copied().filter(|&x| colour[x] == Some(c)).collect();
                         (!holders.iter().any(|&x| pinned(x))).then(|| {
                             let total: f64 = holders.iter().map(|&x| cost[x]).sum();
                             (total, holders)
