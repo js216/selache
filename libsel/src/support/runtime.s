@@ -182,16 +182,12 @@ __divrem_s32.:
       R6 = ASHIFT R8 BY R3;            // divisor sign mask
       R6 = R6 XOR R5;                  // quotient sign mask
 
-      // abs(R4) if dividend was negative.
+      // Absolute values by conditional computes: a jump around each
+      // negate cost more than the negate.
       R4 = PASS R4;
-      IF GE JUMP .s32_abs_div_done;
-      R4 = -R4;
-.s32_abs_div_done:
-      // abs(R8) if divisor was negative.
+      IF LT R4 = -R4;
       R8 = PASS R8;
-      IF GE JUMP .s32_abs_dsr_done;
-      R8 = -R8;
-.s32_abs_dsr_done:
+      IF LT R8 = -R8;
 
       // --- Inline unsigned 32-bit divmod (R4/R8 -> R0/R1). ---
       R8 = PASS R8;
@@ -238,13 +234,9 @@ __divrem_s32.:
 
 .s32_fixup_signs:
       R6 = PASS R6;
-      IF GE JUMP .s32_q_done;
-      R0 = -R0;
-.s32_q_done:
+      IF LT R0 = -R0;
       R5 = PASS R5;
-      IF GE JUMP .s32_r_done;
-      R1 = -R1;
-.s32_r_done:
+      IF LT R1 = -R1;
       R2 = DM(M6, I7);
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
@@ -824,13 +816,9 @@ ___mod32.:
       R9 = ASHIFT R4 BY R3;            // dividend sign mask
 
       R4 = PASS R4;
-      IF GE JUMP .mod32_abs_div_done;
-      R4 = -R4;
-.mod32_abs_div_done:
+      IF LT R4 = -R4;
       R8 = PASS R8;
-      IF GE JUMP .mod32_abs_dsr_done;
-      R8 = -R8;
-.mod32_abs_dsr_done:
+      IF LT R8 = -R8;
 
       R8 = PASS R8;
       IF LT JUMP .mod32_big_divisor;
@@ -874,9 +862,7 @@ ___mod32.:
       // remainder is in R1; move to R0 and apply the dividend's sign.
       R0 = R1;
       R9 = PASS R9;
-      IF GE JUMP .mod32_r_done;
-      R0 = -R0;
-.mod32_r_done:
+      IF LT R0 = -R0;
       R9 = DM(1, I7);                  // restore R9
       R2 = DM(2, I7);                  // restore caller's R2
       I12 = DM(M7, I6);

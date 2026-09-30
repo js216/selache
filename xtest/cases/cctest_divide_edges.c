@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xcda68ad2 */
-/* @exp_ticks 0x128198 */
+/* @exp_ticks 0x123a27 */
 
 /* Every 32- and 64-bit divide and remainder, signed and unsigned, over
    operands at the run-time divide's edges: divisors whose top bit meets
