@@ -34,6 +34,7 @@ SELAR    ?= $(CARGO_RELEASE_DIR)/selar
 LIBSEL_INC := $(R)/libsel/include
 LIBSEL_SRC := $(R)/libsel/src
 LIBSEL_LDF := $(R)/libsel/link.ldf
+LIBSEL_HDRS := $(wildcard $(LIBSEL_INC)/*.h $(LIBSEL_INC)/*/*.h $(LIBSEL_SRC)/*/*.h) $(wildcard *.h)
 
 CFLAGS_TARGET := -proc ADSP-21569 -si-revision any -char-size-8 -swc \
                  -no-std-inc -DBOARD_BAUD_DIV=814U -I. -I$(LIBSEL_INC)
@@ -133,7 +134,7 @@ $(eval $(call HOST_RULE,clang))
 $(BUILD)/cces/xtest_%.doj: %.c | $(BUILD)/cces
 	$(Q)$(CC21K) $(CFLAGS_TARGET) -c -o $@ $< > /dev/null
 
-$(BUILD)/sel/xtest_%.doj: %.c $(SELCC) $(SELAS) $(MAKEFILE_DEPS) | $(BUILD)/sel
+$(BUILD)/sel/xtest_%.doj: %.c $(LIBSEL_HDRS) $(SELCC) $(SELAS) $(MAKEFILE_DEPS) | $(BUILD)/sel
 	$(Q)$(SELCC) $(SELCC_FLAGS) -S -o $(@:.doj=.s) $< > /dev/null
 	$(Q)$(SELAS) $(SELAS_FLAGS) -o $@ $(@:.doj=.s) > /dev/null
 
@@ -161,7 +162,7 @@ endef
 # sel .c via selcc -S + selas; sel .s via selas. Keeps a `make sel` build
 # CCES-free end-to-end.
 define SEL_LIB_RULES
-$$(BUILD)/sel/lib_$(1)_%.doj: $$(LIBSEL_SRC)/$(1)/%.c $$(SELCC) $$(SELAS) $$(MAKEFILE_DEPS) | $$(BUILD)/sel
+$$(BUILD)/sel/lib_$(1)_%.doj: $$(LIBSEL_SRC)/$(1)/%.c $$(LIBSEL_HDRS) $$(SELCC) $$(SELAS) $$(MAKEFILE_DEPS) | $$(BUILD)/sel
 	$$(Q)$$(SELCC) $$(SELCC_FLAGS) -S -o $$(@:.doj=.s) $$< > /dev/null
 	$$(Q)$$(SELAS) $$(SELAS_FLAGS) -o $$@ $$(@:.doj=.s) > /dev/null
 $$(BUILD)/sel/lib_$(1)_%.doj: $$(LIBSEL_SRC)/$(1)/%.s $$(SELAS) $$(MAKEFILE_DEPS) | $$(BUILD)/sel
@@ -196,7 +197,7 @@ $(BUILD)/cces/%.ldr: cases/%.c $(CCES_ARCHIVE) | $(BUILD)/cces
 	    printf 'cces %s built expect=%s\n' "$*" "$$hex"
 
 # Per-case sel .ldr. Same stem/encoded-sibling layout as cces.
-$(BUILD)/sel/%.ldr: cases/%.c $(SEL_ARCHIVE) $(SELCC) $(SELAS) $(SELD) $(SELLOAD) $(MAKEFILE_DEPS) | $(BUILD)/sel
+$(BUILD)/sel/%.ldr: cases/%.c $(SEL_ARCHIVE) $(LIBSEL_LDF) $(LIBSEL_HDRS) $(SELCC) $(SELAS) $(SELD) $(SELLOAD) $(MAKEFILE_DEPS) | $(BUILD)/sel
 	$(Q)$(SELCC) $(SELCC_FLAGS) -S -o $(BUILD)/sel/$*.s $< > /dev/null
 	$(Q)$(SELAS) $(SELAS_FLAGS) -o $(BUILD)/sel/$*.doj $(BUILD)/sel/$*.s > /dev/null
 	$(Q)$(SELD) -proc $(SEL_PROC) -T $(LIBSEL_LDF) -o $(BUILD)/sel/$*.dxe \
