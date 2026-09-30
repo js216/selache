@@ -1,5 +1,5 @@
 /* @expect 0x2832c698 */
-/* @exp_ticks 0x2f */
+/* @exp_ticks 0x24 */
 struct t0 {
    int m0;
    short m1;

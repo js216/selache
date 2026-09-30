@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0x8 */
-/* @exp_ticks 0x40 */
+/* @exp_ticks 0x10 */
 
 int store[4] = {7, 0, 0, 0};
 

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x22 */
-/* @exp_ticks 0x90 */
+/* @exp_ticks 0xf */
 
 static int probe(int n, int row[n])
 {

@@ -1,5 +1,5 @@
 /* @expect 0x4b */
-/* @exp_ticks 0x100 */
+/* @exp_ticks 0x30 */
 /* A hardware loop is armed by its `DO`, which loads LCNTR and pushes the
    loop stack.  Reaching a label inside the body any other way leaves
    that machinery unset, so the body runs once and falls out.  C99

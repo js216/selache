@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xb */
-/* @exp_ticks 0x40 */
+/* @exp_ticks 0xf */
 
 int gg = 10;
 

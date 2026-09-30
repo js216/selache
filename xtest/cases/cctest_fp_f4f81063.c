@@ -1,5 +1,5 @@
 /* @expect 0x3f9e44fe */
-/* @exp_ticks 0x9d */
+/* @exp_ticks 0x54 */
 static unsigned f0(unsigned int p0, int p1, int p2, long p3)
 {
    unsigned acc = 0u;

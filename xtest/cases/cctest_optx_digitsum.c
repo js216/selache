@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xeb19 */
-/* @exp_ticks 0x1bd46 */
+/* @exp_ticks 0xf */
 
 int test_main(void){
    unsigned int acc = 0;

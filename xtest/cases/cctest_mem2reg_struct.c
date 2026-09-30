@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xf800 */
-/* @exp_ticks 0x3e10 */
+/* @exp_ticks 0xf */
 
 struct Pair {
    unsigned int a;

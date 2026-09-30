@@ -1,5 +1,5 @@
 /* @expect 0xb303520 */
-/* @exp_ticks 0x9d */
+/* @exp_ticks 0x75 */
 
 
 static short sv[2][2][3] = {74, 9, 25, 39, 12, 77, 21, 44, 16, 61, 47, 53};

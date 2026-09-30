@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1ab */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0x14 */
 
 struct Inner { int t; int *p; };
 struct Outer { int a; struct Inner in; };

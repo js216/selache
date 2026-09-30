@@ -1,5 +1,5 @@
 /* @expect 0x130e5f79 */
-/* @exp_ticks 0x1ed2 */
+/* @exp_ticks 0x157a */
 #include <stdio.h>
 
 static char buf[80];

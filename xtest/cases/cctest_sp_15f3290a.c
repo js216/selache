@@ -1,5 +1,5 @@
 /* @expect 0x0 */
-/* @exp_ticks 0x89 */
+/* @exp_ticks 0x61 */
 #include <stdint.h>
 
 static int8_t td_v0 = -42;

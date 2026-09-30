@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0xf */
 
 static int arr[8] = { 0 };
 static char buf[8] = { 0 };

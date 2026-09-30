@@ -1,5 +1,5 @@
 /* @expect 0x38840f00 */
-/* @exp_ticks 0x1b8 */
+/* @exp_ticks 0x9e */
 static unsigned acc = 2166136261u;
 static void mix(unsigned v) { acc ^= v; acc *= 16777619u; }
 static volatile int sv = 3;

@@ -1,5 +1,5 @@
 /* @expect 0x25f3cf6c */
-/* @exp_ticks 0x33 */
+/* @exp_ticks 0x24 */
 
 
 static unsigned int sv[3][2] = {23, 1};

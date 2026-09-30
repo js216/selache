@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7 */
-/* @exp_ticks 0x1e */
+/* @exp_ticks 0xf */
 
 /* The folder's type for a conditional stopped at an arm it could not type,
  * and then kept the taken arm's own type instead of the one the usual

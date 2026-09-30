@@ -1,5 +1,5 @@
 /* @expect 0xffffffff */
-/* @exp_ticks 0x27990 */
+/* @exp_ticks 0x1c794 */
 #include <math.h>
 static const unsigned R[] = {
 0x0,0x0,0x0,0x0,0x0,

@@ -1,5 +1,5 @@
 /* @expect 0x0 */
-/* @exp_ticks 0x2b */
+/* @exp_ticks 0x20 */
 #include <stdint.h>
 
 static uint16_t td_v0 = 33125;

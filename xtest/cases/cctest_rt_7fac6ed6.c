@@ -1,5 +1,5 @@
 /* @expect 0x306efc12 */
-/* @exp_ticks 0x12d */
+/* @exp_ticks 0xcf */
 static volatile int gv[6] = {-84, 54, -22, -11, 24, -9};
 
 static unsigned callee0(int k)

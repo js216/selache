@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x36 */
-/* @exp_ticks 0x3c */
+/* @exp_ticks 0x2d */
 static volatile int sv = 3;
 int test_main(void){ int n = sv; int a[n][n]; int i,j,s=0;
   for(i=0;i<n;i++) for(j=0;j<n;j++) a[i][j]=i+j;

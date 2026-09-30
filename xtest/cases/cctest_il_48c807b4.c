@@ -1,5 +1,5 @@
 /* @expect 0x103b93d6 */
-/* @exp_ticks 0x54 */
+/* @exp_ticks 0x31 */
 static volatile int gv[6] = {-1, -38, 25, -38, -37, 31};
 static volatile unsigned wide[6] = {3982686048u, 2404653438u, 2761138627u, 3053383315u, 3135511003u, 1313551113u};
 static unsigned calls[2];

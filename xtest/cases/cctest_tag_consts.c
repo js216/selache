@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1c */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0xf */
 
 struct Inner { int x; int y; };
 struct S { struct Inner i; int c; };

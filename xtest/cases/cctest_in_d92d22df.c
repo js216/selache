@@ -1,5 +1,5 @@
 /* @expect 0x143e03a8 */
-/* @exp_ticks 0x33 */
+/* @exp_ticks 0x29 */
 
 
 static unsigned long long sv[2] = {5, 37};

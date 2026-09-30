@@ -1,5 +1,5 @@
 /* @expect 0x2c68ae1c */
-/* @exp_ticks 0x95 */
+/* @exp_ticks 0x40 */
 struct s0 {
    unsigned char m0;
    unsigned char m1[2];

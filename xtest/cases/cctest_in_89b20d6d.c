@@ -1,5 +1,5 @@
 /* @expect 0xa37d83c */
-/* @exp_ticks 0x36 */
+/* @exp_ticks 0x2b */
 struct t0 {
    int m0;
    signed char m1;

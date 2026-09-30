@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x148 */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0x17 */
 
 struct H { int tag; const char *s; };
 

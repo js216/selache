@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xf9ef */
-/* @exp_ticks 0xc113 */
+/* @exp_ticks 0xf */
 
 static int opaque(unsigned int x)
 {

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a */
-/* @exp_ticks 0x30 */
+/* @exp_ticks 0xf */
 
 static int f(register int a, register int b)
 {

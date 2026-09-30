@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0x8000 */
-/* @exp_ticks 0x5210 */
+/* @exp_ticks 0x2c13 */
 
 int test_main(void)
 {

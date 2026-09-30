@@ -1,5 +1,5 @@
 /* @expect 0 */
-/* @exp_ticks 0x3d */
+/* @exp_ticks 0x10 */
 /* A local assigned inside a short-circuited operand is unknown after the
  * join.  The lowering used to record the assignment in its constant tracker
  * as if the operand always ran, so a later read of the local folded to the

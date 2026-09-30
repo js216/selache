@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x6d */
-/* @exp_ticks 0x70 */
+/* @exp_ticks 0x12 */
 
 struct inner {
    int v[3];

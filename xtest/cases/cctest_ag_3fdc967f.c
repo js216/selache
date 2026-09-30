@@ -1,5 +1,5 @@
 /* @expect 0x32faf204 */
-/* @exp_ticks 0x101 */
+/* @exp_ticks 0x7b */
 struct s0 {
    int m0;
 };

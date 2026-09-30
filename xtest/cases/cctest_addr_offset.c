@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xd26 */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0x15 */
 
 struct S { int a; int b; };
 

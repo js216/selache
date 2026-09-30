@@ -1,5 +1,5 @@
 /* @expect 0 */
-/* @exp_ticks 0x3b */
+/* @exp_ticks 0x1b */
 /* C11 6.7.2.1 p13: a member of an anonymous struct or union is a member of
  * the enclosing struct, so `.y = 3` may name it directly.
  *

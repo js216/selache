@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x49 */
-/* @exp_ticks 0x40 */
+/* @exp_ticks 0x10 */
 
 static int a[6] = { [1] = 5, [3] = 9, [1] = 7, [5] = 3 };
 

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x26 */
-/* @exp_ticks 0xa0 */
+/* @exp_ticks 0xf */
 
 static int use(int n)
 {

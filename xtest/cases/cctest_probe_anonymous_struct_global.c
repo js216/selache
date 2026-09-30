@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3c */
-/* @exp_ticks 0x60 */
+/* @exp_ticks 0x10 */
 
 struct box {
    int tag;

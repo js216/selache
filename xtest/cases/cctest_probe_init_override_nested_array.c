@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x65 */
-/* @exp_ticks 0x50 */
+/* @exp_ticks 0x11 */
 
 struct rec {
    int a[4];

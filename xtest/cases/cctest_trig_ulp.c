@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x30a7 */
+/* @exp_ticks 0x1ebc */
 
 /* The Cody-Waite reduction held pi/2 in three floats that summed to it
    only within 5.1e-14, and the third kept all 24 of its mantissa bits

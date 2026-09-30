@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 //
 /* @expect 0x1ff */
-/* @exp_ticks 0x65 */
+/* @exp_ticks 0x2b */
 
 /* A wide string literal initializing an object at file scope had no arm
  * in the initializer builder, so it fell through to the scalar path: the

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x52 */
-/* @exp_ticks 0x70 */
+/* @exp_ticks 0xf */
 
 struct bits {
    signed int a : 5;

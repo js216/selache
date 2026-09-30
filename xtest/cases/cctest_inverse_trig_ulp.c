@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x6f3c */
+/* @exp_ticks 0x5a3f */
 
 /* asinf computed `atan2f(x, sqrtf(1 - x*x))`, and `1 - x*x` cancels as
    |x| approaches one: at 0.9999 the subtraction throws away thirteen

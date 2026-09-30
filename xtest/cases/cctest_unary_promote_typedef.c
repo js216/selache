@@ -1,5 +1,5 @@
 /* @expect 0 */
-/* @exp_ticks 0x34 */
+/* @exp_ticks 0x2b */
 /* C99 6.5.3.3 p4: `~x` and `-x` have the type of the *promoted* operand, and
  * 6.3.1.1 p2 promotes any unsigned type narrower than int to signed int.  So
  * `~someUint8` is a negative int, and widening it to 64 bits must sign

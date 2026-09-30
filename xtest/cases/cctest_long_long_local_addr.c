@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xff */
-/* @exp_ticks 0x3c */
+/* @exp_ticks 0x34 */
 
 /* A multi-word local is addressed from its deepest word -- the lowest
  * memory address -- so `&x` walks upward through it.  An aggregate and a

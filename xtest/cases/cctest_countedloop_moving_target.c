@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x65 */
-/* @exp_ticks 0x20 */
+/* @exp_ticks 0x17 */
 
 static int a[10];
 

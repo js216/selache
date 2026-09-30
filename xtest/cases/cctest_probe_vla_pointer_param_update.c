@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x33 */
-/* @exp_ticks 0xa0 */
+/* @exp_ticks 0x13 */
 
 static int update(int n, int (*row)[n])
 {

@@ -1,5 +1,5 @@
 /* @expect 0x102dd */
-/* @exp_ticks 0x23 */
+/* @exp_ticks 0x1b */
 #include <stdint.h>
 
 static int16_t v0 = 8178;

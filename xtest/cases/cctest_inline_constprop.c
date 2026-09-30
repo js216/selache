@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xa800 */
-/* @exp_ticks 0xa010 */
+/* @exp_ticks 0xf */
 
 static unsigned int mix_const(unsigned int x)
 {

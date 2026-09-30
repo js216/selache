@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xa7 */
+/* @exp_ticks 0x2a */
 
 /* Four more places nothing had taken a `_Complex` through.
 

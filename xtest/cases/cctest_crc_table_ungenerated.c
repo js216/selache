@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
-/* @exp_ticks 0x58 */
+/* @exp_ticks 0x28 */
 
 /* selcc fills `crc32_tab` with the csmith table and empties
  * `crc32_gentab`, which is invisible only when the program actually calls

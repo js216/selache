@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xd000 */
-/* @exp_ticks 0x8ad0 */
+/* @exp_ticks 0xf */
 
 static unsigned int pick(unsigned int x)
 {

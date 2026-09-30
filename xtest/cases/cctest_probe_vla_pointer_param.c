@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x46 */
-/* @exp_ticks 0x90 */
+/* @exp_ticks 0xf */
 
 static int sum_row(int n, int (*row)[n])
 {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xf000 */
-/* @exp_ticks 0x2c284 */
+/* @exp_ticks 0x7f4a */
 
 static unsigned arr[256];
 int test_main(void){for(unsigned i=0;i<256u;++i)arr[i]=i*3u+1u; unsigned acc=0;

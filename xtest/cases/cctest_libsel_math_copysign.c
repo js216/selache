@@ -3,7 +3,7 @@
 // test Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x10 */
 
 #include <math.h>
 #include <stddef.h>

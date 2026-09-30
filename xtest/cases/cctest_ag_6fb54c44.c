@@ -1,5 +1,5 @@
 /* @expect 0x88800 */
-/* @exp_ticks 0x116 */
+/* @exp_ticks 0x4f */
 struct s0 {
    int m0;
 };

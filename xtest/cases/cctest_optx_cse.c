@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xad74 */
-/* @exp_ticks 0x669a */
+/* @exp_ticks 0xf */
 
 int test_main(void){unsigned acc=0;
  for(unsigned i=0;i<5000u;++i){unsigned a=i+13u;

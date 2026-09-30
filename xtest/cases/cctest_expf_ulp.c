@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xbf7 */
+/* @exp_ticks 0x907 */
 
 /* expf reduces its argument by n*ln2 and evaluates a polynomial on the
    remainder.  With ln2 held in a single float the product n*ln2 carried

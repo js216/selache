@@ -1,5 +1,5 @@
 /* @expect 0x2f2 */
-/* @exp_ticks 0x23 */
+/* @exp_ticks 0xf */
 /* A `static void` helper with no calls in it is inlined at its single
  * call site.  The check for what may be inlined accepted a bare
  * `return;` anywhere in the body, including inside an `if` -- and

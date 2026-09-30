@@ -1,5 +1,5 @@
 /* @expect 0x911 */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0x20 */
 /* A `DO` pushes the loop stack and only running to LCE pops it, so
    leaving the function from inside the body walks away with that entry
    still on the stack.  `detect_hardware_loops` refused calls and nested

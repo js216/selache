@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4fadf260 */
-/* @exp_ticks 0xed5b9 */
+/* @exp_ticks 0x48b66 */
 
 #include <float.h>
 #include <iso646.h>

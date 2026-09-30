@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3cd */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0x16 */
 
 static int small[4];
 static char bytes[8];

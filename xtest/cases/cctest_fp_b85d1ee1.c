@@ -1,5 +1,5 @@
 /* @expect 0x1c164103 */
-/* @exp_ticks 0xf7 */
+/* @exp_ticks 0x9f */
 static unsigned f0(unsigned char p0, unsigned char p1, int p2, long long p3, short p4, long long p5)
 {
    unsigned acc = 0u;

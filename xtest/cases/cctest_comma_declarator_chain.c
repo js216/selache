@@ -1,5 +1,5 @@
 /* @expect 0xb7 */
-/* @exp_ticks 0x100 */
+/* @exp_ticks 0x16 */
 /* C99 6.7/5: every declarator of one declaration is in the enclosing
    scope, so a later one may read an earlier one.  The single-use
    substitution treated the declaration as its own statement level, so

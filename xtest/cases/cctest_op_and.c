@@ -1,5 +1,5 @@
 /* @expect 0x0 */
-/* @exp_ticks 0xd7b */
+/* @exp_ticks 0x69a */
 
 /* A nonzero answer is the index of the first cell that
    disagreed with the host, plus one:

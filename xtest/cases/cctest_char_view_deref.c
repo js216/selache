@@ -1,5 +1,5 @@
 /* @expect 0x220 */
-/* @exp_ticks 0x1d */
+/* @exp_ticks 0x14 */
 /* Reading any object through a character pointer is defined (C99 6.5p7),
    including one element at a time out of a wider array.  The constant
    folder used to answer such a read with the array element the index

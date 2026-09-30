@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x2f */
+/* @exp_ticks 0x27 */
 
 /* C99 6.3.1.3: an initializer converts to the object's type, so only that
  * object's bytes are written; C99 6.7.9p21 zeroes the rest of the

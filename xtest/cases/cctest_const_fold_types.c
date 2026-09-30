@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x1b */
+/* @exp_ticks 0xf */
 
 /* Each expression below was folded to the wrong answer at some point, and
  * every one of them was a wrong *type* rather than wrong arithmetic.  They

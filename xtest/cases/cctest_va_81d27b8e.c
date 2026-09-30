@@ -1,5 +1,5 @@
 /* @expect 0x3b97420f */
-/* @exp_ticks 0x87 */
+/* @exp_ticks 0x76 */
 #include <stdarg.h>
 
 static unsigned drain(va_list ap)

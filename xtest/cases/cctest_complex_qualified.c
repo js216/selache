@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x107 */
+/* @exp_ticks 0x7f */
 
 /* `Type::is_complex` looked through `volatile` but not `const`, while
    `is_float` and `is_integer` both look through either.  So a `const

@@ -1,5 +1,5 @@
 /* @expect 0xf3 */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0x43 */
 /* A VLA is indexed like any other pointer, in the element's byte size,
    but its stack reservation counted elements in words: `int a[n]` got a
    quarter of the room it addresses, so a[0] and a[1] fitted and a[2]

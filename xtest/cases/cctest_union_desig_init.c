@@ -1,5 +1,5 @@
 /* @expect 0xf40 */
-/* @exp_ticks 0xa1 */
+/* @exp_ticks 0x8f */
 struct P { int a, b; };
 union U1 { int i; char c[4]; };
 union U2 { int i; int a[3]; };

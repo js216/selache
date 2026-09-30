@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x51f */
-/* @exp_ticks 0x200 */
+/* @exp_ticks 0xf */
 
 struct U { char c; int i; };
 struct P { char a; char b; };
