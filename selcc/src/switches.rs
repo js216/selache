@@ -35,7 +35,7 @@ pub const SWITCHES: [(&str, &str); 45] = [
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("hoist", "loop-invariant computations stay in their loops"),
-    ("hot_data", "L1 data goes to objects in the order they are declared, not the most-read first"),
+    ("hot_data", "L1 data goes to objects in the order they are laid out, not the most-read first, by the unit and by the link"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
     ("index_reuse", "the scratch index register I4 is set again before each access through it"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),

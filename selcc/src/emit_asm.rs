@@ -1273,6 +1273,9 @@ fn emit_place_facts(
     shapes: &HashMap<String, crate::hotness::Shape>,
 ) {
     let facts = crate::hotness::facts(unit, machine_refs, shapes);
+    // SELCC_NO=hot_data: no reads, so every object is equally warm to the
+    // link as well.
+    let reads = !crate::switches::off("hot_data");
     let mut text = String::new();
     for f in &facts.funcs {
         let sym = with_abi_suffix(&f.name);
@@ -1286,7 +1289,7 @@ fn emit_place_facts(
         for (callee, n) in &f.calls {
             let _ = writeln!(text, "call {sym} {} {n}", with_abi_suffix(callee));
         }
-        for (data, n) in &f.uses {
+        for (data, n) in f.uses.iter().filter(|_| reads) {
             let _ = writeln!(text, "use {sym} {} {n}", with_abi_suffix(data));
         }
     }
@@ -10334,6 +10337,32 @@ mod tests {
             assert!(m.text.contains(&format!(".SECTION/SW {section};")) || m.text.contains(&format!(".SECTION/DOUBLE32 {section};")), "{section}:\n{}", m.text);
         }
         assert!(m.text.contains(".SECTION/DOUBLE32 .sel_place;"), "{}", m.text);
+    }
+
+    /// The facts a unit leaves for the link, as text.
+    fn place_facts(asm: &str) -> String {
+        let at = asm.find(".SECTION/DOUBLE32 .sel_place;").expect("no facts");
+        let body = &asm[at..at + asm[at..].find(".ENDSEG").expect("unended facts")];
+        let body = &body[body.find('=').expect("no words") + 1..];
+        let mut bytes = Vec::new();
+        for w in body.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|w| w.starts_with("0x")) {
+            let v = u32::from_str_radix(&w[2..], 16).expect("not a word");
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        String::from_utf8(bytes[..end].to_vec()).expect("not text")
+    }
+
+    /// The link places data by the reads the unit counts; withholding
+    /// hot_data withholds them from it too.
+    #[test]
+    fn data_heat_reaches_the_link_only_with_hot_data() {
+        let src = "static int t[64];\nint f(int i) { int s = 0; for (int k = 0; k < i; k++) s += t[k & 63]; return s; }";
+        let facts = place_facts(&compile(src).text);
+        assert!(facts.lines().any(|l| l.starts_with("use f. t.")), "{facts}");
+        let facts = place_facts(&crate::switches::with_off("hot_data", || compile(src)).text);
+        assert!(facts.lines().any(|l| l.starts_with("fn f. ")), "{facts}");
+        assert!(!facts.lines().any(|l| l.starts_with("use ")), "{facts}");
     }
 
     #[test]
