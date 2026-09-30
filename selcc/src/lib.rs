@@ -18801,6 +18801,42 @@ mod tests {
         assert!(t0.elapsed() < std::time::Duration::from_secs(30), "{:?}", t0.elapsed());
     }
 
+    /// A function without parameters gave its first value vreg 0, the
+    /// frame base Load and Store name frame slots by.  Here that value is
+    /// the discarded call; once inlined it had a definition, and copy
+    /// forwarding sent the callee's frame stores through a register nothing
+    /// had set (cctest_csmith_4c2f40aa read address 0 in selsim).
+    #[test]
+    fn a_value_never_takes_the_frame_base() {
+        let src = "static int u = 7;\nstatic char g;\n\
+                   static int h(void) { char *p = &g; int i; for (i = 0; i < 6; i++) { char **t[3] = {0, &p, &p}; short s[5]; s[i % 5] = -5; } return 106; }\n\
+                   int f(void) { h(); return u; }\n";
+        let asm = crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
+        let body = &asm[asm.find("f.:").expect("f")..];
+        let mut set = std::collections::HashSet::new();
+        for line in body.lines().map(str::trim) {
+            if let Some(r) = line.strip_prefix("I4=").and_then(|r| r.strip_suffix(';')) {
+                if r.starts_with('R') {
+                    assert!(set.contains(r), "I4 from {r}, which nothing set:\n{body}");
+                }
+            }
+            if let Some((dst, _)) = line.split_once('=') {
+                let dst = dst.trim();
+                if dst.starts_with('R') && dst[1..].chars().all(|c| c.is_ascii_digit()) {
+                    set.insert(dst.to_string());
+                }
+            }
+        }
+    }
+
+    /// A function whose arguments all come on the stack loaded the first
+    /// into vreg 0, the frame base, as it set up its parameters.
+    #[test]
+    fn a_stack_argument_never_takes_the_frame_base() {
+        let src = "double cabs2(double _Complex z) { volatile double t[2]; t[0] = ((double *)&z)[0]; t[1] = ((double *)&z)[1]; return t[0] + t[1]; }\n";
+        crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
+    }
+
     #[test]
     fn initially_false_loop_holding_a_goto_target_is_not_pruned() {
         // `for (i = 5; i < 3; i++)` never runs, but its body defines a label

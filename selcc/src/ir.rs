@@ -432,6 +432,18 @@ impl DagOp {
     }
 }
 
+/// Refuses IR in which anything defines vreg 0, the frame base of Load and
+/// Store: a pass that rewrites a vreg's readers would take every frame
+/// access for a reader of it.
+pub fn check_frame_base(ir: &[IrOp], at: &str) -> crate::error::Result<()> {
+    match ir.iter().find(|op| crate::ir_opt::dest_vregs(op).contains(&0)) {
+        Some(op) => Err(crate::error::Error::Compile {
+            msg: format!("internal error: {at}, {op:?} defines vreg 0, the frame base"),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Compress the live virtual-register set in `ir` into the tag-bit-safe
 /// range below `UREG_FIXED_TAG`, returning the renumbered op stream.
 ///

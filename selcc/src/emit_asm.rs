@@ -4934,6 +4934,7 @@ fn emit_function_with(
         }
         global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
     };
+    crate::ir::check_frame_base(&lower_result.ops, "after lowering and inlining")?;
     let mut ir = ir_pass!(
         lower_result.ops,
         "canonicalize_frame_indirect_accesses",
@@ -5153,6 +5154,7 @@ fn emit_function_with(
     // the tagged form: `regalloc::allocate` then reads the vreg as an
     // I-register and `LoadImm { ureg }` prints `I0 = imm` instead of
     // allocating a data register.
+    crate::ir::check_frame_base(&ir, "after the IR passes")?;
     let ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
 
     // SELCC_DUMP_IR names a function whose optimized IR is printed on

@@ -1273,6 +1273,9 @@ pub fn lower_function_with_known(
             let v = ctx.alloc_vreg();
             debug_assert_eq!(v as usize, slot);
         }
+        if ctx.next_vreg == 0 {
+            ctx.next_vreg = 1;
+        }
         for (i, (name, ty)) in func.params.iter().enumerate() {
             ctx.local_types.insert(name.clone(), ty.clone());
             let is_float_param = ty.is_float();
@@ -1365,6 +1368,12 @@ pub fn lower_function_with_known(
         for slot in 0..reg_slots {
             let v = ctx.alloc_vreg();
             debug_assert_eq!(v as usize, slot);
+        }
+        // Past the register-passed slots nothing may be vreg 0, the frame
+        // base (see the body below): a function passed all on the stack
+        // gave it to the first argument it loaded.
+        if ctx.next_vreg == 0 {
+            ctx.next_vreg = 1;
         }
 
         let mut slot_idx: usize = 0;
@@ -1586,6 +1595,16 @@ pub fn lower_function_with_known(
             ctx.emit(IrOp::Store(ptr_vreg, 0, slot as i32));
             ctx.struct_ret_slot = Some(slot);
         }
+    }
+
+    // vreg 0 is the frame base Load and Store name frame slots by (isel):
+    // only the first parameter may be it, arriving in its register and
+    // copied out before any use.  Nothing the body computes may be it: a
+    // function without parameters gave it to its first value, and once
+    // inlining gave that value a definition, passes that rewrite a vreg's
+    // readers rewrote every frame access with it.
+    if ctx.next_vreg == 0 {
+        ctx.next_vreg = 1;
     }
 
     // Lower the function body.
