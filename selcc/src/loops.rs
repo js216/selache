@@ -808,6 +808,30 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
+    // The blocks each block reaches, by one edge or more: a vreg defined
+    // once is read from that definition only where its block reaches the
+    // reader's.  Assuming it always did kept what the old dataflow knew
+    // was dead, and a definition of vreg 0 so kept took every frame
+    // access for a reader of it.
+    let bwords = nb.div_ceil(64).max(1);
+    let mut reaches = vec![vec![0u64; bwords]; nb];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in (0..nb).rev() {
+            let mut r = reaches[b].clone();
+            for &t in &bsucc[b] {
+                r[t / 64] |= 1u64 << (t % 64);
+                for (a, x) in r.iter_mut().zip(&reaches[t]) {
+                    *a |= *x;
+                }
+            }
+            if r != reaches[b] {
+                reaches[b] = r;
+                changed = true;
+            }
+        }
+    }
     let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
     while let Some(i) = stack.pop() {
         let b = block_of[i];
@@ -823,7 +847,9 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
             if !covered {
                 if let Some(&j) = only_def.get(&v) {
-                    reach(j, &mut live, &mut stack);
+                    if reaches[block_of[j]][b / 64] >> (b % 64) & 1 == 1 {
+                        reach(j, &mut live, &mut stack);
+                    }
                 }
                 for &k in sites_of_vreg.get(&v).map(|x| x.as_slice()).unwrap_or(&[]) {
                     if inn[b][k / 64] >> (k % 64) & 1 == 1 {
@@ -2809,6 +2835,27 @@ mod tests {
         assert!(out[outer..end].contains(&IrOp::Dag(DagOp::Init { i: 0, addr: 4, circ: None })), "{out:?}");
         assert_eq!(out[end + 1], IrOp::Dag(DagOp::End { i: 0 }), "{out:?}");
         assert_eq!(out.iter().filter(|op| matches!(op, IrOp::Dag(DagOp::End { .. }))).count(), 1, "{out:?}");
+    }
+
+    /// A value defined once but read only where its definition cannot
+    /// reach -- before it, with no way round -- is dead, as it was when
+    /// every definition went through the dataflow; one reached round a
+    /// loop is kept.
+    #[test]
+    fn a_definition_that_reaches_no_reader_goes() {
+        let ops = vec![
+            IrOp::StoreGlobal(5, "g".into()),
+            IrOp::LoadImm(5, 106),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(remove_dead(&ops), vec![IrOp::StoreGlobal(5, "g".into()), IrOp::Ret(None)]);
+        let looped = vec![
+            IrOp::Label(1),
+            IrOp::StoreGlobal(5, "g".into()),
+            IrOp::LoadImm(5, 106),
+            IrOp::Branch(1),
+        ];
+        assert_eq!(remove_dead(&looped), looped);
     }
 
     /// A counter the hardware loop took over is read before the loop, for
