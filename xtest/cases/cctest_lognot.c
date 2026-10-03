@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_lognot.c --- cctest case lognot
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_libsel_string_strrchr.c --- libsel string/strrchr per-function selcc
 // test Copyright (c) 2026 Jakob Kastelic
 

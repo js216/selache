@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_wide_bitfield.c --- cctest case wide_bitfield
 // Copyright (c) 2026 Jakob Kastelic
 

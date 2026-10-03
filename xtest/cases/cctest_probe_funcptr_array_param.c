@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_probe_funcptr_array_param.c --- cctest case probe_funcptr_array_param
 // Copyright (c) 2026 Jakob Kastelic
 

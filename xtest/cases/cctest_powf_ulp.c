@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_powf_ulp.c --- powf's accuracy across base and exponent
 // Copyright (c) 2026 Jakob Kastelic
 

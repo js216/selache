@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0
+// SPDX-License-Identifier: MIT
 // runtime.s --- Compiler runtime intrinsics for the SHARC+
 // Copyright (c) 2026 Jakob Kastelic
 

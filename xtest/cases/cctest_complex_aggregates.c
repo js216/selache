@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_complex_aggregates.c --- _Complex in initializers, casts, ++
 // Copyright (c) 2026 Jakob Kastelic
 

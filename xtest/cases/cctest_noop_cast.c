@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_noop_cast.c --- cctest case noop_cast
 // Copyright (c) 2026 Jakob Kastelic
 

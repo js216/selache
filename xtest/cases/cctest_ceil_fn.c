@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_ceil_fn.c --- cctest case ceil_fn
 // Copyright (c) 2026 Jakob Kastelic
 

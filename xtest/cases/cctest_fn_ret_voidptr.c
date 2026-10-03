@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_fn_ret_voidptr.c --- cctest case fn_ret_voidptr
 // Copyright (c) 2026 Jakob Kastelic
 

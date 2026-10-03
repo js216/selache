@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_vsnprintf_trunc.c --- cctest case vsnprintf C99 truncation return
 // Copyright (c) 2026 Jakob Kastelic
 

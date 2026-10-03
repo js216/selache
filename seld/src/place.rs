@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // place.rs --- how often each auto-placed section is used, program-wide
 // Copyright (c) 2026 Jakob Kastelic
 

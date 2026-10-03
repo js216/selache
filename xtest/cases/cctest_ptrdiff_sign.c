@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_ptrdiff_sign.c --- cctest case ptrdiff_sign
 // Copyright (c) 2026 Jakob Kastelic
 

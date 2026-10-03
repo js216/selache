@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_pragma_placement.c --- #pragma section puts each object and function in its block
 // Copyright (c) 2026 Jakob Kastelic
 

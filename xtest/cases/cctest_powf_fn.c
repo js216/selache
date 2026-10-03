@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_powf_fn.c --- cctest case powf_fn
 // Copyright (c) 2026 Jakob Kastelic
 

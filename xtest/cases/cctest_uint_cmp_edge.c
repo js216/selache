@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_uint_cmp_edge.c --- cctest case uint_cmp_edge
 // Copyright (c) 2026 Jakob Kastelic
 

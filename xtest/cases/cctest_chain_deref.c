@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_chain_deref.c --- cctest case chain_deref
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_csmith_61c0494e.c --- cctest case csmith_61c0494e (csmith seed 1639991630)
 // Copyright (c) 2026 Jakob Kastelic
 

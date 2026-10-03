@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_global_enum_dim.c --- cctest case global_enum_dim
 // Copyright (c) 2026 Jakob Kastelic
 

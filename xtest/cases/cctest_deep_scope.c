@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_deep_scope.c --- cctest case deep_scope
 // Copyright (c) 2026 Jakob Kastelic
 

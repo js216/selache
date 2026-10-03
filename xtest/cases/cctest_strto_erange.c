@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_strto_erange.c --- the strto* family's value, end pointer and errno
 // Copyright (c) 2026 Jakob Kastelic
 

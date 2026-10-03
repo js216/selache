@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_goto_dead_loop_label.c --- cctest case goto_dead_loop_label
 // Copyright (c) 2026 Jakob Kastelic
 

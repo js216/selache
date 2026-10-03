@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_probe_bitfield_signed_local_init_copy.c --- cctest case probe_bitfield_signed_local_init_copy
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_str_concat_len.c --- cctest case str_concat_len
 // Copyright (c) 2026 Jakob Kastelic
 

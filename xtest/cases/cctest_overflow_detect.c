@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_overflow_detect.c --- cctest case overflow_detect
 // Copyright (c) 2026 Jakob Kastelic
 

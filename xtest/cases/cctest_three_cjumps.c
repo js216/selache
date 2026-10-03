@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_three_cjumps.c --- cctest case three_cjumps
 // Copyright (c) 2026 Jakob Kastelic
 

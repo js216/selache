@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_fall_through_chain.c --- cctest case fall_through_chain
 // Copyright (c) 2026 Jakob Kastelic
 

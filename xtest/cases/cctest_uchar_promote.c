@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_uchar_promote.c --- cctest case uchar_promote
 // Copyright (c) 2026 Jakob Kastelic
 

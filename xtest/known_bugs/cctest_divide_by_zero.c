@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_divide_by_zero.c --- x/0.0f is not an infinity here
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_umod64_big_divisor.c --- unsigned 64-bit modulo high divisor
 // Copyright (c) 2026 Jakob Kastelic
 

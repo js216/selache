@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_elided_braces.c --- cctest case elided_braces
 // Copyright (c) 2026 Jakob Kastelic
 

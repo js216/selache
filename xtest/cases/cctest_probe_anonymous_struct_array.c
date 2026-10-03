@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_probe_anonymous_struct_array.c --- cctest case probe_anonymous_struct_array
 // Copyright (c) 2026 Jakob Kastelic
 

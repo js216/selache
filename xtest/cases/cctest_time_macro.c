@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_time_macro.c --- cctest case time_macro
 // Copyright (c) 2026 Jakob Kastelic
 

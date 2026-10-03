@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_array_decay.c --- cctest case array_decay
 // Copyright (c) 2026 Jakob Kastelic
 

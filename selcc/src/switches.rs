@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 45] = [
+pub const SWITCHES: [(&str, &str); 46] = [
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
@@ -21,6 +21,7 @@ pub const SWITCHES: [(&str, &str); 45] = [
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
     ("dag2", "pointer walks use DAG1 only"),
+    ("dag_reuse", "each DAG register to one pointer walk a function"),
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),

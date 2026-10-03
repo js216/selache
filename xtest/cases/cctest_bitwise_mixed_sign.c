@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_bitwise_mixed_sign.c --- cctest case bitwise_mixed_sign
 // Copyright (c) 2026 Jakob Kastelic
 

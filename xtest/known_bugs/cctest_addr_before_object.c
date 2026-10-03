@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_addr_before_object.c --- an address before the start of an object
 // Copyright (c) 2026 Jakob Kastelic
 

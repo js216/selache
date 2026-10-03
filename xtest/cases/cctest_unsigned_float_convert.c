@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_unsigned_float_convert.c --- cctest case unsigned_float_convert
 // Copyright (c) 2026 Jakob Kastelic
 

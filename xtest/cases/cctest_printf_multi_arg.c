@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_printf_multi_arg.c --- cctest case printf_multi_arg
 // Copyright (c) 2026 Jakob Kastelic
 

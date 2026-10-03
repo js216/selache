@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_neg_enum.c --- cctest case neg_enum
 // Copyright (c) 2026 Jakob Kastelic
 

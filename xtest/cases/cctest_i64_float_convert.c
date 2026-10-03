@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_i64_float_convert.c --- 64-bit integers to and from float
 // Copyright (c) 2026 Jakob Kastelic
 

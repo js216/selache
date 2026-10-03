@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // main.c --- xtest harness: runs test_main, prints result, spins
 // Copyright (c) 2026 Jakob Kastelic
 

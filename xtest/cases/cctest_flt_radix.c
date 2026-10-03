@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_flt_radix.c --- cctest case flt_radix
 // Copyright (c) 2026 Jakob Kastelic
 

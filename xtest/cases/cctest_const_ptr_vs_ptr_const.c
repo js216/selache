@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_const_ptr_vs_ptr_const.c --- cctest case const_ptr_vs_ptr_const
 // Copyright (c) 2026 Jakob Kastelic
 

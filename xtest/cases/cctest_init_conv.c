@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_init_conv.c --- an initializer converts to what it initialises
 // Copyright (c) 2026 Jakob Kastelic
 

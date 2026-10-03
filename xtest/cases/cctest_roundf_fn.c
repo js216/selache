@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_roundf_fn.c --- cctest case roundf_fn
 // Copyright (c) 2026 Jakob Kastelic
 

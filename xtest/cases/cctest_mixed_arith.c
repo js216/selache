@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_mixed_arith.c --- cctest case mixed_arith
 // Copyright (c) 2026 Jakob Kastelic
 

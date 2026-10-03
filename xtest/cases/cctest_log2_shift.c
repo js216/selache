@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_log2_shift.c --- cctest case log2_shift
 // Copyright (c) 2026 Jakob Kastelic
 

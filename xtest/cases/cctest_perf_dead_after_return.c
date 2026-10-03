@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_dead_after_return.c --- a call no path reaches, in a loop, timed
 // Copyright (c) 2026 Jakob Kastelic
 

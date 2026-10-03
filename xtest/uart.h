@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // uart.h --- UART0 driver API
 // Copyright (c) 2026 Jakob Kastelic
 

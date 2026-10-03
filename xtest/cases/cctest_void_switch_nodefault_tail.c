@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_void_switch_nodefault_tail.c --- a void function ending in a switch with no default
 // Copyright (c) 2026 Jakob Kastelic
 

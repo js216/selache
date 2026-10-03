@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_sc_side_effect.c --- cctest case sc_side_effect
 // Copyright (c) 2026 Jakob Kastelic
 

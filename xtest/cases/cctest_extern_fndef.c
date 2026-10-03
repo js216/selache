@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_extern_fndef.c --- cctest case extern_fndef
 // Copyright (c) 2026 Jakob Kastelic
 

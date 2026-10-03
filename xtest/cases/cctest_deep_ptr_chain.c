@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_deep_ptr_chain.c --- cctest case deep_ptr_chain
 // Copyright (c) 2026 Jakob Kastelic
 

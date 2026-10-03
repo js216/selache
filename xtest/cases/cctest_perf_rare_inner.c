@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_rare_inner.c --- cctest case perf_rare_inner
 // Copyright (c) 2026 Jakob Kastelic
 

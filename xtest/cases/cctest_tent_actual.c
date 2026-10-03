@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_tent_actual.c --- cctest case tent_actual
 // Copyright (c) 2026 Jakob Kastelic
 

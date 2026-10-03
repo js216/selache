@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_divide_edges.c --- run-time divides at the edges of their loops
 // Copyright (c) 2026 Jakob Kastelic
 

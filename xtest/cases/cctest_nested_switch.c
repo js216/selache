@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_nested_switch.c --- cctest case nested_switch
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_safe_mod_divisor_effect.c --- a folded modulo still runs its divisor
 // Copyright (c) 2026 Jakob Kastelic
 

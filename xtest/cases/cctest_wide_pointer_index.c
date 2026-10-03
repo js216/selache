@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_wide_pointer_index.c --- a 64-bit offset added to a pointer
 // Copyright (c) 2026 Jakob Kastelic
 

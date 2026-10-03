@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_fnptr_deref.c --- calling a function pointer through a deref
 // Copyright (c) 2026 Jakob Kastelic
 

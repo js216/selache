@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_creal_fn.c --- cctest case creal_fn
 // Copyright (c) 2026 Jakob Kastelic
 

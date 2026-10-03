@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_extern_struct_return.c --- a struct returned across units
 // Copyright (c) 2026 Jakob Kastelic
 

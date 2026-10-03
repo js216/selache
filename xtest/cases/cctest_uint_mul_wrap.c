@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_uint_mul_wrap.c --- cctest case uint_mul_wrap
 // Copyright (c) 2026 Jakob Kastelic
 

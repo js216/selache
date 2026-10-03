@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_abstract_declarator.c --- a parenthesised abstract declarator
 // Copyright (c) 2026 Jakob Kastelic
 

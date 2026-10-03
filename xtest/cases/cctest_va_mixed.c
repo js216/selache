@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_va_mixed.c --- cctest case va_mixed
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_struct_comma_copy.c --- struct-valued comma assignment
 // Copyright (c) 2026 Jakob Kastelic
 

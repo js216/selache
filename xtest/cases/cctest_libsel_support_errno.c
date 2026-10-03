@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_libsel_support_errno.c --- libsel support/errno per-function selcc
 // test Copyright (c) 2026 Jakob Kastelic
 

@@ -141,6 +141,9 @@ struct LowerCtx {
     vla_typedef_dims: HashMap<String, Vec<VReg>>,
     /// Set of known function names (from declarations and definitions).
     known_functions: HashSet<String>,
+    /// The functions declared by a prototype.  `globals` keeps each under
+    /// its name with its return type, which is not an object to read.
+    declared_functions: HashSet<String>,
     /// Return type of the current function (for implicit return warning).
     return_type: Type,
     /// Stack of IR labels for CaseLabel/DefaultLabel statements in nested
@@ -265,6 +268,7 @@ impl LowerCtx {
             vla_typedefs: HashMap::new(),
             vla_typedef_dims: HashMap::new(),
             known_functions: HashSet::new(),
+            declared_functions: HashSet::new(),
             return_type: Type::Void,
             switch_labels: Vec::new(),
             switch_assigned: Vec::new(),
@@ -1165,6 +1169,7 @@ pub fn lower_function(
     let params = HashMap::new();
     let unit = LowerUnitCtx {
         known_functions: &known,
+        declared_functions: &HashSet::new(),
         function_return_types: &returns,
         function_param_types: &params,
         struct_packs: &[],
@@ -1187,6 +1192,7 @@ pub fn lower_function(
 /// implement the C99 prototype-driven argument-conversion rules.
 pub struct LowerUnitCtx<'a> {
     pub known_functions: &'a HashSet<String>,
+    pub declared_functions: &'a HashSet<String>,
     /// The unit's `asm` statements; see `ast::ASM_CALL_PREFIX`.
     pub asm_specs: &'a [crate::ast::AsmSpec],
     pub function_return_types: &'a HashMap<String, Type>,
@@ -1218,6 +1224,7 @@ pub fn lower_function_with_known(
     ctx.func_name = func.name.clone();
     ctx.return_type = func.return_type.clone();
     ctx.known_functions = unit.known_functions.clone();
+    ctx.declared_functions = unit.declared_functions.clone();
     ctx.asm_specs = unit.asm_specs.to_vec();
     ctx.function_return_types = unit.function_return_types.clone();
     ctx.function_param_types = unit.function_param_types.clone();
@@ -2133,6 +2140,16 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
 
 fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
     match stmt {
+        Stmt::Return(None)
+            if !matches!(resolve_type_chain(&ctx.return_type, ctx).unqualified(), Type::Void) =>
+        {
+            // C11 6.8.6.4p1, a constraint: a return without a value is for
+            // a function returning void.  Taken as one, the caller read
+            // whatever R0 last held.
+            return Err(Error::Compile {
+                msg: format!("'return' with no value in '{}', which returns a value", ctx.func_name),
+            });
+        }
         Stmt::Return(expr) => {
             // `return <struct>;` requires routing the value through the
             // struct-by-value ABI (R0:R1 for small structs, hidden-
@@ -5431,6 +5448,12 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         Ok(dst)
                     }
                 }
+            } else if ctx.declared_functions.contains(name) {
+                // A function named as a value is its address, whether or
+                // not its definition is above.
+                let dst = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadGlobal(dst, name.clone()));
+                Ok(dst)
             } else if ctx.globals.contains_key(name) {
                 let is_global_array = ctx.globals.get(name).is_some_and(|t| {
                     matches!(resolve_type_chain(t, ctx).unqualified(), Type::Array(..))
@@ -13398,6 +13421,7 @@ mod tests {
         let params = HashMap::new();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -15015,6 +15039,7 @@ mod tests {
             .collect::<HashMap<_, Vec<Type>>>();
         let lower_unit = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -15602,6 +15627,7 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -15898,6 +15924,7 @@ mod tests {
         )]);
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -16035,6 +16062,7 @@ mod tests {
         let params = HashMap::new();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -16152,6 +16180,7 @@ mod tests {
         let params = HashMap::new();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -16785,6 +16814,7 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -16830,6 +16860,7 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -16889,6 +16920,7 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -16944,6 +16976,7 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -17010,6 +17043,7 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -17058,6 +17092,7 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -17090,6 +17125,7 @@ mod tests {
         let params = HashMap::new();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -17126,6 +17162,7 @@ mod tests {
         let params = HashMap::new();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,
@@ -17168,6 +17205,7 @@ mod tests {
         let params = HashMap::new();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
+            declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
             struct_packs: &unit.struct_packs,

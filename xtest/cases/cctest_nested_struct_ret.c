@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_nested_struct_ret.c --- cctest case nested_struct_ret
 // Copyright (c) 2026 Jakob Kastelic
 

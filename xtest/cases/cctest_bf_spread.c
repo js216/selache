@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_bf_spread.c --- cctest case bf_spread
 // Copyright (c) 2026 Jakob Kastelic
 

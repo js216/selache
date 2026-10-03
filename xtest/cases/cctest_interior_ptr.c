@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_interior_ptr.c --- an interior address walked back down its object
 // Copyright (c) 2026 Jakob Kastelic
 

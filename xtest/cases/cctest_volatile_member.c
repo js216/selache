@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_volatile_member.c --- cctest case volatile_member
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_auto_zero_cleared.c --- a static with no initialiser reads zero wherever the link put it
 // Copyright (c) 2026 Jakob Kastelic
 

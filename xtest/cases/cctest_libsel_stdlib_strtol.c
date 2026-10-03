@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_libsel_stdlib_strtol.c --- libsel stdlib/strtol per-function selcc
 // test Copyright (c) 2026 Jakob Kastelic
 

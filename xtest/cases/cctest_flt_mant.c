@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_flt_mant.c --- cctest case flt_mant
 // Copyright (c) 2026 Jakob Kastelic
 

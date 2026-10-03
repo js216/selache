@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_void_switch_break_tail.c --- a void function ending in a switch whose cases break
 // Copyright (c) 2026 Jakob Kastelic
 

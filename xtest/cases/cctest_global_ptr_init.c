@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_global_ptr_init.c --- cctest case global_ptr_init
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_enum_gap_resume.c --- cctest case enum_gap_resume
 // Copyright (c) 2026 Jakob Kastelic
 

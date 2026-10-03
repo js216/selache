@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_zz_packed.c --- a 16-bit member sharing a word with its neighbour
 // Copyright (c) 2026 Jakob Kastelic
 

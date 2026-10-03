@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_frexpf_fn.c --- cctest case frexpf_fn
 // Copyright (c) 2026 Jakob Kastelic
 

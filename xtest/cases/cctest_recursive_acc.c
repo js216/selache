@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_recursive_acc.c --- cctest case recursive_acc
 // Copyright (c) 2026 Jakob Kastelic
 

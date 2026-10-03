@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_implicit_conv.c --- cctest case implicit_conv
 // Copyright (c) 2026 Jakob Kastelic
 

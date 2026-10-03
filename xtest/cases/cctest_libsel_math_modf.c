@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_libsel_math_modf.c --- libsel math/modf per-function selcc test
 // Copyright (c) 2026 Jakob Kastelic
 

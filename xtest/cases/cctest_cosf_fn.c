@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_cosf_fn.c --- cctest case cosf_fn
 // Copyright (c) 2026 Jakob Kastelic
 

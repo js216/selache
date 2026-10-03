@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_hot_table_l1.c --- a hot table after more cold data than L1 holds, timed
 // Copyright (c) 2026 Jakob Kastelic
 

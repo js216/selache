@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_void_goto_tail.c --- a void function whose last label is reached only by goto
 // Copyright (c) 2026 Jakob Kastelic
 

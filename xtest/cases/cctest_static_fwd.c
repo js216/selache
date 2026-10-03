@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_static_fwd.c --- cctest case static_fwd
 // Copyright (c) 2026 Jakob Kastelic
 

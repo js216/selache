@@ -8,6 +8,10 @@ use crate::lex::Lexer;
 use crate::token::Token;
 use crate::types::{struct_field_layout_ctx, Type};
 
+/// The `*`s of a declarator, first first, each with its `(const,
+/// volatile)`.
+type Stars = Vec<(bool, bool)>;
+
 /// Check if a token starts a type specifier.
 fn is_type_start(t: &Token) -> bool {
     if matches!(
@@ -1735,41 +1739,67 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// The `*`s of a declarator, each with the qualifiers after it, which
+    /// qualify that pointer: `(const, volatile)`, first star first.
+    fn parse_qualified_stars(&mut self) -> Result<Stars, Error> {
+        let mut stars = Vec::new();
+        while self.current == Token::Star {
+            self.advance()?;
+            let (mut is_const, mut is_volatile) = (false, false);
+            loop {
+                if self.current == Token::Const {
+                    is_const = true;
+                } else if self.current == Token::Volatile {
+                    is_volatile = true;
+                } else if !(Self::is_restrict_ident_token(&self.current)
+                    || matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed")))
+                {
+                    if self.skip_attribute()? {
+                        continue;
+                    }
+                    break;
+                }
+                self.advance()?;
+            }
+            stars.push((is_const, is_volatile));
+        }
+        Ok(stars)
+    }
+
+    /// `ty` qualified as one star of `parse_qualified_stars` says.
+    fn qualify_pointer(ty: Type, (is_const, is_volatile): (bool, bool)) -> Type {
+        let ty = if is_volatile { Type::Volatile(Box::new(ty)) } else { ty };
+        if is_const { Type::Const(Box::new(ty)) } else { ty }
+    }
+
     /// Parse the interior of a parenthesized pointer declarator after `(`.
     /// Handles `*name`, `**name`, `*const name`, `*name[N]`, etc.
-    /// Returns (indirection_count, name, has_array_brackets, optional_array_size).
-    fn parse_paren_ptr_decl(&mut self) -> Result<(usize, String, bool, Option<Expr>), Error> {
+    /// Returns (the stars with their qualifiers, name, has_array_brackets,
+    /// optional_array_size).
+    fn parse_paren_ptr_decl(&mut self) -> Result<(Stars, String, bool, Option<Expr>), Error> {
         let mut extra_parens = 0;
         while self.current == Token::LParen {
             self.advance()?;
             extra_parens += 1;
         }
-        let mut stars = 0;
-        while self.current == Token::Star {
-            self.advance()?;
-            stars += 1;
-        }
+        let mut stars = self.parse_qualified_stars()?;
         self.skip_qualifiers_and_attrs()?;
         // Handle nested parenthesized declarator: (*(*pp)) — skip inner parens
         if self.current == Token::LParen {
             self.advance()?; // skip inner (
             extra_parens += 1;
-            let mut inner_stars = 0;
             while self.current == Token::LParen {
                 self.advance()?;
                 extra_parens += 1;
             }
-            while self.current == Token::Star {
-                self.advance()?;
-                inner_stars += 1;
-            }
+            stars.extend(self.parse_qualified_stars()?);
             self.skip_qualifiers_and_attrs()?;
             let name = self.expect_ident()?;
             self.skip_attributes()?;
             for _ in 0..=extra_parens {
                 self.expect(&Token::RParen)?;
             }
-            return Ok((stars + inner_stars, name, false, None));
+            return Ok((stars, name, false, None));
         }
         let name = self.expect_ident()?;
         self.skip_attributes()?;
@@ -1802,12 +1832,7 @@ impl<'a> Parser<'a> {
     /// decision for the named declarator `int (*p)[3]`.
     fn parse_paren_abstract_declarator(&mut self, base_ty: Type) -> Result<Type, Error> {
         self.advance()?; // (
-        let mut stars = 0;
-        while self.current == Token::Star {
-            self.advance()?;
-            stars += 1;
-            self.skip_qualifiers_and_attrs()?;
-        }
+        let stars = self.parse_qualified_stars()?;
         // `(*[2])`, the abstract form of `int (*p[2])(void)`: an array
         // of pointers rather than a pointer.
         let (has_brackets, array_dim) = if self.current == Token::LBracket {
@@ -1835,10 +1860,12 @@ impl<'a> Parser<'a> {
     fn finish_paren_ptr_type(
         &mut self,
         base_ty: Type,
-        stars: usize,
+        stars: Stars,
         has_brackets: bool,
         array_dim: Option<Expr>,
     ) -> Result<Type, Error> {
+        let mut quals = stars.iter().copied().chain(std::iter::repeat((false, false)));
+        let extra = stars.len().saturating_sub(1);
         if self.current == Token::LParen {
             // Function pointer: type (*[*...]name[array])(params)
             let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
@@ -1848,9 +1875,9 @@ impl<'a> Parser<'a> {
                 variadic: fp_variadic,
             };
             // Wrap in extra pointer indirection for **, ***, etc.
-            let mut ty = fnptr_ty;
-            for _ in 1..stars {
-                ty = Type::Pointer(Box::new(ty));
+            let mut ty = Self::qualify_pointer(fnptr_ty, quals.next().unwrap_or_default());
+            for _ in 0..extra {
+                ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), quals.next().unwrap_or_default());
             }
             if has_brackets {
                 let dim = array_dim
@@ -1867,9 +1894,12 @@ impl<'a> Parser<'a> {
         } else {
             // Pointer to array: type (*name)[N]
             let (arr_ty, _) = self.parse_array_dimensions(base_ty)?;
-            let mut ty = Type::Pointer(Box::new(arr_ty));
-            for _ in 1..stars {
-                ty = Type::Pointer(Box::new(ty));
+            let mut ty = Self::qualify_pointer(
+                Type::Pointer(Box::new(arr_ty)),
+                quals.next().unwrap_or_default(),
+            );
+            for _ in 0..extra {
+                ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), quals.next().unwrap_or_default());
             }
             // Brackets *inside* the parens make the declarator an array
             // of those pointers: `int (*p[2])[3]` is two pointers to
@@ -4710,6 +4740,30 @@ mod tests {
             }
             other => panic!("expected volatile var decl, got {other:?}"),
         }
+    }
+
+    /// The qualifiers after each `*` of a parenthesized declarator
+    /// qualify that pointer, as they do without the parentheses.
+    #[test]
+    fn paren_declarator_keeps_pointer_qualifiers() {
+        let src = "int g; int f() { int (*volatile p)(void) = 0; int (*volatile q) = &g; \
+                   int (*const *volatile r)(void) = 0; return 0; }";
+        let unit = parse(src).unwrap();
+        let tys: Vec<&Type> = unit.functions[0]
+            .body
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::VarDecl { ty, .. } => Some(ty),
+                _ => None,
+            })
+            .collect();
+        let fnptr = Type::FunctionPtr { return_type: Box::new(Type::Int), params: vec![], variadic: false };
+        assert_eq!(*tys[0], Type::Volatile(Box::new(fnptr.clone())));
+        assert_eq!(*tys[1], Type::Volatile(Box::new(Type::Pointer(Box::new(Type::Int)))));
+        assert_eq!(
+            *tys[2],
+            Type::Volatile(Box::new(Type::Pointer(Box::new(Type::Const(Box::new(fnptr))))))
+        );
     }
 
     #[test]

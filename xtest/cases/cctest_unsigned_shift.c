@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_unsigned_shift.c --- cctest case unsigned_shift
 // Copyright (c) 2026 Jakob Kastelic
 

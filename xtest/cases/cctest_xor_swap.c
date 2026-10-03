@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_xor_swap.c --- cctest case xor_swap
 // Copyright (c) 2026 Jakob Kastelic
 

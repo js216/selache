@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_view_loop.c --- a loop over a view passed by pointer, timed
 // Copyright (c) 2026 Jakob Kastelic
 

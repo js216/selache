@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_vla_multidim_dynamic.c --- both bounds known only at run time
 // Copyright (c) 2026 Jakob Kastelic
 

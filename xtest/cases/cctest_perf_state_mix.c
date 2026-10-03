@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_state_mix.c --- cctest case perf_state_mix
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_inverse_trig_ulp.c --- asinf and acosf near the ends of their domain
 // Copyright (c) 2026 Jakob Kastelic
 

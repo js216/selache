@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_dense_switch.c --- cctest case dense_switch
 // Copyright (c) 2026 Jakob Kastelic
 

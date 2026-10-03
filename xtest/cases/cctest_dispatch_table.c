@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_dispatch_table.c --- cctest case dispatch_table
 // Copyright (c) 2026 Jakob Kastelic
 

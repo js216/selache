@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_mul_sum.c --- cctest case mul_sum
 // Copyright (c) 2026 Jakob Kastelic
 

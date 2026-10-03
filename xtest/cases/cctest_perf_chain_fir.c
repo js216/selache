@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_chain_fir.c --- cctest case perf_chain_fir
 // Copyright (c) 2026 Jakob Kastelic
 

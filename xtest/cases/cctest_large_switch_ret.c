@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_large_switch_ret.c --- cctest case large_switch_ret
 // Copyright (c) 2026 Jakob Kastelic
 

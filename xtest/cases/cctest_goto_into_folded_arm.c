@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_goto_into_folded_arm.c --- cctest case goto_into_folded_arm
 // Copyright (c) 2026 Jakob Kastelic
 

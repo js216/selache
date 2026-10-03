@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_proto_conversion.c --- arguments converted to a declared prototype
 // Copyright (c) 2026 Jakob Kastelic
 

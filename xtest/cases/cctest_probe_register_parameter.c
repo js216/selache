@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_probe_register_parameter.c --- cctest case probe_register_parameter
 // Copyright (c) 2026 Jakob Kastelic
 

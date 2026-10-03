@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_math_special.c --- the zeroes and infinities C99 names for <math.h>
 // Copyright (c) 2026 Jakob Kastelic
 

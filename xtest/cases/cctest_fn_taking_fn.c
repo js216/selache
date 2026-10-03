@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_fn_taking_fn.c --- cctest case fn_taking_fn
 // Copyright (c) 2026 Jakob Kastelic
 

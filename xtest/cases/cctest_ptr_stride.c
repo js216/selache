@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_ptr_stride.c --- cctest case ptr_stride
 // Copyright (c) 2026 Jakob Kastelic
 

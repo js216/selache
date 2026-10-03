@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_memchr_notfound.c --- cctest case memchr_notfound
 // Copyright (c) 2026 Jakob Kastelic
 

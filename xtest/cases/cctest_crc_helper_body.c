@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_crc_helper_body.c --- cctest case crc_helper_body
 // Copyright (c) 2026 Jakob Kastelic
 

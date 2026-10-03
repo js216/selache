@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_arr_struct_init.c --- cctest case arr_struct_init
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_dangling_else.c --- cctest case dangling_else
 // Copyright (c) 2026 Jakob Kastelic
 

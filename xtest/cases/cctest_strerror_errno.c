@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_strerror_errno.c --- cctest case strerror over varied errnums
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_switch_long_long.c --- a switch on a 64-bit value
 // Copyright (c) 2026 Jakob Kastelic
 

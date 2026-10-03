@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_bf_mixed.c --- cctest case bf_mixed
 // Copyright (c) 2026 Jakob Kastelic
 

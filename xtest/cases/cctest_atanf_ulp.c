@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_atanf_ulp.c --- atanf's accuracy in each of its reduction bands
 // Copyright (c) 2026 Jakob Kastelic
 

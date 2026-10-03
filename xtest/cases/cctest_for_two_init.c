@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_for_two_init.c --- cctest case for_two_init
 // Copyright (c) 2026 Jakob Kastelic
 

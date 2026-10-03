@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_pp_logic.c --- cctest case pp_logic
 // Copyright (c) 2026 Jakob Kastelic
 

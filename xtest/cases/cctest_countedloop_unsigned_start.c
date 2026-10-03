@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_countedloop_unsigned_start.c --- unsigned counter below its start
 // Copyright (c) 2026 Jakob Kastelic
 //

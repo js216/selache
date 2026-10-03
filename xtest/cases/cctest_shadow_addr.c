@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_shadow_addr.c --- cctest case shadow_addr
 // Copyright (c) 2026 Jakob Kastelic
 

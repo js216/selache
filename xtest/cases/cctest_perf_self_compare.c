@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_self_compare.c --- a test no value can pass, in a loop, timed
 // Copyright (c) 2026 Jakob Kastelic
 

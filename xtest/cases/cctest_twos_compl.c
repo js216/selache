@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_twos_compl.c --- cctest case twos_compl
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_i64_to_float_dest.c --- a 64-bit integer reaching a float destination
 // Copyright (c) 2026 Jakob Kastelic
 

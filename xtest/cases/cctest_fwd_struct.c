@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_fwd_struct.c --- cctest case fwd_struct
 // Copyright (c) 2026 Jakob Kastelic
 

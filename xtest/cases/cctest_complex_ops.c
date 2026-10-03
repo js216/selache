@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_complex_ops.c --- the whole _Complex operation surface
 // Copyright (c) 2026 Jakob Kastelic
 

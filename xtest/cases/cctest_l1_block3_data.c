@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_l1_block3_data.c --- initialised data past L1 blocks 1 and 2, loaded at boot
 // Copyright (c) 2026 Jakob Kastelic
 

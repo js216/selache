@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // Copyright (c) 2026 Jakob Kastelic
 // cctest_llong_lognot_highword.c --- !long long must inspect high word
 

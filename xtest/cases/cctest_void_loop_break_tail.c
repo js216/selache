@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_void_loop_break_tail.c --- a void function ending in a loop left only by break
 // Copyright (c) 2026 Jakob Kastelic
 

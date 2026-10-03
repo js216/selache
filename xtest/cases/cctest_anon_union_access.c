@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_anon_union_access.c --- cctest case anon_union_access
 // Copyright (c) 2026 Jakob Kastelic
 

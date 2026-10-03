@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_macro_comma_arg.c --- cctest case macro_comma_arg
 // Copyright (c) 2026 Jakob Kastelic
 

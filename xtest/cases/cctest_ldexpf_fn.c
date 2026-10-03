@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_ldexpf_fn.c --- cctest case ldexpf_fn
 // Copyright (c) 2026 Jakob Kastelic
 

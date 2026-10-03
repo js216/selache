@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_struct_rvalue_ternary.c --- a member of an aggregate rvalue
 // Copyright (c) 2026 Jakob Kastelic
 

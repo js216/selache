@@ -222,6 +222,7 @@ pub fn emit_module_sections(
     // inlined before any is compiled.
     let lower_unit = lower::LowerUnitCtx {
         known_functions: &known_functions,
+        declared_functions: &unit.declared_functions,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
         struct_packs: &unit.struct_packs,
@@ -8408,6 +8409,75 @@ mod tests {
     fn compile(src: &str) -> AsmModule {
         let unit = parse::parse(src).unwrap();
         emit_module(&unit, 8).unwrap()
+    }
+
+    /// A function declared above its use and defined below it, named as
+    /// a value, is its address (`R4 = f.;`), as when defined above; the
+    /// declaration is not an object to load from.
+    #[test]
+    fn function_declared_before_use_is_its_address() {
+        let m = compile(
+            "static unsigned later(void); unsigned other(void);\n\
+             extern unsigned call(unsigned (*f)(void));\n\
+             unsigned a(void) { return call(later) + call(other); }\n\
+             static unsigned later(void) { return 3U; }\n",
+        );
+        for f in ["later", "other"] {
+            assert!(m.text.contains(&format!("R4 = {f}.;")), "{f} not its address:\n{}", m.text);
+            assert!(!m.text.contains(&format!("DM ({f}.)")), "{f} loaded as an object:\n{}", m.text);
+        }
+        assert!(!m.text.contains(".EXTERN later."), "a static defined here made extern:\n{}", m.text);
+    }
+
+    /// Loops one after another each walk their pointers on the DAGs: a
+    /// walk's registers are free again after its loop, so three loops of
+    /// four walks find twelve where nine are.
+    #[test]
+    fn loops_side_by_side_each_walk_on_the_dags() {
+        let m = compile(
+            "float a[64], b[64], c[64], d[64], e[64], f[64];\n\
+             float g(int n) {\n\
+             float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;\n\
+             for (int i = 0; i < n; i++) s1 += a[i] * b[i] + c[i] * d[i];\n\
+             for (int i = 0; i < n; i++) s2 += e[i] * f[i] + a[i] * c[i];\n\
+             for (int i = 0; i < n; i++) s3 += b[i] * d[i] + e[i] * f[i];\n\
+             return s1 + s2 + s3; }\n",
+        );
+        let mut loops = 0;
+        let mut inside = false;
+        for l in m.text.lines() {
+            if l.contains(" DO .L_doloop_end") {
+                (inside, loops) = (true, loops + 1);
+            } else if l.starts_with(".L_doloop_end") {
+                inside = false;
+            } else if inside {
+                assert!(!l.contains("I4="), "a loop's address recomputed in I4:\n{}", m.text);
+            }
+        }
+        assert!(loops >= 3, "{}", m.text);
+    }
+
+    /// A return without a value in a function returning one is refused
+    /// (C11 6.8.6.4p1, a constraint), and taken in one returning void.
+    #[test]
+    fn a_return_without_a_value_needs_a_void_function() {
+        let unit = parse::parse("int f(int a) { if (a) return; return 1; }\n").unwrap();
+        let err = emit_module(&unit, 8).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("could not compile: f"), "{err}");
+        compile("void g(int a) { if (a) return; }\n");
+    }
+
+    /// A function only declared here returns the type its prototype
+    /// says: `h`'s float result is added as a float, not converted from
+    /// an int.
+    #[test]
+    fn declared_function_returns_its_prototype_type() {
+        let m = compile("float h(float);\nfloat a(float x) { return h(x) + 1.0f; }\n");
+        let float_add = m.text.lines().any(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            w.len() == 5 && w[0].starts_with('F') && w[2].starts_with('F') && w[3] == "+"
+        });
+        assert!(float_add && !m.text.contains("FLOAT"), "h's result not a float:\n{}", m.text);
     }
 
     /// Compile C source, then assemble the resulting asm text through

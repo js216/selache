@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_fnptr_dispatch.c --- cctest case fnptr_dispatch
 // Copyright (c) 2026 Jakob Kastelic
 

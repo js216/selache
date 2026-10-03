@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_many_locals.c --- cctest case many_locals
 // Copyright (c) 2026 Jakob Kastelic
 

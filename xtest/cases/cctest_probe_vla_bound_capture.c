@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_probe_vla_bound_capture.c --- cctest case probe_vla_bound_capture
 // Copyright (c) 2026 Jakob Kastelic
 

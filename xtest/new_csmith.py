@@ -207,7 +207,7 @@ CCTEST_INCLUDES = """\
 
 # Header (without @expect; that gets injected after the host run).
 SPDX_HEADER_TEMPLATE = """\
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_csmith_{stem}.c --- cctest case csmith_{stem} (csmith seed {seed})
 // Copyright (c) 2026 Jakob Kastelic
 """

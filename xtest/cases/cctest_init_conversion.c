@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_init_conversion.c --- cctest case init_conversion
 // Copyright (c) 2026 Jakob Kastelic
 

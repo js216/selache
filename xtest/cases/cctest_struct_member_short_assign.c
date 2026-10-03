@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_struct_member_short_assign.c --- short member assignment RMW
 // Copyright (c) 2026 Jakob Kastelic
 

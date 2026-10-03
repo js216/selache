@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_pow_edge.c --- cctest case pow edge cases
 // Copyright (c) 2026 Jakob Kastelic
 

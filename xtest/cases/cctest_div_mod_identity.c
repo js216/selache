@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_div_mod_identity.c --- cctest case div_mod_identity
 // Copyright (c) 2026 Jakob Kastelic
 

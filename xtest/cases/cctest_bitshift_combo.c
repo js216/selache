@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_bitshift_combo.c --- cctest case bitshift_combo
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_void_ptr_round.c --- cctest case void_ptr_round
 // Copyright (c) 2026 Jakob Kastelic
 

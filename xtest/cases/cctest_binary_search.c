@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_binary_search.c --- cctest case binary_search
 // Copyright (c) 2026 Jakob Kastelic
 

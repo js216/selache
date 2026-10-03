@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_hwloop_spill_across_body.c --- cctest case hwloop_spill_across_body
 // Copyright (c) 2026 Jakob Kastelic
 

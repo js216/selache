@@ -1527,15 +1527,68 @@ pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
     // DAG1 then DAG2: I4, I6, I7, I12 and M5-M7, M13-M15 have fixed
     // uses.  Walks take the two DAGs in turn, so that a DM access of one
     // and a PM access of the other can share an instruction.
-    let mut i_free: Vec<u8> = vec![0, 8, 1, 9, 2, 10, 3, 11, 5];
-    let mut m_free: Vec<u8> = vec![0, 1, 2, 3, 4, 8, 9, 10, 11, 12];
+    let mut i_all: Vec<u8> = vec![0, 8, 1, 9, 2, 10, 3, 11, 5];
+    let mut m_all: Vec<u8> = vec![0, 1, 2, 3, 4, 8, 9, 10, 11, 12];
     // SELCC_NO=dag2: DAG1 only.
     if crate::switches::off("dag2") {
-        i_free.retain(|&i| i < 8);
-        m_free.retain(|&m| m < 8);
+        i_all.retain(|&i| i < 8);
+        m_all.retain(|&m| m < 8);
     }
+    // A walk's registers are its loop's from the set-up before it to the
+    // pointer read back after it, so a loop beside it may take them again;
+    // only a loop inside it may not.  Loops are taken in order, an outer
+    // one before those it holds.  Registers go as they always have, each to
+    // one walk a function, unless that leaves a loop fewer walks than the
+    // registers free of the loops around it give: the bus a walk lands on
+    // decides whether its access meets an instruction fetch in the same
+    // block, so code that walks as well as before stays as it was.
+    let mut held: Vec<(Label, Vec<u8>, Vec<u8>)> = Vec::new();
+    // SELCC_NO=dag_reuse: each register to one loop a function.
+    let reuse = !crate::switches::off("dag_reuse");
+    let (mut i_left, mut m_left) = (i_all.clone(), m_all.clone());
+    let taken = |before: &[u8], after: &[u8]| -> Vec<u8> {
+        before.iter().copied().filter(|r| !after.contains(r)).collect()
+    };
     each_hardware_loop(ops, &mut |ops, h, e, end_label| {
-        walk_loop(ops, h, e, end_label, &mut i_free, &mut m_free)
+        let (mut i_once, mut m_once) = (i_left.clone(), m_left.clone());
+        let once = walk_loop(ops, h, e, end_label, &mut i_once, &mut m_once);
+        let walks_once = if once.is_some() { i_left.len() - i_once.len() } else { 0 };
+        let again = reuse.then(|| {
+            let labels = label_positions(ops);
+            let header = |l: Label| {
+                ops.iter().position(|op| {
+                    matches!(op, IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }
+                        if *end_label == l)
+                })
+            };
+            let outer: Vec<&(Label, Vec<u8>, Vec<u8>)> = held
+                .iter()
+                .filter(|(l, ..)| header(*l).is_some_and(|oh| oh < h) && labels.get(l).is_some_and(|&oe| oe > e))
+                .collect();
+            let free = |all: &[u8], k: fn(&(Label, Vec<u8>, Vec<u8>)) -> &Vec<u8>| -> Vec<u8> {
+                all.iter().copied().filter(|r| !outer.iter().any(|o| k(o).contains(r))).collect()
+            };
+            let (i_free, m_free) = (free(&i_all, |o| &o.1), free(&m_all, |o| &o.2));
+            let (mut i_after, mut m_after) = (i_free.clone(), m_free.clone());
+            let out = walk_loop(ops, h, e, end_label, &mut i_after, &mut m_after);
+            (out, i_free, m_free, i_after, m_after)
+        });
+        match again {
+            Some((Some(out), i_free, m_free, i_after, m_after)) if i_free.len() - i_after.len() > walks_once => {
+                let (ti, tm) = (taken(&i_free, &i_after), taken(&m_free, &m_after));
+                i_left.retain(|r| !ti.contains(r));
+                m_left.retain(|r| !tm.contains(r));
+                held.push((end_label, ti, tm));
+                Some(out)
+            }
+            _ => {
+                if once.is_some() {
+                    held.push((end_label, taken(&i_left, &i_once), taken(&m_left, &m_once)));
+                }
+                (i_left, m_left) = (i_once, m_once);
+                once
+            }
+        }
     })
 }
 

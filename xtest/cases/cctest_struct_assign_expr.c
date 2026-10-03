@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_struct_assign_expr.c --- cctest case struct_assign_expr
 // Copyright (c) 2026 Jakob Kastelic
 

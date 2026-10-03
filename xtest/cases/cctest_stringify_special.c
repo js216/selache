@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_stringify_special.c --- cctest case stringify_special
 // Copyright (c) 2026 Jakob Kastelic
 

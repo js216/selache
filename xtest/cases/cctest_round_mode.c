@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_round_mode.c --- which way a halfway float result rounds
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_atan2_quadrants.c --- cctest case atan2 four-quadrant coverage
 // Copyright (c) 2026 Jakob Kastelic
 

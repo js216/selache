@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_dead_table.c --- a table built and never read, timed
 // Copyright (c) 2026 Jakob Kastelic
 

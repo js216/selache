@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_shift_mixed_types.c --- cctest case shift_mixed_types
 // Copyright (c) 2026 Jakob Kastelic
 

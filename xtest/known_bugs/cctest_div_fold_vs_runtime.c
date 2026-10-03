@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_div_fold_vs_runtime.c --- a folded quotient is not the computed one
 // Copyright (c) 2026 Jakob Kastelic
 

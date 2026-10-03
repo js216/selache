@@ -581,8 +581,10 @@ impl Preprocessor {
             // A function takes the section too: its body goes there, which
             // is how cold code is kept out of L1.
             if pending_section.is_some() && !line.trim().is_empty() {
+                let bare = without_attributes(&line);
+
                 if let Some(name) =
-                    scan_object_decl_ident(&line).or_else(|| scan_function_decl_ident(&line))
+                    scan_object_decl_ident(&bare).or_else(|| scan_function_decl_ident(&bare))
                 {
                     let section = pending_section.take().unwrap();
 
@@ -591,7 +593,7 @@ impl Preprocessor {
             }
 
             if pending_function_name.is_some() && !line.trim().is_empty() {
-                if let Some(old_ident) = scan_function_decl_ident(&line) {
+                if let Some(old_ident) = scan_function_decl_ident(&without_attributes(&line)) {
                     let new_name = pending_function_name.take().unwrap();
                     // Install as an object-like macro. Self-reference
                     // is impossible because `old_ident != new_name`
@@ -1508,6 +1510,57 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
 /// rather than `int` or `FILE`. Lines whose first `(` belongs to an
 /// expression, cast, or macro invocation return `None` so the caller
 /// can leave the pragma pending for the next candidate line.
+/// `line` with its GNU attributes (`__attribute__((...))`) taken out: they
+/// stand before or after a declarator and name nothing, and the scanners
+/// below took `__attribute__`, or an attribute taking arguments, for the
+/// name being declared.
+fn without_attributes(line: &str) -> String {
+    let b = line.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+
+    while i < b.len() {
+        if !(b[i].is_ascii_alphabetic() || b[i] == b'_') || (i > 0 && ident(b[i - 1])) {
+            out.push(b[i] as char);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && ident(b[i]) {
+            i += 1;
+        }
+        let word = &line[start..i];
+        if word != "__attribute__" && word != "__attribute" {
+            out.push_str(word);
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < b.len() && b[j] == b'(' {
+            let mut depth = 0usize;
+            while j < b.len() {
+                if b[j] == b'(' {
+                    depth += 1;
+                } else if b[j] == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        j += 1;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+        }
+        out.push(' ');
+        i = j;
+    }
+
+    out
+}
+
 /// The object being defined on this line: the last identifier before the
 /// `[`, `=` or `;` that ends the declarator.  A line that declares a
 /// function yields nothing here; scan_function_decl_ident takes it.
@@ -2698,6 +2751,30 @@ mod tests {
 
         assert_eq!(pp.sections().get("f").map(String::as_str), Some("seg_l2_swco"));
         assert!(!pp.sections().contains_key("later"));
+    }
+
+    /// An attribute before, among or after the specifiers, with or
+    /// without arguments, is not what is declared: the section goes to
+    /// the function or object.
+    #[test]
+    fn pragma_section_names_past_attributes() {
+        let mut pp = Preprocessor::new();
+        let src = "#pragma section(\"seg_l2_swco\")\n\
+                   __attribute__((noinline)) static unsigned a(void) { return 1U; }\n\
+                   #pragma section(\"seg_l2_swco\")\n\
+                   static unsigned __attribute__((noinline)) b(void) { return 2U; }\n\
+                   #pragma section(\"seg_l2_bss\")\n\
+                   __attribute__((aligned(8))) static float c[4];\n\
+                   #pragma section(\"seg_l2_bss\")\n\
+                   static float d[4] __attribute__ ((aligned (8)));\n";
+
+        pp.process(src, "t.c").unwrap();
+
+        for (name, sec) in [("a", "seg_l2_swco"), ("b", "seg_l2_swco"), ("c", "seg_l2_bss"), ("d", "seg_l2_bss")] {
+            assert_eq!(pp.sections().get(name).map(String::as_str), Some(sec), "{name}");
+        }
+        assert!(!pp.sections().contains_key("__attribute__"));
+        assert!(!pp.sections().contains_key("aligned"));
     }
 
     #[test]

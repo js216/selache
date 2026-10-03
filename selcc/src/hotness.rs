@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // hotness.rs --- static estimate of how often each data object is read
 // Copyright (c) 2026 Jakob Kastelic
 

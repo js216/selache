@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_probe_init_override_nested_array.c --- cctest case probe_init_override_nested_array
 // Copyright (c) 2026 Jakob Kastelic
 

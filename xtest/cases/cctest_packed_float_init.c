@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_packed_float_init.c --- a float member off a word boundary
 // Copyright (c) 2026 Jakob Kastelic
 

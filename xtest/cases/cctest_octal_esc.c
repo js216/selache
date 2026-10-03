@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_octal_esc.c --- cctest case octal_esc
 // Copyright (c) 2026 Jakob Kastelic
 

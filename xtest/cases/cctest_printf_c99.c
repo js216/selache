@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_printf_c99.c --- printf against glibc, with this target's type sizes
 // Copyright (c) 2026 Jakob Kastelic
 

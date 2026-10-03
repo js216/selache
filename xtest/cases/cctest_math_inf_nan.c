@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_math_inf_nan.c --- cctest case math_inf_nan
 // Copyright (c) 2026 Jakob Kastelic
 

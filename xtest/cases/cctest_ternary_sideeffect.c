@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_ternary_sideeffect.c --- cctest case ternary_sideeffect
 // Copyright (c) 2026 Jakob Kastelic
 

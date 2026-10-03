@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_subscript_commute.c --- cctest case subscript_commute
 // Copyright (c) 2026 Jakob Kastelic
 

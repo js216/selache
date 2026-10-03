@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_complex_assign_cabs.c --- assigning a _Complex, and its magnitude
 // Copyright (c) 2026 Jakob Kastelic
 

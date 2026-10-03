@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_libsel_stdlib_labs.c --- libsel stdlib/labs per-function selcc test
 // Copyright (c) 2026 Jakob Kastelic
 

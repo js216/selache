@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_deep_ternary.c --- cctest case deep_ternary
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_short_circuit.c --- cctest case short_circuit
 // Copyright (c) 2026 Jakob Kastelic
 

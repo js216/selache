@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_ring_buffer.c --- cctest case ring_buffer
 // Copyright (c) 2026 Jakob Kastelic
 

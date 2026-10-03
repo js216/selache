@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_libsel_stdlib_strtoull.c --- libsel stdlib/strtoull per-function selcc
 // test Copyright (c) 2026 Jakob Kastelic
 

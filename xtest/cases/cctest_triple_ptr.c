@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_triple_ptr.c --- cctest case triple_ptr
 // Copyright (c) 2026 Jakob Kastelic
 

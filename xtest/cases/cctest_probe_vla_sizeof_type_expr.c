@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_probe_vla_sizeof_type_expr.c --- cctest case probe_vla_sizeof_type_expr
 // Copyright (c) 2026 Jakob Kastelic
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_nested_calls_explicit.c --- cctest case nested_calls_explicit
 // Copyright (c) 2026 Jakob Kastelic
 

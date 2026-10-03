@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_expr_arr_dim.c --- cctest case expr_arr_dim
 // Copyright (c) 2026 Jakob Kastelic
 

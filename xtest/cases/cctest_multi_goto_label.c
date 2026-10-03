@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_multi_goto_label.c --- cctest case multi_goto_label
 // Copyright (c) 2026 Jakob Kastelic
 

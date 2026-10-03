@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_ptr_sizes_equal.c --- cctest case ptr_sizes_equal
 // Copyright (c) 2026 Jakob Kastelic
 

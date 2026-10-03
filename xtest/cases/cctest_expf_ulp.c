@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_expf_ulp.c --- expf's accuracy over its whole domain
 // Copyright (c) 2026 Jakob Kastelic
 

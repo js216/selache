@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_comma_order.c --- cctest case comma_order
 // Copyright (c) 2026 Jakob Kastelic
 

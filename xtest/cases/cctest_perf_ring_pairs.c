@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_perf_ring_pairs.c --- cctest case perf_ring_pairs
 // Copyright (c) 2026 Jakob Kastelic
 

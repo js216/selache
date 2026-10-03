@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0
 // cctest_uint_to_float.c --- a 32-bit unsigned reaching a float
 // Copyright (c) 2026 Jakob Kastelic
 
