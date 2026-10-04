@@ -262,6 +262,7 @@ pub fn emit_module_sections(
                     is_static: func.is_static,
                     may_inline: !func.is_variadic && !complex && !vla && crate::inline_allowed(func),
                     may_take: !func.is_variadic,
+                    section: pragma_sections.get(&func.name).cloned(),
                     ir,
                 });
             }
@@ -8411,6 +8412,28 @@ mod tests {
         emit_module(&unit, 8).unwrap()
     }
 
+    /// A static function placed in L1 and called once from a function in
+    /// L2 stays a call: copied into its caller it would run from L2.  One
+    /// placed nowhere still goes in.
+    #[test]
+    fn a_placed_function_is_not_copied_into_another_section() {
+        let unit = parse::parse(
+            "static float hot(float *x, unsigned n) { float s = 0.0f; for (unsigned i = 0; i < n; i++) s += x[i]; return s; }\n\
+             static float plain(float *x, unsigned n) { float s = 1.0f; for (unsigned i = 0; i < n; i++) s *= x[i]; return s; }\n\
+             float cold(float *x, unsigned n) { return hot(x, n) + plain(x, n); }\n",
+        )
+        .unwrap();
+        let sections: std::collections::HashMap<String, String> = [
+            ("hot".to_owned(), "seg_l1_block1_swco".to_owned()),
+            ("cold".to_owned(), "seg_l2_swco".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let m = emit_module_sections(&unit, 8, &sections).unwrap();
+        assert!(m.text.contains("hot."), "hot was copied into cold:\n{}", m.text);
+        assert!(!m.text.contains("plain."), "plain stayed a call:\n{}", m.text);
+    }
+
     /// A function declared above its use and defined below it, named as
     /// a value, is its address (`R4 = f.;`), as when defined above; the
     /// declaration is not an object to load from.
@@ -8465,6 +8488,32 @@ mod tests {
         let err = emit_module(&unit, 8).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(err.contains("could not compile: f"), "{err}");
         compile("void g(int a) { if (a) return; }\n");
+    }
+
+    /// A pointer read at two offsets and moved by a variable stride walks
+    /// on a DAG, and so do the loop's other walks: one step by the stride's
+    /// M register, the reads at offsets from I.
+    #[test]
+    fn a_variable_stride_walks_beside_offsets() {
+        let m = compile(
+            "float tw[1024]; float v[2048];\n\
+             void g(unsigned half, unsigned step) {\n\
+             const float *t = tw; float *a = v;\n\
+             for (unsigned j = 0; j < half; j++) { a[0] = t[0] * t[1]; t += step; a += 2; } }\n",
+        );
+        let mut inside = false;
+        let mut walked = false;
+        for l in m.text.lines() {
+            if l.contains(" DO .L_doloop_end") {
+                inside = true;
+            } else if inside && l.starts_with(".L_doloop_end") {
+                inside = false;
+            } else if inside {
+                assert!(!l.contains("I4="), "an address recomputed in I4:\n{}", m.text);
+                walked |= l.contains("MODIFY") && l.contains(",M");
+            }
+        }
+        assert!(walked, "no step by the stride's M register:\n{}", m.text);
     }
 
     /// A function only declared here returns the type its prototype
@@ -10951,6 +11000,46 @@ mod tests {
         assert!(text.contains("R9 = PASS R10"), "{text}");
         let mentions = |reg: &str| text.lines().filter(|l| l.contains(reg)).count();
         assert!(mentions("R8") >= 3 && mentions("R9") >= 3, "{text}");
+    }
+
+    /// A call that passes the wrong number of arguments to a prototyped
+    /// function is refused (C11 6.5.2.2p2); a variadic one takes more, an
+    /// unprototyped one anything.
+    #[test]
+    fn a_call_with_the_wrong_argument_count_is_refused() {
+        let opts = crate::cli::Options { char_size: 8, ..Default::default() };
+        let run = |src: &str| crate::compile_to_asm(src, "arity.c", &opts).map(|_| ()).map_err(|e| e.to_string());
+        let head = "static int f(int a, int b) { return a + b; }\nint v(int n, ...);\nint u();\n";
+        assert!(run(&format!("{head}int g(void) {{ return f(1); }}")).unwrap_err().contains("too few arguments"));
+        assert!(run(&format!("{head}int g(void) {{ return f(1, 2, 3); }}")).unwrap_err().contains("too many"));
+        assert!(run(&format!("{head}int g(void) {{ return v(1, 2, 3) + f(1, 2); }}")).is_ok());
+        assert!(run(&format!("{head}int g(void) {{ return v(); }}")).unwrap_err().contains("at least 1"));
+        assert!(run(&format!("{head}int g(void) {{ return u(1, 2); }}")).is_ok());
+    }
+
+    /// A loop in the first arm of an `if` exits to the join, past the
+    /// second arm: both arms' loops still become hardware loops.
+    #[test]
+    fn a_loop_before_an_else_is_a_hardware_loop() {
+        let text = compile_c(
+            r#"void k(float *out, const float *p, unsigned m, unsigned first) {
+                   if (first) { for (unsigned q = 0; q < m; q++) out[q] = p[q] * 2.0f; }
+                   else { for (unsigned q = 0; q < m; q++) out[q] += p[q]; }
+               }"#,
+        )
+        .unwrap();
+        assert_eq!(text.matches("LCNTR").count(), 2, "{text}");
+    }
+
+    /// An array given as an input is its address, as anywhere it is read.
+    #[test]
+    fn an_array_input_is_its_address() {
+        let text = compile_c(
+            r#"static float probe[4];
+               void f(void) { asm volatile("I4 = %0" : : "r"(probe)); }"#,
+        )
+        .unwrap();
+        assert!(text.contains("= probe.") && text.contains("I4=R"), "{text}");
     }
 
     #[test]

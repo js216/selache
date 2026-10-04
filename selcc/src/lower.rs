@@ -1748,10 +1748,15 @@ fn asm_error(msg: String) -> Error {
 }
 
 /// An operand's C type has to fit a data register: a scalar of at most 32
-/// bits.
-fn check_asm_operand_type(ctx: &LowerCtx, expr: &Expr, which: &str) -> Result<Type> {
+/// bits.  An input is a value, so an array there is its first element's
+/// address (C11 6.3.2.1), as anywhere else it is read.
+fn check_asm_operand_type(ctx: &LowerCtx, expr: &Expr, which: &str, input: bool) -> Result<Type> {
     let ty = expr_type(expr, ctx)
         .ok_or_else(|| asm_error(format!("cannot tell the type of {which}")))?;
+    let ty = match ty.unqualified() {
+        Type::Array(elem, _) if input => Type::Pointer(elem.clone()),
+        _ => ty,
+    };
     let fits = !is_struct_type(&ty, ctx)
         && !ty.is_complex()
         && !matches!(ty.unqualified(), Type::Array(..) | Type::Void)
@@ -1948,7 +1953,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
         let Expr::AddrOf(target) = &args[i] else {
             return Err(asm_error(format!("{which} is not an lvalue")));
         };
-        let ty = check_asm_operand_type(ctx, target, &which)?;
+        let ty = check_asm_operand_type(ctx, target, &which, false)?;
         let float = ty.is_float();
         // An lvalue other than a variable is found once, through its
         // address, however often it is read and written.
@@ -1980,7 +1985,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
         let c = op.constraint.as_str();
         let (reg, ty) = match c {
             "r" | "d" => {
-                let ty = check_asm_operand_type(ctx, expr, &which)?;
+                let ty = check_asm_operand_type(ctx, expr, &which, true)?;
                 (take_reg(&which)?, ty)
             }
             "i" | "n" => {
@@ -1995,7 +2000,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
                 let reg = *out_regs.get(k).ok_or_else(|| {
                     asm_error(format!("{which}: \"{c}\" names no output"))
                 })?;
-                (reg, check_asm_operand_type(ctx, expr, &which)?)
+                (reg, check_asm_operand_type(ctx, expr, &which, true)?)
             }
             _ => {
                 return Err(asm_error(format!(

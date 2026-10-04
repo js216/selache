@@ -3,12 +3,13 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x22 */
+/* @exp_ticks 0x3f */
 
 /* A function placed in L2 (seg_l2_swco) calls a function in L1 through a
  * pointer it was passed, and one in L2 the same way.  The pointer holds
  * the callee's code address as any caller sees it; the call from L2 has
- * to reach the same place a call from L1 does. */
+ * to reach the same place a call from L1 does.  call_from_l2 is placed, so
+ * it is not copied into test_main: the calls do come from L2. */
 
 static unsigned in_l1(void)
 {

@@ -140,12 +140,15 @@ pub(crate) fn def_counts(ops: &[IrOp]) -> HashMap<VReg, usize> {
 }
 
 /// A loop in the linear IR: `Label(top)` at `top`, the back edge
-/// `Branch(top)` at `back`, the exit label right after it.
+/// `Branch(top)` at `back`, the exit label right after it -- or, with
+/// `far`, elsewhere: a loop in the first arm of an `if` exits to the join,
+/// past the other arm that starts after its back edge.
 #[derive(Debug, Clone, Copy)]
 struct Loop {
     top: usize,
     back: usize,
     exit_label: Label,
+    far: bool,
 }
 
 /// Innermost loops of the plain shape lowering gives `for` and `while`,
@@ -179,10 +182,40 @@ fn find_loops(ops: &[IrOp], nested_ok: bool) -> Vec<Loop> {
         if top >= back {
             continue;
         }
-        let Some(IrOp::Label(exit_label)) = ops.get(back + 1) else {
-            continue;
-        };
         let body = &ops[top + 1..back];
+        // The exit: the label after the back edge; or, where the body never
+        // branches there, the one label outside the loop it does branch to
+        // (SELCC_NO=far_exits keeps the label after the back edge, and the
+        // loop the compare-and-branch loop it is).
+        let next_label = match ops.get(back + 1) {
+            Some(IrOp::Label(l)) => Some(*l),
+            _ => None,
+        };
+        let branched = next_label.is_some_and(|l| body.iter().any(|o| matches!(o, IrOp::BranchCond(_, x) if *x == l)));
+        let far_label = if branched || crate::switches::off("far_exits") {
+            None
+        } else {
+            let out_of = |l: &Label| labels.get(l).is_some_and(|&p| p < top || p > back);
+            // Only the test leaves: a jump out of a DO loop would leave its
+            // stack entry behind.
+            let exits: Vec<Label> = body
+                .iter()
+                .filter_map(|o| match o {
+                    IrOp::BranchCond(_, l) if out_of(l) => Some(*l),
+                    _ => None,
+                })
+                .collect();
+            match exits[..] {
+                [l] if !body.iter().any(|o| matches!(o, IrOp::Branch(x) if out_of(x))) => Some(l),
+                _ => None,
+            }
+        };
+        let (exit_label, far) = match (far_label, next_label) {
+            (Some(l), _) => (l, true),
+            (None, Some(l)) => (l, false),
+            (None, None) => continue,
+        };
+        let exit_label = &exit_label;
         // No other back edge inside.  One level of hardware loops may be:
         // the loop stack holds six (Programming Reference, Nested Loops)
         // and interrupt handlers' loops share it, so no deeper than two,
@@ -216,6 +249,7 @@ fn find_loops(ops: &[IrOp], nested_ok: bool) -> Vec<Loop> {
             top,
             back,
             exit_label: *exit_label,
+            far,
         });
     }
     out
@@ -645,8 +679,14 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
     out.push(IrOp::Label(end));
     out.push(IrOp::Label(skip));
     out.extend(header);
-    out.push(IrOp::Label(lp.exit_label));
-    out.extend_from_slice(&ops[lp.back + 2..]);
+    if lp.far {
+        // The exit is past what follows the back edge: go there.
+        out.push(IrOp::Branch(lp.exit_label));
+        out.extend_from_slice(&ops[lp.back + 1..]);
+    } else {
+        out.push(IrOp::Label(lp.exit_label));
+        out.extend_from_slice(&ops[lp.back + 2..]);
+    }
     Some(out)
 }
 
@@ -1758,7 +1798,10 @@ fn walk_loop(
                     return None;
                 }
                 let next = if k + 1 < n { w.accesses[k + 1].1 } else { w.total };
-                let m = if rel == Offset::ZERO && next != addr {
+                // A walk by a variable stride steps only once, by the
+                // stride: a step to the next access first would leave a
+                // constant and the stride together, which no M holds.
+                let m = if rel == Offset::ZERO && next != addr && (w.total.steps == 0 || k + 1 == n) {
                     m_for(next.minus(addr), &mut pre)
                 } else {
                     None
@@ -1776,10 +1819,17 @@ fn walk_loop(
             }
             if cur != w.total {
                 let d = w.total.minus(cur);
-                if d.steps == 0 && d.bytes % 4 == 0 {
+                if d.bytes % 4 != 0 {
+                    return None;
+                }
+                // A constant and the stride: two steps, the constant first.
+                if d.bytes != 0 && d.steps != 0 {
+                    tail.push(IrOp::Dag(crate::ir::DagOp::Modify { i, m: None, words: (d.bytes / 4) as i32 }));
+                }
+                if d.steps == 0 {
                     tail.push(IrOp::Dag(crate::ir::DagOp::Modify { i, m: None, words: (d.bytes / 4) as i32 }));
                 } else {
-                    let m = m_for(d, &mut pre)?;
+                    let m = m_for(Offset { bytes: 0, steps: d.steps }, &mut pre)?;
                     tail.push(IrOp::Dag(crate::ir::DagOp::Modify { i, m: Some(m), words: 0 }));
                 }
             }
@@ -1932,17 +1982,41 @@ pub fn hoist_from_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
 /// as `Load(d, p, c)`: the offset rides in the access (Type 4, `DM(k,
 /// I4)`).  Only whole words a short reach away, and only where `p` is
 /// the same register at the access as at the add: in one block, not set
-/// between them.
+/// between them; or, with `p` set once before the add (fixed_base), an
+/// access in a loop the add is outside, where the fold saves a register
+/// each offset for the whole loop.  Outside a loop the fold only keeps `p`
+/// live longer.
 pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
+    let ends = loop_ends(ops);
     let defs = def_counts(ops);
+    // The constant offsets added to each register, each held in one.
+    let imms: HashSet<VReg> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::LoadImm(d, _) if defs.get(d) == Some(&1) => Some(*d),
+            _ => None,
+        })
+        .collect();
+    let mut offsets: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        let IrOp::Add(d, x, y) = op else { continue };
+        if defs.get(d) == Some(&1) {
+            if imms.contains(y) {
+                *offsets.entry(*x).or_default() += 1;
+            } else if imms.contains(x) {
+                *offsets.entry(*y).or_default() += 1;
+            }
+        }
+    }
     let def_at: HashMap<VReg, usize> = ops
         .iter()
         .enumerate()
         .flat_map(|(i, op)| dest_vregs(op).into_iter().map(move |d| (d, i)))
         .collect();
-    let mut out = ops.to_vec();
-    let mut next = fresh_vreg(ops);
-    let mut copies: Vec<(usize, IrOp)> = Vec::new();
+    // The folds: each access, its add, its base and offset, and for one
+    // through a loop's fixed base the innermost loop it is in and its add is
+    // not.
+    let mut folds: Vec<(usize, usize, VReg, i64, Option<usize>)> = Vec::new();
     for (j, op) in ops.iter().enumerate() {
         let (a, k) = match op {
             IrOp::Load(_, a, k) | IrOp::Store(_, a, k) => (*a, *k),
@@ -1962,14 +2036,20 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         if total % 4 != 0 || !(-128..=124).contains(&total) || i > j {
             continue;
         }
-        let steady = !(i + 1..j).any(|m| {
+        let local = !(i + 1..j).any(|m| {
             dest_vregs(&ops[m]).contains(&base)
                 || matches!(
                     ops[m],
                     IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }
                 )
         });
-        if !steady {
+        let fixed = (!local
+            && !crate::switches::off("fixed_bases")
+            && offsets.get(&base).is_some_and(|&n| n >= FIXED_BASE_OFFSETS)
+            && fixed_base(ops, &defs, &def_at, base, i))
+        .then(|| (i + 1..j).filter(|&m| ends[m].is_some_and(|e| e > j)).max())
+        .flatten();
+        if !local && fixed.is_none() {
             continue;
         }
         if let IrOp::Store(v, _, _) = op {
@@ -1977,8 +2057,67 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
                 continue;
             }
         }
-        // Vreg 0 as a base would read as the frame: a copy of it serves.
-        let base = if base == 0 {
+        folds.push((j, i, base, total, fixed));
+    }
+    // A loop takes its fixed bases' folds only where they are a fair share
+    // of its values: each frees about a register, which among many others
+    // the allocator spends no better than before, and the base held through
+    // the loop costs one.
+    let mut fixed_in: HashMap<usize, usize> = HashMap::new();
+    for &(_, _, _, _, f) in &folds {
+        if let Some(m) = f {
+            *fixed_in.entry(m).or_default() += 1;
+        }
+    }
+    let worth: HashSet<usize> = fixed_in
+        .into_iter()
+        .filter(|&(m, n)| {
+            let e = ends[m].unwrap_or(m);
+            let mut values: HashSet<VReg> = HashSet::new();
+            for o in &ops[m..e] {
+                values.extend(dest_vregs(o));
+                values.extend(source_vregs(o));
+            }
+            n * FIXED_BASE_SHARE >= values.len()
+        })
+        .map(|(m, _)| m)
+        .collect();
+    folds.retain(|&(_, _, _, _, f)| f.is_none_or(|m| worth.contains(&m)));
+    // A base made in one instruction (a global's or the frame's address, a
+    // constant) that a fold holds through a loop is made again just before
+    // the loop, so that it takes a register only there: held from its add,
+    // it takes one through all the code between from the values there.
+    // Every access of that base in the loop then reads the one copy, so the
+    // index register set for one serves the next.
+    let one_instruction = |b: VReg| {
+        def_at
+            .get(&b)
+            .filter(|_| defs.get(&b) == Some(&1))
+            .filter(|&&d| matches!(ops[d], IrOp::LoadGlobal(..) | IrOp::FrameAddr(..) | IrOp::LoadImm(..)))
+            .copied()
+    };
+    let remade: HashSet<(usize, VReg)> = folds
+        .iter()
+        .filter_map(|&(_, _, base, _, fixed)| fixed.filter(|_| one_instruction(base).is_some()).map(|m| (m, base)))
+        .collect();
+    let mut out = ops.to_vec();
+    let mut next = fresh_vreg(ops);
+    let mut copies: Vec<(usize, IrOp)> = Vec::new();
+    let mut remakes: HashMap<(usize, VReg), VReg> = HashMap::new();
+    for (j, i, base, total, _) in folds {
+        // The innermost loop about the access that its base is made again
+        // before.
+        let around = (0..j).rev().find(|&m| ends[m].is_some_and(|e| e > j) && remade.contains(&(m, base)));
+        let base = if let Some(m) = around {
+            *remakes.entry((m, base)).or_insert_with(|| {
+                let t = next;
+                next += 1;
+                let d = one_instruction(base).expect("a remade base is made in one instruction");
+                copies.push((m, rename_dest(&ops[d], t)));
+                t
+            })
+        } else if base == 0 {
+            // Vreg 0 as a base would read as the frame: a copy of it serves.
             let t = next;
             next += 1;
             copies.push((i, IrOp::Copy(t, 0)));
@@ -1986,18 +2125,112 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         } else {
             base
         };
-        out[j] = match op {
+        out[j] = match &ops[j] {
             IrOp::Load(d, _, _) => IrOp::Load(*d, base, total as i32),
             IrOp::Store(v, _, _) => IrOp::Store(*v, base, total as i32),
             _ => unreachable!(),
         };
     }
-    // The copies go in before the adds they stand beside.
+    // An access through a remade base itself, in its loop, reads the copy
+    // too.
+    if !remade.is_empty() {
+        for (j, op) in ops.iter().enumerate() {
+            let (IrOp::Load(_, b, _) | IrOp::Store(_, b, _)) = op else { continue };
+            if !matches!(out[j], IrOp::Load(_, x, _) | IrOp::Store(_, x, _) if x == *b) {
+                continue;
+            }
+            let Some(m) = (0..j).rev().find(|&m| ends[m].is_some_and(|e| e > j) && remade.contains(&(m, *b))) else { continue };
+            let Some(&t) = remakes.get(&(m, *b)) else { continue };
+            out[j] = match &out[j] {
+                IrOp::Load(d, _, k) => IrOp::Load(*d, t, *k),
+                IrOp::Store(v, _, k) if *v != *b => IrOp::Store(*v, t, *k),
+                other => other.clone(),
+            };
+        }
+    }
+    // The copies go in before the adds or loops they stand beside.
     copies.sort_by_key(|(i, _)| std::cmp::Reverse(*i));
     for (i, c) in copies {
         out.insert(i, c);
     }
     out
+}
+
+/// The fewest offsets from one register that a loop's accesses take folded
+/// (fixed_base): with fewer, the offsets' registers saved do not repay the
+/// base held through the loop.
+const FIXED_BASE_OFFSETS: usize = 2;
+
+/// A loop's fixed-base folds must number at least one in this many of the
+/// values it uses (fold_address_offsets).
+const FIXED_BASE_SHARE: usize = 5;
+
+/// For each op that opens a loop, where the loop ends: a hardware loop's
+/// end label, or the last branch back to a label.
+fn loop_ends(ops: &[IrOp]) -> Vec<Option<usize>> {
+    let mut label_at: HashMap<Label, usize> = HashMap::new();
+    let mut last_branch: HashMap<Label, usize> = HashMap::new();
+    for (m, op) in ops.iter().enumerate() {
+        match op {
+            IrOp::Label(l) => {
+                label_at.insert(*l, m);
+            }
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => {
+                last_branch.insert(*l, m);
+            }
+            _ => {}
+        }
+    }
+    ops.iter()
+        .enumerate()
+        .map(|(m, op)| match op {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => label_at.get(end_label).copied(),
+            IrOp::Label(l) => last_branch.get(l).copied().filter(|&b| b > m),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A one-instruction definition of a base (LoadGlobal, FrameAddr, LoadImm)
+/// made into `t` instead.
+fn rename_dest(op: &IrOp, t: VReg) -> IrOp {
+    match op {
+        IrOp::LoadGlobal(_, n) => IrOp::LoadGlobal(t, n.clone()),
+        IrOp::FrameAddr(_, k) => IrOp::FrameAddr(t, *k),
+        IrOp::LoadImm(_, k) => IrOp::LoadImm(t, *k),
+        _ => unreachable!("only one-instruction bases are made again"),
+    }
+}
+
+/// Whether `base` holds one value wherever the add at `i` reaches: never
+/// set in the function (an argument), or set once in the add's own block,
+/// before it, so that the two run together.  An add hoisted out of a loop
+/// then still folds into the loop's accesses, which hold the base in one
+/// register rather than an address per offset.
+fn fixed_base(
+    ops: &[IrOp],
+    defs: &HashMap<VReg, usize>,
+    def_at: &HashMap<VReg, usize>,
+    base: VReg,
+    i: usize,
+) -> bool {
+    match defs.get(&base) {
+        None => base != 0,
+        Some(1) => def_at.get(&base).is_some_and(|&d| {
+            d < i
+                && !(d + 1..i).any(|m| {
+                    matches!(
+                        ops[m],
+                        IrOp::Label(_)
+                            | IrOp::Branch(_)
+                            | IrOp::BranchCond(..)
+                            | IrOp::HardwareLoop { .. }
+                            | IrOp::HardwareLoopReg { .. }
+                    )
+                })
+        }),
+        _ => false,
+    }
 }
 
 /// Whether `op` may write memory: a store, a call (but not
@@ -2693,6 +2926,37 @@ mod tests {
         assert!(find_loops(&entered, false).is_empty());
     }
 
+    /// A loop that leaves only to a label past what follows its back edge
+    /// exits there (far_exits); one that leaves by two such labels is still
+    /// found, with the label after its back edge as before, so the passes
+    /// that only walk loops still see it.
+    #[test]
+    fn a_far_exit_is_taken_and_two_are_left_as_before() {
+        let far = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(3),
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(1, 1, 2),
+            IrOp::LoadImm(4, 5),
+            IrOp::Cmp(1, 4),
+            IrOp::BranchCond(Cond::Ge, 9),
+            IrOp::Branch(3),
+            IrOp::Label(5),
+            IrOp::LoadImm(1, 7),
+            IrOp::Label(9),
+            IrOp::Ret(Some(1)),
+        ];
+        let found = find_loops(&far, false);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].far && found[0].exit_label == 9, "{found:?}");
+        let mut two = far.clone();
+        two.insert(6, IrOp::BranchCond(Cond::Eq, 11));
+        two.push(IrOp::Label(11));
+        let found = find_loops(&two, false);
+        assert_eq!(found.len(), 1, "still a loop");
+        assert!(!found[0].far && found[0].exit_label == 5, "{found:?}");
+    }
+
     /// Nothing is hoisted out of a loop with a loop inside: that loop may
     /// run no times while the one around it goes round.
     #[test]
@@ -2861,6 +3125,63 @@ mod tests {
         assert_eq!(out[5], IrOp::Load(6, 9, 8));
         assert_eq!(out[8], IrOp::Load(8, 7, 0));
     }
+
+    /// Two adds of an argument and a constant hoisted out of a hardware
+    /// loop still fold into the loop's loads: the argument is the same
+    /// value everywhere, and holds one register where the offsets held two.
+    /// One whose base the loop sets does not, nor a lone offset, which
+    /// saves no register.
+    #[test]
+    fn a_hoisted_offset_of_an_argument_folds() {
+        let ops = vec![
+            IrOp::LoadImm(2, 8),
+            IrOp::LoadImm(12, 12),
+            IrOp::Add(3, 1, 2),
+            IrOp::Add(13, 1, 12),
+            IrOp::Add(10, 9, 2),
+            IrOp::Add(15, 14, 2),
+            IrOp::HardwareLoop { count: 5, end_label: 7 },
+            IrOp::Load(4, 3, 0),
+            IrOp::Load(16, 13, 0),
+            IrOp::Load(11, 10, 0),
+            IrOp::Load(17, 15, 0),
+            IrOp::Copy(9, 4),
+            IrOp::Label(7),
+            IrOp::Ret(None),
+        ];
+        let out = fold_address_offsets(&ops);
+        assert_eq!(out[7], IrOp::Load(4, 1, 8));
+        assert_eq!(out[8], IrOp::Load(16, 1, 12));
+        assert_eq!(out[9], IrOp::Load(11, 10, 0), "the loop sets 9");
+        assert_eq!(out[10], IrOp::Load(17, 15, 0), "14 has one offset");
+    }
+
+    /// A global's address with offsets folded into a loop is made again
+    /// just before the loop, and every access of it in the loop, through
+    /// the address itself too, reads that copy.
+    #[test]
+    fn a_global_base_is_made_again_before_its_loop() {
+        let ops = vec![
+            IrOp::LoadGlobal(1, "g".to_owned()),
+            IrOp::LoadImm(2, 4),
+            IrOp::LoadImm(5, 8),
+            IrOp::Add(3, 1, 2),
+            IrOp::Add(6, 1, 5),
+            IrOp::HardwareLoop { count: 5, end_label: 7 },
+            IrOp::Load(4, 3, 0),
+            IrOp::Load(8, 6, 0),
+            IrOp::Load(9, 1, 0),
+            IrOp::Label(7),
+            IrOp::Ret(None),
+        ];
+        let out = fold_address_offsets(&ops);
+        let t = fresh_vreg(&ops);
+        assert_eq!(out[5], IrOp::LoadGlobal(t, "g".to_owned()), "{out:?}");
+        assert!(matches!(out[6], IrOp::HardwareLoop { .. }));
+        assert_eq!(&out[7..10], &[IrOp::Load(4, t, 4), IrOp::Load(8, t, 8), IrOp::Load(9, t, 0)]);
+    }
+
+    /// Loads that each feed a sum wait while ten values are already
 
     /// An inner walk's M and its ring's B and L are set once before the
     /// loop around it, and L cleared once after; its I is still set each

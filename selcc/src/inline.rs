@@ -76,6 +76,10 @@ pub struct Fn {
     pub may_inline: bool,
     /// Whether calls in it may be inlined: not variadic.
     pub may_take: bool,
+    /// The code section `#pragma section` put it in, if any: a body placed
+    /// on purpose is not copied into a caller placed elsewhere, where it
+    /// would run from that caller's memory.
+    pub section: Option<String>,
     pub ir: LowerResult,
 }
 
@@ -391,6 +395,9 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                 if t == c || cyclic[t] || !copyable[t] {
                     continue;
                 }
+                if fns[t].section.is_some() && fns[t].section != fns[c].section {
+                    continue;
+                }
                 let callee = &fns[t].ir;
                 if callee.arg_slots as usize != args.len() {
                     continue;
@@ -638,6 +645,7 @@ mod tests {
             is_static,
             may_inline: true,
             may_take: true,
+            section: None,
             ir: lowered(ops, slots, 0),
         };
         let mut fns = vec![

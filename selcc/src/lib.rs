@@ -126,6 +126,7 @@ fn compile_to_asm_in(
     // would make selcc reject valid C.  It runs before the table and is not
     // in it, so no triage run can turn it off.
     normalize_elided_initializers(&mut unit);
+    check_call_arity(&unit)?;
 
     let passes: &[(&str, fn(&mut ast::TranslationUnit))] = &[
         ("fold_constant_exprs", fold_constant_exprs),
@@ -15754,17 +15755,58 @@ fn count_ident_uses<'a>(expr: &'a ast::Expr, uses: &mut std::collections::HashMa
 
 fn direct_call_counts(unit: &ast::TranslationUnit) -> std::collections::HashMap<String, usize> {
     let mut counts = std::collections::HashMap::new();
-    for f in &unit.functions {
-        for stmt in &f.body {
-            count_stmt_calls(stmt, &mut counts);
+    let mut f = |name: &str, _: usize| *counts.entry(name.to_owned()).or_insert(0) += 1;
+    for func in &unit.functions {
+        for stmt in &func.body {
+            count_stmt_calls(stmt, &mut f);
         }
     }
     for g in &unit.globals {
         if let Some(init) = &g.init {
-            count_expr_calls(init, &mut counts);
+            count_expr_calls(init, &mut f);
         }
     }
     counts
+}
+
+/// A direct call to a function with a prototype in scope passes as many
+/// arguments as it has parameters, at least as many for a variadic one (C11
+/// 6.5.2.2p2, a constraint: the call is refused).  An empty parameter list
+/// may be an unprototyped `()`, which is not checked.
+pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
+    let mut arity: std::collections::HashMap<&str, (usize, bool)> = std::collections::HashMap::new();
+    for (name, params) in &unit.declared_param_types {
+        if !params.is_empty() {
+            arity.insert(name, (params.len(), unit.variadic_functions.contains(name)));
+        }
+    }
+    for f in &unit.functions {
+        if !f.params.is_empty() {
+            arity.insert(&f.name, (f.params.len(), f.is_variadic));
+        }
+    }
+    let mut bad: Option<String> = None;
+    let mut check = |name: &str, n: usize| {
+        if let Some(&(want, variadic)) = arity.get(name) {
+            let ok = if variadic { n >= want } else { n == want };
+            if !ok && bad.is_none() {
+                bad = Some(format!(
+                    "too {} arguments to function '{name}': {n} given, {}{want} expected",
+                    if n < want { "few" } else { "many" },
+                    if variadic { "at least " } else { "" }
+                ));
+            }
+        }
+    };
+    for func in &unit.functions {
+        for stmt in &func.body {
+            count_stmt_calls(stmt, &mut check);
+        }
+    }
+    match bad {
+        Some(msg) => Err(crate::error::Error::Compile { msg }),
+        None => Ok(()),
+    }
 }
 
 fn indirect_call_wrapper(f: &ast::Function) -> Option<InlineIndirectFn> {
@@ -15827,7 +15869,7 @@ fn inline_indirect_call_expr(
     })
 }
 
-fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut std::collections::HashMap<String, usize>) {
+fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut dyn FnMut(&str, usize)) {
     use ast::Stmt::*;
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => count_expr_calls(e, counts),
@@ -15903,11 +15945,11 @@ fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut std::collections::HashMap<Str
     }
 }
 
-fn count_expr_calls(expr: &ast::Expr, counts: &mut std::collections::HashMap<String, usize>) {
+fn count_expr_calls(expr: &ast::Expr, counts: &mut dyn FnMut(&str, usize)) {
     use ast::Expr::*;
     match expr {
         Call { name, args } => {
-            *counts.entry(name.clone()).or_insert(0) += 1;
+            counts(name, args.len());
             for a in args {
                 count_expr_calls(a, counts);
             }

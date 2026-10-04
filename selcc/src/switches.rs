@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 46] = [
+pub const SWITCHES: [(&str, &str); 48] = [
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
@@ -26,7 +26,9 @@ pub const SWITCHES: [(&str, &str); 46] = [
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
     ("falu_builtins", "clipf, copysignf, fminf, fmaxf builtins are compares and moves"),
+    ("far_exits", "a loop that exits past what follows its back edge, as one in the first arm of an if, stays a compare-and-branch loop"),
     ("field_offsets", "a pointer plus a constant offset is added up before each access"),
+    ("fixed_bases", "an offset added to an argument outside a loop is not folded into the loop's accesses, each offset holding a register"),
     ("flag_tests", "a zero test is a compare, not the flags of the compute before"),
     ("fold_bitfields", "bit-field inserts are masks and shifts, not FDEP"),
     ("forward_copies", "copies are not forwarded to their readers in the IR"),
