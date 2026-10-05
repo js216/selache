@@ -21,8 +21,10 @@ extern void sel_assert_fail(const char *expr, const char *file, int line);
    argument is accepted for source compatibility with C11 but
    discarded. Native support is preferred whenever
    __STDC_VERSION__ reports C11+. */
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-/* compiler provides _Static_assert and <assert.h> macro static_assert */
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) || defined(__SELACHE__)
+/* the compiler provides _Static_assert (selcc in its C99 mode too); C11's
+   <assert.h> names it static_assert */
+#define static_assert _Static_assert
 #else
 #define _SEL_SA_CAT2(a, b) a##b
 #define _SEL_SA_CAT(a, b) _SEL_SA_CAT2(a, b)
