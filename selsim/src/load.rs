@@ -65,10 +65,12 @@ const SHT_NOBITS: u32 = 8;
 const SHF_EXECINSTR: u32 = 4;
 const SHF_ALLOC: u32 = 2;
 
-/// VISA code is marked the way `seldump` recognises it: an entry size
-/// of one, or a two-byte alignment.
+/// Whether a code section holds VISA code, as either linker marks it.
 fn is_visa(sec: &Elf32Shdr) -> bool {
-    sec.sh_entsize == 1 || sec.sh_addralign == 2
+    // seld marks VISA code entsize 1 (align 4) and 48-bit code entsize 0;
+    // the vendor linker marks VISA code align 2 and 48-bit code align 1,
+    // both entsize 1.
+    sec.sh_addralign == 2 || (sec.sh_entsize == 1 && sec.sh_addralign != 1)
 }
 
 fn decode_text(text: &str) -> Result<Instruction, String> {
