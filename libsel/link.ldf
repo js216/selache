@@ -35,13 +35,17 @@ PROCESSOR p0
          INPUT_SECTIONS( $OBJECTS(iv_code) )
       } > mem_iv_code
 
-      // 96 KB stack reservation. startup.s reads ldf_stack_space
-      // and ldf_stack_length out of this RESERVE to seed B7/I7/L7.
+      // The stack reservation, STACK_BYTES (-MD STACK_BYTES=n), 96 KB
+      // if not given. startup.s reads ldf_stack_space and
+      // ldf_stack_length out of this RESERVE to seed B7/I7/L7.
       // A program that overruns it runs into the heap and goes silent,
-      // so the reserve is generous rather than tight.
+      // so the default is generous rather than tight.
+#ifndef STACK_BYTES
+#define STACK_BYTES 98304
+#endif
       stack_reserve NO_INIT BW
       {
-         RESERVE(ldf_stack_space, ldf_stack_length = 98304, 8)
+         RESERVE(ldf_stack_space, ldf_stack_length = STACK_BYTES, 8)
       } > mem_l1_block0
 
       // Code placed below the high-end stack reserve. selcc's first
@@ -52,6 +56,14 @@ PROCESSOR p0
          INPUT_SECTION_ALIGN(2)
          FILL(0x1)
          INPUT_SECTIONS( $OBJECTS(seg_l1_block0_swco seg_l1_block0_pmco) )
+      } > mem_l1_block0
+
+      // Data a program asks for in block 0 (seg_l1_block0_bss), on
+      // eight-byte boundaries for SIMD and long-word accesses.
+      block0_bss NO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(8)
+         INPUT_SECTIONS( $OBJECTS(seg_l1_block0_bss) )
       } > mem_l1_block0
 
       block1_sw_code SW
@@ -107,12 +119,11 @@ PROCESSOR p0
       // start at zero the way C says it does.  startup.s reads these two.
       l2_bss ZERO_INIT BW
       {
+         ldf_l2_bss_space = .;
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_l2_bss seg_dmda_bss) )
+         ldf_l2_bss_length = . - ldf_l2_bss_space;
       } > mem_l2
-
-      ldf_l2_bss_space  = SECTION_START(l2_bss);
-      ldf_l2_bss_length = SECTION_LENGTH(l2_bss);
 
       l2_sw_code SW
       {
@@ -183,8 +194,10 @@ PROCESSOR p0
 
       block1_auto_zero ZERO_INIT BW
       {
+         ldf_zero_b1_space = .;
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+         ldf_zero_b1_length = . - ldf_zero_b1_space;
       } > mem_l1_block1
 
       block2_auto_code SW
@@ -202,8 +215,10 @@ PROCESSOR p0
 
       block2_auto_zero ZERO_INIT BW
       {
+         ldf_zero_b2_space = .;
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+         ldf_zero_b2_length = . - ldf_zero_b2_space;
       } > mem_l1_block2
 
       block3_auto_data BW
@@ -214,8 +229,10 @@ PROCESSOR p0
 
       block3_auto_zero ZERO_INIT BW
       {
+         ldf_zero_b3_space = .;
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+         ldf_zero_b3_length = . - ldf_zero_b3_space;
       } > mem_l1_block3
 
       block1_auto_code SW
@@ -240,17 +257,11 @@ PROCESSOR p0
 
       l2_auto_zero ZERO_INIT BW
       {
+         ldf_zero_l2_space = .;
          INPUT_SECTION_ALIGN(4)
          INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
+         ldf_zero_l2_length = . - ldf_zero_l2_space;
       } > mem_l2
 
-      ldf_zero_b1_space  = SECTION_START(block1_auto_zero);
-      ldf_zero_b1_length = SECTION_LENGTH(block1_auto_zero);
-      ldf_zero_b2_space  = SECTION_START(block2_auto_zero);
-      ldf_zero_b2_length = SECTION_LENGTH(block2_auto_zero);
-      ldf_zero_b3_space  = SECTION_START(block3_auto_zero);
-      ldf_zero_b3_length = SECTION_LENGTH(block3_auto_zero);
-      ldf_zero_l2_space  = SECTION_START(l2_auto_zero);
-      ldf_zero_l2_length = SECTION_LENGTH(l2_auto_zero);
    }
 }

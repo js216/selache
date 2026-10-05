@@ -818,6 +818,8 @@ impl Parser {
             target_memory: String::new(),
         };
         let mut assigns: Vec<ScriptAssignment> = Vec::new();
+        // Each `.` assignment's input-section count before it, and line.
+        let mut dots: Vec<(usize, usize)> = Vec::new();
 
         // Parse body until `}`, tolerating unknown forms.
         let mut last_pos = usize::MAX;
@@ -904,7 +906,12 @@ impl Parser {
                     // `ldf_heap_space = ldf_stack_end + 4;`. Check for a
                     // following `=` before committing.
                     if self.looks_like_assignment() {
-                        if let Some(a) = self.try_parse_assignment()? {
+                        if let Some(mut a) = self.try_parse_assignment()? {
+                            let before = out.input_sections.len();
+                            if mentions_dot(&a.expr) {
+                                dots.push((before, a.line));
+                            }
+                            a.expr = dot_at(a.expr, &out.name, before > 0);
                             assigns.push(a);
                             continue;
                         }
@@ -919,6 +926,13 @@ impl Parser {
             }
         }
 
+        // `.` is the section's start before its input sections and its end
+        // after them: in between it would be a place in the middle, which
+        // nothing records.
+        let total = out.input_sections.len();
+        if let Some(&(_, line)) = dots.iter().find(|&&(before, _)| before > 0 && before < total) {
+            return Err(self.err(format!("line {line}: `.` between the input sections of {} is not supported", out.name)));
+        }
         if matches!(self.peek(), Token::RBrace) {
             self.advance();
         }
@@ -1276,6 +1290,12 @@ impl Parser {
                 self.advance();
                 Ok(Expr::Number(n))
             }
+            // The location counter, in an output section's body: where
+            // the section stands at that point (`dot_at` gives it).
+            Token::Dot => {
+                self.advance();
+                Ok(Expr::Ident(".".into()))
+            }
             Token::LParen => {
                 self.advance();
                 let inner = self.parse_expr()?;
@@ -1379,6 +1399,37 @@ fn tok_name(tok: &Token) -> String {
         Token::Question => "`?`".into(),
         Token::Colon => "`:`".into(),
         Token::Eof => "end of file".into(),
+    }
+}
+
+/// Whether `e` reads the location counter.
+fn mentions_dot(e: &Expr) -> bool {
+    match e {
+        Expr::Ident(n) => n == ".",
+        Expr::Unary(_, x) => mentions_dot(x),
+        Expr::Binary(_, l, r) => mentions_dot(l) || mentions_dot(r),
+        Expr::Call(_, args) => args.iter().any(mentions_dot),
+        Expr::Number(_) => false,
+    }
+}
+
+/// `e` with the location counter of output section `section` made
+/// explicit: its start, or its end when the input sections are behind it.
+fn dot_at(e: Expr, section: &str, at_end: bool) -> Expr {
+    match e {
+        Expr::Ident(n) if n == "." => {
+            let start = Expr::Call("SECTION_START".into(), vec![Expr::Ident(section.into())]);
+            if at_end {
+                let len = Expr::Call("SECTION_LENGTH".into(), vec![Expr::Ident(section.into())]);
+                Expr::Binary(BinOp::Add, Box::new(start), Box::new(len))
+            } else {
+                start
+            }
+        }
+        Expr::Unary(op, x) => Expr::Unary(op, Box::new(dot_at(*x, section, at_end))),
+        Expr::Binary(op, l, r) => Expr::Binary(op, Box::new(dot_at(*l, section, at_end)), Box::new(dot_at(*r, section, at_end))),
+        Expr::Call(f, args) => Expr::Call(f, args.into_iter().map(|a| dot_at(a, section, at_end)).collect()),
+        other => other,
     }
 }
 
@@ -1615,6 +1666,44 @@ mod tests {
         let src = "SEARCH_DIR($SELACHE_ROOT/SHARC/lib)";
         let ldf = parse_str(src);
         assert!(ldf.memory.is_empty());
+    }
+
+    /// `.` in an output section's body is the section's start before its
+    /// input sections and its end after them, as the vendor's LDFs write
+    /// a region's bounds; between two input sections it is refused.
+    #[test]
+    fn the_location_counter_is_a_sections_start_or_end() {
+        let src = r#"
+            PROCESSOR p {
+                SECTIONS {
+                    s ZERO_INIT BW {
+                        a_space = .;
+                        INPUT_SECTIONS( $OBJECTS(x) )
+                        a_length = . - a_space;
+                    } > m
+                }
+            }
+        "#;
+        let ldf = parse_str(src);
+        let start = Expr::Call("SECTION_START".into(), vec![Expr::Ident("s".into())]);
+        let end = Expr::Binary(
+            BinOp::Add,
+            Box::new(start.clone()),
+            Box::new(Expr::Call("SECTION_LENGTH".into(), vec![Expr::Ident("s".into())])),
+        );
+        assert_eq!(ldf.script_assignments[0].expr, start);
+        assert_eq!(
+            ldf.script_assignments[1].expr,
+            Expr::Binary(BinOp::Sub, Box::new(end), Box::new(Expr::Ident("a_space".into())))
+        );
+        let between = r#"
+            PROCESSOR p { SECTIONS { s BW {
+                INPUT_SECTIONS( $OBJECTS(x) )
+                mid = .;
+                INPUT_SECTIONS( $OBJECTS(y) )
+            } > m } }
+        "#;
+        assert!(parse(between, &HashMap::new()).is_err());
     }
 
     #[test]
