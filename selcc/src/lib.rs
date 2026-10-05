@@ -127,6 +127,7 @@ fn compile_to_asm_in(
     // in it, so no triage run can turn it off.
     normalize_elided_initializers(&mut unit);
     check_call_arity(&unit)?;
+    emit_asm::check_scopes(&unit)?;
 
     let passes: &[(&str, fn(&mut ast::TranslationUnit))] = &[
         ("fold_constant_exprs", fold_constant_exprs),
@@ -18847,7 +18848,8 @@ mod tests {
     /// every block, and dead-code removal ran its dataflow over every
     /// definition, so it took minutes and gigabytes (cctest_conv_from_float
     /// never finished).  Seconds now; the bound is generous, the old cost
-    /// grew as the square.
+    /// grew as the square.  The bound is on this thread's CPU time, which
+    /// other tests and other load on the machine do not add to.
     #[test]
     fn a_long_function_compiles_in_bounded_time() {
         let mut src = String::from("volatile int sink;\nstatic int g(int x) { return x * 3 + 1; }\nint f(int a) {\n  int r = 0;\n");
@@ -18855,9 +18857,15 @@ mod tests {
             src.push_str(&format!("  {{ int t{i} = g(a + {i}); if (t{i} == {}) r += t{i}; else sink = t{i}; }}\n", i * 7));
         }
         src.push_str("  return r; }\n");
-        let t0 = std::time::Instant::now();
+        // The first field of schedstat: nanoseconds this thread has run.
+        let cpu_ns = || -> u64 {
+            let s = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
+            s.split_whitespace().next().and_then(|n| n.parse().ok()).expect("run time")
+        };
+        let t0 = cpu_ns();
         crate::compile_to_asm(&src, "t.c", &Default::default()).expect("compiles");
-        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "{:?}", t0.elapsed());
+        let used = std::time::Duration::from_nanos(cpu_ns() - t0);
+        assert!(used < std::time::Duration::from_secs(30), "{used:?}");
     }
 
     /// A function without parameters gave its first value vreg 0, the
@@ -19458,16 +19466,21 @@ mod tests {
             .map(|off| put_start + off)
             .unwrap_or(asm.len());
         let put_asm = &asm[put_start..put_end];
-        // The stack-passed char is loaded, then `*pos` through R12, into
-        // two different registers.
-        let lines: Vec<&str> = put_asm.lines().map(str::trim).collect();
-        let at = lines
-            .windows(3)
-            .position(|w| w[0].ends_with("=DM (I4,M5);") && w[1] == "I4=R12;" && w[2].ends_with("=DM (I4,M5);"))
-            .expect("the char, then *pos");
+        // The stack-passed char and `*pos` (through R12) are loaded, before
+        // the compare, into two different registers -- one after the
+        // other or as one dual move.
+        let head = &put_asm[..put_asm.find("COMP").expect("the size test")];
+        let loaded: Vec<&str> = head
+            .split(|c| c == ';' || c == ',')
+            .map(str::trim)
+            .filter(|t| t.contains("DM (") || t.contains("DM(") || t.contains("PM (") || t.contains("PM("))
+            .filter_map(|t| t.split('=').next().map(str::trim))
+            .filter(|r| r.starts_with('R'))
+            .collect();
+        assert!(head.contains("R12"), "*pos is read through R12:\n{put_asm}");
+        assert_eq!(loaded.len(), 2, "the char and *pos:\n{put_asm}");
         assert_ne!(
-            lines[at].split('=').next(),
-            lines[at + 2].split('=').next(),
+            loaded[0], loaded[1],
             "leaf function must keep the fourth stack-passed char separate from *pos:\n{}",
             put_asm
         );
@@ -22006,9 +22019,29 @@ mod tests {
         );
     }
 
+    /// A name is in scope from its declaration on (C99 6.2.1p7): a global
+    /// named above it, or a function called above its declaration, is
+    /// refused even in a static function that a pass inlines into one
+    /// below the declaration; a prototype or a block-scope extern above
+    /// the use declares it.
+    #[test]
+    fn names_are_in_scope_from_their_declaration_on() {
+        let refused = |src: &str, why: &str| {
+            let e = crate::compile_to_asm(src, "scope.c", &Default::default()).expect_err(why);
+            assert!(e.to_string().contains(why), "{e}");
+        };
+        refused("static int g(void){return later;}\nstatic int later = 3;\nint main(void){return g();}", "'later' undeclared");
+        refused("int f(void){return h(2);}\nint h(int x){return x;}", "implicit declaration of function 'h'");
+        let ok = |src: &str| crate::compile_to_asm(src, "scope.c", &Default::default()).expect(src);
+        ok("int h(int x);\nint f(void){return h(2);}\nint h(int x){return x;}");
+        ok("int f(void){extern int later; return later;}\nint later = 3;");
+        ok("static int later = 3;\nstatic int g(void){return later;}\nint main(void){return g();}");
+    }
+
     #[test]
     fn folds_memchr_literal_null_comparisons() {
-        let src = "int f(void) {
+        let src = "void *memchr(const void *s, int c, unsigned n);
+                   int f(void) {
                        if (memchr(\"abc\", 'z', 3) == (void *)0)
                            return 0x55;
                        return 0;

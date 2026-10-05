@@ -11,7 +11,7 @@
 //! The encoding strategy reuses the proven ISA encoder and works backward
 //! from the VISA decoder's bit layouts in `visa.rs`.
 
-use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, ShiftOp, Ureg};
+use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, ShiftOp, SubAddr, Ureg};
 
 // Type 2c short-compute is a 16-bit `Rn = Rn OP Ry` family. The 5-bit
 // opcode field at bits[12:8] selects which compute operation runs on
@@ -121,7 +121,7 @@ pub fn visa_encode(instr: &Instruction, isa_bytes: &[u8; 6]) -> VisaEncoded {
     if let Some(w16) = try_16bit(instr) {
         return VisaEncoded::W16(w16);
     }
-    if let Some(w32) = try_32bit(instr) {
+    if let Some(w32) = try_32bit(instr, isa_bytes) {
         return VisaEncoded::W32(w32);
     }
     VisaEncoded::W48(*isa_bytes)
@@ -131,19 +131,28 @@ pub fn visa_encode(instr: &Instruction, isa_bytes: &[u8; 6]) -> VisaEncoded {
 // 16-bit forms
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
+pub(crate) fn try_16bit_for_test(instr: &Instruction) -> Option<u16> {
+    try_16bit(instr)
+}
+
 fn try_16bit(instr: &Instruction) -> Option<u16> {
     match *instr {
         Instruction::Nop => Some(0x0001),
         Instruction::Idle => Some(0x0081),
         Instruction::EmuIdle => Some(0x00C1),
         Instruction::Rframe => Some(0x1901),
+        // Type 11c: bit 8 RTI, bit 7 set, bit 6 delayed, bits 5-1 the
+        // condition, bit 0 loop reentry; an RTI takes no (LR).
         Instruction::Return {
-            interrupt: false,
-            cond: 31,
-            delayed: true,
-            lr: false,
+            interrupt,
+            cond,
+            delayed,
+            lr,
             compute: None,
-        } => Some(0x0AFE),
+        } if !(interrupt && lr) && cond < 32 => Some(
+            0x0A80 | u16::from(interrupt) << 8 | u16::from(delayed) << 6 | u16::from(cond) << 1 | u16::from(lr),
+        ),
         Instruction::Compute { cond: 31, compute } => try_type2c(&compute),
         Instruction::UregDagMove {
             pm: false,
@@ -154,7 +163,7 @@ fn try_16bit(instr: &Instruction) -> Option<u16> {
             cond: 31,
             compute: None,
             post_modify,
-            ..
+            lw: false,
         } => try_type3c(write, ureg, i_reg, m_reg, post_modify),
         _ => None,
     }
@@ -257,7 +266,14 @@ fn try_type3c(
 // 32-bit forms
 // ---------------------------------------------------------------------------
 
-fn try_32bit(instr: &Instruction) -> Option<u32> {
+fn try_32bit(instr: &Instruction, isa: &[u8; 6]) -> Option<u32> {
+    // Types 3b and 4b are the top 32 bits of 3a and 4a with no compute and
+    // compute bits 21:18 (3b) or 21:19 (4b) set; on a byte or short-word
+    // access bits 21:20 and the width are set already.  easm21k 3.1.0:
+    // `r3=dm(m4,i0)` 0x413e_01bf (48 bits 0x413e_0180_0000),
+    // `r3=dm(i0,m4)(bw)` 0x513e_01bc, `r3=dm(i1,0x3)` 0x627e_19bf,
+    // `r3=dm(i1,0x3)(bw)` 0x627e_19b8.
+    let top = u32::from_be_bytes([isa[0], isa[1], isa[2], isa[3]]);
     match *instr {
         Instruction::Compute { cond, compute } => try_type2b(cond, &compute),
         Instruction::DagModify {
@@ -270,23 +286,17 @@ fn try_32bit(instr: &Instruction) -> Option<u32> {
             compute: None,
         } => try_type7b(pm, i_reg, dst, m_reg, cond),
         Instruction::LoadImm { ureg, value } => try_type17b(ureg, value),
-        Instruction::UregDagMove {
-            pm: false,
-            write,
-            ureg,
-            i_reg,
-            m_reg,
-            cond,
-            compute: None,
+        Instruction::UregDagMove { compute: None, .. } | Instruction::ComputeLoadStore { compute: None, .. } => {
+            Some(top | 0x3F)
+        }
+        Instruction::SubWordMove {
+            addr: SubAddr::Dag { .. },
             ..
-        } => try_type3b(write, ureg, i_reg, m_reg, cond),
-        Instruction::ComputeLoadStore {
-            compute: None,
-            access,
-            dreg,
-            offset,
-            cond,
-        } if !access.pm => try_type4b(access.write, access.i_reg, dreg, offset, cond),
+        } => Some(top | 0x0C),
+        Instruction::SubWordMove {
+            addr: SubAddr::Imm { .. },
+            ..
+        } => Some(top | 0x08),
         // 32-bit VISA Group-4 encoding for Type 15 (ureg <-> DM with
         // 7-bit signed offset, DAG1 only). selcc's stack-frame setup
         // emits `DM(-N,I6)=Rx;` and the matching reload as
@@ -417,74 +427,6 @@ fn try_type17b(ureg: Ureg, value: u32) -> Option<u32> {
     let ureg = visa_ureg_code(ureg)?;
     let p1 = 0x0F80u16 | (ureg & 0x7F) as u16;
     let p2 = value as u16;
-    Some((p1 as u32) << 16 | p2 as u32)
-}
-
-/// Type 3b: 32-bit ureg <-> DM with register addressing.
-///
-/// Layout (from visa.rs decode_32_type3b):
-///   p1[12:9] = i-register index
-///   p1[7:6]  = m-register offset (m = field + 4, giving M4-M7)
-///   p1[5:1]  = cond
-///   p2[15]   = direction (0=read, 1=write)
-///   p2[14]   = short-word flag
-///   p2[13:7] = ureg code
-///   p2[1:0]  = access width (11=NW normal)
-fn try_type3b(write: bool, ureg: Ureg, i_reg: u8, m_reg: u8, cond: u8) -> Option<u32> {
-    // M register must be M4-M7 for Type 3b
-    if !(4..=7).contains(&m_reg) {
-        return None;
-    }
-    if i_reg > 7 {
-        return None;
-    }
-    let ureg = visa_ureg_code(ureg)?;
-    let m_offset = (m_reg - 4) & 3;
-    let d = if write { 1u16 } else { 0 };
-
-    // p1: top3=010, sub bits. Bit 8 must be set as part of the W32 marker.
-    let p1 = (0b010u16 << 13)
-        | ((i_reg as u16 & 0xF) << 9)
-        | (1u16 << 8)
-        | ((m_offset as u16) << 6)
-        | ((cond as u16 & 0x1F) << 1);
-    // p2: d, sw=0, ureg, then 0x3f marker in the low 6 bits. The VISA
-    // width disambiguator keys off `p2 & 0x3F >= 0x38` for top3=010 to
-    // decide 32-bit vs 48-bit, so the low 6 bits must all be set.
-    let p2 = (d << 15) | ((ureg & 0x7F) << 7) | 0x3f;
-    Some((p1 as u32) << 16 | p2 as u32)
-}
-
-/// Type 4b: 32-bit dreg <-> DM with 6-bit immediate offset, no compute.
-///
-/// From visa.rs decode_32_type4b:
-///   p1[12:9] = i-register index
-///   p1[10]   = direction
-///   p1[5:1]  = cond
-///   {p1[0], p2[15:11]} = 6-bit signed offset
-///   p2[10:7] = dreg
-///   p2[1:0]  = 11 (normal word)
-fn try_type4b(write: bool, i_reg: u8, dreg: Ureg, offset: i8, cond: u8) -> Option<u32> {
-    if i_reg > 15 || dreg > 15 {
-        return None;
-    }
-    // Offset must fit in 6-bit signed (-32..31)
-    if !(-32..=31).contains(&offset) {
-        return None;
-    }
-    let d = if write { 1u16 } else { 0 };
-    let raw6 = (offset as u8 as u16) & 0x3F;
-    let off_hi = (raw6 >> 5) & 1; // bit 5 → p1[0]
-    let off_lo = raw6 & 0x1F; // bits 4:0 → p2[15:11]
-
-    // p1: top3=011, sub varies, d at bit10, i at bits[12:9]
-    // From the decoder, p1[6]=0 means offset-first order. Let's use p1[6]=0.
-    let p1 = (0b011u16 << 13)
-        | ((i_reg as u16 & 0xF) << 9)
-        | (d << 10)
-        | ((cond as u16 & 0x1F) << 1)
-        | off_hi;
-    let p2 = (off_lo << 11) | (((dreg & 0xF) as u16) << 7) | 0b11u16; // normal word
     Some((p1 as u32) << 16 | p2 as u32)
 }
 
@@ -807,6 +749,7 @@ mod tests {
                     cond: 31,
                     compute: None,
                     post_modify: true,
+                    lw: false,
                 };
                 let isa = encode_isa(&instr);
                 let VisaEncoded::W16(v) = visa_encode(&instr, &isa) else {
@@ -966,6 +909,7 @@ mod tests {
             cond: 31,
             compute: None,
             post_modify: false,
+            lw: false,
         };
         let isa = encode_isa(&instr);
         assert!(matches!(

@@ -234,6 +234,11 @@ pub struct Function {
     /// How many of the unit's `globals` came before it in the source: only
     /// those are in scope in its body.
     pub globals_before: usize,
+    /// Names its body declares `extern` in a block: in scope in it though
+    /// the unit lists them after every function.
+    pub block_externs: Vec<String>,
+    /// Its parameters declared `restrict` pointers (C99 6.7.3.1).
+    pub restrict_params: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -249,6 +254,9 @@ pub struct GlobalDecl {
 pub struct TranslationUnit {
     pub functions: Vec<Function>,
     pub globals: Vec<GlobalDecl>,
+    /// File-scope objects declared `__attribute__((aligned(N)))`, with N
+    /// in bytes.
+    pub aligned: std::collections::HashMap<String, u32>,
     pub typedefs: Vec<(String, Type)>,
     pub struct_defs: Vec<(String, Vec<(String, Type)>)>,
     /// Per-tag `#pragma pack(N)` member-alignment caps captured by the

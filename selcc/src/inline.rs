@@ -604,6 +604,7 @@ mod tests {
             frame_objects: Vec::new(),
             saw_volatile: false,
             frame_size,
+            restrict: Vec::new(),
         }
     }
 

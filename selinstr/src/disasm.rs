@@ -673,7 +673,7 @@ fn decode_group0(word: u64) -> String {
         0b10111 => decode_type20(word),
         0b11001 => "RFRAME".into(),
         0b11000 => decode_type25a(word),
-        0b11011 => decode_type14d(word),
+        0b11010 | 0b11011 => decode_type14d(word),
         _ if (sub >> 2) == 0b100 => decode_type14(word),
         _ => format!("??? 0x{word:012X}"),
     }
@@ -775,6 +775,15 @@ fn decode_type3(word: u64) -> String {
         format!("{mem} (M{m_reg},I{i_addr})")
     };
     let xfer = if d { format!("{addr}={ur}") } else { format!("{ur}={addr}") };
+    // Compute bits 21:20 set, a unit no compute has: a byte or short-word
+    // access, L marking SW and bit 16 SE.
+    if compute & !0x1_0000 == 0x30_0000 {
+        let width = sub_word_suffix(bit(word, 30), bit(word, 16));
+        let cond = if cond != 31 { format!("IF {} ", cond_name(cond)) } else { String::new() };
+        return format!("{cond}{xfer} {width}");
+    }
+    // Bit 30, L: a long-word access, the register and its neighbour.
+    let lw = if bit(word, 30) { " (LW)" } else { "" };
 
     let mut out = String::new();
     if cond != 31 {
@@ -782,9 +791,10 @@ fn decode_type3(word: u64) -> String {
     }
     append_compute(&mut out, compute);
     if !out.is_empty() {
-        write!(out, " , {xfer}").unwrap();
+        write!(out, " , {xfer}{lw}").unwrap();
     } else {
         out.push_str(&xfer);
+        out.push_str(lw);
     }
     out
 }
@@ -829,6 +839,12 @@ fn decode_type4(word: u64) -> String {
         format!("{mem} ({imm_str},I{i_addr})")
     };
     let xfer = if d { format!("{addr}={dr}") } else { format!("{dr}={addr}") };
+    // As in Type 3, with SW in bit 18.
+    if compute & !0x5_0000 == 0x30_0000 {
+        let width = sub_word_suffix(bit(word, 18), bit(word, 16));
+        let cond = if cond != 31 { format!("IF {} ", cond_name(cond)) } else { String::new() };
+        return format!("{cond}{xfer} {width}");
+    }
 
     let mut out = String::new();
     if cond != 31 {
@@ -1687,24 +1703,29 @@ fn decode_type19_nw(word: u64) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Type 14d: DM/PM with byte-width access (sub=11011)
+// Type 14d: Type 14 with bits 43 and 41 set, a byte or short-word access
+// (easm21k 3.1.0: `r2=dm(0x12456)(bw)` 1a0200012456, `(swse)` 1a52...,
+// `dm(0x12456)=r2 (sw)` 1b42...)
 // ---------------------------------------------------------------------------
 
 fn decode_type14d(word: u64) -> String {
-    // Type 14d (sub=11011): DM/PM with byte-width access
-    // bit 42 = g (0=DM, 1=PM), bit 41 = d (0=read, 1=write)
-    let g = bit(word, 42);
-    let d = bit(word, 41);
-    let ureg_field = bits(word, 39, 32);
+    let d = bit(word, 40);
+    let width = sub_word_suffix(bit(word, 38), bit(word, 36));
+    let dr = dreg(bits(word, 35, 32), false);
     let addr32 = bits(word, 31, 0);
-
-    let mem = if g { "PM" } else { "DM" };
-    let ur = ureg_name(ureg_field);
-
     if d {
-        format!("{mem} (0x{addr32:X})={ur} (BW)")
+        format!("DM (0x{addr32:X})={dr} {width}")
     } else {
-        format!("{ur}={mem} (0x{addr32:X}) (BW)")
+        format!("{dr}=DM (0x{addr32:X}) {width}")
+    }
+}
+
+fn sub_word_suffix(sw: bool, se: bool) -> &'static str {
+    match (sw, se) {
+        (false, false) => "(BW)",
+        (false, true) => "(BWSE)",
+        (true, false) => "(SW)",
+        (true, true) => "(SWSE)",
     }
 }
 

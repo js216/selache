@@ -123,6 +123,13 @@ impl ElfWriter {
         self.sections.len() as u16
     }
 
+    /// Raise section `idx`'s alignment to `bytes` where it is less.
+    pub fn align_at_least(&mut self, idx: u16, bytes: u32) {
+        if let Some(sec) = self.sections.get_mut(usize::from(idx).wrapping_sub(1)) {
+            sec.alignment = sec.alignment.max(bytes);
+        }
+    }
+
     /// Add a data section (SHT_PROGBITS, SHF_ALLOC|SHF_WRITE).
     ///
     /// Sets `sh_entsize = 1` (byte) and `sh_addralign = 8` to match

@@ -1132,3 +1132,188 @@ fn walks_take_both_dags() {
         dag_regs_restored(&run.asm);
     }
 }
+
+/// An array declared `extern` inside a function body, defined further
+/// down: its elements are as wide as their type says, a 32-bit one four
+/// bytes on and a 64-bit one eight.
+#[test]
+fn a_block_scope_extern_array_keeps_its_element_type() {
+    let src = "unsigned get(unsigned i) { extern unsigned cnt[4]; return cnt[i]; }
+               unsigned long long wide(void) { extern unsigned long long w[2]; return w[1]; }
+               unsigned cnt[4] = {11, 22, 33, 44};
+               unsigned long long w[2] = {5, 0x100000007ULL};
+               int main(void) {
+                 return (get(2) == 33) + 2 * (get(3) == 44) + 4 * (wide() == 0x100000007ULL); }";
+    let run = run(src);
+    assert_eq!(run.r0, 7, "{}", run.asm);
+}
+
+/// `__attribute__((aligned(N)))` puts a file-scope object on an N-byte
+/// boundary, after a byte that leaves the next free one off it, whether
+/// it is initialised or zero-filled, the attribute before or after it.
+#[test]
+fn an_aligned_object_starts_on_its_boundary() {
+    let src = "char pad1 = 1;
+               float a[3] __attribute__((aligned(8)));
+               char pad2 = 2;
+               __attribute__((aligned(32))) static int b[2] = {1, 2};
+               char pad3;
+               int c[2] __attribute__((aligned(16))) = {3, 4};
+               int main(void) {
+                 unsigned pa = (unsigned)a, pb = (unsigned)b, pc = (unsigned)c;
+                 a[2] = 1.5f;
+                 return (pa % 8 == 0) + 2 * (pb % 32 == 0) + 4 * (pc % 16 == 0) + 8 * (b[1] == 2 && c[1] == 4 && pad1 + pad2 == 3 && a[2] == 1.5f); }";
+    let run = run(src);
+    assert_eq!(run.r0, 15, "{}", run.asm);
+}
+
+/// Three pointers walked by three strides passed in, two of them on one
+/// DAG: each steps by its own stride's M register, not another walk's.
+#[test]
+fn walks_by_different_strides_keep_their_own_steps() {
+    let src = "int a[64], b[64], c[64];
+               __attribute__((noinline)) int sum(const int *p, const int *q, const int *r, unsigned n,
+                                                 unsigned s1, unsigned s2, unsigned s3) {
+                 int t = 0;
+                 for (unsigned i = 0; i < n; i++) { t += *p * 3 + *q * 5 + *r * 7; p += s1; q += s2; r += s3; }
+                 return t; }
+               int main(void) {
+                 for (int i = 0; i < 64; i++) { a[i] = i; b[i] = 100 + i; c[i] = 1000 + i; }
+                 int want = 0;
+                 for (int i = 0; i < 8; i++) want += a[i] * 3 + b[2 * i] * 5 + c[3 * i] * 7;
+                 return sum(a, b, c, 8, 1, 2, 3) == want; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
+/// A store through a restrict pointer leaves the next iteration's loads
+/// through the others free to start before it: the loop is
+/// modulo-scheduled, the same loop without restrict is not, and both
+/// compute the same.
+#[test]
+fn a_restrict_store_lets_the_next_iteration_start() {
+    let src = |q: &str| {
+        format!(
+            "float x[600], w[600], y[600], z[600];
+             __attribute__((noinline)) void axpy(float *{q} y, const float *{q} x, const float *{q} w, float a, unsigned n) {{
+               for (unsigned i = 0; i < n; i++) y[i] = x[i] * a + w[i]; }}
+             int main(void) {{
+               for (int i = 0; i < 600; i++) {{ x[i] = (float)(3 * i + 1); w[i] = (float)(1000 - i); }}
+               for (int r = 0; r < 64; r++) axpy(y, x, w, (float)(3 + r % 8), 600);
+               for (int i = 0; i < 600; i++) z[i] = x[i] * 10.0F + w[i];
+               for (int i = 0; i < 600; i++) if (y[i] != z[i]) return 0;
+               return 1; }}"
+        )
+    };
+    let (plain, fast) = (run(&src("")), run(&src("restrict")));
+    assert_eq!(plain.r0, 1, "{}", plain.asm);
+    assert_eq!(fast.r0, 1, "{}", fast.asm);
+    assert!(fast.cycles * 4 < plain.cycles * 3, "restrict {} cycles, plain {}:\n{}", fast.cycles, plain.cycles, fast.asm);
+}
+
+/// Two walks of one restrict pointer, a store a word ahead of the load:
+/// what the store writes the next iteration reads, restrict or not.
+#[test]
+fn walks_of_one_restrict_pointer_keep_their_order() {
+    let src = "int x[64], y[65], z[65];
+               __attribute__((noinline)) void run(int *restrict y, const int *restrict x, unsigned n) {
+                 for (unsigned i = 0; i < n; i++) y[i + 1] = y[i] * 3 + x[i]; }
+               int main(void) {
+                 for (int i = 0; i < 64; i++) x[i] = i - 7;
+                 y[0] = z[0] = 5;
+                 run(y, x, 60);
+                 for (int i = 0; i < 60; i++) z[i + 1] = z[i] * 3 + x[i];
+                 for (int i = 0; i <= 60; i++) if (y[i] != z[i]) return 0;
+                 return 1; }";
+    let r = run(src);
+    assert_eq!(r.r0, 1, "{}", r.asm);
+}
+
+/// Seven tap pairs over restrict pointers, the taps held in registers:
+/// overlapped, the outputs need more registers than there are, and still
+/// run faster than the same loop without restrict, which is not
+/// overlapped.  The values are whole numbers, which every order of the
+/// sums gives exactly.
+#[test]
+fn seven_tap_pairs_over_restrict_pointers_overlap() {
+    let src = |q: &str| {
+        format!(
+            "float lo[400], hi[400], out[200], want[200];
+             __attribute__((noinline)) void taps(float *{q} o, const float *{q} l, const float *{q} h, const float *c, unsigned m) {{
+               const float c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3], c4 = c[4], c5 = c[5], c6 = c[6];
+               for (unsigned q = 0; q < m; q++) {{
+                 o[q] = 0.5F * l[13] + c0 * (l[12] + h[0]) + c1 * (l[10] + h[2]) + c2 * (l[8] + h[4]) + c3 * (l[6] + h[6])
+                      + c4 * (l[4] + h[8]) + c5 * (l[2] + h[10]) + c6 * (l[0] + h[12]);
+                 l += 2; h += 2; }} }}
+             int main(void) {{
+               static const float c[7] = {{3, -5, 7, 11, -13, 17, 19}};
+               for (int i = 0; i < 400; i++) {{ lo[i] = (float)(2 * (i % 37) - 30); hi[i] = (float)(50 - i % 23); }}
+               for (int r = 0; r < 32; r++) taps(out, lo, hi, c, 180);
+               for (int q = 0; q < 180; q++) {{
+                 float s = 0.5F * lo[2 * q + 13];
+                 for (int j = 0; j < 7; j++) s += c[j] * (lo[2 * q + 12 - 2 * j] + hi[2 * q + 2 * j]);
+                 want[q] = s; }}
+               for (int q = 0; q < 180; q++) if (out[q] != want[q]) return 0;
+               return 1; }}"
+        )
+    };
+    let (plain, fast) = (run(&src("")), run(&src("restrict")));
+    assert_eq!(plain.r0, 1, "{}", plain.asm);
+    assert_eq!(fast.r0, 1, "{}", fast.asm);
+    assert!(fast.cycles < plain.cycles, "restrict {} cycles, plain {}:\n{}", fast.cycles, plain.cycles, fast.asm);
+}
+
+/// An address before the start of an object in a static initializer
+/// (C99 6.5.6p8 leaves it undefined; gcc and cc21k fold it): the linker
+/// places it a word below the array, and a step forward reaches it.
+#[test]
+fn an_address_before_an_object_is_linked_below_it() {
+    let src = "static int arr[4] = {1, 2, 3, 4};
+               static int *p = arr - 1;
+               static int *q = &arr[0] - 2;
+               int main(void) { return (p + 1 == arr) + 2 * (q + 2 == arr) + 4 * (*(p + 3) == 3); }";
+    let r = run(src);
+    assert_eq!(r.r0, 7, "{}", r.asm);
+}
+
+/// An array of a variable-length typedef (`typedef int r[n]; r a[3];` is
+/// `int a[3][n]`): each row n ints apart, and the object 3 n of them.
+#[test]
+fn an_array_of_a_variable_length_type_strides_by_its_rows() {
+    let src = "int f(int n) {
+                 typedef int r[n];
+                 r a[3];
+                 for (int i = 0; i < 3; i++)
+                   for (int j = 0; j < n; j++)
+                     a[i][j] = i * 10 + j;
+                 int s = 0;
+                 for (int i = 0; i < 3; i++)
+                   s += a[i][n - 1];
+                 return s + (int)(sizeof a / sizeof(int)) + 100 * (int)(&a[1][0] - &a[0][0]);
+               }
+               int main(void) { return f(4); }";
+    let r = run(src);
+    assert_eq!(r.r0, 51 + 400, "{}", r.asm);
+}
+
+/// Two fixed levels of a typedef with a variable level and a fixed one:
+/// `typedef int r[n][2]; r a[2][3];` is `int a[2][3][n][2]`, each level
+/// stepping over the ones after it, and sizeof a row the same.
+#[test]
+fn fixed_levels_of_a_variable_length_typedef_stride_by_their_rows() {
+    let src = r"int f(int n) {
+   typedef int r[n][2];
+   r a[2][3];
+   int k = 0;
+   for (int i = 0; i < 2; i++)
+      for (int j = 0; j < 3; j++)
+         for (int x = 0; x < n; x++)
+            for (int y = 0; y < 2; y++)
+               a[i][j][x][y] = k++;
+   return a[1][2][n - 1][1] + 1000 * (int)(sizeof a[0] / sizeof(int)) + 100000 * (int)(sizeof a / sizeof(int));
+}
+int main(void) { return f(3) % 1000000; }
+";
+    let r = run(src);
+    assert_eq!(r.r0, 618_035, "{}", r.asm);
+}

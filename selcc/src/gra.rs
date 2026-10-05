@@ -336,6 +336,10 @@ fn fields(instr: &Instruction) -> Vec<(u32, Role)> {
         | Instruction::UregMemAccess { write, ureg, .. } => {
             out.push((ureg, if write { Use } else { Def }))
         }
+        Instruction::SubWordMove { write, ureg, cond, .. } => {
+            out.push((ureg, if write { Use } else { Def }));
+            cond_true = cond == target::COND_TRUE;
+        }
         Instruction::UregTransfer {
             src_ureg,
             dst_ureg,
@@ -557,9 +561,9 @@ fn map_fields(instr: &Instruction, f: &mut dyn FnMut(u32) -> u32) -> Instruction
             }
             *ureg = f(*ureg);
         }
-        Instruction::UregAbsAccess { ureg, .. } | Instruction::UregMemAccess { ureg, .. } => {
-            *ureg = f(*ureg)
-        }
+        Instruction::UregAbsAccess { ureg, .. }
+        | Instruction::UregMemAccess { ureg, .. }
+        | Instruction::SubWordMove { ureg, .. } => *ureg = f(*ureg),
         Instruction::UregTransfer {
             src_ureg,
             dst_ureg,
@@ -930,6 +934,91 @@ fn loop_depth(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<u32>
 fn successors(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<Vec<usize>> {
     let pos: Vec<(u32, usize)> = label_at.iter().map(|(&l, &i)| (l, i)).collect();
     crate::regalloc::compute_successors_pub(instrs, &pos)
+}
+
+/// A register a value lives in or an instruction writes: a vreg, or a
+/// physical register named directly.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Holder {
+    Virt(u32),
+    Phys(u8),
+}
+
+/// `SELCC_VERIFY`: check a colouring against liveness worked out here,
+/// instruction by instruction, with each delayed transfer leaving after
+/// its two delay slots -- not the block liveness `colour` built the graph
+/// from.  An instruction writing a register while another value that
+/// lives in it is still wanted is a violation; a copy's source and
+/// destination may share one.
+fn verify_colouring(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>, map: &HashMap<u32, u8>) {
+    let n = instrs.len();
+    let eff = effects(instrs);
+    let mut succ = successors(instrs, label_at);
+    for i in 0..n.saturating_sub(2) {
+        if is_delayed(&instrs[i].instr) {
+            let mut away: Vec<usize> = succ[i].iter().copied().filter(|&t| t != i + 1).collect();
+            let falls = match instrs[i].instr {
+                Instruction::Branch { call, cond, .. }
+                | Instruction::BranchCompute { call, cond, .. }
+                | Instruction::IndirectBranch { call, cond, .. } => call || cond != target::COND_TRUE,
+                Instruction::Return { cond, .. } => cond != target::COND_TRUE,
+                _ => true,
+            };
+            if falls {
+                away.push(i + 3);
+            }
+            succ[i] = vec![i + 1];
+            succ[i + 2] = away;
+        }
+    }
+    let holders = |e: &Effect, defs: bool| -> Vec<Holder> {
+        let (vs, ps) = if defs { (&e.vdefs, e.pdefs) } else { (&e.vuses, e.puses) };
+        let mut out: Vec<Holder> = vs.iter().map(|&v| Holder::Virt(v)).collect();
+        out.extend((0..16u8).filter(|p| ps & (1 << p) != 0).map(Holder::Phys));
+        out
+    };
+    let reg = |h: Holder| match h {
+        Holder::Virt(v) => map[&v],
+        Holder::Phys(p) => p,
+    };
+    let mut live_in: Vec<BTreeSet<Holder>> = vec![BTreeSet::new(); n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in (0..n).rev() {
+            let mut live: BTreeSet<Holder> = succ[i].iter().filter(|&&t| t < n).flat_map(|&t| live_in[t].iter().copied()).collect();
+            for d in holders(&eff[i], true) {
+                live.remove(&d);
+            }
+            live.extend(holders(&eff[i], false));
+            if live != live_in[i] {
+                live_in[i] = live;
+                changed = true;
+            }
+        }
+    }
+    let slot_of = |s: Slot| match s {
+        Slot::Virt(v) => Some(Holder::Virt(v)),
+        Slot::Phys(p) => Some(Holder::Phys(p)),
+        _ => None,
+    };
+    for i in 0..n {
+        let after: BTreeSet<Holder> = succ[i].iter().filter(|&&t| t < n).flat_map(|&t| live_in[t].iter().copied()).collect();
+        let copy = eff[i].copy.map(|(d, s)| (slot_of(d), slot_of(s)));
+        for d in holders(&eff[i], true) {
+            for &x in after.iter().filter(|&&x| x != d) {
+                if copy == Some((Some(d), Some(x))) || matches!((d, x), (Holder::Phys(_), Holder::Phys(_))) {
+                    continue;
+                }
+                assert!(
+                    reg(x) != reg(d),
+                    "regalloc: colours collide: {x:?} in R{} is wanted after instruction {i}, which writes it as {d:?}\n  {:?}",
+                    reg(x),
+                    instrs[i].instr
+                );
+            }
+        }
+    }
 }
 
 struct Graph {
@@ -1636,6 +1725,11 @@ pub fn try_allocate(
         }
     };
 
+    if std::env::var("SELCC_VERIFY").is_ok() {
+        let label_at: BTreeMap<u32, usize> = label_of(&index).into_iter().map(|(l, i)| (l, i.min(stream.len()))).collect();
+        verify_colouring(&stream, &label_at, &map);
+    }
+
     // Rewrite to physical registers, dropping moves that became no-ops --
     // except the last instruction of a hardware loop, which the DO names:
     // without it the loop would end on whatever came before.
@@ -1717,6 +1811,37 @@ mod tests {
             cond: 31,
             compute: ComputeOp::Alu(AluOp::Add { rn, rx, ry }),
         })
+    }
+
+    /// `SELCC_VERIFY` catches two live values given one register, and a
+    /// value written in a delay slot that the branch target reads.
+    #[test]
+    fn the_colouring_check_has_teeth() {
+        let imm = |ureg, value| plain(Instruction::LoadImm { ureg, value });
+        let instrs = vec![imm(10, 1), imm(11, 2), add(12, 10, 11)];
+        let check = |instrs: &[MachInstr], labels: &[(u32, usize)], colours: &[(u32, u8)]| {
+            let map: HashMap<u32, u8> = colours.iter().copied().collect();
+            let label_at: BTreeMap<u32, usize> = labels.iter().copied().collect();
+            std::panic::catch_unwind(|| verify_colouring(instrs, &label_at, &map)).is_ok()
+        };
+        assert!(check(&instrs, &[], &[(10, 3), (11, 4), (12, 3)]));
+        assert!(!check(&instrs, &[], &[(10, 3), (11, 3), (12, 4)]));
+
+        // JUMP (DB) to 5: v11 is written in the first slot and read at the
+        // target, so the second slot may not take its register.  Falling
+        // through redefines v11, which leaves it dead after the first slot
+        // for a jump that leaves at once.
+        let jump = plain(Instruction::Branch {
+            call: false,
+            cond: 31,
+            target: BranchTarget::PcRelative(9),
+            delayed: true,
+            la: false,
+            ci: false,
+        });
+        let instrs = vec![imm(10, 1), jump, imm(11, 2), imm(12, 3), imm(11, 7), add(13, 10, 11)];
+        assert!(check(&instrs, &[(9, 5)], &[(10, 3), (11, 4), (12, 5), (13, 3)]));
+        assert!(!check(&instrs, &[(9, 5)], &[(10, 3), (11, 4), (12, 4), (13, 3)]), "v11 is wanted at the target");
     }
 
     #[test]
@@ -1827,6 +1952,7 @@ mod tests {
                     pm: false,
                     write: true,
                     i_reg: target::FRAME_PTR,
+                    post_modify: false,
                 },
                 dreg: v,
                 offset: 0,
@@ -1869,6 +1995,7 @@ mod tests {
             pm: false,
             write: false,
             i_reg: 6,
+            post_modify: false,
         };
         assert!(out.iter().all(|m| fields(&m.instr).iter().all(|&(v, _)| v < 16)));
     }

@@ -475,6 +475,9 @@ impl TypeCtx for LowerCtx {
 /// `ir_opt::expand_circptr` computes it inline.
 pub const CIRCPTR: &str = "__builtin_circptr";
 
+/// The C library's float magnitude, which a call compiles to inline.
+pub const FABSF: &str = "fabsf";
+
 /// Builtins for the float ALU's two-operand functions, `float f(float x,
 /// float y)`: `__builtin_clipf(x, y)` is `x` limited to `±|y|`,
 /// `__builtin_copysignf(x, y)` `x` with the sign of `y`, and
@@ -1151,6 +1154,10 @@ pub struct LowerResult {
     pub saw_volatile: bool,
     /// Frame slots allocated: every frame slot the body names is below it.
     pub frame_size: u32,
+    /// The incoming values of the parameters declared `restrict`
+    /// pointers: the argument register's vreg, or the one a stack argument
+    /// is loaded into.
+    pub restrict: Vec<VReg>,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -1240,6 +1247,7 @@ pub fn lower_function_with_known(
     // Volatile parameters are always treated as reassigned to force stack
     // allocation, ensuring every access goes through memory.
     let mut reassigned = assigned_vars(&func.body);
+    let mut restrict = Vec::new();
     for (name, ty) in &func.params {
         if ty.is_volatile() {
             reassigned.insert(name.clone());
@@ -1533,6 +1541,9 @@ pub fn lower_function_with_known(
                     ctx.vreg_is_float.insert(param_vreg, true);
                 }
                 ctx.emit(IrOp::LoadStackArg(param_vreg, stack_offset));
+                if func.restrict_params.contains(name) {
+                    restrict.push(param_vreg);
+                }
                 if has_call || reassigned.contains(name) {
                     let slot_offset = ctx.alloc_stack_slot();
                     ctx.emit(IrOp::Store(param_vreg, 0, slot_offset as i32));
@@ -1548,6 +1559,9 @@ pub fn lower_function_with_known(
             // Scalar param in a register slot: vreg `slot_idx` is the
             // pre-allocated, ABI-pinned incoming-argument vreg.
             let arg_vreg = slot_idx as VReg;
+            if func.restrict_params.contains(name) {
+                restrict.push(arg_vreg);
+            }
             if is_float_param {
                 ctx.vreg_is_float.insert(arg_vreg, true);
             }
@@ -1724,6 +1738,7 @@ pub fn lower_function_with_known(
         frame_objects: ctx.frame_objects,
         saw_volatile: ctx.saw_volatile,
         frame_size: ctx.frame_size,
+        restrict,
     })
 }
 
@@ -2305,7 +2320,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     ty: ty.clone(),
                     init: init.clone(),
                 });
-            } else if vla_dim.is_some() || typedef_vla_count(ctx, ty).is_some() {
+            } else if vla_dim.is_some() || typedef_vla_count(ctx, ty).is_some() || array_of_vla_typedef(ctx, ty) {
                 // VLA: runtime stack allocation.
                 // The parser folds every run-time dimension into one
                 // product, so a second dynamic dimension's length is not
@@ -2320,9 +2335,18 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Either the declarator carried the bound (`int a[n]`) or
                 // the typedef did (`typedef int row_t[n]; row_t a;`), in which
                 // case it was captured where the typedef was.
-                let count_vreg = match vla_dim {
-                    Some(v) => lower_expr(ctx, &v.total)?,
-                    None => typedef_vla_count(ctx, ty).expect("checked above"),
+                // Or an array of fixed sizes of such a typedef (`row_t
+                // rows[2]`): each level its own vreg, the fixed ones then
+                // the typedef's, and the count their product.
+                let of_typedef = if vla_dim.is_none() && typedef_vla_count(ctx, ty).is_none() {
+                    array_of_vla_typedef_levels(ctx, ty)
+                } else {
+                    None
+                };
+                let count_vreg = match (vla_dim, &of_typedef) {
+                    (Some(v), _) => lower_expr(ctx, &v.total)?,
+                    (None, Some(levels)) => vla_levels_product(ctx, levels).expect("a level at least"),
+                    (None, None) => typedef_vla_count(ctx, ty).expect("checked above"),
                 };
                 // With a second run-time dimension the object's element
                 // count is not the stride of a row: `a[i]` steps over
@@ -2335,7 +2359,9 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // subscript's depth stay in step even where a fixed
                 // dimension sits beside a variable one.
                 let mut dim_vregs: Vec<VReg> = Vec::new();
-                if let Some(v) = vla_dim {
+                if let Some(levels) = of_typedef {
+                    dim_vregs = levels;
+                } else if let Some(v) = vla_dim {
                     if let Some(levels) = vla_level_vregs(ctx, ty, &v.dims)? {
                         dim_vregs = levels;
                     }
@@ -4548,6 +4574,60 @@ fn vla_levels_product(ctx: &mut LowerCtx, levels: &[VReg]) -> Option<VReg> {
     Some(acc)
 }
 
+/// Whether `ty` is an array, of fixed sizes, of a VLA typedef: `typedef
+/// int row_t[n]; row_t rows[2];` is `int rows[2][n]`.
+fn array_of_vla_typedef(ctx: &LowerCtx, ty: &Type) -> bool {
+    let mut cur = ty;
+    let mut outer = false;
+    loop {
+        match cur.unqualified() {
+            Type::Array(inner, Some(_)) => {
+                outer = true;
+                cur = inner;
+            }
+            t @ Type::Typedef(_) => return outer && typedef_vla_count(ctx, t).is_some(),
+            _ => return false,
+        }
+    }
+}
+
+/// The levels of such an array, a vreg each: its own fixed sizes, then
+/// the typedef's levels -- those captured with it, or its run-time count
+/// and the fixed sizes below that.
+fn array_of_vla_typedef_levels(ctx: &mut LowerCtx, ty: &Type) -> Option<Vec<VReg>> {
+    let mut fixed = Vec::new();
+    let mut cur = ty.clone();
+    while let Type::Array(inner, Some(n)) = cur.unqualified().clone() {
+        fixed.push(n);
+        cur = *inner;
+    }
+    let inner = match typedef_vla_dims(ctx, &cur) {
+        Some(levels) => levels,
+        None => {
+            let mut levels = vec![typedef_vla_count(ctx, &cur)?];
+            let mut below = match resolve_type(&cur, ctx).unqualified() {
+                Type::Array(elem, None) => (**elem).clone(),
+                _ => return None,
+            };
+            while let Type::Array(elem, Some(n)) = resolve_type(&below, ctx).unqualified().clone() {
+                let v = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadImm(v, n as i64));
+                levels.push(v);
+                below = *elem;
+            }
+            levels
+        }
+    };
+    let mut levels = Vec::new();
+    for n in fixed {
+        let v = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(v, n as i64));
+        levels.push(v);
+    }
+    levels.extend(inner);
+    Some(levels)
+}
+
 /// The element count captured for a VLA typedef, when `ty` names one.
 fn typedef_vla_count(ctx: &LowerCtx, ty: &Type) -> Option<VReg> {
     match ty {
@@ -5665,6 +5745,18 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 } else {
                     ctx.emit(IrOp::Falu2(f, dst, vs[0], vs[1]));
                 }
+                return Ok(dst);
+            }
+            // fabsf is the float with its sign bit cleared, NaN and -0
+            // included, as C has it: one AND, not a call.
+            // SELCC_NO=inline_fabs: libsel's, called.
+            if name == FABSF && args.len() == 1 && !crate::switches::off("inline_fabs") {
+                let v = lower_expr(ctx, &args[0])?;
+                let v = coerce_vreg_for(ctx, v, &args[0], &Type::Float);
+                let mask = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadImm(mask, 0x7FFF_FFFF));
+                let dst = ctx.alloc_vreg_float();
+                ctx.emit(IrOp::BitAnd(dst, v, mask));
                 return Ok(dst);
             }
             if name == CIRCPTR {
@@ -14018,6 +14110,24 @@ mod tests {
             "equivalent scalar array lvalue comparisons should fold before IR compare: {ops:?}"
         );
         assert!(ops.iter().any(|op| matches!(op, IrOp::LoadImm(_, 0x55))));
+    }
+
+    /// fabsf compiles to an AND that clears the sign bit, not a call.
+    #[test]
+    fn fabsf_is_a_sign_mask() {
+        let src = "float fabsf(float x); float f(float x) { return fabsf(x); }";
+        let unit = parse::parse(src).unwrap();
+        let ops = lower_function(
+            &unit.functions[0],
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops;
+        assert!(!ops.iter().any(|op| matches!(op, IrOp::Call(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::LoadImm(_, 0x7FFF_FFFF))) && ops.iter().any(|op| matches!(op, IrOp::BitAnd(..))), "{ops:?}");
     }
 
     #[test]

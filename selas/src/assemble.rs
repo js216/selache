@@ -20,6 +20,9 @@ struct SectionData {
     /// Parcel count for VISA mode (each parcel = 1 address unit).
     /// In ISA mode this is not used; word_offset() uses byte length.
     parcel_count: u32,
+    /// The largest `.ALIGN` in it, in bytes: the section starts on it, so
+    /// the padding `.ALIGN` puts in places what follows on it too.
+    align_bytes: u32,
 }
 
 impl SectionData {
@@ -30,6 +33,7 @@ impl SectionData {
             is_pm,
             is_visa: is_visa && is_pm,
             parcel_count: 0,
+            align_bytes: 0,
         }
     }
 
@@ -126,6 +130,10 @@ enum VarInit {
 
 /// Parse a `.VAR` body string like `_name = 0x12345678`, `_name = sym`,
 /// or just `_name`. Returns `(name, optional_init_value)`.
+/// The local symbol a linker-time expression's operators and its final
+/// store name, as easm21k has it.
+const OPERATOR: &str = ".__operator";
+
 fn parse_var_body(raw: &str) -> (String, Option<VarInit>) {
     let s = raw.trim().trim_end_matches(';').trim();
 
@@ -365,9 +373,10 @@ fn resolve_labels(
             la,
             ci,
         },
-        Instruction::DoLoop { counter, end_pc: 0 } => Instruction::DoLoop {
+        // Bit 23, `(F)`, stays: the offset fills the address below it.
+        Instruction::DoLoop { counter, end_pc } if end_pc & !(1 << 23) == 0 => Instruction::DoLoop {
             counter,
-            end_pc: offset as u32,
+            end_pc: (offset as u32 & 0x7F_FFFF) | end_pc,
         },
         Instruction::DoUntil { addr: 0, term } => Instruction::DoUntil {
             addr: offset as u32,
@@ -755,6 +764,31 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                                 addend: 0,
                             });
                         }
+                        // The pushes added together and the sum stored in
+                        // the instruction's field, as easm21k writes the
+                        // group: without the operators and the store the
+                        // vendor linker finds its expression stack
+                        // corrupted.  seld takes the `.__operator`
+                        // entries as no-ops.
+                        for _ in &pi.extra_label_refs {
+                            relocs.push(PendingReloc {
+                                section_idx: pi.section_idx,
+                                byte_offset: r_offset,
+                                symbol: OPERATOR.to_string(),
+                                rela_type: selelf::elf::R_SHARC_PM_EXPR_ADD as u8,
+                                addend: 0,
+                            });
+                        }
+                        relocs.push(PendingReloc {
+                            section_idx: pi.section_idx,
+                            byte_offset: r_offset,
+                            symbol: OPERATOR.to_string(),
+                            rela_type: reloc_type_for(&pi.instr),
+                            addend: 0,
+                        });
+                        if !local_refs.iter().any(|(n, _, _)| n == OPERATOR) {
+                            local_refs.push((OPERATOR.to_string(), pi.section_idx, pi.word_offset));
+                        }
                     }
                 }
             }
@@ -945,14 +979,16 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
                     // runtime address of `target` into the data word.
                     // This is the path that handles file-scope arrays
                     // of function pointers and `void *p = &g;`-shaped
-                    // pointer globals.
+                    // pointer globals.  `sym + N` and `sym - N` carry
+                    // N in the relocation's addend, as `.SET` does.
+                    let (symbol, addend) = parse_sym_plus_offset(&target);
                     sec.code.extend_from_slice(&0u32.to_le_bytes());
                     state.var_relocs.push(PendingReloc {
                         section_idx: idx,
                         byte_offset: byte_off,
-                        symbol: target,
+                        symbol,
                         rela_type: selelf::elf::R_SHARC_ADDR32 as u8,
-                        addend: 0,
+                        addend: addend as i32,
                     });
                 }
                 None => {}
@@ -974,6 +1010,9 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
                 let unit = if sec.is_pm { 6 } else { 4 };
                 let current_words = sec.code.len() / unit;
                 let b = *boundary as usize;
+                if !sec.is_pm {
+                    sec.align_bytes = sec.align_bytes.max((b * unit) as u32);
+                }
                 if b > 0 {
                     let remainder = current_words % b;
                     if remainder != 0 {
@@ -1125,7 +1164,9 @@ fn emit_elf_bytes(
         } else if sec_data.is_pm {
             writer.add_text_section(name, &sec_data.code)
         } else {
-            writer.add_data_section(name, &sec_data.code)
+            let idx = writer.add_data_section(name, &sec_data.code);
+            writer.align_at_least(idx, sec_data.align_bytes);
+            idx
         };
         elf_indices.push(idx);
     }
@@ -1287,13 +1328,8 @@ fn emit_elf_bytes(
 
     // Emit `.adi.attributes` with the processor identity and per-section
     // encoding metadata. Without this section the linker rejects the file.
-    let first_pm = pm_section_funcs.first().map(|(i, _, v, _)| (*i as u8, *v));
-    writer.add_section(
-        ".adi.attributes",
-        selelf::elf::SHT_SHARC_ATTR,
-        0,
-        &build_adi_attributes(first_pm),
-    );
+    let pm: Vec<(u8, bool)> = pm_section_funcs.iter().map(|(i, _, v, _)| (*i as u8, *v)).collect();
+    writer.add_section(".adi.attributes", selelf::elf::SHT_SHARC_ATTR, 0, &build_adi_attributes(&pm));
 
     writer.finish()
 }
@@ -1302,10 +1338,13 @@ fn emit_elf_bytes(
 ///
 /// An ARM-style build-attributes envelope carrying file-level tags
 /// (processor name, short-word mode, char size, silicon revision, tool
-/// version) and an optional per-section subsection that names the first
-/// PM section. SHARC+ code, whether VISA or fixed-width, uses Tag_Encoding
-/// value 0x03.
-fn build_adi_attributes(first_pm: Option<(u8, bool)>) -> Vec<u8> {
+/// version) and a per-section subsection for each PM section giving its
+/// Tag_Encoding: 0x02 for 48-bit (NW) code, 0x03 for VISA, as easm21k
+/// writes them.  With only the first section tagged, and that one 0x03
+/// whatever it was, the vendor linker dropped the whole object without a
+/// word: a startup object put no interrupt table and no `start` in the
+/// image.
+fn build_adi_attributes(pm: &[(u8, bool)]) -> Vec<u8> {
     let proc_name = b"ADSP-21569\0";
 
     let mut file_attrs = Vec::new();
@@ -1322,11 +1361,11 @@ fn build_adi_attributes(first_pm: Option<(u8, bool)>) -> Vec<u8> {
     file_block.extend_from_slice(&file_block_size.to_le_bytes());
     file_block.extend_from_slice(&file_attrs);
 
-    if let Some((idx, _is_visa)) = first_pm {
+    for &(idx, visa) in pm {
         let sec_content = vec![
             idx, 0x00, // end of section index list
             0x12, // Tag_Encoding
-            0x03,
+            if visa { 0x03 } else { 0x02 },
         ];
 
         let sec_block_size = 1 + 4 + sec_content.len() as u32;
@@ -1697,6 +1736,27 @@ mod tests {
         );
     }
 
+    /// `.VAR p = sym - N` (and `+ N`) is a relocation against the symbol
+    /// with N in its addend, not one against a symbol named `sym - N`,
+    /// which nothing defines: selcc writes an address before an object
+    /// so, as easm21k takes it.
+    #[test]
+    fn test_var_symbol_offset_is_an_addend() {
+        for (src, want) in [("arr. - 4", -4), ("arr. + 8", 8)] {
+            let data = assemble_str(&format!(
+                ".EXTERN arr.;\n.SECTION/DOUBLE32 seg_dmda;\n.VAR p. = {src};\n.ENDSEG;\n"
+            ));
+            let hdr = selelf::elf::parse_header(&data).unwrap();
+            let rela = find_section_by_name(&data, &hdr, ".rela.seg_dmda").expect(".rela.seg_dmda section not found");
+            assert_eq!(rela.sh_size, 12, "{src}: expected exactly one relocation");
+            let off = rela.sh_offset as usize;
+            let r_info = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+            let r_addend = i32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
+            assert_eq!(r_addend, want, "{src}");
+            assert_eq!(symbol_name(&data, &hdr, (r_info >> 8) as usize), "arr.", "{src}");
+        }
+    }
+
     /// `.ADDR32 base + n, target` puts a 32-bit address at a byte that
     /// no `.VAR` word owns.  A `#pragma pack(1)` struct of `char c; int
     /// *p;` puts the pointer at byte 1, straddling two words, which is
@@ -1953,12 +2013,13 @@ mod tests {
         let hdr = selelf::elf::parse_header(&data).unwrap();
         let shdr =
             find_section_by_name(&data, &hdr, "seg_pmco").expect("seg_pmco section not found");
-        // DO + 3 body instructions + RTS = 5 slots, all full-width
-        // 48-bit (6 bytes each) = 30 bytes of code.
+        // DO + 3 body instructions, all full-width 48-bit (6 bytes
+        // each), and the RTS past the loop in its 16-bit form = 26
+        // bytes of code.
         assert_eq!(
-            shdr.sh_size, 30,
-            "expected every instruction (DO + body + RTS) to be \
-             48-bit; got section size {} instead of 30",
+            shdr.sh_size, 26,
+            "expected every instruction of the loop (DO + body) to be \
+             48-bit; got section size {} instead of 26",
             shdr.sh_size
         );
     }
@@ -2014,13 +2075,13 @@ mod tests {
         let data = assemble_source(src, true).expect("assemble");
         let hdr = selelf::elf::parse_header(&data).unwrap();
 
-        // seg_pmco: one LoadImm (48-bit, 6 bytes) + RTS (48-bit, 6 bytes).
+        // seg_pmco: one LoadImm (48-bit, 6 bytes) + RTS (16-bit Type 11c).
         let seg =
             find_section_by_name(&data, &hdr, "seg_pmco").expect("seg_pmco section not found");
         assert_eq!(
-            seg.sh_size, 12,
+            seg.sh_size, 8,
             "LoadImm of an extern must not compress; \
-             expected 12 bytes of code, got {}",
+             expected 8 bytes of code, got {}",
             seg.sh_size,
         );
         // Bytes 0..6 are the LoadImm with a 0x0 immediate placeholder.
@@ -2117,7 +2178,8 @@ mod tests {
 
         let seg =
             find_section_by_name(&data, &hdr, "seg_pmco").expect("seg_pmco section not found");
-        assert_eq!(seg.sh_size, 12);
+        // The CALL in 48 bits, the RTS in 16.
+        assert_eq!(seg.sh_size, 8);
 
         let rela = find_section_by_name(&data, &hdr, ".rela.seg_pmco")
             .expect(".rela.seg_pmco section not found");

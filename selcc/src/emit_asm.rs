@@ -75,6 +75,59 @@ impl<'a> crate::types::TypeCtx for UnitTypeCtx<'a> {
     }
 }
 
+/// Every function's body lowered as written, before a pass inlines or
+/// folds it into another, for its names alone: a global named in a
+/// function above its declaration, or a function called above its
+/// declaration or definition, is an error (C99 6.2.1p7, 6.5.1p2,
+/// 6.5.2.2p1), where a body moved into a function further down would read
+/// its names in that function's scope.  Any other error is left to the
+/// lowering proper.
+pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
+    let global_types: HashMap<String, crate::types::Type> = unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect();
+    let mut first_decl: HashMap<&str, usize> = HashMap::new();
+    for (i, g) in unit.globals.iter().enumerate() {
+        first_decl.entry(g.name.as_str()).or_insert(i);
+    }
+    let function_return_types: HashMap<String, crate::types::Type> =
+        unit.functions.iter().map(|f| (f.name.clone(), f.return_type.clone())).collect();
+    let mut function_param_types: HashMap<String, Vec<crate::types::Type>> = unit.declared_param_types.clone();
+    function_param_types.extend(unit.functions.iter().map(|f| (f.name.clone(), f.params.iter().map(|(_, t)| t.clone()).collect())));
+    for (i, func) in unit.functions.iter().enumerate() {
+        let seen = func.globals_before;
+        let in_scope: HashMap<String, crate::types::Type> = global_types
+            .iter()
+            .filter(|(n, _)| first_decl.get(n.as_str()).is_none_or(|&k| k < seen) || func.block_externs.contains(n))
+            .map(|(n, t)| (n.clone(), t.clone()))
+            .collect();
+        // The functions defined above it and itself, and those declared
+        // above it or in its body.
+        let known: HashSet<String> = unit.functions[..=i]
+            .iter()
+            .map(|f| f.name.clone())
+            .chain(unit.globals[..seen.min(unit.globals.len())].iter().filter(|g| g.is_extern).map(|g| g.name.clone()))
+            .chain(func.block_externs.iter().cloned())
+            .collect();
+        let lower_unit = lower::LowerUnitCtx {
+            known_functions: &known,
+            declared_functions: &unit.declared_functions,
+            function_return_types: &function_return_types,
+            function_param_types: &function_param_types,
+            struct_packs: &unit.struct_packs,
+            asm_specs: &unit.asm_specs,
+        };
+        if let Err(e) = lower::lower_function_with_known(func, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
+            let msg = match e {
+                Error::Compile { msg } => msg,
+                other => other.to_string(),
+            };
+            if msg.contains("undeclared") || msg.contains("implicit declaration of function") {
+                return Err(Error::Compile { msg: format!("{}: {msg}", func.name) });
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> {
     emit_module_sections(unit, _char_size, &std::collections::HashMap::new())
 }
@@ -240,7 +293,10 @@ pub fn emit_module_sections(
         let seen = func.globals_before;
         let in_scope: HashMap<String, crate::types::Type> = lowered_types
             .iter()
-            .filter(|(n, _)| first_decl.get(n.as_str()).is_none_or(|&k| k < seen))
+            .filter(|(n, _)| {
+                first_decl.get(n.as_str()).is_none_or(|&k| k < seen)
+                    || func.block_externs.contains(n)
+            })
             .map(|(n, t)| (n.clone(), t.clone()))
             .collect();
         match lower::lower_function_with_known(
@@ -932,6 +988,7 @@ pub fn emit_module_sections(
             if !e.is_static {
                 let _ = writeln!(out, ".GLOBAL {sym};");
             }
+            emit_align(&mut out, unit.aligned.get(&e.name));
             emit_var_bytes(&mut out, &sym, &e.values, &e.interior, &e.subword_syms);
         }
         out.push_str(".ENDSEG;\n\n");
@@ -1017,6 +1074,7 @@ pub fn emit_module_sections(
             if !is_static {
                 let _ = writeln!(out, ".GLOBAL {sym};");
             }
+            emit_align(&mut out, unit.aligned.get(name));
             let words = data_words(*sz);
             let mut zero = vec![InitWord::Num(0); words];
             // A pointer into a zero-filled global needs its interior
@@ -1435,6 +1493,10 @@ fn with_abi_suffix(name: &str) -> String {
 enum InitWord {
     Num(u32),
     Sym(String),
+    /// The address so many bytes before a symbol's, as `arr - 1` is: an
+    /// interior label cannot say a place outside its object, and
+    /// `.VAR p = arr - 4;` is taken by both assemblers.
+    SymMinus(String, u32),
 }
 
 /// Strip Array layers off `ty` until reaching the leaf scalar type, or
@@ -1631,6 +1693,14 @@ fn pack_narrow_entries(
     buf.into_iter().map(InitWord::Num).collect()
 }
 
+/// `.ALIGN` to the words of `aligned` bytes (`__attribute__((aligned(N)))`),
+/// past the word every object starts on.
+fn emit_align(out: &mut String, aligned: Option<&u32>) {
+    if let Some(&bytes) = aligned.filter(|&&b| b > 4) {
+        let _ = writeln!(out, ".ALIGN {};", bytes.div_ceil(4));
+    }
+}
+
 /// Emit a `.VAR name = v0, v1, ...;` initializer line. Using `.VAR`
 /// keeps each logical word at 4 bytes regardless of char-size, which
 /// matches what the previous byte-level emitter produced.
@@ -1677,6 +1747,7 @@ fn emit_var_bytes(
         let v = match val {
             InitWord::Num(n) => format!("0x{n:08X}"),
             InitWord::Sym(name) => with_abi_suffix(name),
+            InitWord::SymMinus(name, bytes) => format!("{} - {bytes}", with_abi_suffix(name)),
         };
         // Determine the slot owner so we can alias the sub-word labels
         // against it. For word 0 the owner is the entry's primary
@@ -2208,7 +2279,7 @@ fn merge_init_byte(v: &mut Vec<InitWord>, field: &str, byte_off: u32, byte: u32)
     }
     v[word_idx] = match &v[word_idx] {
         InitWord::Num(prev) => InitWord::Num((prev & !mask) | ((byte & 0xFF) << shift)),
-        InitWord::Sym(_) => {
+        InitWord::Sym(_) | InitWord::SymMinus(..) => {
             return Err(Error::Compile {
                 msg: format!("field {field} initializer collides with a symbolic word initializer"),
             });
@@ -2280,6 +2351,9 @@ fn place_subword_sym(
             ictx.subword_syms.push((byte_off, name));
             Ok(())
         }
+        InitWord::SymMinus(..) => Err(Error::NotImplemented(format!(
+            "field {field}: an address before its object at a sub-word offset"
+        ))),
         InitWord::Num(n) => place_const_int_bytes(v, field, byte_off, 4, u64::from(*n)),
     }
 }
@@ -2643,6 +2717,9 @@ fn flatten_const_aggregate_bytes(
                             ictx.subword_syms.push((byte_off, name));
                             Ok(())
                         }
+                        InitWord::SymMinus(..) => Err(Error::NotImplemented(format!(
+                            "field {field}: an address before its object at a sub-word offset"
+                        ))),
                         InitWord::Num(n) => {
                             place_const_int_bytes(v, field, byte_off, 4, u64::from(n))
                         }
@@ -3140,7 +3217,7 @@ fn build_init_words(
                                 InitWord::Num(prev) => {
                                     InitWord::Num((prev & !field_mask) | packed_val)
                                 }
-                                InitWord::Sym(_) => {
+                                InitWord::Sym(_) | InitWord::SymMinus(..) => {
                                     return Err(Error::Compile {
                                         msg: format!(
                                             "field {field} bitfield initializer collides with a \
@@ -3273,7 +3350,7 @@ fn build_init_words(
                                     InitWord::Num(prev) => {
                                         InitWord::Num((prev & !field_mask) | packed_val)
                                     }
-                                    InitWord::Sym(_) => {
+                                    InitWord::Sym(_) | InitWord::SymMinus(..) => {
                                         return Err(Error::Compile {
                                             msg: format!(
                                                 "field {fname} bitfield initializer collides with \
@@ -3880,7 +3957,7 @@ fn const_address_plus_offset(
     expr: &Expr,
     tctx: &dyn crate::types::TypeCtx,
     globals: &HashMap<String, crate::types::Type>,
-) -> Option<(String, u32)> {
+) -> Option<(String, i64)> {
     let (op, lhs, rhs) = match expr {
         Expr::Binary { op, lhs, rhs } if matches!(op, BinaryOp::Add | BinaryOp::Sub) => {
             (*op, lhs.as_ref(), rhs.as_ref())
@@ -3926,10 +4003,9 @@ fn const_address_plus_offset(
     let stride = i64::from(crate::types::size_bytes_ctx(&pointee, tctx).max(1));
     let signed = if op == BinaryOp::Sub { -disp } else { disp };
     let off = i64::from(byte_off).checked_add(signed.checked_mul(stride)?)?;
-    if off < 0 {
-        return None;
-    }
-    Some((root, u32::try_from(off).ok()?))
+    // Before the object (C99 6.5.6p8 leaves it undefined, but gcc and
+    // cc21k both fold it) or within it, each as a 32-bit displacement.
+    (off > -(1 << 31) && off < (1 << 32)).then_some((root, off))
 }
 
 /// A pointer difference between two addresses in the same object.
@@ -4212,6 +4288,10 @@ fn eval_init_word(
         {
             let (root, byte_off) = const_address_plus_offset(expr, tctx, ictx.global_types)
                 .expect("guarded by the match arm above");
+            if byte_off < 0 {
+                return Ok(InitWord::SymMinus(root, byte_off.unsigned_abs() as u32));
+            }
+            let byte_off = byte_off as u32;
             let word_offset = (byte_off / 4) as usize;
             let byte_in_word = byte_off % 4;
             let label = if byte_in_word == 0 {
@@ -4681,7 +4761,8 @@ fn emit_instr_line(mi: &MachInstr) -> std::result::Result<String, encode::Encode
     // An `asm` jump or loop names a label of its statement's own.
     if let Some(target) = mi.asm_target() {
         let instr = match mi.instr {
-            Instruction::DoLoop { counter, .. } => Instruction::DoLoop { counter, end_pc: 0 },
+            // The address goes; an F1-active loop's bit 23, `(F)`, stays.
+            Instruction::DoLoop { counter, end_pc } => Instruction::DoLoop { counter, end_pc: end_pc & (1 << 23) },
             Instruction::DoUntil { term, .. } => Instruction::DoUntil { addr: 0, term },
             other => other,
         };
@@ -4796,7 +4877,8 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 28] = [
+const IR_PASS_NAMES: [&str; 29] = [
+    "branch_arith",
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
     "constant_fold",
@@ -5087,6 +5169,8 @@ fn emit_function_with(
     };
     let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
     let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    // SELCC_NO=branch_arith: a branch around one add, subtract or copy.
+    let ir = if run("branch_arith") && graph && !off("branch_arith") { crate::loops::branch_arith(&ir) } else { ir };
     // Loads every path already made, reused before the loop passes see
     // them; values wait until after them (below), where a copy does not
     // stand in a pattern a loop pass looks for.  SELCC_NO=avail_loads.
@@ -5116,7 +5200,7 @@ fn emit_function_with(
     // SELCC_NO=schedule_loops: bodies keep their order.
     let ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.
-    let ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir) } else { ir };
+    let ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
     // What the walks and schedules set up inside an outer loop, set up
     // before it.  SELCC_NO=dag_setup: DAG set-up stays in the loop.
     let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
@@ -5297,6 +5381,12 @@ fn emit_function_with(
         optimized
     } else {
         reuse_scratch_index(&optimized, &mut label_map)
+    };
+    // SELCC_NO=early_index: I4 set right before the access through it.
+    let optimized = if crate::switches::off("early_index") {
+        optimized
+    } else {
+        early_scratch_index(&optimized, &label_map)
     };
     // SELCC_NO=fuse: nothing merged; multifunction is gated in `pack`.
     let optimized = if crate::switches::off("fuse") {
@@ -5860,6 +5950,7 @@ fn build_prologue(
                     pm: false,
                     write: true,
                     i_reg: target::FRAME_PTR,
+                    post_modify: false,
                 },
                 dreg,
                 offset: slot_offset,
@@ -5937,6 +6028,7 @@ fn build_epilogue(
                     pm: false,
                     write: false,
                     i_reg: target::FRAME_PTR,
+                    post_modify: false,
                 },
                 dreg: reg,
                 offset: slot_offset,
@@ -5972,6 +6064,7 @@ fn is_stack_post_push(instr: &Instruction) -> bool {
             i_reg,
             m_reg: 7,
             post_modify: true,
+            lw: false,
             ..
         } if *i_reg == target::STACK_PTR
     )
@@ -6167,6 +6260,7 @@ fn adjust_frame_offsets(
                         cond,
                         compute,
                         post_modify,
+                        lw,
                     },
                 reloc,
             }),
@@ -6238,6 +6332,7 @@ fn adjust_frame_offsets(
                             cond: *cond,
                             compute: *compute,
                             post_modify: *post_modify,
+                            lw: *lw,
                         },
                         reloc: reloc.clone(),
                     });
@@ -6668,6 +6763,7 @@ fn frame_store(instr: &Instruction) -> Option<(u32, i8)> {
                     pm: false,
                     write: true,
                     i_reg,
+                    post_modify: false,
                 },
             dreg,
             offset,
@@ -6688,6 +6784,7 @@ fn frame_load(instr: &Instruction) -> Option<(u32, i8)> {
                     pm: false,
                     write: false,
                     i_reg,
+                    post_modify: false,
                 },
             dreg,
             offset,
@@ -7090,6 +7187,7 @@ fn try_fuse_multifunction(a: &Instruction, b: &Instruction) -> Option<Instructio
             m_reg,
             cond,
             post_modify,
+            lw,
             ..
         } => Instruction::UregDagMove {
             pm,
@@ -7100,6 +7198,7 @@ fn try_fuse_multifunction(a: &Instruction, b: &Instruction) -> Option<Instructio
             cond,
             compute: Some(compute),
             post_modify,
+            lw,
         },
         Instruction::ComputeLoadStore {
             access,
@@ -7215,7 +7314,7 @@ fn reuse_scratch_index(instrs: &[MachInstr], label_map: &mut HashMap<Label, usiz
             Instruction::URegMove { dest, .. } => data(dest),
             _ => false,
         };
-        if !keeps_i4 || held.is_some_and(|r| dest_regs(&mi.instr).contains(&r)) {
+        if !keeps_i4 || sets_ureg(&mi.instr, i4) || held.is_some_and(|r| dest_regs(&mi.instr).contains(&r)) {
             held = None;
         }
         out.push(mi.clone());
@@ -7224,6 +7323,211 @@ fn reuse_scratch_index(instrs: &[MachInstr], label_map: &mut HashMap<Label, usiz
         *pos -= removed.iter().filter(|&&r| r < *pos).count();
     }
     out
+}
+
+/// `I4 = Rn` moved up to four instructions earlier: a DAG register written
+/// from a register stalls an access through it in the next instruction
+/// four cycles, one fewer per instruction between (selsim's
+/// DAG_WRITE_STALL, measured on the board).  It moves only past what
+/// leaves the index register, its B register and Rn alone, never past a
+/// label or into or out of a delay slot, so every path still sets it from
+/// the same Rn before the access.  Where the access before is through I4
+/// too, the later one goes through I12, the other scratch index register,
+/// read over PM with M13-M15 (0, 1, -1) for M5-M7, so its set-up can move
+/// above the first.  Every block sets the scratch register before using
+/// it (`reuse_scratch_index` forgets it at each label and at anything
+/// outside its list), so what one window sets nothing after it reads.
+fn early_scratch_index(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Vec<MachInstr> {
+    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let mut out = instrs.to_vec();
+    let delayed = |out: &[MachInstr], k: usize| {
+        matches!(
+            out[k].instr,
+            Instruction::Branch { delayed: true, .. }
+                | Instruction::CJump { delayed: true, .. }
+                | Instruction::Return { delayed: true, .. }
+                | Instruction::IndirectBranch { delayed: true, .. }
+        )
+    };
+    for j in 0..out.len() {
+        let (pm, src) = match scratch_write(&out[j]) {
+            Some(w) => w,
+            None => continue,
+        };
+        let mut pm = pm;
+        let mut at = j;
+        while at > 0
+            && j - at < 4
+            && !targets.contains(&at)
+            && !targets.contains(&(at - 1))
+            && !(at >= 2 && delayed(&out, at - 2))
+            && !(at >= 3 && delayed(&out, at - 3))
+        {
+            if passes_scratch(&out[at - 1], pm, src) {
+                out.swap(at - 1, at);
+                at -= 1;
+                continue;
+            }
+            if pm || !scratch_access(&out[at - 1].instr, false) {
+                break;
+            }
+            let Some(window) = scratch_window(&out, at, &targets) else { break };
+            for k in window {
+                out[k].instr = to_pm_scratch(&out[k].instr);
+            }
+            out[at].instr = Instruction::URegMove {
+                dest: target::ureg_i(8 + target::SCRATCH_I),
+                src,
+            };
+            pm = true;
+        }
+    }
+    out
+}
+
+/// `I4 = Rn` (DM side) or `I12 = Rn` (PM side): the side and Rn.
+pub(crate) fn scratch_write(mi: &MachInstr) -> Option<(bool, u32)> {
+    match mi.instr {
+        Instruction::URegMove { dest, src } if src < 0x10 && !mi.is_asm() && mi.reloc.is_none() => {
+            if dest == target::ureg_i(target::SCRATCH_I) {
+                Some((false, src))
+            } else if dest == target::ureg_i(8 + target::SCRATCH_I) {
+                Some((true, src))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `instr` writes universal register `u` outright: a move, an
+/// immediate or a load into it, not a post-modify.
+fn sets_ureg(instr: &Instruction, u: u32) -> bool {
+    match *instr {
+        Instruction::LoadImm { ureg, .. } => ureg == u,
+        Instruction::URegMove { dest, .. } | Instruction::UregTransfer { dst_ureg: dest, .. } => dest == u,
+        Instruction::UregMemAccess { write, ureg, .. }
+        | Instruction::UregDagMove { write, ureg, .. }
+        | Instruction::UregAbsAccess { write, ureg, .. } => !write && ureg == u,
+        _ => false,
+    }
+}
+
+/// Whether `instr` addresses memory through the scratch index register of
+/// the PM side (`pm`) or the DM side.
+pub(crate) fn scratch_access(instr: &Instruction, pm: bool) -> bool {
+    let s = target::SCRATCH_I;
+    match *instr {
+        Instruction::UregDagMove { pm: p, i_reg, .. } | Instruction::UregMemAccess { pm: p, i_reg, .. } => p == pm && i_reg == s,
+        Instruction::ComputeLoadStore { access, .. } => access.pm == pm && access.i_reg == s,
+        Instruction::DualMove { dm, pm: p, .. } => (if pm { p.i_reg } else { dm.i_reg }) == s,
+        Instruction::ImmStore { pm: p, i_reg, .. } => p == pm && i_reg == s,
+        Instruction::ImmShiftMem { i_reg, .. } => !pm && i_reg == s,
+        _ => false,
+    }
+}
+
+/// Whether the scratch register's set-up, `I = src`, may move above `x`.
+fn passes_scratch(x: &MachInstr, pm: bool, src: u32) -> bool {
+    let n = target::SCRATCH_I as u32 + if pm { 8 } else { 0 };
+    let named = |u: u32| u == 0x10 | n || u == 0x40 | n;
+    let data = |r: u32| r < 0x10 || (0x50..0x60).contains(&r);
+    if x.is_asm() || x.reloc.is_some() || dest_regs(&x.instr).contains(&src) || scratch_access(&x.instr, pm) {
+        return false;
+    }
+    match x.instr {
+        Instruction::Compute { .. } | Instruction::ComputeLoadStore { .. } | Instruction::DualMove { .. } => true,
+        Instruction::UregMemAccess { ureg, lw, .. } | Instruction::UregDagMove { ureg, lw, .. } => !lw && !named(ureg),
+        Instruction::LoadImm { ureg, .. } => data(ureg),
+        Instruction::URegMove { dest, src: from } => data(dest) && !named(from),
+        _ => false,
+    }
+}
+
+/// The accesses through I4 that read what the `I4 = Rn` at `j` sets, if
+/// each can go through I12 instead and nothing between touches I12 or
+/// M13-M15: up to the next write of I4, a label, or anything that ends
+/// what `reuse_scratch_index` lets I4 carry.
+fn scratch_window(out: &[MachInstr], j: usize, targets: &std::collections::HashSet<usize>) -> Option<Vec<usize>> {
+    let pm_side = |u: u32| matches!(u, 0x1C | 0x2D..=0x2F | 0x3C | 0x4C);
+    let i4 = target::ureg_i(target::SCRATCH_I);
+    let mut uses = Vec::new();
+    for (k, mi) in out.iter().enumerate().skip(j + 1) {
+        if targets.contains(&k) || mi.is_asm() {
+            break;
+        }
+        if sets_ureg(&mi.instr, i4) {
+            if scratch_access(&mi.instr, false) {
+                return None;
+            }
+            break;
+        }
+        if scratch_access(&mi.instr, true) {
+            return None;
+        }
+        let touches_pm_side = match mi.instr {
+            Instruction::URegMove { dest, src } | Instruction::UregTransfer { dst_ureg: dest, src_ureg: src, .. } => {
+                pm_side(dest) || pm_side(src)
+            }
+            Instruction::LoadImm { ureg, .. }
+            | Instruction::UregDagMove { ureg, .. }
+            | Instruction::UregMemAccess { ureg, .. }
+            | Instruction::UregAbsAccess { ureg, .. } => pm_side(ureg),
+            _ => false,
+        };
+        if scratch_access(&mi.instr, false) {
+            let ok = match mi.instr {
+                Instruction::UregDagMove { ureg, lw: false, m_reg, .. } => (5..=7).contains(&m_reg) && dag2_free(ureg),
+                Instruction::UregMemAccess { ureg, lw: false, .. } => dag2_free(ureg),
+                Instruction::ComputeLoadStore { .. } => true,
+                _ => false,
+            };
+            if !ok || touches_pm_side {
+                return None;
+            }
+            uses.push(k);
+            continue;
+        }
+        if touches_pm_side {
+            return None;
+        }
+        let keeps = matches!(
+            mi.instr,
+            Instruction::Compute { .. }
+                | Instruction::ComputeLoadStore { .. }
+                | Instruction::UregMemAccess { .. }
+                | Instruction::UregDagMove { .. }
+                | Instruction::DualMove { .. }
+                | Instruction::LoadImm { .. }
+                | Instruction::URegMove { .. }
+        );
+        if !keeps {
+            break;
+        }
+        if let Instruction::URegMove { dest, src } | Instruction::UregTransfer { dst_ureg: dest, src_ureg: src, .. } = mi.instr {
+            if src == i4 || dest == 0x40 | target::SCRATCH_I as u32 {
+                return None;
+            }
+        }
+    }
+    (!uses.is_empty()).then_some(uses)
+}
+
+/// A universal register a PM access may move: not one of DAG2's.
+fn dag2_free(ureg: u32) -> bool {
+    !matches!(ureg & 0x7F, 0x18..=0x1F | 0x28..=0x2F | 0x38..=0x3F | 0x48..=0x4F)
+}
+
+/// An access through I4 as the same access through I12, M5-M7 as M13-M15.
+fn to_pm_scratch(instr: &Instruction) -> Instruction {
+    let mut i = *instr;
+    match &mut i {
+        Instruction::UregDagMove { pm, .. } | Instruction::UregMemAccess { pm, .. } => *pm = true,
+        Instruction::ComputeLoadStore { access, .. } => access.pm = true,
+        _ => unreachable!("not a convertible scratch access"),
+    }
+    i
 }
 
 fn eliminate_dead_adjacent_load_imms(
@@ -8402,6 +8706,94 @@ fn resolve_branches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plain_mi(instr: Instruction) -> MachInstr {
+        MachInstr { instr, reloc: None }
+    }
+
+    fn set_index(dest: u8, src: u32) -> MachInstr {
+        plain_mi(Instruction::URegMove {
+            dest: target::ureg_i(dest),
+            src,
+        })
+    }
+
+    fn load_through(pm: bool, ureg: u32) -> MachInstr {
+        plain_mi(Instruction::UregDagMove {
+            pm,
+            write: false,
+            ureg,
+            i_reg: target::SCRATCH_I,
+            m_reg: 5,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+            lw: false,
+        })
+    }
+
+    fn add_regs(rn: u32, rx: u32, ry: u32) -> MachInstr {
+        plain_mi(Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Alu(AluOp::Add { rn, rx, ry }),
+        })
+    }
+
+    /// `I4 = R1` moves up past what leaves R1 and I4 alone, and stops at
+    /// the instruction that sets R1.
+    #[test]
+    fn the_scratch_index_is_set_early() {
+        let code = vec![add_regs(1, 2, 3), add_regs(5, 6, 7), set_index(4, 1), load_through(false, 0)];
+        let out = early_scratch_index(&code, &HashMap::new());
+        assert_eq!(out[1].instr, code[2].instr);
+        assert_eq!(out[2].instr, code[1].instr);
+    }
+
+    /// An access through I4 right before takes the next window to I12, so
+    /// both set-ups come first; nothing moves across a label.
+    #[test]
+    fn a_second_index_goes_through_i12() {
+        let code = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 6)];
+        let instrs = |v: &[MachInstr]| v.iter().map(|m| m.instr).collect::<Vec<_>>();
+        let out = early_scratch_index(&code, &HashMap::new());
+        let want = [set_index(4, 1), set_index(12, 3), load_through(false, 0), load_through(true, 6)];
+        assert_eq!(instrs(&out), instrs(&want));
+        let labelled = early_scratch_index(&code, &HashMap::from([(9, 2)]));
+        assert_eq!(instrs(&labelled), instrs(&code));
+        // A DAG2 register cannot go through a PM access.
+        let dag2 = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 0x18)];
+        assert_eq!(instrs(&early_scratch_index(&dag2, &HashMap::new())), instrs(&dag2));
+    }
+
+    fn load_index_through(i_reg: u8) -> MachInstr {
+        let mut mi = load_through(false, target::ureg_i(target::SCRATCH_I));
+        if let Instruction::UregDagMove { i_reg: i, .. } = &mut mi.instr {
+            *i = i_reg;
+        }
+        mi
+    }
+
+    /// `I4 = sym` or a load into I4 ends the window: an access after it
+    /// reads the new I4 and stays on DM.
+    #[test]
+    fn an_i4_write_ends_the_i12_window() {
+        let instrs = |v: &[MachInstr]| v.iter().map(|m| m.instr).collect::<Vec<_>>();
+        let set_sym = plain_mi(Instruction::LoadImm { ureg: target::ureg_i(target::SCRATCH_I), value: 0x40 });
+        for write in [set_sym, load_index_through(0)] {
+            let code = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 6), write.clone(), load_through(false, 7)];
+            let out = early_scratch_index(&code, &HashMap::new());
+            let want = [set_index(4, 1), set_index(12, 3), load_through(false, 0), load_through(true, 6), write, load_through(false, 7)];
+            assert_eq!(instrs(&out), instrs(&want));
+        }
+    }
+
+    /// A load into I4 forgets what it held: the next `I4 = R1` stays.
+    #[test]
+    fn a_load_into_i4_forgets_the_held_index() {
+        let code = vec![set_index(4, 1), load_through(false, 0), load_index_through(0), set_index(4, 1), load_through(false, 6)];
+        let out = reuse_scratch_index(&code, &mut HashMap::new());
+        assert_eq!(out.len(), code.len());
+    }
     use crate::parse;
 
     /// Compile C source to an asm module. Tests assume the standard
@@ -8605,6 +8997,7 @@ mod tests {
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         };
         assert!(try_fuse_multifunction(&mul, &load).is_some());
     }
@@ -8659,6 +9052,7 @@ mod tests {
                     pm: false,
                     write,
                     i_reg: target::FRAME_PTR,
+                    post_modify: false,
                 },
                 dreg: 0,
                 offset: 0,
@@ -8720,6 +9114,7 @@ mod tests {
                         pm: false,
                         write: true,
                         i_reg: target::FRAME_PTR,
+                        post_modify: false,
                     },
                     dreg: 3,
                     offset: 0,
@@ -8797,6 +9192,7 @@ mod tests {
                 cond: target::COND_TRUE,
                 compute: None,
                 post_modify: true,
+                lw: false,
             },
             reloc: None,
         };
@@ -8868,6 +9264,7 @@ mod tests {
                 cond: target::COND_TRUE,
                 compute: None,
                 post_modify: true,
+                lw: false,
             },
             reloc: None,
         }];
@@ -9000,6 +9397,7 @@ mod tests {
             pm: false,
             write: true,
             i_reg: target::FRAME_PTR,
+            post_modify: false,
         };
         let instrs = vec![
             MachInstr {
@@ -9059,6 +9457,7 @@ mod tests {
             pm: false,
             write: true,
             i_reg: target::FRAME_PTR,
+            post_modify: false,
         };
         let instrs = vec![
             MachInstr {
@@ -10270,6 +10669,7 @@ mod tests {
             pm: false,
             write: false,
             i_reg: target::FRAME_PTR,
+            post_modify: false,
         };
         let mut out = Vec::new();
         emit_adjusted_access(&mut out, None, access, 3, -96, target::COND_TRUE, None);

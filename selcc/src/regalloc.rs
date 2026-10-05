@@ -246,6 +246,7 @@ fn spill_mem_access(write: bool) -> MemAccess {
         pm: false,
         write,
         i_reg: target::FRAME_PTR,
+        post_modify: false,
     }
 }
 
@@ -662,7 +663,8 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
             }
         }
         Instruction::UregAbsAccess { write, ureg, .. }
-        | Instruction::UregMemAccess { write, ureg, .. } => {
+        | Instruction::UregMemAccess { write, ureg, .. }
+        | Instruction::SubWordMove { write, ureg, .. } => {
             if *write {
                 add_vreg_use(&mut refs, *ureg);
             } else {
@@ -1854,6 +1856,7 @@ impl Allocator {
                 cond,
                 compute,
                 post_modify,
+                lw,
             } => {
                 // Tag-bit + I/M-group nibble identifies a fixed
                 // I/M/R-register encoding (R2 push for CJUMP delay
@@ -1882,6 +1885,7 @@ impl Allocator {
                     cond,
                     compute: new_compute,
                     post_modify,
+                    lw,
                 }
             }
 
@@ -1912,6 +1916,30 @@ impl Allocator {
                         addr,
                         lw,
                     }
+                }
+            }
+
+            Instruction::SubWordMove {
+                width,
+                write,
+                ureg,
+                addr,
+                cond,
+            } => {
+                let is_fixed = |u: u32| {
+                    u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
+                };
+                let ureg = if is_fixed(ureg) {
+                    ureg & !target::UREG_FIXED_TAG
+                } else {
+                    target::ureg_r(self.get_phys(ureg, &mut spill_pre))
+                };
+                Instruction::SubWordMove {
+                    width,
+                    write,
+                    ureg,
+                    addr,
+                    cond,
                 }
             }
 
@@ -2560,6 +2588,42 @@ mod tests {
     use super::*;
     use crate::mach::MachInstr;
 
+    /// `SELCC_VERIFY`'s check has teeth: a loop whose body expects a
+    /// vreg in one register while its last instruction leaves it in
+    /// another is a violation, found over the back edge the stream does
+    /// not show; the same loop agreeing is not.
+    #[test]
+    fn the_map_check_follows_a_loop_back_edge() {
+        let nop = || MachInstr {
+            instr: Instruction::Nop,
+            reloc: None,
+        };
+        let instrs = vec![
+            MachInstr {
+                instr: Instruction::DoLoop {
+                    counter: LoopCounter::Immediate(4),
+                    end_pc: 7,
+                },
+                reloc: None,
+            },
+            nop(),
+            nop(),
+            nop(),
+        ];
+        let labels = [(7, 3)];
+        let entering = BTreeMap::from([(5, 2)]);
+        let map_in = vec![BTreeMap::new(), entering.clone(), entering.clone(), BTreeMap::new()];
+        let live_in = vec![BTreeSet::from([5]); 4];
+        let check = |leaving: BTreeMap<u32, u8>| {
+            let map_out = vec![entering.clone(), entering.clone(), leaving, BTreeMap::new()];
+            std::panic::catch_unwind(|| verify_map_confluence(&instrs, &labels, &map_in, &map_out, &live_in))
+        };
+        assert!(check(entering.clone()).is_ok());
+        let err = check(BTreeMap::from([(5, 3)])).expect_err("a moved vreg on the back edge");
+        let msg = err.downcast_ref::<String>().expect("a formatted message");
+        assert!(msg.contains("edge 2 -> 1") && msg.contains("loop back edge"), "{msg}");
+    }
+
     #[test]
     fn allocate_simple() {
         let instrs = vec![
@@ -3015,6 +3079,7 @@ mod tests {
                     cond: target::COND_TRUE,
                     compute: None,
                     post_modify: true,
+                    lw: false,
                 },
                 reloc: None,
             },

@@ -132,6 +132,13 @@ struct Parser<'a> {
     /// Functions declared or defined `noinline`.
     noinline_names: std::collections::HashSet<String>,
     pending_packed_attr: bool,
+    /// `aligned(N)` seen in an attribute of the declaration being parsed,
+    /// in bytes; 0 for none.
+    pending_aligned: u32,
+    /// The pointer parse_pointer_type last made is `restrict` itself.
+    pointer_restrict: bool,
+    /// File-scope objects declared `aligned(N)`, with N.
+    aligned_names: std::collections::HashMap<String, u32>,
     /// Effective `#pragma pack(N)` for the next struct/union declared
     /// at file scope.  `0` means natural alignment.  The preprocessor
     /// surfaces pack state through a synthetic identifier line that
@@ -166,6 +173,9 @@ impl<'a> Parser<'a> {
             pending_noinline_attr: false,
             noinline_names: std::collections::HashSet::new(),
             pending_packed_attr: false,
+            pending_aligned: 0,
+            pointer_restrict: false,
+            aligned_names: std::collections::HashMap::new(),
             current_pack: 0,
             pack_stack: Vec::new(),
         })
@@ -220,7 +230,16 @@ impl<'a> Parser<'a> {
         self.advance()?;
         if self.current == Token::LParen {
             let mut depth = 0_i32;
+            // `aligned` alone is the target's largest alignment, a double
+            // word; `aligned(N)` N bytes.
+            let mut aligned_at = None;
             loop {
+                if let (Some(d), Token::IntLit(n, _)) = (aligned_at, &self.current) {
+                    if depth == d + 1 {
+                        self.pending_aligned = u32::try_from(*n).unwrap_or(0);
+                        aligned_at = None;
+                    }
+                }
                 if self.current == Token::LParen {
                     depth += 1;
                 } else if self.current == Token::RParen {
@@ -231,6 +250,9 @@ impl<'a> Parser<'a> {
                     self.pending_noinline_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "packed") {
                     self.pending_packed_attr = true;
+                } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
+                    self.pending_aligned = 8;
+                    aligned_at = Some(depth);
                 }
                 self.advance()?;
                 if depth == 0 {
@@ -788,6 +810,7 @@ impl<'a> Parser<'a> {
             self.pending_weak_attr = false;
             self.pending_noinline_attr = false;
             self.pending_packed_attr = false;
+            self.pending_aligned = 0;
             self.skip_attributes()?;
             // Consume synthetic `#pragma pack(...)` markers emitted by
             // the preprocessor.  Each marker is `IDENT ;` so it shows
@@ -817,6 +840,10 @@ impl<'a> Parser<'a> {
                     }
                     continue;
                 }
+            }
+            if self.at_static_assert() {
+                self.parse_static_assert()?;
+                continue;
             }
             // Handle typedef declarations.
             if self.current == Token::Typedef {
@@ -1019,8 +1046,10 @@ impl<'a> Parser<'a> {
                     };
                     if self.current == Token::LBrace {
                         self.current_function = name.clone();
+                        let externs_at = self.pending_block_extern_decls.len();
                         let body = self.parse_block_stmts()?;
                         self.current_function.clear();
+                        let block_externs = self.block_externs_since(externs_at);
                         functions.push(Function {
                             name,
                             return_type,
@@ -1032,6 +1061,8 @@ impl<'a> Parser<'a> {
                             is_weak,
                             is_noinline: self.pending_noinline_attr,
                             globals_before: globals.len(),
+                            block_externs,
+                            restrict_params: Vec::new(),
                         });
                         continue;
                     }
@@ -1091,6 +1122,7 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 let mut params = Vec::new();
                 let mut param_vla_dims = Vec::new();
+                let mut restrict_params = Vec::new();
                 let mut is_variadic = false;
                 // Check for K&R-style parameters: ident, ident, ...
                 // Detect by checking if first token is a non-type identifier.
@@ -1145,6 +1177,7 @@ impl<'a> Parser<'a> {
                             }
                             let pty = self.parse_type()?;
                             let pty = self.parse_pointer_type(pty);
+                            let restrict = self.pointer_restrict;
                             // C89/C99 6.7.5.3/10: `(void)` as the sole
                             // parameter list means "no arguments", not
                             // "one parameter of type void". It must be
@@ -1186,6 +1219,9 @@ impl<'a> Parser<'a> {
                                 self.skip_qualifiers_and_attrs()?;
                                 let pname = self.expect_ident()?;
                                 self.skip_attributes()?;
+                                if restrict {
+                                    restrict_params.push(pname.clone());
+                                }
                                 // Array parameter decay: int arr[N] -> int *arr
                                 // C99 6.7.5.3: allows static/const/restrict/volatile inside []
                                 let mut param_vla_dim = None;
@@ -1247,8 +1283,10 @@ impl<'a> Parser<'a> {
                     });
                 } else {
                     self.current_function = name.clone();
+                    let externs_at = self.pending_block_extern_decls.len();
                     let body = self.parse_block_stmts()?;
                     self.current_function.clear();
+                    let block_externs = self.block_externs_since(externs_at);
                     functions.push(Function {
                         name,
                         return_type: ty,
@@ -1260,12 +1298,15 @@ impl<'a> Parser<'a> {
                         is_weak,
                         is_noinline: self.pending_noinline_attr,
                         globals_before: globals.len(),
+                        block_externs,
+                        restrict_params,
                     });
                 }
             } else {
                 // Global variable declaration (possibly comma-separated).
                 let base_ty = ty;
                 let (decl_ty, _) = self.parse_array_dimensions(base_ty.clone())?;
+                self.skip_attributes()?;
                 let init = if self.current == Token::Assign {
                     self.advance()?;
                     if self.current == Token::LBrace {
@@ -1294,6 +1335,9 @@ impl<'a> Parser<'a> {
                     }
                     _ => decl_ty,
                 };
+                if self.pending_aligned > 0 {
+                    self.aligned_names.insert(name.clone(), self.pending_aligned);
+                }
                 globals.push(GlobalDecl {
                     name,
                     ty: decl_ty,
@@ -1331,6 +1375,9 @@ impl<'a> Parser<'a> {
                         }
                         _ => extra_ty,
                     };
+                    if self.pending_aligned > 0 {
+                        self.aligned_names.insert(extra_name.clone(), self.pending_aligned);
+                    }
                     globals.push(GlobalDecl {
                         name: extra_name,
                         ty: extra_ty,
@@ -1394,6 +1441,7 @@ impl<'a> Parser<'a> {
             declared_functions,
             declared_param_types,
             asm_specs: std::mem::take(&mut self.asm_specs),
+            aligned: std::mem::take(&mut self.aligned_names),
         })
     }
 
@@ -1639,11 +1687,13 @@ impl<'a> Parser<'a> {
         // Skip qualifiers that may appear between type and *
         self.skip_qualifiers_and_attrs()
             .expect("qualifier skipping should not fail");
+        self.pointer_restrict = false;
         while self.current == Token::Star {
             self.advance().expect("star already matched");
             // Track const/volatile after * (these qualify the pointer itself)
             let mut ptr_const = false;
             let mut ptr_volatile = false;
+            self.pointer_restrict = false;
             while matches!(self.current, Token::Const | Token::Volatile)
                 || Self::is_restrict_ident_token(&self.current)
                 || matches!(&self.current, Token::Ident(n) if matches!(n.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed"))
@@ -1653,6 +1703,8 @@ impl<'a> Parser<'a> {
                     ptr_const = true;
                 } else if self.current == Token::Volatile {
                     ptr_volatile = true;
+                } else if Self::is_restrict_ident_token(&self.current) {
+                    self.pointer_restrict = true;
                 }
                 if Self::is_attr_ident_token(&self.current) {
                     self.skip_attribute()
@@ -2071,6 +2123,12 @@ impl<'a> Parser<'a> {
 
     // ---- Statement parsing ----
 
+    /// The names of the block-scope `extern` declarations parsed since the
+    /// pending list held `at`.
+    fn block_externs_since(&self, at: usize) -> Vec<String> {
+        self.pending_block_extern_decls[at..].iter().map(|d| d.name.clone()).collect()
+    }
+
     fn parse_block_stmts(&mut self) -> Result<Vec<Stmt>, Error> {
         self.expect(&Token::LBrace)?;
         // Entering a block scope: any `enum { ... }` inside should
@@ -2086,7 +2144,41 @@ impl<'a> Parser<'a> {
         Ok(stmts)
     }
 
+    /// Whether a `_Static_assert` declaration starts here.
+    fn at_static_assert(&self) -> bool {
+        matches!(&self.current, Token::Ident(name) if name == "_Static_assert")
+    }
+
+    /// C11 6.7.10: `_Static_assert ( constant-expression , string-literal ) ;`,
+    /// the message optional as C23 has it.  A zero expression is an error
+    /// carrying the message; one that is not constant is too.
+    fn parse_static_assert(&mut self) -> Result<(), Error> {
+        self.advance()?;
+        self.expect(&Token::LParen)?;
+        let cond = self.parse_ternary()?;
+        let mut msg = String::new();
+        if self.current == Token::Comma {
+            self.advance()?;
+            while let Token::StringLit(part) = &self.current {
+                msg.push_str(part);
+                self.advance()?;
+            }
+        }
+        self.expect(&Token::RParen)?;
+        self.expect(&Token::Semicolon)?;
+        match self.try_const_eval_with_enums(&cond) {
+            Some(0) if msg.is_empty() => Err(self.err("static assertion failed".to_string())),
+            Some(0) => Err(self.err(format!("static assertion failed: {msg}"))),
+            Some(_) => Ok(()),
+            None => Err(self.err("static assertion expression is not an integer constant".to_string())),
+        }
+    }
+
     fn parse_stmt(&mut self) -> Result<Stmt, Error> {
+        if self.at_static_assert() {
+            self.parse_static_assert()?;
+            return Ok(Stmt::Block(Vec::new()));
+        }
         match &self.current {
             Token::Semicolon => {
                 // Empty statement
@@ -3630,6 +3722,17 @@ mod tests {
         assert_eq!(f.params[1], ("b".into(), Type::Int));
     }
 
+    /// The parameters that are restrict pointers themselves, not the ones
+    /// pointing at one or restrict-qualified otherwise.
+    #[test]
+    fn restrict_parameters_are_recorded() {
+        let unit = parse(
+            "void f(float *restrict a, const int *__restrict b, int *c, int *restrict *d, int *const restrict e) { }",
+        )
+        .unwrap();
+        assert_eq!(unit.functions[0].restrict_params, vec!["a".to_owned(), "b".to_owned(), "e".to_owned()]);
+    }
+
     #[test]
     fn parse_arithmetic_precedence() {
         // a + b * 2 should parse as a + (b * 2)
@@ -4046,6 +4149,19 @@ mod tests {
 
     // The same path reached through a constant expression, which is how a
     // static assertion of the `char p[cond ? 1 : -1]` shape is written.
+    #[test]
+    fn static_assertions_hold_or_fail_with_their_message() {
+        assert!(parse("_Static_assert(sizeof(int) == 4, \"int\"); int x;").is_ok());
+        assert!(parse("enum { N = 3 }; _Static_assert(N * 2 <= 8, \"fits\"); int y;").is_ok());
+        assert!(parse("int f(void) { _Static_assert(1 + 1 == 2); return 0; }").is_ok());
+        let err = parse("_Static_assert((8192 * 25) / 64 <= 2 * 1024, \"the averages\" \" fit\");")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("static assertion failed: the averages fit"), "{err}");
+        let err = parse("int f(int v) { _Static_assert(v); return v; }").unwrap_err().to_string();
+        assert!(err.contains("not an integer constant"), "{err}");
+    }
+
     #[test]
     fn parse_error_negative_array_size_from_const_expr() {
         let err = parse("char p[sizeof(double) == 8 ? 1 : -1];")

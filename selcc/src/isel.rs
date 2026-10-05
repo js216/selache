@@ -600,6 +600,7 @@ pub fn select_with_name(
                         cond: target::COND_TRUE,
                         compute: None,
                         post_modify: false,
+                        lw: false,
                     },
                     reloc: None,
                 });
@@ -733,6 +734,7 @@ pub fn select_with_name(
                         cond: target::COND_TRUE,
                         compute: None,
                         post_modify: false,
+                        lw: false,
                     },
                     reloc: None,
                 });
@@ -781,9 +783,10 @@ pub fn select_with_name(
                     let after = if k + 1 == body.len() { named(body.len()) } else { Vec::new() };
                     let target = block.targets.get(k).cloned().flatten();
                     let instr = match *instr {
-                        Instruction::DoLoop { counter, .. } if target.is_some() => Instruction::DoLoop {
+                        // An F1-active loop's bit 23, `(F)`, stays.
+                        Instruction::DoLoop { counter, end_pc } if target.is_some() => Instruction::DoLoop {
                             counter,
-                            end_pc: crate::mach::ASM_LOOP_END,
+                            end_pc: crate::mach::ASM_LOOP_END | (end_pc & 1 << 23),
                         },
                         Instruction::DoUntil { term, .. } if target.is_some() => Instruction::DoUntil {
                             addr: crate::mach::ASM_LOOP_END,
@@ -860,6 +863,7 @@ pub fn select_with_name(
                                     cond: target::COND_TRUE,
                                     compute: None,
                                     post_modify: true,
+                                    lw: false,
                                 },
                                 reloc: None,
                             });
@@ -902,6 +906,7 @@ pub fn select_with_name(
                                     cond: target::COND_TRUE,
                                     compute: None,
                                     post_modify: true,
+                                    lw: false,
                                 },
                                 reloc: None,
                             });
@@ -960,6 +965,7 @@ pub fn select_with_name(
                         cond: target::COND_TRUE,
                         compute: None,
                         post_modify: true,
+                        lw: false,
                     },
                     reloc: None,
                 });
@@ -1055,6 +1061,7 @@ pub fn select_with_name(
                                 cond: target::COND_TRUE,
                                 compute: None,
                                 post_modify: true,
+                                lw: false,
                             },
                             reloc: None,
                         });
@@ -1142,6 +1149,7 @@ pub fn select_with_name(
                         cond: target::COND_TRUE,
                         compute: None,
                         post_modify: true,
+                        lw: false,
                     },
                     reloc: None,
                 });
@@ -1246,6 +1254,7 @@ pub fn select_with_name(
                                 cond: target::COND_TRUE,
                                 compute: None,
                                 post_modify: true,
+                                lw: false,
                             },
                             reloc: None,
                         });
@@ -1296,6 +1305,7 @@ pub fn select_with_name(
                         cond: target::COND_TRUE,
                         compute: None,
                         post_modify: true,
+                        lw: false,
                     },
                     reloc: None,
                 });
@@ -1379,6 +1389,7 @@ pub fn select_with_name(
                                 cond: target::COND_TRUE,
                                 compute: None,
                                 post_modify: true,
+                                lw: false,
                             },
                             reloc: None,
                         });
@@ -1444,6 +1455,7 @@ pub fn select_with_name(
                         cond: target::COND_TRUE,
                         compute: None,
                         post_modify: true,
+                        lw: false,
                     },
                     reloc: None,
                 });
@@ -2317,6 +2329,7 @@ pub fn select_with_name(
                         cond: target::COND_TRUE,
                         compute: None,
                         post_modify: true,
+                        lw: false,
                     },
                     reloc: None,
                 });
@@ -2821,6 +2834,7 @@ pub fn select_with_name(
                                 pm: false,
                                 write: false,
                                 i_reg: target::SCRATCH_I,
+                                post_modify: false,
                             },
                             dreg: dst_lo,
                             offset: *offset as i8,
@@ -2836,6 +2850,7 @@ pub fn select_with_name(
                                 pm: false,
                                 write: false,
                                 i_reg: target::SCRATCH_I,
+                                post_modify: false,
                             },
                             dreg: dst_hi,
                             offset: (*offset + 1) as i8,
@@ -2876,6 +2891,7 @@ pub fn select_with_name(
                                 pm: false,
                                 write: true,
                                 i_reg: target::SCRATCH_I,
+                                post_modify: false,
                             },
                             dreg: src_lo,
                             offset: *offset as i8,
@@ -2890,6 +2906,7 @@ pub fn select_with_name(
                                 pm: false,
                                 write: true,
                                 i_reg: target::SCRATCH_I,
+                                post_modify: false,
                             },
                             dreg: src_hi,
                             offset: (*offset + 1) as i8,
@@ -2970,6 +2987,7 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write:
                     pm: false,
                     write,
                     i_reg: target::FRAME_PTR,
+                    post_modify: false,
                 },
                 dreg,
                 offset: offset as i8,
@@ -2998,6 +3016,7 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write:
                     pm: false,
                     write,
                     i_reg: target::FRAME_PTR,
+                    post_modify: false,
                 },
                 dreg,
                 offset: 0,
@@ -3043,7 +3062,7 @@ fn emit_indirect_access(
         instrs.push(MachInstr {
             instr: Instruction::ComputeLoadStore {
                 compute: None,
-                access: MemAccess { pm: false, write, i_reg: target::SCRATCH_I },
+                access: MemAccess { pm: false, write, i_reg: target::SCRATCH_I, post_modify: false },
                 dreg,
                 offset: offset / 4,
                 cond: target::COND_TRUE,
@@ -3105,6 +3124,7 @@ fn emit_indirect_access(
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         },
         reloc: None,
     });
@@ -4145,6 +4165,7 @@ fn emit_runtime_call_64_divmod(
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         },
         reloc: None,
     });
@@ -4199,6 +4220,7 @@ fn emit_runtime_call_64_c_abi(
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         },
         reloc: None,
     });
@@ -4226,6 +4248,7 @@ fn emit_runtime_call_64_c_abi(
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         },
         reloc: None,
     });
@@ -4334,6 +4357,7 @@ fn emit_runtime_call_32_divmod(
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         },
         reloc: None,
     });
@@ -5178,10 +5202,11 @@ fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         },
         None if (-32..=31).contains(&off) => Instruction::ComputeLoadStore {
             compute: None,
-            access: MemAccess { pm: i >= 8, write, i_reg: i & 7 },
+            access: MemAccess { pm: i >= 8, write, i_reg: i & 7, post_modify: false },
             dreg,
             offset: off as i8,
             cond: target::COND_TRUE,

@@ -12,10 +12,11 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 48] = [
+pub const SWITCHES: [(&str, &str); 54] = [
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
+    ("branch_arith", "a branch around one add, subtract or copy stays a branch, not a conditional compute"),
     ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
@@ -24,6 +25,8 @@ pub const SWITCHES: [(&str, &str); 48] = [
     ("dag_reuse", "each DAG register to one pointer walk a function"),
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
+    ("derived_walks", "an index scaled by a stride the loop does not change is not walked"),
+    ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
     ("falu_builtins", "clipf, copysignf, fminf, fmaxf builtins are compares and moves"),
     ("far_exits", "a loop that exits past what follows its back edge, as one in the first arm of an if, stays a compare-and-branch loop"),
@@ -43,7 +46,9 @@ pub const SWITCHES: [(&str, &str); 48] = [
     ("index_reuse", "the scratch index register I4 is set again before each access through it"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
     ("inline_calls", "no call is inlined but a one-expression helper with few callers, or a helper called once"),
+    ("inline_fabs", "fabsf is a call to libsel's, not an AND that clears the sign bit"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
+    ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
@@ -54,6 +59,7 @@ pub const SWITCHES: [(&str, &str); 48] = [
     ("promote_globals", "a loop reads and writes globals in memory, not in a register"),
     ("remat", "a spilled constant is stored to the frame and reloaded, not loaded again"),
     ("remove_dead", "dead loop counters and other dead values are left in"),
+    ("restrict_alias", "a restrict pointer's accesses keep their order with every other walk's"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("thread_jumps", "a jump to a jump is taken twice, and a jump to the next op is kept"),

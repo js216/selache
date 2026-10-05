@@ -1112,6 +1112,133 @@ pub fn seal_loop_ends(ops: &[IrOp]) -> Vec<IrOp> {
     out
 }
 
+/// `if (c) x = a + b;` -- a conditional branch around one add or subtract
+/// to the label right after it -- as the operation under the opposite
+/// condition, `IF not c x = a + b`: a taken branch empties the pipeline,
+/// and a loop body with a branch in it can be neither scheduled nor
+/// pipelined.  The compute writes the flags only where the add did, so
+/// whatever reads them after sees the same.  A copy becomes a
+/// conditional move only where nothing reads the flags after, since the
+/// move writes them and the copy may not have.  Each condition is the
+/// hardware complement of the one it replaces (codes 16 apart), so a
+/// float compare that came out unordered goes the same way too.
+pub fn branch_arith(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut refs: HashMap<Label, usize> = HashMap::new();
+    for op in ops {
+        if let IrOp::Branch(l)
+        | IrOp::BranchCond(_, l)
+        | IrOp::HardwareLoop { end_label: l, .. }
+        | IrOp::HardwareLoopReg { end_label: l, .. } = op
+        {
+            *refs.entry(*l).or_insert(0) += 1;
+        }
+    }
+    let defs = def_counts(ops);
+    let mut uses: HashMap<VReg, Vec<usize>> = HashMap::new();
+    for (k, op) in ops.iter().enumerate() {
+        for v in source_vregs(op) {
+            uses.entry(v).or_default().push(k);
+        }
+    }
+    let labels = label_positions(ops);
+    let live = flags_live_out(ops);
+    let opposite = |c: Cond| match c {
+        Cond::Eq => Cond::Ne,
+        Cond::Ne | Cond::NonZero => Cond::Eq,
+        Cond::Lt => Cond::Ge,
+        Cond::Ge => Cond::Lt,
+        Cond::Le => Cond::Gt,
+        Cond::Gt => Cond::Le,
+        Cond::Ult => Cond::Uge,
+        Cond::Uge => Cond::Ult,
+    };
+    let mut out = Vec::with_capacity(ops.len());
+    let mut i = 0;
+    while i < ops.len() {
+        if let IrOp::BranchCond(c, l) = ops[i] {
+            if let Some(&e) = labels.get(&l).filter(|&&e| e > i + 1 && e <= i + 6 && refs.get(&l) == Some(&1)) {
+                if let Some(new) = guarded(&ops[i + 1..e], i + 1, opposite(c), !live[e], &defs, &uses) {
+                    out.push(new);
+                    i = e + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(ops[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// The operations `region` (starting at `at`) as one conditional one, if
+/// they are one add, subtract or copy into a value that lives on, with
+/// copies through temporaries nothing outside reads.
+fn guarded(
+    region: &[IrOp],
+    at: usize,
+    cond: Cond,
+    flags_free: bool,
+    defs: &HashMap<VReg, usize>,
+    uses: &HashMap<VReg, Vec<usize>>,
+) -> Option<IrOp> {
+    let end = at + region.len();
+    let local = |t: VReg| {
+        defs.get(&t) == Some(&1) && uses.get(&t).is_none_or(|u| u.iter().all(|&k| (at..end).contains(&k)))
+    };
+    // Each local temporary stands for what it was copied from.
+    let mut alias: HashMap<VReg, VReg> = HashMap::new();
+    // Temporaries whose source has changed since: they stand for nothing.
+    let mut stale: HashSet<VReg> = HashSet::new();
+    let mut result: Option<IrOp> = None;
+    let see = |alias: &HashMap<VReg, VReg>, v: VReg| alias.get(&v).copied().unwrap_or(v);
+    for op in region {
+        if source_vregs(op).iter().any(|v| stale.contains(v)) {
+            return None;
+        }
+        match *op {
+            IrOp::Copy(t, s) if local(t) => {
+                let s = see(&alias, s);
+                alias.insert(t, s);
+            }
+            IrOp::Add(d, a, b) | IrOp::Sub(d, a, b) if result.is_none() => {
+                let sub = matches!(op, IrOp::Sub(..));
+                result = Some(IrOp::CondArith {
+                    dst: d,
+                    a: see(&alias, a),
+                    b: see(&alias, b),
+                    cond,
+                    sub,
+                });
+            }
+            IrOp::Copy(x, s) if result.is_none() && flags_free => {
+                result = Some(IrOp::CondMove(x, see(&alias, s), cond));
+            }
+            // The result, from a temporary into the value it stands for.
+            IrOp::Copy(x, t) if !local(x) => match result {
+                Some(IrOp::CondArith { ref mut dst, .. }) | Some(IrOp::CondMove(ref mut dst, _, _))
+                    if *dst == t && local(t) =>
+                {
+                    *dst = x
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+        for d in dest_vregs(op) {
+            alias.retain(|&t, &mut s| {
+                if s == d {
+                    stale.insert(t);
+                }
+                s != d
+            });
+        }
+    }
+    match result {
+        Some(IrOp::CondArith { dst, .. } | IrOp::CondMove(dst, _, _)) if !local(dst) => result,
+        _ => None,
+    }
+}
+
 /// `r = z + (c ? 1 : 0)`, the value a comparison gives counted in, as a
 /// conditional add: `r = z` before the compare, `if c { r = r + 1 }` where
 /// the 0-or-1 was chosen.  Likewise `z - (c ? 1 : 0)`.
@@ -1328,9 +1455,10 @@ struct Walk {
 }
 
 /// The vreg holding `v / 4` for a byte count `v` that is visibly a
-/// multiple of four: `x << 2`, `x * 4` or a constant.  What computes it is
-/// pushed to `pre`; `v >> 2` is exact there, where `x` could have changed
-/// since.
+/// multiple of four: `x << s` for s of 2 or more, `x * c` for c a multiple
+/// of four (the stride index_walks makes of one passed in), a copy of one
+/// of them, or a constant.  What computes it is pushed to `pre`; `v >> 2`
+/// is exact there, where `x` could have changed since.
 fn words_of(
     ops: &[IrOp],
     defs: &HashMap<VReg, usize>,
@@ -1346,16 +1474,26 @@ fn words_of(
         pre.push(IrOp::LoadImm(w, c / 4));
         return Some(w);
     }
-    if defs.get(&v) != Some(&1) {
-        return None;
+    // Visibly four times something: through copies, each of a vreg defined
+    // once, to what computes it.  `v` itself is shifted below, as a copy's
+    // source may change after the copy.
+    fn times_four(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: usize) -> bool {
+        if depth > 8 || defs.get(&v) != Some(&1) {
+            return false;
+        }
+        let Some(def) = ops.iter().find(|op| dest_vregs(op).contains(&v)) else { return false };
+        match *def {
+            IrOp::Copy(_, s) => {
+                constant(ops, defs, s).is_some_and(|c| c % 4 == 0) || times_four(ops, defs, s, depth + 1)
+            }
+            IrOp::Shl(_, _, k) => constant(ops, defs, k).is_some_and(|k| (2..=30).contains(&k)),
+            IrOp::Mul(_, x, k) => {
+                constant(ops, defs, k).is_some_and(|k| k % 4 == 0) || constant(ops, defs, x).is_some_and(|x| x % 4 == 0)
+            }
+            _ => false,
+        }
     }
-    let def = ops.iter().find(|op| dest_vregs(op).contains(&v))?;
-    let times_four = match *def {
-        IrOp::Shl(_, _, k) => constant(ops, defs, k) == Some(2),
-        IrOp::Mul(_, x, k) => constant(ops, defs, k) == Some(4) || constant(ops, defs, x) == Some(4),
-        _ => false,
-    };
-    if !times_four {
+    if !times_four(ops, defs, v, 0) {
         return None;
     }
     let (by, w) = (fresh(), fresh());
@@ -1711,7 +1849,9 @@ fn walk_loop(
 
     // What each access and the end of each iteration do to I.
     let mut pre: Vec<IrOp> = Vec::new();
-    let mut m_of: BTreeMap<(bool, Offset), u8> = BTreeMap::new();
+    // Keyed by the stride too where an offset counts strides: one walk's
+    // stride is not another's.
+    let mut m_of: BTreeMap<(bool, Offset, Option<VReg>), u8> = BTreeMap::new();
     let mut new_op: HashMap<usize, IrOp> = HashMap::new();
     let mut tail: Vec<IrOp> = Vec::new();
     let mut post: Vec<IrOp> = Vec::new();
@@ -1727,7 +1867,8 @@ fn walk_loop(
                 (-4, 0) => return Some(base + 7),
                 _ => {}
             }
-            if let Some(&m) = m_of.get(&(dag2, d)) {
+            let stride = (d.steps != 0).then_some(w.stride).flatten();
+            if let Some(&m) = m_of.get(&(dag2, d, stride)) {
                 return Some(m);
             }
             let value = match (d.bytes, d.steps) {
@@ -1742,7 +1883,7 @@ fn walk_loop(
             let k = m_free.iter().position(|&m| (m >= 8) == dag2)?;
             let m = m_free.remove(k);
             pre.push(IrOp::Dag(crate::ir::DagOp::SetM { m, value }));
-            m_of.insert((dag2, d), m);
+            m_of.insert((dag2, d, stride), m);
             Some(m)
         };
         if !w.circ_steps.is_empty() {
@@ -2778,8 +2919,29 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             ivs.insert(k, (step, i));
         }
     }
-    // Addresses `base + (k << s)`, grouped by base, counter and scale.
-    let mut groups: Vec<((VReg, VReg, i64), Vec<usize>)> = Vec::new();
+    // Addresses `base + a k + b`, the index an affine function of a
+    // counter: shifted, multiplied and offset by constants, and at most
+    // once multiplied by a value the loop does not change (`j * stride`,
+    // a stride passed in), grouped by base, counter and the function.
+    let mut groups: Vec<(IndexWalk, Vec<usize>)> = Vec::new();
+    // A base loaded once before the loop from a global's address is the
+    // first base loaded from it: the same address walks once, not once
+    // per access -- among sums dag_walks can put on a DAG, and among the
+    // others apart, so that one of the others does not keep the first
+    // kind off it.
+    let mut by_symbol: HashMap<(&str, bool), VReg> = HashMap::new();
+    let mut same_address = |base: VReg, addressed: bool| -> VReg {
+        if defs.get(&base) != Some(&1) {
+            return base;
+        }
+        match ops[..h].iter().find_map(|op| match op {
+            IrOp::LoadGlobal(d, s) if *d == base => Some(s.as_str()),
+            _ => None,
+        }) {
+            Some(s) => *by_symbol.entry((s, addressed)).or_insert(base),
+            None => base,
+        }
+    };
     for j in lo..hi {
         let IrOp::Add(a, x, y) = ops[j] else { continue };
         if defs.get(&a) != Some(&1) || !top[j - lo] {
@@ -2791,26 +2953,29 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             if defined_in.contains(&base) || !defined_in.contains(&t) {
                 continue;
             }
-            let Some(td) = (lo..j).rev().find(|&i| dest_vregs(&ops[i]).contains(&t)).filter(|&td| top[td - lo]) else {
-                continue;
-            };
-            let (kv, factor) = match ops[td] {
-                IrOp::Shl(_, kv, s) => match constant(ops, &defs, s) {
-                    Some(s @ 0..=4) => (kv, 1i64 << s),
-                    _ => continue,
-                },
-                IrOp::Mul(_, kv, m) | IrOp::Mul(_, m, kv) if constant(ops, &defs, m).is_some_and(|m| m > 0 && m <= 64) => {
-                    (kv, constant(ops, &defs, m).unwrap())
-                }
-                _ => continue,
-            };
-            let (k, read) = root(kv, td);
-            let Some(&(_, upd)) = ivs.get(&k) else { continue };
-            // The counter must not move between its read and this add.
-            if (read..j).contains(&upd) {
+            let Some(f) = affine(ops, &defs, &defined_in, &top, lo, t, j, 0) else { continue };
+            // A counter added unscaled is its own update, or a pointer's
+            // step: left as it is.
+            if f.a == 1 && f.inv.is_none() && f.b == 0 {
                 continue;
             }
-            let key = (base, k, factor);
+            // Unscaled, the walk saves no multiply: it pays only where
+            // dag_walks takes it, as the address of loads and stores.  In
+            // an R register it holds one more value across the loop.
+            if f.a == 1 && f.inv.is_none() && !only_addresses(ops, a, 0) {
+                continue;
+            }
+            let Some(&(_, upd)) = ivs.get(&f.k) else { continue };
+            // The counter must not move between its read and this add.
+            if (f.read..j).contains(&upd) {
+                continue;
+            }
+            // A stride passed in walks only where SELCC_NO=derived_walks
+            // leaves it.
+            if f.inv.is_some() && crate::switches::off("derived_walks") {
+                continue;
+            }
+            let key = IndexWalk { base: same_address(base, dag_addresses(ops, &defined_in, a, 0)), k: f.k, a: f.a, inv: f.inv, b: f.b };
             match groups.iter_mut().find(|(g, _)| *g == key) {
                 Some((_, v)) => v.push(j),
                 None => groups.push((key, vec![j])),
@@ -2829,15 +2994,29 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
     let mut pre = Vec::new();
     let mut replace: HashMap<usize, IrOp> = HashMap::new();
     let mut after: HashMap<usize, Vec<IrOp>> = HashMap::new();
-    for ((base, k, factor), adds) in &groups {
-        let (step, upd) = ivs[k];
+    for (w, adds) in &groups {
+        let (step, upd) = ivs[&w.k];
         let (f, o, p, c, u) = (fresh(), fresh(), fresh(), fresh(), fresh());
-        pre.extend([
-            IrOp::LoadImm(f, *factor),
-            IrOp::Mul(o, *k, f),
-            IrOp::Add(p, *base, o),
-            IrOp::LoadImm(c, step * factor),
-        ]);
+        // p = base + a k inv + b; it moves by a step inv where k moves.
+        pre.push(IrOp::LoadImm(f, w.a));
+        match w.inv {
+            Some(inv) => {
+                let (ki, cs) = (fresh(), fresh());
+                pre.extend([
+                    IrOp::Mul(ki, w.k, inv),
+                    IrOp::Mul(o, ki, f),
+                    IrOp::LoadImm(cs, w.a * step),
+                    IrOp::Mul(c, inv, cs),
+                ]);
+            }
+            None => pre.extend([IrOp::Mul(o, w.k, f), IrOp::LoadImm(c, w.a * step)]),
+        }
+        if w.b == 0 {
+            pre.push(IrOp::Add(p, w.base, o));
+        } else {
+            let (q, bv) = (fresh(), fresh());
+            pre.extend([IrOp::Add(q, w.base, o), IrOp::LoadImm(bv, w.b), IrOp::Add(p, q, bv)]);
+        }
         for &j in adds {
             let IrOp::Add(a, ..) = ops[j] else { unreachable!() };
             replace.insert(j, IrOp::Copy(a, p));
@@ -2858,6 +3037,111 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
     Some(out)
 }
 
+/// Whether `v` is read only as the address of a load or a store, directly
+/// or through copies and adds of the other terms of an address.
+fn only_addresses(ops: &[IrOp], v: VReg, depth: usize) -> bool {
+    depth <= 4
+        && ops.iter().all(|op| match *op {
+            IrOp::Load(_, b, _) | IrOp::Load64(_, b, _) => b == v || !source_vregs(op).contains(&v),
+            IrOp::Store(s, _, _) | IrOp::Store64(s, _, _) => s != v,
+            IrOp::Dag(DagOp::Init { circ, .. }) => circ.is_none_or(|(b, l)| b != v && l != v),
+            IrOp::Copy(d, s) if s == v => only_addresses(ops, d, depth + 1),
+            IrOp::Add(d, x, y) if (x == v) != (y == v) => only_addresses(ops, d, depth + 1),
+            _ => !source_vregs(op).contains(&v),
+        })
+}
+
+/// Whether every read of `v` is one dag_walks takes: the address of a
+/// 32-bit load or store, directly or through copies and adds of a value
+/// the loop does not change.
+fn dag_addresses(ops: &[IrOp], defined_in: &HashSet<VReg>, v: VReg, depth: usize) -> bool {
+    depth <= 4
+        && ops.iter().all(|op| match *op {
+            IrOp::Load(_, b, _) => b == v || !source_vregs(op).contains(&v),
+            IrOp::Store(s, _, _) => s != v,
+            IrOp::Copy(d, s) if s == v => dag_addresses(ops, defined_in, d, depth + 1),
+            IrOp::Add(d, x, y) if (x == v) != (y == v) && !defined_in.contains(&if x == v { y } else { x }) => {
+                dag_addresses(ops, defined_in, d, depth + 1)
+            }
+            _ => !source_vregs(op).contains(&v),
+        })
+}
+
+/// A pointer index_loop walks: `base + a k inv + b`, `inv` a value the loop
+/// does not change or none.
+#[derive(Clone, Copy, PartialEq)]
+struct IndexWalk {
+    base: VReg,
+    k: VReg,
+    a: i64,
+    inv: Option<VReg>,
+    b: i64,
+}
+
+/// What affine finds a value to be: `a k inv + b`, `k` read at `read`.
+struct Affine {
+    k: VReg,
+    a: i64,
+    inv: Option<VReg>,
+    b: i64,
+    read: usize,
+}
+
+/// Value `v` at `at` in the body `lo..` of a loop as an affine function of
+/// one vreg, back through copies, constant shifts, multiplies and offsets,
+/// and one multiply by a vreg the body does not define; None past a few
+/// steps or anything else.  The vreg it ends on is the counter, if any.
+#[allow(clippy::too_many_arguments)]
+fn affine(
+    ops: &[IrOp],
+    defs: &HashMap<VReg, usize>,
+    defined_in: &HashSet<VReg>,
+    top: &[bool],
+    lo: usize,
+    v: VReg,
+    at: usize,
+    depth: usize,
+) -> Option<Affine> {
+    if depth > 6 {
+        return None;
+    }
+    let Some(d) = (lo..at).rev().find(|&i| dest_vregs(&ops[i]).contains(&v)).filter(|&d| top[d - lo]) else {
+        return Some(Affine { k: v, a: 1, inv: None, b: 0, read: at });
+    };
+    let konst = |x: VReg| constant(ops, defs, x);
+    let inner = |x: VReg| affine(ops, defs, defined_in, top, lo, x, d, depth + 1);
+    let scaled = |f: Affine, m: i64| Some(Affine { a: f.a.checked_mul(m)?, b: f.b.checked_mul(m)?, ..f });
+    match ops[d] {
+        IrOp::Copy(_, s) => {
+            let f = inner(s)?;
+            // A copy of the counter is read where the copy is.
+            Some(if f.a == 1 && f.inv.is_none() && f.b == 0 && f.k == s { Affine { read: d, ..f } } else { f })
+        }
+        IrOp::Shl(_, x, s) => match konst(s) {
+            Some(s @ 0..=6) => scaled(inner(x)?, 1i64 << s),
+            _ => None,
+        },
+        IrOp::Mul(_, x, m) | IrOp::Mul(_, m, x) if konst(m).is_some_and(|m| m > 0 && m <= 64) => scaled(inner(x)?, konst(m)?),
+        IrOp::Mul(_, x, m) if !defined_in.contains(&m) => {
+            let f = inner(x)?;
+            (f.inv.is_none() && f.b == 0).then_some(Affine { inv: Some(m), ..f })
+        }
+        IrOp::Mul(_, m, x) if !defined_in.contains(&m) => {
+            let f = inner(x)?;
+            (f.inv.is_none() && f.b == 0).then_some(Affine { inv: Some(m), ..f })
+        }
+        IrOp::Add(_, x, c) | IrOp::Add(_, c, x) if konst(c).is_some() => {
+            let f = inner(x)?;
+            Some(Affine { b: f.b.checked_add(konst(c)?)?, ..f })
+        }
+        IrOp::Sub(_, x, c) if konst(c).is_some() => {
+            let f = inner(x)?;
+            Some(Affine { b: f.b.checked_sub(konst(c)?)?, ..f })
+        }
+        _ => Some(Affine { k: v, a: 1, inv: None, b: 0, read: at }),
+    }
+}
+
 /// An operation isel turns into a call to a runtime helper.
 fn op_is_runtime_call(op: &IrOp) -> bool {
     matches!(
@@ -2869,6 +3153,149 @@ fn op_is_runtime_call(op: &IrOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `if (k >= n) k -= n;`, through the front end's temporaries, is one
+    /// subtract under the opposite condition.
+    #[test]
+    fn a_branch_around_a_subtract_is_a_conditional_subtract() {
+        let ops = vec![
+            IrOp::UCmp(56, 49),
+            IrOp::BranchCond(Cond::Lt, 9),
+            IrOp::Copy(50, 56),
+            IrOp::Sub(51, 50, 49),
+            IrOp::Copy(56, 51),
+            IrOp::Label(9),
+            IrOp::Ret(Some(56)),
+        ];
+        let out = branch_arith(&ops);
+        assert_eq!(
+            out,
+            vec![
+                IrOp::UCmp(56, 49),
+                IrOp::CondArith { dst: 56, a: 56, b: 49, cond: Cond::Ge, sub: true },
+                IrOp::Ret(Some(56)),
+            ]
+        );
+    }
+
+    /// What it must leave: a label something else jumps to, a copy where
+    /// the flags are read after, a sum read after the label under two
+    /// names, and a temporary whose source changed before it was read.
+    #[test]
+    fn a_branch_around_an_add_stays_where_it_must() {
+        let base = |region: Vec<IrOp>, after: Vec<IrOp>| {
+            let mut ops = vec![IrOp::Cmp(1, 2), IrOp::BranchCond(Cond::Eq, 9)];
+            ops.extend(region);
+            ops.push(IrOp::Label(9));
+            ops.extend(after);
+            ops
+        };
+        let unchanged = |ops: Vec<IrOp>| assert_eq!(branch_arith(&ops), ops);
+        unchanged(base(vec![IrOp::Add(3, 3, 4)], vec![IrOp::Branch(9)]));
+        unchanged(base(vec![IrOp::Copy(3, 4)], vec![IrOp::BranchCond(Cond::Lt, 7), IrOp::Label(7)]));
+        unchanged(base(vec![IrOp::Add(5, 3, 4), IrOp::Copy(3, 5)], vec![IrOp::Add(6, 3, 5), IrOp::Ret(Some(6))]));
+        unchanged(base(vec![IrOp::Copy(5, 3), IrOp::Copy(3, 4), IrOp::Add(3, 5, 4)], vec![IrOp::Ret(Some(3))]));
+        // And a copy with the flags free does convert.
+        assert_eq!(
+            branch_arith(&base(vec![IrOp::Copy(3, 4)], vec![IrOp::Ret(Some(3))])),
+            vec![IrOp::Cmp(1, 2), IrOp::CondMove(3, 4, Cond::Ne), IrOp::Ret(Some(3))]
+        );
+    }
+
+    /// Two accesses `g + (k << 5)` whose bases are separate loads of `g`'s
+    /// address walk one pointer, not one each.
+    #[test]
+    fn one_global_walks_one_pointer() {
+        let ops = vec![
+            IrOp::LoadGlobal(1, "g".into()),
+            IrOp::LoadGlobal(2, "g".into()),
+            IrOp::LoadImm(3, 0),
+            IrOp::LoadImm(4, 5),
+            IrOp::LoadImm(5, 1),
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::Shl(6, 3, 4),
+            IrOp::Add(7, 1, 6),
+            IrOp::Load(8, 7, 0),
+            IrOp::Shl(10, 3, 4),
+            IrOp::Add(11, 2, 10),
+            IrOp::Store(8, 11, 0),
+            IrOp::Add(12, 3, 5),
+            IrOp::Copy(3, 12),
+            IrOp::Label(9),
+            IrOp::Ret(None),
+        ];
+        let out = index_walks(&ops);
+        let walks = out.iter().filter(|op| matches!(op, IrOp::Mul(..))).count();
+        assert_eq!(walks, 1, "{out:?}");
+    }
+
+    /// The same, but one access a 64-bit load that dag_walks does not
+    /// take: two pointers, so that the other one can still go on a DAG.
+    #[test]
+    fn a_walk_off_the_dags_does_not_take_one_on_them() {
+        let ops = vec![
+            IrOp::LoadGlobal(1, "g".into()),
+            IrOp::LoadGlobal(2, "g".into()),
+            IrOp::LoadImm(3, 0),
+            IrOp::LoadImm(4, 5),
+            IrOp::LoadImm(5, 1),
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::Shl(6, 3, 4),
+            IrOp::Add(7, 1, 6),
+            IrOp::Load(8, 7, 0),
+            IrOp::Shl(10, 3, 4),
+            IrOp::Add(11, 2, 10),
+            IrOp::Load64(13, 11, 0),
+            IrOp::Store(8, 11, 8),
+            IrOp::Add(12, 3, 5),
+            IrOp::Copy(3, 12),
+            IrOp::Label(9),
+            IrOp::Ret(None),
+        ];
+        let out = index_walks(&ops);
+        let walks = out.iter().filter(|op| matches!(op, IrOp::Mul(..))).count();
+        assert_eq!(walks, 2, "{out:?}");
+    }
+
+    /// `g + (k + 3)` read as a value is left to the add; the same sum as
+    /// a load's address walks, and so does `g + (k << 2)` read as a value.
+    #[test]
+    fn an_unscaled_index_walks_only_as_an_address() {
+        let ops = |used: IrOp| {
+            vec![
+                IrOp::LoadGlobal(1, "g".into()),
+                IrOp::LoadImm(2, 3),
+                IrOp::LoadImm(3, 0),
+                IrOp::LoadImm(4, 1),
+                IrOp::LoadImm(10, 0),
+                IrOp::HardwareLoop { count: 4, end_label: 9 },
+                IrOp::Add(5, 3, 2),
+                IrOp::Add(6, 1, 5),
+                used,
+                IrOp::Copy(10, 7),
+                IrOp::Add(8, 3, 4),
+                IrOp::Copy(3, 8),
+                IrOp::Label(9),
+                IrOp::Ret(Some(10)),
+            ]
+        };
+        let value = ops(IrOp::Mul(7, 6, 6));
+        assert_eq!(index_walks(&value), value);
+        let mut scaled = value.clone();
+        scaled[6] = IrOp::Shl(5, 3, 2);
+        assert_ne!(index_walks(&scaled), scaled);
+        let address = ops(IrOp::Load(7, 6, 0));
+        assert_ne!(index_walks(&address), address);
+        let dag = ops(IrOp::Dag(DagOp::Init { i: 8, addr: 6, circ: None }));
+        assert_ne!(index_walks(&dag), dag);
+        // And through another term added after, a field's offset or a
+        // second index.
+        for other in [2, 10] {
+            let mut sum = ops(IrOp::Add(11, 6, other));
+            sum.insert(9, IrOp::Load(7, 11, 0));
+            assert_ne!(index_walks(&sum), sum);
+        }
+    }
 
     /// A body ending on a label, then a copy the allocator may merge away,
     /// still gets an instruction of its own at the end.

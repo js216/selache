@@ -10,7 +10,7 @@
 use crate::error::{Error, Result};
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, FaluOp, Instruction, LoopCounter, MemAccess,
-    MemWidth, MulOp, MultiOp, ShiftOp, Ureg,
+    MemWidth, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
 };
 
 // ---------------------------------------------------------------------------
@@ -1575,6 +1575,7 @@ fn parse_conditional_mem(text: &str, cond: u8, line: u32) -> Result<Instruction>
             m_reg,
             compute,
             post_modify,
+            lw,
             ..
         } => Ok(Instruction::UregDagMove {
             pm,
@@ -1585,8 +1586,50 @@ fn parse_conditional_mem(text: &str, cond: u8, line: u32) -> Result<Instruction>
             cond,
             compute,
             post_modify,
+            lw,
         }),
-        other => Ok(other),
+        Instruction::SubWordMove {
+            width,
+            write,
+            ureg,
+            addr,
+            ..
+        } if !matches!(addr, SubAddr::Abs { .. }) => Ok(Instruction::SubWordMove {
+            width,
+            write,
+            ureg,
+            addr,
+            cond,
+        }),
+        Instruction::ImmShiftMem {
+            shift_type,
+            sub_op,
+            imm,
+            rn,
+            rx,
+            len_hi,
+            i_reg,
+            m_reg,
+            write,
+            dreg,
+            ..
+        } => Ok(Instruction::ImmShiftMem {
+            shift_type,
+            sub_op,
+            imm,
+            rn,
+            rx,
+            len_hi,
+            i_reg,
+            m_reg,
+            write,
+            dreg,
+            cond,
+        }),
+        _ => Err(Error::Parse {
+            line,
+            msg: format!("this access has no conditional form: IF ... {text}"),
+        }),
     }
 }
 
@@ -1741,9 +1784,11 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
 
     let (mut end_pc, label_ref) = parse_address_or_label(addr_str.trim(), line)?;
 
-    // `(F)` after the termination is an F1-active loop (Type 12 bit 23);
-    // for a loop that names its end label the assembler chooses.
-    if do_part.trim_end().ends_with("(F)") && label_ref.is_none() {
+    // `(F)` after the termination is an F1-active loop (Type 12 bit 23),
+    // written by hand or read back from a disassembly, its end a label or
+    // an address alike.  Without it the loop is E2-active: selas chooses
+    // F1 for no loop of its own.
+    if do_part.trim_end().ends_with("(F)") {
         end_pc |= 1 << 23;
     }
 
@@ -2086,22 +2131,18 @@ fn parse_modify_assign_inner(text: &str, line: u32) -> Result<Instruction> {
 // ---------------------------------------------------------------------------
 
 fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String>)> {
-    // A byte- or short-word access reads something different from the
-    // full-word access this encoder builds, so one that is accepted and
-    // then dropped assembles the wrong program with no diagnostic.  The
-    // modifier trails the whole statement on a load and sits before the `=`
-    // on a store, so look for it anywhere rather than only at the end.
-    //
-    // Supporting them means a new instruction type, not a field on the
-    // existing one: assembled by easm21k, `r1=dm(0x100)` is 10 01 00 00 01 00
-    // while `r2=dm(0x100) (bw)` is 1a 02 00 00 01 00 and the `(sw)` form sets
-    // 0x40 in the second byte.
-    for m in ["(BW)", "(BWSE)", "(SW)", "(SWSE)"] {
-        if text.to_uppercase().contains(m) {
-            return Err(Error::Parse {
-                line,
-                msg: format!("memory access width modifier {m} is not supported"),
-            });
+    // The width trails the statement, or on a store may sit before the `=`.
+    let upper = text.to_uppercase();
+    for (m, width) in [
+        ("(BWSE)", SubWord::Bwse),
+        ("(SWSE)", SubWord::Swse),
+        ("(BW)", SubWord::Bw),
+        ("(SW)", SubWord::Sw),
+    ] {
+        if let Some(at) = upper.find(m) {
+            let rest = format!("{}{}", &text[..at], &text[at + m.len()..]);
+            let (instr, sym) = parse_mem_access(rest.trim(), line)?;
+            return Ok((sub_word(instr, width, line)?, sym));
         }
     }
 
@@ -2111,11 +2152,14 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
 
     // Check for dual DM+PM move without compute
     if let Some(dual) = try_parse_dual_move("", text, line)? {
+        if is_lw {
+            return Err(Error::Parse { line, msg: format!("a dual DM and PM move has no (LW): {text}") });
+        }
         return Ok((dual, None));
     }
 
     // Handle possible compound instructions: "compute , mem_op"
-    if let Some(compound) = try_parse_compound_mem(text, line)? {
+    if let Some(compound) = try_parse_compound_mem(text, is_lw, line)? {
         return Ok((compound, None));
     }
 
@@ -2192,6 +2236,92 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
     }
 }
 
+/// The access `instr` makes, at a byte or short-word width.  Only Types 3
+/// and 4 without a compute and Type 14 on DM carry one.
+fn sub_word(instr: Instruction, width: SubWord, line: u32) -> Result<Instruction> {
+    let (write, ureg, addr, cond) = match instr {
+        Instruction::UregDagMove {
+            pm,
+            write,
+            ureg,
+            i_reg,
+            m_reg,
+            cond,
+            compute: None,
+            post_modify,
+            lw: false,
+        } => (
+            write,
+            ureg,
+            SubAddr::Dag {
+                pm,
+                i_reg,
+                m_reg,
+                post_modify,
+            },
+            cond,
+        ),
+        Instruction::ComputeLoadStore {
+            compute: None,
+            access,
+            dreg,
+            offset,
+            cond,
+        } => (
+            access.write,
+            dreg,
+            SubAddr::Imm {
+                pm: access.pm,
+                i_reg: access.i_reg,
+                offset,
+                post_modify: access.post_modify,
+            },
+            cond,
+        ),
+        Instruction::UregMemAccess {
+            pm,
+            i_reg,
+            write,
+            lw: false,
+            ureg,
+            offset,
+        } if ureg < 0x10 && (-32..=31).contains(&offset) => (
+            write,
+            ureg,
+            SubAddr::Imm {
+                pm,
+                i_reg,
+                offset: offset as i8,
+                post_modify: false,
+            },
+            31,
+        ),
+        Instruction::UregAbsAccess {
+            pm: false,
+            write,
+            ureg,
+            addr,
+            lw: false,
+        } if ureg < 0x10 => (write, ureg, SubAddr::Abs { addr }, 31),
+        _ => {
+            return Err(Error::Parse {
+                line,
+                msg: format!(
+                    "{} takes no compute and no (LW); with an offset it takes a data register and -32..31, with an address a data register and DM",
+                    width.suffix()
+                ),
+            })
+        }
+    };
+    Ok(Instruction::SubWordMove {
+        width,
+        write,
+        ureg,
+        addr,
+        cond,
+    })
+}
+
 /// Check if a string starts with a DM/PM memory reference.
 fn has_mem_prefix(s: &str) -> bool {
     s.starts_with("DM(") || s.starts_with("PM(") || s.starts_with("DM (") || s.starts_with("PM (")
@@ -2205,6 +2335,7 @@ fn try_build_dag_move(
     ureg_name: &str,
     write: bool,
     compute: Option<ComputeOp>,
+    lw: bool,
     line: u32,
 ) -> Result<Option<Instruction>> {
     // SHARC operand order encodes pre/post-modify directly:
@@ -2240,6 +2371,7 @@ fn try_build_dag_move(
         cond: 31,
         compute,
         post_modify,
+        lw,
     }))
 }
 
@@ -2287,11 +2419,14 @@ fn parse_mem_store(
         }
     }
 
-    if let Some(dag_move) = try_build_dag_move(op1, op2, rhs, true, None, line)? {
+    if let Some(dag_move) = try_build_dag_move(op1, op2, rhs, true, None, is_lw, line)? {
         return Ok((dag_move, None));
     }
 
-    let (i_reg, offset) = parse_ireg_and_offset(op1, op2, line)?;
+    let (i_reg, offset, post) = parse_ireg_and_offset(op1, op2, line)?;
+    if post {
+        return type4_access(MemAccess { pm, write: true, i_reg, post_modify: true }, rhs, offset, None, line).map(|i| (i, None));
+    }
     let i_field = if pm { i_reg.wrapping_sub(8) } else { i_reg };
     if let Ok(dreg) = parse_dreg(rhs, line) {
         return Ok((
@@ -2334,14 +2469,17 @@ fn parse_mem_load(
     is_lw: bool,
     line: u32,
 ) -> Result<Instruction> {
-    if let Some(dag_move) = try_build_dag_move(op1, op2, dest, false, None, line)? {
+    if let Some(dag_move) = try_build_dag_move(op1, op2, dest, false, None, is_lw, line)? {
         return Ok(dag_move);
     }
 
     // Numeric offset: dreg = DM(imm, Ii) or dreg = DM(Ii, imm)
     // Always use Type 15 for standalone loads with integer offsets.
     // Type 4 is only used when a parallel compute is present.
-    let (i_reg, offset) = parse_ireg_and_offset(op1, op2, line)?;
+    let (i_reg, offset, post) = parse_ireg_and_offset(op1, op2, line)?;
+    if post {
+        return type4_access(MemAccess { pm, write: false, i_reg, post_modify: true }, dest, offset, None, line);
+    }
     let i_field = if pm { i_reg.wrapping_sub(8) } else { i_reg };
     if let Ok(dreg) = parse_dreg(dest, line) {
         let ureg = dreg; // R0-R15 have ureg codes 0x00-0x0F
@@ -2371,25 +2509,63 @@ fn parse_mem_load(
     })
 }
 
+/// Type 4: a data register through `DM(Ii,imm6)`, post-modify, or
+/// `DM(imm6,Ii)`, with or without a compute.  `access.i_reg` is the full
+/// index.
+fn type4_access(
+    access: MemAccess,
+    reg: &str,
+    offset: i32,
+    compute: Option<ComputeOp>,
+    line: u32,
+) -> Result<Instruction> {
+    let MemAccess {
+        pm,
+        i_reg,
+        post_modify,
+        ..
+    } = access;
+    let what = if post_modify { "a post-modify immediate access" } else { "a compute with an offset access" };
+    let dreg = parse_dreg(reg, line).map_err(|_| Error::Parse {
+        line,
+        msg: format!("{what} moves only a data register, not {reg}"),
+    })?;
+    let offset = i8::try_from(offset).ok().filter(|o| (-32..=31).contains(o)).ok_or_else(|| Error::Parse {
+        line,
+        msg: format!("{what} takes an offset of -32..31, not {offset}"),
+    })?;
+    Ok(Instruction::ComputeLoadStore {
+        compute,
+        access: MemAccess {
+            i_reg: if pm { i_reg.wrapping_sub(8) } else { i_reg },
+            ..access
+        },
+        dreg,
+        offset,
+        cond: 31,
+    })
+}
+
 /// Parse I-register and immediate offset from two operands.
 /// Handles both orders: (Ii, imm) and (imm, Ii).
 /// Returns the full i32 offset so callers can decide between Type 4 (6-bit)
-/// and Type 15 (32-bit) encoding.
-fn parse_ireg_and_offset(op1: &str, op2: &str, line: u32) -> Result<(u8, i32)> {
+/// and Type 15 (32-bit) encoding, and whether I came first: `DM(Ii,imm)`
+/// moves I after the access, which only Type 4 can do.
+fn parse_ireg_and_offset(op1: &str, op2: &str, line: u32) -> Result<(u8, i32, bool)> {
     if op1.starts_with('I') {
         let i_reg = parse_reg_index(op1, 'I', line)?;
         let offset = parse_signed_number(op2).ok_or_else(|| Error::Parse {
             line,
             msg: format!("invalid offset: {op2}"),
         })?;
-        Ok((i_reg, offset as i32))
+        Ok((i_reg, offset as i32, true))
     } else if op2.starts_with('I') {
         let i_reg = parse_reg_index(op2, 'I', line)?;
         let offset = parse_signed_number(op1).ok_or_else(|| Error::Parse {
             line,
             msg: format!("invalid offset: {op1}"),
         })?;
-        Ok((i_reg, offset as i32))
+        Ok((i_reg, offset as i32, false))
     } else {
         Err(Error::Parse {
             line,
@@ -2408,7 +2584,7 @@ fn parse_ureg_or_dreg(name: &str, line: u32) -> Result<Ureg> {
 
 /// Try to parse a compound instruction with compute + memory access.
 /// Returns None if the text doesn't match the compound pattern.
-fn try_parse_compound_mem(text: &str, line: u32) -> Result<Option<Instruction>> {
+fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<Instruction>> {
     // Look for a comma that separates compute from memory access.
     // For multifunction compute + memory (e.g.
     //   "R0 = R1 * R2 (SSF) , R3 = R4 + R5 , DM(I0,M1) = R6"),
@@ -2556,25 +2732,28 @@ fn try_parse_compound_mem(text: &str, line: u32) -> Result<Option<Instruction>> 
             });
         }
         if let Some(dag) =
-            try_build_dag_move(parts[0], parts[1], mem_rhs, true, Some(compute), line)?
+            try_build_dag_move(parts[0], parts[1], mem_rhs, true, Some(compute), is_lw, line)?
         {
             return Ok(Some(dag));
         }
+        if is_lw {
+            return Err(Error::Parse { line, msg: format!("a compute with an offset access has no (LW): {text}") });
+        }
         // Numeric offset (Type 4 with compute)
-        let (i_reg, offset) = parse_ireg_and_offset(parts[0], parts[1], line)?;
-        let dreg = parse_dreg(mem_rhs, line)?;
-        let i_field = if pm { i_reg.wrapping_sub(8) } else { i_reg };
-        Ok(Some(Instruction::ComputeLoadStore {
-            compute: Some(compute),
-            access: MemAccess {
+        let (i_reg, offset, post) = parse_ireg_and_offset(parts[0], parts[1], line)?;
+        type4_access(
+            MemAccess {
                 pm,
                 write: true,
-                i_reg: i_field,
+                i_reg,
+                post_modify: post,
             },
-            dreg,
-            offset: offset as i8,
-            cond: 31,
-        }))
+            mem_rhs,
+            offset,
+            Some(compute),
+            line,
+        )
+        .map(Some)
     } else {
         // Load with compute
         let (pm, inner) = extract_mem_inner(mem_rhs, line)?;
@@ -2586,25 +2765,28 @@ fn try_parse_compound_mem(text: &str, line: u32) -> Result<Option<Instruction>> 
             });
         }
         if let Some(dag) =
-            try_build_dag_move(parts[0], parts[1], mem_lhs, false, Some(compute), line)?
+            try_build_dag_move(parts[0], parts[1], mem_lhs, false, Some(compute), is_lw, line)?
         {
             return Ok(Some(dag));
         }
+        if is_lw {
+            return Err(Error::Parse { line, msg: format!("a compute with an offset access has no (LW): {text}") });
+        }
         // Numeric offset (Type 4 with compute)
-        let (i_reg, offset) = parse_ireg_and_offset(parts[0], parts[1], line)?;
-        let dreg = parse_dreg(mem_lhs, line)?;
-        let i_field = if pm { i_reg.wrapping_sub(8) } else { i_reg };
-        Ok(Some(Instruction::ComputeLoadStore {
-            compute: Some(compute),
-            access: MemAccess {
+        let (i_reg, offset, post) = parse_ireg_and_offset(parts[0], parts[1], line)?;
+        type4_access(
+            MemAccess {
                 pm,
                 write: false,
-                i_reg: i_field,
+                i_reg,
+                post_modify: post,
             },
-            dreg,
-            offset: offset as i8,
-            cond: 31,
-        }))
+            mem_lhs,
+            offset,
+            Some(compute),
+            line,
+        )
+        .map(Some)
     }
 }
 
@@ -6141,8 +6323,9 @@ mod tests {
 
     #[test]
     fn test_parse_dm_load_imm() {
-        // Standalone load with integer offset uses Type 15 (UregMemAccess).
-        let instr = parse_instruction("R2 = DM(I6, 1)").unwrap();
+        // A standalone pre-modify load with an integer offset uses Type 15
+        // (UregMemAccess); `DM(I6, 1)` would move I6, which only Type 4 does.
+        let instr = parse_instruction("R2 = DM(1, I6)").unwrap();
         match instr {
             Instruction::UregMemAccess {
                 pm,
@@ -6164,8 +6347,8 @@ mod tests {
 
     #[test]
     fn test_parse_dm_store_imm() {
-        // Standalone store with integer offset uses Type 15 (UregMemAccess).
-        let instr = parse_instruction("DM(I0, 1) = R3").unwrap();
+        // A standalone pre-modify store with an integer offset uses Type 15.
+        let instr = parse_instruction("DM(1, I0) = R3").unwrap();
         match instr {
             Instruction::UregMemAccess {
                 pm,
@@ -6599,6 +6782,29 @@ mod tests {
         }
     }
 
+    /// A long-word access through a DAG modify, with a compute or not,
+    /// sets bit 30 as easm21k 3.1.0 does: the flag was dropped and the
+    /// access assembled as a 32-bit one.  Where no form carries it, it is
+    /// refused, not dropped.
+    #[test]
+    fn long_word_dag_moves_encode_as_easm21k_does() {
+        let cases: &[(&str, u64)] = &[
+            ("F8 = DM(I0, M0) (LW)", 0x503e_4400_0000),
+            ("DM(I1, M0) = F8 (LW)", 0x523e_c400_0000),
+            ("F8 = DM(I0, M0)", 0x503e_0400_0000),
+            ("F10 = F0 * F4, DM(I1, M0) = F8 (LW)", 0x523e_c413_0a04),
+            ("F8 = F8 + F12, F0 = F8 - F12, DM(I3, M0) = F10 (LW)", 0x563e_c50f_088c),
+        ];
+        for &(text, want) in cases {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let got = selinstr::encode::encode_word(&instr).unwrap();
+            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+            let back = selinstr::disasm::decode_instruction(got);
+            assert_eq!(back.contains("(LW)"), text.contains("(LW)"), "{text} reads back as {back}");
+        }
+        assert!(parse_instruction("F0 = DM(I0, M0), F4 = PM(I8, M8) (LW)").is_err(), "a dual move has no (LW)");
+    }
+
     /// Every multifunction and dual add/subtract easm21k 3.1.0 takes,
     /// with the word it assembles, and forms it refuses.  The float ALU
     /// ops past subtract were dropped, leaving a bare multiply, the
@@ -6863,21 +7069,89 @@ mod tests {
         assert_eq!(plus, bare);
     }
 
+    /// easm21k 3.1.0 on each line, `-proc ADSP-21569`, in a 48-bit section
+    /// and in a VISA one (empty where the VISA form is the 48-bit one).
+    const EASM21K_ACCESSES: &[(&str, u64, u32)] = &[
+        ("r3=dm(i0,m4)(bw)", 0x513e01b00000, 0x513e01bc),
+        ("r3=dm(i0,m4)(bwse)", 0x513e01b10000, 0x513e01bd),
+        ("r3=dm(i0,m4)(sw)", 0x513e41b00000, 0x513e41bc),
+        ("r3=dm(i0,m4)(swse)", 0x513e41b10000, 0x513e41bd),
+        ("dm(i0,m4)=r3 (bw)", 0x513e81b00000, 0x513e81bc),
+        ("dm(i0,m4)=r3 (sw)", 0x513ec1b00000, 0x513ec1bc),
+        ("r3=dm(m4,i0)(bw)", 0x413e01b00000, 0x413e01bc),
+        ("r3=pm(i8,m12)(bw)", 0x513f01b00000, 0x513f01bc),
+        ("if eq r3=dm(i0,m4)(sw)", 0x510041b00000, 0x510041bc),
+        ("r3=dm(i0,m4)(lw)", 0x513e41800000, 0x513e41bf),
+        ("r3=dm(i0,0x4)(bw)", 0x607e21b00000, 0x607e21b8),
+        ("r3=dm(i0,0x4)(swse)", 0x607e21b50000, 0x607e21bd),
+        ("dm(i0,-0x2)=r3 (sw)", 0x60fff1b40000, 0x60fff1bc),
+        ("r2=dm(0x12456)(bw)", 0x1a0200012456, 0),
+        ("dm(0x12456)=r2 (sw)", 0x1b4200012456, 0),
+        ("r2=dm(0x12456)(swse)", 0x1a5200012456, 0),
+        ("r5=dm(0x7,i1)(bwse)", 0x623e3ab10000, 0x623e3ab9),
+        ("dm(0x7,i1)=r5 (bw)", 0x62be3ab00000, 0x62be3ab8),
+        ("r3=pm(i8,0x3)(bw)", 0x617e19b00000, 0x617e19b8),
+        ("r3=dm(i1,0x3)(sw)", 0x627e19b40000, 0x627e19bc),
+        ("r3=dm(0x3,i1)(bw)", 0x623e19b00000, 0x623e19b8),
+        ("i8=dm(i1,m4)(bw)", 0x533e0c300000, 0x533e0c3c),
+        ("m8=dm(i1,m4)(swse)", 0x533e54310000, 0x533e543d),
+        ("ustat1=dm(i1,m4)(sw)", 0x533e78300000, 0x533e783c),
+        ("s3=dm(i1,m4)(bw)", 0x533e29b00000, 0x533e29bc),
+        ("r3=pm(i8,0x3)(bwse)", 0x617e19b10000, 0x617e19b9),
+        ("pm(i9,-0x20)=r15 (bw)", 0x63ff07b00000, 0x63ff07b8),
+        ("pm(0x1f,i9)=r15 (sw)", 0x63beffb40000, 0x63beffbc),
+        ("r3=dm(i1,0x3)", 0x627e19800000, 0x627e19bf),
+        ("r3=pm(i8,0x3)", 0x617e19800000, 0x617e19bf),
+        ("i8=dm(i1,m4)", 0x533e0c000000, 0x533e0c3f),
+        ("ustat1=dm(m5,i1)", 0x437e38000000, 0x437e383f),
+        ("ustat1=dm(i1,m5)", 0x537e38000000, 0x537e383f),
+        ("dm(i2,-0x3)=r4", 0x64ffea000000, 0x64ffea3f),
+        ("r3=pm(i9,0x3)", 0x637e19800000, 0x637e19bf),
+        ("r3=r3+1, dm(0x3,i2)=r4", 0x64be1a029330, 0),
+        ("r3=r3+1, r5=dm(i2,0x3)", 0x647e1a829330, 0),
+    ];
+
     #[test]
-    fn byte_and_short_word_accesses_are_refused_not_widened() {
-        // `(BW)` and friends select a narrower access than the encoder can
-        // build.  They used to be stripped and the instruction assembled as
-        // a full-word access -- the same encoding as no modifier at all, so
-        // the program silently read four bytes where it asked for one.
-        let plain = parse_instruction("R1=DM (0x100)").unwrap();
-        for m in ["(BW)", "(BWSE)", "(SW)", "(SWSE)"] {
-            // A load carries the modifier at the end, a store before the `=`.
-            for src in [format!("R1=DM (0x100) {m}"), format!("DM (0x100) {m}=R1")] {
-                match parse_instruction(&src) {
-                    Err(_) => {}
-                    Ok(got) => panic!("`{src}` assembled as {got:?}, plain is {plain:?}"),
-                }
-            }
+    fn byte_short_and_post_modify_accesses_match_easm21k() {
+        // Byte and short-word accesses used to be refused, `DM(Ii,imm)` was
+        // assembled as `DM(imm,Ii)`, leaving I where it was, and the 32-bit
+        // VISA Type 3b form dropped the post-modify, so `i8=dm(i1,m4)`
+        // compressed to `i8=dm(m4,i1)`.
+        for &(text, isa, visa) in EASM21K_ACCESSES {
+            let instr = parse_standalone(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let bytes = encode::encode(&instr).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(bytes, isa.to_be_bytes()[2..], "{text}: 48-bit 0x{:012x}", u64::from_be_bytes([0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]));
+            let compressed = selinstr::visa_encode::visa_encode(&instr, &bytes).to_bytes();
+            let want: Vec<u8> = if visa == 0 { bytes.to_vec() } else { visa.to_be_bytes().to_vec() };
+            assert_eq!(compressed, want, "{text}: VISA");
+
+            // Both disassemblies read back as the same instruction.
+            let isa_text = disasm::decode_instruction(isa);
+            let back = parse_standalone(&isa_text).unwrap_or_else(|e| panic!("{text}: `{isa_text}`: {e}"));
+            assert_eq!(back, instr, "{text}: 48-bit reads `{isa_text}`");
+            let lines = selinstr::visa::disassemble_visa(&want, 0, disasm::decode_instruction);
+            assert_eq!(lines.len(), 1, "{text}: VISA is one instruction");
+            let back = parse_standalone(&lines[0].text).unwrap_or_else(|e| panic!("{text}: `{}`: {e}", lines[0].text));
+            assert_eq!(back, instr, "{text}: VISA reads `{}`", lines[0].text);
+        }
+    }
+
+    #[test]
+    fn byte_and_short_word_forms_easm21k_refuses_are_refused() {
+        for text in [
+            "r3=dm(i0,m4)(bw), r1=r1+1",
+            "r1=r1+1, r3=dm(i0,m4)(bw)",
+            "dm(i0,m4)=r3 (bwse)",
+            "r3=dm(0x1234,i1)(bw)",
+            "r2=pm(0x12456)(bw)",
+            "i3=dm(0x12456)(bw)",
+            "i0=dm(i1,m4)(bw)",
+            "if eq r2=dm(0x12456)(bw)",
+            "r3=dm(i1,0x40)",
+            "ustat1=dm(i1,3)",
+            "if eq r3=dm(0x3,i1)",
+        ] {
+            assert!(parse_standalone(text).and_then(|i| encode::encode(&i).map_err(|e| Error::Assemble(e.to_string()))).is_err(), "{text}");
         }
     }
 

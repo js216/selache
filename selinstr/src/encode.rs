@@ -365,6 +365,58 @@ pub enum MemWidth {
     Sw,
 }
 
+/// A byte or short-word access: through an I register that addresses
+/// byte space, the low 8 or 16 bits of the register stored, or that many
+/// bytes loaded and zero- or sign-extended (Programming Reference, Types
+/// 3b, 3d, 4a and 14d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubWord {
+    /// `(BW)`
+    Bw,
+    /// `(BWSE)`, loads only
+    Bwse,
+    /// `(SW)`
+    Sw,
+    /// `(SWSE)`, loads only
+    Swse,
+}
+
+impl SubWord {
+    /// Bytes moved, and the factor the DAG scales the modifier by.
+    pub fn bytes(self) -> u32 {
+        match self {
+            SubWord::Bw | SubWord::Bwse => 1,
+            SubWord::Sw | SubWord::Swse => 2,
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, SubWord::Bwse | SubWord::Swse)
+    }
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            SubWord::Bw => "(BW)",
+            SubWord::Bwse => "(BWSE)",
+            SubWord::Sw => "(SW)",
+            SubWord::Swse => "(SWSE)",
+        }
+    }
+}
+
+/// How an [`Instruction::SubWordMove`] addresses memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubAddr {
+    /// Type 3: `DM(Ii,Mm)` post-modify or `DM(Mm,Ii)` pre-modify, any
+    /// universal register outside the addressing DAG.
+    Dag { pm: bool, i_reg: u8, m_reg: u8, post_modify: bool },
+    /// Type 4: `DM(Ii,imm6)` post-modify or `DM(imm6,Ii)` pre-modify, a
+    /// data register only.
+    Imm { pm: bool, i_reg: u8, offset: i8, post_modify: bool },
+    /// Type 14d: `DM(addr32)`, a data register only, unconditional.
+    Abs { addr: u32 },
+}
+
 /// A compute issued in parallel with a branch.
 ///
 /// `els` is the ELSE flag, bit 25.  Set, the compute runs when the
@@ -428,6 +480,9 @@ pub struct MemAccess {
     pub write: bool,
     /// I register index within the DAG (0-7, added to 0 or 8)
     pub i_reg: u8,
+    /// `DM(Ii,imm)`: the address is I, then I moves by the offset (bit
+    /// 38, U); otherwise `DM(imm,Ii)`, I plus the offset, I unchanged.
+    pub post_modify: bool,
 }
 
 /// A machine instruction to encode.
@@ -567,6 +622,10 @@ pub enum Instruction {
         /// true=DM(Ii,Mm) post-modify (addr=Ii, then Ii+=Mm)
         /// false=DM(Mm,Ii) pre-modify  (addr=Ii+Mm, Ii unchanged)
         post_modify: bool,
+        /// `(LW)`: a long-word (64-bit) access, the register and the next
+        /// (bit 30, L).  Without the field the flag was dropped and the
+        /// access assembled as a 32-bit one.
+        lw: bool,
     },
     /// Type 7: Compute + `Ia = MODIFY(Ib, Mm)` with DAG registers.
     DagModify {
@@ -704,6 +763,17 @@ pub enum Instruction {
         /// where the width selector lives.
         lw: bool,
     },
+    /// Types 3, 4 and 14d with `(BW)`, `(BWSE)`, `(SW)` or `(SWSE)`: no
+    /// compute, the compute field carries the width.
+    SubWordMove {
+        width: SubWord,
+        /// true = write (mem = ureg), false = read (ureg = mem)
+        write: bool,
+        ureg: Ureg,
+        addr: SubAddr,
+        /// Condition code (31 = TRUE); Type 14d has none
+        cond: u8,
+    },
 }
 
 /// Encoding error.
@@ -825,6 +895,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             cond,
             compute,
             post_modify,
+            lw,
         } => encode_type3(
             &UregDagMoveArgs {
                 pm,
@@ -834,6 +905,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
                 m_reg,
                 cond,
                 post_modify,
+                lw,
             },
             &compute,
         ),
@@ -942,6 +1014,85 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             addr,
             lw,
         } => encode_type14(pm, write, ureg, addr, lw),
+        Instruction::SubWordMove {
+            width,
+            write,
+            ureg,
+            addr,
+            cond,
+        } => encode_sub_word(width, write, ureg, addr, cond),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Types 3, 4 and 14d with a byte or short-word width.  easm21k 3.1.0:
+//   r3=dm(i0,m4)(bw)      513e01b00000    r3=dm(i0,m4)(swse)  513e41b10000
+//   r3=dm(i1,0x3)(sw)     627e19b40000    r3=pm(i8,0x3)(bwse) 617e19b10000
+//   r2=dm(0x12456)(bw)    1a0200012456    dm(0x12456)=r2(sw)  1b4200012456
+// Types 3 and 4 put 11 in compute bits 21:20, a unit no compute uses, and
+// SE in bit 16; Type 3 marks SW with L (bit 30), Type 4 with bit 18.
+// Type 14d is Type 14 with bits 43 and 41 set, SW in bit 38, SE in 36.
+// ---------------------------------------------------------------------------
+
+fn encode_sub_word(width: SubWord, write: bool, ureg: Ureg, addr: SubAddr, cond: u8) -> Result<u64, EncodeError> {
+    if write && width.signed() {
+        return Err(EncodeError {
+            msg: format!("a store has no {}", width.suffix()),
+        });
+    }
+    let sw = u64::from(width.bytes() == 2);
+    let se = u64::from(width.signed());
+    match addr {
+        SubAddr::Dag {
+            pm,
+            i_reg,
+            m_reg,
+            post_modify,
+        } => {
+            let word = encode_type3(
+                &UregDagMoveArgs {
+                    pm,
+                    write,
+                    ureg,
+                    i_reg,
+                    m_reg,
+                    cond,
+                    post_modify,
+                    lw: sw == 1,
+                },
+                &None,
+            )?;
+            Ok(word | (0b11 << 20) | (se << 16))
+        }
+        SubAddr::Imm {
+            pm,
+            i_reg,
+            offset,
+            post_modify,
+        } => {
+            let access = MemAccess {
+                pm,
+                write,
+                i_reg,
+                post_modify,
+            };
+            let word = encode_type4(None, access, ureg, offset, cond)?;
+            Ok(word | (0b11 << 20) | (sw << 18) | (se << 16))
+        }
+        SubAddr::Abs { addr } => {
+            check_reg4("dreg", ureg)?;
+            if cond != 31 {
+                return Err(EncodeError {
+                    msg: "an absolute byte or short-word access has no condition".into(),
+                });
+            }
+            Ok((0x1Au64 << 40)
+                | (u64::from(write) << 40)
+                | (sw << 38)
+                | (se << 36)
+                | ((ureg as u64) << 32)
+                | addr as u64)
+        }
     }
 }
 
@@ -1538,6 +1689,7 @@ fn encode_type9a(
 //   bits[39:38] = m_offset (M register = m_offset + 4, so M4-M7)
 //   bits[37:33] = cond (31 = TRUE = unconditional)
 //   bit[31]     = d (direction: 0=read, 1=write)
+//   bit[30]     = L (a long-word access)
 //   bits[29:23] = ureg code (7 bits)
 //   bits[22:0]  = compute
 // ---------------------------------------------------------------------------
@@ -1550,6 +1702,7 @@ struct UregDagMoveArgs {
     m_reg: u8,
     cond: u8,
     post_modify: bool,
+    lw: bool,
 }
 
 fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64, EncodeError> {
@@ -1584,6 +1737,7 @@ fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64,
         | ((a.cond as u64 & 0x1F) << 33)
         | (g << 32)
         | (d << 31)
+        | (u64::from(a.lw) << 30)
         | ((a.ureg as u64 & 0x7F) << 23)
         | (comp as u64);
     Ok(word)
@@ -1647,7 +1801,7 @@ fn encode_type4(
     //   bits[43:41] = i_addr (I register index, 0-7)
     //   bit[40]     = g (0=DM, 1=PM)
     //   bit[39]     = d (direction: 0=read, 1=write)
-    //   bit[38]     = u (1: post-modify, I updated; 0 here, pre-modify)
+    //   bit[38]     = u (1: post-modify, I updated; 0: pre-modify)
     //   bits[37:33] = cond (31 = TRUE)
     //   bits[32:27] = data6 (6-bit signed offset)
     //   bits[26:23] = dm_dreg (data register index)
@@ -1657,6 +1811,7 @@ fn encode_type4(
         | ((access.i_reg as u64 & 0x7) << 41)  // bits[43:41]
         | (g << 40)                              // bit[40]
         | (d << 39)                              // bit[39]
+        | (u64::from(access.post_modify) << 38)  // bit[38]
         | ((cond as u64 & 0x1F) << 33)           // bits[37:33]
         | ((data6 as u64) << 27)                 // bits[32:27]
         | ((dreg as u64 & 0xF) << 23)            // bits[26:23]
@@ -2896,6 +3051,7 @@ mod tests {
                 cond: 31,
                 compute: None,
                 post_modify: true,
+                lw: false,
             });
             assert_eq!(text, format!("R3=DM (I2,M{m})"));
         }
@@ -2909,6 +3065,7 @@ mod tests {
                 pm: false,
                 write: false,
                 i_reg: 0,
+                post_modify: false,
             },
             dreg: 0,
             offset: 1,
@@ -2925,6 +3082,7 @@ mod tests {
                 pm: true,
                 write: true,
                 i_reg: 2,
+                post_modify: false,
             },
             dreg: 5,
             offset: -3,
@@ -2943,6 +3101,7 @@ mod tests {
                 pm: true,
                 write: false,
                 i_reg: 2,
+                post_modify: false,
             },
             dreg: 3,
             offset: 1,
@@ -2964,6 +3123,7 @@ mod tests {
                 pm: false,
                 write: false,
                 i_reg: 3,
+                post_modify: false,
             },
             dreg: 4,
             offset: 0,
@@ -2980,6 +3140,7 @@ mod tests {
                 pm: false,
                 write: false,
                 i_reg: 0,
+                post_modify: false,
             },
             dreg: 0,
             offset: 1,
@@ -3124,6 +3285,7 @@ mod tests {
                 pm: false,
                 write: false,
                 i_reg: 0,
+                post_modify: false,
             },
             dreg: 0,
             offset: 33,
@@ -3528,6 +3690,7 @@ mod tests {
             cond: 31,
             compute: None,
             post_modify,
+            lw: false,
         }
     }
 

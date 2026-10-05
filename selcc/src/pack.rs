@@ -50,6 +50,7 @@ fn parts(instr: &Instruction) -> Option<Parts> {
             cond,
             compute,
             post_modify: true,
+            lw: false,
         } if cond == target::COND_TRUE && ureg < 0x10 => {
             p.moves.push(Move::Post { pm, write, i: i_reg, m: m_reg, dreg: ureg });
             p.computes.extend(compute);
@@ -181,6 +182,7 @@ fn build(p: &Parts) -> Option<Instruction> {
             cond: target::COND_TRUE,
             compute,
             post_modify: true,
+            lw: false,
         },
         ([Move::Offset { access, dreg, offset }], None) => Instruction::ComputeLoadStore {
             compute,
@@ -274,6 +276,10 @@ fn stall(a: &Instruction, b: &Instruction) -> u32 {
     u32::from(fp.any(|r| reads.contains(&r)))
 }
 
+/// The cycles an access through a DAG register waits after `Ii = Rn` in
+/// the instruction before it, as selsim models it.
+const DAG_WRITE_STALL: usize = 4;
+
 /// Merge runs of up to four neighbouring instructions.  No run crosses an
 /// instruction a label lands on or a delayed branch's slots.
 pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
@@ -303,11 +309,40 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
             }
         }
     }
+    let n = instrs.len();
     let follows = |i: usize| instrs.get(wraps.get(&i).copied().unwrap_or(i + 1));
+    // `I4 = Rn` (or `I12 = Rn`) and the access through it: the access
+    // waits four cycles less one per instruction between (selsim's
+    // DAG_WRITE_STALL), so what sits between runs in the wait.  Pairs a
+    // merge of up to four could bring within the four, in order.
+    let mut waits: Vec<(usize, usize)> = Vec::new();
+    for (w, mi) in instrs.iter().enumerate() {
+        let Some((pm, _)) = crate::emit_asm::scratch_write(mi) else { continue };
+        if let Some(a) = (w + 1..n.min(w + DAG_WRITE_STALL + 4))
+            .take_while(|&k| !targets.contains(&k) && crate::emit_asm::scratch_write(&instrs[k]).is_none())
+            .find(|&k| crate::emit_asm::scratch_access(&instrs[k].instr, pm))
+        {
+            waits.push((w, a));
+        }
+    }
+    // The cycles a merge of `i..end` adds to those waits by taking
+    // instructions out from between.
+    let waited = |i: usize, end: usize| -> u32 {
+        let from = waits.partition_point(|&(w, _)| w + DAG_WRITE_STALL + 4 <= i);
+        waits[from..]
+            .iter()
+            .take_while(|&&(w, _)| w < end)
+            .map(|&(w, a)| {
+                let inside = end.min(a + 1).saturating_sub(i.max(w + 1));
+                let gone = if i > w { inside.saturating_sub(1) } else { inside };
+                let between = a - w - 1;
+                DAG_WRITE_STALL.saturating_sub(between.saturating_sub(gone)) - DAG_WRITE_STALL.saturating_sub(between)
+            })
+            .sum::<usize>() as u32
+    };
     // Which runs to merge, over the whole stream at once: the cheapest
     // cover in cycles (an instruction and the stall into what follows it).  Merging the first run that can be merged
     // splits pairs the schedule meant to share an instruction.
-    let n = instrs.len();
     // (cycles, instructions, stalls, run length, merged instruction): at
     // equal cycles fewer instructions -- memory requests closer together
     // overlap more of an L2 access's latency (selsim's board-timed L2).
@@ -322,7 +357,7 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
                 continue;
             }
             let Some(m) = merge(&instrs[i..end]) else { continue };
-            let st = follows(end - 1).map_or(0, |f| stall(&m, &f.instr));
+            let st = follows(end - 1).map_or(0, |f| stall(&m, &f.instr)) + waited(i, end);
             let c: Cover = (1 + st + best[end].0, 1 + best[end].1, st + best[end].2, len, Some(m));
             if (c.0, c.1, c.2) < (choice.0, choice.1, choice.2) {
                 choice = c;
@@ -369,6 +404,7 @@ mod tests {
             cond: target::COND_TRUE,
             compute: None,
             post_modify: true,
+            lw: false,
         })
     }
 
@@ -403,6 +439,16 @@ mod tests {
         let run = vec![load(false, 0, 1, 1), fmul(8, 0, 4), fadd(12, 9, 1)];
         let out = pack(&run, &mut HashMap::new());
         assert_eq!(out.len(), 2, "{out:?}");
+    }
+
+    /// `I4 = R1` and a load through I4 with a multiply between: the
+    /// multiply runs while the load waits for I4, so taking it into the
+    /// load saves nothing and its product comes late for the add.
+    #[test]
+    fn what_runs_in_a_dag_wait_stays_there() {
+        let i4 = plain(Instruction::URegMove { dest: target::ureg_i(target::SCRATCH_I), src: 1 });
+        let run = vec![i4, fmul(0, 0, 8), load(false, target::SCRATCH_I, 5, 1), fadd(0, 0, 1)];
+        assert_eq!(pack(&run, &mut HashMap::new()).len(), 4);
     }
 
     /// An add of the product just made must wait for it.

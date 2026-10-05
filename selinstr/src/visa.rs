@@ -216,7 +216,11 @@ fn read_16_be(data: &[u8]) -> u16 {
 /// Covers all VISA instruction forms.
 fn is_16bit(parcel: u16) -> bool {
     // Known exact values
-    if matches!(parcel, 0x0001 | 0x0081 | 0x00C1 | 0x1901 | 0x0AFE) {
+    if matches!(parcel, 0x0001 | 0x0081 | 0x00C1 | 0x1901) {
+        return true;
+    }
+    // Type 11c (return): bits[15:9]=0000101, bit 7 set.
+    if (parcel & 0xFE80) == 0x0A80 {
         return true;
     }
     // Type 2c (short compute): bits[15:13] = 110
@@ -265,7 +269,8 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             | 0b10111 // Type 20 (push/pop/flush)
             | 0b11000 // Type 25a (CJUMP)
             => InstrWidth::W48,
-            _ if (sub5 >> 2) == 0b100 => InstrWidth::W48, // Type 14a/d
+            _ if (sub5 >> 2) == 0b100 => InstrWidth::W48, // Type 14a
+            0b11010 | 0b11011 => InstrWidth::W48, // Type 14d
             // Type 2: sub5=00001, bit7=1→32b, bit7=0→48b
             0b00001 => {
                 if bit7 == 1 { InstrWidth::W32 } else { InstrWidth::W48 }
@@ -304,29 +309,25 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             }
         }
         0b010 => {
-            // Type 3: has 3a (48), 3b (32), 3d (48) variants
-            // sub5=11001: bit7=1→32, bit7=0→48
-            if sub5 == 0b11001 {
-                if bit7 == 1 {
-                    InstrWidth::W32
-                } else {
-                    InstrWidth::W48
-                }
-            } else if parcel2 & 0x3F >= 0x38 {
+            // Type 3b is Type 3a's top 32 bits with compute bit 22 clear
+            // and bits 21:18 set, which no single compute has.
+            if parcel2 & 0x7C == 0x3C {
+                InstrWidth::W32
+            } else {
+                InstrWidth::W48
+            }
+        }
+        0b011 if (parcel1 >> 12) & 1 == 0 => {
+            // Type 4b: Type 4a's top 32 bits, compute bit 22 clear and
+            // bits 21:19 set.
+            if parcel2 & 0x78 == 0x38 {
                 InstrWidth::W32
             } else {
                 InstrWidth::W48
             }
         }
         0b011 => {
-            // Types 4, 5: sub5=01010 bit0=0→32, bit0=1→48
-            if sub5 == 0b01010 {
-                if parcel1 & 1 == 0 {
-                    InstrWidth::W32
-                } else {
-                    InstrWidth::W48
-                }
-            } else if parcel2 & 0x3F >= 0x38 {
+            if parcel2 & 0x3F >= 0x38 {
                 InstrWidth::W32
             } else {
                 InstrWidth::W48
@@ -372,11 +373,13 @@ fn decode_16(parcel: u16) -> String {
         0x0001 => return "nop".into(),
         0x0081 => return "idle".into(),
         0x00C1 => return "emuidle".into(),
-        0x0AFE => return "rts (db)".into(),
         0x1901 => return "rframe".into(),
         _ => {}
     }
 
+    if (parcel & 0xFE80) == 0x0A80 {
+        return decode_type11c(parcel);
+    }
     if parcel >> 13 == 0b110 {
         return decode_type2c(parcel);
     }
@@ -799,83 +802,48 @@ fn decode_32_type17b(p1: u16, p2: u16) -> String {
 // Type 3b (top3=010): ureg <-> DM/PM with register addressing
 // ---------------------------------------------------------------------------
 
-/// Type 3b: ureg transfer with register modify.
+/// Type 3b: ureg transfer with register modify, no compute -- the top
+/// 32 bits of Type 3a with compute bits 21:18 set (easm21k 3.1.0:
+/// `r3=dm(i0,m4)` 0x413e_01bf as `dm(m4,i0)`, `r3=pm(i8,m12)(bw)`
+/// 0x513f_01bc).
 ///
-/// Layout:
-///   - `p1[12:9]` = i-register index (I0-I7 for DM, I8-I15 for PM)
-///   - `p1[7:6]`  = m-register offset (m = field + 4, giving M4-M7)
-///   - `p1[5:1]`  = cond (5 bits)
-///   - `p2[15]`   = direction (0=read, 1=write)
-///   - `p2[14]`   = short-word flag (when p2[1:0]=00)
-///   - `p2[13:7]` = ureg code (7 bits)
-///   - `p2[1:0]`  = access width (11=NW, 00=BW or SW depending on p2[14])
+///   - `p1[12]`   = 1 post-modify `(I,M)`, 0 pre-modify `(M,I)`
+///   - `p1[11:9]` = I within the DAG, `p1[8:6]` = M within the DAG
+///   - `p1[5:1]`  = cond, `p1[0]` = G (PM, DAG2)
+///   - `p2[15]`   = write, `p2[14]` = L, `p2[13:7]` = ureg
+///   - `p2[1:0]`  = W and X: 11 a word (L: long word), 00 BW (L: SW),
+///     01 BWSE (L: SWSE)
 fn decode_32_type3b(p1: u16, p2: u16) -> String {
-    let sub5 = (p1 >> 8) & 0x1F;
-    let i_field = (p1 >> 9) & 0xF;
-    let m_offset = (p1 >> 6) & 3;
+    let post = (p1 >> 12) & 1 == 1;
+    let pm = p1 & 1 == 1;
+    let base = if pm { 8 } else { 0 };
+    let i = ((p1 >> 9) & 7) + base;
+    let m = ((p1 >> 6) & 7) + base;
     let cond = (p1 >> 1) & 0x1F;
-    let d = (p2 >> 15) & 1; // 0=read, 1=write
-    let sw_flag = (p2 >> 14) & 1;
-    let ureg_code = ((p2 >> 7) & 0x7F) as u32;
-    let width_bits = p2 & 3;
-
-    // Determine memory space (DM for now)
-    let mem = "dm";
-    let i_val = i_field & 7;
-    let i_reg = format!("i{i_val}");
-    let m_val = m_offset + 4;
-    let m_reg = format!("m{m_val}");
-    let ur = ureg_name_lower(ureg_code);
-
-    // Access width suffix (Type 3b): sw_flag=1 → short-word, sw_flag=0 → byte-word
-    let suffix = if width_bits == 0 {
-        if sw_flag == 1 {
-            "(sw)"
-        } else {
-            "(bw)"
-        }
-    } else {
-        "" // normal word, no suffix
+    let write = (p2 >> 15) & 1 == 1;
+    let l = (p2 >> 14) & 1 == 1;
+    let ur = ureg_name_lower(((p2 >> 7) & 0x7F) as u32);
+    let suffix = match (p2 & 3, l) {
+        (3, false) => "",
+        (3, true) => " (lw)",
+        (0, false) => " (bw)",
+        (0, true) => " (sw)",
+        (1, false) => " (bwse)",
+        (1, true) => " (swse)",
+        _ => return format!("??? type3b 0x{p1:04x} 0x{p2:04x}"),
     };
-
-    // sub5=11001: system register transfers (LADDR, CURLCNTR, etc.)
-    // Same field layout as normal Type 3b but no access width suffix
-    if sub5 == 0b11001 {
-        let mut out = String::new();
-        if cond != 31 {
-            out.push_str("if ");
-            out.push_str(&cond_name_lower(cond));
-            out.push(' ');
-        }
-        if d == 1 {
-            out.push_str(&format!("{mem} ({i_reg},{m_reg})={ur}"));
-        } else {
-            out.push_str(&format!("{ur}={mem} ({i_reg},{m_reg})"));
-        }
-        return out;
-    }
-
+    let mem = if pm { "pm" } else { "dm" };
+    let addr = if post { format!("{mem} (i{i},m{m})") } else { format!("{mem} (m{m},i{i})") };
     let mut out = String::new();
     if cond != 31 {
         out.push_str("if ");
         out.push_str(&cond_name_lower(cond));
         out.push(' ');
     }
-
-    if d == 1 {
-        // Write: dm(Mm,Ii)=ureg
-        if suffix.is_empty() {
-            out.push_str(&format!("{mem} ({m_reg},{i_reg})={ur}"));
-        } else {
-            out.push_str(&format!("{mem} ({m_reg},{i_reg})={ur} {suffix}"));
-        }
+    if write {
+        out.push_str(&format!("{addr}={ur}{suffix}"));
     } else {
-        // Read: ureg=dm(Mm,Ii)
-        if suffix.is_empty() {
-            out.push_str(&format!("{ur}={mem} ({m_reg},{i_reg})"));
-        } else {
-            out.push_str(&format!("{ur}={mem} ({m_reg},{i_reg}){suffix}"));
-        }
+        out.push_str(&format!("{ur}={addr}{suffix}"));
     }
     out
 }
@@ -893,11 +861,11 @@ fn decode_32_group3(p1: u16, p2: u16) -> String {
         return decode_32_ureg_move(p1, p2);
     }
 
-    // Other sub5 values: Type 4b (dreg<->DM|PM with immediate)
-    match sub5 {
-        0b01000 | 0b01010 | 0b01100 => decode_32_type4b(p1, p2),
-        _ => format!("??? type4b 0x{p1:04x} 0x{p2:04x}"),
+    // Bit 12 clear: Type 4b (dreg<->DM|PM with immediate)
+    if (p1 >> 12) & 1 == 0 {
+        return decode_32_type4b(p1, p2);
     }
+    format!("??? 0x{p1:04x} 0x{p2:04x}")
 }
 
 /// 32-bit ureg-to-ureg move: `destination_ureg = source_ureg`.
@@ -928,75 +896,45 @@ fn decode_32_ureg_move(p1: u16, p2: u16) -> String {
     out
 }
 
-/// Type 4b: 32-bit dreg <-> DM|PM with immediate offset.
+/// Type 4b: dreg <-> DM|PM with a 6-bit immediate, no compute -- the
+/// top 32 bits of Type 4a with compute bits 21:19 set (easm21k 3.1.0:
+/// `r3=dm(i1,0x3)` 0x627e_19bf, `pm(0x1f,i9)=r15 (sw)` 0x63be_ffbc).
 ///
-/// Layout:
-///   - `p1[12:9]`  = i-register index
-///   - `p1[10]`    = direction (0=read, 1=write)
-///   - `p1[5:1]`   = cond (5 bits)
-///   - `p2[15:11]` = offset (5-bit unsigned)
-///   - `p2[10:7]`  = dreg (4-bit register index)
-///   - `p2[2]`     = access width (1=SW, 0=BW)
-///   - `p2[1:0]`   = width mode (00=sub-word, 11=normal word)
+///   - `p1[11:9]` = I within the DAG, `p1[8]` = G (PM), `p1[7]` = write
+///   - `p1[6]`    = U: 1 post-modify `(I,imm)`, 0 pre-modify `(imm,I)`
+///   - `p1[5:1]`  = cond, `{p1[0], p2[15:11]}` = signed offset
+///   - `p2[10:7]` = dreg
+///   - `p2[2:0]`  = 111 a word, else `p2[2]` SW and `p2[0]` SE
 fn decode_32_type4b(p1: u16, p2: u16) -> String {
-    let i_field = (p1 >> 9) & 0xF;
-    let d_bit = (p1 >> 10) & 1;
+    let pm = (p1 >> 8) & 1 == 1;
+    let i = ((p1 >> 9) & 7) + if pm { 8 } else { 0 };
+    let write = (p1 >> 7) & 1 == 1;
+    let post = (p1 >> 6) & 1 == 1;
     let cond = (p1 >> 1) & 0x1F;
-
-    let dreg_val = ((p2 >> 7) & 0xF) as u32;
-    // 6-bit signed offset: {p1[0], p2[15:11]}
+    let dreg = (p2 >> 7) & 0xF;
     let raw6 = (((p1 & 1) as i32) << 5) | ((p2 >> 11) & 0x1F) as i32;
-    let offset = (raw6 << 26) >> 26; // sign-extend 6-bit
-
-    let width_bits = p2 & 3;
-    let sw_bit = (p2 >> 2) & 1;
-    let suffix = if width_bits == 0 {
-        if sw_bit == 1 {
-            "(sw)"
-        } else {
-            "(bw)"
-        }
-    } else {
-        ""
+    let offset = (raw6 << 26) >> 26;
+    let suffix = match p2 & 7 {
+        7 => "",
+        0 => " (bw)",
+        1 => " (bwse)",
+        4 => " (sw)",
+        5 => " (swse)",
+        _ => return format!("??? type4b 0x{p1:04x} 0x{p2:04x}"),
     };
-
-    // Operand order depends on p1[6]:
-    //   p1[6]=0: offset first → dm (offset, Ii)
-    //   p1[6]=1: I first → dm (Ii, offset)
-    let off_first = (p1 >> 6) & 1 == 0;
-
-    let off_str = if offset < 0 {
-        format!("-0x{:x}", -offset)
-    } else {
-        format!("0x{:x}", offset as u32)
-    };
-
-    let mem = "dm";
+    let off = if offset < 0 { format!("-0x{:x}", -offset) } else { format!("0x{offset:x}") };
+    let mem = if pm { "pm" } else { "dm" };
+    let addr = if post { format!("{mem} (i{i},{off})") } else { format!("{mem} ({off},i{i})") };
     let mut out = String::new();
     if cond != 31 {
         out.push_str("if ");
         out.push_str(&cond_name_lower(cond));
         out.push(' ');
     }
-
-    if off_first {
-        if d_bit == 1 {
-            out.push_str(&format!("{mem} ({off_str},i{i_field})=r{dreg_val}"));
-        } else {
-            out.push_str(&format!("r{dreg_val}={mem} ({off_str},i{i_field})"));
-        }
+    if write {
+        out.push_str(&format!("{addr}=r{dreg}{suffix}"));
     } else {
-        if d_bit == 1 {
-            out.push_str(&format!("{mem} (i{i_field},{off_str})=r{dreg_val}"));
-        } else {
-            out.push_str(&format!("r{dreg_val}={mem} (i{i_field},{off_str})"));
-        }
-    }
-    if !suffix.is_empty() {
-        if d_bit == 1 {
-            out.push(' ');
-        }
-        out.push_str(suffix);
+        out.push_str(&format!("r{dreg}={addr}{suffix}"));
     }
     out
 }
@@ -1092,6 +1030,26 @@ fn ureg_name_lower(code: u32) -> String {
 }
 /// Lowercase condition name.
 ///
+/// Type 11c: a return, `x` (bit 8) from an interrupt, `j` (bit 6)
+/// delayed, `cond` in bits 5-1, `lr` (bit 0) reentering a loop (PRM
+/// figure 15-6).
+fn decode_type11c(parcel: u16) -> String {
+    let cond = (parcel >> 1) & 31;
+    let (rti, db, lr) = (parcel & 0x100 != 0, parcel & 0x40 != 0, parcel & 1 != 0);
+    let mut out = String::new();
+    if cond != 31 {
+        out.push_str(&format!("if {} ", cond_name_lower(cond)));
+    }
+    out.push_str(if rti { "rti" } else { "rts" });
+    match (db, lr) {
+        (true, true) => out.push_str(" (db,lr)"),
+        (true, false) => out.push_str(" (db)"),
+        (false, true) => out.push_str(" (lr)"),
+        (false, false) => {}
+    }
+    out
+}
+
 /// One table, lowercased.  This was a full second copy, and 4d7c1ee
 /// corrected 14 and 30 in the other one and left this reading them BM
 /// and NBM.
@@ -1103,6 +1061,36 @@ fn cond_name_lower(code: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Type 11c, the 16-bit return: every condition and modifier, and the
+    /// plain `rts` cc21k ends a function with (0x0ABE), are one parcel and
+    /// read back as written; the 48-bit form's length decoding took 0x0ABE
+    /// for a 48-bit instruction and lost step with every one after it.
+    #[test]
+    fn type_11c_returns_are_one_parcel() {
+        use crate::encode::Instruction;
+        assert_eq!(decode_16(0x0ABE), "rts");
+        assert_eq!(decode_16(0x0AFE), "rts (db)");
+        for interrupt in [false, true] {
+            for delayed in [false, true] {
+                for lr in [false, true] {
+                    for cond in [0u8, 5, 31] {
+                        let i = Instruction::Return { interrupt, cond, delayed, lr, compute: None };
+                        let Some(p) = crate::visa_encode::try_16bit_for_test(&i) else {
+                            assert!(interrupt && lr, "{i:?} has no 16-bit form");
+                            continue;
+                        };
+                        assert!(is_16bit(p), "{p:#06x}");
+                        let text = decode_16(p);
+                        assert_eq!(text.starts_with("if "), cond != 31, "{text}");
+                        assert!(text.contains(if interrupt { "rti" } else { "rts" }), "{text}");
+                        assert_eq!(text.contains("db"), delayed, "{text}");
+                        assert_eq!(text.contains("lr"), lr, "{text}");
+                    }
+                }
+            }
+        }
+    }
 
     /// easm21k 3.1.0's short forms of an integer multiply and FLOAT.
     #[test]

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, FaluOp, Instruction, LoopCounter, MemWidth, MulOp, MultiOp,
+    AluOp, BranchTarget, ComputeOp, FaluOp, Instruction, LoopCounter, MemWidth, MulOp, MultiOp, SubAddr,
     ShiftOp,
 };
 
@@ -115,6 +115,9 @@ struct HwLoop {
     end: u32,
     /// Termination condition code as a DO UNTIL reads it (15 = LCE).
     term: u8,
+    /// An F1-active counter loop of eleven instructions or more unrolled:
+    /// it tests its counter at fetch and leaves without the E2 flush.
+    f1: bool,
     /// Frame pointer when the DO ran: leaving that function with the
     /// loop still on the stack is a fault.
     frame: u32,
@@ -737,6 +740,55 @@ impl<'p> Machine<'p> {
         self.dag_wait(n);
         let addr = self.i[n];
         (addr as i64 + modv as i64 * self.scale_for(addr)) as u32
+    }
+
+    /// The address of a byte or short-word access: I, moved by `v` times
+    /// the access size after (post-modify) or plus it (pre-modify).
+    fn sub_word_address(&mut self, n: usize, v: i32, k: u32, post: bool) -> Result<u32, String> {
+        self.dag_wait(n);
+        let addr = self.i[n];
+        let next = (addr as i64 + v as i64 * k as i64) as u32;
+        if !post {
+            return Ok(next);
+        }
+        if self.l[n] != 0 && (self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7) {
+            return Err("a circular byte or short-word access is not modelled".into());
+        }
+        self.i[n] = next;
+        Ok(addr)
+    }
+
+    fn read_sub_word(&mut self, a: u32, k: u32) -> Result<u32, String> {
+        let p = self
+            .phys(a)?
+            .ok_or_else(|| format!("byte or short-word read of the register at 0x{a:08x} is not modelled"))?;
+        self.note_block(p);
+        if is_l2(p) {
+            self.l2_read();
+        }
+        Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
+    }
+
+    fn write_sub_word(&mut self, a: u32, v: u32, k: u32) -> Result<(), String> {
+        if self.log_stores {
+            eprintln!("store {a:08x} {v:08x} ({k} bytes) pc {:x}", self.pc);
+        }
+        if let Some(w) = self.watch_store {
+            if a <= w + 3 && w < a + k {
+                eprintln!("store 0x{v:08x} ({k} bytes) to 0x{a:08x} by instruction {}", self.instret);
+            }
+        }
+        let p = self
+            .phys(a)?
+            .ok_or_else(|| format!("byte or short-word write of the register at 0x{a:08x} is not modelled"))?;
+        self.note_block(p);
+        if is_l2(p) {
+            self.l2_write();
+        }
+        for j in 0..k {
+            self.poke8(p + j, (v >> (8 * j)) as u8);
+        }
+        Ok(())
     }
 
     /// MODIFY(I, v): unscaled unless the (NW)/(SW) form asks, and
@@ -1891,9 +1943,12 @@ impl<'p> Machine<'p> {
                         self.curlcntr.pop();
                     }
                     self.pcstk.pop();
-                    // E2-active termination flushes the pipeline.
-                    self.cycles += 11;
-                    self.refill = true;
+                    // E2-active termination flushes the pipeline; an
+                    // F1-active one has fetched past the loop already.
+                    if !lp.f1 {
+                        self.cycles += 11;
+                        self.refill = true;
+                    }
                 } else {
                     self.pc = lp.start;
                 }
@@ -1931,7 +1986,7 @@ impl<'p> Machine<'p> {
         let doubled = match *instr {
             Compute { .. } | DualMove { .. } => true,
             ComputeLoadStore { .. } => true,
-            UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } if ureg < 0x10 => true,
+            UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } | SubWordMove { ureg, .. } if ureg < 0x10 => true,
             UregDagMove { compute: Some(_), .. } => {
                 return Err("SIMD transfer of a non-data register with a compute is not modelled".into())
             }
@@ -1943,7 +1998,7 @@ impl<'p> Machine<'p> {
             // No data register, so nothing for PEy to do.
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
             Branch { call: false, .. } => false,
-            UregDagMove { .. } | UregMemAccess { .. } => false,
+            UregDagMove { .. } | UregMemAccess { .. } | SubWordMove { .. } => false,
             _ => return Err("instruction not modelled in SIMD mode".into()),
         };
         if !doubled {
@@ -2088,7 +2143,11 @@ impl<'p> Machine<'p> {
             } => {
                 if self.cond(cond)? {
                     let n = ((access.i_reg & 7) + if access.pm { 8 } else { 0 }) as usize;
-                    let addr = self.pre_modify(n, offset as i32);
+                    let addr = if access.post_modify {
+                        self.post_modify(n, offset as i32)
+                    } else {
+                        self.pre_modify(n, offset as i32)
+                    };
                     if access.write {
                         let v = self.store_value(dreg)?;
                         if let Some(c) = compute {
@@ -2108,16 +2167,32 @@ impl<'p> Machine<'p> {
                     LoopCounter::Immediate(c) => c as u32,
                     LoopCounter::Ureg(u) => self.ureg(u)?,
                 };
-                // Bit 23 asks for an F1-active loop.  With F1 loops the
-                // part took loop-stack overflows under DMA load that E2
-                // builds never did (selas 3bb68ee), cause not
-                // established, so what it would do is not modelled.
-                if end_pc & (1 << 23) != 0 {
-                    return Err("F1-active loop (DO bit 23): not modelled, the part overflowed its loop stack with them".into());
-                }
                 let rel = ((end_pc << 9) as i32) >> 9;
                 let end = (pc as i64 + rel as i64) as u32;
+                // Bit 23 asks for an F1-active loop (PRM "Loop
+                // Categorization"): the same iterations, the counter
+                // tested as the last instruction is fetched, so leaving
+                // costs no flush -- unless the loop unrolled is under
+                // eleven instructions, which runs E2-active whatever the
+                // opcode.  A change of flow or IDLE in its last eleven
+                // instructions breaks the loop state machine; no
+                // assembler sets the bit on such a loop, so it is a
+                // fault here.  (The board's loop-stack overflows under DMA
+                // load with F1 builds, selas 3bb68ee, have no established
+                // cause and are not modelled.)
+                let f1 = if end_pc & (1 << 23) != 0 {
+                    let body = self.loop_body(next, end)?;
+                    if let Some(&a) = body.iter().rev().take(11).find(|&&a| self.changes_flow(a)) {
+                        return Err(format!("F1-active loop 0x{next:x}..0x{end:x} has a branch or IDLE at 0x{a:x} in its last eleven instructions"));
+                    }
+                    u64::from(count) * body.len() as u64 >= 11
+                } else {
+                    false
+                };
                 self.push_loop(next, end, 15, Some(count))?;
+                if let Some(lp) = self.loops.last_mut() {
+                    lp.f1 = f1;
+                }
             }
             DoUntil { addr, term } => {
                 let end = (pc as i64 + sext24(addr) as i64) as u32;
@@ -2141,6 +2216,19 @@ impl<'p> Machine<'p> {
                 match pm_val {
                     Some(v) => self.write32(pm_addr, v)?,
                     None => self.load_ureg(pm.dreg, pm_addr, false)?,
+                }
+                // Both in one L1 block: the block serves one, then the
+                // other, a cycle later (on the board 417 ticks a pass
+                // against 289 in two blocks, xtest/simcal_mb.py set 2,
+                // c0_j_dual_b1_b1 and c0_j_dual_b1_b2).  PEy's halves of
+                // a SIMD move go with PEx's.
+                if !self.pey {
+                    let block = |m: &Self, a: u32| m.phys(a).ok().flatten().and_then(l1_block);
+                    if let (Some(a), Some(b)) = (block(self, dm_addr), block(self, pm_addr)) {
+                        if a == b {
+                            self.cycles += 1;
+                        }
+                    }
                 }
             }
             Modify {
@@ -2243,12 +2331,14 @@ impl<'p> Machine<'p> {
                 cond,
                 compute,
                 post_modify,
+                lw,
             } => {
                 if self.cond(cond)? {
                     let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
                     self.dag_wait(16 + ((m_reg & 7) + if pm { 8 } else { 0 }) as usize);
                     let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
                     let store = if write { Some(self.store_value(ureg)?) } else { None };
+                    let store2 = if write && lw { Some(self.store_value(ureg | 1)?) } else { None };
                     let addr = if post_modify {
                         self.post_modify(n, mv)
                     } else {
@@ -2258,8 +2348,13 @@ impl<'p> Machine<'p> {
                         self.compute(&c)?;
                     }
                     match store {
-                        Some(v) => self.write32(addr, v)?,
-                        None => self.load_ureg(ureg, addr, false)?,
+                        Some(v) => {
+                            self.write32(addr, v)?;
+                            if let Some(v2) = store2 {
+                                self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
+                            }
+                        }
+                        None => self.load_ureg(ureg, addr, lw)?,
                     }
                 }
             }
@@ -2367,6 +2462,60 @@ impl<'p> Machine<'p> {
                 let addr = self.post_modify(n, mv);
                 self.write32(addr, value)?;
             }
+            SubWordMove {
+                width,
+                write,
+                ureg,
+                addr,
+                cond,
+            } => {
+                if self.cond(cond)? {
+                    let k = width.bytes();
+                    let store = if write { Some(self.store_value(ureg)?) } else { None };
+                    let a = match addr {
+                        SubAddr::Dag {
+                            pm,
+                            i_reg,
+                            m_reg,
+                            post_modify,
+                        } => {
+                            let base = if pm { 8 } else { 0 };
+                            let m = ((m_reg & 7) + base) as usize;
+                            self.dag_wait(16 + m);
+                            let mv = self.m[m] as i32;
+                            self.sub_word_address(((i_reg & 7) + base) as usize, mv, k, post_modify)?
+                        }
+                        SubAddr::Imm {
+                            pm,
+                            i_reg,
+                            offset,
+                            post_modify,
+                        } => {
+                            let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                            self.sub_word_address(n, offset as i32, k, post_modify)?
+                        }
+                        SubAddr::Abs { addr } => addr,
+                    };
+                    if !is_byte_space(a) {
+                        return Err(format!("{} access to 0x{a:08x}, outside byte space", width.suffix()));
+                    }
+                    // PEy takes the bytes after PEx's.
+                    let a = if self.pey { a + k } else { a };
+                    match store {
+                        Some(v) => self.write_sub_word(a, v, k)?,
+                        None => {
+                            let v = self.read_sub_word(a, k)?;
+                            let bits = 8 * k;
+                            let v = if width.signed() {
+                                (((v << (32 - bits)) as i32) >> (32 - bits)) as u32
+                            } else {
+                                v
+                            };
+                            self.set_ureg(ureg, v)?;
+                        }
+                    }
+                }
+            }
             UregAbsAccess {
                 write,
                 ureg,
@@ -2423,9 +2572,36 @@ impl<'p> Machine<'p> {
             start,
             end,
             term,
+            f1: false,
             frame: self.i[6],
         });
         Ok(())
+    }
+
+    /// The addresses of the instructions from `start` to `end`.
+    fn loop_body(&self, start: u32, end: u32) -> Result<Vec<u32>, String> {
+        let mut out = Vec::new();
+        let mut a = start;
+        while a <= end {
+            let d = self.prog.code.get(&a).ok_or_else(|| format!("no instruction at 0x{a:x} in a loop body"))?;
+            out.push(a);
+            a += d.len.max(1);
+        }
+        Ok(out)
+    }
+
+    /// Whether the instruction at `a` changes the flow or idles.
+    fn changes_flow(&self, a: u32) -> bool {
+        matches!(
+            self.prog.code.get(&a).map(|d| &d.instr),
+            Some(Ok(Instruction::Branch { .. }
+                | Instruction::BranchCompute { .. }
+                | Instruction::IndirectBranch { .. }
+                | Instruction::CJump { .. }
+                | Instruction::Return { .. }
+                | Instruction::Idle
+                | Instruction::EmuIdle))
+        )
     }
 
     /// Run until the program halts, faults, or `budget` instructions
@@ -2742,6 +2918,29 @@ mod tests {
         assert_eq!(m.i[0], 0x2C0008);
     }
 
+    /// A long-word access through a DAG modify moves the register and
+    /// its neighbour, two words, the I register stepping by M words; it
+    /// moved one, and the FFT's butterflies read half their points.
+    #[test]
+    fn a_long_word_dag_move_moves_two_words() {
+        let m = run(&[
+            "I0 = 0x2C0000",
+            "I1 = 0x2C0010",
+            "M0 = 2",
+            "R2 = 5",
+            "R3 = 6",
+            "DM(I0, M0) = R2 (LW)",
+            "R8 = DM(I1, M0)",
+            "I0 = 0x2C0000",
+            "R10 = DM(I0, M0) (LW)",
+            "R12 = R10 + R11 , DM(I1, M0) = R2 (LW)",
+        ]);
+        assert_eq!((m.rf(10), m.rf(11)), (5, 6), "both words loaded");
+        assert_eq!(m.rf(12), 11);
+        assert_eq!(m.i[0], 0x2C0008, "two words on");
+        assert_eq!(m.i[1], 0x2C0020, "a load and a long-word store, two words each");
+    }
+
     #[test]
     fn circular_buffer_wraps_on_the_scaled_length() {
         // Four words from 0x2C0000; three steps of two words wrap to
@@ -2844,15 +3043,44 @@ mod tests {
         assert!(matches!(m.run(100), Stop::Fault(_)));
     }
 
+    /// An F1-active loop (DO bit 23) runs the same iterations as an
+    /// E2-active one and leaves without the eleven-cycle flush, when it
+    /// is eleven instructions or more unrolled; a shorter one runs
+    /// E2-active whatever the opcode (PRM "Loop Categorization").
     #[test]
-    fn an_f1_active_loop_is_not_run() {
+    fn an_f1_active_loop_leaves_without_the_flush() {
+        let cycles = |count: u32, f1: bool| {
+            let f = if f1 { " (F)" } else { "" };
+            let p = Box::leak(Box::new(program(&[
+                "R0 = 1",
+                &format!("LCNTR = {count} , DO (PC, 2) UNTIL LCE{f}"),
+                "R1 = R0 + R0",
+                "R0 = R1 + R0",
+            ])));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted), "{count} {f1}");
+            (m.r[0], m.cycles)
+        };
+        let ((e2, e2_cycles), (f1, f1_cycles)) = (cycles(20, false), cycles(20, true));
+        assert_eq!(e2, f1, "the same iterations");
+        assert_eq!(e2_cycles, f1_cycles + 11, "no flush on leaving");
+        // Two iterations of two: four unrolled, under eleven.
+        assert_eq!(cycles(2, false).1, cycles(2, true).1, "a short F1 loop runs E2-active");
+    }
+
+    /// A change of flow in the last eleven instructions of an F1-active
+    /// loop breaks the loop state machine; no assembler sets the bit on
+    /// one, so it is a fault.
+    #[test]
+    fn an_f1_active_loop_with_a_branch_near_its_end_is_a_fault() {
         let p = Box::leak(Box::new(program(&[
-            "R0 = 0",
-            "LCNTR = 20 , DO (PC, 1) UNTIL LCE (F)",
-            "R0 = R0 + R0",
+            "LCNTR = 20 , DO (PC, 3) UNTIL LCE (F)",
+            "IF EQ JUMP (PC, 1)",
+            "NOP",
+            "NOP",
         ])));
         let mut m = Machine::new(p);
-        assert!(matches!(m.run(100), Stop::Fault(_)));
+        assert!(matches!(m.run(1000), Stop::Fault(_)));
     }
 
     #[test]
@@ -2890,6 +3118,68 @@ mod tests {
         ]);
         assert_eq!((m.rf(2), m.rf(3), m.rf(4)), (3, 6, 10));
         assert_eq!(m.i[0], 0x2C0008);
+    }
+
+    /// `(BW)`, `(SW)` and their sign-extending forms move one or two bytes
+    /// and scale the modifier by that; `DM(Ii,imm)` moves I after the
+    /// access, `DM(imm,Ii)` leaves it.
+    #[test]
+    fn byte_and_short_word_accesses_move_their_width() {
+        let m = run(&[
+            "I0 = 0x240000",
+            "M0 = 0",
+            "M4 = 1",
+            "R0 = 0x8081F2F3",
+            "DM(M0, I0) = R0",
+            "R1 = DM(I0, 1) (BW)",
+            "R2 = DM(I0, 1) (BWSE)",
+            "R3 = DM(0, I0) (SWSE)",
+            "R4 = DM(0, I0) (SW)",
+            "R5 = DM(I0, M4) (SW)",
+            "R6 = 0x1234ABCD",
+            "DM(I0, M4) = R6 (BW)",
+            "DM(I0, M4) = R6 (SW)",
+            "R7 = DM(0x240004)",
+            "R8 = DM(0x240005) (BWSE)",
+            "I1 = 0x240000",
+            "R9 = DM(I1, 4)",
+        ]);
+        let r: Vec<u32> = (1..10).map(|k| m.rf(k)).collect();
+        assert_eq!(r, [0xF3, 0xFFFF_FFF2, 0xFFFF_8081, 0x8081, 0x8081, 0x1234_ABCD, 0xA5AB_CDCD, 0xFFFF_FFCD, 0x8081_F2F3]);
+        assert_eq!(m.i[0], 0x240007);
+        assert_eq!(m.i[1], 0x240010, "a word post-modify in byte space moves four bytes a step");
+    }
+
+    /// A byte or short-word access needs an address in byte space.
+    #[test]
+    fn a_byte_access_outside_byte_space_is_a_fault() {
+        let p = Box::leak(Box::new(program(&["I0 = 0x90000", "M4 = 1", "R1 = DM(I0, M4) (BW)"])));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(100), Stop::Fault(_)));
+    }
+
+    /// In SIMD mode PEy's byte or short word is the one after PEx's, and
+    /// the DAG moves once (Programming Reference, Type 3d example).
+    #[test]
+    fn simd_byte_accesses_take_the_next_bytes() {
+        let m = run(&[
+            "I0 = 0x2C0000",
+            "M0 = 0",
+            "M4 = 1",
+            "R0 = 0x8081F2F3",
+            "DM(M0, I0) = R0",
+            "BIT SET MODE1 0x200000",
+            "NOP",
+            "R1 = DM(I0, M4) (BWSE)",
+            "R2 = DM(M0, I0) (SWSE)",
+            "BIT CLR MODE1 0x200000",
+            "NOP",
+            "R3 = S1",
+            "R4 = S2",
+        ]);
+        assert_eq!((m.rf(1), m.rf(3)), (0xFFFF_FFF3, 0xFFFF_FFF2));
+        assert_eq!((m.rf(2), m.rf(4)), (0xFFFF_81F2, 0xFFFF_A580), "SWSE at 0x2C0001, then 0x2C0003");
+        assert_eq!(m.i[0], 0x2C0001);
     }
 
     /// A MODE1 write takes effect an instruction late: the instruction
@@ -2955,6 +3245,17 @@ mod tests {
         let later: Vec<&str> = base.iter().copied().chain(["R2 = DM(I0, M0)", "NOP", "R3 = R2 + R2"]).collect();
         let (a, b) = (run(&next), run(&later));
         assert_eq!(a.cycles - a.instret, b.cycles - b.instret);
+    }
+
+    /// A dual move to two places in one L1 block costs a cycle more than
+    /// one to two blocks.
+    #[test]
+    fn a_dual_move_in_one_block_takes_a_cycle_more() {
+        let dual = |pm_at: &'static str| {
+            run(&["I0 = 0x2C0000", "M0 = 4", pm_at, "M8 = 4", "R4 = DM(I0, M0), R3 = PM(I8, M8)", "R4 = DM(I0, M0), R3 = PM(I8, M8)"])
+        };
+        let (one, two) = (dual("I8 = 0x2C0100"), dual("I8 = 0x300100"));
+        assert_eq!(one.cycles, two.cycles + 2);
     }
 
     /// A multiply of two values just made by the ALU waits two cycles.
