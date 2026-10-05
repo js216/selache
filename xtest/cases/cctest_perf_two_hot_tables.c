@@ -4,6 +4,7 @@
 
 /* @expect 0xf3f531f8 */
 /* @exp_ticks 0x8c18 */
+/* @sim_err 0.10 */
 /* @max_ticks 0x4d000 */
 /* @slow_without auto_place */
 

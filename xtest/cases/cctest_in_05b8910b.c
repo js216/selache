@@ -1,5 +1,6 @@
 /* @expect 0xdede748 */
 /* @exp_ticks 0x2d */
+/* @sim_err 6.12 */
 
 
 static short sv[2] = {50};

@@ -116,113 +116,39 @@ which is a compare and a branch inside a ten-instruction sequence, and
 it would put selcc's answer at odds with the reference toolchain's.
 Recorded rather than changed.
 
-## an array whose element type is a variable-length array
+## selsim: a multifunction access right after `I4 = Rn` costs a loop more
 
-Every shape of variable-length array a declarator or a typedef can
-spell now works -- run-time bounds in any position, fixed ones beside
-them, any depth -- with one exception:
+selsim times these two inner loops alike, and so does the board per pass;
+the board charges the first 5 core cycles more for each time the loop
+runs, and selsim nothing:
 
-    typedef int r[n];
-    r a[3];                 /* an array of a variable-length type */
+    I4=R1;                                I4=R1;
+    R0 = R0 * R8 (SSI) , R1=DM (I4,M5);   NOP;
+                                          R0 = R0 * R8 (SSI) , R1=DM (I4,M5);
 
-It was noted here that carrying this meant splicing the element type's
-recorded levels below the declarator's own.  That was tried on
-2026-09-16 and it is not enough: the declaration never reaches the
-code that walks the levels.  Lowering picks the variable-length path on
-`vla_dim.is_some() || typedef_vla_count(ty).is_some()`, and `r a[3]`
-satisfies neither -- its declarator carries no run-time bound, and its
-type is an `Array` of a typedef rather than the typedef itself -- so it
-falls through to the fixed-array path, which sees the unsized element
-and refuses.
+Measured on hardware 2026-10-05 with cctest_perf_self_compare.c's second
+loop run as 256 loops of 16 passes, in timer ticks: the fused form 6797,
+with the NOP 6637, the 2026-09-29 order `R0 = R0 * R8 (SSI); I4=R1;
+R1=DM (I4,M5)` 6637; selsim 0xce6e core cycles for all three.  The
+multiply alone between, `I4=R1; R0 = R0 * R8 (SSI); R1=DM (I4,M5)`, runs
+6125 and selsim 0xbe6e, which agree.  As one loop of 4096 passes the
+fused form is at most one tick (8 core cycles) slower, so the cost comes
+once per loop and not per pass.  Whether it falls on the loop's entry or
+its exit, and which other instructions after a DAG register transfer
+pay it, is not established.
 
-Carrying it therefore means the *branch* as well as the walk: a test
-for an element type that is transitively a VLA typedef, an element
-count taken from the spliced levels rather than from
-`typedef_vla_count`, which is not there to be taken, and the element
-type, `local_types` pointee and `sizeof` paths following from that.
-The splice itself is the small half.
+selcc no longer emits the fused form there: `pack` counts what a merge
+takes out from between `I4 = Rn` and the access as cycles the access
+waits.
 
-Nothing in the tree declares such an object, and every other shape is
-handled, so this is a refusal on a construct with no user rather than a
-gap in the middle of a working feature.
+## selsim: no instruction cache, so code run from L2 is timed by layout
 
-## cctest_addr_before_object.c -- an address before the start of an object
-
-`static int *p = arr - 1;` points one element before `arr`.  gcc and
-cc21k both fold it; selcc refuses with "address in a constant
-initializer that selcc cannot resolve".
-
-An interior label is a root plus a byte offset, and selcc carries that
-offset unsigned all the way from `resolve_static_lvalue` to the label
-name -- `.addrof_arr_b<n>` cannot say "four bytes before arr".  It is
-the initializer path that refuses, rather than planting a label that
-means something else.
-
-The way out is not the one written here before.  `.SET name, arr - 4`
-is refused by easm21k -- and so is `.SET name, arr + 4`, so it is
-symbol arithmetic in a `.SET` it will not take at all, not the sign --
-though selas accepts both.  Emitting that would give selcc an output
-only its own assembler could read.
-
-`.VAR p = arr - 4;` is taken by both, measured 2026-09-14, and so is
-`arr + 8`; the three objects for `arr`, `arr - 4` and `arr + 8` are
-distinct under each assembler, so the displacement survives rather than
-being dropped.  That is the form to emit, and it needs no interior
-label: the offset is carried in the initializer expression itself.  The
-remaining work is to let `resolve_static_lvalue` return a signed offset
--- `Expr::Index` refuses a negative index outright today -- and to route
-an out-of-object displacement to a `.VAR root - N` initializer instead
-of the `InteriorReq` path, which can only name a word inside the
-object.
-
-C99 6.5.6p8 makes an address before the start of an object undefined,
-so nothing correct depends on it; measured 2026-09-12 alongside the
-address-plus-offset work, where every in-range form -- `arr + 2`,
-`2 + arr`, `&arr[3] - 1`, `&arr[1] + 2`, `&s.a + 1`, `(char *)arr + 8`,
-`buf + 5`, and an enum-constant displacement -- folds and agrees with
-both references on the board.
-
-## the CCES linker places nothing from our startup object
-
-`seld` and the CCES linker read each other's input in every combination
-but one.  Measured 2026-09-15 with `libsel/link.ldf`, which both lanes
-already share:
-
- * `seld` linking cc21k-built objects and a cc21k-built archive
-   produces an image that runs on the board and returns the right
-   answer.
- * The CCES linker (`cc21k -T link.ldf`) linking a selas-built case
-   object and a selar-built archive **also** runs on the board and
-   returns the right answer -- as long as the startup object comes from
-   the cces lane.
- * Substitute our own `lib_support_startup.doj` and the link still
-   succeeds, but `mem_iv_code` reports `words_used='0x0'` in the link
-   map, `start` is absent from the output's symbol table, `e_entry` is
-   0, and elfloader then says "There is no entry address in the ELF
-   file header".  The image does nothing.
-
-So our object format, relocations and archive are all consumable by the
-vendor linker; the startup object alone is not.  What is *not* the
-cause, each checked:
-
- * Not the archive.  Passing the object on the command line, outside
-   any library, gives the same result.
- * Not the symbol.  `start` is STB_GLOBAL, STT_FUNC, in a real section
-   in both objects; `.symtab`'s `sh_link` points at `.strtab` and its
-   `sh_info` equals the index of the first global in both.
- * Not the section name.  Both put `start` in `seg_l1_block0_pmco` and
-   both carry an `iv_code`.
- * Not the `Encoding` attribute.  selas writes `FuncName start /
-   Encoding SW / Content Code` into `.attributes` for a function in a
-   *PM* section, which reads wrong, but patching those two bytes to
-   `PM` -- the length is the same, so the file layout does not move --
-   changes nothing.
-
-Left to try: the `.adi.attributes` block selas emits and the CCES
-startup object does not have at all, the `.align.*` sections, and the
-missing `.rela.seg_l1_block0_pmco` (selas resolves those relocations
-itself, so it emits no section for them).
-
-Nothing depends on this: the build never crosses the two toolchains,
-and each links its own objects correctly.  It is recorded so the
-elimination above does not have to be redone.
+cctest_csmith_793f6e63.c runs test_main from L2 (`l2_auto_code`, 184 KB).
+selsim's cycles are 37 % below the board's, and the board's count moves
+with where the code lands: the same assembly with 1, 2 and 4 NOPs added at
+the top of test_main ran 875207, 872708 and 876137 timer ticks on
+2026-10-05.  The compiler's own differences there, 873865 to 876127
+ticks between builds of the same day, are inside that range, and selsim
+has the board's slowest of those builds as its fastest.  The
+cache's geometry and how selcc could place L2 code for it are not
+established.

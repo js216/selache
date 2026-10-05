@@ -4,6 +4,7 @@
 
 /* @expect 0x7 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 /* The folder's type for a conditional stopped at an arm it could not type,
  * and then kept the taken arm's own type instead of the one the usual

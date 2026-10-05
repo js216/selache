@@ -4,6 +4,7 @@
 
 /* @expect 0x2a */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 static int f(register int a, register int b)
 {

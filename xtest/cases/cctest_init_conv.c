@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3a9e43dc */
-/* @exp_ticks 0x156 */
+/* @exp_ticks 0x151 */
+/* @sim_err 1.06 */
 
 /* An initializer converts to the type of what it initialises, exactly as
    an assignment to it would.  Three places did something else.

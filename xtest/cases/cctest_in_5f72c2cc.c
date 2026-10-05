@@ -1,5 +1,6 @@
 /* @expect 0x1613bfe0 */
 /* @exp_ticks 0x1d */
+/* @sim_err 4.75 */
 
 
 static unsigned int sv[3] = {37, 78, 10};

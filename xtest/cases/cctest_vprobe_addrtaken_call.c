@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0x6 */
 /* @exp_ticks 0x11 */
+/* @sim_err 4.05 */
 
 int *gp;
 

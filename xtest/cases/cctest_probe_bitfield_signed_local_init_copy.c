@@ -4,6 +4,7 @@
 
 /* @expect 0x59 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 struct bits {
    signed int a : 5;

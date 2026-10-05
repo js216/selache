@@ -25,7 +25,8 @@
 # Per case: csmith generates it, gcc and clang must agree on what it returns
 # (with UBSan clean, which is what rejects the undefined ones), selcc builds
 # it for the part, it goes to the board's fuzz_board.sh, and the board's
-# answer must match the hosts'.  Speed is the corpus's business: its cases
+# answer must match the hosts', and so must selsim's (simcase.py), whose
+# cycles each line shows beside the board's.  Speed is the corpus's business: its cases
 # carry `@exp_ticks` budgets that sweep.sh enforces and budgets.py only ever
 # lowers.
 #
@@ -90,15 +91,15 @@ if [ -n "${NO_COLOR:-}" ] || [ ! -t 1 ]; then
 else
    grn=$(printf '\033[32m'); red=$(printf '\033[31m')
    dim=$(printf '\033[2m');  off=$(printf '\033[0m')
-   verdict_colour="sed -e s/PASS/${grn}PASS${off}/ -e s/REJECT/${dim}REJECT${off}/ -e s/GENFAIL/${red}GENFAIL${off}/ -e s/BUILDFAIL/${red}BUILDFAIL${off}/ -e s/SHIPFAIL/${red}SHIPFAIL${off}/ -e s/NORESPONSE/${red}NORESPONSE${off}/ -e s/MISMATCH/${red}MISMATCH${off}/ -e s/NORESULT/${red}NORESULT${off}/ -e s/FAULT/${red}FAULT${off}/"
+   verdict_colour="sed -e s/PASS/${grn}PASS${off}/ -e s/REJECT/${dim}REJECT${off}/ -e s/GENFAIL/${red}GENFAIL${off}/ -e s/BUILDFAIL/${red}BUILDFAIL${off}/ -e s/SHIPFAIL/${red}SHIPFAIL${off}/ -e s/NORESPONSE/${red}NORESPONSE${off}/ -e s/MISMATCH/${red}MISMATCH${off}/ -e s/NORESULT/${red}NORESULT${off}/ -e s/FAULT/${red}FAULT${off}/ -e s/SIMFAIL/${red}SIMFAIL${off}/"
 fi
 
-# One line per case, capped at 80 columns for the terminal; the same line
+# One line per case, capped at 132 columns for the terminal; the same line
 # plus whatever else the stage produced goes to the log in full.  The cut
 # comes before the colour: an escape sequence is characters to `cut`, which
 # would spend the budget on them and could slice one in half.
 say() {
-   printf '%s\n' "$*" | cut -c1-80 | $verdict_colour
+   printf '%s\n' "$*" | cut -c1-132 | $verdict_colour
    printf '%s\n' "$*" >> "$LOG"
 }
 note() { printf '%s\n' "$*" >> "$LOG"; }
@@ -349,6 +350,21 @@ print(r["status"],
    if [ "$bstatus" != PASS ]; then
       say "$line"
       keep_failure "$stem" "$seed" "$profile" "board said $bstatus: $res" "$argv"
+      if failed; then i=$((i + 1)); [ "$ONE" = 1 ] && break; continue; fi
+      exit 1
+   fi
+
+   # --- the same program in selsim: the board's answer, or it is a
+   # failure like any other; its cycles beside the board's (CCLK).
+   bcyc=$(printf '%s' "$res" | sed -n 's/.*cyc=\([0-9]*\).*/\1/p')
+   simres=$(python3 simcase.py "build/drafts/sel/$name.dxe" "$expect" "${bcyc:-}")
+   note "selsim: $simres"
+   scyc=$(printf '%s' "$simres" | sed -n 's/.*sim_cyc=\([0-9]*\).*/\1/p')
+   serr=$(printf '%s' "$simres" | sed -n 's/.*sim_err=\([-+0-9.]*%\).*/\1/p')
+   line=$(printf '%s c=%s s=%s %s' "$line" "$(( ${bcyc:-0} * 8 ))" "${scyc:--}" "${serr:-}")
+   if [ "${simres##* }" != SIMOK ]; then
+      say "$line SIMFAIL"
+      keep_failure "$stem" "$seed" "$profile" "selsim: $simres" "$argv"
       if failed; then i=$((i + 1)); [ "$ONE" = 1 ] && break; continue; fi
       exit 1
    fi

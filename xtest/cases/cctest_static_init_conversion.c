@@ -4,6 +4,7 @@
 
 /* @expect 0xfff */
 /* @exp_ticks 0x40 */
+/* @sim_err 1.51 */
 
 /* Static initializers are folded by their own evaluator, which carried a
  * float as the i32 of its bit pattern and then did integer arithmetic on

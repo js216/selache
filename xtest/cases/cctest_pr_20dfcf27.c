@@ -1,5 +1,6 @@
 /* @expect 0x179 */
 /* @exp_ticks 0x12 */
+/* @sim_err 6.88 */
 #include <stdint.h>
 
 static int16_t v0 = -12202;

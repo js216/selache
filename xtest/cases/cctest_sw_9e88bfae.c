@@ -1,5 +1,6 @@
 /* @expect 0x27f58b53 */
 /* @exp_ticks 0xd0 */
+/* @sim_err 0.46 */
 static unsigned dispatch(short k)
 {
    unsigned acc = 0u;

@@ -3,6 +3,7 @@
 
 /* @expect 0x7d */
 /* @exp_ticks 0x11 */
+/* @sim_err 2.44 */
 
 #include <stddef.h>
 

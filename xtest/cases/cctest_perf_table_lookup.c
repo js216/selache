@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x60bf8e5 */
-/* @exp_ticks 0xd95 */
+/* @exp_ticks 0xc95 */
+/* @sim_err 0.13 */
 
 /* A 256-word static table built at run time and then read at data-dependent
    indices, the shape of a CRC table.  Placed in L2 each read waits about

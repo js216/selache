@@ -1,5 +1,6 @@
 /* @expect 0xb44c700 */
 /* @exp_ticks 0x94 */
+/* @sim_err 0.78 */
 /* Every context that asks a float whether it is zero.  -0.0f is equal to
    zero in C but its bit pattern is not, so a fixed-point test on the
    word gets it backwards; and the result of each of these is an int,

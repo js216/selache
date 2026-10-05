@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x302 */
-/* @exp_ticks 0x68 */
+/* @exp_ticks 0x67 */
+/* @sim_err 0.59 */
 
 /* Both arms leave by `goto out`, so the empty block at `out` has no
  * fallthrough into it, only jumps: the function still returns. */

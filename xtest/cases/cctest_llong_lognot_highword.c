@@ -4,6 +4,7 @@
 
 /* @expect 0x2a */
 /* @exp_ticks 0x13 */
+/* @sim_err 7.24 */
 
 static int highword_truth(long long x)
 {

@@ -1,5 +1,6 @@
 /* @expect 0x10e960c0 */
 /* @exp_ticks 0x2d */
+/* @sim_err 0.38 */
 struct s0 {
    unsigned long long m0[2];
 };

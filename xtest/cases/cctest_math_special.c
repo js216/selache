@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x663 */
+/* @exp_ticks 0x5e8 */
+/* @sim_err 0.89 */
 
 /* C99 F.9 fixes the sign of a zero result, and three functions dropped
    it.  `-0.0f == 0.0f`, so a sign test written as a comparison sees

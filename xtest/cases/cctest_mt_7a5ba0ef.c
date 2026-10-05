@@ -1,5 +1,6 @@
 /* @expect 0x55 */
-/* @exp_ticks 0x674 */
+/* @exp_ticks 0x5dc */
+/* @sim_err 0.38 */
 #include <math.h>
 
 int test_main(void)

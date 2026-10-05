@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xcdb */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 static unsigned int mix_step(unsigned int x, unsigned int k)
 {

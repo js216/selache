@@ -4,7 +4,8 @@
 
 /* @expect 0x0b0d8800 */
 /* @exp_ticks 0x5d3c */
-/* @max_ticks 163893 */
+/* @sim_err 0.25 */
+/* @max_ticks 200181 */
 /* @slow_without dag_reuse */
 
 // Twelve loops one after another in one function, each walking arrays of

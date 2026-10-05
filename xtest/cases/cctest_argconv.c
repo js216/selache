@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3dd1e3aa */
-/* @exp_ticks 0x68 */
+/* @exp_ticks 0x63 */
+/* @sim_err 1.12 */
 
 /* The conversion a call performs on an argument is the parameter's, and
    for a float parameter it has to read the argument's signedness.  It

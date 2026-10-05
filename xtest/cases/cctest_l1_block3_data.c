@@ -4,6 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x48050 */
+/* @sim_err 0.10 */
 
 /* Blocks 1 and 2 take the first 280 KB or so of initialised data; the
    rest goes to block 3, whose boot-stream addresses selload once left

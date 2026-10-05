@@ -3,5 +3,6 @@
 
 /* @expect 0x42 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 int test_main(void){ int x=66; int (((*p)))=&x; return *p; }

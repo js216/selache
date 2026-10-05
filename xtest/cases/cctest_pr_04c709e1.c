@@ -1,5 +1,6 @@
 /* @expect 0xfffffdf4 */
 /* @exp_ticks 0x18 */
+/* @sim_err 1.72 */
 #include <stdint.h>
 
 static unsigned short v0 = 12872;

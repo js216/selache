@@ -7,6 +7,7 @@
 
 /* @expect 0x5a5a */
 /* @exp_ticks 0x15 */
+/* @sim_err 5.24 */
 
 static unsigned long long g = 2;
 static int l = 0;

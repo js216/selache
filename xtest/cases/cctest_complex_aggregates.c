@@ -4,6 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2a */
+/* @sim_err 0.99 */
 
 /* Four more places nothing had taken a `_Complex` through.
 

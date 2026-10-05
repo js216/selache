@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x23 */
-/* @exp_ticks 0x11 */
+/* @exp_ticks 0x10 */
+/* @sim_err 8.60 */
 
 static int bytes(int n, int a[n])
 {

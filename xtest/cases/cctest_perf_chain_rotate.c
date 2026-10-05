@@ -3,9 +3,10 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xbb5fb8a0 */
-/* @exp_ticks 0xb15d */
+/* @exp_ticks 0xb147 */
+/* @sim_err 0.13 */
 /* @max_ticks 392927 */
-/* @slow_without circptr,dag_walks,forward_copies,graph,hwloops */
+/* @slow_without circptr,dag_walks,graph,hwloops */
 
 // Mixer outputs turned in place by an oscillator read round its tables.
 

@@ -1,5 +1,6 @@
 /* @expect 0xfae6c19 */
-/* @exp_ticks 0x2471 */
+/* @exp_ticks 0x23db */
+/* @sim_err 1.39 */
 #include <stdio.h>
 
 static char buf[80];

@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
-/* @exp_ticks 0x31 */
+/* @exp_ticks 0x30 */
+/* @sim_err 1.15 */
 
 /* A 64-bit parameter past the three argument registers arrives half in R12
    and half on the caller's stack, so both halves are live across the counted

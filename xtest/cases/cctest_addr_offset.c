@@ -3,6 +3,7 @@
 
 /* @expect 0xd26 */
 /* @exp_ticks 0x15 */
+/* @sim_err 3.93 */
 
 struct S { int a; int b; };
 

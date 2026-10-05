@@ -1,5 +1,6 @@
 /* @expect 0x0 */
-/* @exp_ticks 0x81 */
+/* @exp_ticks 0x80 */
+/* @sim_err 3.77 */
 #include <stdint.h>
 
 static uint8_t td_v0 = 111;

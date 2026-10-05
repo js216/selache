@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xeb19 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 int test_main(void){
    unsigned int acc = 0;

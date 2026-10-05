@@ -1,5 +1,6 @@
 /* @expect 0x28d05 */
 /* @exp_ticks 0x15 */
+/* @sim_err 3.28 */
 #include <stdint.h>
 
 static signed char v0 = -18;

@@ -7,12 +7,14 @@
 #    eg: verifychk.sh cases
 #        verifychk.sh draft_cases
 #
-# `SELCC_VERIFY` makes the register allocator check its own claim: the map
-# it carries out of an instruction must be the map every successor expects,
-# over the real CFG -- hardware-loop back edges included.  Where they
-# differ, some vreg is believed to be in a register on one path and in its
-# spill slot on another, and whichever instruction reads it next is right
-# on at most one of them.
+# `SELCC_VERIFY` makes the register allocator check its own claim.  The
+# graph-colouring allocator, the default, has its colouring checked against
+# liveness worked out separately, instruction by instruction, with delayed
+# branches leaving after their slots: no instruction may write a register
+# while another value in it is still wanted.  The linear allocator
+# (SELCC_REGALLOC=linear) has its register map checked: the map it carries
+# out of an instruction must be the map every successor expects, over the
+# real CFG -- hardware-loop back edges included.
 #
 # This needs no board, no expected answer and no second compiler: a
 # violation is a compiler bug the moment it compiles.  It found the
@@ -33,12 +35,12 @@ for c in "$DIR"/*.c; do
    # Only a map violation is this tool's business; a case that simply does
    # not compile is the build's problem and is reported as such elsewhere.
    case $err in
-      *"register map disagrees"*)
+      *"register map disagrees"*|*"colours collide"*)
          bad=$((bad + 1))
          echo "VIOLATION $c"
-         echo "$err" | sed -n '/register map disagrees/,/spill slot/p' | sed 's/^/   /'
+         echo "$err" | grep -A2 "register map disagrees\|colours collide" | sed 's/^/   /'
          ;;
    esac
 done
-echo "verifychk: $n cases, $bad register-map violations"
+echo "verifychk: $n cases, $bad register allocation violations"
 [ "$bad" -eq 0 ]

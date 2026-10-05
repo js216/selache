@@ -1,5 +1,6 @@
 /* @expect 0x1ff7b17a */
-/* @exp_ticks 0x56 */
+/* @exp_ticks 0x54 */
+/* @sim_err 1.15 */
 struct s0 {
    short m0;
 };

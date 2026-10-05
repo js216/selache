@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0x8 */
 /* @exp_ticks 0x10 */
+/* @sim_err 6.02 */
 
 int store[4] = {7, 0, 0, 0};
 

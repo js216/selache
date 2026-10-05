@@ -4,6 +4,7 @@
 //
 /* @expect 0x1ff */
 /* @exp_ticks 0x2b */
+/* @sim_err 2.57 */
 
 /* A wide string literal initializing an object at file scope had no arm
  * in the initializer builder, so it fell through to the scalar path: the

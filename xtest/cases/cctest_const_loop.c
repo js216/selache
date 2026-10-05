@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0x6000 */
 /* @exp_ticks 0xc11 */
+/* @sim_err 0.13 */
 
 int test_main(void)
 {

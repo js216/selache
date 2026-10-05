@@ -1,5 +1,6 @@
 /* @expect 0x178e8fa0 */
-/* @exp_ticks 0x62 */
+/* @exp_ticks 0x5c */
+/* @sim_err 1.80 */
 struct t0 {
    signed char m0[3];
    long long m1[2];

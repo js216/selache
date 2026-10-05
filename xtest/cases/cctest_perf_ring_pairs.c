@@ -3,8 +3,9 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xe70d7690 */
-/* @exp_ticks 0xf62 */
-/* @max_ticks 34623 */
+/* @exp_ticks 0xbe5 */
+/* @sim_err 0.15 */
+/* @max_ticks 26000 */
 /* @slow_without circ_offsets,circptr,dag_walks,forward_copies,fuse,graph,hoist,hwloops,number_values,pipeline,remove_dead */
 
 // Two weighted sums over word pairs round a ring, the ring stepped twice a

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0x8000 */
-/* @exp_ticks 0x2c13 */
+/* @exp_ticks 0x2813 */
+/* @sim_err 0.11 */
 
 int test_main(void)
 {

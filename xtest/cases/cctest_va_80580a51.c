@@ -1,5 +1,6 @@
 /* @expect 0x3639060 */
 /* @exp_ticks 0x9c */
+/* @sim_err 3.62 */
 #include <stdarg.h>
 
 static unsigned drain(va_list ap)

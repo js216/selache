@@ -4,6 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1d */
+/* @sim_err 3.80 */
 
 /* `(int (*)[3])a` -- the cast a walk over a multidimensional array
    needs -- did not parse: "expected LParen, got LBracket".  After `(*)`

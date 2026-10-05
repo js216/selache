@@ -1,5 +1,6 @@
 /* @expect 0x30a92fc0 */
-/* @exp_ticks 0x4bd */
+/* @exp_ticks 0x4ac */
+/* @sim_err 0.63 */
 struct s0 {
    long long m0;
    long long m1;

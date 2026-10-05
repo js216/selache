@@ -1,5 +1,6 @@
 /* @expect 0xd05218 */
 /* @exp_ticks 0x156 */
+/* @sim_err 1.78 */
 struct s0 {
    unsigned char m0;
    unsigned short m1;

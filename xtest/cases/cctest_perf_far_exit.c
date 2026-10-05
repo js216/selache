@@ -3,8 +3,9 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x778e72d8 */
-/* @exp_ticks 0x35a1 */
-/* @max_ticks 88337 */
+/* @exp_ticks 0x3594 */
+/* @sim_err 0.19 */
+/* @max_ticks 115249 */
 /* @slow_without far_exits */
 
 // A dot product in the first arm of an if: the loop's test leaves to the

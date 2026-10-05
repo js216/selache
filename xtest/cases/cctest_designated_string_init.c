@@ -1,5 +1,6 @@
 /* @expect 0xb62 */
 /* @exp_ticks 0x1c */
+/* @sim_err 4.91 */
 /* C99 6.7.8: a string literal may initialize a character array through a
    designator, exactly as it may positionally.  The designated path used
    to take the literal for an address and refuse the object. */

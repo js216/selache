@@ -1,5 +1,6 @@
 /* @expect 0x215bf4a5 */
-/* @exp_ticks 0x149 */
+/* @exp_ticks 0x148 */
+/* @sim_err 2.27 */
 struct w3 {
    int f0;
    int f1;

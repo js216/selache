@@ -4,6 +4,7 @@
 
 /* @expect 0x3c */
 /* @exp_ticks 0x10 */
+/* @sim_err 5.16 */
 
 struct box {
    int tag;

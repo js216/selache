@@ -3,6 +3,7 @@
 
 /* @expect 0xb */
 /* @exp_ticks 0xf */
+/* @sim_err 8.25 */
 
 static int arr[8] = { 0 };
 static char buf[8] = { 0 };

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xa800 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 static unsigned int mix_const(unsigned int x)
 {

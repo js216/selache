@@ -1,5 +1,6 @@
 /* @expect 0 */
 /* @exp_ticks 0x2d */
+/* @sim_err 2.14 */
 /* A VLA reached through a typedef.  C99 6.7.5.2 p2 fixes the size where the
  * typedef is declared, so assigning to the bound afterwards must not change
  * it.

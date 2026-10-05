@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xfc2c2 */
+/* @exp_ticks 0xf9c41 */
+/* @sim_err 12.51 */
 
 /* Formats at random over every conversion, flag, width, precision and
    length modifier, each with the text and count glibc gives for it; the

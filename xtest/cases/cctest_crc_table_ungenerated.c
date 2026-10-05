@@ -4,6 +4,7 @@
 
 /* @expect 0xffffffff */
 /* @exp_ticks 0x28 */
+/* @sim_err 1.72 */
 
 /* selcc fills `crc32_tab` with the csmith table and empties
  * `crc32_gentab`, which is invisible only when the program actually calls

@@ -4,6 +4,7 @@
 
 /* @expect 0x22 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 static int probe(int n, int row[n])
 {

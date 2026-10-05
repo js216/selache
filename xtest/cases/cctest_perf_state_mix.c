@@ -3,8 +3,9 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x6dc0d83f */
-/* @exp_ticks 0x22c9 */
-/* @max_ticks 78340 */
+/* @exp_ticks 0x1ca2 */
+/* @sim_err 0.10 */
+/* @max_ticks 64500 */
 /* @slow_without dag_walks,graph,hoist,hwloops,index_walks,inline_calls,promote_globals */
 
 // A running hash kept in a file-scope variable, updated a word at a time

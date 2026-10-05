@@ -16,7 +16,11 @@
 #
 # A failure is INCORRECT (a wrong answer, no answer, no build), SLOW (right
 # but over its @exp_ticks), or NOBUDGET (right, with no @exp_ticks to judge
-# it by); a wrong answer is INCORRECT however long it took.
+# it by); a wrong answer is INCORRECT however long it took.  Every case also
+# runs in selsim (simcase.py): a wrong answer or fault there is SIMFAIL,
+# selsim's cycles further from the board's than the case's @sim_err allows
+# is SIMERR, and no @sim_err is NOSIMBUDGET.  Each line shows the board's
+# cycles and selsim's.
 #
 # Each case is built immediately before it is run, and fed to the
 # fuzz_board.sh already running on the board -- the same program, the same
@@ -132,8 +136,8 @@ fi
 note "sweep: $total cases on $BOARD, from #$FROM; log $LOG"
 note "# idx case wall_ms dsp_us cycles got verdict [why]"
 
-pass=0; wrong=0; slow=0; nobudget=0; i=0
-tally() { printf '%s passed, %s incorrect, %s slow, %s without a budget' "$pass" "$wrong" "$slow" "$nobudget"; }
+pass=0; wrong=0; slow=0; nobudget=0; simerr=0; i=0
+tally() { printf '%s passed, %s incorrect, %s slow, %s past their selsim error, %s without a budget' "$pass" "$wrong" "$slow" "$simerr" "$nobudget"; }
 SPOOL=${SPOOL:-/tmp/fuzz}
 
 # fuzz_board.sh has to be running already, exactly as it does for the fuzz
@@ -225,8 +229,8 @@ for name in "${ALL[@]}"; do
    fi
 
    # The budget: an answer that is right but slow still fails.
+   cyc=$(printf '%s' "$res" | sed -n 's/.*cyc=\([0-9]*\).*/\1/p')
    if [ "$verdict" = PASS ]; then
-      cyc=$(printf '%s' "$res" | sed -n 's/.*cyc=\([0-9]*\).*/\1/p')
       budget=$(sed -n 's/.*@exp_ticks[[:space:]]*\(0x[0-9a-fA-F]*\|[0-9][0-9]*\).*/\1/p' \
                   "$HERE/cases/$name.c" 2>/dev/null | head -1)
       if [ -z "$budget" ]; then
@@ -238,6 +242,20 @@ for name in "${ALL[@]}"; do
       fi
    fi
 
+   # The same program in selsim: its answer, its cycles beside the
+   # board's and their error, held to the case's @sim_err.  A case the
+   # board passed fails on a wrong answer or a fault in selsim
+   # (SIMFAIL), an error past its budget (SIMERR) or no budget
+   # (NOSIMBUDGET).
+   exp=$(basename "$f" .ldr); exp=${exp##*.}
+   simres=$(python3 "$HERE/simcase.py" "$DIR/$name.dxe" "$exp" "${cyc:-}" "$HERE/cases/$name.c")
+   simv=${simres##* }
+   res="$res ${simres% *}"
+   if [ "$verdict" = PASS ] && [ "$simv" != SIMOK ]; then
+      verdict=$simv
+      res="${res/status=PASS/status=$simv}"
+   fi
+
    line="#$seen $name $res"
    printf '%s\n' "$line" >> "$LOG.raw"
    [ -t 1 ] && printf '\r%*s\r' 72 ''
@@ -246,7 +264,8 @@ for name in "${ALL[@]}"; do
    else
       case $verdict in
          SLOW) slow=$((slow + 1)) ;;
-         NOBUDGET) nobudget=$((nobudget + 1)) ;;
+         NOBUDGET|NOSIMBUDGET) nobudget=$((nobudget + 1)) ;;
+         SIMERR) simerr=$((simerr + 1)) ;;
          *) wrong=$((wrong + 1)) ;;
       esac
       note "$line"
@@ -258,4 +277,4 @@ done
 note "TOTAL: $(tally)"
 
 # Non-zero when anything failed, so a caller can tell without reading the log.
-[ $((wrong + slow + nobudget)) -eq 0 ]
+[ $((wrong + slow + simerr + nobudget)) -eq 0 ]

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0x930 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 static unsigned g[4]={11u,22u,33u,44u};
 int test_main(void){unsigned acc=0;

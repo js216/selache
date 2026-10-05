@@ -120,6 +120,9 @@ def accepts(src):
 def ub_clean(case_text):
     """True when host gcc and clang agree on the case under UBSan.
 
+    float-cast-overflow is not part of -fsanitize=undefined, and csmith
+    --float stores negative constants into unsigned locals.
+
     -msse2 -mfpmath=sse: at -m32 the default x87 path keeps 80-bit
     intermediates, so gcc and clang can disagree on a float expression
     for reasons that say nothing about the case being undefined.
@@ -127,7 +130,7 @@ def ub_clean(case_text):
     wrap = ("#include <stdio.h>\nextern int test_main(void);\n"
             "int main(void){printf(\"got %x\\n\", test_main());return 0;}\n")
     flags = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char",
-             "-std=c99", "-w", "-O0", "-fsanitize=undefined"]
+             "-std=c99", "-w", "-O0", "-fsanitize=undefined,float-cast-overflow"]
     with tempfile.TemporaryDirectory(prefix="csmithfl_") as tmp:
         d = pathlib.Path(tmp)
         (d / "c.c").write_text(case_text)

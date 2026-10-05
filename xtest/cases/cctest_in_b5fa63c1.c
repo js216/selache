@@ -1,5 +1,6 @@
 /* @expect 0x2832c698 */
 /* @exp_ticks 0x24 */
+/* @sim_err 6.50 */
 struct t0 {
    int m0;
    short m1;

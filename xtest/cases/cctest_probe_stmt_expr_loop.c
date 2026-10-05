@@ -3,5 +3,6 @@
 
 /* @expect 0x77 */
 /* @exp_ticks 0xf */
+/* @sim_err 4.59 */
 
 int test_main(void){ int x=({ int s=0; for(int i=0;i<7;i++) s+=i; s+98; }); return x; }

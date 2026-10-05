@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3FF */
-/* @exp_ticks 0x35 */
+/* @exp_ticks 0x32 */
+/* @sim_err 2.21 */
 
 /* One object or function per section libsel/link.ldf maps, each checked by
  * its address against the block the LDF gives that section.  Data addresses

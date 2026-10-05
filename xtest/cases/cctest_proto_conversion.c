@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x12b */
+/* @exp_ticks 0x117 */
+/* @sim_err 0.86 */
 
 /* `powf(2, 3)` passed the integer 2 and the integer 3 where the callee
    reads two floats, and `extern void g(long long); g(3);` passed one
