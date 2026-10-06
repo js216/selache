@@ -1098,10 +1098,12 @@ def set37():
                 "R1 = R3 + R1; R3 = 0x4; LCNTR = R5, DO {L}o UNTIL LCE; I8 = R1; LCNTR = 0x1, DO {L}i UNTIL LCE; "
                 "{L}i: " + store + " {L}o: " + tail + " R1 = 0x1; R0 = R0 + R1; R0 = PASS R0; JUMP {L}a; {L}x: ")
 
-    for name, store, tail in (("pm", "PM(I8, M14) = R4;", "R1 = R1 + R3;"), ("dm", "DM(I8, M14) = R4;", "R1 = R1 + R3;"),
+    for name, store, tail in (("pm", "PM(I8, M14) = R4;", "R1 = R1 + R3;"), ("dm", "DM(I4, M6) = R4;", "R1 = R1 + R3;"),
                               ("pm_b1", "PM(I8, M14) = R4;", "R1 = R1 + R3;")):
         pre = "R2 = 64; I9 = I0;" if name == "pm_b1" else "R2 = 64;"
         text = shape(store, tail)
+        if name == "dm":
+            text = text.replace("I8 = R1;", "I4 = R1;")
         if name == "pm_b1":
             text = text.replace("I6 = MODIFY(I6, -0x140)(NW); R3 = I6; I6 = MODIFY(I6, 0x140)(NW);", "NOP; R3 = I9; NOP;")
         v(f"nf_{name}", B0, "raw", q(pre + " {L}t: " + text + " R2 = R2 - 1; IF NE JUMP {L}t;"))
@@ -1115,17 +1117,18 @@ def set37():
     nest("a_i0", 4, "I4 = I0;", "DM(I4, M5) = R3;", "R0 = R0 + R1;")
     nest("a_out2", 2, "I4 = R0;", "DM(I4, M5) = R3;", "R0 = R0 + R1;")
     nest("a_nop", 4, "I4 = R0;", "DM(I4, M5) = R3;", "NOP;")
-    nest("a_i8", 4, "I8 = R0;", "DM(I8, M14) = R3;", "R0 = R0 + R1;")
+    nest("a_i8", 4, "I8 = R0;", "PM(I8, M14) = R3;", "R0 = R0 + R1;")
     nest("a_m6", 4, "I4 = R0;", "DM(I4, M6) = R3;", "R0 = R0 + R1;")
-    nest("b", 2, "I8 = I0;", "DM(I8, M14) = R4;", "NOP;")
+    nest("b", 2, "I8 = I0;", "PM(I8, M14) = R4;", "NOP;")
     # The inner loop of one instruction alone: its body, the bus and block
     # its store goes to, its DAG register loaded just before the DO or not,
     # nested in a 2-pass loop or not.  256 runs.
-    bodies = {"nop": ("NOP;", "I3"), "dm0": ("DM(I8, M14) = R4;", "I3"), "dm1": ("DM(I8, M14) = R4;", "I0"),
+    bodies = {"nop": ("NOP;", "I3"), "dm0": ("DM(I4, M6) = R4;", "I3"), "dm1": ("DM(I4, M6) = R4;", "I0"),
               "pm0": ("PM(I8, M14) = R4;", "I3"), "pm1": ("PM(I8, M14) = R4;", "I0")}
     for name, (st, base) in bodies.items():
+        ireg = "I4" if name.startswith("dm") else "I8"
         for dw in (0, 1):
-            load = f"I8 = {base};" if dw else f"I8 = {base}; NOP; NOP; NOP; NOP; NOP;"
+            load = f"{ireg} = {base};" if dw else f"{ireg} = {base}; NOP; NOP; NOP; NOP; NOP;"
             inner = load + " LCNTR = 0x1, DO {L}i UNTIL LCE; {L}i: " + st
             v(f"o1_{name}_dw{dw}_alone", B0, "raw", q("R5 = 256; {L}t: " + inner + " NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
             v(f"o1_{name}_dw{dw}_nest", B0, "raw", q("R5 = 128; {L}t: LCNTR = 2, DO {L}o UNTIL LCE; " + inner +
@@ -1410,6 +1413,150 @@ def set49():
                         " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
 
 
+def set50():
+    # A loop of one L2 load, 1 to 6 passes, timed by EMUCLK stamps.  And a
+    # loop of one store nested in a loop of m passes, as set 27's on_*: the
+    # store's DAG register written just before the inner DO or four NOPs
+    # earlier, the inner loop's end right before the outer's or a NOP
+    # apart; 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for n in range(1, 7):
+        v(f"l1t_n{n}", B0, "trace", q("R4 = I2; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: R1 = DM(I2, M6); " +
+                                      T + " I2 = R4;"))
+    for bus, st, ireg in (("pm", "PM(I8, M14) = R3;", "I8"), ("dm", "DM(I4, M5) = R3;", "I4")):
+        for tag, base in (("b0", "I3"), ("b1", "I0")):
+            if bus == "pm" and tag == "b1":
+                continue
+            for m in (1, 2, 3, 4):
+                for early in (0, 1):
+                    for gap in (0, 1):
+                        set_i = f"{ireg} = R0; NOP; NOP; NOP; NOP; " if early else f"{ireg} = R0; "
+                        v(f"nn_{bus}_{tag}_m{m}_e{early}_g{gap}", B0, "raw",
+                          q(f"R0 = {base}; R1 = 0; R5 = 64; {{L}}t: LCNTR = {m}, DO {{L}}o UNTIL LCE; " + set_i +
+                            f"LCNTR = 1, DO {{L}}e UNTIL LCE; {{L}}e: {st} " + ("NOP; " if gap else "") +
+                            "{L}o: R0 = R0 + R1; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set51():
+    # Set 50's nesting with the inner loop varied: 1 to 3 instructions, its
+    # first a load or a store over the PM or DM bus through the DAG
+    # register written just before the inner DO (or four NOPs earlier),
+    # 1 or 2 inner passes, in a 3-pass loop; block 1, 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    ops = {("pm", "ld"): ("R4 = PM(I8, M14);", "I8"), ("pm", "st"): ("PM(I8, M14) = R3;", "I8"),
+           ("dm", "ld"): ("R4 = DM(I4, M5);", "I4"), ("dm", "st"): ("DM(I4, M5) = R3;", "I4")}
+    for (bus, op), (ins, ireg) in ops.items():
+        for ln in (1, 2, 3):
+            for n in (1, 2):
+                for early in (0, 1):
+                    body = [ins] + ["R13 = R13 + R4;"] * (ln - 1)
+                    set_i = f"{ireg} = R0; NOP; NOP; NOP; NOP; " if early else f"{ireg} = R0; "
+                    v(f"ni_{bus}_{op}_l{ln}_n{n}_e{early}", B0, "raw",
+                      q("R0 = I0; R1 = 0; R5 = 64; {L}t: LCNTR = 3, DO {L}o UNTIL LCE; " + set_i +
+                        f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] +
+                        " {L}o: R0 = R0 + R1; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set52():
+    # cctest_vla_typedef_2d's second loop nest as selcc compiles it: a jump
+    # loop of 3 around a 4-pass loop that sets I9 and runs a 2-pass loop of
+    # a PM load and an add; the data in block 0 (the code's) or block 1, I9
+    # set just before the inner DO or four NOPs earlier; 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for tag, base in (("b0", "I3"), ("b1", "I0")):
+        for early in (0, 1):
+            set_i = "I9 = R3; NOP; NOP; NOP; NOP; " if early else "I9 = R3; "
+            v(f"vn_{tag}_e{early}", B0, "raw",
+              q(f"R0 = 8; R13 = 0; R5 = 64; {{L}}t: R2 = 0; {{L}}i: R1 = 3; COMP(R2, R1); IF GE JUMP {{L}}x; R4 = 4; R3 = {base}; " +
+                "LCNTR = R4, DO {L}o UNTIL LCE; " + set_i + "LCNTR = 2, DO {L}e UNTIL LCE; R4 = PM(I9, M14); " +
+                "{L}e: R13 = R13 + R4; {L}o: R3 = R3 + R0; R1 = 1; R2 = R2 + R1; R2 = PASS R2; JUMP {L}i; " +
+                "{L}x: R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set53():
+    # cctest_csmith_2fee2095's hottest nest as selcc compiles it: a jump
+    # loop of 2 around a 1-pass loop that sets the DAG register and runs a
+    # 4-pass loop of one store into the frame (block 0, the code's); the
+    # register set just before the inner DO or four NOPs earlier; 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for early in (0, 1):
+        set_i = "I4 = R1; NOP; NOP; NOP; NOP; " if early else "I4 = R1; "
+        v(f"cs_e{early}", B0, "raw",
+          q("R2 = 64; {L}t: R0 = 0; {L}j: R1 = 2; COMP(R0, R1); IF GE JUMP {L}x; R5 = 1; R3 = 0x10; R1 = 0x10; "
+            "R4 = R3 + R1; I6 = MODIFY(I6, -0x46)(NW); R3 = I6; I6 = MODIFY(I6, 0x46)(NW); R1 = 0x4; "
+            "R1 = LSHIFT R0 BY R1; R1 = R3 + R1; R3 = 0x10; LCNTR = R5, DO {L}o UNTIL LCE; " + set_i +
+            "LCNTR = 0x4, DO {L}e UNTIL LCE; {L}e: DM(I4, M6) = R4; {L}o: R1 = R1 + R3; R1 = 0x1; R0 = R0 + R1; "
+            "R0 = PASS R0; JUMP {L}j; {L}x: R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set54():
+    # Set 37's loop of one instruction, its address moved by 0 to 7 NOP
+    # parcels run once before it: a DM or PM store to block 1 or a NOP,
+    # the DAG register loaded five NOPs before the DO or just before it;
+    # 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for name, ins in (("dm", "DM(I4, M6) = R4;"), ("pm", "PM(I8, M14) = R4;"), ("nop", "NOP;")):
+        ireg = "I4" if name == "dm" else "I8"
+        for dw in (0, 1):
+            load = f"{ireg} = I0;" if dw else f"{ireg} = I0; NOP; NOP; NOP; NOP; NOP;"
+            for k in range(8):
+                v(f"ad_{name}_dw{dw}_k{k}", B0, "raw",
+                  q("NOP; " * k + "R5 = 256; {L}t: " + load + " LCNTR = 0x1, DO {L}i UNTIL LCE; {L}i: " + ins +
+                    " NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set55():
+    # Set 54's loop of one PM store to block 1, the DAG register loaded just
+    # before the DO, moved by 0 to 31 NOP parcels; 1 or 3 passes; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for n in (1, 3):
+        for k in range(32):
+            v(f"pa_n{n}_k{k}", B0, "raw",
+              q("NOP; " * k + f"R5 = 256; {{L}}t: I8 = I0; LCNTR = {n}, DO {{L}}i UNTIL LCE; {{L}}i: PM(I8, M14) = R4;" +
+                " NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set56():
+    # A loop of one instruction that uses the PM bus or stores to the
+    # code's block or to L2, 1 to 3 passes, moved by NOP parcels run once
+    # before it; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for name, ins, ld in (("pmst", "PM(I8, M14) = R4;", "I8 = I0;"), ("pmld", "R4 = PM(I8, M14);", "I8 = I0;"),
+                          ("dm0", "DM(I4, M6) = R4;", "I4 = I3;"), ("dml2", "DM(I4, M6) = R4;", "I4 = I2;")):
+        for n in (1, 2, 3):
+            for k in (0, 1, 4, 5, 8, 12):
+                v(f"oc_{name}_n{n}_k{k}", B0, "raw",
+                  q("NOP; " * k + f"R5 = 256; {{L}}t: {ld} LCNTR = {n}, DO {{L}}i UNTIL LCE; {{L}}i: {ins}" +
+                    " NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set57():
+    # Set 55 with the PM store replaced by a PM load: one pass, moved by 0
+    # to 31 NOP parcels; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for k in range(32):
+        v(f"pl_k{k}", B0, "raw",
+          q("NOP; " * k + "R5 = 256; {L}t: I8 = I0; LCNTR = 1, DO {L}i UNTIL LCE; {L}i: R4 = PM(I8, M14);" +
+            " NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1469,13 +1616,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

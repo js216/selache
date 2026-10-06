@@ -14,13 +14,13 @@ time and take the board lock.
 
 A loop holding an L2 load now ends as on the board at every EMUCLK
 stamp for bodies of 1 to 5, the load at every place, 1 to 6 passes
-(xtest/simcal_mb.py sets 38, 46, 48, 49).  One raw variant is not:
+(xtest/simcal_mb.py sets 38, 46, 48, 49, 50).  One raw variant is not:
 set 38 l2l_l1_first_u0_n4 (64 runs of reloading I2, five NOPs and the
 loop) is 3 to 11 cycles slower on the board over the 64 runs, one
 EMUCLK tick being 8; n1 and n2 are within a tick.  What the four-pass
 exit leaves for the next run's load is not established.
 
-## selsim: PM-bus accesses next to a jump miss the conflict cache
+## selsim: PM-bus accesses and the instruction fetch
 
 selsim models the instruction-conflict cache (ConflictCache: 48-bit
 fetch units, the one five instructions after the PM access): in line,
@@ -30,17 +30,46 @@ reads is not: on the board one or two reads a pass miss every pass,
 four about 2.5 a pass, eight and more one a pass (set 28 cc_pm*_1 to
 _8), where selsim, the cache warm, charges almost none: 4 to 9 % under.
 With an EMUCLK stamp at the top of each pass the same loops miss nothing
-(set 30), so it depends on what lies next to the jump.  Which fetch the
-read puts off there, and so the rule, is not established.  The same
-question sits under cctest_csmith_9a21e5c7 (-1.2 %): a loop of one
-store through I8 nested in a 2-pass loop runs up to 3 cycles a run
-slower on the board, while the same code elsewhere in the build is
-within half a cycle (set 37, o1_*_dw1_nest against wk_b; only moving
-the store from I4 to I8, onto the PM bus, makes it slow, wk_a_i8).
-A store as the only instruction of a loop costs two cycles a run more
-on the board whatever its bus or block when its DAG register was loaded
-early (o1_*_dw0); selsim charges that only for a DM store to the
-code's block or to L2.
+(set 30), so it depends on what lies next to the jump.
+
+A loop of one PM load or store run once costs two cycles a run more on
+the board, in any block, except where its body starts 2, 4 or 6 short
+words into a 16-short-word line (set 55, 57: 32 placements each); run 2
+or 3 times it costs nothing anywhere (sets 55, 56).  The same
+placement costs or not depending on the code run before it (set 56
+against 55 and 57), so it is not the address alone.  DM stores to the
+code's block or to L2 in such a loop cost two cycles at every pass count
+and placement (set 56), as selsim charges.  cctest_csmith_9a21e5c7
+(-1.2 %) is this: its func_1 runs such a loop of one PM store once, 14
+times a call (set 37 nf_pm, 35 cycles a run slower on the board; nf_dm,
+the same over the DM bus, exact).
+
+The Programming Reference (Instruction Alignment Buffer) describes the
+VISA fetch: 48 bits per fetch at addresses stepping by 3 short words,
+into a 5-short-word buffer through two 48-bit delay registers, the
+fetch engine stalling while the buffer cannot take 48 more bits.
+Whether a PM data access meets a fetch then depends on how full that
+buffer is, which depends on the lengths and placement of the
+instructions before it: selsim has no such buffer.  Which cycles fetch
+and so the rule are not established until it is modelled and checked
+against these sets.
+
+## selsim: a wait in a nested loop's first pass
+
+A loop of one store nested in a loop costs once a run what a wait in
+the outer loop's first pass costs, when the store waits for a DAG
+register written just before the inner DO: one cycle, two for a DM
+store to the code's block (xtest/simcal_mb.py set 50 nn_*_e0 against
+nn_*_e1, at every outer pass count; set 51 for loads, stores, PM and
+DM, inner bodies of 1 to 3 and 1 or 2 inner passes; sets 52 and 53,
+two corpus nests rebuilt).  selsim counts first-pass waits only in the
+innermost loop.  Counting them in every loop around it matches all of
+those, but moves 164 corpus cases past their board tick the other way
+(126 closer): csmith code carries an overcharge elsewhere that the
+missing cycle offset, and the change waits until that is found.  A
+regression of the corpus residue on selsim's charges points at the
+two-cycle loop of one DM store (-0.5 cycles per firing over csmith)
+although sets 37 and 56 find that rule exact.
 
 ## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 

@@ -1,0 +1,6 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb vn_b0_e0 3040
+mb vn_b0_e1 3112
+mb vn_b1_e0 3040
+mb vn_b1_e1 3112
+got 55 ticks e04a6

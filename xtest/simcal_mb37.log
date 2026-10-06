@@ -14,12 +14,12 @@ mb o1_nop_dw0_nest 1047
 mb o1_nop_dw1_alone 903
 mb o1_nop_dw1_nest 887
 mb o1_dm0_dw0_alone 1127
-mb o1_dm0_dw0_nest 1047
+mb o1_dm0_dw0_nest 1111
 mb o1_dm0_dw1_alone 1063
 mb o1_dm0_dw1_nest 1079
-mb o1_dm1_dw0_alone 1127
-mb o1_dm1_dw0_nest 1111
-mb o1_dm1_dw1_alone 1063
+mb o1_dm1_dw0_alone 1063
+mb o1_dm1_dw0_nest 1047
+mb o1_dm1_dw1_alone 999
 mb o1_dm1_dw1_nest 999
 mb o1_pm0_dw0_alone 1063
 mb o1_pm0_dw0_nest 1111
@@ -29,4 +29,4 @@ mb o1_pm1_dw0_alone 1063
 mb o1_pm1_dw0_nest 1047
 mb o1_pm1_dw1_alone 1063
 mb o1_pm1_dw1_nest 1079
-got 55 ticks 62b226
+got 55 ticks 628deb

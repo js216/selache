@@ -1,0 +1,4 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb cs_e0 1335
+mb cs_e1 1319
+got 55 ticks 81226
