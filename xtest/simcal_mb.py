@@ -37,10 +37,12 @@ shifted; set 26 a store last in loops of 1 to 5; set 27 loops of one
 instruction entered once or in a row; set 28 the instruction-conflict
 cache; set 29 which fetch a PM access puts off; set 30 the cache near a
 branch, pass by pass; set 31 code in L2 against where it falls; set 32
-RFRAME's DAG timing; set 33 an L2 load after an L2 store.
+RFRAME's DAG timing; set 33 an L2 load after an L2 store; set 34 a
+product at each place of a short loop; set 35 products in short loops
+of several passes; set 36 a shift reading a conditional result.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36 <case.c>
 """
 
 import sys
@@ -1004,6 +1006,77 @@ def set33():
                               " R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
+def set34():
+    # A product at each place of a one-pass loop of 2 to 6, used by the
+    # next instruction or by none; integer and float.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    kinds = {"i": ("R0 = R0 * R4 (SSI);", "R0 = R0 + R1;"), "f": ("F0 = F0 * F4;", "F0 = F0 + F1;")}
+    for kind, (mul, use) in kinds.items():
+        for ln in range(2, 7):
+            for p in range(ln):
+                for u in (0, 1):
+                    if u and p == ln - 1:
+                        continue
+                    body = ["NOP;"] * ln
+                    body[p] = mul
+                    if u:
+                        body[p + 1] = use
+                    v(f"pm_{kind}_l{ln}_p{p}_u{u}", B0, "raw",
+                      q("R5 = 256; {L}t: LCNTR = 1, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] +
+                        " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set35():
+    # Products in short loops of several passes: a product made last and
+    # used first, and chains of products each used next, as
+    # cctest_perf_group_cost's helper compiles; 1 to 3 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    bodies = {}
+    for ln in (2, 3, 4, 5):
+        bodies[f"wrap_l{ln}"] = ["F0 = F0 + F1;"] + ["NOP;"] * (ln - 2) + ["F0 = F0 * F4;"]
+        for c in range(2, ln + 1):
+            bodies[f"chain{c}_l{ln}"] = (["F1 = F0 * F4;"] + ["F1 = F1 * F4;"] * (c - 1) + ["NOP;"] * (ln - c))
+    bodies["refine"] = ["F1 = F3 * F0;", "F1 = F1 * F0;", "F1 = F4 - F1;", "F0 = F0 * F1;"]
+    for name, body in bodies.items():
+        for n in (1, 2, 3):
+            v(f"pc_{name}_n{n}", B0, "raw",
+              q("R0 = 0x3F400000; R3 = 0x3F000000; R4 = 0x3FC00000; R5 = 256; {L}t: F0 = PASS F4; " +
+                f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] +
+                " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set36():
+    # A shift reading a conditional result whose condition the
+    # instruction before set, against an add reading it: the condition
+    # true or false, in line (64 copies, 16 passes) or across a hardware
+    # loop's wrap (256 passes).
+    def q(text):
+        return '"' + text + ' "'
+
+    for cond, tag in (("EQ", "t"), ("NE", "f")):
+        pre = "R1 = 5; R4 = 5; R2 = 1;"
+        for rname, reader in (("sh", "R0 = LSHIFT R3 BY R2;"), ("add", "R0 = R3 + R2;"), ("nop", "R0 = R2 + R2;")):
+            body = f"COMP(R1, R4); IF {cond} R3 = PASS R1; {reader}"
+            v(f"cs_{rname}_{tag}_line", B0, "raw", q(pre + " R5 = 16; {L}t: " + " ".join([body] * 64) +
+                                                   " R5 = R5 - 1; IF NE JUMP {L}t;"))
+            v(f"cs_{rname}_{tag}_wrap", B0, "raw", q(pre + " LCNTR = 256, DO {L}e UNTIL LCE; " + reader +
+                                                   " NOP; NOP; NOP; COMP(R1, R4); {L}e: IF " + cond + " R3 = PASS R1; NOP;"))
+    # vsnprintf's: a conditional result read by the flag setter of the
+    # next conditional, whose result a shift (or an add) reads.
+    pre = "R1 = 5; R4 = 5; R3 = 6;"
+    seqs = {"vsn_sh": "COMP(R1, R4); IF EQ R0 = PASS R1; R0 = R3 OR R0; IF NE R2 = PASS R1; R0 = LSHIFT R2 BY R4;",
+            "vsn_add": "COMP(R1, R4); IF EQ R0 = PASS R1; R0 = R3 OR R0; IF NE R2 = PASS R1; R0 = R2 + R4;",
+            "vsn_uncond_sh": "COMP(R1, R4); R0 = PASS R1; R0 = R3 OR R0; IF NE R2 = PASS R1; R0 = LSHIFT R2 BY R4;",
+            "vsn_nop_sh": "COMP(R1, R4); IF EQ R0 = PASS R1; R0 = R3 OR R0; IF NE R2 = PASS R1; NOP;",
+            "vsn_nop_or": "COMP(R1, R4); IF EQ R0 = PASS R1; NOP; IF NE R2 = PASS R1; R0 = LSHIFT R2 BY R4;"}
+    for name, body in seqs.items():
+        v(f"cs_{name}", B0, "raw", q(pre + " R5 = 16; {L}t: " + " ".join([body] * 32) + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1063,13 +1136,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

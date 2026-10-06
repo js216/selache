@@ -1856,7 +1856,20 @@ impl<'p> Machine<'p> {
                     v.extend([rx, ry]);
                 }
             }
-            ComputeOp::Shift(_) => {}
+            // A shift waits for its operands as an ALU operation does (on
+            // the board `LSHIFT` of a conditional result set just before
+            // waits a cycle: cctest_perf_wrap_index's indexing loop).
+            ComputeOp::Shift(s) => {
+                use ShiftOp::*;
+                match *s {
+                    Lshift { rx, ry, .. } | OrLshift { rx, ry, .. } | Ashift { rx, ry, .. }
+                    | OrAshift { rx, ry, .. } | Rot { rx, ry, .. } | Btst { rx, ry } | Bclr { rx, ry, .. }
+                    | Bset { rx, ry, .. } | Btgl { rx, ry, .. } | Fext { rx, ry, .. } | Fdep { rx, ry, .. }
+                    | FextSe { rx, ry, .. } | OrFdep { rx, ry, .. } | FdepSe { rx, ry, .. } => v.extend([rx, ry]),
+                    Exp { rx, .. } | ExpEx { rx, .. } | Leftz { rx, .. } | Lefto { rx, .. }
+                    | Fpack { rx, .. } | Funpack { rx, .. } => v.push(rx),
+                }
+            }
             ComputeOp::Multi(MultiOp::MulAlu { rxm, rym, rxa, rya, .. })
             | ComputeOp::Multi(MultiOp::MulDualAddSub { rxm, rym, rxa, rya, .. }) => {
                 v.extend([*rxm, *rym + 4, *rxa + 8, *rya + 12]);
@@ -2857,6 +2870,11 @@ impl<'p> Machine<'p> {
                 cond,
             } => {
                 if self.cond(cond)? {
+                    let p = self.producers[(rx & 15) as usize];
+                    if p.late_for_compute() && p.at + 1 == self.instret {
+                        self.cycles += 1;
+                        self.compute_held += 1;
+                    }
                     self.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi)?;
                 }
             }
@@ -3260,6 +3278,21 @@ mod tests {
         let base = with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R4 + R1"]);
         assert_eq!(with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
         assert_eq!(with(&["COMP(R1, R4)", "NOP", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
+    }
+
+    /// A shift waits for such a result as an add does (xtest/simcal_mb.py
+    /// set 36, cs_sh against cs_add), by register or by immediate.
+    #[test]
+    fn a_shift_waits_for_a_late_result() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["R1 = 3", "R4 = 5", "R2 = 1", "COMP(R1, R4)", "IF NE R3 = R1 + R4"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["R0 = R4 + R1"]);
+        assert_eq!(with(&["R0 = LSHIFT R3 BY R2"]), base + 1);
+        assert_eq!(with(&["R0 = LSHIFT R3 BY 1"]), base + 1);
+        assert_eq!(with(&["R0 = R3 + R2"]), base + 1);
     }
 
     /// The same when its condition fails and it writes nothing

@@ -12,15 +12,19 @@ time and take the board lock.
 
 ## selsim: a product in a loop of 2 to 4 costs one cycle more a run
 
-A loop of 2 to 4 instructions with an integer product in it runs one
-cycle a run slower on the board than charged, whatever the passes, in
-some shapes and not others (xtest/simcal_mb.py sets 8, 10, 12 and 25):
-`R0 = R0 * R4 (SSI); R0 = R0 + R1` as a body of 2 or 3 (with a NOP) and a
-product made last and used first in bodies of 3 and 4 do; the same use in
-a body of 4, a product in the middle of 3, a NOP between product and use,
-and an ALU result in its place do not.  Shifting the loop by 0 to 3 NOPs
-changes nothing (set 25), so it is not where the code falls.  Which
-pipeline event it is, and so the rule, is not established.
+A loop of 2 to 4 instructions with a product in it runs one or two
+cycles a run slower on the board than charged, whatever the passes
+(xtest/simcal_mb.py sets 8, 10, 12, 25, 34, 35).  On one pass (set 34),
+integer and float alike, only a product at place 0 used at place 1 does
+it, in loops of 2 and 3, not 4 to 6.  Over several passes (set 35): a
+chain of two products each used next costs one more in loops of 2 and 3,
+a chain of three in a loop of 3 nothing; a float result made just before
+the DO and used at place 0 costs two more in a loop of 2, one in 3 and
+4, none in 5.  Shifting the loop by 0 to 3 NOPs changes nothing (set
+25).  cctest_perf_group_cost, a helper whose loop of 4 uses at place 0
+a product made before its DO, is one cycle a call slower on the board
+for it.  The first-pass rule, which charges a wait by when it starts,
+does not give these, and no rule tried fits them all: not established.
 
 ## selsim: over-charges the first-pass rule leaves
 

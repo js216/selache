@@ -1,0 +1,19 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb cs_sh_t_line 546
+mb cs_sh_t_wrap 234
+mb cs_add_t_line 546
+mb cs_add_t_wrap 234
+mb cs_nop_t_line 418
+mb cs_nop_t_wrap 202
+mb cs_sh_f_line 546
+mb cs_sh_f_wrap 234
+mb cs_add_f_line 546
+mb cs_add_f_wrap 234
+mb cs_nop_f_line 418
+mb cs_nop_f_wrap 202
+mb cs_vsn_sh 482
+mb cs_vsn_add 482
+mb cs_vsn_uncond_sh 418
+mb cs_vsn_nop_sh 418
+mb cs_vsn_nop_or 354
+got 55 ticks 37a625
