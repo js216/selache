@@ -292,6 +292,8 @@ pub struct Machine<'p> {
     dag_written_at: [u64; 32],
     /// The latest write of a DAG register this instruction waited for.
     dag_waited_on: u64,
+    /// The last system register written, and the instruction count then.
+    sysreg_written: Option<(u32, u64)>,
     /// A DAG register write is an immediate load, which does not stall.
     dag_immediate: bool,
     /// Cycle count from which a register read of I6 and I7 sees what
@@ -427,6 +429,7 @@ impl<'p> Machine<'p> {
             dag_ready: [0; 32],
             dag_written_at: [0; 32],
             dag_waited_on: 0,
+            sysreg_written: None,
             dag_immediate: false,
             frame_ready: [0; 2],
             data_blocks: 0,
@@ -685,6 +688,9 @@ impl<'p> Machine<'p> {
 
     fn set_ureg(&mut self, u: u32, v: u32) -> Result<(), String> {
         let n = (u & 15) as usize;
+        if (u >> 4) & 0xF >= 6 {
+            self.sysreg_written = Some((u & 0xFF, self.instret));
+        }
         match (u >> 4) & 0xF {
             0 => {
                 self.set_rf(u, v);
@@ -745,6 +751,7 @@ impl<'p> Machine<'p> {
         }
         self.frame_read_wait(src);
         self.move_out_wait(src);
+        self.sysreg_read_wait(src);
         let v = self.ureg(src)?;
         self.set_ureg(dst, v)
     }
@@ -1001,7 +1008,24 @@ impl<'p> Machine<'p> {
 
     fn store_value(&mut self, ureg: u32) -> Result<u32, String> {
         self.frame_read_wait(ureg);
+        self.sysreg_read_wait(ureg);
         self.ureg(ureg)
+    }
+
+    /// Programming Reference table 4-43: a read of FADDR, DADDR, PCSTK,
+    /// PCSTKP, LCNTR, MODE1, FLAGS, ASTATx/y, STKYx/y, IRPTL, IMASKP or
+    /// MODE1STK stalls a cycle, as does any access of TPERIOD or TCOUNT and
+    /// a read of IMASK, USTAT1-4, MMASK or MODE2 the instruction after one
+    /// wrote it (on the board too for ASTAT and MODE1: xtest/simcal_mb.py
+    /// set 3, c0_j_astat_read and c0_j_mode1_read).
+    fn sysreg_read_wait(&mut self, u: u32) {
+        let u = u & 0xFF;
+        let always = matches!(u, 0x60 | 0x61 | 0x64 | 0x65 | 0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
+        let written = matches!(u, 0x70 | 0x71 | 0x73 | 0x74 | 0x7B | 0x7E | 0x7F)
+            && self.sysreg_written == Some((u, self.instret.wrapping_sub(1)));
+        if always || written {
+            self.cycles += 1;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2652,6 +2676,7 @@ impl<'p> Machine<'p> {
                     if !data {
                         self.move_out_wait(src_ureg);
                     }
+                    self.sysreg_read_wait(src_ureg);
                     let v = self.ureg(src_ureg)?;
                     if let Some(c) = compute {
                         self.compute(&c)?;
@@ -3442,6 +3467,17 @@ mod tests {
         assert_eq!(first_pass(&[], &[last(4)], 4), first_pass(&[], &[], 4) + 1);
         let dag4 = [(3, "I4 = R3"), (4, "R1 = DM (I4, M5)")];
         assert_eq!(first_pass(&[], &[dag4.as_slice(), &[last(10)]].concat(), 10), first_pass(&[], &dag4, 10) - 3);
+    }
+
+    /// Reading ASTAT or MODE1 stalls a cycle; reading USTAT1 does only
+    /// right after a write of it (Programming Reference table 4-43).
+    #[test]
+    fn some_system_register_reads_stall() {
+        let base = cycles(&["R3 = R1", "R0 = R1 + R4"]);
+        assert_eq!(cycles(&["R3 = ASTAT", "R0 = R1 + R4"]), base + 1);
+        assert_eq!(cycles(&["R3 = MODE1", "R0 = R1 + R4"]), base + 1);
+        assert_eq!(cycles(&["USTAT1 = R1", "R3 = USTAT1"]), cycles(&["USTAT1 = R1", "NOP"]) + 1);
+        assert_eq!(cycles(&["USTAT1 = R1", "NOP", "R3 = USTAT1"]), cycles(&["USTAT1 = R1", "NOP", "NOP"]));
     }
 
     /// A loop of one store to the code's block takes a cycle longer than

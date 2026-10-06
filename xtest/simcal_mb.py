@@ -34,10 +34,11 @@ instruction-conflict cache; set 20 stores to the code's block after a wait; set
 first pass, place by place; set 23 EMUCLK timelines of a first pass; set 24 those crossed with a
 store to the code's block last; set 25 short loops with a product,
 shifted; set 26 a store last in loops of 1 to 5; set 27 loops of one
-instruction entered once or in a row.
+instruction entered once or in a row; set 28 the instruction-conflict
+cache; set 29 which fetch a PM access puts off.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29 <case.c>
 """
 
 import sys
@@ -899,6 +900,37 @@ def set27():
                                                f"LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {ins} NOP; NOP; R5 = R5 - 1; IF NE JUMP {{L}}t;"))
 
 
+def set28():
+    # The instruction-conflict cache: N PM reads in line, 16 passes of a
+    # jump loop, from block 1 and from the code's block 0; with the cache
+    # disabled (MODE2.CADIS) and with N NOPs (no PM access) to compare.
+    def q(text):
+        return '"' + text + ' "'
+
+    for n in (1, 2, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 64):
+        for tag, ins in (("pm1", "R0 = PM(I8, M13);"), ("pm0", "R0 = PM(I9, M13);"), ("nop", "NOP;")):
+            v(f"cc_{tag}_{n}", B0, "raw", q("R2 = 16; {L}t: " + " ".join([ins] * n) + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+    for n in (8, 32):
+        v(f"cc_cadis_pm1_{n}", B0, "raw", q("BIT SET MODE2 0x10; NOP; R2 = 16; {L}t: " + " ".join(["R0 = PM(I8, M13);"] * n) +
+                                            " R2 = R2 - 1; IF NE JUMP {L}t; BIT CLR MODE2 0x10; NOP;"))
+
+
+def set29():
+    # Which fetch a PM access puts off: PM reads (and dual moves) in
+    # straight code between EMUCLK stamps, timed on a second call, so a
+    # read whose postponed fetch the conflict cache holds costs nothing.
+    def q(text):
+        return '"' + text + ' "'
+
+    T, PM, DU = "DM(I0, M6) = EMUCLK;", "R0 = PM(I8, M13);", "R0 = R0 + R1, R4 = DM(I2, M5), R3 = PM(I8, M13);"
+    v("pc_alt", B0, "trace", q(" ".join([T, PM] * 8 + [T])))
+    v("pc_run8", B0, "trace", q(" ".join([T] + [PM] * 8 + [T] * 8)))
+    v("pc_run2", B0, "trace", q(" ".join([T] + [PM] * 2 + [T] * 8)))
+    v("pc_sp4", B0, "trace", q(" ".join(([T, PM, T, T, T] * 3) + [T] * 4)))
+    v("pc_dual_alt", B0, "trace", q(" ".join([T, DU] * 8 + [T])))
+    v("pc_nop_alt", B0, "trace", q(" ".join([T, "NOP;"] * 8 + [T])))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -934,13 +966,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

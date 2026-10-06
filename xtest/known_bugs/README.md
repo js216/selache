@@ -44,7 +44,7 @@ a loop of one store to L2 runs a cycle a run faster from 3 passes, two
 from 5 (of_b1).  Set 14 wk_csmith_store is not a measurement: its body
 writes through I4 = 0x40CC74BF, outside the L1 blocks.
 
-## selsim: PM-bus data accesses, ASTAT and MODE1 reads
+## selsim: PM-bus data accesses and the conflict cache
 
 selsim charges a PM-bus data access only as a block conflict; the board
 also pays for the bus, through the instruction-conflict cache
@@ -55,8 +55,13 @@ a cycle each on the board and nothing in selsim, from block 0 half a
 cycle against selsim's one (set 2 c0_j_pm_rd_b1, _b0, measured again
 2026-10-06); a loop of one PM store to block 0 pays its conflict once a
 run, not once a pass (set 27 on_pm_b0_n3).  Dual moves cost one cycle
-more than charged (set 2 c0_j_dual_b1_b2, _b1_b1), and so do reads of
-ASTAT and MODE1 (set 3 c0_j_astat_read, c0_j_mode1_read).  Not modelled.
+more than charged (set 2 c0_j_dual_b1_b2, _b1_b1).  Set 28 (N PM reads
+in line, 16 passes of a jump loop): with the cache disabled each read
+costs a cycle; enabled, one or two reads a pass cost a cycle each, four
+about 0.6, 8 to 48 about one miss a pass, 64 half a cycle each; block 0
+and block 1 alike, so it is the bus, not the block.  In straight code on
+a second call every read is free (set 29).  Which fetch a read puts off
+near the loop's jump, and so the rule, is not established.
 
 ## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 
