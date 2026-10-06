@@ -26,6 +26,12 @@ const MODE1_RND32: u32 = 1 << 16;
 const MODE1_PEYEN: u32 = 1 << 21;
 const MODE2_CADIS: u32 = 1 << 4;
 const MMR_GRID: u64 = 8;
+const L2_WBUF: usize = 8;
+const L2_WBUF_FIRST: u64 = 13;
+const SPEC_WINDOW: u64 = 3;
+const SPEC_TAIL: u64 = 0;
+const SPEC_BACK: u64 = 0;
+const SPEC_ACCEPT: u64 = 0;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
@@ -154,8 +160,11 @@ struct LoopExit {
     /// The body is one instruction that stores over the DM bus to the
     /// code's block or to L2.
     one_slow_dm: bool,
-    /// The body reads L2.
+    /// The body reads L2, and which of its first 64 places do; it writes
+    /// L2.
     l2_read: bool,
+    l2_write: bool,
+    l2_places: u64,
     /// A wait at place 1 of the first pass, and the extra it was charged;
     /// a wait at place 2.
     wait_1: Option<u64>,
@@ -190,7 +199,7 @@ impl LoopExit {
         let one = if self.len == 1 && self.one_slow_dm { 2 } else { 0 };
         // A loop that reads L2 ends a cycle later (set 38, l2t_*: every
         // place of the read, every pass count).
-        let l2 = u64::from(self.l2_read);
+        let l2 = 0;
         // In a body of three or fewer a wait at place 1 costs one cycle
         // more than itself, however long, unless place 2 waits too
         // (xtest/simcal_mb.py set 41; sets 34 and 35).
@@ -383,9 +392,13 @@ pub struct Machine<'p> {
     /// When the L2 port takes the next write, and the L2 words written
     /// and when each write completes.
     l2_write_free: u64,
+    /// The last write was the second of a back-to-back pair.
+    l2_write_second: bool,
+    /// When each write in the L2 write buffer has gone out.
+    l2_wbuf: Vec<u64>,
     l2_writes: Vec<(u32, u64)>,
     l2_reads_done: u64,
-    /// The word the last L2 read read, and its instruction count.
+    /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
@@ -517,6 +530,8 @@ impl<'p> Machine<'p> {
             refill: false,
             cur_x: 0,
             l2_write_free: 0,
+            l2_write_second: false,
+            l2_wbuf: Vec::new(),
             l2_writes: Vec::new(),
             l2_reads_done: 0,
             l2_read_word: (u32::MAX, 0),
@@ -633,7 +648,7 @@ impl<'p> Machine<'p> {
     /// read, one SYSCLK before the core has them.
     const L2_READ_LATENCY: u64 = 22;
     const L2_WRITE_LATENCY: u64 = 26;
-    const L2_WRITE_INTERVAL: u64 = 2;
+    const L2_READ_INTERVAL: u64 = 2;
 
     /// A read of an L2 word waits for a write of that word still under
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
@@ -642,25 +657,48 @@ impl<'p> Machine<'p> {
         self.data_blocks |= DATA_L2_READ;
         let word = p >> 2;
         let pending = self.l2_writes.iter().filter(|w| w.0 == word).map(|w| w.1).max().unwrap_or(0);
-        // A read of another word by the instruction right after an L2 read
-        // costs a cycle more (xtest/simcal_mb.py set 38: L2 loads of
-        // successive words back to back, with a NOP between not; set 2:
-        // loads of one word back to back not).
-        let next_word = word != self.l2_read_word.0 && self.l2_read_word.1 + 1 == self.instret;
-        self.l2_read_word = (word, self.instret);
-        let request = (self.cur_x + self.dag_held).max(pending);
-        let data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP) + u64::from(next_word);
+        // The port takes a read of another word every other cycle, as it
+        // does writes (xtest/simcal_mb.py set 38: 1, 2 and 4 loads of
+        // successive words in line 43, 45 and 49 cycles); a read of the
+        // word just read goes at once (set 2).
+        let mut request = (self.cur_x + self.dag_held).max(pending);
+        if word != self.l2_read_word.0 {
+            request = request.max(self.l2_read_word.1 + Self::L2_READ_INTERVAL);
+        }
+        self.l2_read_word = (word, request);
+        let data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP);
         self.l2_reads_done = self.l2_reads_done.max(data);
         self.cycles = self.cycles.max(data);
     }
 
+    /// The L2 port takes back-to-back writes two in three cycles, 1 and 2
+    /// apart in turn (xtest/simcal_mb.py set 47: 1 to 8 stores in line,
+    /// to one word or to successive ones; a pause starts it over).
     fn l2_write(&mut self, p: u32) {
+        let mut back_to_back = self.cycles <= self.l2_write_free;
         if self.cycles < self.l2_write_free {
             let wait = self.l2_write_free - self.cycles;
             self.cycles += wait;
             self.cur_x += wait;
         }
-        self.l2_write_free = self.cycles + Self::L2_WRITE_INTERVAL;
+        // Behind the issue a buffer of eight writes drains one every two
+        // cycles, a write 13 cycles after its issue at the soonest: a run of
+        // eight stores goes at the issue's pace, the ninth waits for the
+        // first to drain, the rest go at the drain's (set 47, sw_seq and
+        // sw_long: 1 to 64 stores, every count exact).
+        let now = self.cycles;
+        self.l2_wbuf.retain(|&d| d > now);
+        if self.l2_wbuf.len() >= L2_WBUF {
+            let wait = self.l2_wbuf[0] - self.cycles;
+            self.cycles += wait;
+            self.cur_x += wait;
+            self.l2_wbuf.remove(0);
+            back_to_back = false;
+        }
+        self.l2_write_second = back_to_back && !self.l2_write_second;
+        let drained = self.l2_wbuf.last().map_or(0, |d| d + 2).max(self.cycles + L2_WBUF_FIRST);
+        self.l2_wbuf.push(drained);
+        self.l2_write_free = self.cycles + if self.l2_write_second { 2 } else { 1 };
         let request = self.cur_x.max(self.l2_reads_done.saturating_sub(2));
         let done = sysclk_edge(request + Self::L2_WRITE_LATENCY);
         let now = self.cycles;
@@ -2380,6 +2418,10 @@ impl<'p> Machine<'p> {
                     fp.late += 1 - conflict_extra;
                 }
                 lp.exit.l2_read |= self.data_blocks & DATA_L2_READ != 0;
+                lp.exit.l2_write |= self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN) == DATA_IN_L2 | DATA_WRITTEN;
+                if self.data_blocks & DATA_L2_READ != 0 && fp.place < 64 {
+                    lp.exit.l2_places |= 1 << fp.place;
+                }
                 if fp.place == 0 {
                     lp.exit.first_reads = Self::compute_operands(&instr).iter().fold(0, |m, r| m | 1 << (r & 15));
                     lp.exit.first_cond = matches!(instr, Instruction::Compute { cond, .. } if cond != 31);
@@ -2419,6 +2461,32 @@ impl<'p> Machine<'p> {
                 if done {
                     self.loops.pop();
                     self.cycles += lp.exit.cost(conflict && last_of_loop);
+                    // A loop whose last L2 store was the second of a
+                    // back-to-back pair ends a cycle later, the port's turn
+                    // run out first (set 27 of_b1, set 26 ls_l1_*_b1: even
+                    // pass counts).
+                    if self.l2_write_second && lp.exit.l2_write {
+                        self.cycles += 1;
+                    }
+                    // The next pass, fetched already, sends its L2 reads
+                    // before the exit flushes it; the exit waits until the
+                    // port has taken them (xtest/simcal_mb.py sets 38, 46).
+                    if lp.exit.l2_places != 0 && lp.exit.len > 0 {
+                        let now = self.cycles;
+                        let mut last = self.l2_read_word.1;
+                        let mut until = now;
+                        let len = i64::from(lp.exit.len);
+                        for jj in -(SPEC_TAIL as i64)..SPEC_WINDOW as i64 {
+                            let place = jj.rem_euclid(len) as u64;
+                            let j = (jj + 1).max(0) as u64;
+                            if place < 64 && lp.exit.l2_places & (1 << place) != 0 {
+                                let req = (now + j).saturating_sub(SPEC_BACK).max(last + Self::L2_READ_INTERVAL);
+                                last = req;
+                                until = until.max(req + SPEC_ACCEPT);
+                            }
+                        }
+                        self.cycles = until;
+                    }
                     // In a body of 3 or 4 the next pass, fetched already,
                     // waits for a late result of the last instruction
                     // before the exit flushes it (xtest/simcal_mb.py set
@@ -3305,16 +3373,20 @@ mod tests {
         assert_eq!(with("I4 = R3"), with("I4 = 0x20000000") + 4);
     }
 
-    /// Back-to-back L2 writes go one every other cycle.
+    /// Stores to L2 back to back go two in three cycles; once the
+    /// eight-entry write buffer has filled, one in two (xtest/simcal_mb.py
+    /// set 47: 8 stores in line end 10 cycles after one, 16 stores 27).
     #[test]
-    fn l2_writes_go_every_other_cycle() {
-        let with = |tail: &[&str]| {
-            let mut v = vec!["I0 = 0x20000000", "R0 = 1"];
-            v.extend_from_slice(tail);
+    fn l2_stores_go_two_in_three_then_one_in_two() {
+        let stores = |k: usize| {
+            let mut v = vec!["I0 = 0x20000000", "R0 = 1", "M5 = 0", "I1 = 0x2C0000", "DM(I1, M5) = R0"];
+            v.extend(std::iter::repeat_n("DM(I0, M5) = R0", k));
+            v.push("DM(I1, M5) = R0");
             cycles(&v)
         };
-        let four = ["DM(I0, M5) = R0"; 4];
-        assert_eq!(with(&four), with(&["NOP"; 4]) + 3);
+        let all: Vec<u64> = (1..=8).map(stores).collect();
+        assert_eq!(stores(8) - stores(1), 10, "{all:?}");
+        assert_eq!(stores(16) - stores(1), 27);
     }
 
     /// UART0 takes two characters at once and the third when the first is
@@ -3337,23 +3409,26 @@ mod tests {
         assert_eq!(m.uart_stat(), UART_STAT_THRE | UART_STAT_TEMT);
     }
 
-    /// An L2 load of the next word right after one costs a cycle more than
-    /// one of the same word (xtest/simcal_mb.py set 38, line2 against set
-    /// 2's loads of one word).
+    /// The port takes an L2 read of another word every other cycle, one of
+    /// the word just read at once (xtest/simcal_mb.py set 38, line2;
+    /// set 2's loads of one word).
     #[test]
     fn an_l2_load_of_the_next_word_right_after_costs_a_cycle() {
         let with = |second: &str| cycles(&["I0 = 0x20000000", "M5 = 0", "R1 = DM(0x0, I0)", second]);
         assert_eq!(with("R2 = DM(0x1, I0)"), with("R2 = DM(0x0, I0)") + 1);
     }
 
-    /// A loop that reads L2 ends a cycle later (set 38, l2t_*).
+    /// A loop ends once the port has taken the L2 reads of the next pass,
+    /// fetched already: a loop of one L2 load ends later than the same
+    /// loading from L1, beyond what the load itself costs in line (set
+    /// 38, l2l_l1 against l2l_l1_line).
     #[test]
-    fn a_loop_that_reads_l2_ends_a_cycle_later() {
-        let ld = "R1 = DM (I2, M5)";
-        let l2 = first_pass(&["I2 = 0x20000000", "M5 = 0"], &[(0, ld)], 5) - first_pass(&["I2 = 0x20000000", "M5 = 0"], &[], 5);
-        let l1 = first_pass(&["M5 = 0"], &[(0, ld)], 5) - first_pass(&["M5 = 0"], &[], 5);
-        let line = |i2: &str| cycles(&[i2, "M5 = 0", ld, "NOP"]) - cycles(&[i2, "M5 = 0", "NOP", "NOP"]);
-        assert_eq!(l2 - l1, line("I2 = 0x20000000") - line("I2 = 0x2C0000") + 1);
+    fn a_loop_waits_for_the_next_pass_l2_reads() {
+        let ld = "R1 = DM (I2, M6)";
+        let looped = |i2: &str| first_pass(&[i2, "M6 = 1"], &[(0, ld)], 1);
+        let line = |i2: &str| cycles(&[i2, "M6 = 1", ld]);
+        let extra = (looped("I2 = 0x20000000") - looped("I2 = 0x2C0000")) - (line("I2 = 0x20000000") - line("I2 = 0x2C0000"));
+        assert!(extra >= 3, "{extra}");
     }
 
     /// An L2 load waits for a store of its own word still under way, not

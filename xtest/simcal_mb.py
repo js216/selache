@@ -45,10 +45,11 @@ loops; set 39 a system MMR read against what follows it; set 40
 code in L2 timed instruction by instruction; set 41 a product's wait at each
 place of short loops; set 42 float waits and the wrap; set 43 an ALU
 result multiplied k later; set 44 late results made last in a loop; set 45
-conditional computes in tiny loops.
+conditional computes in tiny loops; set 46 what a short L2 loop leaves
+behind; set 47 stores to L2 in line.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47 <case.c>
 """
 
 import sys
@@ -1329,6 +1330,46 @@ def set45():
                         " ".join(body[:-1]) + " {L}e: " + body[-1] + " R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
+def set46():
+    # A loop of one L2 load (or a NOP and the load), then k NOPs before the
+    # next run begins: whether what the loop leaves behind holds up the
+    # next run's load.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    LD = "R1 = DM(I2, M6);"
+    T = "DM(I0, M6) = EMUCLK;"
+    for name, body in (("ld_t", [LD, T]), ("t_ld", [T, LD]), ("ld_t_t", [LD, T, T]), ("t_t_ld", [T, T, LD])):
+        for n in (1, 2, 3):
+            v(f"st_{name}_n{n}", B0, "trace", q("R4 = I2; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                                                 " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+    for name, body in (("l1", [LD]), ("l2", [LD, "NOP;"])):
+        for k in (0, 5, 10, 20, 30, 40):
+            for n in (1, 2):
+                v(f"sp_{name}_k{k}_n{n}", B0, "raw",
+                  q("R5 = 64; R4 = I2; {L}t: I2 = R4; NOP; NOP; NOP; NOP; NOP; LCNTR = " + str(n) +
+                    ", DO {L}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] + " NOP;" * (k + 1) +
+                    " R5 = R5 - 1; IF NE JUMP {L}t; I2 = R4;"))
+
+
+def set47():
+    # Stores to L2 in line, timed by EMUCLK stamps after them: 1 to 8 to
+    # successive words, to one word, with a NOP between; and starting at
+    # an odd word.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for k in (9, 10, 11, 12, 13, 14, 16, 24, 32, 48, 64):
+        v(f"sw_long_k{k}", B0, "trace", q(T + " " + " ".join(["DM(I2, M5) = R1;"] * k) + " " + T + " " + T))
+    for k in range(1, 9):
+        for tag, st, pre in (("seq", "DM(I2, M6) = R1;", ""), ("same", "DM(I2, M5) = R1;", ""),
+                             ("odd", "DM(I2, M6) = R1;", "R4 = I2; I2 = MODIFY(I2, 1)(NW); NOP; NOP; NOP; NOP;"),
+                             ("gap", "DM(I2, M6) = R1; NOP;", "")):
+            post = " I2 = R4;" if tag == "odd" else ""
+            v(f"sw_{tag}_k{k}", B0, "trace", q(pre + " " + T + " " + " ".join([st] * k) + " " + T + " " + T + post))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1388,13 +1429,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

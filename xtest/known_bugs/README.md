@@ -15,10 +15,8 @@ time and take the board lock.
 A loop that reads L2 ends a cycle later (LoopExit; xtest/simcal_mb.py
 set 38), right for bodies of five; a body of three runs one cycle a run
 slower still on the board, two cycles for a body of two, four to six
-for a loop of one load (set 38 l2l_l1 to _l3; set 27 oj_ld).  A loop of
-one store to L2 runs a cycle a run faster on the board from three
-passes, two from five (set 27 of_b1).  Which pipeline event, and so the
-rule, is not established.
+for a loop of one load (set 38 l2l_l1 to _l3; set 27 oj_ld).  Which
+pipeline event, and so the rule, is not established.
 
 ## selsim: PM-bus accesses next to a jump miss the conflict cache
 
