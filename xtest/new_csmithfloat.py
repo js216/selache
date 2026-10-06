@@ -18,7 +18,7 @@ integers get there.
 
 Judged cces against sel on the board, not against the host.  A host is
 the wrong oracle here: int-to-float on this part rounds toward zero
-where the host rounds to nearest (see known_bugs/README.md), so any case
+where the host rounds to nearest (see the README's Floating point), so any case
 whose conversion needs more than 24 mantissa bits would be reported as a
 failure that no toolchain change can fix.  cc21k on the same silicon has
 the same rounding, so a disagreement there is a toolchain bug.

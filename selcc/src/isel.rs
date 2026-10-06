@@ -1850,7 +1850,7 @@ pub fn select_with_name(
                 // The constant folder answers with the correctly
                 // rounded quotient, so `1.0f/3.0f` written with
                 // literals and computed from variables can differ in
-                // the last bit; see xtest/known_bugs.
+                // the last bit; see the README's Floating point.
                 //
                 // This lowering intentionally does not handle the
                 // full set of IEEE edge cases (denormals, signed zero,

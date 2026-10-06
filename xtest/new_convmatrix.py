@@ -22,7 +22,7 @@ Two rules keep the host a sound oracle:
 
   * an integer converted to float is exactly representable, at most 24
     significant bits, so the part truncating a conversion that needs
-    more (see known_bugs/README.md) cannot show up as a difference;
+    more (see the README's Floating point) cannot show up as a difference;
   * a float converted to an integer is in range for it, since out of
     range is undefined.  The fractional values check that the
     conversion truncates toward zero as C99 6.3.1.4 requires.

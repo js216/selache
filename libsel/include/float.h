@@ -6,6 +6,11 @@
 #define _FLOAT_H
 
 #define FLT_RADIX 2
+/* Addition and the other operations round to nearest (MODE1 TRUNC clear);
+   float, double and long double are all one 32-bit format, each evaluated
+   in its own type. */
+#define FLT_ROUNDS 1
+#define FLT_EVAL_METHOD 0
 #define FLT_MANT_DIG 24
 #define FLT_DIG 6
 #define FLT_MIN_EXP (-125)

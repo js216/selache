@@ -13081,7 +13081,7 @@ fn emit_int_to_float_for(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
 ///
 /// The halve-with-a-sticky-bit sequence this replaced was a unit out:
 /// it assumed FLOAT rounds to nearest, and on this part FLOAT truncates
-/// (see xtest/known_bugs/README.md), so 0xFFFFFFFF came back
+/// (see the README's Floating point), so 0xFFFFFFFF came back
 /// 4294967040.0f where both hosts and cc21k give 4294967296.0f.  cc21k
 /// converts and corrects the same way this does.
 fn emit_uint_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
@@ -13172,7 +13172,7 @@ fn emit_wide_int_to_float(ctx: &mut LowerCtx, val: VReg, unsigned: bool) -> VReg
 /// place from the correctly rounded result -- a float carries 24 bits
 /// and the value has up to 64, so nothing nearer is representable
 /// anyway, and this part truncates the conversion regardless (see
-/// xtest/known_bugs/README.md).  With `hi` zero the low word converts
+/// the README's Floating point).  With `hi` zero the low word converts
 /// alone and the result is exact.
 fn emit_uint64_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
     let dst = ctx.alloc_vreg_float();

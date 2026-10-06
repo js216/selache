@@ -172,7 +172,7 @@ def cast_cells():
                     continue
                 # An integer that needs more than 24 significant bits
                 # truncates on the way to a float on this part, and
-                # cc21k does the same (known_bugs/README.md), so the
+                # cc21k does the same (the README's Floating point), so the
                 # host is not the oracle for those.  The boundary values
                 # the cast grid wants are exactly the ones that trip it,
                 # hence the check rather than a smaller value set.

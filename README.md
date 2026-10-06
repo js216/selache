@@ -50,6 +50,25 @@ Example workflow:
 After every successful link, seld prints how full each LDF memory region is,
 and `-Map` adds the same table to the map file.
 
+### Floating point
+
+selcc's `float`, `double` and `long double` are all IEEE 754 single
+precision, the format the SHARC+ computes in. It does not define
+`__STDC_IEC_559__`, and where C99 leaves floating point to the
+implementation it does as the part does:
+
+- Arithmetic rounds to nearest (`FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0).
+- An integer converted to `float` that does not fit its 24-bit mantissa
+  rounds toward zero (C99 6.3.1.4p2): `(float)2147483647` is 0x4EFFFFFF.
+  The part's `FLOAT` instruction delivers it so, and the reference
+  toolchain's code gives the same.
+- The part has no divide instruction: a quotient computed at run time is
+  a reciprocal estimate refined twice and corrected, within an ulp of the
+  correctly rounded one. A constant quotient selcc folds is the correctly
+  rounded one, as C99 6.6p5 allows; the two can differ in the last bit.
+- Dividing by zero (undefined, C99 6.5.5p5) gives a NaN, not an infinity:
+  the refinement multiplies the estimate's infinity by zero.
+
 ### Legal
 
 Author: Jakob Kastelic (Stanford Research Systems, Inc.).

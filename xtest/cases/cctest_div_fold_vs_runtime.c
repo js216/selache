@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0x15 */
+/* @sim_err 8.28 */
 
 union FB { float f; unsigned u; };
 static const float kv[2] = { 0.1f, 7.0f };
