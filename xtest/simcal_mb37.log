@@ -1,0 +1,32 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb nf_pm 4767
+mb nf_dm 4767
+mb nf_pm_b1 4767
+mb wk_a 1576
+mb wk_a_i0 1576
+mb wk_a_out2 1000
+mb wk_a_nop 1576
+mb wk_a_i8 1720
+mb wk_a_m6 1576
+mb wk_b 1000
+mb o1_nop_dw0_alone 1063
+mb o1_nop_dw0_nest 1047
+mb o1_nop_dw1_alone 903
+mb o1_nop_dw1_nest 887
+mb o1_dm0_dw0_alone 1127
+mb o1_dm0_dw0_nest 1047
+mb o1_dm0_dw1_alone 1063
+mb o1_dm0_dw1_nest 1079
+mb o1_dm1_dw0_alone 1127
+mb o1_dm1_dw0_nest 1111
+mb o1_dm1_dw1_alone 1063
+mb o1_dm1_dw1_nest 999
+mb o1_pm0_dw0_alone 1063
+mb o1_pm0_dw0_nest 1111
+mb o1_pm0_dw1_alone 1063
+mb o1_pm0_dw1_nest 999
+mb o1_pm1_dw0_alone 1063
+mb o1_pm1_dw0_nest 1047
+mb o1_pm1_dw1_alone 1063
+mb o1_pm1_dw1_nest 1079
+got 55 ticks 62b226

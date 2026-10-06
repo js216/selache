@@ -59,7 +59,16 @@ four about 2.5 a pass, eight and more one a pass (set 28 cc_pm*_1 to
 _8), where selsim, the cache warm, charges almost none: 4 to 9 % under.
 With an EMUCLK stamp at the top of each pass the same loops miss nothing
 (set 30), so it depends on what lies next to the jump.  Which fetch the
-read puts off there, and so the rule, is not established.
+read puts off there, and so the rule, is not established.  The same
+question sits under cctest_csmith_9a21e5c7 (-1.2 %): a loop of one
+store through I8 nested in a 2-pass loop runs up to 3 cycles a run
+slower on the board, while the same code elsewhere in the build is
+within half a cycle (set 37, o1_*_dw1_nest against wk_b; only moving
+the store from I4 to I8, onto the PM bus, makes it slow, wk_a_i8).
+A store as the only instruction of a loop costs two cycles a run more
+on the board whatever its bus or block when its DAG register was loaded
+early (o1_*_dw0); selsim charges that only for a DM store to the
+code's block or to L2.
 
 ## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 
