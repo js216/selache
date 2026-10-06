@@ -14,6 +14,6 @@ mb wk_cond_u4 1351
 mb wk_store_u5 1639
 mb wk_alu_u5 1351
 mb wk_cond_u5 1351
-mb wk_csmith_store 6118
+mb wk_csmith_store 1607
 mb wk_csmith_cond 1255
 got 55 ticks 353de9

@@ -442,8 +442,8 @@ def set14():
         lp(f"alu_u{u}", body({u - 1: "R1 = R1 + R4;", u: "R0 = PASS R1;"}))
         lp(f"cond_u{u}", body({0: "COMP(R4, R4);", u - 1: "IF EQ R1 = PASS R4;", u: "R0 = PASS R1;"} if u > 1 else
                               {0: "IF EQ R1 = PASS R4;", 1: "R0 = PASS R1;"}))
-    lp("csmith_store", ["R4 = 0x7a832397;", "R3 = 0x40cc74bf;", "R0 = R1 + R4;", "I4 = R3;",
-                        "DM(0x0, I4) = R4;", "R1 = PASS R0, DM(0x1, I4) = R3;"])
+    lp("csmith_store", ["R4 = 0x7a832397;", "R2 = 0x40cc74bf;", "R0 = R1 + R4;", "I4 = R3;",
+                        "DM(0x0, I4) = R4;", "R1 = PASS R0, DM(0x1, I4) = R2;"])
     lp("csmith_cond", ["R3 = LSHIFT R1 BY R4;", "R0 = R3 XOR R4;", "R1 = R1 AND R4;", "IF NE R3 = PASS R0;",
                        "R1 = PASS R3;"])
 

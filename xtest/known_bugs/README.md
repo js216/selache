@@ -34,8 +34,7 @@ slower still on the board, two cycles for a body of two, four to six
 for a loop of one load (set 38 l2l_l1 to _l3; set 27 oj_ld).  A loop of
 one store to L2 runs a cycle a run faster on the board from three
 passes, two from five (set 27 of_b1).  Which pipeline event, and so the
-rule, is not established.  Set 14 wk_csmith_store is not a measurement:
-its body writes through I4 = 0x40CC74BF, outside the L1 blocks.
+rule, is not established.
 
 ## selsim: PM-bus accesses next to a jump miss the conflict cache
 
