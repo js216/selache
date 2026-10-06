@@ -36,10 +36,10 @@ store to the code's block last; set 25 short loops with a product,
 shifted; set 26 a store last in loops of 1 to 5; set 27 loops of one
 instruction entered once or in a row; set 28 the instruction-conflict
 cache; set 29 which fetch a PM access puts off; set 30 the cache near a
-branch, pass by pass.
+branch, pass by pass; set 31 code in L2 against where it falls.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31 <case.c>
 """
 
 import sys
@@ -952,6 +952,23 @@ def set30():
                                              (" " + ins if n else "") + " {L}e: NOP; " + T))
 
 
+def set31():
+    # Code fetched from L2 against where it falls: 64 instructions of a
+    # body in a jump loop of 16 passes, the loop's top shifted by 0 to 7
+    # NOPs (16-bit) ahead of it.
+    def q(text):
+        return '"' + text + ' "'
+
+    I48, I32 = "R0 = 0x12345678;", "R1 = 0x7;"
+    bodies = (("nop", ["NOP;"]), ("i48", [I48]), ("i32", [I32]), ("nop_i48", ["NOP;", I48]),
+              ("i48_nop", [I48, "NOP;"]), ("i32_nop", [I32, "NOP;"]), ("nop_i32", ["NOP;", I32]))
+    for name, unit in bodies:
+        copies = 64 // len(unit)
+        for pad in range(8):
+            v(f"l2a_{name}_p{pad}", L2, "raw", q("NOP; " * pad + "R2 = 16; {L}t: " + " ".join(unit * copies) +
+                                                 " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -987,13 +1004,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

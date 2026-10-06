@@ -73,3 +73,9 @@ by 1, 2 or 4 NOPs ran cctest_csmith_793f6e63 in 875207, 872708 and 876137
 ticks, 0.4 % apart.  Measured again 2026-10-06 the same variant
 ran 17976 cycles where its 2026-09-27 log has 13416 (set 2
 cl2_j_nop_imm48): the cost moves with where the build puts the code.
+Set 31 (64 instructions in a jump loop in L2, the loop's top shifted by
+0 to 7 NOPs): a pass costs about 605 cycles for NOPs, 540 for 32-bit and
+410 for 48-bit instructions, a few percent apart by shift, which selsim
+matches; NOP and 48-bit pairs cost 450 to 596 by shift, 32-bit and NOP
+pairs 611 to 619, where selsim charges 496 and 572.  The pairs' cost
+repeats every 8 parcels of shift, not every 48-bit fetch unit.
