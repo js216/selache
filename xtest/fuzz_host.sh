@@ -357,7 +357,7 @@ print(r["status"],
    # --- the same program in selsim: the board's answer, or it is a
    # failure like any other; its cycles beside the board's (CCLK).
    bcyc=$(printf '%s' "$res" | sed -n 's/.*cyc=\([0-9]*\).*/\1/p')
-   simres=$(python3 simcase.py "build/drafts/sel/$name.dxe" "$expect" "${bcyc:-}")
+   simres=$(python3 simcase.py "build/drafts/sel/$name.dxe" "0x$expect" "${bcyc:-}")
    note "selsim: $simres"
    scyc=$(printf '%s' "$simres" | sed -n 's/.*sim_cyc=\([0-9]*\).*/\1/p')
    serr=$(printf '%s' "$simres" | sed -n 's/.*sim_err=\([-+0-9.]*%\).*/\1/p')
