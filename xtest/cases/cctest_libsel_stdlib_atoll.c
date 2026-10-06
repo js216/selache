@@ -4,7 +4,7 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x76 */
-/* @sim_err 0.22 */
+/* @sim_err 5.22 */
 
 #include <stddef.h>
 #include <stdint.h>

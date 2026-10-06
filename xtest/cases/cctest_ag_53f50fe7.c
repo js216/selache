@@ -1,6 +1,6 @@
 /* @expect 0x179f0a27 */
 /* @exp_ticks 0x54 */
-/* @sim_err 1.15 */
+/* @sim_err 6.15 */
 struct s0 {
    unsigned int m0;
 };

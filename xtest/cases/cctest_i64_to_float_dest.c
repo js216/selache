@@ -4,7 +4,7 @@
 
 /* @expect 0x364887e0 */
 /* @exp_ticks 0x1d1 */
-/* @sim_err 0.30 */
+/* @sim_err 5.30 */
 
 /* A 64-bit integer reaching a float destination that is not a cast or an
    arithmetic operand: an assignment, a return, an argument, a float

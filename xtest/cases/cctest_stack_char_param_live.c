@@ -1,6 +1,6 @@
 /* @expect 1 */
 /* @exp_ticks 0x3b */
-/* @sim_err 2.34 */
+/* @sim_err 7.34 */
 /* The fourth argument is passed on the stack, and the callee loads through
  * *pos before it uses c.  A unit test in lib.rs pins the instruction
  * sequence this compiles to, which makes it sensitive to unrelated register

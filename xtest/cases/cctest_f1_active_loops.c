@@ -4,7 +4,7 @@
 
 /* @expect 0x30fffff */
 /* @exp_ticks 0x1f */
-/* @sim_err 2.23 */
+/* @sim_err 7.23 */
 
 // Hardware loops in their F1-active form (`DO ... UNTIL LCE (F)`, the
 // form cc21k and easm21k use): one of 20 iterations, which runs

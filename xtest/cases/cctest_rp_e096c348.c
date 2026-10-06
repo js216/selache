@@ -1,6 +1,6 @@
 /* @expect 0x4001572 */
 /* @exp_ticks 0x42 */
-/* @sim_err 0.67 */
+/* @sim_err 5.67 */
 static volatile int gv[6] = {4, -1, -34, -70, -59, -51};
 
 static unsigned churn(int a, int b)

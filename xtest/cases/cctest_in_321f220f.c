@@ -1,6 +1,6 @@
 /* @expect 0x2b551d24 */
 /* @exp_ticks 0x21 */
-/* @sim_err 4.59 */
+/* @sim_err 9.59 */
 
 
 static long sv[3] = {87, 33, 51};

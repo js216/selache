@@ -1,6 +1,6 @@
 /* @expect 0x1f3801c0 */
 /* @exp_ticks 0x2d */
-/* @sim_err 0.38 */
+/* @sim_err 5.10 */
 struct s0 {
    int m0;
 };

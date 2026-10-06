@@ -4,7 +4,7 @@
 
 /* @expect 0x58adba67 */
 /* @exp_ticks 0x3d2f */
-/* @sim_err 0.10 */
+/* @sim_err 5.10 */
 /* @max_ticks 0x21a75 */
 /* @slow_without unreachable */
 

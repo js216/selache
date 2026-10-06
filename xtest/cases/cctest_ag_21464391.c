@@ -1,6 +1,6 @@
 /* @expect 0x3e309f26 */
 /* @exp_ticks 0x1ae */
-/* @sim_err 2.18 */
+/* @sim_err 7.18 */
 struct s0 {
    short m0;
    unsigned long long m1[2];

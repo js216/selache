@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xf000 */
 /* @exp_ticks 0x7f4a */
-/* @sim_err 0.10 */
+/* @sim_err 5.10 */
 
 static unsigned arr[256];
 int test_main(void){for(unsigned i=0;i<256u;++i)arr[i]=i*3u+1u; unsigned acc=0;

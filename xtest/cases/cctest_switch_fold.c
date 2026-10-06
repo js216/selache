@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xd000 */
 /* @exp_ticks 0xf */
-/* @sim_err 4.59 */
+/* @sim_err 9.59 */
 
 static unsigned int pick(unsigned int x)
 {

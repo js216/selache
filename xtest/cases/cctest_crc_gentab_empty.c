@@ -4,7 +4,7 @@
 
 /* @expect 0xffffffff */
 /* @exp_ticks 0x28 */
-/* @sim_err 1.72 */
+/* @sim_err 6.72 */
 
 /* The generator is called, but its body builds nothing -- so the table
  * stays zeroed and the eight shifts in `transparent_crc` walk

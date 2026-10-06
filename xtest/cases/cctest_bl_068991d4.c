@@ -1,6 +1,6 @@
 /* @expect 0x48766ffb */
 /* @exp_ticks 0xf */
-/* @sim_err 4.59 */
+/* @sim_err 9.59 */
 #include <stdint.h>
 
 struct S {

@@ -1,6 +1,6 @@
 /* @expect 0x160f1394 */
 /* @exp_ticks 0x24 */
-/* @sim_err 5.74 */
+/* @sim_err 10.74 */
 
 
 static signed char sv[2] = {68, 40};

@@ -3,7 +3,7 @@
 
 /* @expect 0x38d */
 /* @exp_ticks 0x14 */
-/* @sim_err 2.07 */
+/* @sim_err 7.07 */
 
 static unsigned char c[3] = { 1, 2, 3 };
 static unsigned long long q[3] = { 1, 2, 3 };

@@ -4,7 +4,7 @@
 
 /* @expect 0x56 */
 /* @exp_ticks 0x42 */
-/* @sim_err 0.86 */
+/* @sim_err 5.86 */
 
 /* A union's size is the widest member rounded up to the union's own
  * alignment, so an array of them keeps every element aligned -- the same

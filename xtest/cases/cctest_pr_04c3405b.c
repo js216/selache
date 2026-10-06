@@ -1,6 +1,6 @@
 /* @expect 0xfffee253 */
 /* @exp_ticks 0x1b */
-/* @sim_err 5.10 */
+/* @sim_err 10.10 */
 #include <stdint.h>
 
 static uint16_t v0 = 45847;

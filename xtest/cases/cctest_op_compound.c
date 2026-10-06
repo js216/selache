@@ -1,6 +1,6 @@
 /* @expect 0x0 */
 /* @exp_ticks 0x1cdd */
-/* @sim_err 0.44 */
+/* @sim_err 5.44 */
 
 /* A nonzero answer is the index of the first cell that
    disagreed with the host, plus one:

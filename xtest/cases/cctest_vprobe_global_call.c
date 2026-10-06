@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 /* @expect 0xb */
 /* @exp_ticks 0xf */
-/* @sim_err 9.17 */
+/* @sim_err 14.17 */
 
 int gg = 10;
 

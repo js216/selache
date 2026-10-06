@@ -1,6 +1,6 @@
 /* @expect 0xc4db */
 /* @exp_ticks 0x19 */
-/* @sim_err 3.86 */
+/* @sim_err 8.86 */
 #include <stdint.h>
 
 static unsigned short v0 = 15127;

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x109 */
-/* @sim_err 3.58 */
+/* @sim_err 8.58 */
 
 /* `div(-7, 2).rem` came back -3: the quotient again.
 

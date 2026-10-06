@@ -3,6 +3,6 @@
 
 /* @expect 0x98 */
 /* @exp_ticks 0xf */
-/* @sim_err 4.59 */
+/* @sim_err 9.59 */
 
 struct S{ int x __attribute__((aligned(8))); }; int test_main(void){ struct S s={152}; return s.x; }

@@ -1,6 +1,6 @@
 /* @expect 0x44976 */
 /* @exp_ticks 0x2a */
-/* @sim_err 2.62 */
+/* @sim_err 7.62 */
 struct S {
    unsigned int f0 : 13;
    unsigned int f1 : 8;

@@ -1,6 +1,6 @@
 /* @expect 0x376e227b */
 /* @exp_ticks 0xa8 */
-/* @sim_err 1.97 */
+/* @sim_err 6.97 */
 static unsigned f0(unsigned int p0, long p1, unsigned long long p2, unsigned long long p3, int p4, long p5, short p6)
 {
    unsigned acc = 0u;

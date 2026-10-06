@@ -1,6 +1,6 @@
 /* @expect 0xa9cd300 */
 /* @exp_ticks 0x2a */
-/* @sim_err 6.22 */
+/* @sim_err 11.22 */
 struct t0 {
    short m0;
    unsigned short m1;

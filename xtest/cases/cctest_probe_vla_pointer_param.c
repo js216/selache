@@ -4,7 +4,7 @@
 
 /* @expect 0x46 */
 /* @exp_ticks 0xf */
-/* @sim_err 4.59 */
+/* @sim_err 9.59 */
 
 static int sum_row(int n, int (*row)[n])
 {

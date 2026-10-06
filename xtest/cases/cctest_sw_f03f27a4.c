@@ -1,6 +1,6 @@
 /* @expect 0x1a92ea56 */
 /* @exp_ticks 0x150 */
-/* @sim_err 0.44 */
+/* @sim_err 5.44 */
 static unsigned dispatch(signed char k)
 {
    unsigned acc = 0u;

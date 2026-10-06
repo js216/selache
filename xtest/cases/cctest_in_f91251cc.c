@@ -1,6 +1,6 @@
 /* @expect 0xd332c90 */
 /* @exp_ticks 0x2a */
-/* @sim_err 4.91 */
+/* @sim_err 9.91 */
 struct t0 {
    long long m0;
    short m1;

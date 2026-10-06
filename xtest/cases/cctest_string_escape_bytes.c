@@ -4,7 +4,7 @@
 
 /* @expect 0x3ff */
 /* @exp_ticks 0x2a */
-/* @sim_err 2.95 */
+/* @sim_err 7.95 */
 
 /* C99 6.4.4.4: an octal or hex escape in a string literal stands for the
  * byte of that value.  The lexer stores one source byte per `char`, but

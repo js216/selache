@@ -1,6 +1,6 @@
 /* @expect 0x121 */
 /* @exp_ticks 0x41 */
-/* @sim_err 1.06 */
+/* @sim_err 6.06 */
 /* A pointer in a `#pragma pack(1)` struct sits at a byte no data word
    starts on, so its four bytes straddle two words and no `.VAR` slot can
    carry the relocation that writes them.  Every shape of address that

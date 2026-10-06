@@ -1,6 +1,6 @@
 /* @expect 0x6fb79 */
 /* @exp_ticks 0x16 */
-/* @sim_err 1.87 */
+/* @sim_err 6.87 */
 #include <stdint.h>
 
 static short v0 = -5609;

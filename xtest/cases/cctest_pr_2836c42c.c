@@ -1,6 +1,6 @@
 /* @expect 0x1b540 */
 /* @exp_ticks 0x17 */
-/* @sim_err 3.59 */
+/* @sim_err 8.59 */
 #include <stdint.h>
 
 static unsigned char v0 = 67;

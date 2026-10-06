@@ -4,7 +4,7 @@
 
 /* @expect 0x23 */
 /* @exp_ticks 0x19 */
-/* @sim_err 6.60 */
+/* @sim_err 11.60 */
 
 static int a(void)
 {

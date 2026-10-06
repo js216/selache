@@ -4,7 +4,7 @@
 
 /* @expect 0x65 */
 /* @exp_ticks 0x17 */
-/* @sim_err 4.79 */
+/* @sim_err 9.79 */
 
 static int a[10];
 

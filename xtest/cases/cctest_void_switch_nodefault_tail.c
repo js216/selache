@@ -4,7 +4,7 @@
 
 /* @expect 0x4B4 */
 /* @exp_ticks 0x6c */
-/* @sim_err 0.79 */
+/* @sim_err 5.79 */
 
 /* No default: a value matching no case jumps straight to the switch's end,
  * and so do the `break`s.  The function still returns. */

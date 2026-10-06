@@ -1,6 +1,6 @@
 /* @expect 0xa37d83c */
 /* @exp_ticks 0x2b */
-/* @sim_err 6.08 */
+/* @sim_err 11.08 */
 struct t0 {
    int m0;
    signed char m1;

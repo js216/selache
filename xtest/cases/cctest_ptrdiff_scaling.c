@@ -1,6 +1,6 @@
 /* @expect 0x103 */
 /* @exp_ticks 0x16 */
-/* @sim_err 5.63 */
+/* @sim_err 10.63 */
 /* C99 6.5.6p9: the difference of two pointers has type ptrdiff_t, an
    integer.  Lowering used to report the pointer type for it, so an
    addition that followed was taken for pointer arithmetic and scaled

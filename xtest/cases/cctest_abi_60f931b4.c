@@ -1,6 +1,6 @@
 /* @expect 0xed2a7fe */
 /* @exp_ticks 0x15d */
-/* @sim_err 1.47 */
+/* @sim_err 6.47 */
 
 
 static unsigned wide(unsigned long p0, unsigned long long p1, int p2, signed char p3, long long p4, long long p5, int p6, short p7, unsigned int p8, unsigned int p9, signed char p10, unsigned long p11)

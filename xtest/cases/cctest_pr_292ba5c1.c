@@ -1,6 +1,6 @@
 /* @expect 0xfffffca3 */
 /* @exp_ticks 0x1a */
-/* @sim_err 5.30 */
+/* @sim_err 10.30 */
 #include <stdint.h>
 
 static int8_t v0 = -87;

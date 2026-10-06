@@ -1,6 +1,6 @@
 /* @expect 0x919 */
 /* @exp_ticks 0x26 */
-/* @sim_err 2.90 */
+/* @sim_err 7.90 */
 /* A pointer bound to an array compound literal is folded to its values
  * when every later use is a constant-index read.  A store through it is
  * not a read: the folded form has no storage to write to. */
