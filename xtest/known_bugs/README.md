@@ -10,13 +10,15 @@ Each entry records the attribution so it does not have to be re-derived.
 `xtest/ir_bisect.sh` to an IR pass; both drive the board a case at a
 time and take the board lock.
 
-## selsim: loops of three instructions or fewer holding an L2 access
+## selsim: a loop of one L2 load at four passes, between runs
 
-A loop that reads L2 ends a cycle later (LoopExit; xtest/simcal_mb.py
-set 38), right for bodies of five; a body of three runs one cycle a run
-slower still on the board, two cycles for a body of two, four to six
-for a loop of one load (set 38 l2l_l1 to _l3; set 27 oj_ld).  Which
-pipeline event, and so the rule, is not established.
+A loop holding an L2 load now ends as on the board at every EMUCLK
+stamp for bodies of 1 to 5, the load at every place, 1 to 6 passes
+(xtest/simcal_mb.py sets 38, 46, 48, 49).  One raw variant is not:
+set 38 l2l_l1_first_u0_n4 (64 runs of reloading I2, five NOPs and the
+loop) is 3 to 11 cycles slower on the board over the 64 runs, one
+EMUCLK tick being 8; n1 and n2 are within a tick.  What the four-pass
+exit leaves for the next run's load is not established.
 
 ## selsim: PM-bus accesses next to a jump miss the conflict cache
 

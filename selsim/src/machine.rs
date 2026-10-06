@@ -28,10 +28,6 @@ const MODE2_CADIS: u32 = 1 << 4;
 const MMR_GRID: u64 = 8;
 const L2_WBUF: usize = 8;
 const L2_WBUF_FIRST: u64 = 13;
-const SPEC_WINDOW: u64 = 3;
-const SPEC_TAIL: u64 = 0;
-const SPEC_BACK: u64 = 0;
-const SPEC_ACCEPT: u64 = 0;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
@@ -160,11 +156,10 @@ struct LoopExit {
     /// The body is one instruction that stores over the DM bus to the
     /// code's block or to L2.
     one_slow_dm: bool,
-    /// The body reads L2, and which of its first 64 places do; it writes
-    /// L2.
+    /// The body reads L2, its first instruction does; it writes L2.
     l2_read: bool,
+    l2_first: bool,
     l2_write: bool,
-    l2_places: u64,
     /// A wait at place 1 of the first pass, and the extra it was charged;
     /// a wait at place 2.
     wait_1: Option<u64>,
@@ -197,9 +192,9 @@ impl LoopExit {
         // from L2 there costs more still on the board (oj_ld), not
         // established.
         let one = if self.len == 1 && self.one_slow_dm { 2 } else { 0 };
-        // A loop that reads L2 ends a cycle later (set 38, l2t_*: every
-        // place of the read, every pass count).
-        let l2 = 0;
+        // A loop that reads L2 ends a cycle later (set 48: every place of
+        // the read in bodies of 4 and 5, every pass count).
+        let l2 = u64::from(self.l2_read);
         // In a body of three or fewer a wait at place 1 costs one cycle
         // more than itself, however long, unless place 2 waits too
         // (xtest/simcal_mb.py set 41; sets 34 and 35).
@@ -398,6 +393,9 @@ pub struct Machine<'p> {
     l2_wbuf: Vec<u64>,
     l2_writes: Vec<(u32, u64)>,
     l2_reads_done: u64,
+    /// The last L2 read had its data before it executed; when it issued.
+    l2_read_early: bool,
+    l2_read_issue: u64,
     /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
     /// Cycles the running instruction waited for a DAG register.
@@ -534,6 +532,8 @@ impl<'p> Machine<'p> {
             l2_wbuf: Vec::new(),
             l2_writes: Vec::new(),
             l2_reads_done: 0,
+            l2_read_early: false,
+            l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             dag_held: 0,
             compute_held: 0,
@@ -668,6 +668,8 @@ impl<'p> Machine<'p> {
         self.l2_read_word = (word, request);
         let data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP);
         self.l2_reads_done = self.l2_reads_done.max(data);
+        self.l2_read_early = data <= self.cycles;
+        self.l2_read_issue = self.y_hist[0];
         self.cycles = self.cycles.max(data);
     }
 
@@ -2419,9 +2421,7 @@ impl<'p> Machine<'p> {
                 }
                 lp.exit.l2_read |= self.data_blocks & DATA_L2_READ != 0;
                 lp.exit.l2_write |= self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN) == DATA_IN_L2 | DATA_WRITTEN;
-                if self.data_blocks & DATA_L2_READ != 0 && fp.place < 64 {
-                    lp.exit.l2_places |= 1 << fp.place;
-                }
+                lp.exit.l2_first |= fp.place == 0 && self.data_blocks & DATA_L2_READ != 0;
                 if fp.place == 0 {
                     lp.exit.first_reads = Self::compute_operands(&instr).iter().fold(0, |m, r| m | 1 << (r & 15));
                     lp.exit.first_cond = matches!(instr, Instruction::Compute { cond, .. } if cond != 31);
@@ -2468,24 +2468,34 @@ impl<'p> Machine<'p> {
                     if self.l2_write_second && lp.exit.l2_write {
                         self.cycles += 1;
                     }
-                    // The next pass, fetched already, sends its L2 reads
-                    // before the exit flushes it; the exit waits until the
-                    // port has taken them (xtest/simcal_mb.py sets 38, 46).
-                    if lp.exit.l2_places != 0 && lp.exit.len > 0 {
-                        let now = self.cycles;
-                        let mut last = self.l2_read_word.1;
-                        let mut until = now;
-                        let len = i64::from(lp.exit.len);
-                        for jj in -(SPEC_TAIL as i64)..SPEC_WINDOW as i64 {
-                            let place = jj.rem_euclid(len) as u64;
-                            let j = (jj + 1).max(0) as u64;
-                            if place < 64 && lp.exit.l2_places & (1 << place) != 0 {
-                                let req = (now + j).saturating_sub(SPEC_BACK).max(last + Self::L2_READ_INTERVAL);
-                                last = req;
-                                until = until.max(req + SPEC_ACCEPT);
-                            }
+                    // The next pass, fetched already, sends the L2 read of
+                    // its first instruction before the exit flushes it, and
+                    // the exit waits for the port to take it on a SYSCLK
+                    // edge; in a body of one the next three passes are under
+                    // way, their reads every other cycle (xtest/simcal_mb.py
+                    // sets 48 and 49, xl_*_p0 and xp_*_p0; set 46 sp_l1).
+                    if lp.exit.len == 3 && lp.exit.l2_read {
+                        // In a body of three the next pass's read is three
+                        // behind the last pass's and goes out with it: the
+                        // exit waits for the SYSCLK edge after that issue,
+                        // a cycle less when the read ends the body (sets 48
+                        // and 49, xl_l3_* and xp_l3_*).
+                        self.cycles += self.l2_read_issue % 2;
+                        if self.data_blocks & DATA_L2_READ != 0 {
+                            self.cycles -= 1;
                         }
-                        self.cycles = until;
+                    } else if lp.exit.l2_first {
+                        self.cycles = sysclk_edge(self.cycles + 1) - 1;
+                        if lp.exit.len == 1 {
+                            self.cycles += 2 * Self::L2_READ_INTERVAL;
+                        }
+                    }
+                    // A body of two whose last read had its data early, sent
+                    // while an earlier read waited, ends a cycle later (sets
+                    // 48 and 49, xl_l2_* and xp_l2_* at even pass counts; set
+                    // 38 l2l_l2_last; set 46 sp_l2_k5_n2).
+                    if lp.exit.len == 2 && lp.exit.l2_read && self.l2_read_early {
+                        self.cycles += 1;
                     }
                     // In a body of 3 or 4 the next pass, fetched already,
                     // waits for a late result of the last instruction
@@ -3429,6 +3439,71 @@ mod tests {
         let line = |i2: &str| cycles(&[i2, "M6 = 1", ld]);
         let extra = (looped("I2 = 0x20000000") - looped("I2 = 0x2C0000")) - (line("I2 = 0x20000000") - line("I2 = 0x2C0000"));
         assert!(extra >= 3, "{extra}");
+    }
+
+    /// Cycles of xtest/simcal_mb.py set 49's loop: EMUCLK stamps to L1, one
+    /// of them at `at` an L2 load, after `pad` NOPs, `n` passes.
+    fn l2_stamp_loop(len: usize, at: usize, pad: usize, n: usize) -> u64 {
+        let t = "DM(I0, M6) = EMUCLK";
+        let mut src: Vec<String> = ["I0 = 0x2C0000", "I2 = 0x20000000", "M6 = 1", t].map(String::from).to_vec();
+        src.extend(std::iter::repeat_n("NOP".to_owned(), pad));
+        src.push(format!("LCNTR = {n} , DO (PC, {len}) UNTIL LCE"));
+        src.extend((0..len).map(|k| if k == at { "R1 = DM(I2, M6)" } else { t }.to_owned()));
+        src.push(t.to_owned());
+        let src: Vec<&str> = src.iter().map(String::as_str).collect();
+        let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        m.cycles
+    }
+
+    /// A loop holding an L2 load ends as on the board for every place of
+    /// the load in bodies of 2 to 4, 1 to 4 passes, after no NOP or one:
+    /// the exit stamps of set 49 against its first variant (board,
+    /// xtest/simcal_mb49.log).
+    #[test]
+    fn a_loop_ends_with_its_l2_reads_as_on_the_board() {
+        let board: [(usize, usize, [u64; 8]); 9] = [
+            (2, 0, [37, 40, 61, 64, 37, 40, 61, 64]),
+            (2, 1, [35, 38, 59, 62, 37, 40, 61, 64]),
+            (3, 0, [37, 41, 63, 67, 38, 42, 64, 68]),
+            (3, 1, [37, 41, 63, 67, 38, 42, 64, 68]),
+            (3, 2, [36, 40, 62, 66, 37, 41, 63, 67]),
+            (4, 0, [39, 63, 87, 111, 39, 63, 87, 111]),
+            (4, 1, [37, 61, 85, 109, 39, 63, 87, 111]),
+            (4, 2, [38, 62, 86, 110, 38, 62, 86, 110]),
+            (4, 3, [37, 61, 85, 109, 39, 63, 87, 111]),
+        ];
+        for (len, at, e) in board {
+            let sim: Vec<u64> = (0..8).map(|i| l2_stamp_loop(len, at, i / 4, i % 4 + 1)).collect();
+            let got: Vec<i64> = sim.iter().map(|&c| c as i64 - sim[0] as i64).collect();
+            let want: Vec<i64> = e.iter().map(|&c| c as i64 - e[0] as i64).collect();
+            assert_eq!(got, want, "body of {len}, load at {at}");
+        }
+    }
+
+    /// The same in bodies of 4 and 5, 1 to 3 passes, against one another:
+    /// a load at place 0 ends on a SYSCLK edge (set 48, against its body of
+    /// 4 with the load at place 0, one pass; xtest/simcal_mb48.log).
+    #[test]
+    fn a_first_place_l2_load_ends_the_loop_on_an_edge() {
+        let board: [(usize, usize, [u64; 3]); 9] = [
+            (4, 0, [39, 63, 87]),
+            (4, 1, [37, 61, 85]),
+            (4, 2, [38, 62, 86]),
+            (4, 3, [37, 61, 85]),
+            (5, 0, [39, 63, 87]),
+            (5, 1, [38, 62, 86]),
+            (5, 2, [39, 63, 87]),
+            (5, 3, [38, 62, 86]),
+            (5, 4, [39, 63, 87]),
+        ];
+        let base = l2_stamp_loop(4, 0, 0, 1) as i64;
+        for (len, at, e) in board {
+            let got: Vec<i64> = (1..4).map(|n| l2_stamp_loop(len, at, 0, n) as i64 - base).collect();
+            let want: Vec<i64> = e.iter().map(|&c| c as i64 - 39).collect();
+            assert_eq!(got, want, "body of {len}, load at {at}");
+        }
     }
 
     /// An L2 load waits for a store of its own word still under way, not

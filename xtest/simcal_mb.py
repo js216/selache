@@ -1370,6 +1370,46 @@ def set47():
             v(f"sw_{tag}_k{k}", B0, "trace", q(pre + " " + T + " " + " ".join([st] * k) + " " + T + " " + T + post))
 
 
+def set48():
+    # Loops of 1 to 5 EMUCLK stamps, one of them replaced by an L2 load at
+    # each place in turn or none, 1 to 3 passes: what the load costs at
+    # the loop's exit against the stamps alone.
+    def q(text):
+        return '"' + text + ' "'
+
+    LD = "R1 = DM(I2, M6);"
+    T = "DM(I0, M6) = EMUCLK;"
+    for ln in range(1, 6):
+        for at in range(-1, ln):
+            body = [T] * ln
+            if at >= 0:
+                body[at] = LD
+            for n in (1, 2, 3):
+                v(f"xl_l{ln}_p{'n' if at < 0 else at}_n{n}", B0, "trace",
+                  q("R4 = I2; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " +
+                    body[-1] + " " + T + " I2 = R4;"))
+
+
+def set49():
+    # Set 48's loops of 2 to 4 with an L2 load, 1 to 4 passes, after no
+    # NOP or one: the NOP moves the load's request by a cycle against the
+    # SYSCLK edges its data come on.
+    def q(text):
+        return '"' + text + ' "'
+
+    LD = "R1 = DM(I2, M6);"
+    T = "DM(I0, M6) = EMUCLK;"
+    for ln in range(2, 5):
+        for at in range(ln):
+            body = [T] * ln
+            body[at] = LD
+            for pad in (0, 1):
+                for n in (1, 2, 3, 4):
+                    v(f"xp_l{ln}_p{at}_s{pad}_n{n}", B0, "trace",
+                      q("R4 = I2; " + T + " NOP;" * pad + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                        " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1429,13 +1469,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
