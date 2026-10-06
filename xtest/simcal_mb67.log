@@ -1,0 +1,74 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb fa_16_k0_p0 10
+tv fa_16_k0_p0 12025d 12025d 12025d 12025d 120263 120263 6 7 8 9 a b c d e f
+mb fa_16_k0_p1 10
+tv fa_16_k0_p1 1202ea 1202ea 1202ea 1202ea 1202f0 1202f0 6 7 8 9 a b c d e f
+mb fa_16_k0_p2 10
+tv fa_16_k0_p2 120378 120378 120378 120378 12037e 12037e 6 7 8 9 a b c d e f
+mb fa_16_k1_p0 11
+tv fa_16_k1_p0 120401 120401 120404 120407 12040d 120410 6 7 8 9 a b c d e f
+mb fa_16_k1_p1 11
+tv fa_16_k1_p1 120493 120493 120496 120499 12049f 1204a2 6 7 8 9 a b c d e f
+mb fa_16_k1_p2 11
+tv fa_16_k1_p2 120526 120526 120529 12052c 120532 120535 6 7 8 9 a b c d e f
+mb fa_16_k2_p0 11
+tv fa_16_k2_p0 1205b7 1205ba 1205bd 1205c0 1205c6 1205cc 6 7 8 9 a b c d e f
+mb fa_16_k2_p1 12
+tv fa_16_k2_p1 12064e 120651 120654 120657 12065d 120663 6 7 8 9 a b c d e f
+mb fa_16_k2_p2 12
+tv fa_16_k2_p2 1206e6 1206e9 1206ec 1206ef 1206f5 1206fb 6 7 8 9 a b c d e f
+mb fa_16_k3_p0 12
+tv fa_16_k3_p0 12077c 12077f 120785 12078b 12078e 120797 6 7 8 9 a b c d e f
+mb fa_16_k3_p1 12
+tv fa_16_k3_p1 120818 12081b 120821 120827 12082a 120833 6 7 8 9 a b c d e f
+mb fa_16_k3_p2 12
+tv fa_16_k3_p2 1208b5 1208b8 1208be 1208c4 1208c7 1208d0 6 7 8 9 a b c d e f
+mb fa_32_k0_p0 10
+tv fa_32_k0_p0 120953 120953 120953 120953 120959 120959 6 7 8 9 a b c d e f
+mb fa_32_k0_p1 10
+tv fa_32_k0_p1 1209e0 1209e0 1209e0 1209e0 1209e6 1209e6 6 7 8 9 a b c d e f
+mb fa_32_k0_p2 10
+tv fa_32_k0_p2 120a6e 120a6e 120a6e 120a6e 120a74 120a74 6 7 8 9 a b c d e f
+mb fa_32_k1_p0 11
+tv fa_32_k1_p0 120afa 120afa 120b00 120b03 120b06 120b0c 6 7 8 9 a b c d e f
+mb fa_32_k1_p1 11
+tv fa_32_k1_p1 120b91 120b91 120b97 120b9a 120b9d 120ba3 6 7 8 9 a b c d e f
+mb fa_32_k1_p2 11
+tv fa_32_k1_p2 120c29 120c29 120c2f 120c32 120c35 120c3b 6 7 8 9 a b c d e f
+mb fa_32_k2_p0 11
+tv fa_32_k2_p0 120cbf 120cc2 120ccb 120cce 120cd7 120cda 6 7 8 9 a b c d e f
+mb fa_32_k2_p1 12
+tv fa_32_k2_p1 120d60 120d63 120d6c 120d6f 120d78 120d7b 6 7 8 9 a b c d e f
+mb fa_32_k2_p2 12
+tv fa_32_k2_p2 120e02 120e05 120e0e 120e11 120e1a 120e1d 6 7 8 9 a b c d e f
+mb fa_32_k3_p0 12
+tv fa_32_k3_p0 120ea2 120ea8 120eb1 120eba 120ec0 120ec9 6 7 8 9 a b c d e f
+mb fa_32_k3_p1 12
+tv fa_32_k3_p1 120f4d 120f53 120f5c 120f65 120f6b 120f74 6 7 8 9 a b c d e f
+mb fa_32_k3_p2 12
+tv fa_32_k3_p2 120ff9 120fff 121008 121011 121017 121020 6 7 8 9 a b c d e f
+mb fa_48_k0_p0 10
+tv fa_48_k0_p0 1210a3 1210a3 1210a3 1210a3 1210a9 1210a9 6 7 8 9 a b c d e f
+mb fa_48_k0_p1 10
+tv fa_48_k0_p1 121130 121130 121130 121130 121136 121136 6 7 8 9 a b c d e f
+mb fa_48_k0_p2 10
+tv fa_48_k0_p2 1211be 1211be 1211be 1211be 1211c4 1211c4 6 7 8 9 a b c d e f
+mb fa_48_k1_p0 11
+tv fa_48_k1_p0 12124a 12124d 121253 121259 12125c 12125f 6 7 8 9 a b c d e f
+mb fa_48_k1_p1 11
+tv fa_48_k1_p1 1212e6 1212e9 1212ef 1212f5 1212f8 1212fb 6 7 8 9 a b c d e f
+mb fa_48_k1_p2 11
+tv fa_48_k1_p2 121383 121386 12138c 121392 121395 121398 6 7 8 9 a b c d e f
+mb fa_48_k2_p0 11
+tv fa_48_k2_p0 121421 121424 121430 121436 12143f 121442 6 7 8 9 a b c d e f
+mb fa_48_k2_p1 12
+tv fa_48_k2_p1 1214cc 1214cf 1214db 1214e1 1214ea 1214ed 6 7 8 9 a b c d e f
+mb fa_48_k2_p2 12
+tv fa_48_k2_p2 121578 12157b 121587 12158d 121596 121599 6 7 8 9 a b c d e f
+mb fa_48_k3_p0 12
+tv fa_48_k3_p0 121622 12162b 121637 121643 12164c 121655 6 7 8 9 a b c d e f
+mb fa_48_k3_p1 12
+tv fa_48_k3_p1 1216dc 1216e5 1216f1 1216fd 121706 12170f 6 7 8 9 a b c d e f
+mb fa_48_k3_p2 12
+tv fa_48_k3_p2 121797 1217a0 1217ac 1217b8 1217c1 1217ca 6 7 8 9 a b c d e f
+got 55 ticks 1f24ba9

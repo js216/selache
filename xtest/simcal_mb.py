@@ -1557,6 +1557,174 @@ def set57():
             " NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
+def set58():
+    # The fetch engine probed with the conflict cache disabled (MODE2.CADIS):
+    # a PM read then costs a cycle exactly when F1 fetches in its M1 cycle.
+    # k fillers of 16, 32 or 48 bits after a stamp, then the PM read or a
+    # 32-bit instruction in its place, four NOPs and stamps.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    fill = {16: "R2 = R2 - 1;", 32: "R2 = 5;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for k in range(9):
+            for tag, ins in (("pm", "R1 = PM(I8, M13);"), ("no", "R1 = 7;")):
+                v(f"fe_{bits}_k{k}_{tag}", B0, "trace",
+                  q("I8 = I0; BIT SET MODE2 0x10; NOP; NOP; " + T + " " + f * k + " " + ins +
+                    " NOP; NOP; NOP; NOP; " + T + " " + T + " BIT CLR MODE2 0x10; NOP;"))
+
+
+def set59():
+    # The fetch engine probed through a flushed conflict cache: the first
+    # PM read after FLUSH CACHE misses only if F1 fetches in its M1 cycle.
+    # After the read, m instructions of 16, 32 or 48 bits, then stamps;
+    # against the same with a 32-bit instruction in the read's place.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    fill = {16: "R2 = R2 - 1;", 32: "R2 = 5;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for m in range(7):
+            for tag, ins in (("pm", "R1 = PM(I8, M13);"), ("no", "R1 = 7;")):
+                v(f"ff_{bits}_m{m}_{tag}", B0, "trace",
+                  q("I8 = I0; FLUSH CACHE; NOP; NOP; NOP; NOP; " + T + " " + ins + " " + f * m + " " + T + " " + T))
+
+
+def set60():
+    # How far ahead F1 fetches: a jump loop of a PM read, k fillers of 16 or
+    # 48 bits and the jump back, against the same with a 32-bit instruction
+    # in the read's place; 256 passes.  A read whose conflicting fetch lies
+    # past the jump misses every pass.
+    def q(text):
+        return '"' + text + ' "'
+
+    fill = {16: "R2 = R2 - 1;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for k in range(11):
+            for tag, ins in (("pm", "R1 = PM(I8, M13);"), ("no", "R1 = 7;")):
+                v(f"fl_{bits}_k{k}_{tag}", B0, "raw",
+                  q("I8 = I0; R5 = 256; {L}t: " + ins + " " + f * k + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set61():
+    # Set 60 with a delayed jump back (two NOP slots): its two following
+    # fetches are its slots, executed, where the plain jump's are dropped.
+    def q(text):
+        return '"' + text + ' "'
+
+    fill = {16: "R2 = R2 - 1;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for k in range(5):
+            for tag, ins in (("pm", "R1 = PM(I8, M13);"), ("no", "R1 = 7;")):
+                v(f"fd_{bits}_k{k}_{tag}", B0, "raw",
+                  q("I8 = I0; R5 = 256; {L}t: " + ins + " " + f * k + " R5 = R5 - 1; IF NE JUMP {L}t (DB); NOP; NOP;"))
+
+
+def set62():
+    # Steady-state fetch: with the conflict cache disabled, a PM read after
+    # 40 + j instructions of one length (16, 32 or 48 bits), j = 0 to 5;
+    # against the same with a 32-bit instruction in its place.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    fill = {16: "R2 = R2 - 1;", 32: "R2 = 5;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for j in range(6):
+            for tag, ins in (("pm", "R1 = PM(I8, M13);"), ("no", "R1 = 7;")):
+                v(f"fs_{bits}_j{j}_{tag}", B0, "trace",
+                  q("I8 = I0; BIT SET MODE2 0x10; NOP; NOP; " + T + " " + f * (40 + j) + " " + ins + " " + f * 6 +
+                    " " + T + " " + T + " BIT CLR MODE2 0x10; NOP;"))
+
+
+def set63():
+    # Jump loops of 2 to 7 fillers of 16, 32 or 48 bits (a fixed pseudo-random
+    # draw), a PM read at a drawn place, the jump back plain or delayed;
+    # against the same with a 32-bit instruction in the read's place; 256
+    # passes.  Fits the fetch front end.
+    import random
+    def q(text):
+        return '"' + text + ' "'
+
+    fill = ["R2 = R2 - 1;", "R2 = 5;", "R2 = 0x12345678;"]
+    rnd = random.Random(63)
+    for i in range(60):
+        body = [rnd.choice(fill) for _ in range(rnd.randint(2, 7))]
+        at = rnd.randint(0, len(body))
+        tail = " R5 = R5 - 1; IF NE JUMP {L}t (DB); NOP; NOP;" if i % 2 else " R5 = R5 - 1; IF NE JUMP {L}t;"
+        for tag, ins in (("pm", "R1 = PM(I8, M13);"), ("no", "R1 = 7;")):
+            b = body[:at] + [ins] + body[at:]
+            v(f"rj_{i}_{tag}", B0, "raw", q("I8 = I0; R5 = 256; {L}t: " + " ".join(b) + tail))
+
+
+def set64():
+    # Block arbitration against fetch: a 16-bit DM read from block 0 (the
+    # code's) after 40 + j instructions of one length, j = 0 to 5, against a
+    # 16-bit compute in its place.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    fill = {16: "R2 = R2 - 1;", 32: "R2 = 5;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for j in range(6):
+            for tag, ins in (("dm", "R1 = DM(I4, M5);"), ("no", "R1 = R1 + R1;")):
+                v(f"fb_{bits}_j{j}_{tag}", B0, "trace",
+                  q("I4 = I3; NOP; NOP; NOP; NOP; " + T + " " + f * (40 + j) + " " + ins + " " + f * 6 + " " + T + " " + T))
+
+
+def set65():
+    # A DM load or store to block 0 (the code's) or block 2 whose DAG
+    # register was written k = 0 to 4 instructions before: does the block
+    # conflict add to the DAG wait or hide in it.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for blk, base in (("b0", "R3 = I3;"), ("b2", "R3 = I10;")):
+        for k in range(5):
+            for op, ins in (("ld", "R1 = DM(I4, M5);"), ("st", "DM(I4, M5) = R1;")):
+                v(f"ov_{op}_{blk}_k{k}", B0, "trace",
+                  q(base + " NOP; NOP; NOP; NOP; " + T + " I4 = R3; " + "R2 = R2 - 1; " * k + ins +
+                    " NOP; NOP; NOP; NOP; " + T + " " + T))
+
+
+def set66():
+    # cctest_csmith_808d599f's hottest code as selcc compiles it: a loop of
+    # four stores into the frame (block 0, the code's) through I0 written
+    # just before the DO, the frame arithmetic and a load after it; 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    body = ("R1 = -0x729f5986; I6 = MODIFY(I6, -0x3f)(NW); R0 = I6; I6 = MODIFY(I6, 0x3f)(NW); I0 = R0; "
+            "LCNTR = 0x4, DO {L}e UNTIL LCE; {L}e: DM(I0, M6) = R1; I6 = MODIFY(I6, -0x3b)(NW); R1 = I6; "
+            "I6 = MODIFY(I6, 0x3b)(NW); R0 = 0x8; R13 = R1 + R0; R5 = -0x4; R3 = R13 AND R5; I4 = R3; "
+            "R0 = DM(I4, M5); R4 = 0x3;")
+    v("hc_808d", B0, "raw", q("I9 = I0; R2 = 64; {L}t: " + body + " R2 = R2 - 1; IF NE JUMP {L}t; I0 = I9;"))
+    v("hc_808d_n1", B0, "raw", q("I9 = I0; R2 = 64; {L}t: " + body.replace("LCNTR = 0x4", "LCNTR = 0x1") +
+                                 " R2 = R2 - 1; IF NE JUMP {L}t; I0 = I9;"))
+    v("hc_808d_b1", B0, "raw", q("I9 = I0; R2 = 64; {L}t: " + body.replace("I0 = R0;", "I0 = I9;") +
+                                 " R2 = R2 - 1; IF NE JUMP {L}t; I0 = I9;"))
+
+
+def set67():
+    # F1 against the instruction reading it: after a jump to the first probe,
+    # six stores of FADDR k = 0 to 3 fillers of 16, 32 or 48 bits apart, the
+    # code moved by 0 to 2 NOP parcels; raw values printed.
+    def q(text):
+        return '"' + text + ' "'
+
+    P = "DM(I0, M6) = FADDR;"
+    fill = {16: "R2 = R2 - 1;", 32: "R2 = 5;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for k in range(4):
+            for pad in range(3):
+                v(f"fa_{bits}_k{k}_p{pad}", B0, "vals",
+                  q("NOP; " * pad + "JUMP {L}s; NOP; NOP; NOP; {L}s: " + " ".join([P] + ([f] * k + [P]) * 5)))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1616,13 +1784,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
@@ -1635,7 +1803,7 @@ for name, sec, style, body in V:
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X64("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
     elif style == "jn":
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X4("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
-    elif style in ("raw", "trace", "trace1"):
+    elif style in ("raw", "trace", "trace1", "vals"):
         core = '"%0 = DM(M5, I1);" ' + body.replace("{L}", name + "_") + ' "%1 = DM(M5, I1);"'
     else:
         core = f'"%0 = DM(M5, I1);" "LCNTR = 16, DO e{name} UNTIL LCE;" X64("{body} ") "e{name}: NOP;" "%1 = DM(M5, I1);"'
@@ -1663,5 +1831,8 @@ for name, sec, style, body in V:
     if style == "trace":
         out += [f"   {name}(ptrs);", f'   printf("tr {name}");',
                 '   for (int k = 1; k < 40; k++) printf(" %d", buf1[k] - buf1[0]);', '   printf("\\r\\n");']
+    if style == "vals":
+        out += [f"   {name}(ptrs);", f'   printf("tv {name}");',
+                '   for (int k = 0; k < 16; k++) printf(" %x", buf1[k]);', '   printf("\\r\\n");']
 out += ["   return 0x55;", "}", ""]
 open(sys.argv[2], "w").write("\n".join(out))

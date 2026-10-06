@@ -1,0 +1,5 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb hc_808d 464
+mb hc_808d_n1 416
+mb hc_808d_b1 424
+got 55 ticks b7829

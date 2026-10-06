@@ -47,12 +47,31 @@ the same over the DM bus, exact).
 The Programming Reference (Instruction Alignment Buffer) describes the
 VISA fetch: 48 bits per fetch at addresses stepping by 3 short words,
 into a 5-short-word buffer through two 48-bit delay registers, the
-fetch engine stalling while the buffer cannot take 48 more bits.
-Whether a PM data access meets a fetch then depends on how full that
-buffer is, which depends on the lengths and placement of the
-instructions before it: selsim has no such buffer.  Which cycles fetch
-and so the rule are not established until it is modelled and checked
-against these sets.
+fetch engine stalling while the buffer cannot take 48 more bits; a PM
+data access at M1 meets the fetch at F1, and the conflict cache is
+written at D2.  On the board (xtest/simcal_mb.py):
+
+- every PM data access with the cache off or flushed costs one cycle,
+  whatever came before it or follows (sets 58, 59, 62): the access
+  always meets a fetch;
+- a PM read a few instructions before a jump back misses every pass,
+  the fetch it meets being past the jump and flushed, never cached
+  (set 60; set 61 with a delayed jump moves it; set 63, 60 drawn
+  loops: 12 miss).  Which read does depends on the code from the jump
+  target to the read, not only on what follows it;
+- the F1 address (FADDR, set 67) steps by 3 from the jump target and
+  runs 18 to 27 short words ahead of the instruction reading it; the
+  fetch engine stops when the buffer is full and starts again only when
+  it can take more than one unit.  A model of that fits set 67 within
+  45 short words over 60 readings, not yet exactly;
+- block conflicts (DM data in the code's block) cost a cycle in line
+  whatever the fetch (set 64) and add to a DAG wait (set 65), as selsim
+  charges; set 66 (cctest_csmith_808d599f's hot loop) is exact.
+
+selsim has no fetch engine: it takes the conflict on the fifth
+instruction executed after the access and cannot read FADDR (it stops
+on set 67).  The rule is not established until a fetch model reproduces
+sets 54 to 67.
 
 ## selsim: a wait in a nested loop's first pass
 
