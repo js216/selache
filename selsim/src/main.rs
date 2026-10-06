@@ -8,7 +8,7 @@ use selsim::machine::{Machine, Stop};
 
 const USAGE: &str = "usage: selsim [-trace] [-max N] [-stats] file.dxe
 Runs the program, writing what it sends to UART0 on stdout.
-  -trace   print every instruction on stderr
+  -trace   print every instruction on stderr, with the cycles before it
   -max N   stop after N instructions (default 200000000)
   -stats   print instructions and cycles on stderr
   -watch A report every store to hex address A on stderr

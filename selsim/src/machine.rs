@@ -121,22 +121,93 @@ struct HwLoop {
     /// Frame pointer when the DO ran: leaving that function with the
     /// loop still on the stack is a fault.
     frame: u32,
-    /// The instructions of the first pass run so far; None from the
-    /// first loop back.
-    first: Option<u32>,
+    /// The first pass so far; None from the first loop back.
+    first: Option<FirstPass>,
+    /// What the first pass's waits cost beyond themselves, charged when
+    /// the loop ends (on the board it shows at the exit).
+    exit: LoopExit,
 }
 
-/// What an instruction at place `k` of a hardware loop's first pass costs
-/// on the board beyond its own wait of `s` cycles for a DAG register or a
-/// compute's result: the part of the wait past the body's fourth place,
-/// within the first five places, and one cycle at the sixth.  Measured
-/// 2026-10-05, xtest/simcal_mb.py sets 8 to 12: waits of 1 to 4 cycles at
-/// every place of bodies of 3 to 12 instructions, one pass or several,
-/// the same once a run whatever the passes.
-fn first_pass_extra(k: u32, s: u64) -> u64 {
-    match k {
+/// The first pass's extra, kept for the loop's end.
+#[derive(Debug, Clone, Copy, Default)]
+struct LoopExit {
+    /// first_pass_extra over the pass's waits.
+    extra: u64,
+    /// What is left of it when the last instruction of the last pass
+    /// conflicts with the fetch: one cycle of a wait from time 4, none of
+    /// one from time 5.
+    left: u64,
+    /// A wait of the first pass held time 3.
+    held_3: bool,
+    /// Instructions in the body, counted on the first pass.
+    len: u32,
+    /// The body is one instruction that stores over the DM bus to the
+    /// code's block or to L2.
+    one_slow_dm: bool,
+}
+
+impl LoopExit {
+    fn wait(&mut self, t: u64, s: u64, extra: u64) {
+        self.extra += extra;
+        self.left += match t {
+            0..=3 => extra,
+            4 => extra.min(1),
+            _ => 0,
+        };
+        self.held_3 |= s > 0 && t <= 3 && t + s > 3;
+    }
+
+    /// Cycles at the end: the extra and the conflict of the last
+    /// instruction, if it had one.  On the board that conflict costs
+    /// nothing and takes most of the extra with it, unless a wait held
+    /// time 3 or the body is 3 or 4 long (xtest/simcal_mb.py sets 21 to 24).
+    fn cost(self, last_conflict: bool) -> u64 {
+        // A loop of one instruction that stores over the DM bus to the
+        // code's block or to L2 ends two cycles later (set 26, ls_l1_*;
+        // set 27, on_dm_b0, oj_st; not over the PM bus, on_pm_b0).  A load
+        // from L2 there costs more still on the board (oj_ld), not
+        // established.
+        let one = if self.len == 1 && self.one_slow_dm { 2 } else { 0 };
+        one + match last_conflict {
+            false => self.extra,
+            true if self.held_3 || matches!(self.len, 3 | 4) => self.extra + 1,
+            true => self.left,
+        }
+    }
+}
+
+/// A hardware loop's first pass so far: where its next instruction
+/// falls in time, counted in places from the top of the body.
+#[derive(Debug, Clone, Copy, Default)]
+struct FirstPass {
+    /// Instructions run.
+    place: u32,
+    /// Cycles the pass has waited beyond what first_pass_extra charged.
+    late: u64,
+    /// The instruction count at the DO.
+    at_do: u64,
+}
+
+/// `data_blocks` bits beside the L1 blocks' 0 to 3: data in L2, and a
+/// store.
+const DATA_IN_L2: u8 = 0x80;
+const DATA_WRITTEN: u8 = 0x40;
+
+/// What a wait of `s` cycles starting at time `t` of a hardware loop's
+/// first pass costs on the board beyond itself: the part of the wait past
+/// time 4 when it starts by then, one cycle when it starts at 5.  Time
+/// counts places from the top of the body plus the cycles earlier waits
+/// of the pass held it beyond their own extra; a wait for a DAG register
+/// or a compute's result starts at the instruction's place, a block
+/// conflict a place later.  Measured 2026-10-05, xtest/simcal_mb.py sets
+/// 8 to 12: waits of 1 to 4 cycles at every place of bodies of 3 to 12
+/// instructions, one pass or several, the same once a run whatever the
+/// passes; and 2026-10-06, sets 22 to 24: block conflicts, two waits in
+/// one pass, a wait and a conflict in one instruction.
+fn first_pass_extra(t: u64, s: u64) -> u64 {
+    match t {
         _ if s == 0 => 0,
-        0..=4 => (u64::from(k) + s).saturating_sub(4).min(s),
+        0..=4 => (t + s).saturating_sub(4).min(s),
         5 => 1,
         _ => 0,
     }
@@ -217,6 +288,10 @@ pub struct Machine<'p> {
     /// Cycle count from which each DAG register (I0-I15, then M0-M15)
     /// can feed an address.
     dag_ready: [u64; 32],
+    /// The instruction count when each DAG register was last written.
+    dag_written_at: [u64; 32],
+    /// The latest write of a DAG register this instruction waited for.
+    dag_waited_on: u64,
     /// A DAG register write is an immediate load, which does not stall.
     dag_immediate: bool,
     /// Cycle count from which a register read of I6 and I7 sees what
@@ -350,6 +425,8 @@ impl<'p> Machine<'p> {
             cycles: 0,
             producers: [Producer::default(); 16],
             dag_ready: [0; 32],
+            dag_written_at: [0; 32],
+            dag_waited_on: 0,
             dag_immediate: false,
             frame_ready: [0; 2],
             data_blocks: 0,
@@ -493,6 +570,8 @@ impl<'p> Machine<'p> {
     fn note_block(&mut self, p: u32) {
         if let Some(b) = l1_block(p) {
             self.data_blocks |= 1 << b;
+        } else if is_l2(p) {
+            self.data_blocks |= DATA_IN_L2;
         }
     }
 
@@ -521,6 +600,7 @@ impl<'p> Machine<'p> {
         match self.phys(a)? {
             Some(p) => {
                 self.note_block(p);
+                self.data_blocks |= DATA_WRITTEN;
                 if is_l2(p) {
                     self.l2_write();
                 }
@@ -888,6 +968,7 @@ impl<'p> Machine<'p> {
     /// instruction running now; a use `stall` cycles or fewer later waits.
     fn dag_written(&mut self, k: usize, stall: u64) {
         self.dag_ready[k] = self.cycles + 1 + stall;
+        self.dag_written_at[k] = self.instret;
     }
 
     /// An address about to be formed from DAG register `k` waits for it.
@@ -901,6 +982,7 @@ impl<'p> Machine<'p> {
             let wait = self.dag_ready[k] - self.cycles;
             self.cycles += wait;
             self.dag_held += wait;
+            self.dag_waited_on = self.dag_waited_on.max(self.dag_written_at[k]);
         }
     }
 
@@ -1673,6 +1755,17 @@ impl<'p> Machine<'p> {
         v
     }
 
+    /// Whether the instruction moves data over the PM bus.
+    fn uses_pm_bus(instr: &Instruction) -> bool {
+        use Instruction::*;
+        match instr {
+            DualMove { .. } => true,
+            UregDagMove { pm, .. } | UregMemAccess { pm, .. } | ImmStore { pm, .. } => *pm,
+            SubWordMove { addr: SubAddr::Dag { pm, .. } | SubAddr::Imm { pm, .. }, .. } => *pm,
+            _ => false,
+        }
+    }
+
     /// The registers a compute writes.
     fn compute_writes(op: &ComputeOp) -> Vec<u32> {
         match *op {
@@ -1865,6 +1958,7 @@ impl<'p> Machine<'p> {
     /// PC stack entries.
     fn loop_abort(&mut self) -> Result<(), String> {
         let lp = self.loops.pop().ok_or("(LA) outside a hardware loop")?;
+        self.cycles += lp.exit.cost(false);
         if lp.term == 15 {
             self.curlcntr.pop();
         }
@@ -1968,14 +2062,15 @@ impl<'p> Machine<'p> {
         if self.trace {
             let regs: Vec<String> = (0..16).map(|k| format!("{:x}", self.rf(k))).collect();
             eprintln!(
-                "{:>8} {pc:08x} {:<24} {:<40} i4={:x} i6={:x} i7={:x} r={}",
+                "{:>8} {pc:08x} {:<24} {:<40} i4={:x} i6={:x} i7={:x} r={} c={}",
                 self.instret,
                 self.prog.locate(pc),
                 dec.text,
                 self.i[4],
                 self.i[6],
                 self.i[7],
-                regs.join(",")
+                regs.join(","),
+                self.cycles
             );
         }
         let next = pc + dec.len;
@@ -1998,6 +2093,7 @@ impl<'p> Machine<'p> {
         }
         self.cur_x = self.y_hist[2];
         self.dag_held = 0;
+        self.dag_waited_on = 0;
         self.compute_held = 0;
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
         let before = self.i;
@@ -2020,24 +2116,51 @@ impl<'p> Machine<'p> {
         // runs from costs a cycle.  On the board it is one cycle for a
         // read or a write, 16- or 48-bit code (xtest/simcal_mb.py set 1,
         // c0_*_b0 and c1_*_b1 against the other blocks).
-        if let Some(cb) = l1_block(pc.wrapping_mul(2)) {
-            if self.data_blocks & (1 << cb) != 0 {
-                self.cycles += 1;
-            }
+        let conflict = l1_block(pc.wrapping_mul(2)).is_some_and(|cb| self.data_blocks & (1 << cb) != 0);
+        // The conflict of the last instruction of a counter loop's last
+        // pass is settled with the loop's exit (LoopExit::cost).
+        let last_of_loop = self.loops.last().is_some_and(|lp| {
+            pc == lp.end && !lp.f1 && lp.term == 15 && self.pending.is_none() && self.pc == next
+                && self.curlcntr.last() == Some(&1)
+        });
+        if conflict && !last_of_loop {
+            self.cycles += 1;
         }
         if halted {
             return Ok(false);
         }
 
-        // An E2-active loop's first pass: an instruction at place k of the
-        // body that waits s cycles for a DAG register or a compute's result
-        // costs more on the board than its wait, k + s - 4 more within the
-        // first five places and one more at the sixth (first_pass_extra).
+        // An E2-active loop's first pass: a wait early in it costs more on
+        // the board than the wait (first_pass_extra).
         let held = self.dag_held + self.compute_held;
         if let Some(lp) = self.loops.last_mut() {
-            if let (false, Some(k), true) = (lp.f1, lp.first, (lp.start..=lp.end).contains(&pc)) {
-                self.cycles += first_pass_extra(k, held);
-                lp.first = Some(k + 1);
+            if let (false, Some(mut fp), true) = (lp.f1, lp.first, (lp.start..=lp.end).contains(&pc)) {
+                let at = u64::from(fp.place) + fp.late;
+                let extra = first_pass_extra(at, held);
+                lp.exit.wait(at, held, extra);
+                // A wait for a DAG register written before the DO puts off
+                // nothing later in the pass (set 24, x_pre*).
+                let before = self.dag_held > 0 && self.dag_waited_on <= fp.at_do;
+                if !before {
+                    fp.late += held - extra;
+                }
+                // The last instruction's conflict costs no extra (set 21,
+                // np_last).
+                if conflict && pc != lp.end {
+                    let t = at + 1 + held - extra;
+                    let conflict_extra = first_pass_extra(t, 1);
+                    lp.exit.wait(t, 1, conflict_extra);
+                    fp.late += 1 - conflict_extra;
+                }
+                if fp.place == 0 && pc == lp.end && !Self::uses_pm_bus(&instr) {
+                    lp.exit.one_slow_dm = self.data_blocks & DATA_WRITTEN != 0
+                        && (conflict || self.data_blocks & DATA_IN_L2 != 0);
+                }
+                fp.place += 1;
+                if pc == lp.end {
+                    lp.exit.len = fp.place;
+                }
+                lp.first = Some(fp);
             }
         }
 
@@ -2059,6 +2182,7 @@ impl<'p> Machine<'p> {
                 };
                 if done {
                     self.loops.pop();
+                    self.cycles += lp.exit.cost(conflict && last_of_loop);
                     if lp.term == 15 {
                         self.curlcntr.pop();
                     }
@@ -2707,7 +2831,11 @@ impl<'p> Machine<'p> {
             term,
             f1: false,
             frame: self.i[6],
-            first: Some(0),
+            first: Some(FirstPass {
+                at_do: self.instret,
+                ..FirstPass::default()
+            }),
+            exit: LoopExit::default(),
         });
         Ok(())
     }
@@ -3254,6 +3382,73 @@ mod tests {
         // Once a run: a second pass adds its own wait, nothing more.
         assert_eq!(cycles(3, 2) - cycles(3, 1), cycles(8, 2) - cycles(8, 1));
         assert_eq!(first_pass_extra(4, 0), 0);
+    }
+
+    /// One pass of a ten-instruction loop in L1 block 0, with `pre` before
+    /// the DO and `at` placed in a body of NOPs; I3 points into block 0
+    /// and I2 into block 1.
+    fn first_pass(pre: &[&str], at: &[(usize, &str)], len: usize) -> u64 {
+        let mut src: Vec<String> = ["R3 = 0x2c0000", "I3 = 0x240000", "I2 = 0x2c0000"].map(String::from).to_vec();
+        src.extend(pre.iter().map(|s| (*s).to_owned()));
+        src.push(format!("LCNTR = 1 , DO (PC, {len}) UNTIL LCE"));
+        let mut body = vec!["NOP"; len];
+        for &(k, ins) in at {
+            body[k] = ins;
+        }
+        src.extend(body.iter().map(|s| (*s).to_owned()));
+        let src: Vec<&str> = src.iter().map(String::as_str).collect();
+        let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(1000), Stop::Halted));
+        m.cycles
+    }
+
+    /// A wait puts the rest of the first pass off: a second DAG wait two
+    /// places after one at place 1 costs only itself (xtest/simcal_mb.py
+    /// set 23, ft_dag_k1_dag_j2), as does a store to the code's block
+    /// after a wait (ft_dag_k1_b0_j1); two such stores at places 3 and 4
+    /// cost two more (ft_two_p3).
+    #[test]
+    fn a_first_pass_wait_counts_from_when_it_starts() {
+        let dag = |k: usize| [(k - 1, "I4 = R3"), (k, "R1 = DM (I4, M5)")];
+        let one = first_pass(&[], &dag(1), 10);
+        let two = first_pass(&[], &[dag(1), dag(3)].concat(), 10);
+        let wait = first_pass(&[], &dag(8), 10) - first_pass(&[], &[], 10);
+        assert_eq!(two - one, wait);
+        let st = |k: usize| (k, "DM (I3, M5) = R0");
+        assert_eq!(first_pass(&[], &[dag(1).as_slice(), &[st(2)]].concat(), 10), one + 1);
+        assert_eq!(first_pass(&[], &[st(3), st(4)], 10), first_pass(&[], &[], 10) + 4);
+    }
+
+    /// A wait for a DAG register written before the DO puts nothing off:
+    /// a DAG wait at place 4 after one at place 0 costs as it would alone
+    /// (set 24, x_pre0_u4).
+    #[test]
+    fn a_wait_from_before_the_loop_puts_nothing_off() {
+        let dag4 = [(3, "I4 = R3"), (4, "R1 = DM (I4, M5)")];
+        let pre = first_pass(&["I4 = R3"], &[(0, "R1 = DM (I4, M5)")], 10);
+        let both = first_pass(&["I4 = R3"], &[&[(0, "R1 = DM (I4, M5)")], dag4.as_slice()].concat(), 10);
+        assert_eq!(both - pre, first_pass(&[], &dag4, 10) - first_pass(&[], &[], 10));
+    }
+
+    /// A store to the code's block as the last instruction of the last
+    /// pass costs nothing, and takes the first pass's extra with it but a
+    /// cycle of a wait from time 4; not in a body of 3 or 4 (sets 21 to
+    /// 24: x_len*, x_dag4_l0).
+    #[test]
+    fn a_store_last_in_the_loop_ends_with_it() {
+        let last = |len: usize| (len - 1, "DM (I3, M5) = R0");
+        assert_eq!(first_pass(&[], &[last(10)], 10), first_pass(&[], &[], 10));
+        assert_eq!(first_pass(&[], &[last(4)], 4), first_pass(&[], &[], 4) + 1);
+        let dag4 = [(3, "I4 = R3"), (4, "R1 = DM (I4, M5)")];
+        assert_eq!(first_pass(&[], &[dag4.as_slice(), &[last(10)]].concat(), 10), first_pass(&[], &dag4, 10) - 3);
+    }
+
+    /// A loop of one instruction takes a cycle longer than one of two
+    /// (xtest/simcal_mb.py set 26, ls_l1_no against ls_l2_no).
+    #[test]
+    fn a_loop_of_one_instruction_ends_late() {
+        assert_eq!(first_pass(&[], &[], 1), first_pass(&[], &[], 2) + 1);
     }
 
     /// A change of flow in the last eleven instructions of an F1-active
