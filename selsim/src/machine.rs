@@ -31,6 +31,12 @@ const MODE1_CBUFEN: u32 = 1 << 24;
 const UART0_STAT: u32 = 0x3100_3008;
 const UART0_THR: u32 = 0x3100_3024;
 const UART_STAT_THRE: u32 = 1 << 5;
+const UART_STAT_TEMT: u32 = 1 << 7;
+const UART0_CTL: u32 = 0x3100_3004;
+const UART0_CLK: u32 = 0x3100_3010;
+/// Core cycles to one cycle of SCLK0, which clocks UART0 (TIMER0 counts
+/// it too: a tick of xtest's timer is eight cycles).
+const CCLK_PER_SCLK0: u64 = 8;
 const TIMER0_TMR0_CNT: u32 = 0x3101_8064;
 
 /// Why a run stopped.
@@ -312,6 +318,8 @@ pub struct Machine<'p> {
     pages: HashMap<u32, Box<[u8; 4096]>>,
     mmr: HashMap<u32, u32>,
     pub uart: Vec<u8>,
+    /// When each character written to UART0 and not yet sent is out.
+    uart_tx: Vec<u64>,
     pub instret: u64,
     pub cycles: u64,
     producers: [Producer; 16],
@@ -457,6 +465,7 @@ impl<'p> Machine<'p> {
             pages: HashMap::new(),
             mmr: HashMap::new(),
             uart: Vec::new(),
+            uart_tx: Vec::new(),
             instret: 0,
             cycles: 0,
             producers: [Producer::default(); 16],
@@ -554,7 +563,7 @@ impl<'p> Machine<'p> {
             }
             None => {
                 let v = match a {
-                    UART0_STAT => UART_STAT_THRE,
+                    UART0_STAT => self.uart_stat(),
                     TIMER0_TMR0_CNT => self.cycles as u32,
                     _ => self.mmr.get(&a).copied().unwrap_or(0),
                 };
@@ -657,11 +666,43 @@ impl<'p> Machine<'p> {
             None => {
                 if a == UART0_THR {
                     self.uart.push(v as u8);
+                    let char_cycles = self.uart_char_cycles();
+                    let start = self.uart_tx.last().copied().unwrap_or(0).max(self.cycles);
+                    self.uart_tx.push(start + char_cycles);
                 }
                 self.mmr.insert(a, v);
             }
         }
         Ok(())
+    }
+
+    /// UART0 holds two characters, the one in its holding register and
+    /// the one shifting out (HRM, UART chapter): THRE while fewer than two
+    /// are unsent, TEMT when none are.  On the board one or two written
+    /// from idle cost nothing and every one after waits a character time
+    /// (xtest/simcal_mb.py set 5, c0_uart1 to c0_uart20).
+    fn uart_stat(&mut self) -> u32 {
+        let now = self.cycles;
+        self.uart_tx.retain(|&done| done > now);
+        let mut v = 0;
+        if self.uart_tx.len() < 2 {
+            v |= UART_STAT_THRE;
+        }
+        if self.uart_tx.is_empty() {
+            v |= UART_STAT_TEMT;
+        }
+        v
+    }
+
+    /// A character's time on the wire in core cycles, from UART0_CTL's
+    /// format (start bit, 5 to 8 data bits, parity, 1 or 2 stop bits) and
+    /// UART0_CLK's divisor (times 16 unless EDBO is set).
+    fn uart_char_cycles(&self) -> u64 {
+        let ctl = self.mmr.get(&UART0_CTL).copied().unwrap_or(0);
+        let clk = self.mmr.get(&UART0_CLK).copied().unwrap_or(0);
+        let bits = 1 + 5 + u64::from((ctl >> 8) & 3) + u64::from((ctl >> 14) & 1) + 1 + u64::from((ctl >> 12) & 1);
+        let per_bit = u64::from(clk & 0xFFFF) * if clk >> 31 != 0 { 1 } else { 16 };
+        bits * per_bit * CCLK_PER_SCLK0
     }
 
     // ------------------------------------------------------------------
@@ -3149,6 +3190,26 @@ mod tests {
         };
         let four = ["DM(I0, M5) = R0"; 4];
         assert_eq!(with(&four), with(&["NOP"; 4]) + 3);
+    }
+
+    /// UART0 takes two characters at once and the third when the first is
+    /// out, 10 bits of 928 SCLK0 cycles later at xtest's 8N1 and EDBO
+    /// (xtest/simcal_mb.py set 5, c0_uart*).
+    #[test]
+    fn uart0_sends_at_its_baud_rate() {
+        let p = Box::leak(Box::new(program(&[])));
+        let mut m = Machine::new(p);
+        m.write32(UART0_CLK, 0x8000_0000 | 928).unwrap();
+        m.write32(UART0_CTL, 3 << 8 | 1).unwrap();
+        assert_eq!(m.uart_stat(), UART_STAT_THRE | UART_STAT_TEMT);
+        m.write32(UART0_THR, u32::from(b'a')).unwrap();
+        assert_eq!(m.uart_stat(), UART_STAT_THRE);
+        m.write32(UART0_THR, u32::from(b'b')).unwrap();
+        assert_eq!(m.uart_stat(), 0);
+        m.cycles += 10 * 928 * 8;
+        assert_eq!(m.uart_stat(), UART_STAT_THRE);
+        m.cycles += 10 * 928 * 8;
+        assert_eq!(m.uart_stat(), UART_STAT_THRE | UART_STAT_TEMT);
     }
 
     /// An L2 load waits for a store of its own word still under way, not

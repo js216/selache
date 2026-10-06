@@ -1047,6 +1047,10 @@ def write_set5(path):
             v(f"{tag}_nest{k}_b2", sec, f"for (int i = 0; i < 256; i++) acc += mid{k}_b2(i);")
         v(f"{tag}_udiv64", sec, "for (int i = 0; i < 256; i++) acc += (int)((1000000000000ULL + (unsigned long long)i) / (unsigned long long)(i + 7));")
         v(f"{tag}_mod32", sec, "for (int i = 0; i < 256; i++) acc += (i * 7919) % (i + 3);")
+        # N characters to UART0 from idle (TEMT, bit 7 of UART0_STAT).
+        idle = "while ((*(volatile unsigned *)0x31003008 & 0x80U) == 0U) { }"
+        for n in (1, 2, 3, 4, 5, 8, 12, 20):
+            v(f"{tag}_uart{n}", sec, f"for (int i = 0; i < {n}; i++) uart_putc('.');", idle)
         # libsel's formatter, as cctest_printf_c99 spends its time in it.
         for name, fmt, arg in (("d", "%d", "i * 7919"), ("lld", "%lld", "0x123456789ABCLL * i"),
                                ("x", "%#010x", "i * 7919"), ("s", "%24s", '"Selache tests"'),
