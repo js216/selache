@@ -25,6 +25,9 @@ const MODE1_TRUNCATE: u32 = 1 << 15;
 const MODE1_RND32: u32 = 1 << 16;
 const MODE1_PEYEN: u32 = 1 << 21;
 const MODE2_CADIS: u32 = 1 << 4;
+const MMR_GRID: u64 = 8;
+const HELD_D: u64 = 3;
+const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
 
 // Memory-mapped registers the harness uses.
@@ -151,6 +154,8 @@ struct LoopExit {
     /// The body is one instruction that stores over the DM bus to the
     /// code's block or to L2.
     one_slow_dm: bool,
+    /// The body reads L2.
+    l2_read: bool,
 }
 
 impl LoopExit {
@@ -175,7 +180,10 @@ impl LoopExit {
         // from L2 there costs more still on the board (oj_ld), not
         // established.
         let one = if self.len == 1 && self.one_slow_dm { 2 } else { 0 };
-        one + match last_conflict {
+        // A loop that reads L2 ends a cycle later (set 38, l2t_*: every
+        // place of the read, every pass count).
+        let l2 = u64::from(self.l2_read);
+        one + l2 + match last_conflict {
             false => self.extra,
             true if self.held_3 || matches!(self.len, 3 | 4) => self.extra + 1,
             true => self.left,
@@ -228,6 +236,7 @@ impl ConflictCache {
 /// store.
 const DATA_IN_L2: u8 = 0x80;
 const DATA_WRITTEN: u8 = 0x40;
+const DATA_L2_READ: u8 = 0x20;
 
 /// What a wait of `s` cycles starting at time `t` of a hardware loop's
 /// first pass costs on the board beyond itself: the part of the wait past
@@ -348,6 +357,10 @@ pub struct Machine<'p> {
     /// stage where they execute, most recent first, and whether a flush
     /// emptied the pipeline behind the last one.
     y_hist: [u64; 3],
+    /// The last instruction held the whole pipeline (a system MMR read).
+    held_pipeline: bool,
+    /// When the last system MMR read finished.
+    mmr_done: u64,
     refill: bool,
     /// When the running instruction entered the stage where it issued
     /// its memory request, three instructions earlier.
@@ -357,6 +370,8 @@ pub struct Machine<'p> {
     l2_write_free: u64,
     l2_writes: Vec<(u32, u64)>,
     l2_reads_done: u64,
+    /// The word the last L2 read read, and its instruction count.
+    l2_read_word: (u32, u64),
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
     /// The cycles this instruction waited for a compute's result.
@@ -482,11 +497,14 @@ impl<'p> Machine<'p> {
             flags_cycle: 0,
             flags_before: 0,
             y_hist: [0; 3],
+            held_pipeline: false,
+            mmr_done: 0,
             refill: false,
             cur_x: 0,
             l2_write_free: 0,
             l2_writes: Vec::new(),
             l2_reads_done: 0,
+            l2_read_word: (u32::MAX, 0),
             dag_held: 0,
             compute_held: 0,
             l2_fetch_part: 0,
@@ -568,7 +586,13 @@ impl<'p> Machine<'p> {
                     _ => self.mmr.get(&a).copied().unwrap_or(0),
                 };
                 if (0x3000_0000..0x4000_0000).contains(&a) {
-                    self.cycles += Self::SMMR_READ_STALL;
+                    self.cycles = (self.cycles + Self::SMMR_READ_STALL).div_ceil(MMR_GRID) * MMR_GRID;
+                    // The whole pipeline waited: the instructions behind
+                    // make their memory requests after it, not before
+                    // (set 39, mm_l2_*: an L2 load right after waits its
+                    // full latency).
+                    self.held_pipeline = true;
+                    self.mmr_done = self.cycles;
                 }
                 Ok(v)
             }
@@ -579,7 +603,7 @@ impl<'p> Machine<'p> {
     /// core waits out.  The Programming Reference gives no figure
     /// ("multicycle"); on the board two TIMER0 reads back to back sample
     /// 64 cycles apart (xtest/simcal_mb.py, mmr_b2b).
-    const SMMR_READ_STALL: u64 = 63;
+    const SMMR_READ_STALL: u64 = 59;
 
     /// L2 timing, from the board (xtest/simcal_mb.py set 2; the
     /// Programming Reference says only that L2 accesses are multicycle
@@ -600,10 +624,17 @@ impl<'p> Machine<'p> {
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
     /// word after the one just stored does not wait).
     fn l2_read(&mut self, p: u32) {
+        self.data_blocks |= DATA_L2_READ;
         let word = p >> 2;
         let pending = self.l2_writes.iter().filter(|w| w.0 == word).map(|w| w.1).max().unwrap_or(0);
+        // A read of another word by the instruction right after an L2 read
+        // costs a cycle more (xtest/simcal_mb.py set 38: L2 loads of
+        // successive words back to back, with a NOP between not; set 2:
+        // loads of one word back to back not).
+        let next_word = word != self.l2_read_word.0 && self.l2_read_word.1 + 1 == self.instret;
+        self.l2_read_word = (word, self.instret);
         let request = (self.cur_x + self.dag_held).max(pending);
-        let data = sysclk_edge(request + Self::L2_READ_LATENCY);
+        let data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP) + u64::from(next_word);
         self.l2_reads_done = self.l2_reads_done.max(data);
         self.cycles = self.cycles.max(data);
     }
@@ -2217,6 +2248,11 @@ impl<'p> Machine<'p> {
             self.y_hist = [y.saturating_sub(1), y.saturating_sub(2), y.saturating_sub(3)];
             self.refill = false;
         }
+        if self.held_pipeline {
+            let d = HELD_D;
+            self.y_hist = [y.saturating_sub(d), y.saturating_sub(d + 1), y.saturating_sub(d + 2)];
+            self.held_pipeline = false;
+        }
         self.cur_x = self.y_hist[2];
         self.dag_held = 0;
         self.dag_waited_on = 0;
@@ -2302,6 +2338,7 @@ impl<'p> Machine<'p> {
                     lp.exit.wait(t, 1, conflict_extra);
                     fp.late += 1 - conflict_extra;
                 }
+                lp.exit.l2_read |= self.data_blocks & DATA_L2_READ != 0;
                 if fp.place == 0 && pc == lp.end && !Self::uses_pm_bus(&instr) {
                     lp.exit.one_slow_dm = self.data_blocks & DATA_WRITTEN != 0
                         && (conflict || self.data_blocks & DATA_IN_L2 != 0);
@@ -3230,6 +3267,25 @@ mod tests {
         assert_eq!(m.uart_stat(), UART_STAT_THRE | UART_STAT_TEMT);
     }
 
+    /// An L2 load of the next word right after one costs a cycle more than
+    /// one of the same word (xtest/simcal_mb.py set 38, line2 against set
+    /// 2's loads of one word).
+    #[test]
+    fn an_l2_load_of_the_next_word_right_after_costs_a_cycle() {
+        let with = |second: &str| cycles(&["I0 = 0x20000000", "M5 = 0", "R1 = DM(0x0, I0)", second]);
+        assert_eq!(with("R2 = DM(0x1, I0)"), with("R2 = DM(0x0, I0)") + 1);
+    }
+
+    /// A loop that reads L2 ends a cycle later (set 38, l2t_*).
+    #[test]
+    fn a_loop_that_reads_l2_ends_a_cycle_later() {
+        let ld = "R1 = DM (I2, M5)";
+        let l2 = first_pass(&["I2 = 0x20000000", "M5 = 0"], &[(0, ld)], 5) - first_pass(&["I2 = 0x20000000", "M5 = 0"], &[], 5);
+        let l1 = first_pass(&["M5 = 0"], &[(0, ld)], 5) - first_pass(&["M5 = 0"], &[], 5);
+        let line = |i2: &str| cycles(&[i2, "M5 = 0", ld, "NOP"]) - cycles(&[i2, "M5 = 0", "NOP", "NOP"]);
+        assert_eq!(l2 - l1, line("I2 = 0x20000000") - line("I2 = 0x2C0000") + 1);
+    }
+
     /// An L2 load waits for a store of its own word still under way, not
     /// for one of the next word (xtest/simcal_mb.py set 33).
     #[test]
@@ -3337,13 +3393,19 @@ mod tests {
         assert_eq!(near, far + 5);
     }
 
-    /// Back-to-back TIMER0 reads sample 64 cycles apart. Corpus median
-    /// |board/sim - 1| (xtest/simcal.py, train / held-out): 0.293 / 0.287
-    /// without, 0.149 / 0.166 with.
+    /// A system MMR read ends on SCLK0's 8-cycle grid: after one, up to
+    /// four instructions before the next read cost nothing and a fifth a
+    /// grid step (xtest/simcal_mb.py set 39, mm_rr0 to mm_rr12).
     #[test]
     fn a_system_mmr_read_waits_the_round_trip() {
-        let m = run(&["I0 = 0x31018064", "R0 = DM(I0, M5)", "R1 = DM(I0, M5)"]);
-        assert_eq!(m.rf(1) - m.rf(0), 64);
+        let after = |k: usize| {
+            let mut v = vec!["I0 = 0x31018064", "R2 = DM(I0, M5)", "R0 = DM(I0, M5)"];
+            v.extend(std::iter::repeat_n("NOP", k));
+            v.push("R1 = DM(I0, M5)");
+            cycles(&v)
+        };
+        assert_eq!(after(4), after(0));
+        assert_eq!(after(5), after(0) + 8);
     }
 
     /// Code in L1 block 0 (short-word 0x120000) pays a cycle for data in

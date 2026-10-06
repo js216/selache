@@ -26,27 +26,16 @@ a product made before its DO, is one cycle a call slower on the board
 for it.  The first-pass rule, which charges a wait by when it starts,
 does not give these, and no rule tried fits them all: not established.
 
-## selsim: over-charges the first-pass rule leaves
+## selsim: loops of three instructions or fewer holding an L2 access
 
-The first pass of a hardware loop is charged by when its waits start,
-the extra paid at the loop's exit, a store to the code's block last in
-the body settled there too (FirstPass, LoopExit; xtest/simcal_mb.py sets
-16 to 27, 2026-10-06, every loop of them within the timer's grain but
-set 25's).  Against the board's cycles of the 2026-10-06 sweep it took
-856 corpus cases nearer the board and 304 further past the timer's
-grain, all within @sim_err: those were charged too much elsewhere, and
-the two had cancelled.  The largest, cctest_csmith_3eee406e, is charged
-5 cycles too many on each of 65536 runs of a path through func_7 (3
-without the one-instruction loop's charge, 4 before the first-pass
-rule); func_7's loop of one store, measured alone, is right (set 27
-of_fp).  Where the excess goes is not established; the lap probes that
-would find it restore ASTAT, which perturbs the branches after them, so
-the next step is a probe that keeps the flags (a trace written through a
-saved DAG register).  Also open from the same sets: a loop of one load
-from L2 costs about 6 cycles a run more on the board (set 27 oj_ld), and
-a loop of one store to L2 runs a cycle a run faster from 3 passes, two
-from 5 (of_b1).  Set 14 wk_csmith_store is not a measurement: its body
-writes through I4 = 0x40CC74BF, outside the L1 blocks.
+A loop that reads L2 ends a cycle later (LoopExit; xtest/simcal_mb.py
+set 38), right for bodies of five; a body of three runs one cycle a run
+slower still on the board, two cycles for a body of two, four to six
+for a loop of one load (set 38 l2l_l1 to _l3; set 27 oj_ld).  A loop of
+one store to L2 runs a cycle a run faster on the board from three
+passes, two from five (set 27 of_b1).  Which pipeline event, and so the
+rule, is not established.  Set 14 wk_csmith_store is not a measurement:
+its body writes through I4 = 0x40CC74BF, outside the L1 blocks.
 
 ## selsim: PM-bus accesses next to a jump miss the conflict cache
 

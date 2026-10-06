@@ -40,10 +40,11 @@ branch, pass by pass; set 31 code in L2 against where it falls; set 32
 RFRAME's DAG timing; set 33 an L2 load after an L2 store; set 34 a
 product at each place of a short loop; set 35 products in short loops
 of several passes; set 36 a shift reading a conditional result; set 37
-cctest_csmith_9a21e5c7's nested store loop.
+cctest_csmith_9a21e5c7's nested store loop; set 38 loads from L2 in short
+loops; set 39 a system MMR read against what follows it.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39 <case.c>
 """
 
 import sys
@@ -1126,6 +1127,70 @@ def set37():
                                                      " {L}o: NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
+def set38():
+    # Loads from L2 in short loops: bodies of 1 to 5, the load first or
+    # last, its value used next or not, 1, 2 or 4 passes, against the same
+    # loads in line; I2 points into L2.  64 runs, I2 reloaded each.
+    def q(text):
+        return '"' + text + ' "'
+
+    LD, USE = "R1 = DM(I2, M6);", "R0 = R0 + R1;"
+    for ln in (1, 2, 3, 5):
+        for at in ("first", "last"):
+            if ln == 1 and at == "last":
+                continue
+            for use in (0, 1):
+                if use and (ln == 1 or at == "last"):
+                    continue
+                body = ["NOP;"] * ln
+                k = 0 if at == "first" else ln - 1
+                body[k] = LD
+                if use:
+                    body[k + 1] = USE
+                for n in (1, 2, 4):
+                    v(f"l2l_l{ln}_{at}_u{use}_n{n}", B0, "raw",
+                      q("R5 = 64; R4 = I2; {L}t: I2 = R4; NOP; NOP; NOP; NOP; NOP; LCNTR = " + str(n) +
+                        ", DO {L}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] +
+                        " NOP; R5 = R5 - 1; IF NE JUMP {L}t; I2 = R4;"))
+                    if ln == 5 and use == 0 and at == "first":
+                        for pl in range(1, 4):
+                            tb = ["DM(I0, M6) = EMUCLK;"] * 5
+                            tb[pl] = LD
+                            v(f"l2t_p{pl}_n{n}", B0, "trace",
+                              q("R4 = I2; DM(I0, M6) = EMUCLK; LCNTR = " + str(n) + ", DO {L}e UNTIL LCE; " +
+                                " ".join(tb[:-1]) + " {L}e: " + tb[-1] + " DM(I0, M6) = EMUCLK; I2 = R4;"))
+                    if ln == 5 and use == 0:
+                        tb = ["DM(I0, M6) = EMUCLK;"] * 5
+                        tb[k] = LD
+                        v(f"l2t_{at}_n{n}", B0, "trace",
+                          q("R4 = I2; DM(I0, M6) = EMUCLK; LCNTR = " + str(n) + ", DO {L}e UNTIL LCE; " + " ".join(tb[:-1]) +
+                            " {L}e: " + tb[-1] + " DM(I0, M6) = EMUCLK; I2 = R4;"))
+                    v(f"l2l_l{ln}_{at}_u{use}_line{n}", B0, "raw",
+                      q("R5 = 64; R4 = I2; {L}t: I2 = R4; NOP; NOP; NOP; NOP; NOP; NOP; " + " ".join(body * n) +
+                        " NOP; R5 = R5 - 1; IF NE JUMP {L}t; I2 = R4;"))
+
+
+def set39():
+    # A system MMR read (TIMER0's count) timed by EMUCLK stamps: the NOPs
+    # after it before the next stamp, a second read right after, and its
+    # value used next.  The stamps go to buf1 (block 1).
+    def q(text):
+        return '"' + text + ' "'
+
+    T, RD = "DM(I0, M6) = EMUCLK;", "R0 = DM(M5, I1);"
+    for k in (0, 1, 2, 3, 4, 5, 6, 8):
+        v(f"mm_nop{k}", B0, "trace", q(T + " " + T + " " + RD + " NOP;" * k + " " + T + " " + T))
+    v("mm_b2b", B0, "trace", q(T + " " + RD + " R1 = DM(M5, I1); " + T + " " + T))
+    for k in (0, 2, 4, 8, 12, 16, 24):
+        v(f"mm_l2_{k}", B0, "trace", q(T + " " + RD + " NOP;" * k + " R1 = DM(I2, M5); " + T + " " + T))
+    v("mm_l2_alone", B0, "trace", q(T + " NOP; R1 = DM(I2, M5); " + T + " " + T))
+    for k in (0, 1, 2, 3, 4, 5, 6, 8, 12):
+        v(f"mm_rr{k}", B0, "trace", q(T + " " + RD + " NOP;" * k + " R1 = DM(M5, I1); " + T + " " + T))
+    v("mm_use", B0, "trace", q(T + " " + RD + " R1 = R0 + R0; " + T + " " + T))
+    v("mm_use4", B0, "trace", q(T + " " + RD + " NOP; NOP; NOP; R1 = R0 + R0; " + T + " " + T))
+    v("mm_dm", B0, "trace", q(T + " " + RD + " R1 = DM(I3, M5); " + T + " " + T))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1185,13 +1250,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
