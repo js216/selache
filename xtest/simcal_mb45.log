@@ -1,0 +1,32 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb cl_t_l1_first_n1 1031
+mb cl_t_l1_first_n2 1095
+mb cl_t_l1_first_n4 1223
+mb cl_t_l2_first_n1 1031
+mb cl_t_l2_first_n2 1095
+mb cl_t_l2_first_n4 1223
+mb cl_t_l2_last_n1 1031
+mb cl_t_l2_last_n2 1095
+mb cl_t_l2_last_n4 1223
+mb cl_t_l3_first_n1 1063
+mb cl_t_l3_first_n2 1159
+mb cl_t_l3_first_n4 1351
+mb cl_t_l3_last_n1 1063
+mb cl_t_l3_last_n2 1159
+mb cl_t_l3_last_n4 1351
+mb cl_f_l1_first_n1 1031
+mb cl_f_l1_first_n2 1095
+mb cl_f_l1_first_n4 1223
+mb cl_f_l2_first_n1 1031
+mb cl_f_l2_first_n2 1095
+mb cl_f_l2_first_n4 1223
+mb cl_f_l2_last_n1 1031
+mb cl_f_l2_last_n2 1095
+mb cl_f_l2_last_n4 1223
+mb cl_f_l3_first_n1 1063
+mb cl_f_l3_first_n2 1159
+mb cl_f_l3_first_n4 1351
+mb cl_f_l3_last_n1 1063
+mb cl_f_l3_last_n2 1159
+mb cl_f_l3_last_n4 1351
+got 55 ticks 7092a8

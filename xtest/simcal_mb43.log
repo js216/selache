@@ -1,0 +1,22 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb am_i_dep_k0 415
+mb am_i_indep_k0 415
+mb am_i_dep_k1 543
+mb am_i_indep_k1 543
+mb am_i_dep_k2 671
+mb am_i_indep_k2 671
+mb am_i_dep_k3 799
+mb am_i_indep_k3 799
+mb am_i_dep_k4 927
+mb am_i_indep_k4 927
+mb am_f_dep_k0 543
+mb am_f_indep_k0 415
+mb am_f_dep_k1 543
+mb am_f_indep_k1 543
+mb am_f_dep_k2 671
+mb am_f_indep_k2 671
+mb am_f_dep_k3 799
+mb am_f_indep_k3 799
+mb am_f_dep_k4 927
+mb am_f_indep_k4 927
+got 55 ticks 3f4ba3

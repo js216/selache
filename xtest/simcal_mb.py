@@ -42,10 +42,13 @@ product at each place of a short loop; set 35 products in short loops
 of several passes; set 36 a shift reading a conditional result; set 37
 cctest_csmith_9a21e5c7's nested store loop; set 38 loads from L2 in short
 loops; set 39 a system MMR read against what follows it; set 40
-code in L2 timed instruction by instruction.
+code in L2 timed instruction by instruction; set 41 a product's wait at each
+place of short loops; set 42 float waits and the wrap; set 43 an ALU
+result multiplied k later; set 44 late results made last in a loop; set 45
+conditional computes in tiny loops.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45 <case.c>
 """
 
 import sys
@@ -1207,6 +1210,125 @@ def set40():
             v(f"lt_{name}_p{pad}", L2, "trace", q("NOP; " * pad + " ".join(([T] + [ins] * 2) * 6 + [T])))
 
 
+def set41():
+    # A product's one-cycle wait at each place p of a loop of L, the
+    # product made at p - 1 (p = 0: just before the DO), with a second
+    # wait right after it or not; 1 and 2 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    MUL, USE, USE2 = "R0 = R0 * R4 (SSI);", "R1 = R0 + R4;", "R2 = R1 * R4 (SSI);"
+    for ln in range(1, 7):
+        for p in range(0, ln):
+            for chain in (0, 1):
+                if chain and p + 1 >= ln:
+                    continue
+                body = ["NOP;"] * ln
+                pre = MUL if p == 0 else "NOP;"
+                if p > 0:
+                    body[p - 1] = MUL
+                body[p] = USE if not chain else "R1 = R0 * R4 (SSI);"
+                if chain:
+                    body[p + 1] = "R3 = R1 + R4;"
+                for n in (1, 2):
+                    v(f"pw_l{ln}_p{p}_c{chain}_n{n}", B0, "raw",
+                      q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; " + pre + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                        " ".join(body[:-1]) + " {L}e: " + body[-1] + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set42():
+    # Set 41 with float operations (a float product and a float add), and
+    # the wrap: a product made last in the body and used first, its first
+    # use fed by a product, a float add or nothing just before the DO;
+    # integer and float; 1 to 3 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    MUL, USE = "F0 = F0 * F4;", "F1 = F0 + F4;"
+    for ln in range(1, 5):
+        for p in range(0, ln):
+            body = ["NOP;"] * ln
+            pre = MUL if p == 0 else "NOP;"
+            if p > 0:
+                body[p - 1] = MUL
+            body[p] = USE
+            for n in (1, 2):
+                v(f"fw_l{ln}_p{p}_n{n}", B0, "raw",
+                  q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; " + pre + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                    " ".join(body[:-1]) + " {L}e: " + body[-1] + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+    kinds = {"i": ("R0 = R0 * R4 (SSI);", "R0 = R0 + R4;", "R0 = PASS R4;"),
+             "f": ("F0 = F0 * F4;", "F0 = F0 + F4;", "F0 = PASS F4;")}
+    for kind, (mul, use, alu) in kinds.items():
+        for ln in (2, 3, 4, 5):
+            body = [use] + ["NOP;"] * (ln - 2) + [mul]
+            for prename, pre in (("none", "NOP;"), ("mul", mul), ("alu", alu)):
+                for n in (1, 2, 3):
+                    v(f"ww_{kind}_l{ln}_{prename}_n{n}", B0, "raw",
+                      q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; " + pre + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                        " ".join(body[:-1]) + " {L}e: " + body[-1] + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set43():
+    # An ALU result multiplied k instructions later, in line (64 copies,
+    # 16 passes): integer and float, against the product's other operand.
+    def q(text):
+        return '"' + text + ' "'
+
+    for kind, alu, mul, other in (("i", "R0 = R0 + R4;", "R0 = R0 * R4 (SSI);", "R0 = R4 * R4 (SSI);"),
+                                  ("f", "F0 = F0 + F4;", "F0 = F0 * F4;", "F0 = F4 * F4;")):
+        for k in range(5):
+            for tag, m in (("dep", mul), ("indep", other)):
+                v(f"am_{kind}_{tag}_k{k}", B0, "j", alu + " NOP;" * k + " " + m)
+
+
+def set44():
+    # The wrap: a late result made last in a body of 3 (a product, a float
+    # add, a conditional add after its compare; a plain add is not late)
+    # and the first instruction reading it or another register; 1 and 2
+    # passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    makers = {"imul": ("R0 = R0 * R4 (SSI);", "NOP;"), "fadd": ("F0 = F0 + F4;", "NOP;"),
+              "cond": ("IF EQ R0 = R0 + R4;", "COMP(R4, R4);"), "iadd": ("R0 = R0 + R4;", "NOP;")}
+    for name, (make, before) in makers.items():
+        for rd, first in (("dep", "R1 = R0 + R4;"), ("indep", "R1 = R2 + R4;")):
+            body = [first, before, make]
+            if rd == "dep":
+                for ln in (1, 2, 4, 5, 6):
+                    lb = ([first] if ln > 1 else []) + ["NOP;"] * max(0, ln - 3) + ([before] if ln > 2 else []) + [make]
+                    if ln == 1:
+                        lb = [make.replace("R0 = R0", "R0 = R0").replace("F0 = F0", "F0 = F0")]
+                    for n in (1, 2):
+                        v(f"wr_{name}_l{ln}_n{n}", B0, "raw",
+                          q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; NOP; LCNTR = " + str(n) + ", DO {L}e UNTIL LCE; " +
+                            " ".join(lb[:-1]) + " {L}e: " + lb[-1] + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+            for n in (1, 2):
+                v(f"wr_{name}_{rd}_n{n}", B0, "raw",
+                  q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; NOP; LCNTR = " + str(n) + ", DO {L}e UNTIL LCE; " +
+                    " ".join(body[:-1]) + " {L}e: " + body[-1] + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set45():
+    # A conditional compute in a loop of 1 to 3, the flags set long before
+    # (true or false), first or last in the body; 1 to 4 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for cond, tag in (("EQ", "t"), ("NE", "f")):
+        ins = f"IF {cond} R0 = R0 + R4;"
+        for ln in (1, 2, 3):
+            for at in ("first", "last"):
+                if ln == 1 and at == "last":
+                    continue
+                body = ["NOP;"] * ln
+                body[0 if at == "first" else ln - 1] = ins
+                for n in (1, 2, 4):
+                    v(f"cl_{tag}_l{ln}_{at}_n{n}", B0, "raw",
+                      q("R5 = 256; {L}t: COMP(R4, R4); NOP; NOP; NOP; NOP; LCNTR = " + str(n) + ", DO {L}e UNTIL LCE; " +
+                        " ".join(body[:-1]) + " {L}e: " + body[-1] + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1266,13 +1388,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

@@ -10,22 +10,6 @@ Each entry records the attribution so it does not have to be re-derived.
 `xtest/ir_bisect.sh` to an IR pass; both drive the board a case at a
 time and take the board lock.
 
-## selsim: a product in a loop of 2 to 4 costs one cycle more a run
-
-A loop of 2 to 4 instructions with a product in it runs one or two
-cycles a run slower on the board than charged, whatever the passes
-(xtest/simcal_mb.py sets 8, 10, 12, 25, 34, 35).  On one pass (set 34),
-integer and float alike, only a product at place 0 used at place 1 does
-it, in loops of 2 and 3, not 4 to 6.  Over several passes (set 35): a
-chain of two products each used next costs one more in loops of 2 and 3,
-a chain of three in a loop of 3 nothing; a float result made just before
-the DO and used at place 0 costs two more in a loop of 2, one in 3 and
-4, none in 5.  Shifting the loop by 0 to 3 NOPs changes nothing (set
-25).  cctest_perf_group_cost, a helper whose loop of 4 uses at place 0
-a product made before its DO, is one cycle a call slower on the board
-for it.  The first-pass rule, which charges a wait by when it starts,
-does not give these, and no rule tried fits them all: not established.
-
 ## selsim: loops of three instructions or fewer holding an L2 access
 
 A loop that reads L2 ends a cycle later (LoopExit; xtest/simcal_mb.py

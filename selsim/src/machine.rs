@@ -156,6 +156,14 @@ struct LoopExit {
     one_slow_dm: bool,
     /// The body reads L2.
     l2_read: bool,
+    /// A wait at place 1 of the first pass, and the extra it was charged;
+    /// a wait at place 2.
+    wait_1: Option<u64>,
+    wait_2: bool,
+    /// The data registers the body's first instruction computes from, and
+    /// whether it is a conditional compute.
+    first_reads: u16,
+    first_cond: bool,
 }
 
 impl LoopExit {
@@ -183,7 +191,14 @@ impl LoopExit {
         // A loop that reads L2 ends a cycle later (set 38, l2t_*: every
         // place of the read, every pass count).
         let l2 = u64::from(self.l2_read);
-        one + l2 + match last_conflict {
+        // In a body of three or fewer a wait at place 1 costs one cycle
+        // more than itself, however long, unless place 2 waits too
+        // (xtest/simcal_mb.py set 41; sets 34 and 35).
+        let short = match self.wait_1 {
+            Some(e) if self.len <= 3 && !self.wait_2 => 1u64.saturating_sub(e),
+            _ => 0,
+        };
+        one + l2 + short + match last_conflict {
             false => self.extra,
             true if self.held_3 || matches!(self.len, 3 | 4) => self.extra + 1,
             true => self.left,
@@ -1910,6 +1925,23 @@ impl<'p> Machine<'p> {
         v
     }
 
+    /// The data registers an instruction's compute reads (an immediate
+    /// shift's operand too).
+    fn compute_operands(instr: &Instruction) -> Vec<u32> {
+        use Instruction::*;
+        match instr {
+            Compute { compute, .. } => Self::compute_reads(compute),
+            Return { compute: Some(c), .. }
+            | ComputeLoadStore { compute: Some(c), .. }
+            | DualMove { compute: Some(c), .. }
+            | UregDagMove { compute: Some(c), .. }
+            | DagModify { compute: Some(c), .. }
+            | UregTransfer { compute: Some(c), .. } => Self::compute_reads(c),
+            ImmShift { rx, .. } => vec![*rx],
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether the instruction moves data over the PM bus.
     fn uses_pm_bus(instr: &Instruction) -> bool {
         use Instruction::*;
@@ -2316,6 +2348,15 @@ impl<'p> Machine<'p> {
             return Ok(false);
         }
 
+        // A conditional compute that is a loop's only instruction takes two
+        // cycles a pass, its condition true or not, a wait for its own
+        // last result included (xtest/simcal_mb.py set 45, cl_*_l1).
+        if let Instruction::Compute { cond, .. } = instr {
+            if cond != 31 && self.loops.last().is_some_and(|lp| lp.start == pc && lp.end == pc) {
+                self.cycles += 1u64.saturating_sub(self.compute_held);
+            }
+        }
+
         // An E2-active loop's first pass: a wait early in it costs more on
         // the board than the wait (first_pass_extra).
         let held = self.dag_held + self.compute_held;
@@ -2339,6 +2380,14 @@ impl<'p> Machine<'p> {
                     fp.late += 1 - conflict_extra;
                 }
                 lp.exit.l2_read |= self.data_blocks & DATA_L2_READ != 0;
+                if fp.place == 0 {
+                    lp.exit.first_reads = Self::compute_operands(&instr).iter().fold(0, |m, r| m | 1 << (r & 15));
+                    lp.exit.first_cond = matches!(instr, Instruction::Compute { cond, .. } if cond != 31);
+                }
+                if held > 0 && fp.place == 1 && !before {
+                    lp.exit.wait_1 = Some(extra);
+                }
+                lp.exit.wait_2 |= held > 0 && fp.place == 2;
                 if fp.place == 0 && pc == lp.end && !Self::uses_pm_bus(&instr) {
                     lp.exit.one_slow_dm = self.data_blocks & DATA_WRITTEN != 0
                         && (conflict || self.data_blocks & DATA_IN_L2 != 0);
@@ -2370,6 +2419,27 @@ impl<'p> Machine<'p> {
                 if done {
                     self.loops.pop();
                     self.cycles += lp.exit.cost(conflict && last_of_loop);
+                    // In a body of 3 or 4 the next pass, fetched already,
+                    // waits for a late result of the last instruction
+                    // before the exit flushes it (xtest/simcal_mb.py set
+                    // 44: a cycle a run, not in bodies of 2 or 5 and more).
+                    let now = self.instret;
+                    let late = (0..16).any(|r| {
+                        lp.exit.first_reads & (1 << r) != 0
+                            && self.producers[r].late_for_compute()
+                            && self.producers[r].at == now
+                    });
+                    // A body of 2 only when its second instruction waited
+                    // too (set 42, ww_f_l2 against ww_i_l2); a body of one
+                    // waits two (set 44, wr_imul_l1, wr_fadd_l1).
+                    if !lp.f1 && late {
+                        self.cycles += match lp.exit.len {
+                            1 if !lp.exit.first_cond => 2,
+                            2 if lp.exit.wait_1.is_some() => 1,
+                            3 | 4 => 1,
+                            _ => 0,
+                        };
+                    }
                     if lp.term == 15 {
                         self.curlcntr.pop();
                     }
@@ -3793,6 +3863,36 @@ mod tests {
         assert_eq!(cycles(&["R3 = MODE1", "R0 = R1 + R4"]), base + 1);
         assert_eq!(cycles(&["USTAT1 = R1", "R3 = USTAT1"]), cycles(&["USTAT1 = R1", "NOP"]) + 1);
         assert_eq!(cycles(&["USTAT1 = R1", "NOP", "R3 = USTAT1"]), cycles(&["USTAT1 = R1", "NOP", "NOP"]));
+    }
+
+    /// In a body of 3 a one-cycle wait at place 1 costs a cycle more than
+    /// in a body of 4 (xtest/simcal_mb.py set 41).
+    #[test]
+    fn a_short_loop_pays_for_a_wait_at_place_one() {
+        let wait = |len: usize| {
+            let at = [(0, "R0 = R0 * R4 (SSI)"), (1, "R1 = R0 + R4")];
+            first_pass(&[], &at, len) - first_pass(&[], &[], len)
+        };
+        assert_eq!(wait(3), wait(4) + 1);
+    }
+
+    /// In a body of 3 the next pass, already fetched, waits for a late
+    /// result of the last instruction before the exit flushes it; not in a
+    /// body of 5 (set 44).
+    #[test]
+    fn the_next_pass_waits_before_the_exit() {
+        let wrap = |len: usize, first: &'static str| first_pass(&[], &[(0, first), (len - 1, "R0 = R0 * R4 (SSI)")], len);
+        assert_eq!(wrap(3, "R1 = R0 + R4"), wrap(3, "R1 = R2 + R4") + 1);
+        assert_eq!(wrap(5, "R1 = R0 + R4"), wrap(5, "R1 = R2 + R4"));
+    }
+
+    /// A conditional compute that is a loop's only instruction takes two
+    /// cycles, its condition false too (set 45).
+    #[test]
+    fn a_loop_of_one_conditional_compute_takes_two_cycles() {
+        let cond = first_pass(&["COMP(R4, R4)"], &[(0, "IF NE R0 = R0 + R4")], 1);
+        let plain = first_pass(&["COMP(R4, R4)"], &[(0, "R0 = R0 + R4")], 1);
+        assert_eq!(cond, plain + 1);
     }
 
     /// A loop of one store to the code's block takes a cycle longer than
