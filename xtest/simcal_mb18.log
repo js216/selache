@@ -1,0 +1,19 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sb_i6_mod 1768
+mb sb_i3_read 1768
+mb sb_pass 1768
+mb sb_no_after 1736
+mb sb_nop_after 1768
+mb sb_r2 1735
+mb sb_r2_no_after 1703
+mb sb_r2_unrolled 1351
+mb sb_unrolled 1384
+mb sb_r2_pass 1703
+mb sb_r2_pass_no_r5 1671
+mb sb_r2_pass_nop_r5 1703
+mb sb_r2_pass_r5_nop 1735
+mb sb_r2_pass_r2const 1671
+mb sb_r2_set15 1607
+mb sb_empty 488
+mb sb_r2_empty 455
+got 55 ticks 3812e4

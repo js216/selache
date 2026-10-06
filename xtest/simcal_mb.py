@@ -26,10 +26,18 @@ every place in bodies of 3, 6 and 10 instructions; set 11 a two-apart
 DAG use, bodies of 12, and a write or product just before the DO; set
 12 the same in bodies of 2 to 5; set 13 the shapes real loops take;
 set 14 which waits the first-pass charge takes; set 15 a first-pass
-wait in a nested loop; set 16 csmith's crc32_gentab loop.
+wait in a nested loop; set 16 csmith's crc32_gentab loop; set 17 a
+compute's result made a DAG register and used at once; set 18 a store
+loop whose base comes from a frame-pointer MODIFY; set 19 the
+instruction-conflict cache; set 20 stores to the code's block after a wait; set
+21 stores to it in loops of a few passes; set 22 the same on a loop's
+first pass, place by place; set 23 EMUCLK timelines of a first pass; set 24 those crossed with a
+store to the code's block last; set 25 short loops with a product,
+shifted; set 26 a store last in loops of 1 to 5; set 27 loops of one
+instruction entered once or in a row.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27 <case.c>
 """
 
 import sys
@@ -492,6 +500,405 @@ def set16():
     gt("nop_cond", [A, B, "NOP;", C, D, E])
 
 
+def set17():
+    # A compute's result made a DAG register and used at once, as
+    # csmith's address arithmetic compiles; then one thing changed at a
+    # time.  In line, 64 copies a pass.
+    for name, body in (
+            ("and_dw_rd", "R5 = R3 AND R3; I4 = R5; R1 = DM(I4, M5);"),
+            ("and_dw_rd_fused", "R5 = R3 AND R3; I4 = R5; R0 = R1 AND R4, R1 = DM(I4, M5);"),
+            ("and_dw_wr", "R5 = R3 AND R3; I4 = R5; DM(I4, M5) = R1;"),
+            ("and_dw_rd_off", "R5 = R3 AND R3; I4 = R5; R1 = DM(1, I4);"),
+            ("and_nop_dw_rd", "R5 = R3 AND R3; NOP; I4 = R5; R1 = DM(I4, M5);"),
+            ("and_dw_nop_rd", "R5 = R3 AND R3; I4 = R5; NOP; R1 = DM(I4, M5);"),
+            ("other_dw_rd", "R5 = R3 AND R3; I4 = R3; R1 = DM(I4, M5);"),
+            ("nop_dw_rd", "NOP; I4 = R3; R1 = DM(I4, M5);"),
+            ("and_dw", "R5 = R3 AND R3; I4 = R5; NOP;"),
+            ("and_nop_nop", "R5 = R3 AND R3; NOP; NOP;"),
+            ("wr_rd_same", "R0 = R0 + R4; DM(0, I0) = R0; R1 = DM(0, I0);"),
+            ("wr_rd_other", "R0 = R0 + R4; DM(0, I0) = R0; R1 = DM(1, I0);"),
+            ("wr_nop_rd_same", "R0 = R0 + R4; DM(0, I0) = R0; NOP; R1 = DM(0, I0);")):
+        v(f"dc_{name}", B0, "j", body)
+
+
+def set18():
+    # csmith's two-pass store loop whose base comes from a frame-pointer
+    # MODIFY, as func_5 of cctest_csmith_8fbc59c1 compiles it; then one
+    # thing changed at a time: the base, the loop body, what follows the
+    # loop, the outer count kept in I8 or in R2, the loop unrolled.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    I6M = "I6 = MODIFY(I6, -0x22)(NW); R1 = I6; I6 = MODIFY(I6, 0x22)(NW);"
+    body = ["R4 = 0x7A832397;", "R3 = 0x40CC74BF;", "R0 = R1 + R5;", "I4 = R1;", "DM(0x0, I4) = R4;",
+            "R1 = PASS R0, DM(0x1, I4) = R3;"]
+
+    def loop(ins):
+        return "R5 = 8; LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1]
+
+    def i8(name, text):
+        v(f"sb_{name}", B0, "raw", q("R2 = I3; R5 = 256; I8 = R5; {L}t: " + text +
+                                     " R5 = I8; R5 = R5 - 1; I8 = R5; IF NE JUMP {L}t;"))
+
+    def r2(name, text):
+        v(f"sb_{name}", B0, "raw", q("R2 = 256; {L}t: " + text + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+    i8("i6_mod", I6M + " " + loop(body) + " R1 = 0x4;")
+    i8("i3_read", "NOP; R1 = I3; NOP; " + loop(body) + " R1 = 0x4;")
+    i8("pass", I6M + " " + loop(body[:2] + ["R0 = PASS R1;"] + body[3:]) + " R1 = 0x4;")
+    i8("no_after", I6M + " " + loop(body))
+    i8("nop_after", I6M + " " + loop(body) + " NOP;")
+    r2("r2", I6M + " " + loop(body) + " R1 = 0x4;")
+    r2("r2_no_after", I6M + " " + loop(body))
+    r2("r2_unrolled", I6M + " R5 = 8; " + " ".join(body + body) + " R1 = 0x4;")
+    i8("unrolled", I6M + " R5 = 8; " + " ".join(body + body) + " R1 = 0x4;")
+    passbody = body[:2] + ["R0 = PASS R1;"] + body[3:]
+    r2("r2_pass", I6M + " " + loop(passbody))
+    r2("r2_pass_no_r5", I6M + " " + loop(passbody).replace("R5 = 8; ", ""))
+    r2("r2_pass_nop_r5", I6M + " " + loop(passbody).replace("R5 = 8; ", "NOP; "))
+    r2("r2_pass_r5_nop", I6M + " " + loop(passbody).replace("R5 = 8; ", "R5 = 8; NOP; "))
+    r2("r2_pass_r2const", I6M + " " + loop(passbody).replace("R5 = 8; ", "").replace("R3", "R5"))
+    r2("r2_set15", "R1 = R3; " + loop(passbody).replace("R5 = 8; ", "").replace("R3", "R5"))
+    i8("empty", "NOP;")
+    r2("r2_empty", "NOP;")
+
+
+def set19():
+    # The instruction-conflict cache (Programming Reference, Instruction-
+    # Conflict Cache Control): N stores in line to the block the code runs
+    # from, 16 passes of a jump loop; against no conflict, with the cache
+    # disabled (MODE2.CADIS) and flushed each pass.
+    def q(text):
+        return '"' + text + ' "'
+
+    def rep(name, ins, n, pre="", post=""):
+        v(f"cc_{name}", B0, "raw", q(pre + " R2 = 16; {L}t: " + " ".join([ins] * n) +
+                                     " R2 = R2 - 1; IF NE JUMP {L}t; " + post))
+
+    WR0, WR1, RD0 = "DM(I3, M5) = R0;", "DM(I0, M5) = R0;", "R1 = DM(I3, M5);"
+    WR0L = "R1 = R1 + R4, DM(I3, M5) = R0;"
+    for n in (8, 16, 24, 32, 40, 48, 64):
+        rep(f"wr0_{n}", WR0, n)
+        rep(f"wr1_{n}", WR1, n)
+    for n in (16, 64):
+        rep(f"rd0_{n}", RD0, n)
+        rep(f"wr0l_{n}", WR0L, n)
+        rep(f"cadis_wr0_{n}", WR0, n, "BIT SET MODE2 0x10; NOP;", "BIT CLR MODE2 0x10; NOP;")
+    for n in (1, 2, 3, 4, 6, 8, 16, 64):
+        for tag, ins in (("wr0", WR0), ("wr1", WR1)):
+            body = " ".join([ins] * (n - 1)) + " {L}e: " + ins if n > 1 else "{L}e: " + ins
+            v(f"cc_do_{tag}_{n}", B0, "raw", q("LCNTR = 16, DO {L}e UNTIL LCE; " + body + " NOP;"))
+    for n in (2, 6):
+        for k in range(n):
+            for tag, ins in (("wr0", WR0), ("wr1", WR1)):
+                body = ["NOP;"] * n
+                body[k] = ins
+                v(f"cc_at_{tag}_{n}_{k}", B0, "raw", q("LCNTR = 256, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) +
+                                                       " {L}e: " + body[-1] + " NOP;"))
+    for tag, pre, ins in (("i3_m5", "", "DM(I3, M5) = R0;"), ("i3_imm", "", "DM(0x0, I3) = R0;"),
+                          ("i4fp_m5", "I6 = MODIFY(I6, -0x22)(NW); R1 = I6; I6 = MODIFY(I6, 0x22)(NW); I4 = R1;",
+                           "DM(I4, M5) = R0;"),
+                          ("i4fp_imm", "I6 = MODIFY(I6, -0x22)(NW); R1 = I6; I6 = MODIFY(I6, 0x22)(NW); I4 = R1;",
+                           "DM(0x0, I4) = R0;"),
+                          ("i4b1_imm", "I4 = I0;", "DM(0x0, I4) = R0;")):
+        v(f"cc_form_{tag}", B0, "raw", q(pre + " NOP; NOP; NOP; NOP; NOP; LCNTR = 256, DO {L}e UNTIL LCE; " + ins +
+                                         " NOP; {L}e: NOP; NOP;"))
+    v("cc_flush_each_wr0_16", B0, "raw", q("R2 = 16; {L}t: FLUSH CACHE; NOP; " + " ".join([WR0] * 16) +
+                                           " R2 = R2 - 1; IF NE JUMP {L}t;"))
+    v("cc_flush_each_wr1_16", B0, "raw", q("R2 = 16; {L}t: FLUSH CACHE; NOP; " + " ".join([WR1] * 16) +
+                                           " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set20():
+    # Stores to the block the code runs from right after a wait: a DAG
+    # register written and used next, a product used next, or no wait;
+    # then k stores to block 0 (or block 1).  A hardware loop of 256 passes.
+    def q(text):
+        return '"' + text + ' "'
+
+    WR0, WR1 = "DM(I3, M5) = R0;", "DM(I0, M5) = R0;"
+    waits = (("dag", ["I4 = R3;", "R1 = DM(I4, M5);"]),
+             ("mul", ["R0 = R0 * R4 (SSI);", "R5 = R0 + R1;"]),
+             ("none", ["NOP;", "NOP;"]))
+    for wname, wait in waits:
+        for k in range(0, 9):
+            for tag, ins in (("b0", WR0), ("b1", WR1)):
+                if k == 0 and tag == "b1":
+                    continue
+                body = wait + [ins] * k + ["NOP;", "NOP;"]
+                v(f"st_{wname}_{tag}_{k}", B0, "raw", q("LCNTR = 256, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) +
+                                                        " {L}e: " + body[-1] + " NOP;"))
+    # The store is the instruction that waits for its DAG register.
+    for tag, base in (("b0", "R5 = I3;"), ("b1", "R5 = I0;")):
+        for name, body in (("own", ["I4 = R5;", "DM(0x0, I4) = R0;", "NOP;", "NOP;"]),
+                           ("own_next", ["I4 = R5;", "DM(0x0, I4) = R0;", "DM(0x1, I4) = R0;", "NOP;", "NOP;"]),
+                           ("own_far", ["I4 = R5;", "NOP;", "NOP;", "NOP;", "NOP;", "DM(0x0, I4) = R0;", "NOP;", "NOP;"]),
+                           ("set18", ["R4 = 0x7A832397;", "R3 = 0x40CC74BF;", "R0 = PASS R1;", "I4 = R1;",
+                                      "DM(0x0, I4) = R4;", "R1 = PASS R0, DM(0x1, I4) = R3;"])):
+            pre = base + (" R1 = R5;" if name == "set18" else "")
+            v(f"st_{name}_{tag}", B0, "raw", q(pre + " LCNTR = 256, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) +
+                                               " {L}e: " + body[-1] + " NOP; R3 = I0;"))
+
+
+def set21():
+    # Stores to the code's block (b0) or another (b1) in a loop of n
+    # passes entered afresh from a jump loop of 256 runs: which conflicts
+    # the board charges.
+    def q(text):
+        return '"' + text + ' "'
+
+    bodies = (("set18", ["R4 = 0x7A832397;", "R3 = 0x40CC74BF;", "R0 = PASS R1;", "I4 = R1;", "DM(0x0, I4) = R4;",
+                         "R1 = PASS R0, DM(0x1, I4) = R3;"]),
+              ("plain", ["DM(I4, M5) = R0;", "NOP;", "NOP;", "NOP;"]),
+              ("last", ["NOP;", "NOP;", "NOP;", "DM(I4, M5) = R0;"]),
+              ("two", ["NOP;", "DM(I4, M5) = R0;", "DM(I4, M5) = R0;", "NOP;"]))
+    for name, body in bodies:
+        for n in (1, 2, 3, 4, 8):
+            for tag, base in (("b0", "R5 = I3;"), ("b1", "R5 = I0;")):
+                v(f"np_{name}_{n}_{tag}", B0, "raw",
+                  q(base + " R2 = 256; {L}t: R1 = R5; I4 = R5; NOP; NOP; NOP; NOP; LCNTR = " + str(n) +
+                    ", DO {L}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] +
+                    " R2 = R2 - 1; IF NE JUMP {L}t; R3 = I0;"))
+
+
+def set22():
+    # One pass of an 8-instruction loop entered afresh 256 times: a
+    # store that waits for its DAG register, or two stores in a row, at
+    # each place, to the code's block (b0) or another (b1).
+    def q(text):
+        return '"' + text + ' "'
+
+    def lp(name, body, base):
+        v(f"fp_{name}", B0, "raw", q(base + " R2 = 256; {L}t: I4 = R5; NOP; NOP; NOP; NOP; LCNTR = 1, DO {L}e UNTIL LCE; " +
+                                     " ".join(body[:-1]) + " {L}e: " + body[-1] + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+    for tag, base in (("b0", "R5 = I3;"), ("b1", "R5 = I0;")):
+        for u in range(1, 7):
+            body = ["NOP;"] * 8
+            body[u - 1], body[u] = "I4 = R5;", "DM(0x0, I4) = R0;"
+            lp(f"wait_u{u}_{tag}", body, base)
+            body = ["NOP;"] * 8
+            body[u - 1], body[u] = "I4 = R5;", "R0 = DM(0x0, I4);"
+            lp(f"rwait_u{u}_{tag}", body, base)
+        for p in range(0, 7):
+            body = ["NOP;"] * 8
+            body[p], body[p + 1] = "DM(I4, M5) = R0;", "DM(I4, M5) = R0;"
+            lp(f"two_p{p}_{tag}", body, base)
+            body = ["NOP;"] * 8
+            body[p] = "DM(I4, M5) = R0;"
+            lp(f"one_p{p}_{tag}", body, base)
+
+
+def set23():
+    # Where the cycles go on a loop's first pass: every free place of the
+    # body stamps EMUCLK into buf1 (block 1), so the board's own timeline
+    # prints beside selsim's.  One pass of 10 (or 2 passes of 5), the loop
+    # entered once; a DAG wait, a store to the code's block, or a store
+    # that waits for its DAG register at each place.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+
+    def lp(name, body, n=1):
+        v(f"ft_{name}", B0, "trace", q(T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " +
+                                        body[-1] + " " + T))
+
+    lp("plain", [T] * 10)
+    lp("plain2", [T] * 5, 2)
+    for k in range(1, 8):
+        body = [T] * 10
+        body[k - 1], body[k] = "I4 = R3;", "R1 = DM(I4, M5);"
+        lp(f"dag_k{k}", body)
+        body = [T] * 10
+        body[k] = "DM(I3, M5) = R0;"
+        lp(f"b0_p{k}", body)
+        body = [T] * 10
+        body[k - 1], body[k] = "I4 = I3;", "DM(I4, M5) = R0;"
+        lp(f"dagb0_k{k}", body)
+    for p in range(0, 9):
+        body = [T] * 10
+        body[p], body[p + 1] = "DM(I3, M5) = R0;", "DM(I3, M5) = R0;"
+        lp(f"two_p{p}", body)
+    body = [T] * 10
+    body[9] = "DM(I3, M5) = R0;"
+    lp("b0_p9", body)
+    for k in (1, 2, 3, 4):
+        for j in (1, 2, 3):
+            if k + j > 9:
+                continue
+            body = [T] * 10
+            body[k - 1], body[k], body[k + j] = "I4 = R3;", "R1 = DM(I4, M5);", "DM(I3, M5) = R0;"
+            lp(f"dag_k{k}_b0_j{j}", body)
+    for k in (1, 2, 3):
+        for j in (2, 3):
+            body = [T] * 10
+            body[k - 1], body[k], body[k + j - 1], body[k + j] = "I4 = R3;", "R1 = DM(I4, M5);", "I4 = R3;", "R1 = DM(I4, M5);"
+            lp(f"dag_k{k}_dag_j{j}", body)
+    for k in (1, 2, 3, 4, 5):
+        body = [T] * 10
+        body[k - 1], body[k] = "R1 = R1 * R4 (SSI);", "R0 = R1 + R4;"
+        lp(f"mul_k{k}", body)
+    for k in (1, 2, 3):
+        body = [T] * 5
+        body[k - 1], body[k] = "I4 = R3;", "R1 = DM(I4, M5);"
+        lp(f"dag2_k{k}", body, 2)
+        body = [T] * 5
+        body[k] = "DM(I3, M5) = R0;"
+        lp(f"b02_p{k}", body, 2)
+    for k in (1, 2, 3, 4, 5):
+        for tag, last in (("b0", "DM(I3, M5) = R0;"), ("b1", "DM(I2, M5) = R0;")):
+            for n, ln in ((1, 10), (2, 6)):
+                body = [T] * ln
+                body[k - 1], body[k], body[-1] = "I4 = R3;", "R1 = DM(I4, M5);", last
+                lp(f"dag_k{k}_last{tag}_n{n}", body, n)
+    s18 = ["R4 = 0x7A832397;", "R5 = 0x40CC74BF;", "R2 = PASS R1;", "I4 = R1;", "DM(0x0, I4) = R4;",
+           "R1 = PASS R2, DM(0x1, I4) = R5;"]
+    for tag, base in (("b0", "R1 = I3;"), ("b1", "R1 = I2;")):
+        for n in (1, 2):
+            v(f"ft_s18_{tag}_n{n}", B0, "trace", q(base + " " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                                                   " ".join(s18[:-1]) + " {L}e: " + s18[-1] + " " + T))
+            for vname, body in (("one", s18[:5] + ["R1 = PASS R2;"]),
+                                ("post", s18[:4] + ["DM(I4, M5) = R4;", s18[5]]),
+                                ("ii", s18[:3] + ["I4 = I3;" if tag == "b0" else "I4 = I2;"] + s18[4:]),
+                                ("one_post", s18[:4] + ["DM(I4, M5) = R4;", "R1 = PASS R2;"]),
+                                ("nop4", s18[:4] + ["NOP;"] + s18[4:])):
+                v(f"ft_s18{vname}_{tag}_n{n}", B0, "trace", q(base + " " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                                                              " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T))
+            st = [s18[0], T, s18[1], T, s18[2], T, s18[3], s18[4], T, s18[5]]
+            v(f"ft_s18t_{tag}_n{n}", B0, "trace", q(base + " " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                                                    " ".join(st[:-1]) + " {L}e: " + st[-1] + " " + T))
+
+
+def set24():
+    # set 23's timelines crossed: a wait (DAG register, product, store to
+    # the code's block) at each place of a 10-instruction body, the last
+    # instruction a store to the code's block or not, 1 and 2 passes.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    waits = {"dag": ("I4 = R3;", "R1 = DM(I4, M5);"), "mul": ("R1 = R1 * R4 (SSI);", "R5 = R1 + R4;"),
+             "b0": (None, "DM(I3, M5) = R0;")}
+    for wname, (pre, use) in waits.items():
+        for k in range(1, 7):
+            for last in ("lt", "l0"):
+                for n in (1, 2):
+                    body = [T] * 10
+                    if pre:
+                        body[k - 1] = pre
+                    body[k] = use
+                    if last == "l0":
+                        body[9] = "DM(I3, M5) = R0;"
+                    v(f"x_{wname}{k}_{last}_n{n}", B0, "trace", q(T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                                                                  " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T))
+    for ln in (2, 3, 4, 5, 6, 7, 8, 9, 10):
+        for n in (1, 2, 3):
+            for tag, last in (("lt", T), ("l0", "DM(I3, M5) = R0;")):
+                body = [T] * (ln - 1) + [last]
+                v(f"x_len{ln}_{tag}_n{n}", B0, "trace", q(T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " +
+                                                          " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T))
+    for at in (0, 1, 2):
+        for u in (2, 3, 4, 5, 6, 0):
+            if u and u <= at + 1:
+                continue
+            body = [T] * 10
+            body[at] = "R1 = DM(I4, M5);"
+            if u:
+                body[u - 1], body[u] = "I4 = R3;", "R1 = DM(I4, M5);"
+            v(f"x_pre{at}_u{u}", B0, "trace", q("I4 = R3; " + T + " LCNTR = 1, DO {L}e UNTIL LCE; " +
+                                                 " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T))
+    for last in ("lt", "l0"):
+        for n in (1, 2):
+            body = [T] * 10
+            if last == "l0":
+                body[9] = "DM(I3, M5) = R0;"
+            v(f"x_none_{last}_n{n}", B0, "trace", q(T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) +
+                                                    " {L}e: " + body[-1] + " " + T))
+
+
+def set25():
+    # The short loops with a product that run a cycle a run slower on the
+    # board than charged (sets 8, 10, 12) and their neighbours that do
+    # not, each shifted by 0 to 3 NOPs before the DO; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    MUL, USE = "R0 = R0 * R4 (SSI);", "R0 = R0 + R1;"
+    bodies = (("l2_u1", [MUL, USE]), ("l2_wrap", [USE, MUL]), ("l3_u1", [MUL, USE, "NOP;"]),
+              ("l3_u2", ["NOP;", MUL, USE]), ("l3_wrap", [USE, "NOP;", MUL]), ("l3_nouse", [MUL, "NOP;", USE]),
+              ("l4_u1", [MUL, USE, "NOP;", "NOP;"]), ("l4_wrap", [USE, "NOP;", "NOP;", MUL]),
+              ("l3_alu", ["R0 = R0 + R4;", USE, "NOP;"]))
+    for name, ins in bodies:
+        for pad in range(4):
+            for n in (1, 3):
+                inner = q("NOP; " * pad + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+                v(f"ma_{name}_p{pad}_n{n}", B0, "raw", q("R5 = 256; I4 = R3; {L}t:") + " " + inner + " " +
+                  q("NOP; " * (3 - pad) + "R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set26():
+    # A store to the code's block (b0) or another (b1) last in a loop of 1
+    # to 5 instructions, its DAG register written just before the DO or
+    # not, 1 or 2 passes; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for ln in (1, 2, 3, 4, 5):
+        for pre in ("dw", "no"):
+            for tag, base in (("b0", "I3"), ("b1", "I2")):
+                for n in (1, 2):
+                    body = ["NOP;"] * (ln - 1) + ["DM(I4, M6) = R0;"]
+                    before = f"I4 = {base};" if pre == "dw" else f"NOP; NOP; NOP; NOP; NOP; I4 = {base}; NOP; NOP; NOP; NOP; NOP;"
+                    if pre == "dw":
+                        before = "NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP; " + before
+                    inner = (before + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1])
+                    v(f"ls_l{ln}_{pre}_{tag}_n{n}", B0, "raw", q("R5 = 256; {L}t: " + inner + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set27():
+    # Loops of one instruction timed with EMUCLK stamps around each: entered
+    # once, or three in a row, counts 1 to 4, against loops of two.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for n in (1, 2, 4):
+        for ln in (1, 2):
+            body = ["NOP;"] * (ln - 1) + ["R1 = R1 + R4;"]
+            one = f"LCNTR = {n}, DO {{L}}e{{k}} UNTIL LCE; " + " ".join(body[:-1]) + " {L}e{k}: " + body[-1]
+            v(f"o1_l{ln}_n{n}", B0, "trace", q(T + " " + one.replace("{k}", "a") + " " + T))
+            v(f"o3_l{ln}_n{n}", B0, "trace", q(T + " " + " ".join(one.replace("{k}", k) + " " + T for k in "abc")))
+    # As cctest_csmith_3eee406e's func_7 compiles: a loop of one store to
+    # the frame, its base from a frame-pointer MODIFY, 1 to 6 passes.
+    for n in (1, 2, 3, 4, 5, 6):
+        for tag, pre in (("fp", "I6 = MODIFY(I6, -0x46)(NW); R0 = I6; I6 = MODIFY(I6, 0x46)(NW); I0 = R0;"),
+                         ("b1", "R0 = I2; NOP; NOP; I0 = R0;")):
+            v(f"of_{tag}_n{n}", B0, "raw", q("R5 = 256; I9 = I0; {L}t: " + pre +
+                                             f" LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: DM(I0, M6) = R1; R2 = 0x0; " +
+                                             "R5 = R5 - 1; IF NE JUMP {L}t; I0 = I9;"))
+    # As csmith's func_16 compiles: a loop of one store, nested or not,
+    # its DAG register written just before the DO; PM or DM, block 0 or 1.
+    for bus, st in (("pm", "PM(I8, M14) = R3;"), ("dm", "DM(I4, M5) = R3;")):
+        ireg = "I8" if bus == "pm" else "I4"
+        for tag, base in (("b0", "I3"), ("b1", "I0")):
+            for n in (1, 3):
+                v(f"on_{bus}_{tag}_n{n}", B0, "raw", q(f"R0 = {base}; R1 = 0; R5 = 64; {{L}}t: LCNTR = 4, DO {{L}}o UNTIL LCE; {ireg} = R0; " +
+                                                      f"LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {st} {{L}}o: R0 = R0 + R1; " +
+                                                      "R5 = R5 - 1; IF NE JUMP {L}t;"))
+                v(f"os_{bus}_{tag}_n{n}", B0, "raw", q(f"R0 = {base}; R5 = 256; {{L}}t: {ireg} = R0; " +
+                                                      f"LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {st} R0 = 0x0; R0 = {base}; " +
+                                                      "R5 = R5 - 1; IF NE JUMP {L}t;"))
+    for name, ins in (("alu", "R1 = R1 + R4;"), ("st", "DM(I2, M6) = R0;"), ("st0", "DM(I2, M5) = R0;"),
+                      ("ld", "R1 = DM(I2, M6);")):
+        for n in (1, 2):
+            v(f"o1_{name}_n{n}", B0, "trace", q(T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {ins} " + T))
+            v(f"oj_{name}_n{n}", B0, "raw", q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; NOP; " +
+                                              f"LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {ins} R5 = R5 - 1; IF NE JUMP {{L}}t;"))
+            v(f"ojn_{name}_n{n}", B0, "raw", q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; NOP; " +
+                                               f"LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {ins} NOP; NOP; R5 = R5 - 1; IF NE JUMP {{L}}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -527,16 +934,16 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
-       "static int buf1[16];", "static int bufl2[1024];", "",
+       "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
        '#pragma section("seg_l1_block2_bss")', "static int buf2[16];", "",
        "static int *ptrs[8];", ""]
 for name, sec, style, body in V:
@@ -546,7 +953,7 @@ for name, sec, style, body in V:
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X64("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
     elif style == "jn":
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X4("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
-    elif style == "raw":
+    elif style in ("raw", "trace"):
         core = '"%0 = DM(M5, I1);" ' + body.replace("{L}", name + "_") + ' "%1 = DM(M5, I1);"'
     else:
         core = f'"%0 = DM(M5, I1);" "LCNTR = 16, DO e{name} UNTIL LCE;" X64("{body} ") "e{name}: NOP;" "%1 = DM(M5, I1);"'
@@ -566,7 +973,10 @@ out += ["int test_main(void)", "{", "   int buf0[16];",
         "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;",
         '   printf("cmmr sysctl %x l1c %x btb %x\\r\\n", *(volatile unsigned *)0x30024, '
         '*(volatile unsigned *)0x3E000, *(volatile unsigned *)0x31400);']
-for name, *_ in V:
+for name, sec, style, body in V:
     out.append(f'   printf("mb {name} %u\\r\\n", {name}(ptrs));')
+    if style == "trace":
+        out += [f"   {name}(ptrs);", f'   printf("tr {name}");',
+                '   for (int k = 1; k < 40; k++) printf(" %d", buf1[k] - buf1[0]);', '   printf("\\r\\n");']
 out += ["   return 0x55;", "}", ""]
 open(sys.argv[2], "w").write("\n".join(out))

@@ -1,0 +1,15 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb dc_and_dw_rd 929
+mb dc_and_dw_rd_fused 929
+mb dc_and_dw_wr 929
+mb dc_and_dw_rd_off 929
+mb dc_and_nop_dw_rd 1057
+mb dc_and_dw_nop_rd 929
+mb dc_other_dw_rd 929
+mb dc_nop_dw_rd 929
+mb dc_and_dw 417
+mb dc_and_nop_nop 417
+mb dc_wr_rd_same 417
+mb dc_wr_rd_other 417
+mb dc_wr_nop_rd_same 545
+got 55 ticks 2e71e3
