@@ -2135,6 +2135,8 @@ impl<'p> Machine<'p> {
         }
         let next = pc + dec.len;
         let in_delay = self.pending.is_some();
+        // In a delayed branch's slots the fetch has gone to the target.
+        let fetching = self.pending.map_or(pc, |(target, _)| target);
         self.pc = next;
         self.instret += 1;
         self.cycles += 1;
@@ -2195,7 +2197,12 @@ impl<'p> Machine<'p> {
             self.cache_due.push(self.instret + 5);
         }
         let dm_blocks = if pm_bus && !matches!(instr, Instruction::DualMove { .. }) { 0 } else { self.data_blocks };
-        let conflict = l1_block(pc.wrapping_mul(2)).is_some_and(|cb| dm_blocks & (1 << cb) != 0);
+        // A data access takes the block the fetch is in: in a delayed
+        // branch's slots the target's (on the board a call from block 0 to
+        // block 1, its frame pushed in the slots, costs a cycle less than
+        // one within block 0, and a return's RFRAME a cycle more: xtest
+        // simcal_mb.py set 5, c0_call_b1 and c1_call_b0).
+        let conflict = l1_block(fetching.wrapping_mul(2)).is_some_and(|cb| dm_blocks & (1 << cb) != 0);
         // The conflict of the last instruction of a counter loop's last
         // pass is settled with the loop's exit (LoopExit::cost).
         let last_of_loop = self.loops.last().is_some_and(|lp| {
@@ -3549,6 +3556,24 @@ mod tests {
         let b1 = run("NOP", "0x2c0000");
         assert_eq!(run("NOP", "0x240000"), b1);
         assert_eq!(run("BIT SET MODE2 0x10", "0x2c0000"), b1 + 7);
+    }
+
+    /// In a delayed branch's slots a data access meets the fetch of the
+    /// target: stores to block 0 there cost nothing when the target is in
+    /// block 1 (xtest/simcal_mb.py set 5, c0_call_b1 against c0_call_b0).
+    #[test]
+    fn a_delay_slot_meets_the_targets_fetch() {
+        let to = |offset: &str, target: u32| {
+            let jump = format!("JUMP (PC, {offset}) (DB)");
+            let mut p = program_at(0x12_0000, &["I3 = 0x240000", "M5 = 0", &jump, "DM (I3, M5) = R0", "DM (I3, M5) = R0"]);
+            let idle = program_at(target, &[]);
+            p.code.extend(idle.code);
+            let p = Box::leak(Box::new(p));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(100), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(to("0x3FFFE", 0x16_0000) + 2, to("0x100", 0x12_0102));
     }
 
     /// Reading ASTAT or MODE1 stalls a cycle; reading USTAT1 does only

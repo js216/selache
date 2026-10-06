@@ -974,7 +974,8 @@ def write_set5(path):
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
     out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
            "#define TMR (*(volatile unsigned *)0x31018064)", "",
-           "static int arr1[64];", "static int arrl2[256];", "static char carr1[64];", "static char carrl2[256];",
+           "static int arr1[64];", '#pragma section("seg_l2_bss")', "static int arrl2[256];", "static char carr1[64];",
+           '#pragma section("seg_l2_bss")', "static char carrl2[256];",
            "volatile int sink;", ""]
     for sec, tag in ((B0, "b0"), (B1, "b1")):
         out += [f'#pragma section("{sec}")', f"int leaf_{tag}(int x)", "{", '   asm volatile("NOP;");', "   return x + 1;", "}", ""]
