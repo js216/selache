@@ -79,4 +79,9 @@ Set 31 (64 instructions in a jump loop in L2, the loop's top shifted by
 410 for 48-bit instructions, a few percent apart by shift, which selsim
 matches; NOP and 48-bit pairs cost 450 to 596 by shift, 32-bit and NOP
 pairs 611 to 619, where selsim charges 496 and 572.  The pairs' cost
-repeats every 8 parcels of shift, not every 48-bit fetch unit.
+repeats every 8 parcels of shift, not every 48-bit fetch unit.  Set 40
+(EMUCLK stamps through code in L2): the code runs in bursts, a gap of
+18 to 23 cycles, about an L2 read, before an instruction that reaches
+into a 64-bit word at parcel 0x0, 0x8 or 0xC of a 16-parcel stretch and
+none into 0x4.  So the cost is the L2 words fetched and how they come in,
+not each instruction's length; the fetch's grouping is not established.
