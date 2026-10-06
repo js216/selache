@@ -1,0 +1,30 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb lr_nops_n1 903
+mb lr_nops_n4 1191
+mb lr_i4_first_far_n1 999
+mb lr_i4_first_far_n4 1575
+mb lr_i4_second_n1 1127
+mb lr_i4_second_n4 1895
+mb lr_i4_outside_n1 904
+mb lr_i4_outside_n4 1192
+mb lr_i4_last_n1 904
+mb lr_i4_last_n4 1576
+mb lr_mul_use_last_n1 935
+mb lr_mul_use_last_n4 1319
+mb lr_mul_use_mid_n1 967
+mb lr_mul_use_mid_n4 1351
+mb lr_mul_use_first_n1 935
+mb lr_mul_use_first_n4 1319
+mb lr_mul_nouse_n1 903
+mb lr_mul_nouse_n4 1191
+mb lr_fused_add_last_n1 1127
+mb lr_fused_add_last_n4 1895
+mb lr_fused_add_r3_n1 1159
+mb lr_fused_add_r3_n4 2023
+mb lr_orig_fused_n1 1351
+mb lr_orig_fused_n4 2503
+mb lr_orig_split_n1 1191
+mb lr_orig_split_n4 2247
+mb lr_orig_old_n1 1223
+mb lr_orig_old_n4 2375
+got 55 ticks 6a0f27

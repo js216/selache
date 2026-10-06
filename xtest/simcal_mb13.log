@@ -1,0 +1,28 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb rl_regcount_dw_u1 1639
+mb rl_pre0_dw_u1 1480
+mb rl_fmul_u1 1415
+mb rl_fsub_u1 1415
+mb rl_jump_dw_u1 1767
+mb rl_regcount_dw_u2 1671
+mb rl_pre0_dw_u2 1800
+mb rl_fmul_u2 1415
+mb rl_fsub_u2 1415
+mb rl_jump_dw_u2 1799
+mb rl_regcount_dw_u3 1703
+mb rl_pre0_dw_u3 1832
+mb rl_fmul_u3 1415
+mb rl_fsub_u3 1415
+mb rl_jump_dw_u3 1831
+mb rl_regcount_dw_u4 1735
+mb rl_pre0_dw_u4 1864
+mb rl_fmul_u4 1447
+mb rl_fsub_u4 1447
+mb rl_jump_dw_u4 1863
+mb rl_regcount_dw_u5 1639
+mb rl_pre0_dw_u5 1768
+mb rl_fmul_u5 1447
+mb rl_fsub_u5 1447
+mb rl_jump_dw_u5 1767
+mb rl_pre0_only 1480
+got 55 ticks 56f167

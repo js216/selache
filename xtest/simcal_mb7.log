@@ -1,0 +1,32 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb dw_fused_n1 1127
+mb dw_fused_n2 1383
+mb dw_fused_n4 1895
+mb dw_fused_n16 4967
+mb dw_fused_line 1057
+mb dw_split_n1 1063
+mb dw_split_n2 1287
+mb dw_split_n4 1735
+mb dw_split_n16 4423
+mb dw_split_line 929
+mb dw_gap_n1 1127
+mb dw_gap_n2 1383
+mb dw_gap_n4 1895
+mb dw_gap_n16 4967
+mb dw_gap_line 1057
+mb dw_load_n1 1063
+mb dw_load_n2 1287
+mb dw_load_n4 1735
+mb dw_load_n16 4423
+mb dw_load_line 929
+mb dw_alu_n1 1063
+mb dw_alu_n2 1287
+mb dw_alu_n4 1735
+mb dw_alu_n16 4423
+mb dw_alu_line 929
+mb dw_fused_nouse_n1 1063
+mb dw_fused_nouse_n2 1287
+mb dw_fused_nouse_n4 1735
+mb dw_fused_nouse_n16 4423
+mb dw_fused_nouse_line 929
+got 55 ticks 5fb8e4

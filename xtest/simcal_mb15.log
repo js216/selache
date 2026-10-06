@@ -1,0 +1,13 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ns_jump_u1 1607
+mb ns_nested_u1 1226
+mb ns_jump_u4 1703
+mb ns_nested_u4 1322
+mb ns_jump_u5 1607
+mb ns_nested_u5 1226
+mb ns_mul_jump_u4 1415
+mb ns_mul_nested_u4 1033
+mb ns_mul_jump_u5 1383
+mb ns_mul_nested_u5 1001
+mb ns_store_jump 1607
+got 55 ticks 2714e4

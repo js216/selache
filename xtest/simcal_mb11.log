@@ -1,0 +1,30 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ck_dw2_l10_u3 1607
+mb ck_dw2_l10_u4 1639
+mb ck_dw2_l10_u5 1607
+mb ck_dw2_l10_u6 1575
+mb ck_dw2_l10_u7 1575
+mb ck_dw_l12_u1 1863
+mb ck_mul_l12_u1 1639
+mb ck_dw_l12_u2 1895
+mb ck_mul_l12_u2 1639
+mb ck_dw_l12_u3 1927
+mb ck_mul_l12_u3 1639
+mb ck_dw_l12_u4 1959
+mb ck_mul_l12_u4 1671
+mb ck_dw_l12_u5 1863
+mb ck_mul_l12_u5 1671
+mb ck_dw_l12_u6 1831
+mb ck_mul_l12_u6 1639
+mb ck_dw_l12_u7 1831
+mb ck_mul_l12_u7 1639
+mb ck_dwpre_l10_u0 1575
+mb ck_mulpre_l10_u0 1479
+mb ck_dwpre_l10_u1 1543
+mb ck_mulpre_l10_u1 1479
+mb ck_dwpre_l10_u2 1511
+mb ck_mulpre_l10_u2 1479
+mb ck_dwpre_l10_u3 1479
+mb ck_mulpre_l10_u3 1479
+mb ck_none_l12 1575
+got 55 ticks 60926b

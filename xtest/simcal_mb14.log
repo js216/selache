@@ -1,0 +1,19 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb wk_store_u1 1639
+mb wk_alu_u1 1351
+mb wk_cond_u1 1351
+mb wk_store_u2 1671
+mb wk_alu_u2 1351
+mb wk_cond_u2 1415
+mb wk_store_u3 1703
+mb wk_alu_u3 1351
+mb wk_cond_u3 1351
+mb wk_store_u4 1735
+mb wk_alu_u4 1351
+mb wk_cond_u4 1351
+mb wk_store_u5 1639
+mb wk_alu_u5 1351
+mb wk_cond_u5 1351
+mb wk_csmith_store 6118
+mb wk_csmith_cond 1255
+got 55 ticks 353de9

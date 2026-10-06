@@ -1,0 +1,37 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pl_dw_l3_u1 1287
+mb pl_dw_l3_u2 1319
+mb pl_mul_l3_u1 1095
+mb pl_mul_l3_u2 1063
+mb pl_none_l3 999
+mb pl_dw_l6_u1 1479
+mb pl_dw_l6_u2 1511
+mb pl_dw_l6_u3 1543
+mb pl_dw_l6_u4 1575
+mb pl_dw_l6_u5 1479
+mb pl_mul_l6_u1 1255
+mb pl_mul_l6_u2 1255
+mb pl_mul_l6_u3 1255
+mb pl_mul_l6_u4 1287
+mb pl_mul_l6_u5 1287
+mb pl_none_l6 1191
+mb pl_dw_l10_u1 1735
+mb pl_dw_l10_u2 1767
+mb pl_dw_l10_u3 1799
+mb pl_dw_l10_u4 1831
+mb pl_dw_l10_u5 1735
+mb pl_dw_l10_u6 1703
+mb pl_dw_l10_u7 1703
+mb pl_dw_l10_u8 1703
+mb pl_dw_l10_u9 1703
+mb pl_mul_l10_u1 1511
+mb pl_mul_l10_u2 1511
+mb pl_mul_l10_u3 1511
+mb pl_mul_l10_u4 1543
+mb pl_mul_l10_u5 1543
+mb pl_mul_l10_u6 1511
+mb pl_mul_l10_u7 1511
+mb pl_mul_l10_u8 1511
+mb pl_mul_l10_u9 1511
+mb pl_none_l10 1447
+got 55 ticks 704a28
