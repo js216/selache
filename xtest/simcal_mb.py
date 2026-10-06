@@ -35,10 +35,11 @@ first pass, place by place; set 23 EMUCLK timelines of a first pass; set 24 thos
 store to the code's block last; set 25 short loops with a product,
 shifted; set 26 a store last in loops of 1 to 5; set 27 loops of one
 instruction entered once or in a row; set 28 the instruction-conflict
-cache; set 29 which fetch a PM access puts off.
+cache; set 29 which fetch a PM access puts off; set 30 the cache near a
+branch, pass by pass.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30 <case.c>
 """
 
 import sys
@@ -929,6 +930,26 @@ def set29():
     v("pc_sp4", B0, "trace", q(" ".join(([T, PM, T, T, T] * 3) + [T] * 4)))
     v("pc_dual_alt", B0, "trace", q(" ".join([T, DU] * 8 + [T])))
     v("pc_nop_alt", B0, "trace", q(" ".join([T, "NOP;"] * 8 + [T])))
+    # The same on the first call, the cache cold for this code.
+    v("pc_cold_alt", B0, "trace1", q(" ".join([T, PM] * 8 + [T])))
+    v("pc_cold_run8", B0, "trace1", q(" ".join([T] + [PM] * 8 + [T] * 8)))
+    v("pc_cold_nop", B0, "trace1", q(" ".join([T, "NOP;"] * 8 + [T])))
+
+
+def set30():
+    # The conflict cache near a branch: a stamp at the top of each pass of
+    # a jump loop (or a hardware loop) of N PM reads, 8 passes, against N
+    # NOPs.
+    def q(text):
+        return '"' + text + ' "'
+
+    T, PM = "DM(I0, M6) = EMUCLK;", "R0 = PM(I8, M13);"
+    for n in (1, 2, 4, 8):
+        for tag, ins in (("pm", PM), ("nop", "NOP;")):
+            v(f"pj_{tag}{n}", B0, "trace", q("R2 = 8; {L}t: " + T + " " + " ".join([ins] * n) +
+                                             " R2 = R2 - 1; IF NE JUMP {L}t; " + T))
+            v(f"ph_{tag}{n}", B0, "trace", q("LCNTR = 8, DO {L}e UNTIL LCE; " + T + " " + " ".join([ins] * (n - 1) + ["NOP;"]) +
+                                             (" " + ins if n else "") + " {L}e: NOP; " + T))
 
 
 def write_set5(path):
@@ -966,13 +987,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
@@ -985,7 +1006,7 @@ for name, sec, style, body in V:
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X64("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
     elif style == "jn":
         core = f'"R2 = 16;" "%0 = DM(M5, I1);" "t{name}: " X4("{body} ") "R2 = R2 - 1;" "IF NE JUMP t{name};" "%1 = DM(M5, I1);"'
-    elif style in ("raw", "trace"):
+    elif style in ("raw", "trace", "trace1"):
         core = '"%0 = DM(M5, I1);" ' + body.replace("{L}", name + "_") + ' "%1 = DM(M5, I1);"'
     else:
         core = f'"%0 = DM(M5, I1);" "LCNTR = 16, DO e{name} UNTIL LCE;" X64("{body} ") "e{name}: NOP;" "%1 = DM(M5, I1);"'
@@ -1007,6 +1028,9 @@ out += ["int test_main(void)", "{", "   int buf0[16];",
         '*(volatile unsigned *)0x3E000, *(volatile unsigned *)0x31400);']
 for name, sec, style, body in V:
     out.append(f'   printf("mb {name} %u\\r\\n", {name}(ptrs));')
+    if style == "trace1":
+        out += [f'   printf("tr {name}");',
+                '   for (int k = 1; k < 40; k++) printf(" %d", buf1[k] - buf1[0]);', '   printf("\\r\\n");']
     if style == "trace":
         out += [f"   {name}(ptrs);", f'   printf("tr {name}");',
                 '   for (int k = 1; k < 40; k++) printf(" %d", buf1[k] - buf1[0]);', '   printf("\\r\\n");']

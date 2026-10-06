@@ -44,24 +44,18 @@ a loop of one store to L2 runs a cycle a run faster from 3 passes, two
 from 5 (of_b1).  Set 14 wk_csmith_store is not a measurement: its body
 writes through I4 = 0x40CC74BF, outside the L1 blocks.
 
-## selsim: PM-bus data accesses and the conflict cache
+## selsim: PM-bus accesses next to a jump miss the conflict cache
 
-selsim charges a PM-bus data access only as a block conflict; the board
-also pays for the bus, through the instruction-conflict cache
-(Programming Reference, Instruction-Conflict Cache Control: 32 entries,
-2-way by the address's low 4 bits, holding the instruction whose fetch
-the access postponed).  64 PM reads in line from block 1 cost about half
-a cycle each on the board and nothing in selsim, from block 0 half a
-cycle against selsim's one (set 2 c0_j_pm_rd_b1, _b0, measured again
-2026-10-06); a loop of one PM store to block 0 pays its conflict once a
-run, not once a pass (set 27 on_pm_b0_n3).  Dual moves cost one cycle
-more than charged (set 2 c0_j_dual_b1_b2, _b1_b1).  Set 28 (N PM reads
-in line, 16 passes of a jump loop): with the cache disabled each read
-costs a cycle; enabled, one or two reads a pass cost a cycle each, four
-about 0.6, 8 to 48 about one miss a pass, 64 half a cycle each; block 0
-and block 1 alike, so it is the bus, not the block.  In straight code on
-a second call every read is free (set 29).  Which fetch a read puts off
-near the loop's jump, and so the rule, is not established.
+selsim models the instruction-conflict cache (ConflictCache: 48-bit
+fetch units, the one five instructions after the PM access): in line,
+in hardware loops and in long jump loops it is within 3 % of the board
+(xtest/simcal_mb.py sets 2, 27, 28, 29).  A jump loop of one to four PM
+reads is not: on the board one or two reads a pass miss every pass,
+four about 2.5 a pass, eight and more one a pass (set 28 cc_pm*_1 to
+_8), where selsim, the cache warm, charges almost none: 4 to 9 % under.
+With an EMUCLK stamp at the top of each pass the same loops miss nothing
+(set 30), so it depends on what lies next to the jump.  Which fetch the
+read puts off there, and so the rule, is not established.
 
 ## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 

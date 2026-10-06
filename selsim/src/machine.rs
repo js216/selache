@@ -24,6 +24,7 @@ const MODE1_ALUSAT: u32 = 1 << 13;
 const MODE1_TRUNCATE: u32 = 1 << 15;
 const MODE1_RND32: u32 = 1 << 16;
 const MODE1_PEYEN: u32 = 1 << 21;
+const MODE2_CADIS: u32 = 1 << 4;
 const MODE1_CBUFEN: u32 = 1 << 24;
 
 // Memory-mapped registers the harness uses.
@@ -188,6 +189,35 @@ struct FirstPass {
     at_do: u64,
 }
 
+/// The instruction-conflict cache (Programming Reference, Instruction-
+/// Conflict Cache Control): 32 entries, two ways in each of 16 sets by
+/// the low four bits of the address, the least recently used one
+/// replaced.  Its addresses are 48-bit fetch units ("48-bits of data are
+/// fetched at a time", VISA Instruction Arbitration): with them 64 PM
+/// reads of 32 bits in line miss half the time and 64 dual moves of 48
+/// every time, as on the board (xtest/simcal_mb.py sets 2 and 28).
+#[derive(Debug, Clone, Default)]
+struct ConflictCache {
+    sets: [[Option<u32>; 2]; 16],
+    /// The way each set replaces next.
+    lru: [u8; 16],
+}
+
+impl ConflictCache {
+    /// Whether the unit is cached; a miss caches it.
+    fn fetch(&mut self, unit: u32) -> bool {
+        let k = (unit & 15) as usize;
+        if let Some(w) = self.sets[k].iter().position(|&e| e == Some(unit)) {
+            self.lru[k] = 1 - w as u8;
+            return true;
+        }
+        let w = self.lru[k] as usize;
+        self.sets[k][w] = Some(unit);
+        self.lru[k] = 1 - w as u8;
+        false
+    }
+}
+
 /// `data_blocks` bits beside the L1 blocks' 0 to 3: data in L2, and a
 /// store.
 const DATA_IN_L2: u8 = 0x80;
@@ -294,6 +324,10 @@ pub struct Machine<'p> {
     dag_waited_on: u64,
     /// The last system register written, and the instruction count then.
     sysreg_written: Option<(u32, u64)>,
+    /// The instruction-conflict cache, and the instruction counts at which
+    /// a PM-bus access's postponed fetch is looked up in it.
+    conflict_cache: ConflictCache,
+    cache_due: Vec<u64>,
     /// A DAG register write is an immediate load, which does not stall.
     dag_immediate: bool,
     /// Cycle count from which a register read of I6 and I7 sees what
@@ -430,6 +464,8 @@ impl<'p> Machine<'p> {
             dag_written_at: [0; 32],
             dag_waited_on: 0,
             sysreg_written: None,
+            conflict_cache: ConflictCache::default(),
+            cache_due: Vec::new(),
             dag_immediate: false,
             frame_ready: [0; 2],
             data_blocks: 0,
@@ -2127,6 +2163,17 @@ impl<'p> Machine<'p> {
         self.data_blocks = 0;
         self.flags_before = self.flags_cycle;
         self.flag_wait(&instr);
+        // A PM-bus access five instructions back put off the fetch of the
+        // unit this instruction came in (Programming Reference table 4-19):
+        // the cache supplies it, or it costs a cycle and is cached; with
+        // MODE2.CADIS set it always costs one.
+        let due = self.cache_due.len();
+        self.cache_due.retain(|&d| d != self.instret);
+        for _ in self.cache_due.len()..due {
+            if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(pc / 3) {
+                self.cycles += 1;
+            }
+        }
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
@@ -2140,7 +2187,15 @@ impl<'p> Machine<'p> {
         // runs from costs a cycle.  On the board it is one cycle for a
         // read or a write, 16- or 48-bit code (xtest/simcal_mb.py set 1,
         // c0_*_b0 and c1_*_b1 against the other blocks).
-        let conflict = l1_block(pc.wrapping_mul(2)).is_some_and(|cb| self.data_blocks & (1 << cb) != 0);
+        // A PM-bus access meets the fetch on the bus, through the
+        // conflict cache, whatever block its data is in (set 28: block 0
+        // and block 1 alike); only DM accesses take the block from it.
+        let pm_bus = Self::uses_pm_bus(&instr);
+        if pm_bus && self.data_blocks & 0x8F != 0 {
+            self.cache_due.push(self.instret + 5);
+        }
+        let dm_blocks = if pm_bus && !matches!(instr, Instruction::DualMove { .. }) { 0 } else { self.data_blocks };
+        let conflict = l1_block(pc.wrapping_mul(2)).is_some_and(|cb| dm_blocks & (1 << cb) != 0);
         // The conflict of the last instruction of a counter loop's last
         // pass is settled with the loop's exit (LoopExit::cost).
         let last_of_loop = self.loops.last().is_some_and(|lp| {
@@ -2494,10 +2549,14 @@ impl<'p> Machine<'p> {
                     Some(v) => self.write32(dm_addr, v)?,
                     None => self.load_ureg(dm.dreg, dm_addr, false)?,
                 }
+                // The PM half takes no block from the fetch (the conflict
+                // cache settles it); keep only the DM half's blocks.
+                let dm_blocks = self.data_blocks;
                 match pm_val {
                     Some(v) => self.write32(pm_addr, v)?,
                     None => self.load_ureg(pm.dreg, pm_addr, false)?,
                 }
+                self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN));
                 // Both in one L1 block: the block serves one, then the
                 // other, a cycle later (on the board 417 ticks a pass
                 // against 289 in two blocks, xtest/simcal_mb.py set 2,
@@ -2576,9 +2635,11 @@ impl<'p> Machine<'p> {
                 }
             }
             // Bits as selinstr's StackOp: 0x10 PUSH STS, 0x08 POP STS,
-            // 0x01 FLUSH CACHE.  The instruction-conflict cache holds no
-            // state this model reads, so a flush changes nothing here.
+            // 0x01 FLUSH CACHE.
             StackOp { ops } => {
+                if ops & 0x01 != 0 {
+                    self.conflict_cache = ConflictCache::default();
+                }
                 if ops & 0x10 != 0 {
                     self.sts.push((self.mode1, self.astat_x()));
                 }
@@ -3467,6 +3528,27 @@ mod tests {
         assert_eq!(first_pass(&[], &[last(4)], 4), first_pass(&[], &[], 4) + 1);
         let dag4 = [(3, "I4 = R3"), (4, "R1 = DM (I4, M5)")];
         assert_eq!(first_pass(&[], &[dag4.as_slice(), &[last(10)]].concat(), 10), first_pass(&[], &dag4, 10) - 3);
+    }
+
+    /// A PM-bus access costs a cycle the first time its postponed fetch
+    /// is not in the conflict cache, nothing once it is, whatever block
+    /// its data is in; every time with MODE2.CADIS set (xtest/simcal_mb.py
+    /// sets 28 and 29).
+    #[test]
+    fn the_conflict_cache_takes_a_pm_access() {
+        let run = |pre: &str, i8: &str| {
+            let mut src = vec![pre.to_owned(), format!("I8 = {i8}"), "M13 = 0".to_owned(), "LCNTR = 8 , DO (PC, 8) UNTIL LCE".to_owned()];
+            src.push("R0 = PM (I8, M13)".to_owned());
+            src.extend((0..7).map(|_| "NOP".to_owned()));
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let b1 = run("NOP", "0x2c0000");
+        assert_eq!(run("NOP", "0x240000"), b1);
+        assert_eq!(run("BIT SET MODE2 0x10", "0x2c0000"), b1 + 7);
     }
 
     /// Reading ASTAT or MODE1 stalls a cycle; reading USTAT1 does only
