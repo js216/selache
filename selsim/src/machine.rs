@@ -3444,11 +3444,14 @@ mod tests {
         assert_eq!(first_pass(&[], &[dag4.as_slice(), &[last(10)]].concat(), 10), first_pass(&[], &dag4, 10) - 3);
     }
 
-    /// A loop of one instruction takes a cycle longer than one of two
-    /// (xtest/simcal_mb.py set 26, ls_l1_no against ls_l2_no).
+    /// A loop of one store to the code's block takes a cycle longer than
+    /// one of a NOP and the store (xtest/simcal_mb.py set 26, ls_l1_no_b0
+    /// against ls_l2_no_b0); a loop of one NOP does not (set 27, o1_l1).
     #[test]
-    fn a_loop_of_one_instruction_ends_late() {
-        assert_eq!(first_pass(&[], &[], 1), first_pass(&[], &[], 2) + 1);
+    fn a_loop_of_one_store_ends_late() {
+        let st = "DM (I3, M5) = R0";
+        assert_eq!(first_pass(&[], &[(0, st)], 1), first_pass(&[], &[(1, st)], 2) + 1);
+        assert_eq!(first_pass(&[], &[], 1) + 1, first_pass(&[], &[], 2));
     }
 
     /// A change of flow in the last eleven instructions of an F1-active
