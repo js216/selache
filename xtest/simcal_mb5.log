@@ -20,6 +20,11 @@ mb c0_nest3_b2 2251
 mb c0_nest4_b2 2283
 mb c0_udiv64 16434
 mb c0_mod32 4149
+mb c0_snp_d 17237
+mb c0_snp_lld 54272
+mb c0_snp_x 19230
+mb c0_snp_s 20276
+mb c0_snp_a 26814
 mb c1_loop 619
 mb c1_call_b0 1419
 mb c1_call_b1 1355
@@ -42,4 +47,9 @@ mb c1_nest3_b2 2219
 mb c1_nest4_b2 2251
 mb c1_udiv64 16402
 mb c1_mod32 4117
-got 55 ticks 758768
+mb c1_snp_d 17229
+mb c1_snp_lld 54260
+mb c1_snp_x 19222
+mb c1_snp_s 20268
+mb c1_snp_a 26806
+got 55 ticks cbec2d

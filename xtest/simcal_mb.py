@@ -37,10 +37,10 @@ shifted; set 26 a store last in loops of 1 to 5; set 27 loops of one
 instruction entered once or in a row; set 28 the instruction-conflict
 cache; set 29 which fetch a PM access puts off; set 30 the cache near a
 branch, pass by pass; set 31 code in L2 against where it falls; set 32
-RFRAME's DAG timing.
+RFRAME's DAG timing; set 33 an L2 load after an L2 store.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33 <case.c>
 """
 
 import sys
@@ -989,6 +989,21 @@ def set32():
     v("rf_plain", B0, "raw", q("R5 = 256; {L}t: " + make + " RFRAME; NOP; NOP; NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
+def set33():
+    # An L2 load k instructions after an L2 store, to the same word or the
+    # next one; 64 runs of a jump loop with a NOP tail long enough that
+    # each run starts with L2 idle.
+    def q(text):
+        return '"' + text + ' "'
+
+    for k in (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 30):
+        for tag, ld in (("same", "R1 = DM(0x0, I2);"), ("next", "R1 = DM(0x1, I2);")):
+            v(f"wr_{tag}_k{k}", B0, "raw", q("R5 = 64; {L}t: DM(0x0, I2) = R0;" + " NOP;" * k + " " + ld +
+                                             " R0 = R1;" + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+    v("wr_none", B0, "raw", q("R5 = 64; {L}t: NOP; R1 = DM(0x0, I2); R0 = R1;" + " NOP;" * 40 +
+                              " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -996,7 +1011,7 @@ def write_set5(path):
            "#define TMR (*(volatile unsigned *)0x31018064)", "",
            "static int arr1[64];", '#pragma section("seg_l2_bss")', "static int arrl2[256];", "static char carr1[64];",
            '#pragma section("seg_l2_bss")', "static char carrl2[256];",
-           "volatile int sink;", ""]
+           "volatile int sink;", "static char sbuf[64];", "void uart_putc(char c);", ""]
     # seg_swco is where libsel's division routines go: L1 block 2.
     B2 = "seg_swco"
     for sec, tag in ((B0, "b0"), (B1, "b1"), (B2, "b2")):
@@ -1008,9 +1023,9 @@ def write_set5(path):
         out += [f'#pragma section("{B2}")', f"int mid{k}_b2(int x)", "{", "   int r = leaf_b2(x);",
                 f'   asm volatile("{"NOP; " * k}");' if k else "", "   return r;", "}", ""]
     V = []
-    def v(name, sec, body):
+    def v(name, sec, body, pre=""):
         V.append(name)
-        out.extend([f'#pragma section("{sec}")', f"unsigned {name}(void)", "{", "   int acc = 0;",
+        out.extend([f'#pragma section("{sec}")', f"unsigned {name}(void)", "{", "   int acc = 0;", "   " + pre,
                     "   unsigned t0 = TMR;", "   asm volatile(\"NOP;\" : : : \"memory\");", "   " + body, "   asm volatile(\"NOP;\" : : : \"memory\");", "   unsigned t1 = TMR;", "   sink = acc;", "   return t1 - t0;", "}", ""])
     for sec, tag in ((B0, "c0"), (B1, "c1")):
         v(f"{tag}_loop", sec, "for (int i = 0; i < 256; i++) { acc += i; asm volatile(\"NOP;\"); }")
@@ -1032,6 +1047,11 @@ def write_set5(path):
             v(f"{tag}_nest{k}_b2", sec, f"for (int i = 0; i < 256; i++) acc += mid{k}_b2(i);")
         v(f"{tag}_udiv64", sec, "for (int i = 0; i < 256; i++) acc += (int)((1000000000000ULL + (unsigned long long)i) / (unsigned long long)(i + 7));")
         v(f"{tag}_mod32", sec, "for (int i = 0; i < 256; i++) acc += (i * 7919) % (i + 3);")
+        # libsel's formatter, as cctest_printf_c99 spends its time in it.
+        for name, fmt, arg in (("d", "%d", "i * 7919"), ("lld", "%lld", "0x123456789ABCLL * i"),
+                               ("x", "%#010x", "i * 7919"), ("s", "%24s", '"Selache tests"'),
+                               ("a", "%.8a", "(double)i * 1.37")):
+            v(f"{tag}_snp_{name}", sec, f'for (int i = 0; i < 32; i++) acc += snprintf(sbuf, sizeof sbuf, "{fmt}", {arg});')
     out += ["int test_main(void)", "{"]
     for name in V:
         out.append(f'   printf("mb {name} %u\\r\\n", {name}());')
@@ -1039,13 +1059,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

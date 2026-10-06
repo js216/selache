@@ -344,10 +344,10 @@ pub struct Machine<'p> {
     /// When the running instruction entered the stage where it issued
     /// its memory request, three instructions earlier.
     cur_x: u64,
-    /// When the L2 port takes the next write, and when every write
-    /// issued so far has completed.
+    /// When the L2 port takes the next write, and the L2 words written
+    /// and when each write completes.
     l2_write_free: u64,
-    l2_writes_done: u64,
+    l2_writes: Vec<(u32, u64)>,
     l2_reads_done: u64,
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
@@ -476,7 +476,7 @@ impl<'p> Machine<'p> {
             refill: false,
             cur_x: 0,
             l2_write_free: 0,
-            l2_writes_done: 0,
+            l2_writes: Vec::new(),
             l2_reads_done: 0,
             dag_held: 0,
             compute_held: 0,
@@ -543,7 +543,7 @@ impl<'p> Machine<'p> {
             Some(p) => {
                 self.note_block(p);
                 if is_l2(p) {
-                    self.l2_read();
+                    self.l2_read(p);
                 }
                 Ok(u32::from_le_bytes([
                     self.peek8(p),
@@ -587,14 +587,19 @@ impl<'p> Machine<'p> {
     const L2_WRITE_LATENCY: u64 = 26;
     const L2_WRITE_INTERVAL: u64 = 2;
 
-    fn l2_read(&mut self) {
-        let request = (self.cur_x + self.dag_held).max(self.l2_writes_done);
+    /// A read of an L2 word waits for a write of that word still under
+    /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
+    /// word after the one just stored does not wait).
+    fn l2_read(&mut self, p: u32) {
+        let word = p >> 2;
+        let pending = self.l2_writes.iter().filter(|w| w.0 == word).map(|w| w.1).max().unwrap_or(0);
+        let request = (self.cur_x + self.dag_held).max(pending);
         let data = sysclk_edge(request + Self::L2_READ_LATENCY);
         self.l2_reads_done = self.l2_reads_done.max(data);
         self.cycles = self.cycles.max(data);
     }
 
-    fn l2_write(&mut self) {
+    fn l2_write(&mut self, p: u32) {
         if self.cycles < self.l2_write_free {
             let wait = self.l2_write_free - self.cycles;
             self.cycles += wait;
@@ -603,7 +608,9 @@ impl<'p> Machine<'p> {
         self.l2_write_free = self.cycles + Self::L2_WRITE_INTERVAL;
         let request = self.cur_x.max(self.l2_reads_done.saturating_sub(2));
         let done = sysclk_edge(request + Self::L2_WRITE_LATENCY);
-        self.l2_writes_done = self.l2_writes_done.max(done);
+        let now = self.cycles;
+        self.l2_writes.retain(|w| w.1 > now);
+        self.l2_writes.push((p >> 2, done));
     }
 
     fn note_block(&mut self, p: u32) {
@@ -641,7 +648,7 @@ impl<'p> Machine<'p> {
                 self.note_block(p);
                 self.data_blocks |= DATA_WRITTEN;
                 if is_l2(p) {
-                    self.l2_write();
+                    self.l2_write(p);
                 }
                 for (k, b) in v.to_le_bytes().iter().enumerate() {
                     self.poke8(p + k as u32, *b);
@@ -930,7 +937,7 @@ impl<'p> Machine<'p> {
             .ok_or_else(|| format!("byte or short-word read of the register at 0x{a:08x} is not modelled"))?;
         self.note_block(p);
         if is_l2(p) {
-            self.l2_read();
+            self.l2_read(p);
         }
         Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
     }
@@ -949,7 +956,7 @@ impl<'p> Machine<'p> {
             .ok_or_else(|| format!("byte or short-word write of the register at 0x{a:08x} is not modelled"))?;
         self.note_block(p);
         if is_l2(p) {
-            self.l2_write();
+            self.l2_write(p);
         }
         for j in 0..k {
             self.poke8(p + j, (v >> (8 * j)) as u8);
@@ -3142,6 +3149,20 @@ mod tests {
         };
         let four = ["DM(I0, M5) = R0"; 4];
         assert_eq!(with(&four), with(&["NOP"; 4]) + 3);
+    }
+
+    /// An L2 load waits for a store of its own word still under way, not
+    /// for one of the next word (xtest/simcal_mb.py set 33).
+    #[test]
+    fn an_l2_load_waits_only_for_its_own_word() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["I0 = 0x20000000", "R0 = 1", "M5 = 0"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let alone = with(&["NOP", "R1 = DM(0x1, I0)"]);
+        assert_eq!(with(&["DM(0x0, I0) = R0", "R1 = DM(0x1, I0)"]), alone);
+        assert!(with(&["DM(0x0, I0) = R0", "R1 = DM(0x0, I0)"]) > alone + 10);
     }
 
     /// A fixed-point product used by the next compute, or moved out of the

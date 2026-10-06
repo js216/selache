@@ -1,0 +1,29 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb wr_same_k0 807
+mb wr_next_k0 615
+mb wr_same_k2 807
+mb wr_next_k2 631
+mb wr_same_k4 807
+mb wr_next_k4 647
+mb wr_same_k6 807
+mb wr_next_k6 663
+mb wr_same_k8 807
+mb wr_next_k8 679
+mb wr_same_k10 807
+mb wr_next_k10 695
+mb wr_same_k12 807
+mb wr_next_k12 711
+mb wr_same_k14 807
+mb wr_next_k14 727
+mb wr_same_k16 807
+mb wr_next_k16 743
+mb wr_same_k18 807
+mb wr_next_k18 759
+mb wr_same_k20 807
+mb wr_next_k20 775
+mb wr_same_k24 807
+mb wr_next_k24 807
+mb wr_same_k30 855
+mb wr_next_k30 855
+mb wr_none 615
+got 55 ticks 4e4e2a
