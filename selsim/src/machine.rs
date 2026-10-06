@@ -1673,6 +1673,61 @@ impl<'p> Machine<'p> {
         v
     }
 
+    /// The registers a compute writes.
+    fn compute_writes(op: &ComputeOp) -> Vec<u32> {
+        match *op {
+            ComputeOp::Alu(a) => {
+                use AluOp::*;
+                match a {
+                    Add { rn, .. } | Sub { rn, .. } | AddCi { rn, .. } | SubCi { rn, .. }
+                    | Avg { rn, .. } | Pass { rn, .. } | Neg { rn, .. } | PassCi { rn, .. }
+                    | PassCiMinus1 { rn, .. } | Inc { rn, .. } | Dec { rn, .. } | Abs { rn, .. }
+                    | And { rn, .. } | Or { rn, .. } | Xor { rn, .. } | Not { rn, .. }
+                    | Min { rn, .. } | Max { rn, .. } | Clip { rn, .. } => vec![rn],
+                    Comp { .. } | CompU { .. } => vec![],
+                }
+            }
+            ComputeOp::Falu(f) => {
+                use FaluOp::*;
+                match f {
+                    Comp { .. } => vec![],
+                    Add { rn, .. } | Sub { rn, .. } | Avg { rn, .. } | AbsAdd { rn, .. }
+                    | AbsSub { rn, .. } | Pass { rn, .. } | Neg { rn, .. } | Rnd { rn, .. }
+                    | Mant { rn, .. } | Abs { rn, .. } | Scalb { rn, .. } | Logb { rn, .. }
+                    | Recips { rn, .. } | Rsqrts { rn, .. } | Fix { rn, .. } | Float { rn, .. }
+                    | Trunc { rn, .. } | FixBy { rn, .. } | FloatBy { rn, .. }
+                    | TruncBy { rn, .. } | Copysign { rn, .. } | Min { rn, .. }
+                    | Max { rn, .. } | Clip { rn, .. } => vec![rn],
+                }
+            }
+            ComputeOp::Mul(m) => {
+                use MulOp::*;
+                match m {
+                    MulSsf { rn, .. } | MulSsi { rn, .. } | MacSsf { rn, .. } | SatMrf { rn }
+                    | SatMrb { rn } | RndMrfReg { rn } | RndMrbReg { rn } | FMul { rn, .. }
+                    | ReadMr0f { rn } | ReadMr1f { rn } | ReadMr2f { rn } | ReadMr0b { rn }
+                    | ReadMr1b { rn } | ReadMr2b { rn } => vec![rn],
+                    _ => vec![],
+                }
+            }
+            ComputeOp::Shift(s) => {
+                use ShiftOp::*;
+                match s {
+                    Btst { .. } => vec![],
+                    Lshift { rn, .. } | OrLshift { rn, .. } | Ashift { rn, .. }
+                    | OrAshift { rn, .. } | Rot { rn, .. } | Bclr { rn, .. } | Bset { rn, .. }
+                    | Btgl { rn, .. } | Fext { rn, .. } | Fdep { rn, .. } | FextSe { rn, .. }
+                    | OrFdep { rn, .. } | FdepSe { rn, .. } | Exp { rn, .. } | ExpEx { rn, .. }
+                    | Leftz { rn, .. } | Lefto { rn, .. } | Fpack { rn, .. }
+                    | Funpack { rn, .. } => vec![rn],
+                }
+            }
+            ComputeOp::Multi(MultiOp::MulAlu { rm, ra, .. }) => vec![rm, ra],
+            ComputeOp::Multi(MultiOp::MulDualAddSub { rm, ra, rs, .. }) => vec![rm, ra, rs],
+            ComputeOp::Multi(MultiOp::DualAddSub { ra, rs, .. }) => vec![ra, rs],
+        }
+    }
+
     /// The two operands of a compute's multiply, if it has one.
     fn mul_operands(op: &ComputeOp) -> Option<(u32, u32)> {
         match *op {
@@ -2134,11 +2189,21 @@ impl<'p> Machine<'p> {
                 }
             }
             Compute { cond, compute } => {
+                let late = self.cond_set_just_before(cond);
                 if self.cond(cond)? {
-                    let late = self.cond_set_just_before(cond);
                     self.compute(&compute)?;
                     if late {
                         self.mark_cond_late();
+                    }
+                } else if late {
+                    // On the board the next compute waits for it all the
+                    // same (xtest/simcal_mb.py set 16, gt_never).
+                    for r in Self::compute_writes(&compute) {
+                        self.producers[(r & 15) as usize] = Producer {
+                            at: self.instret,
+                            cond: true,
+                            ..Producer::default()
+                        };
                     }
                 }
             }
@@ -2873,6 +2938,20 @@ mod tests {
     fn a_conditional_compute_after_its_compare_is_late() {
         let with = |tail: &[&str]| {
             let mut v = vec!["R1 = 3", "R4 = 5"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R4 + R1"]);
+        assert_eq!(with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
+        assert_eq!(with(&["COMP(R1, R4)", "NOP", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
+    }
+
+    /// The same when its condition fails and it writes nothing
+    /// (xtest/simcal_mb.py set 16, gt_never against gt_uncond).
+    #[test]
+    fn a_conditional_compute_not_done_is_late_all_the_same() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["R1 = 5", "R4 = 5"];
             v.extend_from_slice(tail);
             cycles(&v)
         };

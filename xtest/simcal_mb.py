@@ -26,10 +26,10 @@ every place in bodies of 3, 6 and 10 instructions; set 11 a two-apart
 DAG use, bodies of 12, and a write or product just before the DO; set
 12 the same in bodies of 2 to 5; set 13 the shapes real loops take;
 set 14 which waits the first-pass charge takes; set 15 a first-pass
-wait in a nested loop.
+wait in a nested loop; set 16 csmith's crc32_gentab loop.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16 <case.c>
 """
 
 import sys
@@ -462,6 +462,36 @@ def set15():
     v("ns_store_jump", B0, "raw", q("R5 = 256; {L}t: R1 = R3; " + inner(store)) + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
+def set16():
+    # csmith's crc32_gentab as compiled: a conditional PASS whose result
+    # is used next, in a loop of 8 passes run once per pass of an outer
+    # one; then one thing changed at a time.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    A, B, C = "R3 = LSHIFT R1 BY -1;", "R4 = R3 XOR R5;", "R1 = R1 AND R2;"
+    D, E = "IF NE R3 = PASS R4;", "R1 = PASS R3;"
+    pre = "R5 = 0xEDB88320; R2 = 1; R0 = 0;"
+
+    def gt(name, ins, n=8, mask="R2 = 1;"):
+        inner = f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1]
+        v(f"gt_{name}", B0, "raw", q(pre + " " + mask + " LCNTR = 256, DO {L}o UNTIL LCE; R1 = PASS R0; " + inner +
+                                     " {L}o: R0 = R0 + R2, DM(I4, M5) = R1;"))
+
+    for n in (1, 2, 4, 8, 16):
+        gt(f"n{n}", [A, B, C, D, E], n)
+    v("gt_jump_outer", B0, "raw", q(pre + " R1 = 256; I8 = R1; {L}t: R1 = PASS R0; LCNTR = 8, DO {L}e UNTIL LCE; " +
+                                    " ".join([A, B, C, D]) + " {L}e: " + E +
+                                    " R0 = R0 + R2, DM(I4, M5) = R1; R1 = I8; R1 = R1 - R2; I8 = R1; IF NE JUMP {L}t;"))
+    gt("uncond", [A, B, C, "R3 = PASS R4;", E])
+    gt("never", [A, B, C, D, E], mask="R2 = 0;")
+    gt("cond_first", [C, A, B, D, E])
+    gt("no_use", [A, B, C, D, "R1 = PASS R4;"])
+    gt("nop_use", [A, B, C, D, "NOP;", E])
+    gt("cond_nop", [A, B, C, "NOP;", D, E])
+    gt("nop_cond", [A, B, "NOP;", C, D, E])
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -497,13 +527,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[16];", "static int bufl2[1024];", "",

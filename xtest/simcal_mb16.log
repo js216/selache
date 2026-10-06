@@ -1,0 +1,15 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb gt_n1 682
+mb gt_n2 874
+mb gt_n4 1258
+mb gt_n8 2026
+mb gt_n16 3562
+mb gt_jump_outer 2472
+mb gt_uncond 1738
+mb gt_never 2026
+mb gt_cond_first 2026
+mb gt_no_use 1738
+mb gt_nop_use 1994
+mb gt_cond_nop 1994
+mb gt_nop_cond 2282
+got 55 ticks 258626

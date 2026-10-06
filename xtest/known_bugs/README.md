@@ -33,9 +33,12 @@ cases past their @sim_err (2026-10-06): they were already charged too
 much elsewhere, and the two had cancelled.  cctest_csmith_8fbc59c1 is
 charged about 7800 cycles too many with it, 3800 without.  Those budgets
 were widened by 5 points once, at the user's word, never to be again.
-Where the excess goes is not established.  One lead the other way: set 14
-wk_csmith_cond, a conditional `IF NE R3 = PASS R0` with its result used
-next, runs 3 cycles a run slower on the board than charged.
+Where the excess goes is not established.  The not-taken conditional
+compute's wait (set 16, 2026-10-06) took 1548 cases nearer the board and
+374 further, by up to 1.8 points, all within @sim_err: those too were
+charged too much elsewhere.  cctest_iscntrl gains its 6 cycles in
+iscntrl's own `COMP; IF LE R1 = PASS R5; R3 = R4 AND R1`, the shape set
+16 measured.
 
 ## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 
