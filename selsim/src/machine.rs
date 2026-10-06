@@ -121,6 +121,25 @@ struct HwLoop {
     /// Frame pointer when the DO ran: leaving that function with the
     /// loop still on the stack is a fault.
     frame: u32,
+    /// The instructions of the first pass run so far; None from the
+    /// first loop back.
+    first: Option<u32>,
+}
+
+/// What an instruction at place `k` of a hardware loop's first pass costs
+/// on the board beyond its own wait of `s` cycles for a DAG register or a
+/// compute's result: the part of the wait past the body's fourth place,
+/// within the first five places, and one cycle at the sixth.  Measured
+/// 2026-10-05, xtest/simcal_mb.py sets 8 to 12: waits of 1 to 4 cycles at
+/// every place of bodies of 3 to 12 instructions, one pass or several,
+/// the same once a run whatever the passes.
+fn first_pass_extra(k: u32, s: u64) -> u64 {
+    match k {
+        _ if s == 0 => 0,
+        0..=4 => (u64::from(k) + s).saturating_sub(4).min(s),
+        5 => 1,
+        _ => 0,
+    }
 }
 
 /// Where each register was last written, for the stall model.
@@ -221,6 +240,11 @@ pub struct Machine<'p> {
     l2_reads_done: u64,
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
+    /// The cycles this instruction waited for a compute's result.
+    compute_held: u64,
+    /// Sixteenths of a cycle code fetched from L2 has cost and not yet
+    /// been charged.
+    l2_fetch_part: u64,
     /// Instruction count of the last compute, which sets the flags.
     flags_instret: u64,
     /// Cycle count at the last compute, and at the last compute before
@@ -255,6 +279,23 @@ fn is_complemented(ureg: u32) -> bool {
 fn is_byte_space(a: u32) -> bool {
     (0x0024_0000..0x0040_0000).contains(&a) || a >= 0x2000_0000
 }
+
+/// Code in L2, by its 16-bit address: the executable alias seld places
+/// L2 at (seld layout.rs, L2_SW_ALIAS_START).
+fn is_l2_code(pc: u32) -> bool {
+    (0x00b8_0000..0x00c0_0000).contains(&pc)
+}
+
+/// What an instruction fetched from L2 costs past its own cycle, in
+/// sixteenths of a cycle, by its length in 16-bit parcels; and what a
+/// fetch after a jump or a flush costs more.  The L1 instruction cache is
+/// off (libsel never enables it), so every instruction comes from L2.
+/// Fitted 2026-10-05 to the board, xtest/simcal_mb.py sets 1 to 3 (cl2_*,
+/// all but the L2 reads): an instruction costs more the shorter it is;
+/// what is left, up to 12 % either way, goes with how 16- and 48-bit
+/// instructions fall against each other, a rule not established.
+const L2_FETCH_16THS: [u64; 4] = [0, 119, 108, 70];
+const L2_REFILL: u64 = 31;
 
 /// L2 SRAM and ROM.
 fn is_l2(byte: u32) -> bool {
@@ -322,6 +363,8 @@ impl<'p> Machine<'p> {
             l2_writes_done: 0,
             l2_reads_done: 0,
             dag_held: 0,
+            compute_held: 0,
+            l2_fetch_part: 0,
             trace: false,
             watch: None,
             watch_store: None,
@@ -1172,8 +1215,8 @@ impl<'p> Machine<'p> {
                 };
                 let x = self.rf(rx) as i32 as f64 * 2f64.powi(scale.clamp(-400, 400));
                 // The PRM says FLOAT rounds to a 40-bit boundary.  The
-                // part does not: measured 2026-09-11 (xtest known_bugs,
-                // int_to_float_rounding), `(float)2147483647` comes back
+                // part does not: measured 2026-09-11 (xtest
+                // cctest_int_to_float_rounding), `(float)2147483647` comes back
                 // 0x4EFFFFFF and an `RND` after it changes nothing, so
                 // the value is already truncated to 32 bits.
                 let (r, fl) = fp::from_f64(x, 23, true);
@@ -1689,6 +1732,7 @@ impl<'p> Machine<'p> {
             }
         }
         self.cycles += stall;
+        self.compute_held += stall;
         self.flags_instret = self.instret;
         self.flags_cycle = self.cycles;
         match op {
@@ -1884,6 +1928,14 @@ impl<'p> Machine<'p> {
         self.pc = next;
         self.instret += 1;
         self.cycles += 1;
+        if is_l2_code(pc) {
+            if self.refill {
+                self.cycles += L2_REFILL;
+            }
+            self.l2_fetch_part += L2_FETCH_16THS[(dec.len as usize).min(3)];
+            self.cycles += self.l2_fetch_part / 16;
+            self.l2_fetch_part %= 16;
+        }
         let y = self.cycles;
         if self.refill {
             self.y_hist = [y.saturating_sub(1), y.saturating_sub(2), y.saturating_sub(3)];
@@ -1891,6 +1943,7 @@ impl<'p> Machine<'p> {
         }
         self.cur_x = self.y_hist[2];
         self.dag_held = 0;
+        self.compute_held = 0;
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
         let before = self.i;
         let simd = self.peyen_lag;
@@ -1919,6 +1972,18 @@ impl<'p> Machine<'p> {
         }
         if halted {
             return Ok(false);
+        }
+
+        // An E2-active loop's first pass: an instruction at place k of the
+        // body that waits s cycles for a DAG register or a compute's result
+        // costs more on the board than its wait, k + s - 4 more within the
+        // first five places and one more at the sixth (first_pass_extra).
+        let held = self.dag_held + self.compute_held;
+        if let Some(lp) = self.loops.last_mut() {
+            if let (false, Some(k), true) = (lp.f1, lp.first, (lp.start..=lp.end).contains(&pc)) {
+                self.cycles += first_pass_extra(k, held);
+                lp.first = Some(k + 1);
+            }
         }
 
         // Loop back at the end of a hardware loop.
@@ -1951,6 +2016,9 @@ impl<'p> Machine<'p> {
                     }
                 } else {
                     self.pc = lp.start;
+                    if let Some(top) = self.loops.last_mut() {
+                        top.first = None;
+                    }
                 }
             }
             if let Some(lp) = self.loops.last() {
@@ -2574,6 +2642,7 @@ impl<'p> Machine<'p> {
             term,
             f1: false,
             frame: self.i[6],
+            first: Some(0),
         });
         Ok(())
     }
@@ -3022,8 +3091,8 @@ mod tests {
         assert!(m.loops.is_empty());
     }
 
-    /// FLOAT truncates to 32 bits on the part (xtest known_bugs,
-    /// int_to_float_rounding: 0x4EFFFFFF for 2147483647).
+    /// FLOAT truncates to 32 bits on the part (xtest
+    /// cctest_int_to_float_rounding: 0x4EFFFFFF for 2147483647).
     #[test]
     fn float_truncates_as_the_part_does() {
         let m = run(&["R1 = 0x7FFFFFFF", "F0 = FLOAT R1"]);
@@ -3066,6 +3135,46 @@ mod tests {
         assert_eq!(e2_cycles, f1_cycles + 11, "no flush on leaving");
         // Two iterations of two: four unrolled, under eleven.
         assert_eq!(cycles(2, false).1, cycles(2, true).1, "a short F1 loop runs E2-active");
+    }
+
+    /// The same NOPs cost more run from L2, where every one is fetched
+    /// from the slow memory, by L2_FETCH_16THS a 16-bit instruction.
+    #[test]
+    fn code_in_l2_costs_its_fetch() {
+        let cycles = |base: u32| {
+            let nops = vec!["NOP"; 32];
+            let p = Box::leak(Box::new(program_at(base, &nops)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let more = cycles(0x00b8_0000) - cycles(0x100);
+        let fetch = 33 * L2_FETCH_16THS[1] / 16;
+        assert!((fetch..=fetch + L2_REFILL).contains(&more), "{more} against {fetch}");
+    }
+
+    /// An access through I4 right after I4 = R3, at place k of a loop
+    /// body, costs k more cycles once a run up to the four it waits, as
+    /// the board shows; past the sixth place nothing more.
+    #[test]
+    fn a_dag_wait_early_in_a_loop_costs_more_on_its_first_pass() {
+        let cycles = |at: usize, passes: u32| {
+            let mut body = vec!["NOP"; 10];
+            body[at - 1] = "I4 = R3";
+            body[at] = "R1 = DM (I4, M5)";
+            let mut src = vec!["R3 = 0x2c0000".to_owned(), format!("LCNTR = {passes} , DO (PC, 10) UNTIL LCE")];
+            src.extend(body.iter().map(|s| (*s).to_owned()));
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program(&src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted), "{at}");
+            m.cycles
+        };
+        let base = |at: usize| cycles(at, 1) - cycles(8, 1);
+        assert_eq!([1, 2, 3, 4, 5, 6].map(base), [1, 2, 3, 4, 1, 0]);
+        // Once a run: a second pass adds its own wait, nothing more.
+        assert_eq!(cycles(3, 2) - cycles(3, 1), cycles(8, 2) - cycles(8, 1));
+        assert_eq!(first_pass_extra(4, 0), 0);
     }
 
     /// A change of flow in the last eleven instructions of an F1-active

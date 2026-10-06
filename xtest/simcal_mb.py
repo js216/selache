@@ -17,10 +17,19 @@ write-to-use; set 2 the L2 read and write timing, L2 code fetch and PM
 accesses; set 3 branches, loops, compute-to-use and more L2 code fetch; set 4 how
 unconditional and not-taken branches interact; set 5 C loops (calls,
 int and char loads and stores to L1 and L2), timed from C; set 6 how a
-system MMR read overlaps what follows it ("jn": 4 copies a pass).
+system MMR read overlaps what follows it ("jn": 4 copies a pass); set 7
+an access through I4 right after I4 = Rn, fused with a compute or not,
+in hardware loops and in line; set 8 where in a loop body a DAG
+write, a product or their uses fall; set 9 a stall at each place in
+a loop body, and NOPs before or after the loop; set 10 the same at
+every place in bodies of 3, 6 and 10 instructions; set 11 a two-apart
+DAG use, bodies of 12, and a write or product just before the DO; set
+12 the same in bodies of 2 to 5; set 13 the shapes real loops take;
+set 14 which waits the first-pass charge takes; set 15 a first-pass
+wait in a nested loop.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15 <case.c>
 """
 
 import sys
@@ -207,6 +216,252 @@ def set6():
     v("nommr_jump_nop4", B0, "raw", '"R2 = 64; {L}t: R0 = R1; JUMP {L}a; {L}a: NOP; NOP; NOP; NOP; R2 = R2 - 1; NOP; NOP; NOP; NOP; NOP; IF NE JUMP {L}t;"')
 
 
+def set7():
+    # An access through I4 right after I4 = Rn, in a hardware loop of n
+    # passes run 256 times: how much of what it costs falls on the loop's
+    # runs, and which instruction carries it.
+    def q(text):
+        return '"' + text + ' "'
+
+    bodies = (("fused", ["I4 = R3;", "R0 = R0 * R4 (SSI), R1 = DM(I4, M5);", "R0 = R0 + R1;"]),
+              ("split", ["I4 = R3;", "R0 = R0 * R4 (SSI);", "R1 = DM(I4, M5);", "R0 = R0 + R1;"]),
+              ("gap", ["I4 = R3;", "NOP;", "R0 = R0 * R4 (SSI), R1 = DM(I4, M5);", "R0 = R0 + R1;"]),
+              ("load", ["I4 = R3;", "R1 = DM(I4, M5);", "R0 = R0 + R1;"]),
+              ("alu", ["I4 = R3;", "R0 = R0 + R4, R1 = DM(I4, M5);", "R0 = R0 + R1;"]),
+              ("fused_nouse", ["I4 = R3;", "R0 = R0 * R4 (SSI), R1 = DM(I4, M5);", "NOP;"]))
+    for name, ins in bodies:
+        for n in (1, 2, 4, 16):
+            inner = q(f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+            v(f"dw_{name}_n{n}", B0, "raw", q("R2 = 256; {L}t:") + " " + inner + " " + q("R2 = R2 - 1; IF NE JUMP {L}t;"))
+        v(f"dw_{name}_line", B0, "j", " ".join(ins))
+
+
+def set8():
+    # What a loop run costs as its body places a DAG write and its use, or
+    # a product and its use, against the loop's ends: 4 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    bodies = (
+        ("nops", ["NOP;", "NOP;", "NOP;"]),
+        ("i4_first_far", ["I4 = R3;", "NOP;", "NOP;", "NOP;", "NOP;", "R1 = DM(I4, M5);"]),
+        ("i4_second", ["NOP;", "I4 = R3;", "R1 = DM(I4, M5);", "NOP;"]),
+        ("i4_outside", ["NOP;", "R1 = DM(I4, M5);", "R0 = R0 + R1;"]),
+        ("i4_last", ["R1 = DM(I4, M5);", "NOP;", "I4 = R3;"]),
+        ("mul_use_last", ["NOP;", "R0 = R0 * R4 (SSI);", "R0 = R0 + R1;"]),
+        ("mul_use_mid", ["R0 = R0 * R4 (SSI);", "R0 = R0 + R1;", "NOP;"]),
+        ("mul_use_first", ["R0 = R0 + R1;", "NOP;", "R0 = R0 * R4 (SSI);"]),
+        ("mul_nouse", ["R0 = R0 * R4 (SSI);", "NOP;", "R0 = R0 + R1;"]),
+        ("fused_add_last", ["I4 = R3;", "R0 = R0 * R4 (SSI), R1 = DM(I4, M5);", "R0 = R0 + R1;"]),
+        ("fused_add_r3", ["I4 = R3;", "R0 = R0 * R4 (SSI), R1 = DM(I4, M5);", "R0 = R0 + R1;", "R2 = R2 + R4;"]),
+        ("orig_fused", ["R1 = R4 AND R5;", "R1 = LSHIFT R1 BY R4;", "R1 = R3 + R1;", "I4 = R1;",
+                        "R0 = R0 * R4 (SSI), R1 = DM(I4, M5);", "R0 = R0 + R1;", "R2 = R2 + R4;"]),
+        ("orig_split", ["R1 = R4 AND R5;", "R1 = LSHIFT R1 BY R4;", "R1 = R3 + R1;", "I4 = R1;",
+                        "R0 = R0 * R4 (SSI);", "R1 = DM(I4, M5);", "R0 = R0 + R1;", "R2 = R2 + R4;"]),
+        ("orig_old", ["R1 = R4 AND R5;", "R1 = LSHIFT R1 BY R4;", "R1 = R3 + R1;", "R0 = R0 * R4 (SSI);",
+                      "I4 = R1;", "R1 = DM(I4, M5);", "R0 = R0 + R1;", "R2 = R2 + R4;"]),
+    )
+    for name, ins in bodies:
+        for n in (1, 4):
+            inner = q(f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+            # R5 counts the runs: R2 is the bodies' to change.
+            v(f"lr_{name}_n{n}", B0, "raw", q("R5 = 256; I4 = R3; {L}t:") + " " + inner + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set9():
+    # A stall's place in a 6-instruction loop body, and NOPs before the
+    # loop or after it: 1 and 3 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    MUL, USE, DW, RD = "R0 = R0 * R4 (SSI);", "R0 = R0 + R1;", "I4 = R3;", "R1 = DM(I4, M5);"
+
+    def body(at):
+        ins = ["NOP;"] * 6
+        for k, t in at.items():
+            ins[k] = t
+        return ins
+
+    def lp(name, ins, pre=0, post=0):
+        for n in (1, 3):
+            inner = q(f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+            v(f"ps_{name}_n{n}", B0, "raw", q("R5 = 256; I4 = R3; {L}t: " + "NOP; " * pre) + " " + inner + " " + q("NOP; " * post + "R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    lp("none", body({}))
+    for u in range(1, 6):
+        lp(f"mul_u{u}", body({u - 1: MUL, u: USE}))
+        lp(f"dw_u{u}", body({u - 1: DW, u: RD}))
+    for u in range(2, 6):
+        lp(f"dw1_u{u}", body({u - 2: DW, u: RD}))
+    lp("mul_wrap", body({5: MUL, 0: USE}))
+    lp("dw_wrap", body({5: DW, 0: RD}))
+    for k in (2, 4):
+        lp(f"mul_u2_pre{k}", body({1: MUL, 2: USE}), pre=k)
+        lp(f"mul_u2_post{k}", body({1: MUL, 2: USE}), post=k)
+        lp(f"dw_u2_pre{k}", body({1: DW, 2: RD}), pre=k)
+        lp(f"dw_u2_post{k}", body({1: DW, 2: RD}), post=k)
+
+
+def set10():
+    # Set 9's stalls at every place in loop bodies of 3, 6 and 10
+    # instructions: 2 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    MUL, USE, DW, RD = "R0 = R0 * R4 (SSI);", "R0 = R0 + R1;", "I4 = R3;", "R1 = DM(I4, M5);"
+    for length in (3, 6, 10):
+        for kind, (a, b) in (("dw", (DW, RD)), ("mul", (MUL, USE))):
+            for u in range(1, length):
+                ins = ["NOP;"] * length
+                ins[u - 1], ins[u] = a, b
+                inner = q("LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+                v(f"pl_{kind}_l{length}_u{u}", B0, "raw", q("R5 = 256; I4 = R3; {L}t:") + " " + inner + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+        ins = " ".join(["NOP;"] * (length - 1))
+        v(f"pl_none_l{length}", B0, "raw", q("R5 = 256; I4 = R3; {L}t:") + " " + q("LCNTR = 2, DO {L}e UNTIL LCE; " + ins + " {L}e: NOP;") + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set11():
+    # Set 10 checked: a DAG write with two instructions before its use,
+    # bodies of 12, and a write just before the DO: 2 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    MUL, USE, DW, RD = "R0 = R0 * R4 (SSI);", "R0 = R0 + R1;", "I4 = R3;", "R1 = DM(I4, M5);"
+
+    def lp(name, ins, pre=""):
+        inner = q("LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+        v(f"ck_{name}", B0, "raw", q("R5 = 256; I4 = R3; {L}t: " + pre) + " " + inner + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    def body(length, at):
+        ins = ["NOP;"] * length
+        for k, t in at.items():
+            ins[k] = t
+        return ins
+
+    for u in range(3, 8):
+        lp(f"dw2_l10_u{u}", body(10, {u - 3: DW, u: RD}))
+    for u in range(1, 8):
+        lp(f"dw_l12_u{u}", body(12, {u - 1: DW, u: RD}))
+        lp(f"mul_l12_u{u}", body(12, {u - 1: MUL, u: USE}))
+    for u in range(0, 4):
+        lp(f"dwpre_l10_u{u}", body(10, {u: RD}), pre=DW)
+        lp(f"mulpre_l10_u{u}", body(10, {u: USE}), pre=MUL)
+    lp("none_l12", body(12, {}))
+
+
+def set12():
+    # Short loop bodies, 2 to 5 instructions: each place of a DAG stall
+    # and a product stall, and a product made last and used first; 1 and
+    # 3 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    MUL, USE, DW, RD = "R0 = R0 * R4 (SSI);", "R0 = R0 + R1;", "I4 = R3;", "R1 = DM(I4, M5);"
+
+    def lp(name, ins):
+        for n in (1, 3):
+            inner = q(f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+            v(f"sh_{name}_n{n}", B0, "raw", q("R5 = 256; I4 = R3; {L}t:") + " " + inner + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    for length in (2, 3, 4, 5):
+        lp(f"none_l{length}", ["NOP;"] * length)
+        for u in range(1, length):
+            for kind, (a, b) in (("dw", (DW, RD)), ("mul", (MUL, USE))):
+                ins = ["NOP;"] * length
+                ins[u - 1], ins[u] = a, b
+                lp(f"{kind}_l{length}_u{u}", ins)
+        ins = ["NOP;"] * length
+        ins[0], ins[-1] = USE, MUL
+        lp(f"mulwrap_l{length}", ins)
+
+
+def set13():
+    # Set 10's first-pass waits in the shapes real loops take: a count
+    # from a register, a DAG wait at the first place on a write before the
+    # DO, float results, a jump in the body; 2 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    DW, RD = "I4 = R3;", "R1 = DM(I4, M5);"
+    FMUL, FUSE = "F2 = F0 * F1;", "F2 = F4 - F2;"
+    FSUB, FMUSE = "F2 = F4 - F2;", "F1 = F1 * F2;"
+
+    def lp(name, ins, pre="", count="LCNTR = 2,"):
+        inner = q(pre + f" {count} DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+        v(f"rl_{name}", B0, "raw", q("R5 = 256; I4 = R3; {L}t: R2 = 2;") + " " + inner + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    def body(at, length=8):
+        ins = ["NOP;"] * length
+        for k, t in at.items():
+            ins[k] = t
+        return ins
+
+    for u in range(1, 6):
+        lp(f"regcount_dw_u{u}", body({u - 1: DW, u: RD}), count="LCNTR = R2,")
+        lp(f"pre0_dw_u{u}", body({0: "R1 = PM(I8, M14);", u - 1: DW, u: RD} if u > 1 else {0: "R1 = PM(I8, M14);", 1: "NOP;"}), pre="I8 = R3;")
+        lp(f"fmul_u{u}", body({u - 1: FMUL, u: FUSE}))
+        lp(f"fsub_u{u}", body({u - 1: FSUB, u: FMUSE}))
+        lp(f"jump_dw_u{u}", body({u - 1: DW, u: RD, 6: "IF EQ JUMP {L}s;", 8: "{L}s: NOP;"}, length=10))
+    lp("pre0_only", body({0: "R1 = PM(I8, M14);"}), pre="I8 = R3;")
+
+
+def set14():
+    # Which waits the first-pass charge takes: a store through I4 after
+    # I4 = Rn, an ALU result and a conditional one used next, and two
+    # corpus loops as compiled; 2 passes, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def lp(name, ins, count="LCNTR = 2,"):
+        inner = q(f"{count} DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1])
+        v(f"wk_{name}", B0, "raw", q("R5 = 256; I4 = R3; {L}t: R2 = 2;") + " " + inner + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    def body(at, length=8):
+        ins = ["NOP;"] * length
+        for k, t in at.items():
+            ins[k] = t
+        return ins
+
+    for u in range(1, 6):
+        lp(f"store_u{u}", body({u - 1: "I4 = R3;", u: "DM(I4, M5) = R1;"}))
+        lp(f"alu_u{u}", body({u - 1: "R1 = R1 + R4;", u: "R0 = PASS R1;"}))
+        lp(f"cond_u{u}", body({0: "COMP(R4, R4);", u - 1: "IF EQ R1 = PASS R4;", u: "R0 = PASS R1;"} if u > 1 else
+                              {0: "IF EQ R1 = PASS R4;", 1: "R0 = PASS R1;"}))
+    lp("csmith_store", ["R4 = 0x7a832397;", "R3 = 0x40cc74bf;", "R0 = R1 + R4;", "I4 = R3;",
+                        "DM(0x0, I4) = R4;", "R1 = PASS R0, DM(0x1, I4) = R3;"])
+    lp("csmith_cond", ["R3 = LSHIFT R1 BY R4;", "R0 = R3 XOR R4;", "R1 = R1 AND R4;", "IF NE R3 = PASS R0;",
+                       "R1 = PASS R3;"])
+
+
+def set15():
+    # A first-pass wait in an inner hardware loop entered again on every
+    # pass of an outer one, against the same loop entered from a jump
+    # loop; the corpus store loop as compiled.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def body(at, length=8):
+        ins = ["NOP;"] * length
+        for k, t in at.items():
+            ins[k] = t
+        return ins
+
+    def inner(ins, n=2):
+        return f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(ins[:-1]) + " {L}e: " + ins[-1]
+
+    for u in (1, 4, 5):
+        ins = body({u - 1: "I4 = R3;", u: "R1 = DM(I4, M5);"})
+        v(f"ns_jump_u{u}", B0, "raw", q("R5 = 256; I4 = R3; {L}t: " + inner(ins)) + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+        v(f"ns_nested_u{u}", B0, "raw", q("I4 = R3; LCNTR = 256, DO {L}o UNTIL LCE; " + inner(ins) + " {L}o: NOP;"))
+    for u in (4, 5):
+        ins = body({u - 1: "R1 = R1 + R4;", u: "R0 = R0 * R1 (SSI);", u + 1: "R0 = R0 + R1;"})
+        v(f"ns_mul_jump_u{u}", B0, "raw", q("R5 = 256; {L}t: " + inner(ins)) + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+        v(f"ns_mul_nested_u{u}", B0, "raw", q("LCNTR = 256, DO {L}o UNTIL LCE; " + inner(ins) + " {L}o: NOP;"))
+    store = ["R4 = 0x7a832397;", "R2 = 0x40cc74bf;", "R0 = PASS R1;", "I4 = R1;", "DM(0x0, I4) = R4;",
+             "R1 = PASS R0, DM(0x1, I4) = R2;"]
+    v("ns_store_jump", B0, "raw", q("R5 = 256; {L}t: R1 = R3; " + inner(store)) + " " + q("R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -242,13 +497,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[16];", "static int bufl2[1024];", "",
@@ -273,7 +528,7 @@ for name, sec, style, body in V:
                 "I8 = DM(4, I5); I9 = DM(5, I5); I10 = DM(6, I5); L0 = 0; I0 = R8; I1 = R9; I2 = R10; I3 = R11; I4 = R12; I5 = R13; M0 = R15;"
                 : "=r"(t0), "=r"(t1)
                 : "r"(p)
-                : "r0", "r1", "r2", "r3", "r4", "r8", "r9", "r10", "r11", "r12", "r13", "r15", "memory");''',
+                : "r0", "r1", "r2", "r3", "r4", "r5", "r8", "r9", "r10", "r11", "r12", "r13", "r15", "memory");''',
             "   return t1 - t0;", "}", ""]
 out += ["int test_main(void)", "{", "   int buf0[16];",
         "   for (int k = 0; k < 16; k++) { buf0[k] = k; buf1[k] = k; buf2[k] = k; }",

@@ -51,7 +51,10 @@ pub struct Program {
 impl Program {
     /// The symbol at or below `addr`, with the distance past it.
     pub fn locate(&self, addr: u32) -> String {
-        match self.names.range(..=addr).next_back() {
+        // A name from L1 for code in L2, or the other way, is no name for
+        // it: a static function has none in the symbol table.
+        let l2 = |a: u32| (0x00b8_0000..0x00c0_0000).contains(&a);
+        match self.names.range(..=addr).next_back().filter(|(a, _)| l2(**a) == l2(addr)) {
             Some((a, n)) if addr == *a => n.clone(),
             Some((a, n)) => format!("{n}+0x{:x}", addr - a),
             None => format!("0x{addr:x}"),
@@ -173,4 +176,21 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
         }
     }
     Ok(prog)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Code in L2 past the last name there is not named after a function in
+    /// L1, nor L1 code after one in L2.
+    #[test]
+    fn a_name_stays_in_its_memory() {
+        let mut p = Program::default();
+        p.names.insert(0x0012_0000, "__lib_fdiv".to_owned());
+        assert_eq!(p.locate(0x0012_0004), "__lib_fdiv+0x4");
+        assert_eq!(p.locate(0x00b8_0000), "0xb80000");
+        p.names.insert(0x00b8_0000, "test_main".to_owned());
+        assert_eq!(p.locate(0x00b8_0010), "test_main+0x10");
+    }
 }

@@ -10,145 +10,44 @@ Each entry records the attribution so it does not have to be re-derived.
 `xtest/ir_bisect.sh` to an IR pass; both drive the board a case at a
 time and take the board lock.
 
-## cctest_int_to_float_rounding.c -- int-to-float rounds toward zero
+## selsim: a compute's wait in a short loop costs one cycle more a run
 
-`(float)2147483647` needs rounding: the value takes 31 significant bits
-and a `float` carries 24.  Both hosts answer `0x4F000000`
-(2147483648.0f, round to nearest); the board answers `0x4EFFFFFF`
-(2147483520.0f, round toward zero).  C99 5.2.4.2.2p6 says the conversion
-uses the current rounding mode, and `FLT_ROUNDS` is 1 (nearest) unless
-something sets otherwise.
+On the board a wait early in a hardware loop's first pass costs more than
+the wait itself; selsim charges that (first_pass_extra, from
+xtest/simcal_mb.py sets 8 to 12, measured 2026-10-05).  What it does not
+charge yet: a wait for a compute's result (a product used by the next
+instruction) costs one cycle more a run on the board than the rule gives
+when the loop body is 4 instructions or fewer, or when it follows a DAG
+wait in the same first pass.  Examples, all one cycle a run whatever the
+passes: `R0 = R0 * R4 (SSI); R0 = R0 + R1; NOP` as a body (set 12
+sh_mul_l3_u1), a product made last and used first in bodies of 3 and 4
+(sh_mulwrap_l3, _l4, not _l2 or _l5), and `I4 = R3; R0 = R0 * R4 (SSI),
+R1 = DM(I4, M5); R0 = R0 + R1` (set 7 dw_fused).  Which pipeline event
+it is, and so the rule, is not established.
 
-The conversion is a single `F3 = FLOAT R1`, so this is the machine's
-rounding for fixed-to-float, not a lowering choice.  `libsel`'s
-`startup.s` sets MODE1 to `CBUFEN | RND32 | NESTM` and never touches the
-TRUNC bit, which reset leaves clear -- so *why* the result truncates is
-not established.  Whether TRUNC governs `FLOAT` on this part, and what
-the reference toolchain's runtime leaves in MODE1, both need checking
-against the PRM before anything is changed.
+## selsim: over-charges that the first-pass charge uncovered
 
-Settled on hardware 2026-09-11: it is the part, not the toolchain.
+The first-pass charge is right on every loop of xtest/simcal_mb.py sets
+7 to 15, the corpus loops it fires on among them, yet it moved 56 corpus
+cases past their @sim_err (2026-10-06): they were already charged too
+much elsewhere, and the two had cancelled.  cctest_csmith_8fbc59c1 is
+charged about 7800 cycles too many with it, 3800 without.  Those budgets
+were widened by 5 points once, at the user's word, never to be again.
+Where the excess goes is not established.  One lead the other way: set 14
+wk_csmith_cond, a conditional `IF NE R3 = PASS R0` with its result used
+next, runs 3 cycles a run slower on the board than charged.
 
- * MODE1 already rounds to nearest at run time. `2^24 + 3` added as two
-   floats comes back 0x4B800002 (nearest-even) and not 0x4B800001
-   (truncation), so TRUNCATE is clear where it matters.
- * `Fn = RND Fx` after the conversion changes nothing. The instruction
-   assembles (PRM opcode 10100101), links and runs, and the answer stays
-   0x4EFFFFFF, so the value FLOAT delivers is already truncated rather
-   than a 40-bit one waiting to be rounded.
- * The reference compiler emits the same single `f0 = float r2` and its
-   image returns 0x4EFFFFFF too. Both toolchains agree with each other
-   and disagree with the hosts.
+## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 
-Getting the C answer would mean rounding in software on every conversion
-whose magnitude needs more than 24 mantissa bits, which costs a test and
-a branch on a path that is exact for every smaller value.
-
-It is also why bit-exact float comparison against a host compiler
-is a sound oracle only for values of 24 or fewer significant bits -- a
-generated float-conversion corpus disagreed on 184 of 250 cases for this
-reason alone.
-
-selcc never folds an int-to-float conversion: `(float)2147483647` emits
-`R1 = 0x7FFFFFFF; F3 = FLOAT R1` and lets the part do it, which is why
-the answer is the same whether the operand is a literal or a variable.
-cc21k does fold it, to the round-to-nearest value, so its own constant
-and its own run-time answer disagree -- measured on hardware 2026-09-15,
-for `(float)2147483647` and `(float)123456789` among others, where
-selcc's two agree.
-
-Anyone tempted to fold it here for the instruction it saves -- 401 of
-the corpus's 3077 `FLOAT` instructions have an immediate source -- has
-to round toward zero, not to nearest, or selcc acquires the same split.
-`xtest/new_float.py`'s lane is what catches it: build the same
-conversion with both toolchains and compare on the board.
-
-## cctest_div_fold_vs_runtime.c -- a folded quotient is not the computed one
-
-`1.0f / 3.0f` written with literals and the same division computed from
-two variables can differ in the last bit.  The constant folder divides
-in `f32` and gets the correctly rounded quotient; the part has no divide
-instruction, so at run time selcc emits RECIPS plus two Newton-Raphson
-refinements and a Markstein correction, which is faithfully but not
-correctly rounded.
-
-Measured on hardware 2026-09-15.  Over a matrix of 528 constant pairs,
-58 disagree between the two, 27 of them with both operands normal; over
-729 pairs of normal operands the computed quotient is never more than 1
-ulp from the folded one, and sometimes exactly 1 ulp away.
-
-The lowering's own comment used to claim the Markstein step yields a
-correctly rounded quotient.  It does not, and cannot as written: the
-residual `a - b*q0` is formed with a rounding of its own, because the
-part has no single-precision fused multiply-add.  Forming it exactly
-needs a Dekker split, about eight more instructions on every divide.
-
-Folding is the more accurate of the two, so making them agree by
-answering the part's value for a constant division would make the
-compiler worse, and only constant-over-constant folds at all -- `x /
-3.0f` with `x` a variable already goes to the hardware sequence.  The
-note is here so the next person to find a last-bit difference between a
-literal and a variable knows which half is which.
-
-cc21k has the same split and a wider one: for `1.0f/3.0f` and
-`0.1f/7.0f` its folded and computed answers both differ, where selcc's
-agree.  cctest_divide_by_zero.c below is the same sequence's behaviour
-at zero.
-
-## cctest_divide_by_zero.c -- x/0.0f answers a NaN, not an infinity
-
-`1.0f / 0.0f` comes back 0xFFFFFFFF, and so do `-1.0f / 0.0f` and
-`0.0f / 0.0f`; C99 Annex F and IEEE 754 want +inf, -inf and a NaN.
-Overflow is unaffected -- `1e38f * 1e38f` is 0x7F800000 -- so it is the
-divide alone.
-
-Measured on hardware 2026-09-15, and it is not selcc's: an image built
-by cc21k from the same source returns 0xFFFFFFFF for all three.  SHARC+
-has no divide instruction; both toolchains expand one into `RECIPS`
-plus Newton-Raphson refinement, and with a zero divisor the refinement
-`r = r * (2 - d * r)` multiplies the seed's infinity by zero and lands
-on a NaN.  The classification macros are right about what they are
-handed -- `isinf` says no and `fpclassify` says FP_NAN for the value
-that arrives.
-
-Getting the C answer would mean testing the divisor on every division,
-which is a compare and a branch inside a ten-instruction sequence, and
-it would put selcc's answer at odds with the reference toolchain's.
-Recorded rather than changed.
-
-## selsim: a multifunction access right after `I4 = Rn` costs a loop more
-
-selsim times these two inner loops alike, and so does the board per pass;
-the board charges the first 5 core cycles more for each time the loop
-runs, and selsim nothing:
-
-    I4=R1;                                I4=R1;
-    R0 = R0 * R8 (SSI) , R1=DM (I4,M5);   NOP;
-                                          R0 = R0 * R8 (SSI) , R1=DM (I4,M5);
-
-Measured on hardware 2026-10-05 with cctest_perf_self_compare.c's second
-loop run as 256 loops of 16 passes, in timer ticks: the fused form 6797,
-with the NOP 6637, the 2026-09-29 order `R0 = R0 * R8 (SSI); I4=R1;
-R1=DM (I4,M5)` 6637; selsim 0xce6e core cycles for all three.  The
-multiply alone between, `I4=R1; R0 = R0 * R8 (SSI); R1=DM (I4,M5)`, runs
-6125 and selsim 0xbe6e, which agree.  As one loop of 4096 passes the
-fused form is at most one tick (8 core cycles) slower, so the cost comes
-once per loop and not per pass.  Whether it falls on the loop's entry or
-its exit, and which other instructions after a DAG register transfer
-pay it, is not established.
-
-selcc no longer emits the fused form there: `pack` counts what a merge
-takes out from between `I4 = Rn` and the access as cycles the access
-waits.
-
-## selsim: no instruction cache, so code run from L2 is timed by layout
-
-cctest_csmith_793f6e63.c runs test_main from L2 (`l2_auto_code`, 184 KB).
-selsim's cycles are 37 % below the board's, and the board's count moves
-with where the code lands: the same assembly with 1, 2 and 4 NOPs added at
-the top of test_main ran 875207, 872708 and 876137 timer ticks on
-2026-10-05.  The compiler's own differences there, 873865 to 876127
-ticks between builds of the same day, are inside that range, and selsim
-has the board's slowest of those builds as its fastest.  The
-cache's geometry and how selcc could place L2 code for it are not
-established.
+selsim charges each instruction fetched from L2 by its length (the L1
+instruction cache is off; L2_FETCH_16THS and L2_REFILL, fitted to
+xtest/simcal_mb.py sets 1 to 3).  That brought cctest_csmith_793f6e63
+from 37 % to under 1 % and cctest_fnptr_from_l2 from 49 % to 12 %.  What
+is left goes with how the lengths alternate: 16-bit NOPs and 48-bit
+instructions in pairs run 12 % faster on the board than charged when the
+48-bit ones start an 8-byte word (set 2 cl2_j_nop_imm48), 9 % slower when
+they start 6 bytes in (set 3 cl2_j_imm48_nop).  An extra charge for a
+48-bit instruction that crosses an 8-byte boundary fits the data worse,
+so the rule is not established.  On the board the same assembly shifted
+by 1, 2 or 4 NOPs ran cctest_csmith_793f6e63 in 875207, 872708 and 876137
+ticks, 0.4 % apart.
