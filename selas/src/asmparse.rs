@@ -2329,7 +2329,22 @@ fn has_mem_prefix(s: &str) -> bool {
 
 /// Build a UregDagMove from two memory operands (I-reg and M-reg, either order).
 /// Returns None if neither operand pair is I+M or M+I.
+/// The 3-bit field of a DAG register named in a DM or PM access: DM takes
+/// I0-I7 and M0-M7 (DAG1), PM I8-I15 and M8-M15 (DAG2) (Programming
+/// Reference, Ia/Mb and Ic/Md).
+fn dag_field(pm: bool, kind: char, n: u8, line: u32) -> Result<u8> {
+    if (n >= 8) != pm {
+        let (space, regs) = if pm { ("PM", "8-15") } else { ("DM", "0-7") };
+        return Err(Error::Parse {
+            line,
+            msg: format!("{space} takes {kind}{regs}, not {kind}{n}"),
+        });
+    }
+    Ok(n & 7)
+}
+
 fn try_build_dag_move(
+    pm: bool,
     op1: &str,
     op2: &str,
     ureg_name: &str,
@@ -2355,15 +2370,10 @@ fn try_build_dag_move(
     let i_reg_full = parse_reg_index(i_str, 'I', line)?;
     let m_reg_full = parse_reg_index(m_str, 'M', line)?;
     let ureg = parse_ureg_or_dreg(ureg_name, line)?;
-    let dag_pm = i_reg_full >= 8;
-    let i_reg = if dag_pm { i_reg_full - 8 } else { i_reg_full };
-    let m_reg = if dag_pm {
-        m_reg_full.wrapping_sub(8)
-    } else {
-        m_reg_full
-    };
+    let i_reg = dag_field(pm, 'I', i_reg_full, line)?;
+    let m_reg = dag_field(pm, 'M', m_reg_full, line)?;
     Ok(Some(Instruction::UregDagMove {
-        pm: dag_pm,
+        pm,
         write,
         ureg,
         i_reg,
@@ -2398,8 +2408,8 @@ fn parse_mem_store(
             };
             let i_raw = parse_reg_index(i_str, 'I', line)?;
             let m_raw = parse_reg_index(m_str, 'M', line)?;
-            let i_reg = if pm { i_raw.wrapping_sub(8) } else { i_raw };
-            let m_reg = if pm { m_raw.wrapping_sub(8) } else { m_raw };
+            let i_reg = dag_field(pm, 'I', i_raw, line)?;
+            let m_reg = dag_field(pm, 'M', m_raw, line)?;
             let (value, sym) = if let Some(v) = parse_signed_number(rhs) {
                 (v as u32, None)
             } else if let Some((label, adj)) = split_label_addend(rhs) {
@@ -2419,7 +2429,7 @@ fn parse_mem_store(
         }
     }
 
-    if let Some(dag_move) = try_build_dag_move(op1, op2, rhs, true, None, is_lw, line)? {
+    if let Some(dag_move) = try_build_dag_move(pm, op1, op2, rhs, true, None, is_lw, line)? {
         return Ok((dag_move, None));
     }
 
@@ -2427,7 +2437,7 @@ fn parse_mem_store(
     if post {
         return type4_access(MemAccess { pm, write: true, i_reg, post_modify: true }, rhs, offset, None, line).map(|i| (i, None));
     }
-    let i_field = if pm { i_reg.wrapping_sub(8) } else { i_reg };
+    let i_field = dag_field(pm, 'I', i_reg, line)?;
     if let Ok(dreg) = parse_dreg(rhs, line) {
         return Ok((
             Instruction::UregMemAccess {
@@ -2469,7 +2479,7 @@ fn parse_mem_load(
     is_lw: bool,
     line: u32,
 ) -> Result<Instruction> {
-    if let Some(dag_move) = try_build_dag_move(op1, op2, dest, false, None, is_lw, line)? {
+    if let Some(dag_move) = try_build_dag_move(pm, op1, op2, dest, false, None, is_lw, line)? {
         return Ok(dag_move);
     }
 
@@ -2480,7 +2490,7 @@ fn parse_mem_load(
     if post {
         return type4_access(MemAccess { pm, write: false, i_reg, post_modify: true }, dest, offset, None, line);
     }
-    let i_field = if pm { i_reg.wrapping_sub(8) } else { i_reg };
+    let i_field = dag_field(pm, 'I', i_reg, line)?;
     if let Ok(dreg) = parse_dreg(dest, line) {
         let ureg = dreg; // R0-R15 have ureg codes 0x00-0x0F
         return Ok(Instruction::UregMemAccess {
@@ -2537,7 +2547,7 @@ fn type4_access(
     Ok(Instruction::ComputeLoadStore {
         compute,
         access: MemAccess {
-            i_reg: if pm { i_reg.wrapping_sub(8) } else { i_reg },
+            i_reg: dag_field(pm, 'I', i_reg, line)?,
             ..access
         },
         dreg,
@@ -2732,7 +2742,7 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
             });
         }
         if let Some(dag) =
-            try_build_dag_move(parts[0], parts[1], mem_rhs, true, Some(compute), is_lw, line)?
+            try_build_dag_move(pm, parts[0], parts[1], mem_rhs, true, Some(compute), is_lw, line)?
         {
             return Ok(Some(dag));
         }
@@ -2765,7 +2775,7 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
             });
         }
         if let Some(dag) =
-            try_build_dag_move(parts[0], parts[1], mem_lhs, false, Some(compute), is_lw, line)?
+            try_build_dag_move(pm, parts[0], parts[1], mem_lhs, false, Some(compute), is_lw, line)?
         {
             return Ok(Some(dag));
         }
@@ -2914,17 +2924,8 @@ fn parse_dag_access(text: &str, expect_pm: bool, line: u32) -> Result<DagAccess>
     let m_full = parse_reg_index(m_str, 'M', line)?;
     let dreg = parse_dreg(dreg_name, line)?;
 
-    // For DM (DAG1): I0-I7, M0-M7; for PM (DAG2): I8-I15, M8-M15
-    let i_reg = if expect_pm {
-        i_full.wrapping_sub(8)
-    } else {
-        i_full
-    };
-    let m_reg = if expect_pm {
-        m_full.wrapping_sub(8)
-    } else {
-        m_full
-    };
+    let i_reg = dag_field(expect_pm, 'I', i_full, line)?;
+    let m_reg = dag_field(expect_pm, 'M', m_full, line)?;
 
     Ok(DagAccess {
         write,
@@ -6496,6 +6497,32 @@ mod tests {
         }
         for text in ["I9 = MODIFY(I3, M3)", "MODIFY(I3, M11)", "I2 = MODIFY(I3, M3) (LW)"] {
             assert!(parse_instruction(text).is_err(), "`{text}` is not an instruction");
+        }
+    }
+
+    /// DM addresses through DAG1 (I0-I7, M0-M7) and PM through DAG2 (I8-I15,
+    /// M8-M15) (Programming Reference, Ia/Mb and Ic/Md): a register of the
+    /// other DAG is an error, never the other bus's encoding.
+    #[test]
+    fn a_dag_register_belongs_to_its_bus() {
+        for text in [
+            "DM(I8, M14) = R4",
+            "R4 = DM(I8, M14)",
+            "PM(I4, M5) = R4",
+            "R4 = PM(I4, M5)",
+            "DM(I4, M14) = R4",
+            "PM(I8, M5) = R4",
+            "DM(I8, 3) = R4",
+            "R4 = PM(3, I4)",
+            "DM(I8, M14) = 5",
+            "R0 = R0 + R1, DM(I8, M14) = R4",
+            "R0 = R0 + R1, R4 = PM(I4, M5)",
+            "R0 = R0 + R1, DM(I8, M5) = R4, R1 = PM(I12, M13)",
+        ] {
+            assert!(parse_instruction(text).is_err(), "`{text}` was accepted");
+        }
+        for text in ["DM(I4, M5) = R4", "PM(I8, M14) = R4", "R4 = DM(1, I4)", "R4 = PM(1, I12)", "R4 = PM(I15, M8)"] {
+            assert!(parse_instruction(text).is_ok(), "`{text}` was refused");
         }
     }
 
