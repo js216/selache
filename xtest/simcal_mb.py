@@ -36,10 +36,11 @@ store to the code's block last; set 25 short loops with a product,
 shifted; set 26 a store last in loops of 1 to 5; set 27 loops of one
 instruction entered once or in a row; set 28 the instruction-conflict
 cache; set 29 which fetch a PM access puts off; set 30 the cache near a
-branch, pass by pass; set 31 code in L2 against where it falls.
+branch, pass by pass; set 31 code in L2 against where it falls; set 32
+RFRAME's DAG timing.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32 <case.c>
 """
 
 import sys
@@ -969,6 +970,25 @@ def set31():
                                                  " R2 = R2 - 1; IF NE JUMP {L}t;"))
 
 
+def set32():
+    # RFRAME's DAG timing: a frame made by hand (the old I6 stored at I7,
+    # I6 = I7), then RFRAME and an I7 MODIFY d instructions apart, either
+    # way round, or an I6 read after it; 256 runs of a jump loop.
+    def q(text):
+        return '"' + text + ' "'
+
+    make = "DM(0x0, I7) = I6; I6 = I7; NOP; NOP; NOP; NOP; NOP; NOP;"
+    for d in range(5):
+        gap = " NOP;" * d
+        v(f"rf_mod_after_d{d}", B0, "raw", q("R5 = 256; {L}t: " + make + " RFRAME;" + gap + " I7 = MODIFY(I7, 0)(NW);" +
+                                              " NOP; NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+        v(f"rf_mod_before_d{d}", B0, "raw", q("R5 = 256; {L}t: " + make + " I7 = MODIFY(I7, 0)(NW);" + gap + " RFRAME;" +
+                                               " NOP; NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+        v(f"rf_i6_after_d{d}", B0, "raw", q("R5 = 256; {L}t: " + make + " RFRAME;" + gap + " R1 = DM(M5, I6);" +
+                                             " NOP; NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+    v("rf_plain", B0, "raw", q("R5 = 256; {L}t: " + make + " RFRAME; NOP; NOP; NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -977,8 +997,16 @@ def write_set5(path):
            "static int arr1[64];", '#pragma section("seg_l2_bss")', "static int arrl2[256];", "static char carr1[64];",
            '#pragma section("seg_l2_bss")', "static char carrl2[256];",
            "volatile int sink;", ""]
-    for sec, tag in ((B0, "b0"), (B1, "b1")):
+    # seg_swco is where libsel's division routines go: L1 block 2.
+    B2 = "seg_swco"
+    for sec, tag in ((B0, "b0"), (B1, "b1"), (B2, "b2")):
         out += [f'#pragma section("{sec}")', f"int leaf_{tag}(int x)", "{", '   asm volatile("NOP;");', "   return x + 1;", "}", ""]
+    out += [f'#pragma section("{B2}")', "int mid_b2(int x)", "{", "   return leaf_b2(x) + 1;", "}", ""]
+    # The same with tails of 0 to 4 NOPs after the inner call, so the
+    # frame is used 0 to 4 instructions later after its RFRAME.
+    for k in range(5):
+        out += [f'#pragma section("{B2}")', f"int mid{k}_b2(int x)", "{", "   int r = leaf_b2(x);",
+                f'   asm volatile("{"NOP; " * k}");' if k else "", "   return r;", "}", ""]
     V = []
     def v(name, sec, body):
         V.append(name)
@@ -998,6 +1026,12 @@ def write_set5(path):
         v(f"{tag}_cst_l2", sec, "for (int i = 0; i < 256; i++) carrl2[i] = (char)i;")
         v(f"{tag}_ifelse", sec, "for (int i = 0; i < 256; i++) { if (i & 1) acc += i; else acc -= 3 * i; asm volatile(\"NOP;\"); }")
         v(f"{tag}_while", sec, "int i = 1000; while (i > 3) { i -= (i & 7) + 1; acc++; asm volatile(\"NOP;\"); }")
+        v(f"{tag}_call_b2", sec, "for (int i = 0; i < 256; i++) acc += leaf_b2(i);")
+        v(f"{tag}_nest_b2", sec, "for (int i = 0; i < 256; i++) acc += mid_b2(i);")
+        for k in range(5):
+            v(f"{tag}_nest{k}_b2", sec, f"for (int i = 0; i < 256; i++) acc += mid{k}_b2(i);")
+        v(f"{tag}_udiv64", sec, "for (int i = 0; i < 256; i++) acc += (int)((1000000000000ULL + (unsigned long long)i) / (unsigned long long)(i + 7));")
+        v(f"{tag}_mod32", sec, "for (int i = 0; i < 256; i++) acc += (i * 7919) % (i + 3);")
     out += ["int test_main(void)", "{"]
     for name in V:
         out.append(f'   printf("mb {name} %u\\r\\n", {name}());')
@@ -1005,13 +1039,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

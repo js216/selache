@@ -995,9 +995,12 @@ impl<'p> Machine<'p> {
         }
     }
 
-    /// Programming Reference table 4-40: I6 written by CJUMP, or I6 and
-    /// I7 by RFRAME, stall a use in the next instruction six cycles.
+    /// Programming Reference table 4-40: I6 written by CJUMP stalls a use
+    /// in the next instruction six cycles, and a read of I6 or I7 after
+    /// CJUMP or RFRAME as much.
     const DAG_FRAME_STALL: u64 = 6;
+    /// RFRAME's I6 to an address formed from it (see Rframe).
+    const RFRAME_I6_STALL: u64 = 3;
 
     /// A read of I6 or I7 as a register waits out CJUMP and RFRAME
     /// (table 4-40).
@@ -2369,10 +2372,20 @@ impl<'p> Machine<'p> {
             Nop | Sync => {}
             Idle | EmuIdle => return Ok(true),
             Rframe => {
+                // Table 4-40 stalls a use of I6 and a read of I6 or I7, not
+                // an address formed from I7: on the board the pops through
+                // I7 after a return's RFRAME wait for nothing (set 5,
+                // c0_nest_b2, c0_udiv64).
+                // An address formed from the I6 it restores waits less than
+                // table 4-40's six: on the board a use four instructions on
+                // waits nothing (set 5, c0_nest0_b2 to _nest4_b2, each NOP
+                // of the tail a cycle).  Three is the most the data allows;
+                // a use nearer than four, which selcc never emits, is not
+                // measured.
                 self.dag_wait(6);
-                self.dag_written(6, Self::DAG_FRAME_STALL);
-                self.dag_written(7, Self::DAG_FRAME_STALL);
-                self.frame_ready = [self.dag_ready[6], self.dag_ready[7]];
+                self.dag_written(6, Self::RFRAME_I6_STALL);
+                let read = self.cycles + 1 + Self::DAG_FRAME_STALL;
+                self.frame_ready = [read, read];
                 self.i[7] = self.i[6];
                 let saved = self.read32(self.i[6])?;
                 self.i[6] = saved;
@@ -3264,6 +3277,24 @@ mod tests {
             cycles(&v)
         };
         assert_eq!(with(&["RFRAME", "R2 = I6"]), with(&["RFRAME", "R2 = I5"]) + 6);
+    }
+
+    /// After RFRAME an address from I7 waits for nothing, one from I6 a
+    /// use four instructions on neither (xtest/simcal_mb.py set 5,
+    /// c0_udiv64, c0_nest0_b2).
+    #[test]
+    fn rframe_holds_up_little_but_a_read() {
+        let setup = ["I6 = 0x2C0000", "I4 = 0x2C0000", "R0 = 0x2C0010", "DM(I6, M5) = R0", "M5 = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+        let with = |tail: &[&str]| {
+            let mut v: Vec<&str> = setup.to_vec();
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        assert_eq!(with(&["RFRAME", "R2 = DM(0x1, I7)"]), with(&["RFRAME", "R2 = DM(0x1, I4)"]));
+        assert_eq!(
+            with(&["RFRAME", "NOP", "NOP", "NOP", "R2 = DM(M5, I6)"]),
+            with(&["RFRAME", "NOP", "NOP", "NOP", "R2 = DM(M5, I4)"])
+        );
     }
 
     #[test]

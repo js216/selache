@@ -11,6 +11,15 @@ mb c0_cld_l2 1100
 mb c0_cst_l2 1531
 mb c0_ifelse 1083
 mb c0_while 326
+mb c0_call_b2 1387
+mb c0_nest_b2 2219
+mb c0_nest0_b2 2155
+mb c0_nest1_b2 2187
+mb c0_nest2_b2 2219
+mb c0_nest3_b2 2251
+mb c0_nest4_b2 2283
+mb c0_udiv64 16434
+mb c0_mod32 4149
 mb c1_loop 619
 mb c1_call_b0 1419
 mb c1_call_b1 1355
@@ -24,4 +33,13 @@ mb c1_cld_l2 1100
 mb c1_cst_l2 1531
 mb c1_ifelse 1083
 mb c1_while 326
-got 55 ticks 41b3ea
+mb c1_call_b2 1355
+mb c1_nest_b2 2187
+mb c1_nest0_b2 2123
+mb c1_nest1_b2 2155
+mb c1_nest2_b2 2187
+mb c1_nest3_b2 2219
+mb c1_nest4_b2 2251
+mb c1_udiv64 16402
+mb c1_mod32 4117
+got 55 ticks 758768
