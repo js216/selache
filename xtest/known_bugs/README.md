@@ -10,6 +10,44 @@ Each entry records the attribution so it does not have to be re-derived.
 `xtest/ir_bisect.sh` to an IR pass; both drive the board a case at a
 time and take the board lock.
 
+## selcc: a long long bit-field across a word boundary
+
+`struct s { unsigned long long a:8, b:32; }` puts b at bits 8 to 39, over
+two words.  Its store writes only the first word's 24 bits and its load
+reads only them: `x.b = 0xcdef1234; x.b == 0xcdef1234` is false
+(gcc execute 930126-1, which also passes the struct by value; that part
+is right).  A file-scope initializer of such a field is refused
+(991118-1).  A bit-field of type long long is implementation-defined
+(C99 6.7.2.1p4); selcc accepts it and gets one that crosses a word wrong.
+Not established: whether to implement the two-word access in
+`emit_bitfield_load`/`emit_bitfield_store`, or refuse the declaration as
+the initializer path does.
+
+## selcc: an enum bit-field reads back signed
+
+`enum e { A = 235 }; struct s { enum e code : 8; } v; v.code = A;`
+reads v.code as -21; gcc and clang read 235 (gcc execute 20000914-1
+aborts on it).  selcc gives every enum type int, so an enum bit-field is
+a signed int bit-field.  Both choices are implementation-defined (C99
+6.7.2.2p4, 6.7.2.1p4); gcc makes the field unsigned when no enumerator
+is negative.  Following it needs each enum tag's enumerators where the
+bit-field is read (`member_bitfield_info` sees only `Type::Enum { name }`,
+and an anonymous enum has no name).  Not decided: whether selcc should
+follow gcc here.
+
+## selcc: `aligned` on a struct member or a local is not applied
+
+`struct S { int x __attribute__((aligned(8))); }` lays x out at its own
+alignment: sizeof is 4, gcc's is 8.  `struct S v __attribute__((aligned));`
+in a function gets an ordinary word-aligned frame slot.  `aligned` on a
+type (a struct specifier, a typedef) and `vector_size` anywhere are
+refused, and on a file-scope object it is implemented.  A member's and a
+local's are still taken and dropped: cases/core/
+cctest_probe_attribute_struct_member.c and gcc execute pr22141-2, whose
+answers do not depend on the placement, expect them to build.  Applying
+them needs a member alignment in the struct layout (types.rs) and an
+aligned frame slot; refusing them needs those cases changed.
+
 ## selsim: a loop of one L2 load at four passes, between runs
 
 A loop holding an L2 load now ends as on the board at every EMUCLK
