@@ -8806,6 +8806,14 @@ mod tests {
         emit_module(&unit, 8).unwrap()
     }
 
+    /// `struct s { ... } *p;` defines the tag for the rest of the unit, so a
+    /// later `struct s *q` reaches its members.
+    #[test]
+    fn a_tag_defined_with_a_declarator_reaches_later_pointers() {
+        compile("struct s { struct s *n; } *p;\n\
+                 int f(void) { struct s *q = p; q = q->n; return q != 0; }\n");
+    }
+
     /// A static function placed in L1 and called once from a function in
     /// L2 stays a call: copied into its caller it would run from L2.  One
     /// placed nowhere still goes in.

@@ -851,6 +851,7 @@ impl<'a> Parser<'a> {
             if self.current == Token::Typedef {
                 self.advance()?;
                 let ty = self.parse_type()?;
+                record_tag(&ty, &mut struct_defs, &mut struct_packs);
                 let ty = self.parse_pointer_type(ty);
                 // Check for function pointer typedef: typedef int (*name)(params)
                 if self.current == Token::LParen && self.is_fnptr_declarator() {
@@ -936,6 +937,7 @@ impl<'a> Parser<'a> {
                 self.advance()?;
             }
             let ty = self.parse_type()?;
+            record_tag(&ty, &mut struct_defs, &mut struct_packs);
             let is_weak = self.pending_weak_attr;
             self.pending_weak_attr = false;
             // A declaration's qualifiers belong to the type the
@@ -968,26 +970,6 @@ impl<'a> Parser<'a> {
                 )
             {
                 self.advance()?;
-                // Record struct/union definition in struct_defs.
-                // Skip forward declarations (empty fields).
-                match &ty {
-                    Type::Struct {
-                        name: Some(n),
-                        fields,
-                        packed,
-                    }
-                    | Type::Union {
-                        name: Some(n),
-                        fields,
-                        packed,
-                    } if !fields.is_empty() => {
-                        struct_defs.push((n.clone(), fields.clone()));
-                        if *packed != 0 {
-                            struct_packs.push((n.clone(), *packed));
-                        }
-                    }
-                    _ => {}
-                }
                 continue;
             }
 
@@ -3683,6 +3665,23 @@ pub fn parse(src: &str) -> Result<TranslationUnit, Error> {
     parser.parse_translation_unit()
 }
 
+/// A tag defined in a file-scope declaration is in scope for the rest of the
+/// unit, whatever declarator follows its body.
+fn record_tag(
+    ty: &Type,
+    struct_defs: &mut Vec<(String, Vec<(String, Type)>)>,
+    struct_packs: &mut Vec<(String, u8)>,
+) {
+    if let Type::Struct { name: Some(n), fields, packed } | Type::Union { name: Some(n), fields, packed } = ty {
+        if !fields.is_empty() && !struct_defs.iter().any(|(d, _)| d == n) {
+            struct_defs.push((n.clone(), fields.clone()));
+            if *packed != 0 {
+                struct_packs.push((n.clone(), *packed));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4771,6 +4770,19 @@ mod tests {
         assert_eq!(unit.struct_defs.len(), 1);
         assert_eq!(unit.struct_defs[0].0, "point");
         assert_eq!(unit.struct_defs[0].1.len(), 2);
+    }
+
+    #[test]
+    fn a_tag_defined_with_a_declarator_is_collected() {
+        for src in [
+            "struct s { struct s *n; } *p, q; int f(void) { return 0; }",
+            "typedef struct s { struct s *n; } T; T t; int f(void) { return 0; }",
+        ] {
+            let unit = parse(src).unwrap();
+            assert_eq!(unit.struct_defs.len(), 1, "{src}");
+            assert_eq!(unit.struct_defs[0].0, "s");
+            assert_eq!(unit.struct_defs[0].1.len(), 1);
+        }
     }
 
     #[test]
