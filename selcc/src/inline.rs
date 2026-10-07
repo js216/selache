@@ -253,6 +253,13 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
                 dst_addr: to,
                 num_words,
             } => {
+                // A one-word struct comes back the way a scalar does, so
+                // its caller makes a plain call (pr41919).
+                if let (Some(d), None, 1) = (dst, to, *num_words) {
+                    out.push(IrOp::Load(d, v(*src_addr), 0));
+                    jump(out);
+                    continue;
+                }
                 let to = match to {
                     Some(p) => v(*p),
                     None => dst_addr.expect("a struct return reached by a plain call"),
@@ -634,6 +641,22 @@ mod tests {
                 IrOp::Label(10),
             ]
         );
+    }
+
+    /// A one-word struct return reached by a plain call loads the word
+    /// into the call's destination (pr41919).
+    #[test]
+    fn a_one_word_struct_return_is_a_scalar() {
+        let callee = lowered(
+            vec![IrOp::FrameAddr(1, 0), IrOp::RetStruct { src_addr: 1, dst_addr: None, num_words: 1 }],
+            0,
+            1,
+        );
+        let call = IrOp::Call(9, "g".into(), vec![]);
+        let site = Site { call: &call, vbase: 100, lbase: 10, fbase: 4, sbase: 0, wbase: 0, pinned: 0 };
+        let mut out = Vec::new();
+        expand(&callee, &site, &mut out);
+        assert_eq!(out, vec![IrOp::FrameAddr(101, 4), IrOp::Load(9, 101, 0), IrOp::Label(10)]);
     }
 
     /// A function called from one place goes in whatever its size, and one
