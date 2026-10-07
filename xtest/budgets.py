@@ -33,6 +33,9 @@ import caselist
 HERE = pathlib.Path(__file__).resolve().parent
 TICKS = re.compile(r"@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
 EXPECT = re.compile(r"(/\*\s*@expect\s+(?:0x[0-9a-fA-F]+|\d+)\s*\*/)")
+# The verdicts of a run the board answered: NORESULT and the like carry
+# got=0x0 cyc=0 from no answer at all.
+ANSWERED = {"PASS", "SLOW", "NOBUDGET", "SIMFAIL", "SIMERR", "NOSIMBUDGET"}
 LINE = re.compile(r"#\d+ (\S+) status=(\w+) got=(\S+) exp=(\S+)(?: cyc=(\d+))?")
 SIM = re.compile(r"sim_got=(\S+) sim_cyc=\d+ board_cyc=\d+ sim_diff=([-+]\d+)")
 SIM_ERR = re.compile(r"@sim_err\s+([0-9]+)(?![0-9.])")
@@ -75,7 +78,7 @@ def runs(raw):
     out = {}
     for line in pathlib.Path(raw).read_text().splitlines():
         m = LINE.match(line)
-        if m and m.group(5) is not None:
+        if m and m.group(2) in ANSWERED and m.group(5) is not None:
             out[m.group(1)] = (int(m.group(3), 0), int(m.group(4), 0),
                                int(m.group(5)))
     return out

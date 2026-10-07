@@ -513,9 +513,9 @@ def corpus(args):
         if p.want_out is not None and field(res, "got") and printed(p.board_out) != p.want_out:
             verdict = "WRONGOUT"
             res = re.sub(r"status=\w+", "status=WRONGOUT", res) + " why=the board printed other than the .out"
-        if verdict == "PASS" and simv != "SIMOK":
+        if verdict == "PASS" and simv != "SIMOK" or verdict in ("NOBUDGET", "SLOW") and simv == "SIMFAIL":
+            res = res.replace(f"status={verdict}", f"status={simv}")
             verdict = simv
-            res = res.replace("status=PASS", f"status={simv}")
         return seen, f"#{seen} {p.name} {res} r={r}", verdict
 
     try:
