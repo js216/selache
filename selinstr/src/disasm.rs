@@ -649,6 +649,15 @@ fn append_compute(out: &mut String, compute_field: u32) {
     }
 }
 
+/// A transfer after a compute, or alone after a condition when there is
+/// no compute.
+fn append_xfer(out: &mut String, xfer: &str) {
+    if !out.is_empty() && !out.ends_with(' ') {
+        out.push_str(" , ");
+    }
+    out.push_str(xfer);
+}
+
 // ---------------------------------------------------------------------------
 // Top-level instruction decoder
 // ---------------------------------------------------------------------------
@@ -834,12 +843,7 @@ fn decode_type3(word: u64) -> String {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
     append_compute(&mut out, compute);
-    if !out.is_empty() {
-        write!(out, " , {xfer}{lw}").unwrap();
-    } else {
-        out.push_str(&xfer);
-        out.push_str(lw);
-    }
+    append_xfer(&mut out, &format!("{xfer}{lw}"));
     out
 }
 
@@ -895,16 +899,7 @@ fn decode_type4(word: u64) -> String {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
     append_compute(&mut out, compute);
-    if !out.is_empty() {
-        // If we only have a condition prefix (ends with space), just append xfer
-        if out.ends_with(' ') {
-            out.push_str(&xfer);
-        } else {
-            write!(out, " , {xfer}").unwrap();
-        }
-    } else {
-        out.push_str(&xfer);
-    }
+    append_xfer(&mut out, &xfer);
     out
 }
 
@@ -940,11 +935,7 @@ fn decode_type5a(word: u64) -> String {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
     }
     append_compute(&mut out, compute);
-    if !out.is_empty() {
-        write!(out, " , {xfer}").unwrap();
-    } else {
-        out.push_str(&xfer);
-    }
+    append_xfer(&mut out, &xfer);
     out
 }
 

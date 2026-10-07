@@ -7402,6 +7402,16 @@ mod tests {
         );
     }
 
+    /// A conditional transfer with no compute reads back without the
+    /// comma that would stand before one.
+    #[test]
+    fn a_conditional_transfer_alone_round_trips() {
+        for t in ["IF NE R1 = DM(M5, I4)", "IF EQ DM(I4, M5) = R1", "IF NE R1 = R9", "IF LT R1 = DM(M5, I4) (LW)"] {
+            let instr = parse_instruction(t).unwrap_or_else(|e| panic!("{t}: {e}"));
+            roundtrip(&instr);
+        }
+    }
+
     /// Every 64-bit compute over every legal pair: through the 48-bit
     /// word, and through the 32-bit VISA form, back to the same word.
     #[test]
