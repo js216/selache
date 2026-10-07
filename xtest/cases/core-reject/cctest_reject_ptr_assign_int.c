@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_ptr_assign_int.c --- 6.5.16.1p1: p = int
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+int test_main(void)
+{
+    char *p;
+    int i = 0;
+    p = i;
+    return p != 0;
+}
