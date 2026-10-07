@@ -101,14 +101,14 @@ def main(argv):
     bad = 0
     for f in argv[1:]:
         p = pathlib.Path(f)
-        text = p.read_text()
+        text = p.read_text(encoding="latin-1")
         if ok(p, text):
             continue
         if argv[0] == "--check":
             print(f"{p}: no case header")
             bad += 1
         else:
-            p.write_text(fix(p, text))
+            p.write_text(fix(p, text), encoding="latin-1")
     return 1 if bad else 0
 
 

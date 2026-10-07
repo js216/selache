@@ -81,7 +81,7 @@ def main():
         return 2
     dxe, expect = sys.argv[1], int(sys.argv[2], 0)
     ticks = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
-    src = Path(sys.argv[4]).read_text() if len(sys.argv) > 4 else None
+    src = Path(sys.argv[4]).read_text(encoding="latin-1") if len(sys.argv) > 4 else None
     fields, verdict = judge(simulate(dxe), expect, ticks, src)
     print(f"{fields} {verdict}")
     # An answer checked with no board ticks to judge the error by passes.

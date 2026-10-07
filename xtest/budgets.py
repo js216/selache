@@ -87,7 +87,7 @@ def record(raw):
         path = caselist.path(name)
         if path is None or got != exp:
             continue
-        src = path.read_text()
+        src = path.read_text(encoding="latin-1")
         b = budget_of(src)
         if b is not None:
             if cyc > b:
@@ -95,7 +95,7 @@ def record(raw):
                 print(f"OVER {name}: {cyc} ticks, budget {b} "
                       f"({cyc / b:.2f}x) -- left as it is")
             elif cyc < b:
-                path.write_text(TICKS.sub(f"@exp_ticks 0x{budget_for(cyc):x}", src, count=1))
+                path.write_text(TICKS.sub(f"@exp_ticks 0x{budget_for(cyc):x}", src, count=1), encoding="latin-1")
                 lowered += 1
             continue
         line = f"/* @exp_ticks 0x{budget_for(cyc):x} */"
@@ -103,7 +103,7 @@ def record(raw):
         if n != 1:
             print(f"SKIP {name}: no @expect line to put the budget after")
             continue
-        path.write_text(new)
+        path.write_text(new, encoding="latin-1")
         added += 1
     print(f"budgets: {added} recorded, {lowered} lowered, "
           f"{over} cases over an existing budget")
@@ -118,14 +118,14 @@ def record_sim(raw):
         path = caselist.path(name)
         if path is None or name not in ran or ran[name][0] != ran[name][1] or got != ran[name][1]:
             continue
-        src = path.read_text()
+        src = path.read_text(encoding="latin-1")
         b, new = sim_budget_of(src), sim_budget_for(diff)
         if b is not None:
             if abs(diff) > b:
                 over += 1
                 print(f"SIMOVER {name}: difference {diff:+d} cycles, budget {b} -- left as it is")
             elif new < b:
-                path.write_text(SIM_ERR.sub(f"@sim_err {new}", src, count=1))
+                path.write_text(SIM_ERR.sub(f"@sim_err {new}", src, count=1), encoding="latin-1")
                 lowered += 1
             continue
         line = f"/* @sim_err {new} */"
@@ -138,7 +138,7 @@ def record_sim(raw):
         if not anchor:
             print(f"SKIP {name}: no @expect line to put the selsim budget after")
             continue
-        path.write_text(src[: anchor.end()] + "\n" + line + src[anchor.end():])
+        path.write_text(src[: anchor.end()] + "\n" + line + src[anchor.end():], encoding="latin-1")
         added += 1
     print(f"selsim budgets: {added} recorded, {lowered} lowered, "
           f"{over} cases over an existing budget")
@@ -151,7 +151,7 @@ def check(raw):
         path = caselist.path(name)
         if path is None:
             continue
-        b = budget_of(path.read_text())
+        b = budget_of(path.read_text(encoding="latin-1"))
         if b is None:
             print(f"NOBUDGET {name}: {cyc} ticks")
             bad += 1
@@ -162,7 +162,7 @@ def check(raw):
         path = caselist.path(name)
         if path is None:
             continue
-        b = sim_budget_of(path.read_text())
+        b = sim_budget_of(path.read_text(encoding="latin-1"))
         if b is None:
             print(f"NOSIMBUDGET {name}: difference {diff:+d} cycles")
             bad += 1
@@ -175,7 +175,7 @@ def check(raw):
 
 def missing():
     names = [p.stem for p in caselist.paths()
-             if budget_of(p.read_text()) is None]
+             if budget_of(p.read_text(encoding="latin-1")) is None]
     for n in names:
         print(n)
     print(f"budgets: {len(names)} cases without @exp_ticks", file=sys.stderr)

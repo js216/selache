@@ -230,7 +230,7 @@ def compiled(p):
 def prepare_corpus(key, src, board_too):
     p = Prepared(key, src.stem)
     p.src = src
-    text = src.read_text()
+    text = src.read_text(encoding="latin-1")
     if REJECTS.search(text):
         return refused(p)
     if COMPILE_ONLY.search(text):
@@ -425,7 +425,7 @@ def corpus(args):
             names.append(a)
     paths = resolve(names) if names else caselist.paths()
     os.chdir(HERE)
-    bad = [str(p) for p in paths if not case_header.ok(p, p.read_text())]
+    bad = [str(p) for p in paths if not case_header.ok(p, p.read_text(encoding="latin-1"))]
     if bad:
         sys.exit("run.py: cases without the corpus header (case_header.py --fix):\n  " + "\n  ".join(bad))
     total = len(paths)
@@ -496,7 +496,7 @@ def corpus(args):
         verdict = field(res, "status")
         if not verdict:
             return seen, f"#{seen} {p.name} NOANSWER -- is fuzz_board.sh running?", "NOANSWER"
-        src = p.src.read_text()
+        src = p.src.read_text(encoding="latin-1")
         cyc = field(res, "cyc")
         if verdict == "PASS":
             m = TICKS.search(src)
