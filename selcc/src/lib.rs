@@ -21671,6 +21671,17 @@ mod tests {
         );
     }
 
+    /// `_Pragma("pack(1)")` packs as `#pragma pack(1)` does (C99 6.10.9);
+    /// it used to be dropped.
+    #[test]
+    fn pragma_operator_packs_a_struct() {
+        let src = "_Pragma(\"pack(1)\") struct a { char c; int i; }; _Pragma(\"pack()\")
+                   int test_main(void) { return (int)sizeof(struct a); }";
+        let asm = crate::compile_to_asm(src, "pragma-op.c", &Default::default())
+            .expect("compile _Pragma pack");
+        assert!(loads_const(&asm, "0x5"), "expected sizeof 5:\n{asm}");
+    }
+
     #[test]
     fn pragma_pack_does_not_relayout_an_unpacked_nested_struct() {
         // `#pragma pack` at the point a struct is *used* caps the alignment of

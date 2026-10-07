@@ -438,101 +438,7 @@ impl Preprocessor {
                     });
                 }
                 if let Some(rest) = strip_directive(directive, "pragma") {
-                    // `#pragma section("name" [, ...])` puts the next object
-                    // definition in that section.  The extra words ADI's
-                    // compiler takes, NO_INIT among them, are accepted and
-                    // ignored: whether an object needs initialising is
-                    // already known from whether it has an initialiser.
-                    if active {
-                        if let Some(args) = rest
-                            .trim()
-                            .strip_prefix("section")
-                            .map(str::trim_start)
-                            .and_then(|r| r.strip_prefix('('))
-                        {
-                            let name = args
-                                .split(',')
-                                .next()
-                                .unwrap_or("")
-                                .trim()
-                                .trim_end_matches(')')
-                                .trim()
-                                .trim_matches('"')
-                                .to_string();
-
-                            if !name.is_empty() {
-                                pending_section = Some(name);
-                            }
-
-                            continue;
-                        }
-                    }
-
-                    // Recognize `#pragma function_name NAME`: the next
-                    // function declaration in scope is renamed to NAME
-                    // at the linker-symbol level.  Recognize
-                    // `#pragma pack(...)`: surface its effect to the
-                    // parser through a synthetic marker line that the
-                    // translation-unit loop consumes (see
-                    // `selcc/src/parse.rs::parse_translation_unit`).
-                    // Every other pragma is silently ignored.
-                    let rest = rest.trim();
-                    if let Some(after) = rest.strip_prefix("function_name") {
-                        let name = after.trim();
-                        if !name.is_empty() {
-                            // If multiple function_name pragmas stack
-                            // up before a declaration, the most recent
-                            // wins.
-                            pending_function_name = Some(name.to_string());
-                        }
-                        output.push('\n');
-                        continue;
-                    }
-                    if let Some(after) = rest.strip_prefix("pack") {
-                        // `#pragma pack(N)`, `#pragma pack()`,
-                        // `#pragma pack(push)`, `#pragma pack(push, N)`,
-                        // `#pragma pack(pop)`.  Surface the new
-                        // effective pack value to the parser as a
-                        // standalone marker statement that compiles
-                        // away.  Limitation: only these forms are
-                        // decoded; an unrecognised variant leaves the
-                        // pack state unchanged rather than erroring.
-                        let body = after.trim();
-                        // Strip surrounding parens, if any.
-                        let inner = body
-                            .strip_prefix('(')
-                            .and_then(|s| s.strip_suffix(')'))
-                            .unwrap_or(body)
-                            .trim();
-                        let marker = if inner.is_empty() {
-                            // `#pragma pack()` resets to default
-                            // (natural alignment).
-                            Some("__selcc_pragma_pack_set_0;".to_string())
-                        } else if inner == "push" {
-                            Some("__selcc_pragma_pack_push;".to_string())
-                        } else if let Some(arg) = inner.strip_prefix("push") {
-                            // `push, N`
-                            let arg = arg.trim_start_matches(',').trim();
-                            if let Ok(n) = arg.parse::<u8>() {
-                                Some(format!(
-                                    "__selcc_pragma_pack_push;__selcc_pragma_pack_set_{n};"
-                                ))
-                            } else {
-                                Some("__selcc_pragma_pack_push;".to_string())
-                            }
-                        } else if inner == "pop" {
-                            Some("__selcc_pragma_pack_pop;".to_string())
-                        } else if let Ok(n) = inner.parse::<u8>() {
-                            Some(format!("__selcc_pragma_pack_set_{n};"))
-                        } else {
-                            None
-                        };
-                        if let Some(m) = marker {
-                            output.push_str(&m);
-                        }
-                        output.push('\n');
-                        continue;
-                    }
+                    output.push_str(&self.pragma(rest, &mut pending_section, &mut pending_function_name));
                     output.push('\n');
                     continue;
                 }
@@ -607,7 +513,25 @@ impl Preprocessor {
 
             // Regular line: expand macros and emit (use comment-stripped version).
             let expanded = self.expand_macros(&line, &current_filename, current_line)?;
-            output.push_str(&expanded);
+            if expanded.contains(PRAGMA_OPEN) {
+                for (k, part) in expanded.split(PRAGMA_OPEN).enumerate() {
+                    let (pragma, text) = match part.split_once(PRAGMA_CLOSE) {
+                        Some((hex, text)) if k > 0 => (Some(hex), text),
+                        _ => (None, part),
+                    };
+                    if let Some(hex) = pragma {
+                        let rest: Vec<u8> = (0..hex.len() / 2)
+                            .filter_map(|n| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).ok())
+                            .collect();
+                        let rest = String::from_utf8_lossy(&rest);
+                        output.push_str(&self.pragma(&rest, &mut pending_section, &mut pending_function_name));
+                        output.push(' ');
+                    }
+                    output.push_str(&self.apply_pending(text, &mut pending_section, &mut pending_function_name));
+                }
+            } else {
+                output.push_str(&expanded);
+            }
             output.push('\n');
 
             for _ in 0..joined {
@@ -632,6 +556,113 @@ impl Preprocessor {
         }
 
         Ok(output)
+    }
+
+    /// The effect of `#pragma REST` (or `_Pragma("REST")`, C99 6.10.9): the
+    /// text it leaves in the output, if any.
+    ///
+    /// `section("name" [, ...])` puts the next object or function definition
+    /// in that section; the extra words ADI's compiler takes, NO_INIT among
+    /// them, are accepted and ignored, since whether an object needs
+    /// initialising is known from whether it has an initialiser.
+    /// `function_name NAME` renames the next function declaration at the
+    /// linker-symbol level.  `pack(...)` leaves a marker statement that the
+    /// parser's translation-unit loop consumes.  Every other pragma is
+    /// ignored.
+    fn pragma(
+        &self,
+        rest: &str,
+        pending_section: &mut Option<String>,
+        pending_function_name: &mut Option<String>,
+    ) -> String {
+        let rest = rest.trim();
+        if let Some(args) = rest
+            .strip_prefix("section")
+            .map(str::trim_start)
+            .and_then(|r| r.strip_prefix('('))
+        {
+            let name = args
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(')')
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            if !name.is_empty() {
+                *pending_section = Some(name);
+            }
+            return String::new();
+        }
+        if let Some(after) = rest.strip_prefix("function_name") {
+            let name = after.trim();
+            if !name.is_empty() {
+                // The most recent of several stacked up wins.
+                *pending_function_name = Some(name.to_string());
+            }
+            return String::new();
+        }
+        let Some(after) = rest.strip_prefix("pack") else {
+            return String::new();
+        };
+        // `pack(N)`, `pack()`, `pack(push)`, `pack(push, N)`, `pack(pop)`;
+        // an unrecognised variant leaves the pack state unchanged.
+        let body = after.trim();
+        let inner = body
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(body)
+            .trim();
+        if inner.is_empty() {
+            // `pack()` resets to natural alignment.
+            "__selcc_pragma_pack_set_0;".to_string()
+        } else if inner == "push" {
+            "__selcc_pragma_pack_push;".to_string()
+        } else if let Some(arg) = inner.strip_prefix("push") {
+            match arg.trim_start_matches(',').trim().parse::<u8>() {
+                Ok(n) => format!("__selcc_pragma_pack_push;__selcc_pragma_pack_set_{n};"),
+                Err(_) => "__selcc_pragma_pack_push;".to_string(),
+            }
+        } else if inner == "pop" {
+            "__selcc_pragma_pack_pop;".to_string()
+        } else if let Ok(n) = inner.parse::<u8>() {
+            format!("__selcc_pragma_pack_set_{n};")
+        } else {
+            String::new()
+        }
+    }
+
+    /// Text that follows a `_Pragma` on its own line, with the pragma's
+    /// section or link name applied to a declaration in it.  (A `#pragma`
+    /// applies to the lines after it, before they are expanded.)
+    fn apply_pending(
+        &mut self,
+        text: &str,
+        pending_section: &mut Option<String>,
+        pending_function_name: &mut Option<String>,
+    ) -> String {
+        if text.trim().is_empty() {
+            return text.to_string();
+        }
+        let bare = without_attributes(text);
+        if pending_section.is_some() {
+            if let Some(name) =
+                scan_object_decl_ident(&bare).or_else(|| scan_function_decl_ident(&bare))
+            {
+                self.sections.insert(name, pending_section.take().unwrap());
+            }
+        }
+        if pending_function_name.is_some() {
+            if let Some(old) = scan_function_decl_ident(&bare) {
+                let new = pending_function_name.take().unwrap();
+                if old != new {
+                    self.defines.insert(old.clone(), MacroDef::Object(new.clone()));
+                    return replace_ident(text, &old, &new);
+                }
+            }
+        }
+        text.to_string()
     }
 
     fn handle_define(&mut self, rest: &str, filename: &str, line: u32) -> Result<()> {
@@ -1073,18 +1104,25 @@ impl Preprocessor {
                 }
                 let ident = &text[start..i];
 
-                // Handle _Pragma operator (C99 6.10.9).
-                // Destringify the argument and silently consume it (we ignore pragmas).
+                // `_Pragma("...")` (C99 6.10.9) is the directive its
+                // destringized operand spells; it is left as a marker the line
+                // loop applies, encoded so no macro is expanded inside it.
                 if ident == "_Pragma" {
                     let mut j = i;
                     while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
                         j += 1;
                     }
                     if j < bytes.len() && bytes[j] == b'(' {
-                        let (_args, end) = collect_macro_args(text, j)?;
+                        let (args, end) = collect_macro_args(text, j)?;
                         i = end;
+                        if let Some(rest) = args.first().and_then(|a| destringize(a)) {
+                            result.push(PRAGMA_OPEN);
+                            for b in rest.bytes() {
+                                result.push_str(&format!("{b:02x}"));
+                            }
+                            result.push(PRAGMA_CLOSE);
+                        }
                     }
-                    // _Pragma is consumed; emit nothing.
                     continue;
                 }
 
@@ -1710,6 +1748,56 @@ fn strip_directive<'a>(directive: &'a str, keyword: &str) -> Option<&'a str> {
 }
 
 /// Collect function-like macro arguments from text starting at the open paren.
+/// Marks a `_Pragma` between expansion and the line loop; neither byte occurs
+/// in C source text.
+const PRAGMA_OPEN: char = '\u{1}';
+const PRAGMA_CLOSE: char = '\u{2}';
+
+/// A string literal's contents, as C99 6.10.9 destringizes `_Pragma`'s
+/// operand: the `L` prefix and the quotes dropped, `\"` and `\\` undone.
+fn destringize(lit: &str) -> Option<String> {
+    let lit = lit.trim();
+    let lit = lit.strip_prefix('L').unwrap_or(lit);
+    let inner = lit.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(n @ ('"' | '\\')) => out.push(n),
+                Some(n) => {
+                    out.push('\\');
+                    out.push(n);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// `text` with every whole-word `old` made `new`.
+fn replace_ident(text: &str, old: &str, new: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find(old) {
+        let before = rest[..pos].chars().next_back();
+        let after = rest[pos + old.len()..].chars().next();
+        out.push_str(&rest[..pos]);
+        if before.is_some_and(word) || after.is_some_and(word) {
+            out.push_str(old);
+        } else {
+            out.push_str(new);
+        }
+        rest = &rest[pos + old.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
     let bytes = text.as_bytes();
     let mut args = Vec::new();
@@ -3295,6 +3383,53 @@ mod tests {
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int x = 1;"), "got: {result}");
         assert!(!result.contains("_Pragma"), "got: {result}");
+    }
+
+    /// `_Pragma` from a macro places what follows it, on its own line or
+    /// on the same one.
+    #[test]
+    fn pragma_operator_names_a_section() {
+        let mut pp = Preprocessor::new();
+        let src = "#define HOT _Pragma(\"section(\\\"seg_l2\\\")\")\n\
+                   HOT\nint g(int x) { return x; }\n\
+                   HOT int h(int x) { return x; }\nint k;\n";
+
+        pp.process(src, "t.c").unwrap();
+
+        assert_eq!(pp.sections().get("g").map(String::as_str), Some("seg_l2"));
+        assert_eq!(pp.sections().get("h").map(String::as_str), Some("seg_l2"));
+        assert!(!pp.sections().contains_key("k"));
+    }
+
+    /// A pragma's operand is not macro-expanded, whichever way it is written.
+    #[test]
+    fn pragma_operator_operand_is_not_expanded() {
+        let mut pp = Preprocessor::new();
+        let src = "#define seg_x other\n_Pragma(\"section(\\\"seg_x\\\")\") int t[4];\n";
+
+        pp.process(src, "t.c").unwrap();
+
+        assert_eq!(pp.sections().get("t").map(String::as_str), Some("seg_x"));
+    }
+
+    #[test]
+    fn pragma_operator_renames_a_function_on_its_line() {
+        let mut pp = Preprocessor::new();
+        let src = "_Pragma(\"function_name f_impl\") int f(void);\nint g(void) { return f(); }\n";
+        let result = pp.process(src, "t.c").unwrap();
+        assert!(result.contains("int f_impl(void);"), "got: {result}");
+        assert!(result.contains("return f_impl();"), "got: {result}");
+    }
+
+    /// Every pragma line stays a line, so later diagnostics name the right one.
+    #[test]
+    fn pragma_lines_keep_the_line_count() {
+        let mut pp = Preprocessor::new();
+        let src = "#pragma section(\"seg_l2\")\nint a;\n#pragma pack(1)\nint b;\n";
+        let result = pp.process(src, "t.c").unwrap();
+        let lines: Vec<&str> = result.lines().collect();
+        assert_eq!(lines.get(1), Some(&"int a;"), "got: {result:?}");
+        assert_eq!(lines.get(3), Some(&"int b;"), "got: {result:?}");
     }
 
     #[test]
