@@ -189,6 +189,9 @@ struct LowerCtx {
     /// variadic argument (`I6 + va_named_slot_count + 1`). `None` outside
     /// variadic functions.
     va_named_slot_count: Option<u32>,
+    /// Locals a callee may reach (`escaped_locals`): no value known for
+    /// one survives a call.
+    escaped: HashSet<String>,
 }
 
 /// Snapshot of the variable-name binding state at block-scope entry.
@@ -286,6 +289,7 @@ impl LowerCtx {
             variadic_named_counts: HashMap::new(),
             struct_ret_slot: None,
             va_named_slot_count: None,
+            escaped: HashSet::new(),
         }
     }
 
@@ -410,6 +414,26 @@ impl LowerCtx {
     }
 
     fn emit(&mut self, op: IrOp) {
+        // `gp = &j; j = 1; g(); return j;`: g may have written j, and a
+        // static local is written by a call that reenters the function.
+        if matches!(
+            op,
+            IrOp::Call(..) | IrOp::CallIndirect(..) | IrOp::CallStruct { .. } | IrOp::CallIndirectStruct { .. }
+        ) {
+            let mut names = std::mem::take(&mut self.escaped);
+            let statics: Vec<String> = self
+                .locals
+                .iter()
+                .filter(|(_, s)| matches!(s, LocalStorage::Static(_)))
+                .map(|(n, _)| n.clone())
+                .collect();
+            let added: Vec<String> = statics.into_iter().filter(|n| names.insert(n.clone())).collect();
+            invalidate_const_locals(self, &names);
+            for n in added {
+                names.remove(&n);
+            }
+            self.escaped = names;
+        }
         self.ops.push(op);
     }
 
@@ -1089,6 +1113,250 @@ fn lvalue_root_ident(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// The locals a callee may reach: one whose address is taken anywhere
+/// but into a local pointer that itself stays put, an array named as a
+/// value, and whatever such a local pointer points at once the pointer
+/// itself is passed on, stored or has its address taken.
+/// `int *p = &x; return *p;` leaves x unreachable; `gp = &x;`, `g(&x)`
+/// and `s.q = &x` do not.  A static local is never contained: a call
+/// that reenters the function reaches it.  An array inside a local
+/// (`m[0]`, `s.buf`, `*m`) used as a value hands on the local's address.
+fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> HashSet<String> {
+    #[derive(Default)]
+    struct Walk {
+        locals: HashSet<String>,
+        holds_array: HashSet<String>,
+        local_typedefs: HashSet<String>,
+        direct: HashSet<String>,
+        leaked: HashSet<String>,
+        edges: Vec<(String, String)>,
+    }
+    // Whether `ty` is or holds an array; an unknown type counts as one.
+    fn holds_array(ty: &Type, ctx: &LowerCtx, w: &Walk, depth: u32) -> bool {
+        if depth > 32 {
+            return true;
+        }
+        if let Type::Typedef(n) = ty.unqualified() {
+            if w.local_typedefs.contains(n) {
+                return true;
+            }
+        }
+        match resolve_type(ty, ctx) {
+            Type::Array(..) | Type::Typedef(_) => true,
+            Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
+                let fields = if fields.is_empty() {
+                    match name.and_then(|n| ctx.struct_defs.iter().rev().find(|(sn, _)| *sn == n)) {
+                        Some((_, f)) => f.clone(),
+                        None => return true,
+                    }
+                } else {
+                    fields
+                };
+                fields.iter().any(|(_, fty)| holds_array(fty, ctx, w, depth + 1))
+            }
+            _ => false,
+        }
+    }
+    fn typedefs(s: &Stmt, w: &mut Walk) {
+        match s {
+            Stmt::Typedef { name, .. } => {
+                w.local_typedefs.insert(name.clone());
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                then_body.iter().for_each(|s| typedefs(s, w));
+                else_body.iter().flatten().for_each(|s| typedefs(s, w));
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => {
+                body.iter().for_each(|s| typedefs(s, w))
+            }
+            Stmt::For { init, body, .. } => {
+                init.iter().for_each(|s| typedefs(s, w));
+                body.iter().for_each(|s| typedefs(s, w));
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) => b.iter().for_each(|s| typedefs(s, w)),
+            Stmt::Label(_, s) => typedefs(s, w),
+            _ => {}
+        }
+    }
+    fn decls(s: &Stmt, w: &mut Walk, ctx: &LowerCtx) {
+        match s {
+            Stmt::VarDecl { name, ty, is_static, .. } => {
+                if *is_static {
+                    return;
+                }
+                w.locals.insert(name.clone());
+                if holds_array(ty, ctx, w, 0) {
+                    w.holds_array.insert(name.clone());
+                }
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                then_body.iter().for_each(|s| decls(s, w, ctx));
+                else_body.iter().flatten().for_each(|s| decls(s, w, ctx));
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => {
+                body.iter().for_each(|s| decls(s, w, ctx))
+            }
+            Stmt::For { init, body, .. } => {
+                init.iter().for_each(|s| decls(s, w, ctx));
+                body.iter().for_each(|s| decls(s, w, ctx));
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) => b.iter().for_each(|s| decls(s, w, ctx)),
+            Stmt::Label(_, s) => decls(s, w, ctx),
+            _ => {}
+        }
+    }
+    fn addr_into(target: &str, value: &Expr, w: &mut Walk) -> bool {
+        let mut v = value;
+        while let Expr::Cast(_, inner) = v {
+            v = inner;
+        }
+        if let Expr::AddrOf(inner) = v {
+            if let Some(root) = lvalue_root_ident(inner) {
+                w.edges.push((target.to_string(), root.to_string()));
+                expr(inner, w, false);
+                return true;
+            }
+        }
+        false
+    }
+    // `m[0]`, `s.buf` or `*m` as a value may be an array inside the local,
+    // which decays to its address.
+    fn leak_inner_array(e: &Expr, w: &mut Walk, bare: bool) {
+        if let (true, Some(root)) = (bare, lvalue_root_ident(e)) {
+            if w.holds_array.contains(root) {
+                w.leaked.insert(root.to_string());
+            }
+        }
+    }
+    // `bare`: a plain use of a name, which hands its value on.
+    fn expr(e: &Expr, w: &mut Walk, bare: bool) {
+        match e {
+            Expr::Ident(n) => {
+                if bare {
+                    w.leaked.insert(n.clone());
+                }
+            }
+            Expr::AddrOf(inner) => {
+                if let Some(root) = lvalue_root_ident(inner) {
+                    w.direct.insert(root.to_string());
+                }
+                expr(inner, w, false);
+            }
+            Expr::Assign { target, value } => {
+                let local_target = matches!(target.as_ref(), Expr::Ident(t) if w.locals.contains(t));
+                let handled = match target.as_ref() {
+                    Expr::Ident(t) if local_target => addr_into(t, value, w),
+                    _ => false,
+                };
+                expr(target, w, false);
+                if !handled {
+                    expr(value, w, true);
+                }
+            }
+            Expr::Deref(inner) => {
+                leak_inner_array(e, w, bare);
+                expr(inner, w, false)
+            }
+            Expr::Index(a, b) => {
+                leak_inner_array(e, w, bare);
+                expr(a, w, false);
+                expr(b, w, true);
+            }
+            Expr::Member(a, _) | Expr::Arrow(a, _) => {
+                leak_inner_array(e, w, bare);
+                expr(a, w, false)
+            }
+            Expr::Unary { operand, .. }
+            | Expr::Cast(_, operand)
+            | Expr::RealPart(operand)
+            | Expr::ImagPart(operand) => expr(operand, w, true),
+            Expr::PreInc(a) | Expr::PreDec(a) | Expr::PostInc(a) | Expr::PostDec(a) => expr(a, w, true),
+            Expr::Binary { lhs, rhs, .. } | Expr::CompoundAssign { target: lhs, value: rhs, .. } | Expr::Comma(lhs, rhs) => {
+                expr(lhs, w, true);
+                expr(rhs, w, true);
+            }
+            Expr::Ternary { cond, then_expr, else_expr } => {
+                expr(cond, w, true);
+                expr(then_expr, w, true);
+                expr(else_expr, w, true);
+            }
+            Expr::Call { args, .. } | Expr::InitList(args) => args.iter().for_each(|a| expr(a, w, true)),
+            Expr::CallIndirect { func_expr, args } => {
+                expr(func_expr, w, false);
+                args.iter().for_each(|a| expr(a, w, true));
+            }
+            Expr::DesignatedInit { value, .. } => expr(value, w, true),
+            Expr::ArrayDesignator { index, value } => {
+                expr(index, w, true);
+                expr(value, w, true);
+            }
+            Expr::Sizeof(_) => {}
+            _ => {}
+        }
+    }
+    fn stmt(s: &Stmt, w: &mut Walk) {
+        match s {
+            Stmt::VarDecl { name, init, vla_dim, .. } => {
+                if let Some(v) = vla_dim {
+                    expr(&v.total, w, true);
+                }
+                if let Some(i) = init {
+                    if !addr_into(name, i, w) {
+                        expr(i, w, true);
+                    }
+                }
+            }
+            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => expr(e, w, true),
+            Stmt::If { cond, then_body, else_body } => {
+                expr(cond, w, true);
+                then_body.iter().for_each(|s| stmt(s, w));
+                else_body.iter().flatten().for_each(|s| stmt(s, w));
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                expr(cond, w, true);
+                body.iter().for_each(|s| stmt(s, w));
+            }
+            Stmt::Switch { expr: e, body } => {
+                expr(e, w, true);
+                body.iter().for_each(|s| stmt(s, w));
+            }
+            Stmt::For { init, cond, step, body } => {
+                init.iter().for_each(|s| stmt(s, w));
+                cond.iter().for_each(|e| expr(e, w, true));
+                step.iter().for_each(|e| expr(e, w, true));
+                body.iter().for_each(|s| stmt(s, w));
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) => b.iter().for_each(|s| stmt(s, w)),
+            Stmt::Label(_, s) => stmt(s, w),
+            _ => {}
+        }
+    }
+    let mut w = Walk::default();
+    body.iter().for_each(|s| typedefs(s, &mut w));
+    for (n, ty) in params {
+        w.locals.insert(n.clone());
+        if !matches!(resolve_type(ty, ctx), Type::Array(..)) && holds_array(ty, ctx, &w, 0) {
+            w.holds_array.insert(n.clone());
+        }
+    }
+    body.iter().for_each(|s| decls(s, &mut w, ctx));
+    body.iter().for_each(|s| stmt(s, &mut w));
+    let mut escaped: HashSet<String> = w.direct.clone();
+    escaped.extend(w.leaked.iter().filter(|n| w.holds_array.contains(*n)).cloned());
+    // A pointer local leaks what it points at when it is itself passed
+    // on or reachable; a chain of them leaks to the end.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (holder, target) in &w.edges {
+            if (w.leaked.contains(holder) || escaped.contains(holder)) && escaped.insert(target.clone()) {
+                changed = true;
+            }
+        }
+    }
+    escaped
+}
+
 fn invalidate_const_locals(ctx: &mut LowerCtx, names: &HashSet<String>) {
     for name in names {
         ctx.const_locals.remove(name);
@@ -1255,6 +1523,7 @@ pub fn lower_function_with_known(
     // Collect local struct/union definitions from the function body so that
     // forward references to locally-defined types can be resolved.
     collect_local_struct_defs(&func.body, &mut ctx.struct_defs);
+    ctx.escaped = escaped_locals(&func.params, &func.body, &ctx);
 
     // Determine which parameters are reassigned in the function body.
     // Volatile parameters are always treated as reassigned to force stack
@@ -1309,29 +1578,68 @@ pub fn lower_function_with_known(
         if ctx.next_vreg == 0 {
             ctx.next_vreg = 1;
         }
-        for (i, (name, ty)) in func.params.iter().enumerate() {
+        // The caller counts `reg_named` in words, not parameters: a
+        // struct or `long long` takes one word per slot, in registers
+        // or pushed, as in a plain call.
+        let mut word = 0usize;
+        let word_vreg = |ctx: &mut LowerCtx, w: usize| {
+            let tmp = ctx.alloc_vreg();
+            if w < reg_named {
+                ctx.emit(IrOp::Copy(tmp, w as VReg));
+            } else {
+                ctx.emit(IrOp::LoadStackArg(tmp, (w - reg_named) as u32));
+            }
+            tmp
+        };
+        for (name, ty) in func.params.iter() {
             ctx.local_types.insert(name.clone(), ty.clone());
+            if is_struct_type(ty, &ctx) {
+                let num_words = type_size_words(ty, &ctx);
+                let base_slot = ctx.alloc_frame(num_words) + num_words - 1;
+                let base_addr_vreg = ctx.alloc_vreg();
+                ctx.emit(IrOp::FrameAddr(base_addr_vreg, base_slot as i32));
+                for w in 0..num_words {
+                    let src = word_vreg(&mut ctx, word + w as usize);
+                    ctx.emit(IrOp::Store(src, base_addr_vreg, (w * 4) as i32));
+                }
+                ctx.locals.insert(name.clone(), LocalStorage::Stack(base_slot));
+                word += num_words as usize;
+                continue;
+            }
+            if ty_is_long_long(ty, &ctx) {
+                let storage_slot = ctx.alloc_frame(2) + 1;
+                let param_pair = ctx.alloc_vreg_pair();
+                let lo = word_vreg(&mut ctx, word);
+                let hi = word_vreg(&mut ctx, word + 1);
+                ctx.emit(IrOp::Copy(param_pair, lo));
+                ctx.emit(IrOp::Copy(param_pair + 1, hi));
+                ctx.emit(IrOp::Store64(param_pair, 0, storage_slot as i32));
+                ctx.locals.insert(name.clone(), LocalStorage::Stack(storage_slot));
+                word += 2;
+                continue;
+            }
             let is_float_param = ty.is_float();
             let slot_offset = ctx.alloc_stack_slot();
             let param_vreg = ctx.alloc_vreg();
             if is_float_param {
                 ctx.vreg_is_float.insert(param_vreg, true);
             }
-            if i < reg_named {
-                let arg_vreg = i as VReg;
+            if word < reg_named {
+                let arg_vreg = word as VReg;
                 if is_float_param {
                     ctx.vreg_is_float.insert(arg_vreg, true);
                 }
                 ctx.emit(IrOp::Copy(param_vreg, arg_vreg));
             } else {
-                let stack_off = (i - reg_named) as u32;
+                let stack_off = (word - reg_named) as u32;
                 ctx.emit(IrOp::LoadStackArg(param_vreg, stack_off));
             }
             ctx.emit(IrOp::Store(param_vreg, 0, slot_offset as i32));
             ctx.locals
                 .insert(name.clone(), LocalStorage::Stack(slot_offset));
+            word += 1;
         }
-        let stack_named = func.params.len().saturating_sub(reg_named) as u32;
+        let stack_named = word.saturating_sub(reg_named) as u32;
         ctx.va_named_slot_count = Some(stack_named);
     }
 
@@ -1350,9 +1658,7 @@ pub fn lower_function_with_known(
     // argument vregs to pin to ARG_REGS (via `arg_slots` on LowerResult).
     let mut total_slots: u32 = 0;
     for (_, ty) in &func.params {
-        let is_scalar =
-            ty.is_scalar() || matches!(ty, Type::Void | Type::Typedef(_) | Type::Enum { .. });
-        if !is_scalar && is_struct_type(ty, &ctx) {
+        if is_struct_type(ty, &ctx) {
             total_slots += type_size_words(ty, &ctx);
         } else if ty_is_long_long(ty, &ctx) {
             total_slots += 2;
@@ -1377,9 +1683,7 @@ pub fn lower_function_with_known(
                 cut = Some(n);
                 break;
             }
-            let is_scalar =
-                ty.is_scalar() || matches!(ty, Type::Void | Type::Typedef(_) | Type::Enum { .. });
-            n += if !is_scalar && is_struct_type(ty, &ctx) {
+            n += if is_struct_type(ty, &ctx) {
                 type_size_words(ty, &ctx) as usize
             } else if ty_is_long_long(ty, &ctx) {
                 2
@@ -1414,8 +1718,6 @@ pub fn lower_function_with_known(
             // Classify param: integer/pointer types use R-registers, float uses
             // F-registers, structs/unions are passed as consecutive words.
             let is_float_param = ty.is_float();
-            let is_scalar =
-                ty.is_scalar() || matches!(ty, Type::Void | Type::Typedef(_) | Type::Enum { .. });
             ctx.local_types.insert(name.clone(), ty.clone());
 
             // Struct/union parameters passed by value: allocate a local stack
@@ -1424,7 +1726,7 @@ pub fn lower_function_with_known(
             // `w * 4`) must live at the slot `w` words above the deepest
             // reserved slot; the recorded base is therefore the deepest
             // word (`slot + num_words - 1`) and writes walk upward.
-            if !is_scalar && is_struct_type(ty, &ctx) {
+            if is_struct_type(ty, &ctx) {
                 let num_words = type_size_words(ty, &ctx);
                 let slot = ctx.alloc_frame(num_words);
                 let base_slot = slot + num_words - 1;
@@ -5325,6 +5627,9 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let base_ty = expr_type(base, ctx).ok_or_else(|| {
                 Error::NotImplemented("cannot determine type for arrow access".into())
             })?;
+            // `(*pp)->n` with `pp` an `EP *`, `typedef struct E *EP`: the
+            // base is the typedef, the pointer behind it.
+            let base_ty = resolve_type_chain(&base_ty, ctx);
             let pointee = match strip_to_pointer(&base_ty) {
                 Some(inner) => inner.clone(),
                 None => {
@@ -16551,6 +16856,27 @@ mod tests {
         assert!(result.ops.iter().any(|op| matches!(op, IrOp::Copy64(_, 1))));
     }
 
+    /// A struct parameter named by a typedef was taken for a scalar: one
+    /// slot, R4 only, and its other words read from frame slots nothing
+    /// wrote (pr30185, 20000717-5).
+    #[test]
+    fn typedef_struct_param_takes_a_slot_per_word() {
+        let src = "typedef struct S { int a, b, c; } T; int f(T x, int y) { return x.c + y; }";
+        let unit = parse::parse(src).unwrap();
+        let result = lower_function(
+            &unit.functions[0],
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap();
+        assert_eq!(result.arg_slots, 4);
+        for w in 0..3 {
+            assert!(result.ops.iter().any(|op| matches!(op, IrOp::Copy(_, s) if *s == w)), "word {w} unread");
+        }
+    }
+
     fn lowered_ops(src: &str, name: &str) -> Vec<IrOp> {
         let unit = parse::parse(src).unwrap();
         let func = unit.functions.iter().find(|f| f.name == name).unwrap();
@@ -16604,6 +16930,31 @@ mod tests {
         assert!(ops.iter().any(|op| matches!(op, IrOp::Load(_, b, _) if p_copies.contains(b))), "{ops:?}");
     }
 
+    /// A local whose address was taken is read again after a call
+    /// (pr49651).
+    #[test]
+    fn a_call_forgets_the_value_of_an_escaped_local() {
+        let ops = lowered_ops(
+            "int *volatile gp; void g(void); int f(void) { int j; gp = &j; j = 1; g(); return j; }",
+            "f",
+        );
+        let call = ops.iter().position(|op| matches!(op, IrOp::Call(..))).unwrap();
+        assert!(ops[call..].iter().any(|op| matches!(op, IrOp::Load(..))), "{ops:?}");
+    }
+
+    /// An array member passed as a value hands on its struct's address:
+    /// a bit-field of that struct is read again after the call.
+    #[test]
+    fn an_array_member_argument_escapes_its_struct() {
+        let ops = lowered_ops(
+            "struct S { int buf[2]; unsigned b : 3; }; void g(int *p);
+             int f(void) { struct S s; s.b = 1; g(s.buf); return s.b; }",
+            "f",
+        );
+        let call = ops.iter().position(|op| matches!(op, IrOp::Call(..))).unwrap();
+        assert!(ops[call..].iter().any(|op| matches!(op, IrOp::Load(..))), "{ops:?}");
+    }
+
     /// A static local's initializer names another static local by the
     /// symbol it is emitted under (builtin-prefetch-2).
     #[test]
@@ -16626,6 +16977,14 @@ mod tests {
             "f",
         );
         assert!(!ops.is_empty());
+    }
+
+    /// A variadic function's named `long long` takes two words: the
+    /// variadic area starts past both (20071213-1).
+    #[test]
+    fn variadic_named_parameters_count_words() {
+        let ops = lowered_ops("int f(int i, long long j, ...) { return (int)__builtin_va_start_sel(); }", "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::StackArgAddr(_, 2))), "{ops:?}");
     }
 
     #[test]

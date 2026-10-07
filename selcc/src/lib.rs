@@ -17019,6 +17019,16 @@ fn substitute_inline_expr(
         },
         RealPart(e) => RealPart(Box::new(substitute_inline_expr(e, subst))),
         ImagPart(e) => ImagPart(Box::new(substitute_inline_expr(e, subst))),
+        // A compound literal's items name the parameters too.
+        InitList(items) => InitList(items.iter().map(|e| substitute_inline_expr(e, subst)).collect()),
+        DesignatedInit { field, value } => DesignatedInit {
+            field: field.clone(),
+            value: Box::new(substitute_inline_expr(value, subst)),
+        },
+        ArrayDesignator { index, value } => ArrayDesignator {
+            index: Box::new(substitute_inline_expr(index, subst)),
+            value: Box::new(substitute_inline_expr(value, subst)),
+        },
         Sizeof(_) => expr.clone(),
         _ => expr.clone(),
     }
@@ -20359,6 +20369,24 @@ mod tests {
                    int g(struct B *p) { struct A a = { 2, *p }; return a.b.y; }";
         let asm = crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
         assert!(asm.contains("=DM ("), "a.b.y is p->y, read at run time:\n{asm}");
+    }
+
+    /// An inlined helper's parameter, read inside a compound literal, is
+    /// the argument, not a caller's local of the same name.
+    #[test]
+    fn inlined_compound_literal_reads_the_parameter() {
+        let src = "struct S { int a; int b; };
+                   static void swap(struct S *s) { *s = (struct S) { s->b, s->a }; }
+                   int f(void) { struct S s = { 6, 12 }; swap(&s); return s.b; }";
+        crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
+    }
+
+    /// `(*pa)->n` with the pointer behind a typedef is an lvalue (pr39100).
+    #[test]
+    fn arrow_through_a_pointer_typedef_is_an_lvalue() {
+        let src = "typedef struct E { int p; struct E *n; } *EP;
+                   int f(EP x) { EP *pa = &x; (*pa)->p = 3; return x->p; }";
+        crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
     }
 
     #[test]
