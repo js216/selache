@@ -555,7 +555,11 @@ fn decode_32_compute(field: u32) -> String {
     // A multifunction or dual add/subtract compute is the 48-bit field
     // unchanged; reading bit 22 as part of a single-function opcode
     // turned `F8 = F0 * F4 , F12 = F8 + F12` into a multiply.
-    if (field >> 22) & 1 == 1 || (cu == 0 && (opcode >> 4) & 0x7 == 0x7) {
+    if (field >> 22) & 1 == 1
+        || (cu == 0 && (opcode >> 4) & 0x7 == 0x7)
+        || (cu == 0 && (0x11..=0x1F).contains(&opcode))
+        || (cu == 1 && (0x31..=0x33).contains(&opcode))
+    {
         return crate::disasm::decode_compute(field).to_lowercase();
     }
 

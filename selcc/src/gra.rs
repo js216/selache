@@ -267,7 +267,19 @@ fn compute_fields(op: &ComputeOp, out: &mut Vec<(u32, Role)>) {
             MultiOp::DualAddSub { ra, rs, rx, ry, .. } => {
                 out.extend([(ra, Def), (rs, Def), (rx, Use), (ry, Use)])
             }
+            MultiOp::DMulAddSub { .. } => {
+                let (reads, writes) = m.pair_regs().unwrap_or_default();
+                out.extend(writes.into_iter().map(|r| (r, Def)).chain(reads.into_iter().map(|r| (r, Use))));
+            }
         },
+        ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => {
+            let (reads, writes) = match *op {
+                ComputeOp::Dfalu(d) => d.regs(),
+                ComputeOp::Dmul(d) => d.regs(),
+                _ => unreachable!(),
+            };
+            out.extend(writes.into_iter().map(|r| (r, Def)).chain(reads.into_iter().map(|r| (r, Use))));
+        }
     }
 }
 
@@ -509,7 +521,7 @@ fn map_compute(op: &ComputeOp, f: &mut dyn FnMut(u32) -> u32) -> ComputeOp {
         ComputeOp::Multi(m) => ComputeOp::Multi(match m {
             // Multifunction operands are bank-relative; selcc never
             // selects them, so they pass through as they are.
-            MultiOp::MulAlu { .. } | MultiOp::MulDualAddSub { .. } => m,
+            MultiOp::MulAlu { .. } | MultiOp::MulDualAddSub { .. } | MultiOp::DMulAddSub { .. } => m,
             MultiOp::DualAddSub { fp, ra, rs, rx, ry } => MultiOp::DualAddSub {
                 fp,
                 ra: r(ra),
@@ -518,6 +530,7 @@ fn map_compute(op: &ComputeOp, f: &mut dyn FnMut(u32) -> u32) -> ComputeOp {
                 ry: r(ry),
             },
         }),
+        ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => *op,
     }
 }
 

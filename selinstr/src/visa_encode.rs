@@ -528,6 +528,7 @@ fn compute_to_23bit(compute: &ComputeOp) -> Option<u32> {
         ComputeOp::Mul(mul) => mul_to_23bit(mul),
         ComputeOp::Shift(shift) => shift_to_23bit(shift),
         ComputeOp::Multi(_) => None, // multi-function ops stay 48-bit
+        ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => crate::encode::encode_compute(compute).ok(),
     }
 }
 

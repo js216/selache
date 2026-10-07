@@ -244,6 +244,166 @@ pub enum ShiftOp {
     Funpack { rn: Ureg, rx: Ureg },
 }
 
+/// 64-bit floating-point ALU operation (Programming Reference, 64-bit
+/// Floating-Point Computations, ALUOP opcodes 0x11-0x1F).  A register
+/// pair `Fx:y` is named by its even register y; a field that names a
+/// 32-bit register (FIX's result, FLOAT's operand, a BY scale, CVT's
+/// single) holds that register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DfaluOp {
+    /// Fm:n = Fx:y + Fz:w
+    Add { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// Fm:n = Fx:y - Fz:w
+    Sub { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// COMP(Fx:y, Fz:w)
+    Comp { rx: Ureg, ry: Ureg },
+    /// Fm:n = -Fx:y
+    Neg { rn: Ureg, rx: Ureg },
+    /// Fm:n = ABS Fx:y
+    Abs { rn: Ureg, rx: Ureg },
+    /// Fm:n = PASS Fx:y
+    Pass { rn: Ureg, rx: Ureg },
+    /// Rn = FIX Fx:y
+    Fix { rn: Ureg, rx: Ureg },
+    /// Rn = FIX Fx:y BY Ry
+    FixBy { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// Rn = TRUNC Fx:y
+    Trunc { rn: Ureg, rx: Ureg },
+    /// Rn = TRUNC Fx:y BY Ry
+    TruncBy { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// Fm:n = FLOAT Rx
+    Float { rn: Ureg, rx: Ureg },
+    /// Fm:n = FLOAT Rx BY Ry
+    FloatBy { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// Fm:n = CVT Fx, single to double
+    CvtFromSingle { rn: Ureg, rx: Ureg },
+    /// Fn = CVT Fx:y, double to single
+    CvtToSingle { rn: Ureg, rx: Ureg },
+    /// Fm:n = SCALB Fx:y BY Ry
+    Scalb { rn: Ureg, rx: Ureg, ry: Ureg },
+}
+
+impl DfaluOp {
+    /// The ALUOP opcode and the three register fields.
+    pub fn fields(&self) -> (u8, Ureg, Ureg, Ureg) {
+        use DfaluOp::*;
+        match *self {
+            Add { rn, rx, ry } => (0x11, rn, rx, ry),
+            Sub { rn, rx, ry } => (0x12, rn, rx, ry),
+            Comp { rx, ry } => (0x13, 0, rx, ry),
+            Neg { rn, rx } => (0x14, rn, rx, 0),
+            Abs { rn, rx } => (0x15, rn, rx, 0),
+            Pass { rn, rx } => (0x16, rn, rx, 0),
+            Fix { rn, rx } => (0x17, rn, rx, 0),
+            FixBy { rn, rx, ry } => (0x18, rn, rx, ry),
+            Trunc { rn, rx } => (0x19, rn, rx, 0),
+            TruncBy { rn, rx, ry } => (0x1A, rn, rx, ry),
+            Float { rn, rx } => (0x1B, rn, rx, 0),
+            FloatBy { rn, rx, ry } => (0x1C, rn, rx, ry),
+            CvtFromSingle { rn, rx } => (0x1D, rn, rx, 0),
+            CvtToSingle { rn, rx } => (0x1E, rn, rx, 0),
+            Scalb { rn, rx, ry } => (0x1F, rn, rx, ry),
+        }
+    }
+
+    /// Which of (rn, rx, ry) name a register pair.
+    pub fn pairs(&self) -> (bool, bool, bool) {
+        use DfaluOp::*;
+        match *self {
+            Add { .. } | Sub { .. } | Comp { .. } => (true, true, true),
+            Neg { .. } | Abs { .. } | Pass { .. } => (true, true, false),
+            Fix { .. } | FixBy { .. } | Trunc { .. } | TruncBy { .. } | CvtToSingle { .. } => (false, true, false),
+            Float { .. } | FloatBy { .. } | CvtFromSingle { .. } => (true, false, false),
+            Scalb { .. } => (true, true, false),
+        }
+    }
+}
+
+/// 64-bit floating-point multiply (Programming Reference, 64-bit
+/// Floating-Point Operations, MULOP opcodes 0x31-0x33), pairs named by
+/// their even register as in [`DfaluOp`].  Each uses the multiplier
+/// result register MRF or MRB (by MODE1.SRCU) and leaves it undefined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmulOp {
+    /// Fm:n = Fx:y * Fz:w
+    Mul { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// Fm:n = Fx:y * Fz, Fz single
+    MulSingle { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// Fm:n = Fx * Fy, both single
+    MulSingles { rn: Ureg, rx: Ureg, ry: Ureg },
+}
+
+impl DmulOp {
+    pub fn fields(&self) -> (u8, Ureg, Ureg, Ureg) {
+        match *self {
+            DmulOp::Mul { rn, rx, ry } => (0x31, rn, rx, ry),
+            DmulOp::MulSingle { rn, rx, ry } => (0x32, rn, rx, ry),
+            DmulOp::MulSingles { rn, rx, ry } => (0x33, rn, rx, ry),
+        }
+    }
+
+    pub fn pairs(&self) -> (bool, bool, bool) {
+        match *self {
+            DmulOp::Mul { .. } => (true, true, true),
+            DmulOp::MulSingle { .. } => (true, true, false),
+            DmulOp::MulSingles { .. } => (true, false, false),
+        }
+    }
+}
+
+/// Whether a register field holds a legal pair: an even register, the
+/// low half of `F<n+1>:<n>`.
+pub fn is_pair(r: Ureg) -> bool {
+    r < 16 && r & 1 == 0
+}
+
+/// The data registers a 64-bit compute's fields name, a pair as both of
+/// its registers: what it reads and what it writes.
+fn pair_regs(pairs: (bool, bool, bool), rn: Ureg, rx: Ureg, ry: Ureg, two: bool, cmp: bool) -> (Vec<Ureg>, Vec<Ureg>) {
+    let both = |p: bool, r: Ureg| if p { vec![r, r + 1] } else { vec![r] };
+    let mut reads = both(pairs.1, rx);
+    if two {
+        reads.extend(both(pairs.2, ry));
+    }
+    let writes = if cmp { Vec::new() } else { both(pairs.0, rn) };
+    (reads, writes)
+}
+
+impl DfaluOp {
+    /// (registers read, registers written).
+    pub fn regs(&self) -> (Vec<Ureg>, Vec<Ureg>) {
+        use DfaluOp::*;
+        let (_, rn, rx, ry) = self.fields();
+        let two = matches!(
+            self,
+            Add { .. } | Sub { .. } | Comp { .. } | FixBy { .. } | TruncBy { .. } | FloatBy { .. } | Scalb { .. }
+        );
+        pair_regs(self.pairs(), rn, rx, ry, two, matches!(self, Comp { .. }))
+    }
+}
+
+impl DmulOp {
+    /// (registers read, registers written).
+    pub fn regs(&self) -> (Vec<Ureg>, Vec<Ureg>) {
+        let (_, rn, rx, ry) = self.fields();
+        pair_regs(self.pairs(), rn, rx, ry, true, false)
+    }
+}
+
+impl MultiOp {
+    /// For `DMulAddSub`, (registers read, registers written); `None` for
+    /// the 32-bit multifunctions.
+    pub fn pair_regs(&self) -> Option<(Vec<Ureg>, Vec<Ureg>)> {
+        match *self {
+            MultiOp::DMulAddSub { rm, ra, rxm, rym, rxa, rya, .. } => {
+                let reads = [rxm, rym + 4, rxa + 8, rya + 12].iter().flat_map(|&r| [r, r + 1]).collect();
+                Some((reads, vec![rm, rm + 1, ra, ra + 1]))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A compute with two or three results: a multiply in parallel with an
 /// ALU operation, or an ALU add and subtract of the same operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +456,20 @@ pub enum MultiOp {
         rx: Ureg,
         ry: Ureg,
     },
+    /// 64-bit multiply with a 64-bit add or subtract, `Fm:n = Fx:y *
+    /// Fz:w, Fa:b = Fp:q +/- Fr:s`.  `rm` and `ra` are any pair, by its
+    /// even register; the multiply takes F1:0 or F3:2 and F5:4 or F7:6,
+    /// the ALU F9:8 or F11:10 and F13:12 or F15:14, and `rxm`..`rya`
+    /// hold the even register's index within its group, 0 or 2.
+    DMulAddSub {
+        sub: bool,
+        rm: Ureg,
+        ra: Ureg,
+        rxm: Ureg,
+        rym: Ureg,
+        rxa: Ureg,
+        rya: Ureg,
+    },
 }
 
 impl MultiOp {
@@ -347,6 +521,17 @@ impl MultiOp {
             MultiOp::DualAddSub { ra, rs, rx, ry, .. } => {
                 if ra > 15 || rs > 15 || rx > 15 || ry > 15 {
                     return err("dual add/subtract register out of range");
+                }
+                Ok(())
+            }
+            MultiOp::DMulAddSub { rm, ra, rxm, rym, rxa, rya, .. } => {
+                if !is_pair(rm) || !is_pair(ra) {
+                    return err("a 64-bit result is a register pair Fn+1:n, n even");
+                }
+                if [rxm, rym, rxa, rya].iter().any(|&r| r != 0 && r != 2) {
+                    return err(
+                        "64-bit multifunction operands are F1:0/F3:2 * F5:4/F7:6 and F9:8/F11:10 +/- F13:12/F15:14",
+                    );
                 }
                 Ok(())
             }
@@ -438,6 +623,8 @@ pub enum ComputeOp {
     Mul(MulOp),
     Shift(ShiftOp),
     Multi(MultiOp),
+    Dfalu(DfaluOp),
+    Dmul(DmulOp),
 }
 
 /// Branch target for JUMP/CALL.
@@ -1120,14 +1307,37 @@ fn pack_be(word: u64) -> [u8; 6] {
 // Compute field encoder (23 bits)
 // ---------------------------------------------------------------------------
 
-fn encode_compute(op: &ComputeOp) -> Result<u32, EncodeError> {
+pub(crate) fn encode_compute(op: &ComputeOp) -> Result<u32, EncodeError> {
     match *op {
         ComputeOp::Alu(ref alu) => encode_alu(alu),
         ComputeOp::Falu(ref falu) => encode_falu(falu),
         ComputeOp::Mul(ref mul) => encode_mul(mul),
         ComputeOp::Shift(ref shift) => encode_shift(shift),
         ComputeOp::Multi(ref multi) => encode_multi(multi),
+        ComputeOp::Dfalu(ref d) => {
+            let (opcode, rn, rx, ry) = d.fields();
+            check_pairs(d.pairs(), rn, rx, ry)?;
+            Ok(compute_field(0, opcode, rn, rx, ry))
+        }
+        ComputeOp::Dmul(ref d) => {
+            let (opcode, rn, rx, ry) = d.fields();
+            check_pairs(d.pairs(), rn, rx, ry)?;
+            Ok(compute_field(1, opcode, rn, rx, ry))
+        }
     }
+}
+
+/// Every field in range, and the ones that name a pair even.
+fn check_pairs((pn, px, py): (bool, bool, bool), rn: Ureg, rx: Ureg, ry: Ureg) -> Result<(), EncodeError> {
+    for (pair, r) in [(pn, rn), (px, rx), (py, ry)] {
+        check_reg4("64-bit compute", r)?;
+        if pair && !is_pair(r) {
+            return Err(EncodeError {
+                msg: format!("F{}:{r} is not a register pair: a pair is Fn+1:n, n even", r + 1),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn encode_compute_opt(op: &Option<ComputeOp>) -> Result<u32, EncodeError> {
@@ -1471,6 +1681,17 @@ fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
                 | ((rxa as u32 & 3) << 2)
                 | (rya as u32 & 3);
             Ok(field)
+        }
+        MultiOp::DMulAddSub { sub, rm, ra, rxm, rym, rxa, rya } => {
+            let mf_op = if sub { 0b001011u32 } else { 0b000111 };
+            Ok((1u32 << 22)
+                | (mf_op << 16)
+                | ((rm as u32 & 0xF) << 12)
+                | ((ra as u32 & 0xF) << 8)
+                | ((rxm as u32 & 3) << 6)
+                | ((rym as u32 & 3) << 4)
+                | ((rxa as u32 & 3) << 2)
+                | (rya as u32 & 3))
         }
         MultiOp::DualAddSub { fp, ra, rs, rx, ry } => {
             // Single function, ALU unit: bits[19:16] = 0111 fixed, 1111

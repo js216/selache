@@ -346,6 +346,15 @@ fn collect_compute_refs(compute: &ComputeOp, refs: &mut VRegRefs) {
         ComputeOp::Shift(shift) => collect_shift_refs(shift, refs),
         ComputeOp::Falu(falu) => collect_falu_refs(falu, refs),
         ComputeOp::Multi(multi) => collect_multi_refs(multi, refs),
+        ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => {
+            let (reads, writes) = match *compute {
+                ComputeOp::Dfalu(d) => d.regs(),
+                ComputeOp::Dmul(d) => d.regs(),
+                _ => unreachable!(),
+            };
+            writes.into_iter().for_each(|r| add_vreg_def(refs, r));
+            reads.into_iter().for_each(|r| add_vreg_use(refs, r));
+        }
     }
 }
 
@@ -393,6 +402,11 @@ fn collect_multi_refs(multi: &MultiOp, refs: &mut VRegRefs) {
             add_vreg_def(refs, rs);
             add_vreg_use(refs, rx);
             add_vreg_use(refs, ry);
+        }
+        MultiOp::DMulAddSub { .. } => {
+            let (reads, writes) = multi.pair_regs().unwrap_or_default();
+            writes.into_iter().for_each(|r| add_vreg_def(refs, r));
+            reads.into_iter().for_each(|r| add_vreg_use(refs, r));
         }
     }
 }
@@ -2073,6 +2087,7 @@ impl Allocator {
             ComputeOp::Shift(ref shift) => ComputeOp::Shift(self.rewrite_shift(shift, spill)),
             ComputeOp::Falu(ref falu) => ComputeOp::Falu(self.rewrite_falu(falu, spill)),
             ComputeOp::Multi(m) => ComputeOp::Multi(m),
+            ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => *op,
         }
     }
 

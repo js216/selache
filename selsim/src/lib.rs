@@ -6,6 +6,7 @@
 //! the compiler without a board: a program's output under two builds
 //! can be compared, and each can be checked against a known answer.
 
+pub mod dp;
 pub mod fir;
 pub mod fp;
 pub mod load;

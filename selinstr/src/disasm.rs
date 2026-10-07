@@ -246,6 +246,8 @@ pub(crate) fn decode_compute(field: u32) -> String {
         return format!("{a} = {x} + {y} , {s} = {x} - {y}");
     }
     match cu {
+        0 if (0x11..=0x1F).contains(&opcode) => decode_dalu(opcode, rn, rx, ry),
+        1 if (0x31..=0x33).contains(&opcode) => decode_dmul(opcode, rn, rx, ry),
         0 => decode_alu(opcode, rn, rx, ry),
         1 => decode_mul(opcode, rn, rx, ry),
         2 => decode_shift(opcode, rn, rx, ry),
@@ -336,6 +338,43 @@ fn decode_alu(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0xE2 => format!("{} = MAX({}, {})", r(rn), r(rx), r(ry)),
         0xE3 => format!("{} = CLIP {} BY {}", r(rn), r(rx), r(ry)),
         _ => format!("ALU opcode 0x{opcode:02X}"),
+    }
+}
+
+/// A 64-bit ALU operation; a pair field holding an odd register names
+/// no pair and leaves the instruction undecoded.
+fn decode_dalu(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
+    let (d, r, f) = (|i: u32| dblreg(i), |i: u32| dreg(i, false), |i: u32| dreg(i, true));
+    let odd = |pairs: &[u32]| pairs.iter().any(|p| p & 1 != 0);
+    let bad = format!("ALU opcode 0x{opcode:02X} ({rn},{rx},{ry})");
+    match opcode {
+        0x11 | 0x12 if !odd(&[rn, rx, ry]) => {
+            format!("{} = {} {} {}", d(rn), d(rx), if opcode == 0x11 { '+' } else { '-' }, d(ry))
+        }
+        0x13 if !odd(&[rx, ry]) => format!("COMP ({},{})", d(rx), d(ry)),
+        0x14 if !odd(&[rn, rx]) => format!("{} = -{}", d(rn), d(rx)),
+        0x15 if !odd(&[rn, rx]) => format!("{} = ABS {}", d(rn), d(rx)),
+        0x16 if !odd(&[rn, rx]) => format!("{} = PASS {}", d(rn), d(rx)),
+        0x17 if !odd(&[rx]) => format!("{} = FIX {}", r(rn), d(rx)),
+        0x18 if !odd(&[rx]) => format!("{} = FIX {} BY {}", r(rn), d(rx), r(ry)),
+        0x19 if !odd(&[rx]) => format!("{} = TRUNC {}", r(rn), d(rx)),
+        0x1A if !odd(&[rx]) => format!("{} = TRUNC {} BY {}", r(rn), d(rx), r(ry)),
+        0x1B if !odd(&[rn]) => format!("{} = FLOAT {}", d(rn), r(rx)),
+        0x1C if !odd(&[rn]) => format!("{} = FLOAT {} BY {}", d(rn), r(rx), r(ry)),
+        0x1D if !odd(&[rn]) => format!("{} = CVT {}", d(rn), f(rx)),
+        0x1E if !odd(&[rx]) => format!("{} = CVT {}", f(rn), d(rx)),
+        0x1F if !odd(&[rn, rx]) => format!("{} = SCALB {} BY {}", d(rn), d(rx), r(ry)),
+        _ => bad,
+    }
+}
+
+fn decode_dmul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
+    let (d, f) = (|i: u32| dblreg(i), |i: u32| dreg(i, true));
+    match opcode {
+        0x31 if (rn | rx | ry) & 1 == 0 => format!("{} = {} * {}", d(rn), d(rx), d(ry)),
+        0x32 if (rn | rx) & 1 == 0 => format!("{} = {} * {}", d(rn), d(rx), f(ry)),
+        0x33 if rn & 1 == 0 => format!("{} = {} * {}", d(rn), f(rx), f(ry)),
+        _ => format!("MUL opcode 0x{opcode:02X} ({rn},{rx},{ry})"),
     }
 }
 
@@ -430,7 +469,7 @@ fn decode_multifunction(field: u32) -> String {
         decode_mf_mul_dual_addsub(field, mf_op & 0x10 != 0)
     } else if mf_op & 0x18 == 0x18 {
         decode_mf_mul_alu(field, mf_op, true)
-    } else if mf_op & 0x03 == 0x03 {
+    } else if mf_op & 0x33 == 0x03 {
         decode_mf_mul_alu_64(field, mf_op)
     } else {
         decode_mf_mul_alu(field, mf_op, false)
@@ -534,13 +573,18 @@ fn decode_mf_mul_alu_64(field: u32, mf_op: u32) -> String {
         _ => return format!("MULTI opcode 0x{mf_op:02X} (0x{field:06X})"),
     };
 
+    if (fm_n | fa_b) & 1 != 0 {
+        return format!("MULTI opcode 0x{mf_op:02X} (0x{field:06X})");
+    }
     let fm_dst = dblreg(fm_n);
     let fa_dst = dblreg(fa_b);
 
+    // On the board 00_0111 adds and 00_1011 subtracts; 00_0011 and
+    // 00_1111 write nothing and set no flags.
     let alu_op = (mf_op >> 2) & 0x3;
     let alu_part = match alu_op {
-        0b00 => format!("{fa_dst} = {alu_x} + {alu_y}"),
-        0b01 => format!("{fa_dst} = {alu_x} - {alu_y}"),
+        0b01 => format!("{fa_dst} = {alu_x} + {alu_y}"),
+        0b10 => format!("{fa_dst} = {alu_x} - {alu_y}"),
         _ => return format!("MULTI opcode 0x{mf_op:02X} (0x{field:06X})"),
     };
 

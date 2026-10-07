@@ -9,8 +9,8 @@
 
 use crate::error::{Error, Result};
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, FaluOp, Instruction, LoopCounter, MemAccess,
-    MemWidth, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
+    AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, DfaluOp, DmulOp, FaluOp, Instruction, LoopCounter,
+    MemAccess, MemWidth, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
 };
 
 // ---------------------------------------------------------------------------
@@ -463,7 +463,7 @@ fn parse_instruction_at_line(
         text
     };
     // Normalize spacing: insert spaces around +/- between register operands
-    let normalized = normalize_compute_spacing(text);
+    let normalized = alias_pair_transfers(&normalize_compute_spacing(text), line)?;
     let (instr, label_ref, extra) = parse_instruction_inner_with_extra(&normalized, line)?;
     // The inner parser works on upper-cased text, so label names lose their
     // original case. Recover it from the un-modified source.
@@ -795,7 +795,7 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
 
     // ureg = symbol — load immediate with symbolic reference
     // Must not match ureg transfers (rhs is also a register) or compute ops
-    if let Some(eq) = upper.find('=') {
+    if let Some(eq) = upper.find('=').filter(|_| find_pair(&upper).is_none()) {
         let lhs = upper[..eq].trim();
         let rhs = upper[eq + 1..].trim();
         if let Some(ureg) = ureg_code(lhs) {
@@ -3051,6 +3051,9 @@ fn try_parse_multifunction(text: &str, line: u32) -> Result<Option<ComputeOp>> {
     if !parts.iter().all(|p| mf_is_operation(p)) {
         return Ok(None);
     }
+    if find_pair(text).is_some() {
+        return parse_dcompute(text, line).map(Some);
+    }
     let err = |msg: String| Error::Parse { line, msg };
     if parts[0].contains('*') {
         let mul = mf_parse_mul(&parts[0]).ok_or_else(|| {
@@ -3113,6 +3116,220 @@ fn try_parse_multifunction(text: &str, line: u32) -> Result<Option<ComputeOp>> {
     } else {
         Err(err(format!("not an instruction: {text}")))
     }
+}
+
+// ---------------------------------------------------------------------------
+// 64-bit floating point
+// ---------------------------------------------------------------------------
+
+/// The first register pair `Fx:y` or `SFx:y` in `text`: its byte range and
+/// whether it is a PEy (`SF`) name.
+fn find_pair(text: &str) -> Option<(usize, usize, bool)> {
+    let b = text.as_bytes();
+    let digits = |mut i: usize| {
+        let s = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        (i > s).then_some(i)
+    };
+    for i in 0..b.len() {
+        if !b[i].eq_ignore_ascii_case(&b'F') {
+            continue;
+        }
+        let sf = i > 0 && b[i - 1].eq_ignore_ascii_case(&b'S');
+        let start = if sf { i - 1 } else { i };
+        if start > 0 && (b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_') {
+            continue;
+        }
+        let Some(c) = digits(i + 1) else { continue };
+        if c >= b.len() || b[c] != b':' {
+            continue;
+        }
+        let Some(end) = digits(c + 1) else { continue };
+        if end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') {
+            continue;
+        }
+        return Some((start, end, sf));
+    }
+    None
+}
+
+/// A register pair's even register, or why the name is no pair.
+fn pair_reg(name: &str, line: u32) -> Result<Ureg> {
+    let body = name.trim_start_matches(['S', 's']);
+    let bad = || Error::Parse {
+        line,
+        msg: format!("{name} is not a register pair: a pair is Fn+1:n with n even, F1:0 to F15:14"),
+    };
+    let (x, y) = body[1..].split_once(':').ok_or_else(bad)?;
+    let (x, y): (u32, u32) = (x.parse().map_err(|_| bad())?, y.parse().map_err(|_| bad())?);
+    if y > 14 || y & 1 != 0 || x != y + 1 {
+        return Err(bad());
+    }
+    Ok(y)
+}
+
+/// A memory transfer names a pair by its even register (Programming
+/// Reference, 64-bit Floating-Point Register Aliases in Long Word Memory
+/// Addressing): `F1:0 = DM(I0,M0) (LW)` is `R0 = DM(I0,M0) (LW)`, `SF1:0`
+/// is S0.  Rewrite the pairs in each part of the instruction that
+/// accesses memory; a compute beside it keeps its pairs.
+fn alias_pair_transfers(text: &str, line: u32) -> Result<String> {
+    if find_pair(text).is_none() {
+        return Ok(text.to_string());
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut cuts = find_all_commas_outside_parens(text);
+    cuts.push(text.len());
+    for cut in cuts {
+        let mut part = &text[start..cut];
+        let upper = part.to_uppercase();
+        if upper.contains("DM(") || upper.contains("PM(") {
+            while let Some((a, b, sf)) = find_pair(part) {
+                let y = pair_reg(&part[a..b], line)?;
+                out.push_str(&part[..a]);
+                out.push_str(&format!("{}{y}", if sf { 'S' } else { 'R' }));
+                part = &part[b..];
+            }
+        }
+        out.push_str(part);
+        if cut < text.len() {
+            out.push(',');
+        }
+        start = cut + 1;
+    }
+    Ok(out)
+}
+
+enum DOpnd {
+    Pair(Ureg),
+    Reg(char, Ureg),
+}
+
+/// A whole squashed operand: a pair, or an R or F register.
+fn d_opnd(s: &str, line: u32) -> Result<DOpnd> {
+    if s.starts_with("SF") && s.contains(':') {
+        return Err(Error::Parse {
+            line,
+            msg: format!("{s}: a compute names the PEx pair; SIMD mode runs it on PEy's as well"),
+        });
+    }
+    if s.starts_with('F') && s.contains(':') {
+        return Ok(DOpnd::Pair(pair_reg(s, line)?));
+    }
+    let kind = s.chars().next().unwrap_or(' ');
+    if kind == 'R' || kind == 'F' {
+        return Ok(DOpnd::Reg(kind, parse_dreg(s, line)?));
+    }
+    Err(Error::UnknownRegister { line, name: s.to_string() })
+}
+
+/// A 64-bit floating-point compute: any compute naming a pair.
+fn parse_dcompute(text: &str, line: u32) -> Result<ComputeOp> {
+    use DOpnd::{Pair, Reg};
+    let sq = mf_squash(text);
+    let err = || Error::Parse {
+        line,
+        msg: format!("not a 64-bit floating-point compute: {text}"),
+    };
+    let parts: Vec<&str> = sq.split(',').collect();
+    if parts.len() == 2 && !sq.starts_with("COMP(") {
+        let mf = || Error::Parse {
+            line,
+            msg: format!(
+                "a 64-bit multifunction is Fm:n = F1:0/F3:2 * F5:4/F7:6, Fa:b = F9:8/F11:10 +/- F13:12/F15:14: {text}"
+            ),
+        };
+        let (md, mr) = parts[0].split_once('=').ok_or_else(mf)?;
+        let (ad, ar) = parts[1].split_once('=').ok_or_else(mf)?;
+        let (mx, my) = mr.split_once('*').ok_or_else(mf)?;
+        let (sub, (ax, ay)) = match ar.split_once('+') {
+            Some(xy) => (false, xy),
+            None => (true, ar.split_once('-').ok_or_else(mf)?),
+        };
+        let mut regs = [0; 6];
+        for (k, s) in [md, mx, my, ad, ax, ay].iter().enumerate() {
+            regs[k] = match d_opnd(s, line)? {
+                Pair(r) => r,
+                Reg(..) => return Err(mf()),
+            };
+        }
+        let [rm, x, y, ra, p, r] = regs;
+        if x > 2 || !(4..=6).contains(&y) || !(8..=10).contains(&p) || r < 12 {
+            return Err(mf());
+        }
+        return Ok(ComputeOp::Multi(MultiOp::DMulAddSub {
+            sub,
+            rm,
+            ra,
+            rxm: x,
+            rym: y - 4,
+            rxa: p - 8,
+            rya: r - 12,
+        }));
+    }
+    if let Some(inner) = sq.strip_prefix("COMP(").and_then(|t| t.strip_suffix(')')) {
+        let (x, y) = inner.split_once(',').ok_or_else(err)?;
+        return match (d_opnd(x, line)?, d_opnd(y, line)?) {
+            (Pair(rx), Pair(ry)) => Ok(ComputeOp::Dfalu(DfaluOp::Comp { rx, ry })),
+            _ => Err(err()),
+        };
+    }
+    if parts.len() != 1 {
+        return Err(err());
+    }
+    let (dst, rhs) = sq.split_once('=').ok_or_else(err)?;
+    let dst = d_opnd(dst, line)?;
+    let by = |t: &str| -> Result<(DOpnd, Option<Ureg>)> {
+        match t.split_once("BY") {
+            Some((x, y)) => match d_opnd(y, line)? {
+                Reg(_, r) => Ok((d_opnd(x, line)?, Some(r))),
+                Pair(_) => Err(err()),
+            },
+            None => Ok((d_opnd(t, line)?, None)),
+        }
+    };
+    let d = |op: DfaluOp| Ok(ComputeOp::Dfalu(op));
+    let m = |op: DmulOp| Ok(ComputeOp::Dmul(op));
+    for (kw, kind) in [("ABS", 0), ("PASS", 1), ("FIX", 2), ("TRUNC", 3), ("FLOAT", 4), ("CVT", 5), ("SCALB", 6)] {
+        let Some(t) = rhs.strip_prefix(kw) else { continue };
+        let (x, s) = by(t)?;
+        return match (kind, &dst, x, s) {
+            (0, Pair(rn), Pair(rx), None) => d(DfaluOp::Abs { rn: *rn, rx }),
+            (1, Pair(rn), Pair(rx), None) => d(DfaluOp::Pass { rn: *rn, rx }),
+            (2, Reg('R', rn), Pair(rx), None) => d(DfaluOp::Fix { rn: *rn, rx }),
+            (2, Reg('R', rn), Pair(rx), Some(ry)) => d(DfaluOp::FixBy { rn: *rn, rx, ry }),
+            (3, Reg('R', rn), Pair(rx), None) => d(DfaluOp::Trunc { rn: *rn, rx }),
+            (3, Reg('R', rn), Pair(rx), Some(ry)) => d(DfaluOp::TruncBy { rn: *rn, rx, ry }),
+            (4, Pair(rn), Reg('R', rx), None) => d(DfaluOp::Float { rn: *rn, rx }),
+            (4, Pair(rn), Reg('R', rx), Some(ry)) => d(DfaluOp::FloatBy { rn: *rn, rx, ry }),
+            (5, Pair(rn), Reg('F', rx), None) => d(DfaluOp::CvtFromSingle { rn: *rn, rx }),
+            (5, Reg('F', rn), Pair(rx), None) => d(DfaluOp::CvtToSingle { rn: *rn, rx }),
+            (6, Pair(rn), Pair(rx), Some(ry)) => d(DfaluOp::Scalb { rn: *rn, rx, ry }),
+            _ => Err(err()),
+        };
+    }
+    let Pair(rn) = dst else { return Err(err()) };
+    if let Some(x) = rhs.strip_prefix('-') {
+        return match d_opnd(x, line)? {
+            Pair(rx) => d(DfaluOp::Neg { rn, rx }),
+            Reg(..) => Err(err()),
+        };
+    }
+    for op in ['*', '+', '-'] {
+        let Some((x, y)) = rhs.split_once(op) else { continue };
+        return match (op, d_opnd(x, line)?, d_opnd(y, line)?) {
+            ('+', Pair(rx), Pair(ry)) => d(DfaluOp::Add { rn, rx, ry }),
+            ('-', Pair(rx), Pair(ry)) => d(DfaluOp::Sub { rn, rx, ry }),
+            ('*', Pair(rx), Pair(ry)) => m(DmulOp::Mul { rn, rx, ry }),
+            ('*', Pair(rx), Reg('F', ry)) => m(DmulOp::MulSingle { rn, rx, ry }),
+            ('*', Reg('F', rx), Reg('F', ry)) => m(DmulOp::MulSingles { rn, rx, ry }),
+            _ => Err(err()),
+        };
+    }
+    Err(err())
 }
 
 fn mf_squash(s: &str) -> String {
@@ -3295,6 +3512,10 @@ fn mf_parse_dual(add: &str, sub: &str) -> Option<(bool, Ureg, Ureg, Ureg, Ureg)>
 // ---------------------------------------------------------------------------
 
 fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
+    if find_pair(text).is_some() {
+        let compute = parse_dcompute(text, line)?;
+        return Ok(Instruction::Compute { cond: 31, compute });
+    }
     // Try load immediate: "ureg = 0xNNNNNNNN" or "ureg = -0xNNNN"
     if let Some(eq) = text.find('=') {
         let lhs = text[..eq].trim();
@@ -3633,6 +3854,10 @@ fn try_parse_imm_fext_fdep(text: &str, line: u32) -> Result<Option<Instruction>>
 
 fn parse_compute_op(text: &str, line: u32) -> Result<ComputeOp> {
     let text = text.trim();
+
+    if find_pair(text).is_some() {
+        return parse_dcompute(text, line);
+    }
 
     // Try multifunction compute (comma-separated mul + alu)
     if let Some(multi) = try_parse_multifunction(text, line)? {
@@ -4749,39 +4974,6 @@ fn find_matching_close_paren(text: &str, open: usize) -> Option<usize> {
 }
 
 fn normalize_compute_spacing(text: &str) -> String {
-    // Strip SIMD register pair notation: "F1:0" → "F1", "R13:12" → "R13".
-    // In SIMD mode, Rn:m means Rn on PEx and Rm on PEy; the assembler
-    // encodes only the PEx register.
-    let mut text_buf = String::with_capacity(text.len());
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == ':'
-            && i > 0
-            && chars[i - 1].is_ascii_digit()
-            && i + 1 < chars.len()
-            && chars[i + 1].is_ascii_digit()
-        {
-            // Check that we're after a register name (R/F/S + digits)
-            let mut j = i - 1;
-            while j > 0 && chars[j - 1].is_ascii_digit() {
-                j -= 1;
-            }
-            let prefix = if j > 0 { chars[j - 1] } else { '\0' };
-            if matches!(prefix, 'R' | 'F' | 'S' | 'r' | 'f' | 's') {
-                // Skip the colon and following digits
-                i += 1;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        text_buf.push(chars[i]);
-        i += 1;
-    }
-    let text = &text_buf;
-
     // Insert spaces around +/- operators between operands
     // e.g. "R0-R0" -> "R0 - R0", "R4-1" -> "R4 - 1", "R2 -1" -> "R2 - 1"
     // But don't touch hex numbers: "-0x10", "0X100"
@@ -7207,6 +7399,136 @@ mod tests {
         assert_eq!(
             line.extra_label_refs,
             vec![("ldf_stack_length".to_string(), 1)]
+        );
+    }
+
+    /// Every 64-bit compute over every legal pair: through the 48-bit
+    /// word, and through the 32-bit VISA form, back to the same word.
+    #[test]
+    fn every_64_bit_compute_round_trips() {
+        use selinstr::encode::{DfaluOp as A, DmulOp as M};
+        use selinstr::visa;
+        use selinstr::visa_encode::visa_encode;
+        let mut ops = Vec::new();
+        for p in (0..16).step_by(2) {
+            let (q, r) = ((p + 2) % 16, (p + 6) % 16);
+            for op in [
+                A::Add { rn: p, rx: q, ry: r },
+                A::Sub { rn: p, rx: q, ry: r },
+                A::Comp { rx: p, ry: q },
+                A::Neg { rn: p, rx: q },
+                A::Abs { rn: p, rx: q },
+                A::Pass { rn: p, rx: q },
+                A::Fix { rn: p + 1, rx: q },
+                A::FixBy { rn: p + 1, rx: q, ry: r + 1 },
+                A::Trunc { rn: p + 1, rx: q },
+                A::TruncBy { rn: p + 1, rx: q, ry: r + 1 },
+                A::Float { rn: p, rx: q + 1 },
+                A::FloatBy { rn: p, rx: q + 1, ry: r + 1 },
+                A::CvtFromSingle { rn: p, rx: q + 1 },
+                A::CvtToSingle { rn: p + 1, rx: q },
+                A::Scalb { rn: p, rx: q, ry: r + 1 },
+            ] {
+                ops.push(ComputeOp::Dfalu(op));
+            }
+            ops.push(ComputeOp::Dmul(M::Mul { rn: p, rx: q, ry: r }));
+            ops.push(ComputeOp::Dmul(M::MulSingle { rn: p, rx: q, ry: r + 1 }));
+            ops.push(ComputeOp::Dmul(M::MulSingles { rn: p, rx: q + 1, ry: r }));
+        }
+        for sub in [false, true] {
+            for (rm, ra, x, y, a, b) in [(0, 14, 0, 2, 0, 2), (6, 8, 2, 0, 2, 0), (12, 2, 0, 0, 0, 0)] {
+                ops.push(ComputeOp::Multi(MultiOp::DMulAddSub { sub, rm, ra, rxm: x, rym: y, rxa: a, rya: b }));
+            }
+        }
+        for compute in ops {
+            for cond in [31, 0] {
+                let instr = Instruction::Compute { cond, compute };
+                roundtrip(&instr);
+                let isa = encode::encode(&instr).unwrap();
+                let visa_bytes = visa_encode(&instr, &isa).to_bytes();
+                let lines = visa::disassemble_visa(&visa_bytes, 0, disasm::decode_instruction);
+                assert_eq!(lines.len(), 1);
+                let back = parse_instruction(&lines[0].text)
+                    .unwrap_or_else(|e| panic!("VISA text '{}' of {compute:?}: {e}", lines[0].text));
+                assert_eq!(back, instr, "VISA text '{}'", lines[0].text);
+            }
+        }
+    }
+
+    #[test]
+    fn the_64_bit_spellings_assemble_to_their_operations() {
+        use selinstr::encode::{DfaluOp as A, DmulOp as M};
+        let c = |t: &str| match parse_instruction(t).unwrap_or_else(|e| panic!("{t}: {e}")) {
+            Instruction::Compute { cond: 31, compute } => compute,
+            other => panic!("{t}: {other:?}"),
+        };
+        assert_eq!(c("F5:4 = F1:0 + F3:2"), ComputeOp::Dfalu(A::Add { rn: 4, rx: 0, ry: 2 }));
+        assert_eq!(c("f5:4=f1:0-f15:14"), ComputeOp::Dfalu(A::Sub { rn: 4, rx: 0, ry: 14 }));
+        assert_eq!(c("COMP (F1:0, F3:2)"), ComputeOp::Dfalu(A::Comp { rx: 0, ry: 2 }));
+        assert_eq!(c("F5:4 = -F1:0"), ComputeOp::Dfalu(A::Neg { rn: 4, rx: 0 }));
+        assert_eq!(c("F5:4 = ABS F1:0"), ComputeOp::Dfalu(A::Abs { rn: 4, rx: 0 }));
+        assert_eq!(c("F5:4 = PASS F1:0"), ComputeOp::Dfalu(A::Pass { rn: 4, rx: 0 }));
+        assert_eq!(c("R7 = FIX F1:0"), ComputeOp::Dfalu(A::Fix { rn: 7, rx: 0 }));
+        assert_eq!(c("R7 = FIX F1:0 BY R9"), ComputeOp::Dfalu(A::FixBy { rn: 7, rx: 0, ry: 9 }));
+        assert_eq!(c("R7 = TRUNC F1:0"), ComputeOp::Dfalu(A::Trunc { rn: 7, rx: 0 }));
+        assert_eq!(c("R7 = TRUNC F1:0 BY R9"), ComputeOp::Dfalu(A::TruncBy { rn: 7, rx: 0, ry: 9 }));
+        assert_eq!(c("F13:12 = FLOAT R7"), ComputeOp::Dfalu(A::Float { rn: 12, rx: 7 }));
+        assert_eq!(c("F13:12 = FLOAT R7 BY R9"), ComputeOp::Dfalu(A::FloatBy { rn: 12, rx: 7, ry: 9 }));
+        assert_eq!(c("F13:12 = CVT F7"), ComputeOp::Dfalu(A::CvtFromSingle { rn: 12, rx: 7 }));
+        assert_eq!(c("F7 = CVT F13:12"), ComputeOp::Dfalu(A::CvtToSingle { rn: 7, rx: 12 }));
+        assert_eq!(c("F3:2 = SCALB F1:0 BY R4"), ComputeOp::Dfalu(A::Scalb { rn: 2, rx: 0, ry: 4 }));
+        assert_eq!(c("F3:2 = F1:0 * F5:4"), ComputeOp::Dmul(M::Mul { rn: 2, rx: 0, ry: 4 }));
+        assert_eq!(c("F3:2 = F1:0 * F5"), ComputeOp::Dmul(M::MulSingle { rn: 2, rx: 0, ry: 5 }));
+        assert_eq!(c("F3:2 = F1 * F5"), ComputeOp::Dmul(M::MulSingles { rn: 2, rx: 1, ry: 5 }));
+        assert_eq!(
+            c("F1:0 = F3:2 * F7:6, F11:10 = F9:8 - F15:14"),
+            ComputeOp::Multi(MultiOp::DMulAddSub { sub: true, rm: 0, ra: 10, rxm: 2, rym: 2, rxa: 0, rya: 2 })
+        );
+    }
+
+    #[test]
+    fn a_pair_that_is_no_pair_is_refused() {
+        for t in [
+            "F4:5 = F1:0 + F3:2",
+            "F5:4 = F2:0 + F3:2",
+            "F5:4 = F10:7 + F3:2",
+            "F5:4 = F7:10 + F3:2",
+            "F17:16 = F1:0 + F3:2",
+            "F5:4 = F1:0 + F3:2:1",
+            "SF5:4 = F1:0 + F3:2",
+            "F5:4 = F1 * F3:2",
+            "F5:4 = F1:0 + F3",
+            "F5:4 = FLOAT F1:0",
+            "F5:4 = F5:4 * F1:0, F11:10 = F9:8 + F15:14",
+            "F1:0 = F3:2 * F7:6, F11:10 = F13:12 + F15:14",
+            "F1:0 = F3:2 * F7:6, F11:10 = F9:8 * F15:14",
+            "F4:5 = DM(I0, M0) (LW)",
+        ] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+        let odd = Instruction::Compute {
+            cond: 31,
+            compute: ComputeOp::Dfalu(selinstr::encode::DfaluOp::Add { rn: 5, rx: 0, ry: 2 }),
+        };
+        assert!(encode::encode(&odd).is_err());
+        let even = Instruction::Compute {
+            cond: 31,
+            compute: ComputeOp::Dfalu(selinstr::encode::DfaluOp::Add { rn: 4, rx: 0, ry: 2 }),
+        };
+        let word = encode::encode_word(&even).unwrap() | 1 << 8;
+        assert!(parse_instruction(&disasm::decode_instruction(word)).is_err());
+    }
+
+    #[test]
+    fn a_pair_in_a_memory_access_names_its_even_register() {
+        let p = |t: &str| parse_instruction(t).unwrap_or_else(|e| panic!("{t}: {e}"));
+        assert_eq!(p("F1:0 = DM(I0, M0) (LW)"), p("R0 = DM(I0, M0) (LW)"));
+        assert_eq!(p("SF1:0 = DM(I1, M1) (LW)"), p("S0 = DM(I1, M1) (LW)"));
+        assert_eq!(p("DM(I1, M1) = F5:4 (LW)"), p("DM(I1, M1) = R4 (LW)"));
+        assert_eq!(p("F15:14 = PM(I8, M8)"), p("R14 = PM(I8, M8)"));
+        assert_eq!(
+            p("F3:2 = F1:0 + F5:4, F7:6 = DM(I0, M0)"),
+            p("F3:2 = F1:0 + F5:4, R6 = DM(I0, M0)")
         );
     }
 }

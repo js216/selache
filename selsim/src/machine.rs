@@ -10,10 +10,11 @@
 use std::collections::HashMap;
 
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, FaluOp, Instruction, LoopCounter, MemWidth, MulOp, MultiOp, SubAddr,
-    ShiftOp,
+    AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, LoopCounter, MemWidth, MulOp, MultiOp,
+    SubAddr, ShiftOp,
 };
 
+use crate::dp;
 use crate::fir::{self, Fir};
 use crate::fp;
 use crate::load::Program;
@@ -32,6 +33,12 @@ const L2_WBUF_FIRST: u64 = 13;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
+const STKY_AUS: u32 = 1 << 0;
+const STKY_AVS: u32 = 1 << 1;
+const STKY_AIS: u32 = 1 << 5;
+const STKY_MVS: u32 = 1 << 7;
+const STKY_MUS: u32 = 1 << 8;
+const STKY_MIS: u32 = 1 << 9;
 
 // Memory-mapped registers the harness uses.
 const UART0_STAT: u32 = 0x3100_3008;
@@ -186,9 +193,64 @@ struct LoopExit {
     /// whether it is a conditional compute.
     first_reads: u16,
     first_cond: bool,
+    /// What the stalls of 64-bit computes cost beyond themselves, or
+    /// spare, over the whole loop (LoopExit::dp_stall), and the last place
+    /// before the body's end one stalled at.
+    dp: i64,
+    dp_place: Option<u32>,
 }
 
 impl LoopExit {
+    /// A 64-bit compute at place `at` of a body of `len` on the first
+    /// pass, its stall `s`; the stall itself is charged a pass, this is
+    /// what it costs the loop beyond.  Measured 2026-10-07,
+    /// xtest/dp_probe.py loops: bodies of 1 to 12, one 64-bit compute at
+    /// every place or two at every pair of places in bodies of 6 and 8,
+    /// 1 to 6 passes; the stall is `s` a pass always, and the rest is once
+    /// a loop.
+    ///
+    /// Before the last place the stall falls on the next instruction of
+    /// the pass, at time `t`, its place plus `late`, what the pass's
+    /// earlier waits put it behind; there it costs what is past time 4, up
+    /// to `s`, through time 6 (first_pass_extra stops at 5 and charges 1
+    /// there).  At the last place the final pass's stall overlaps the exit,
+    /// which hides up to 4 cycles of it less `late` -- but all four and the
+    /// first pass's extra with them once a 64-bit stall at place 2 or later
+    /// (4 or later for a last stall of 2) came before.  Bodies of four or
+    /// fewer were measured for a single compute only.  Returns what the
+    /// stall puts the pass behind.
+    fn dp_stall(&mut self, len: usize, at: u32, s: u64, late: u64) -> u64 {
+        let s = s as i64;
+        let short = match (len, at, s) {
+            (1, 0, 5) => Some(6),
+            (1, 0, 2) => Some(3),
+            (2, 0, 5) => Some(7),
+            (2, 1, 5) => Some(1),
+            (2, _, 2) => Some(2),
+            (3, 0, 2) => Some(2),
+            (3, 2, 2) | (4, 3, 2) => Some(0),
+            _ => None,
+        };
+        if let Some(c) = short {
+            self.dp += c;
+            0
+        } else if at as usize + 1 == len {
+            let since = if s >= 5 { 2 } else { 4 };
+            if self.dp_place.is_some_and(|p| p >= since) {
+                self.dp = -s.min(4);
+            } else {
+                self.dp -= (s.min(4) - late as i64).max(0);
+            }
+            0
+        } else {
+            let t = (at as u64 + 1 + late) as i64;
+            let extra = if t <= 6 { s.min((t + s - 4).max(0)) } else { 0 };
+            self.dp += extra;
+            self.dp_place = Some(at);
+            (s - extra) as u64
+        }
+    }
+
     fn wait(&mut self, t: u64, s: u64, extra: u64) {
         self.extra += extra;
         self.left += match t {
@@ -309,6 +371,12 @@ struct Producer {
     /// Written by a conditional compute or transfer whose condition the
     /// instruction before set.
     cond: bool,
+    /// Written by a compute, of any unit.
+    compute: bool,
+    /// Written by a conditional load whose condition the instruction
+    /// before set, or by a data-register transfer of a compute's result
+    /// from the instruction before: late for a 64-bit compute.
+    dp_late: bool,
 }
 
 impl Producer {
@@ -433,6 +501,10 @@ pub struct Machine<'p> {
     /// the running instruction.
     flags_cycle: u64,
     flags_before: u64,
+    /// The instruction count of the last 64-bit compute that ran, and
+    /// the stall the running instruction's 64-bit compute imposes.
+    dp_ran: u64,
+    dp_imposed: u64,
     /// A per-instruction trace on stderr.
     pub trace: bool,
     /// Called with the PC before each instruction; used to meter code.
@@ -546,6 +618,8 @@ impl<'p> Machine<'p> {
             flags_instret: 0,
             flags_cycle: 0,
             flags_before: 0,
+            dp_ran: 0,
+            dp_imposed: 0,
             y_hist: [0; 3],
             held_pipeline: false,
             mmr_done: 0,
@@ -905,7 +979,7 @@ impl<'p> Machine<'p> {
                 0x4 => self.mode2,
                 0x5 => 0,
                 0x6 => self.astat_x(),
-                0x7 => 0,
+                0x7 => self.astat_y.to_u32(),
                 0x8 => self.stky,
                 0xE => self.ustat[2],
                 0xF => self.ustat[3],
@@ -925,9 +999,7 @@ impl<'p> Machine<'p> {
                 self.set_rf(u, v);
                 self.producers[n] = Producer {
                     at: self.instret,
-                    fp_compute: false,
-                    mul: false,
-                    cond: false,
+                    ..Producer::default()
                 };
             }
             1 => {
@@ -960,6 +1032,7 @@ impl<'p> Machine<'p> {
                 0x2 => self.mode1 = v,
                 0x4 => self.mode2 = v,
                 0x6 => self.astat = Astat::from_u32(v),
+                0x7 => self.astat_y = Astat::from_u32(v),
                 0x8 => self.stky = v,
                 0xE => self.ustat[2] = v,
                 0xF => self.ustat[3] = v,
@@ -1290,6 +1363,8 @@ impl<'p> Machine<'p> {
             fp_compute: false,
             mul: false,
             cond: false,
+            compute: true,
+            dp_late: false,
         };
     }
 
@@ -1431,6 +1506,8 @@ impl<'p> Machine<'p> {
             fp_compute: true,
             mul: false,
             cond: false,
+            compute: true,
+            dp_late: false,
         };
     }
 
@@ -1571,6 +1648,8 @@ impl<'p> Machine<'p> {
                     fp_compute: true,
                     mul: false,
                     cond: false,
+                    compute: true,
+                    dp_late: false,
                 };
             }
             Copysign { rn, rx, ry } => {
@@ -1610,6 +1689,8 @@ impl<'p> Machine<'p> {
             fp_compute: false,
             mul: true,
             cond: false,
+            compute: true,
+            dp_late: false,
         };
     }
 
@@ -1639,6 +1720,8 @@ impl<'p> Machine<'p> {
                     fp_compute: true,
                     mul: false,
                     cond: false,
+                    compute: true,
+                    dp_late: false,
                 };
             }
             MulSsi { rn, rx, ry } => {
@@ -1709,6 +1792,8 @@ impl<'p> Machine<'p> {
             fp_compute: false,
             mul: false,
             cond: false,
+            compute: true,
+            dp_late: false,
         };
     }
 
@@ -1849,6 +1934,8 @@ impl<'p> Machine<'p> {
             fp_compute: false,
             mul: true,
             cond: false,
+            compute: true,
+            dp_late: false,
         };
     }
 
@@ -1938,6 +2025,7 @@ impl<'p> Machine<'p> {
             MultiOp::DualAddSub { fp: is_fp, ra, rs, rx, ry } => {
                 self.dual_add_sub(is_fp, ra, rs, rx, ry)?;
             }
+            MultiOp::DMulAddSub { .. } => unreachable!(),
         }
         Ok(())
     }
@@ -2020,6 +2108,9 @@ impl<'p> Machine<'p> {
                 v.extend([*rxm, *rym + 4, *rxa + 8, *rya + 12]);
             }
             ComputeOp::Multi(MultiOp::DualAddSub { rx, ry, .. }) => v.extend([*rx, *ry]),
+            ComputeOp::Multi(m @ MultiOp::DMulAddSub { .. }) => v.extend(m.pair_regs().unwrap_or_default().0),
+            ComputeOp::Dfalu(d) => v.extend(d.regs().0),
+            ComputeOp::Dmul(d) => v.extend(d.regs().0),
         }
         v
     }
@@ -2038,6 +2129,23 @@ impl<'p> Machine<'p> {
             | UregTransfer { compute: Some(c), .. } => Self::compute_reads(c),
             ImmShift { rx, .. } => vec![*rx],
             _ => Vec::new(),
+        }
+    }
+
+    /// The compute an instruction carries.
+    fn instr_compute(instr: &Instruction) -> Option<ComputeOp> {
+        use Instruction::*;
+        match *instr {
+            Compute { compute, .. } => Some(compute),
+            Return { compute, .. }
+            | ComputeLoadStore { compute, .. }
+            | DualMove { compute, .. }
+            | UregDagMove { compute, .. }
+            | DagModify { compute, .. }
+            | UregTransfer { compute, .. } => compute,
+            BranchCompute { compute, .. } => Some(compute.op),
+            IndirectBranch { compute, .. } => compute.map(|c| c.op),
+            _ => None,
         }
     }
 
@@ -2104,6 +2212,9 @@ impl<'p> Machine<'p> {
             ComputeOp::Multi(MultiOp::MulAlu { rm, ra, .. }) => vec![rm, ra],
             ComputeOp::Multi(MultiOp::MulDualAddSub { rm, ra, rs, .. }) => vec![rm, ra, rs],
             ComputeOp::Multi(MultiOp::DualAddSub { ra, rs, .. }) => vec![ra, rs],
+            ComputeOp::Multi(m @ MultiOp::DMulAddSub { .. }) => m.pair_regs().unwrap_or_default().1,
+            ComputeOp::Dfalu(d) => d.regs().1,
+            ComputeOp::Dmul(d) => d.regs().1,
         }
     }
 
@@ -2128,6 +2239,12 @@ impl<'p> Machine<'p> {
         cond != 31 && self.flags_instret + 1 == self.instret
     }
 
+    fn mark_dp_late(&mut self, ureg: u32) {
+        if (ureg >> 4) & 0xF == 0 {
+            self.producers[(ureg & 15) as usize].dp_late = true;
+        }
+    }
+
     fn mark_cond_late(&mut self) {
         let now = self.instret;
         for p in self.producers.iter_mut().filter(|p| p.at == now) {
@@ -2136,6 +2253,9 @@ impl<'p> Machine<'p> {
     }
 
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
+        if Self::is_dp(op) {
+            return self.dp_compute(op);
+        }
         // Programming Reference table 4-36: a float ALU or multiplier
         // result feeding the next compute costs one cycle; on the board a
         // fixed-point product does too (xtest/simcal_mb.py set 3,
@@ -2175,7 +2295,334 @@ impl<'p> Machine<'p> {
             ComputeOp::Mul(m) => self.mul(m),
             ComputeOp::Shift(s) => self.shift(s),
             ComputeOp::Multi(m) => self.multi(m),
+            ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => unreachable!(),
         }
+    }
+
+    fn is_dp(op: &ComputeOp) -> bool {
+        matches!(op, ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) | ComputeOp::Multi(MultiOp::DMulAddSub { .. }))
+    }
+
+    /// The registers a 64-bit compute reads, each with the execution
+    /// cycle it is read in (Programming Reference, 64-bit Floating-Point
+    /// Computation Data Hazards): an add, subtract or compare reads the
+    /// upper halves first and the lower second; `Fx:y * Fz:w` reads y and
+    /// w, then x, then z; every other form reads all its sources first.
+    fn dp_reads(op: &ComputeOp) -> Vec<(u32, u64)> {
+        let mul = |x: u32, z: u32, zpair: bool| {
+            let mut v = vec![(x, 1), (z, 1), (x + 1, 2)];
+            if zpair {
+                v.push((z + 1, 3));
+            }
+            v
+        };
+        let add = |x: u32, z: u32| vec![(x + 1, 1), (z + 1, 1), (x, 2), (z, 2)];
+        match *op {
+            ComputeOp::Dfalu(DfaluOp::Add { rx, ry, .. })
+            | ComputeOp::Dfalu(DfaluOp::Sub { rx, ry, .. })
+            | ComputeOp::Dfalu(DfaluOp::Comp { rx, ry }) => add(rx, ry),
+            ComputeOp::Dfalu(d) => d.regs().0.into_iter().map(|r| (r, 1)).collect(),
+            ComputeOp::Dmul(DmulOp::Mul { rx, ry, .. }) => mul(rx, ry, true),
+            ComputeOp::Dmul(DmulOp::MulSingle { rx, ry, .. }) => mul(rx, ry, false),
+            ComputeOp::Dmul(DmulOp::MulSingles { rx, ry, .. }) => vec![(rx, 1), (ry, 1)],
+            ComputeOp::Multi(MultiOp::DMulAddSub { rxm, rym, rxa, rya, .. }) => {
+                let mut v = mul(rxm, rym + 4, true);
+                v.extend(add(rxa + 8, rya + 12));
+                v
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The stall a 64-bit compute imposes on the instruction after it,
+    /// whatever that does (Programming Reference table 3-13): five for an
+    /// add, subtract, compare or multiply, two for a conversion to a
+    /// 32-bit result and FLOAT BY, none for the rest.
+    fn dp_stall(op: &ComputeOp) -> u64 {
+        use DfaluOp::*;
+        match *op {
+            ComputeOp::Dfalu(Add { .. } | Sub { .. } | Comp { .. }) | ComputeOp::Dmul(_) | ComputeOp::Multi(_) => 5,
+            ComputeOp::Dfalu(Fix { .. } | FixBy { .. } | Trunc { .. } | TruncBy { .. } | FloatBy { .. } | CvtToSingle { .. }) => 2,
+            _ => 0,
+        }
+    }
+
+    fn dp_compute(&mut self, op: &ComputeOp) -> Result<(), String> {
+        // A source a compute wrote in the instruction before is two
+        // cycles late if read in the first execution cycle, one in the
+        // second; one written two instructions before, a cycle late if
+        // read first; and one a conditional load or transfer whose
+        // condition the instruction before it set wrote in the
+        // instruction before, a cycle late if read first.  On the board
+        // these add to the stall a 64-bit compute before imposes, where
+        // the Programming Reference has the larger of the two
+        // (xtest/dp_probe.py: an add after an add it depends on, 5 + 2).
+        let now = self.instret;
+        let mut stall = 0u64;
+        for (r, c) in Self::dp_reads(op) {
+            let p = self.producers[(r & 15) as usize];
+            if p.compute && p.at + 1 == now {
+                stall = stall.max(3u64.saturating_sub(c));
+            } else if (p.compute && p.at + 2 == now || (p.cond || p.dp_late) && p.at + 1 == now) && c == 1 {
+                stall = stall.max(1);
+            }
+        }
+        self.cycles += stall;
+        self.compute_held += stall;
+        match *op {
+            ComputeOp::Dfalu(d) => self.dfalu(&d),
+            ComputeOp::Dmul(d) => self.dmul(&d),
+            ComputeOp::Multi(m) => self.dmulti(&m),
+            _ => unreachable!(),
+        }
+        self.cycles += Self::dp_stall(op);
+        self.dp_imposed = Self::dp_stall(op);
+        self.flags_instret = now;
+        self.flags_cycle = self.cycles;
+        self.dp_ran = now;
+        Ok(())
+    }
+
+    fn pair(&self, r: u32) -> u64 {
+        (self.rf(r + 1) as u64) << 32 | self.rf(r) as u64
+    }
+
+    /// A 64-bit compute's result is as late for the next compute, and
+    /// for a move out of the PE, as a float result (on the board an ALU
+    /// operation reading it waits a cycle, a multiply of two such two).
+    fn dp_produced(&mut self, r: u32) {
+        self.producers[(r & 15) as usize] = Producer {
+            at: self.instret,
+            compute: true,
+            fp_compute: true,
+            ..Producer::default()
+        };
+    }
+
+    fn set_pair(&mut self, r: u32, v: u64) {
+        self.set_rf(r, v as u32);
+        self.set_rf(r + 1, (v >> 32) as u32);
+        self.dp_produced(r);
+        self.dp_produced(r + 1);
+    }
+
+    /// A 64-bit ALU result: its flags, and the result unless a NaN went in.
+    fn set_dp_alu(&mut self, rn: u32, v: u64, fl: dp::Flags, ai: bool) {
+        let v = if ai { dp::ALL_ONES } else { v };
+        self.set_pair(rn, v);
+        self.astat.az = !ai && dp::is_zero(v);
+        self.astat.an = !ai && dp::neg(v);
+        self.astat.av = fl.overflow;
+        self.astat.ai = ai;
+        self.astat.ac = false;
+        self.astat.as_ = false;
+        self.astat.af = true;
+        self.dp_sticky(fl.underflow, fl.overflow, ai);
+    }
+
+    fn dp_sticky(&mut self, under: bool, over: bool, invalid: bool) {
+        self.stky |= if under { STKY_AUS } else { 0 } | if over { STKY_AVS } else { 0 } | if invalid { STKY_AIS } else { 0 };
+    }
+
+    fn dfalu(&mut self, op: &DfaluOp) {
+        use DfaluOp::*;
+        let trunc = self.trunc_mode();
+        let none = dp::Flags::default();
+        match *op {
+            Add { rn, rx, ry } | Sub { rn, rx, ry } => {
+                let (x, mut y) = (self.pair(rx), self.pair(ry));
+                if matches!(op, Sub { .. }) {
+                    y ^= dp::SIGN;
+                }
+                let nan = dp::is_nan(x) || dp::is_nan(y);
+                let (v, fl, ai) = if nan {
+                    (dp::ALL_ONES, none, true)
+                } else if dp::is_inf(x) || dp::is_inf(y) {
+                    let opposite = dp::is_inf(x) && dp::is_inf(y) && dp::neg(x) != dp::neg(y);
+                    (if dp::is_inf(x) { x } else { y }, none, opposite)
+                } else {
+                    let (v, fl) = dp::add(x, y, trunc);
+                    (v, fl, false)
+                };
+                self.set_dp_alu(rn, v, fl, ai);
+            }
+            Comp { rx, ry } => {
+                let (x, y) = (dp::flush(self.pair(rx)), dp::flush(self.pair(ry)));
+                let ai = dp::is_nan(x) || dp::is_nan(y);
+                let (fx, fy) = (f64::from_bits(x), f64::from_bits(y));
+                self.compare_flags(!ai && fx == fy, !ai && fx < fy, true);
+                self.astat.ai = ai;
+                self.dp_sticky(false, false, ai);
+            }
+            Neg { rn, rx } | Abs { rn, rx } | Pass { rn, rx } => {
+                let x = dp::flush(self.pair(rx));
+                let ai = dp::is_nan(x);
+                let v = match op {
+                    Neg { .. } => x ^ dp::SIGN,
+                    Abs { .. } => x & !dp::SIGN,
+                    _ => x,
+                };
+                self.set_dp_alu(rn, v, none, ai);
+                if matches!(op, Abs { .. }) {
+                    self.astat.as_ = !ai && dp::neg(x);
+                }
+            }
+            Scalb { rn, rx, ry } => {
+                let x = self.pair(rx);
+                let k = self.rf(ry) as i32;
+                let ai = dp::is_nan(x);
+                let (v, fl) = if ai || dp::is_inf(x) { (x, none) } else { dp::scale(x, k, trunc) };
+                self.set_dp_alu(rn, v, fl, ai);
+            }
+            Float { rn, rx } | FloatBy { rn, rx, .. } => {
+                let k = match op {
+                    FloatBy { ry, .. } => self.rf(*ry) as i32,
+                    _ => 0,
+                };
+                let (v, fl) = dp::from_int(self.rf(rx) as i32, k, trunc);
+                self.set_dp_alu(rn, v, fl, false);
+            }
+            CvtFromSingle { rn, rx } => {
+                let r = self.r40(rx);
+                let r = if self.mode1 & MODE1_RND32 != 0 { r & !0xFF } else { r };
+                let ai = fp::is_nan(r);
+                self.set_dp_alu(rn, dp::from_40(r), none, ai);
+            }
+            CvtToSingle { rn, rx } => {
+                let x = dp::flush(self.pair(rx));
+                let ai = dp::is_nan(x);
+                let (r, fl) = if ai {
+                    (fp::NAN40, fp::RoundFlags::default())
+                } else if dp::is_inf(x) {
+                    let s = if dp::neg(x) { 1u64 << 39 } else { 0 };
+                    (s | 0xFFu64 << 31, fp::RoundFlags::default())
+                } else {
+                    fp::from_f64(dp::value(x), self.rnd_bits(), trunc)
+                };
+                self.set_r40(rn, r);
+                self.dp_produced(rn);
+                self.astat.az = !ai && r & 0x7F_FFFF_FFFF == 0;
+                self.astat.an = !ai && r >> 39 != 0;
+                self.astat.av = fl.overflow;
+                self.astat.ai = ai;
+                self.astat.ac = false;
+                self.astat.as_ = false;
+                self.astat.af = true;
+                self.dp_sticky(fl.zero && !dp::is_zero(x), fl.overflow, ai);
+            }
+            Fix { rn, rx } | FixBy { rn, rx, .. } | Trunc { rn, rx } | TruncBy { rn, rx, .. } => {
+                let k = match op {
+                    FixBy { ry, .. } | TruncBy { ry, .. } => self.rf(*ry) as i32,
+                    _ => 0,
+                };
+                let x = dp::flush(self.pair(rx));
+                let toward_zero = matches!(op, Trunc { .. } | TruncBy { .. });
+                let sat = self.mode1 & MODE1_ALUSAT != 0;
+                let nan = dp::is_nan(x);
+                let inf = dp::is_inf(x);
+                let v = if nan || inf { 0.0 } else { dp::value(dp::scale(x, k, false).0) };
+                let r = if toward_zero {
+                    v.trunc()
+                } else if trunc {
+                    v.floor()
+                } else {
+                    let f = v.floor();
+                    let d = v - f;
+                    if d > 0.5 || (d == 0.5 && f.rem_euclid(2.0) == 1.0) {
+                        f + 1.0
+                    } else {
+                        f
+                    }
+                };
+                let over = inf || !(-2147483648.0..2147483648.0).contains(&r);
+                let neg = if inf { dp::neg(x) } else { r < 0.0 };
+                let ai = nan || (over && !sat);
+                if nan || (over && !sat) {
+                    let ones = if self.mode1 & MODE1_RND32 != 0 { 0xFFFF_FFFF_00 } else { MASK40 };
+                    self.set_r40(rn, ones);
+                    self.dp_produced(rn);
+                } else {
+                    let v = if over {
+                        if neg { 0x8000_0000 } else { 0x7FFF_FFFF }
+                    } else {
+                        r as i64 as u32
+                    };
+                    self.set_rf(rn, v);
+                    self.dp_produced(rn);
+                }
+                let out = self.rf(rn);
+                self.astat.az = !ai && out == 0;
+                self.astat.an = !ai && out >> 31 != 0;
+                self.astat.av = over;
+                self.astat.ai = ai;
+                self.astat.ac = false;
+                self.astat.as_ = false;
+                self.astat.af = true;
+                self.dp_sticky(v != 0.0 && v.abs() < 1.0, over, ai);
+            }
+        }
+    }
+
+    /// A single operand of a 64-bit multiply, as binary64.
+    fn dp_single(&self, r: u32) -> u64 {
+        let r = self.r40(r);
+        dp::from_40(if self.mode1 & MODE1_RND32 != 0 { r & !0xFF } else { r })
+    }
+
+    fn dmul_value(&mut self, x: u64, y: u64) -> u64 {
+        let trunc = self.trunc_mode();
+        let (nx, ny) = (dp::is_nan(x), dp::is_nan(y));
+        let invalid = (dp::is_inf(x) && dp::is_zero(dp::flush(y))) || (dp::is_inf(y) && dp::is_zero(dp::flush(x)));
+        let (v, fl) = if nx || ny {
+            let s = match (nx, ny) {
+                (true, true) => (x | y) & dp::SIGN,
+                (true, false) => x & dp::SIGN,
+                _ => y & dp::SIGN,
+            };
+            (s | !dp::SIGN, dp::Flags::default())
+        } else if invalid {
+            ((x ^ y) & dp::SIGN | !dp::SIGN, dp::Flags::default())
+        } else if dp::is_inf(x) || dp::is_inf(y) {
+            ((x ^ y) & dp::SIGN | dp::INF, dp::Flags::default())
+        } else {
+            dp::mul(x, y, trunc)
+        };
+        let mi = nx || ny || invalid;
+        self.astat.mn = !mi && dp::neg(v);
+        self.astat.mv = fl.overflow;
+        self.astat.mu = fl.underflow;
+        self.astat.mi = mi;
+        self.stky |= if fl.underflow { STKY_MUS } else { 0 }
+            | if fl.overflow { STKY_MVS } else { 0 }
+            | if mi { STKY_MIS } else { 0 };
+        v
+    }
+
+    fn dmul(&mut self, op: &DmulOp) {
+        let (x, y, rn) = match *op {
+            DmulOp::Mul { rn, rx, ry } => (self.pair(rx), self.pair(ry), rn),
+            DmulOp::MulSingle { rn, rx, ry } => (self.pair(rx), self.dp_single(ry), rn),
+            DmulOp::MulSingles { rn, rx, ry } => (self.dp_single(rx), self.dp_single(ry), rn),
+        };
+        let v = self.dmul_value(x, y);
+        self.set_pair(rn, v);
+        // The multiply works in MRF and leaves it zero (Programming
+        // Reference: not valid after; xtest/dp_probe.py mrz_).
+        self.mrf = 0;
+    }
+
+    fn dmulti(&mut self, op: &MultiOp) {
+        let MultiOp::DMulAddSub { sub, rm, ra, rxm, rym, rxa, rya } = *op else { unreachable!() };
+        let (x, y) = (self.pair(rxm), self.pair(rym + 4));
+        let product = self.dmul_value(x, y);
+        let alu = if sub {
+            DfaluOp::Sub { rn: ra, rx: rxa + 8, ry: rya + 12 }
+        } else {
+            DfaluOp::Add { rn: ra, rx: rxa + 8, ry: rya + 12 }
+        };
+        self.dfalu(&alu);
+        self.set_pair(rm, product);
+        self.mrf = 0;
     }
 
     fn imm_shift(
@@ -2388,6 +2835,7 @@ impl<'p> Machine<'p> {
         self.dag_held = 0;
         self.dag_waited_on = 0;
         self.compute_held = 0;
+        self.dp_imposed = 0;
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
         let before = self.i;
         let simd = self.peyen_lag;
@@ -2410,6 +2858,17 @@ impl<'p> Machine<'p> {
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        // A 64-bit compute its condition skips stalls the next instruction
+        // all the same.
+        if let Some(op) = Self::instr_compute(&instr) {
+            if Self::is_dp(&op) && self.dp_ran != self.instret {
+                self.cycles += Self::dp_stall(&op);
+                self.dp_imposed = Self::dp_stall(&op);
+                for r in Self::compute_writes(&op) {
+                    self.dp_produced(r);
+                }
+            }
+        }
         if simd && !halted {
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
@@ -2459,11 +2918,19 @@ impl<'p> Machine<'p> {
         // An E2-active loop's first pass: a wait early in it costs more on
         // the board than the wait (first_pass_extra).
         let held = self.dag_held + self.compute_held;
+        let body_len = match self.loops.last() {
+            Some(lp) if self.dp_imposed > 0 && lp.first.is_some() => Some(self.loop_body(lp.start, lp.end).map_err(Self::stop)?.len()),
+            _ => None,
+        };
         if let Some(lp) = self.loops.last_mut() {
             if let (false, Some(mut fp), true) = (lp.f1, lp.first, (lp.start..=lp.end).contains(&pc)) {
                 let at = u64::from(fp.place) + fp.late;
                 let extra = first_pass_extra(at, held);
                 lp.exit.wait(at, held, extra);
+                if self.dp_imposed > 0 {
+                    let len = body_len.unwrap_or(0);
+                    fp.late += lp.exit.dp_stall(len, fp.place, self.dp_imposed, fp.late + held - extra);
+                }
                 // A wait for a DAG register written before the DO puts off
                 // nothing later in the pass (set 24, x_pre*).
                 let before = self.dag_held > 0 && self.dag_waited_on <= fp.at_do;
@@ -2520,6 +2987,7 @@ impl<'p> Machine<'p> {
                 if done {
                     self.loops.pop();
                     self.cycles += lp.exit.cost(conflict && last_of_loop);
+                    self.cycles = self.cycles.wrapping_add_signed(lp.exit.dp);
                     // A loop whose last L2 store was the second of a
                     // back-to-back pair ends a cycle later, the port's turn
                     // run out first (set 27 of_b1, set 26 ls_l1_*_b1: even
@@ -2803,6 +3271,7 @@ impl<'p> Machine<'p> {
                 offset,
                 cond,
             } => {
+                let late = self.cond_set_just_before(cond);
                 if self.cond(cond)? {
                     let n = ((access.i_reg & 7) + if access.pm { 8 } else { 0 }) as usize;
                     let addr = if access.post_modify {
@@ -2821,6 +3290,9 @@ impl<'p> Machine<'p> {
                             self.compute(&c)?;
                         }
                         self.load_ureg(dreg, addr, false)?;
+                        if late {
+                            self.mark_dp_late(dreg);
+                        }
                     }
                 }
             }
@@ -3001,6 +3473,7 @@ impl<'p> Machine<'p> {
                 post_modify,
                 lw,
             } => {
+                let late = self.cond_set_just_before(cond);
                 if self.cond(cond)? {
                     let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
                     self.dag_wait(16 + ((m_reg & 7) + if pm { 8 } else { 0 }) as usize);
@@ -3022,7 +3495,12 @@ impl<'p> Machine<'p> {
                                 self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
                             }
                         }
-                        None => self.load_ureg(ureg, addr, lw)?,
+                        None => {
+                            self.load_ureg(ureg, addr, lw)?;
+                            if late {
+                                self.mark_dp_late(ureg);
+                            }
+                        }
                     }
                 }
             }
@@ -3070,9 +3548,11 @@ impl<'p> Machine<'p> {
                     }
                     let late = self.cond_set_just_before(cond);
                     if data {
+                        let src = self.producers[(src_ureg & 15) as usize];
                         self.set_r40(dst_ureg, v40);
                         self.producers[(dst_ureg & 15) as usize] = Producer {
                             at: self.instret,
+                            dp_late: src.compute && src.at + 1 == self.instret,
                             ..Producer::default()
                         };
                     } else {
@@ -4513,5 +4993,145 @@ mod tests {
         assert!(m.write32(FIR0_CTL1, FIR_GO | 1 << 12).is_err());
         assert!(m.write32(FIR0_CTL1, 0x101).is_err());
         assert!(m.read32(0x310C_3008).is_err());
+    }
+
+    fn pair(m: &Machine, n: u32) -> u64 {
+        m.pair(n)
+    }
+
+    fn set_pair(lines: &mut Vec<String>, n: u32, v: f64) {
+        let b = v.to_bits();
+        lines.push(format!("R{} = 0x{:x}", n + 1, b >> 32));
+        lines.push(format!("R{n} = 0x{:x}", b as u32));
+    }
+
+    fn run_dp(inputs: &[(u32, f64)], code: &[&str]) -> Machine<'static> {
+        let mut v = Vec::new();
+        for &(n, x) in inputs {
+            set_pair(&mut v, n, x);
+        }
+        v.extend(code.iter().map(|s| s.to_string()));
+        let refs: Vec<&str> = v.iter().map(String::as_str).collect();
+        run(&refs)
+    }
+
+    /// Binary64 to nearest, or toward zero with MODE1.TRUNCATE; a
+    /// post-rounded denormal is zero, an overflow infinity or, truncating,
+    /// the largest normal; a NaN in gives all ones (xtest/dp_probe.py
+    /// values, every one as the board computes it).
+    #[test]
+    fn a_64_bit_add_rounds_as_the_board_does() {
+        let m = run_dp(&[(0, 1.0), (2, 3.0 * 2f64.powi(-53))], &["F5:4 = F1:0 + F3:2"]);
+        assert_eq!(pair(&m, 4), (1.0 + 2f64.powi(-51)).to_bits());
+        let m = run_dp(&[(0, 1.0), (2, 3.0 * 2f64.powi(-53))], &["BIT SET MODE1 0x8000", "NOP", "F5:4 = F1:0 + F3:2"]);
+        assert_eq!(pair(&m, 4), (1.0 + 2f64.powi(-52)).to_bits());
+        let m = run_dp(&[(0, f64::MAX), (2, f64::MAX)], &["F5:4 = F1:0 + F3:2"]);
+        assert_eq!(pair(&m, 4), f64::INFINITY.to_bits());
+        let m = run_dp(&[(0, f64::MAX), (2, f64::MAX)], &["BIT SET MODE1 0x8000", "NOP", "F5:4 = F1:0 + F3:2"]);
+        assert_eq!(pair(&m, 4), f64::MAX.to_bits());
+        let below = f64::from_bits(0x001F_FFFF_FFFF_FFFF);
+        let m = run_dp(&[(0, below), (2, -f64::MIN_POSITIVE)], &["F5:4 = F1:0 + F3:2", "R8 = STKYX"]);
+        assert_eq!(pair(&m, 4), 0);
+        assert_eq!(m.rf(8) & 1, 1, "AUS");
+        let m = run_dp(&[(0, f64::NAN), (2, 1.0)], &["F5:4 = F1:0 - F3:2"]);
+        assert_eq!(pair(&m, 4), u64::MAX);
+    }
+
+    /// A NaN product keeps the sign of the NaN operand (OR of both
+    /// signs), zero times infinity is the largest NaN of the product's
+    /// sign, and the multiplier result register is left as it was.
+    #[test]
+    fn a_64_bit_product_and_its_nans() {
+        let m = run_dp(
+            &[(0, 3.0), (2, 0.1)],
+            &["R9 = 0x1234", "MR0F = R9", "MR1B = R9", "F5:4 = F1:0 * F3:2", "R8 = MR0F", "R10 = MR1B"],
+        );
+        assert_eq!(pair(&m, 4), (3.0f64 * 0.1).to_bits());
+        assert_eq!((m.rf(8), m.rf(10)), (0, 0x1234));
+        let m = run_dp(&[(0, -f64::NAN), (2, 1.0)], &["F5:4 = F1:0 * F3:2"]);
+        assert_eq!(pair(&m, 4), u64::MAX);
+        let m = run_dp(&[(0, 0.0), (2, f64::INFINITY)], &["F5:4 = F1:0 * F3:2"]);
+        assert_eq!(pair(&m, 4), 0x7FFF_FFFF_FFFF_FFFF);
+        let m = run_dp(&[(0, 1.5)], &["R6 = 0x7FC00000", "F5:4 = F1:0 * F6"]);
+        assert_eq!(pair(&m, 4), 0x7FFF_FFFF_FFFF_FFFF);
+        let m = run_dp(&[], &["R6 = 0x40490FDB", "R7 = 0xBDCCCCCD", "F5:4 = F6 * F7"]);
+        assert_eq!(pair(&m, 4), (f32::from_bits(0x40490FDB) as f64 * f32::from_bits(0xBDCCCCCD) as f64).to_bits());
+    }
+
+    #[test]
+    fn the_64_bit_conversions() {
+        let m = run_dp(&[(0, -2.5)], &["R8 = FIX F1:0", "R9 = TRUNC F1:0", "F7:6 = FLOAT R8", "F10 = CVT F1:0"]);
+        assert_eq!(m.rf(8) as i32, -2);
+        assert_eq!(m.rf(9) as i32, -2);
+        assert_eq!(pair(&m, 6), (-2.0f64).to_bits());
+        assert_eq!(m.rf(10), (-2.5f32).to_bits());
+        let m = run_dp(&[(0, 3e9)], &["R8 = FIX F1:0", "BIT SET MODE1 0x2000", "NOP", "R9 = FIX F1:0"]);
+        assert_eq!(m.rf(8), 0xFFFF_FFFF);
+        assert_eq!(m.rf(9), 0x7FFF_FFFF);
+        let m = run_dp(&[(0, 1.0)], &["R2 = 1100", "F5:4 = SCALB F1:0 BY R2", "R3 = -3", "F7:6 = FLOAT R2 BY R3"]);
+        assert_eq!(pair(&m, 4), f64::INFINITY.to_bits());
+        assert_eq!(pair(&m, 6), 137.5f64.to_bits());
+    }
+
+    /// An add, subtract, compare or multiply stalls the next instruction
+    /// five cycles, a conversion to a 32-bit result or FLOAT BY two, the
+    /// rest none, whether its condition holds or not; a source a compute
+    /// wrote just before is two cycles late read in the first cycle, one
+    /// in the second, and these add to the stall.  An ALU operation
+    /// reading the result waits one more, a multiply of two such results
+    /// two (xtest/dp_probe.py timing).
+    #[test]
+    fn a_64_bit_compute_stalls_as_on_the_board() {
+        let base = cycles(&[]);
+        let c = |code: &[&str]| cycles(code) - base;
+        assert_eq!(c(&["F5:4 = F1:0 + F3:2"]), 6);
+        assert_eq!(c(&["F5:4 = F1:0 * F3:2"]), 6);
+        assert_eq!(c(&["R8 = FIX F1:0"]), 3);
+        assert_eq!(c(&["F5:4 = -F1:0"]), 1);
+        assert_eq!(c(&["R13 = PASS R13", "IF NE F5:4 = F1:0 + F3:2"]), 7);
+        assert_eq!(c(&["R1 = R12 + R13", "F5:4 = F1:0 + F3:2"]), 9);
+        assert_eq!(c(&["R0 = R12 + R13", "F5:4 = F1:0 + F3:2"]), 8);
+        assert_eq!(c(&["R1 = R12 + R13", "NOP", "F5:4 = F1:0 + F3:2"]), 9);
+        assert_eq!(c(&["R3 = R12 + R13", "F5:4 = F1:0 * F3:2"]), 7);
+        assert_eq!(c(&["R1 = R12 + R13", "F5:4 = F1:0 * F3:2"]), 8);
+        assert_eq!(c(&["F5:4 = F1:0 + F3:2", "F7:6 = F5:4 + F3:2"]), 14);
+        assert_eq!(c(&["F5:4 = F1:0 + F3:2", "R11 = R5 + R4"]), 8);
+        assert_eq!(c(&["F5:4 = F1:0 + F3:2", "F11 = F4 * F5"]), 9);
+        assert_eq!(c(&["F5:4 = F1:0 + F3:2", "R11 = R5"]), 7);
+        assert_eq!(c(&["F5:4 = F1:0 + F3:2", "USTAT1 = R5"]), 8);
+        assert_eq!(c(&["R9 = R12 + R13", "R1 = R9", "F5:4 = F1:0 + F3:2"]), 9);
+    }
+
+    /// A 64-bit compute's stall in a hardware loop costs itself a pass and
+    /// once a loop what the first pass charges past time 4 (through 6) or,
+    /// at the last place, less what the exit hides; a second stall counts
+    /// from when the first put the pass off (xtest/dp_probe.py loops).
+    #[test]
+    fn a_64_bit_stall_in_a_loop() {
+        let lp = |n: u32, body: &[&str]| {
+            let mut v = vec![format!("LCNTR = {n} , DO (PC, {}) UNTIL LCE", body.len())];
+            v.extend(body.iter().map(|s| s.to_string()));
+            let v: Vec<&str> = v.iter().map(String::as_str).collect();
+            cycles(&v)
+        };
+        let (a, x) = ("F5:4 = F1:0 + F3:2", "R11 = R12 + R13");
+        for n in [1, 3] {
+            let base = lp(n, &[x; 8]);
+            let with = |at: &[usize]| {
+                let mut b = [x; 8];
+                for &k in at {
+                    b[k] = a;
+                }
+                lp(n, &b) - base
+            };
+            let n = u64::from(n);
+            assert_eq!(with(&[0]), 5 * n + 2);
+            assert_eq!(with(&[3]), 5 * n + 5);
+            assert_eq!(with(&[6]), 5 * n);
+            assert_eq!(with(&[7]), 5 * n - 4);
+            assert_eq!(with(&[0, 2]), 10 * n + 7);
+            assert_eq!(with(&[0, 7]), 10 * n + 1);
+            assert_eq!(with(&[3, 7]), 10 * n - 4);
+        }
     }
 }

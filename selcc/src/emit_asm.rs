@@ -5833,6 +5833,8 @@ fn compute_writes_reg(op: &selinstr::encode::ComputeOp, reg: u32) -> bool {
         ComputeOp::Shift(ref s) => shift_writes_reg(s, reg),
         ComputeOp::Falu(ref f) => falu_writes_reg(f, reg),
         ComputeOp::Multi(ref mf) => multi_writes_reg(mf, reg),
+        ComputeOp::Dfalu(ref d) => d.regs().1.contains(&reg),
+        ComputeOp::Dmul(ref d) => d.regs().1.contains(&reg),
     }
 }
 
@@ -5915,6 +5917,7 @@ fn multi_writes_reg(op: &selinstr::encode::MultiOp, reg: u32) -> bool {
         MulAlu { rm, ra, .. } => rm == reg || ra == reg,
         MulDualAddSub { rm, ra, rs, .. } => rm == reg || ra == reg || rs == reg,
         DualAddSub { ra, rs, .. } => ra == reg || rs == reg,
+        DMulAddSub { .. } => op.pair_regs().is_some_and(|(_, w)| w.contains(&reg)),
     }
 }
 
@@ -7066,7 +7069,7 @@ fn swap_compute_sources_raw(
         // bank, so exchanging two registers is not always expressible.
         // The check in `swap_compute_sources` catches whatever is left
         // unswapped here, including this.
-        ComputeOp::Multi(_) => *op,
+        ComputeOp::Multi(_) | ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => *op,
     }
 }
 
@@ -8665,7 +8668,7 @@ fn remap_compute_sources(
             other => other,
         }),
         ComputeOp::Falu(_) => *op,
-        ComputeOp::Multi(_) => *op,
+        ComputeOp::Multi(_) | ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => *op,
     }
 }
 
