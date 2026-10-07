@@ -978,9 +978,26 @@ pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
         })
         .collect();
     let once = |v: VReg| defs.get(&v).copied().unwrap_or(0) <= 1;
+    // A copy read where its one write has not happened yet holds the
+    // value of an earlier pass, which its source no longer does: a
+    // variable assigned late in a loop and read, guarded, early in the
+    // next iteration (pr53465).
+    let watched: HashSet<VReg> = ops
+        .iter()
+        .filter_map(|op| match *op {
+            IrOp::Copy(d, s) => Some([d, s]),
+            _ => None,
+        })
+        .flatten()
+        .filter(|v| defs.get(v) == Some(&1))
+        .collect();
+    let early = read_before_written(ops, &watched);
     let mut to: HashMap<VReg, VReg> = HashMap::new();
     for op in ops {
         if let IrOp::Copy(d, s) = *op {
+            if early.contains(&d) || early.contains(&s) {
+                continue;
+            }
             // Vreg 0 as an address means the frame, not the value.  Two
             // copies of each other, as a read before any write leaves,
             // would name each other for ever.
@@ -1010,6 +1027,166 @@ pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
         .filter(|op| !matches!(op, IrOp::Copy(d, _) if to.contains_key(d)))
         .map(|op| crate::ir::map_vregs(op, &resolve))
         .collect()
+}
+
+/// The vregs of `watched`, each written once, read where the write does
+/// not dominate the read but reaches it again: the value of an earlier
+/// pass of a loop.
+fn read_before_written(ops: &[IrOp], watched: &HashSet<VReg>) -> HashSet<VReg> {
+    let n = ops.len();
+    let mut early = HashSet::new();
+    if n == 0 || watched.is_empty() {
+        return early;
+    }
+    let succ = successors(ops);
+    let mut leader = vec![false; n];
+    leader[0] = true;
+    for (i, s) in succ.iter().enumerate() {
+        if s.as_slice() != [i + 1] {
+            if i + 1 < n {
+                leader[i + 1] = true;
+            }
+            for &t in s {
+                leader[t] = true;
+            }
+        }
+    }
+    let starts: Vec<usize> = (0..n).filter(|&i| leader[i]).collect();
+    let nb = starts.len();
+    let mut block_of = vec![0usize; n];
+    for (b, &s) in starts.iter().enumerate() {
+        let e = starts.get(b + 1).copied().unwrap_or(n);
+        block_of[s..e].fill(b);
+    }
+    let end = |b: usize| starts.get(b + 1).copied().unwrap_or(n);
+    let bsucc: Vec<Vec<usize>> = (0..nb).map(|b| succ[end(b) - 1].iter().map(|&t| block_of[t]).collect()).collect();
+    // Reverse postorder from the entry, iteratively.
+    const NONE: usize = usize::MAX;
+    let mut order = vec![NONE; nb];
+    let mut rpo: Vec<usize> = Vec::with_capacity(nb);
+    let mut seen = vec![false; nb];
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    seen[0] = true;
+    while let Some(&mut (b, ref mut k)) = stack.last_mut() {
+        if let Some(&t) = bsucc[b].get(*k) {
+            *k += 1;
+            if !seen[t] {
+                seen[t] = true;
+                stack.push((t, 0));
+            }
+        } else {
+            rpo.push(b);
+            stack.pop();
+        }
+    }
+    rpo.reverse();
+    for (i, &b) in rpo.iter().enumerate() {
+        order[b] = i;
+    }
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for b in 0..nb {
+        if order[b] != NONE {
+            for &t in &bsucc[b] {
+                preds[t].push(b);
+            }
+        }
+    }
+    // Immediate dominators (Cooper, Harvey and Kennedy).
+    let mut idom = vec![NONE; nb];
+    idom[0] = 0;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in rpo.iter().skip(1) {
+            let mut new = NONE;
+            for &p in &preds[b] {
+                if idom[p] == NONE {
+                    continue;
+                }
+                new = if new == NONE {
+                    p
+                } else {
+                    let (mut x, mut y) = (p, new);
+                    while x != y {
+                        while order[x] > order[y] {
+                            x = idom[x];
+                        }
+                        while order[y] > order[x] {
+                            y = idom[y];
+                        }
+                    }
+                    x
+                };
+            }
+            if new != idom[b] {
+                idom[b] = new;
+                changed = true;
+            }
+        }
+    }
+    // Dominator-tree intervals: a dominates b when b's falls inside a's.
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for &b in rpo.iter().skip(1) {
+        kids[idom[b]].push(b);
+    }
+    let (mut pre, mut post) = (vec![0usize; nb], vec![0usize; nb]);
+    let mut clock = 0;
+    let mut walk: Vec<(usize, usize)> = vec![(0, 0)];
+    pre[0] = clock;
+    while let Some(&mut (b, ref mut k)) = walk.last_mut() {
+        if let Some(&c) = kids[b].get(*k) {
+            *k += 1;
+            clock += 1;
+            pre[c] = clock;
+            walk.push((c, 0));
+        } else {
+            post[b] = clock;
+            walk.pop();
+        }
+    }
+    let dominates = |a: usize, b: usize| pre[a] <= pre[b] && post[b] <= post[a];
+    let mut def_at: HashMap<VReg, usize> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        for d in dest_vregs(op) {
+            if watched.contains(&d) {
+                def_at.insert(d, i);
+            }
+        }
+    }
+    // Blocks a path from the end of `b` reaches: a read the write does not
+    // dominate holds an earlier pass's value only where the write reaches
+    // it again; one before any write at all reads nothing defined.
+    let mut reach_memo: HashMap<usize, Vec<bool>> = HashMap::new();
+    let mut reaches = |from: usize, to: usize| -> bool {
+        reach_memo
+            .entry(from)
+            .or_insert_with(|| {
+                let mut seen = vec![false; nb];
+                let mut work: Vec<usize> = bsucc[from].clone();
+                while let Some(b) = work.pop() {
+                    if !seen[b] {
+                        seen[b] = true;
+                        work.extend(bsucc[b].iter().copied());
+                    }
+                }
+                seen
+            })[to]
+    };
+    for (u, op) in ops.iter().enumerate() {
+        let bu = block_of[u];
+        if order[bu] == NONE {
+            continue;
+        }
+        for v in source_vregs(op) {
+            let Some(&p) = def_at.get(&v) else { continue };
+            let bp = block_of[p];
+            let undominated = if bp == bu { u <= p } else { order[bp] == NONE || !dominates(bp, bu) };
+            if undominated && reaches(bp, bu) {
+                early.insert(v);
+            }
+        }
+    }
+    early
 }
 
 /// Shifts and masks that are a bit field: `(x & m) << k` with `m` keeping
@@ -3749,6 +3926,46 @@ mod tests {
             IrOp::Ret(None),
         ];
         assert_eq!(forward_copies(&pair), pair);
+    }
+
+    /// `c = d` late in a loop, read early in the next pass: there `c` is
+    /// the last pass's `d`, not this one's (pr53465).
+    #[test]
+    fn a_copy_read_before_its_write_keeps_its_register() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(0),
+            IrOp::Load(2, 9, 0),
+            IrOp::Cmp(2, 3),
+            IrOp::BranchCond(Cond::Gt, 1),
+            IrOp::Ret(Some(1)),
+            IrOp::Label(1),
+            IrOp::Copy(3, 2),
+            IrOp::Branch(0),
+        ];
+        let out = forward_copies(&ops);
+        assert!(out.contains(&IrOp::Cmp(2, 3)), "{out:?}");
+        assert!(out.contains(&IrOp::Copy(3, 2)), "{out:?}");
+    }
+
+    /// A read before the one write with no loop back to it reads nothing
+    /// defined (an uninitialized struct's word): the copy is forwarded as
+    /// before (cases/core bf_081d6bcd).
+    #[test]
+    fn a_read_before_any_write_does_not_hold_the_copy() {
+        let ops = vec![
+            IrOp::Copy(4, 3),
+            IrOp::StoreGlobal(4, "g".into()),
+            IrOp::Load(2, 9, 0),
+            IrOp::Copy(3, 2),
+            IrOp::Cmp(2, 1),
+            IrOp::BranchCond(Cond::Ne, 0),
+            IrOp::Label(0),
+            IrOp::Copy(5, 3),
+            IrOp::Ret(Some(5)),
+        ];
+        let out = forward_copies(&ops);
+        assert!(!out.contains(&IrOp::Copy(5, 3)), "{out:?}");
     }
 
     /// A load's offset counts bytes: `p[0]` and `p[1]` of an int walk,
