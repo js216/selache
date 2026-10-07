@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x5b */
-/* @sim_err 54 */
+/* @exp_ticks 0x54 */
+/* @sim_err 13 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   double r = fmod(10.0, 3.0); /* 1.0 */
-   if (fabs(r - 1.0) > 1e-9) return 0;
+   float r = fmodf(10.0f, 3.0f); /* 1.0 */
+   if (fabsf(r - 1.0f) > 1e-9f) return 0;
    return 1;
 }

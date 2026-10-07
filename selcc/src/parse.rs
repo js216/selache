@@ -8,6 +8,15 @@ use crate::lex::Lexer;
 use crate::token::Token;
 use crate::types::{struct_field_layout_ctx, Type};
 
+/// selcc's floating point is the 32-bit `float`; C99 asks more of
+/// `double` (DBL_DIG >= 10, 5.2.4.2.2), which selcc does not implement yet.
+pub const NO_DOUBLE_TYPE: &str =
+    "`double` is not implemented: selcc has only the 32-bit `float`; declare it `float`";
+pub const NO_DOUBLE_VARARG: &str =
+    "a `float` passed to a variadic function is promoted to `double`, which selcc does not implement";
+pub const NO_DOUBLE_CONSTANT: &str =
+    "a floating constant without an `f` suffix is a `double`, which selcc does not implement: write it as `1.5f`";
+
 /// The `*`s of a declarator, first first, each with its `(const,
 /// volatile)`.
 type Stars = Vec<(bool, bool)>;
@@ -347,7 +356,6 @@ impl<'a> Parser<'a> {
         let mut has_short = false;
         let mut has_char = false;
         let mut has_float = false;
-        let mut has_double = false;
         let mut has_void = false;
         let mut has_complex = false;
         let mut has_imaginary = false;
@@ -388,11 +396,7 @@ impl<'a> Parser<'a> {
                     consumed_specifier = true;
                     self.advance()?;
                 }
-                Token::Double => {
-                    has_double = true;
-                    consumed_specifier = true;
-                    self.advance()?;
-                }
+                Token::Double => return Err(self.err(NO_DOUBLE_TYPE.to_string())),
                 Token::Void => {
                     has_void = true;
                     consumed_specifier = true;
@@ -426,8 +430,6 @@ impl<'a> Parser<'a> {
                 Type::Void
             } else if has_float {
                 Type::Float
-            } else if has_double {
-                Type::Double
             } else if has_char && has_unsigned {
                 Type::Unsigned(Box::new(Type::Char))
             } else if has_char {
@@ -3156,6 +3158,7 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Expr::FloatLit(val))
             }
+            Token::DoubleLit(_) => Err(self.err(NO_DOUBLE_CONSTANT.to_string())),
             Token::ImagFloatLit(_) => {
                 let Token::ImagFloatLit(val) = self.advance()? else {
                     unreachable!()
@@ -4164,7 +4167,7 @@ mod tests {
 
     #[test]
     fn parse_error_negative_array_size_from_const_expr() {
-        let err = parse("char p[sizeof(double) == 8 ? 1 : -1];")
+        let err = parse("char p[sizeof(float) == 8 ? 1 : -1];")
             .unwrap_err()
             .to_string();
         assert!(
@@ -5217,10 +5220,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_double_complex_type() {
-        let src = "double _Complex z; int f() { return 0; }";
-        let unit = parse(src).unwrap();
-        assert_eq!(unit.globals[0].ty, Type::Complex(Box::new(Type::Double)));
+    fn double_is_refused_not_narrowed() {
+        // selcc's floating point is the 32-bit `float`; a `double` is an
+        // error rather than a `float` under another name.
+        for src in ["double d;", "double _Complex z;", "long double q;", "float x = 3.1;", "float y = 2.5L;"] {
+            let err = parse(src).unwrap_err().to_string();
+            assert!(err.contains("double"), "{src}: {err}");
+        }
+        assert!(parse("float x = 3.1f; float y = 1e3f; float z = 0x1p3f;").is_ok());
     }
 
     #[test]

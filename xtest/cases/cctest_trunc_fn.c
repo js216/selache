@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x05 */
-/* @exp_ticks 0x41 */
-/* @sim_err 45 */
+/* @exp_ticks 0x37 */
+/* @sim_err 10 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   if (trunc(5.7) != 5.0) return 0;
-   if (trunc(-3.9) != -3.0) return 0;
-   return (int)trunc(5.7);
+   if (truncf(5.7f) != 5.0f) return 0;
+   if (truncf(-3.9f) != -3.0f) return 0;
+   return (int)truncf(5.7f);
 }

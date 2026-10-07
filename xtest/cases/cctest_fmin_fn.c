@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x03 */
-/* @exp_ticks 0x38 */
-/* @sim_err 48 */
+/* @exp_ticks 0x2d */
+/* @sim_err 12 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   if (fmin(3.0, 7.0) != 3.0) return 0;
-   if (fmin(-2.0, -5.0) != -5.0) return 0;
-   return (int)fmin(3.0, 7.0);
+   if (fminf(3.0f, 7.0f) != 3.0f) return 0;
+   if (fminf(-2.0f, -5.0f) != -5.0f) return 0;
+   return (int)fminf(3.0f, 7.0f);
 }

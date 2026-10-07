@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x35 */
-/* @sim_err 39 */
+/* @exp_ticks 0x2f */
+/* @sim_err 11 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,8 +19,8 @@
 
 int test_main(void)
 {
-   static const double PI_2 = 1.5707963267948966;
-   double a = asin(1.0);
-   if (fabs(a - PI_2) > 1e-4) return 0;
+   static const float PI_2 = 1.5707963267948966f;
+   float a = asinf(1.0f);
+   if (fabsf(a - PI_2) > 1e-4f) return 0;
    return 1;
 }

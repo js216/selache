@@ -308,20 +308,6 @@ TEST(test_copysignf)
 	ASSERT(copysignf(-3.0f, -1.0f) == -3.0f);
 }
 
-/* --- double wrappers --- */
-TEST(test_double_wrappers)
-{
-	ASSERT(fabs(-3.5) == 3.5);
-	ASSERT(near((float)sqrt(4.0), 2.0f, 1e-5f));
-	ASSERT(near((float)sin(0.0), 0.0f, 1e-5f));
-	ASSERT(near((float)cos(0.0), 1.0f, 1e-5f));
-	ASSERT(near((float)tan(0.0), 0.0f, 1e-5f));
-	ASSERT(near((float)exp(0.0), 1.0f, 1e-5f));
-	ASSERT(log(1.0) == 0.0);
-	ASSERT(floor(2.7) == 2.0);
-	ASSERT(ceil(2.3) == 3.0);
-}
-
 int main(void)
 {
 	RUN(test_fabsf);
@@ -349,7 +335,6 @@ int main(void)
 	RUN(test_fminf);
 	RUN(test_fmaxf);
 	RUN(test_copysignf);
-	RUN(test_double_wrappers);
 	printf("all math tests passed\n");
 	return 0;
 }

@@ -4,7 +4,7 @@
 
 /* @expect 0x01 */
 /* @exp_ticks 0x1f */
-/* @sim_err 25 */
+/* @sim_err 13 */
 
 #include <float.h>
 #include <iso646.h>
@@ -20,9 +20,9 @@
 
 int test_main(void)
 {
-   double _Complex z = 5.0 + 12.0 * I;
-   double _Complex c = conj(z);
-   if (creal(c) != 5.0) return 0;
-   if (cimag(c) != -12.0) return 0;
+   float _Complex z = 5.0f + 12.0f * I;
+   float _Complex c = conjf(z);
+   if (crealf(c) != 5.0f) return 0;
+   if (cimagf(c) != -12.0f) return 0;
    return 1;
 }

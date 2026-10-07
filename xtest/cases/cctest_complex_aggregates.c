@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2a */
-/* @sim_err 20 */
+/* @sim_err 8 */
 
 /* Four more places nothing had taken a `_Complex` through.
 
@@ -84,7 +84,7 @@ int test_main(void)
       if ((float)w != 3.0f) return 20;
       if (!(w != 0)) return 21;
       if (w == 0) return 22; }
-   {  double _Complex d = 1.0 + 2.0 * I;
+   {  float _Complex d = 1.0f + 2.0f * I;
       float _Complex q = (float _Complex)d;
       if (B(crealf(q)) != 0x3f800000u) return 23;
       if (B(cimagf(q)) != 0x40000000u) return 24; }

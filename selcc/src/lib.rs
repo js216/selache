@@ -18900,7 +18900,7 @@ mod tests {
     /// into vreg 0, the frame base, as it set up its parameters.
     #[test]
     fn a_stack_argument_never_takes_the_frame_base() {
-        let src = "double cabs2(double _Complex z) { volatile double t[2]; t[0] = ((double *)&z)[0]; t[1] = ((double *)&z)[1]; return t[0] + t[1]; }\n";
+        let src = "float cabs2(float _Complex z) { volatile float t[2]; t[0] = ((float *)&z)[0]; t[1] = ((float *)&z)[1]; return t[0] + t[1]; }\n";
         crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
     }
 
@@ -21855,6 +21855,23 @@ mod tests {
         );
     }
 
+    /// A float passed through `...` becomes a double (C99 6.5.2.2p7),
+    /// which selcc refuses rather than passing 32 bits for it.
+    #[test]
+    fn a_float_through_varargs_is_refused() {
+        let decl = "int printf(const char *, ...); typedef int (*vf)(const char *, ...);";
+        for body in ["float f = 1.5f; return printf(\"%f\", f);",
+                     "float f = 1.5f; vf p = printf; return p(\"%f\", f);"] {
+            let src = format!("{decl} int test_main(void) {{ {body} }}");
+            // The reason goes to stderr; the program differs from the one
+            // that compiles below only in passing the float.
+            let err = crate::compile_to_asm(&src, "vararg-float.c", &Default::default()).unwrap_err().to_string();
+            assert!(err.contains("could not compile: test_main"), "{body}: {err}");
+        }
+        let src = format!("{decl} int test_main(void) {{ float f = 1.5f; return printf(\"%d\", (int)f); }}");
+        assert!(crate::compile_to_asm(&src, "vararg-int.c", &Default::default()).is_ok());
+    }
+
     #[test]
     fn folds_const_mixed_varargs_postinc_reads() {
         let src = "typedef int *__va_list;
@@ -21862,13 +21879,13 @@ mod tests {
                        __va_list ap;
                        ((void)(sizeof(count)), ((ap) = (int *)__builtin_va_start_sel()));
                        int iarg = (*(int *)((ap)++));
-                       int farg = (int)(*(double *)((ap)++));
+                       int uarg = (int)(*(unsigned *)((ap)++));
                        int iarg2 = (*(int *)((ap)++));
                        ((void)0);
-                       return iarg + farg + iarg2;
+                       return iarg + uarg + iarg2;
                    }
                    int test_main(void) {
-                       return va_mixed(3, 10, 20.0, 30);
+                       return va_mixed(3, 10, 20u, 30);
                    }";
         let asm = crate::compile_to_asm(src, "const-mixed-varargs.c", &Default::default())
             .expect("compile const mixed varargs");

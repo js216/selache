@@ -499,20 +499,6 @@ safe_add_func_float_f_f(float sf1, float sf2 )
     (sf1) :
     (sf1 + sf2);
 }
-static double
-safe_mul_func_double_f_f(double sf1, double sf2 )
-{
-  return
-    (fabs((0x1.0p-100 * sf1) * (0x1.0p-924 * sf2)) > (0x1.0p-100 * (0x1.0p-924 * DBL_MAX))) ?
-    (sf1) :
-    (sf1 * sf2);
-}
-static double
-safe_div_func_double_f_f(double sf1, double sf2 )
-{
-  return
-    (sf1 / sf2);
-}
 static int32_t
 safe_convert_func_float_to_int32_t(float sf1 )
 {

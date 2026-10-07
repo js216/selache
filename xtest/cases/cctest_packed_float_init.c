@@ -4,7 +4,7 @@
 
 /* @expect 0x9fba218 */
 /* @exp_ticks 0x67 */
-/* @sim_err 44 */
+/* @sim_err 10 */
 
 /* #pragma pack(1) puts f1 at byte offset 1, so an array of these has
    its float members on every byte phase but zero.  A float on a word
@@ -23,7 +23,7 @@ struct S0 { signed char f0; float f1; unsigned long long f2; };
 static volatile struct S0 g[4] = {
    {1, 1.5f, 7ULL},
    {2, -0.375f, 0x0123456789ABCDEFULL},
-   {3, 0x7.4591F8p-80, 0ULL},
+   {3, 0x7.4591F8p-80f, 0ULL},
    /* An integer constant in the float slot: the byte packer wrote the
       integer itself, so 2 landed as the denormal 0x00000002 rather
       than as 2.0f, and nothing said so. */

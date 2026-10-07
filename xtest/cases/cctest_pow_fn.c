@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x20 */
-/* @exp_ticks 0x5a */
-/* @sim_err 55 */
+/* @exp_ticks 0x57 */
+/* @sim_err 10 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,8 +19,8 @@
 
 int test_main(void)
 {
-   double p = pow(2.0, 5.0);
-   int n = (int)(p + 0.5);
+   float p = powf(2.0f, 5.0f);
+   int n = (int)(p + 0.5f);
    if (n != 32) return 0;
    return n;
 }

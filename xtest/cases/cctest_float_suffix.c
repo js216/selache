@@ -4,7 +4,7 @@
 
 /* @expect 0x0C */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 10 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 int test_main(void)
 {
    float a       = 3.0f;
-   double b      = 4.0;
-   long double c = 5.0L;
+   float b      = 4.0f;
+   float c = 5.0f;
    return (int)a + (int)b + (int)c; /* 3+4+5 = 12 = 0x0C */
 }

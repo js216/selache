@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x06 */
-/* @exp_ticks 0x6a */
-/* @sim_err 67 */
+/* @exp_ticks 0x60 */
+/* @sim_err 15 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   if (ceil(5.1) != 6.0) return 0;
-   if (ceil(-1.9) != -1.0) return 0;
-   return (int)ceil(5.1);
+   if (ceilf(5.1f) != 6.0f) return 0;
+   if (ceilf(-1.9f) != -1.0f) return 0;
+   return (int)ceilf(5.1f);
 }

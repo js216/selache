@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x14 */
-/* @exp_ticks 0x25 */
-/* @sim_err 23 */
+/* @exp_ticks 0x1e */
+/* @sim_err 9 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   double v = ldexp(5.0, 2); /* 20 */
-   if (fabs(v - 20.0) > 1e-9) return 0;
+   float v = ldexpf(5.0f, 2); /* 20 */
+   if (fabsf(v - 20.0f) > 1e-9f) return 0;
    return (int)v;
 }

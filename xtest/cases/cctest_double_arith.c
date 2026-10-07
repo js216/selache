@@ -4,7 +4,7 @@
 
 /* @expect 7 */
 /* @exp_ticks 0xf */
-/* @sim_err 12 */
+/* @sim_err 11 */
 
 #include <float.h>
 #include <iso646.h>
@@ -18,7 +18,7 @@
 
 int test_main(void)
 {
-   double a = 3.5;
-   double b = 2.0;
+   float a = 3.5f;
+   float b = 2.0f;
    return (int)(a * b); /* 7 */
 }

@@ -3,18 +3,18 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1F */
-/* @exp_ticks 0x59 */
-/* @sim_err 64 */
+/* @exp_ticks 0x49 */
+/* @sim_err 9 */
 
 #include <math.h>
 
 int test_main(void)
 {
    int score = 0;
-   if (isnan(sqrt(-1.0))) score |= 0x01;
-   if (isinf(log(0.0))) score |= 0x02;
-   if (isnan(log(-1.0))) score |= 0x04;
-   if (isinf(exp(800.0))) score |= 0x08;
-   if (exp(-1000.0) == 0.0) score |= 0x10;
+   if (isnan(sqrtf(-1.0f))) score |= 0x01;
+   if (isinf(logf(0.0f))) score |= 0x02;
+   if (isnan(logf(-1.0f))) score |= 0x04;
+   if (isinf(expf(800.0f))) score |= 0x08;
+   if (expf(-1000.0f) == 0.0f) score |= 0x10;
    return score;
 }

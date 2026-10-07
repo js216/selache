@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x07 */
-/* @exp_ticks 0x2f */
-/* @sim_err 25 */
+/* @exp_ticks 0x2c */
+/* @sim_err 10 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,8 +19,8 @@
 
 int test_main(void)
 {
-   double x = sqrt(49.0);
-   int r = (int)(x + 0.5);
+   float x = sqrtf(49.0f);
+   int r = (int)(x + 0.5f);
    if (r != 7) return 0;
    return r;
 }

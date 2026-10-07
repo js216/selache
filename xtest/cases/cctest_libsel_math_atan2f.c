@@ -4,13 +4,13 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x1d */
-/* @sim_err 19 */
+/* @sim_err 12 */
 
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define M_PI_4 0.78539816339744830962
+#define M_PI_4 0.78539816339744830962f
 
 static const float _af_pi_2 = 1.5707963267948966f;
 static const float _af_pi_4 = 0.7853981633974483f;

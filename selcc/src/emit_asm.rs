@@ -112,6 +112,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             declared_functions: &unit.declared_functions,
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
+            variadic_named_counts: &unit.variadic_named_counts,
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
@@ -278,6 +279,7 @@ pub fn emit_module_sections(
         declared_functions: &unit.declared_functions,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
+        variadic_named_counts: &unit.variadic_named_counts,
         struct_packs: &unit.struct_packs,
         asm_specs: &unit.asm_specs,
     };

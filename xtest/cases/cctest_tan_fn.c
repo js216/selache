@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x96 */
-/* @sim_err 85 */
+/* @exp_ticks 0x89 */
+/* @sim_err 15 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,10 +19,10 @@
 
 int test_main(void)
 {
-   static const double PI_4 = 0.7853981633974483;
-   double t0 = tan(0.0);
-   double tp4 = tan(PI_4);
-   if (fabs(t0) > 1e-5) return 0;
-   if (fabs(tp4 - 1.0) > 1e-3) return 0;
+   static const float PI_4 = 0.7853981633974483f;
+   float t0 = tanf(0.0f);
+   float tp4 = tanf(PI_4);
+   if (fabsf(t0) > 1e-5f) return 0;
+   if (fabsf(tp4 - 1.0f) > 1e-3f) return 0;
    return 1;
 }

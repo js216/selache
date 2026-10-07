@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x05 */
-/* @exp_ticks 0x1d */
-/* @sim_err 23 */
+/* @exp_ticks 0x12 */
+/* @sim_err 15 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   if (fabs(-3.5) != 3.5) return 0;
-   if (fabs(2.5)  != 2.5) return 0;
-   return (int)(fabs(-5.0));
+   if (fabsf(-3.5f) != 3.5f) return 0;
+   if (fabsf(2.5f)  != 2.5f) return 0;
+   return (int)(fabsf(-5.0f));
 }

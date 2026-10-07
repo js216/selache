@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0D */
-/* @exp_ticks 0x4d */
-/* @sim_err 50 */
+/* @exp_ticks 0x40 */
+/* @sim_err 10 */
 
 #include <float.h>
 #include <iso646.h>
@@ -20,8 +20,8 @@
 
 int test_main(void)
 {
-   double _Complex z = 5.0 + 12.0 * I;
-   double r = cabs(z); /* 13 */
-   if (fabs(r - 13.0) > 1e-6) return 0;
-   return (int)(r + 0.5);
+   float _Complex z = 5.0f + 12.0f * I;
+   float r = cabsf(z); /* 13 */
+   if (fabsf(r - 13.0f) > 1e-6f) return 0;
+   return (int)(r + 0.5f);
 }

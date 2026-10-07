@@ -4,13 +4,13 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x55 */
-/* @sim_err 43 */
+/* @sim_err 11 */
 
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define M_PI_4 0.78539816339744830962
+#define M_PI_4 0.78539816339744830962f
 
 float sqrtf(float x)
 {

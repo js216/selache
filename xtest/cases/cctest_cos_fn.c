@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x59 */
-/* @sim_err 53 */
+/* @exp_ticks 0x4c */
+/* @sim_err 9 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,9 +19,9 @@
 
 int test_main(void)
 {
-   double c0 = cos(0.0);
-   double cpi = cos(3.141592653589793);
-   if (fabs(c0 - 1.0) > 1e-5) return 0;
-   if (fabs(cpi + 1.0) > 1e-4) return 0;
+   float c0 = cosf(0.0f);
+   float cpi = cosf(3.141592653589793f);
+   if (fabsf(c0 - 1.0f) > 1e-5f) return 0;
+   if (fabsf(cpi + 1.0f) > 1e-4f) return 0;
    return 1;
 }

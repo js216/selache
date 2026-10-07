@@ -302,8 +302,8 @@ impl<'a> Lexer<'a> {
             }
             val *= (2.0_f64).powi(exp);
         }
-        // Skip optional float suffix (f/F/l/L)
-        if matches!(self.peek(), Some(b'f' | b'F' | b'l' | b'L')) {
+        let single = matches!(self.peek(), Some(b'f' | b'F'));
+        if single || matches!(self.peek(), Some(b'l' | b'L')) {
             self.advance();
         }
         // GCC imaginary suffix `i` / `j` on hex float literals.
@@ -311,7 +311,11 @@ impl<'a> Lexer<'a> {
             self.advance();
             return Token::ImagFloatLit(val);
         }
-        Token::FloatLit(val)
+        if single {
+            Token::FloatLit(val)
+        } else {
+            Token::DoubleLit(val)
+        }
     }
 
     fn read_float_fraction(&mut self, integer_part: f64) -> Token {
@@ -334,8 +338,8 @@ impl<'a> Lexer<'a> {
             return self.read_float_exponent(val);
         }
 
-        // Skip optional float suffix (f/F/l/L)
-        if matches!(self.peek(), Some(b'f' | b'F' | b'l' | b'L')) {
+        let single = matches!(self.peek(), Some(b'f' | b'F'));
+        if single || matches!(self.peek(), Some(b'l' | b'L')) {
             self.advance();
         }
         // GCC imaginary suffix `i` / `j` (optionally after f/F/l/L).
@@ -343,7 +347,11 @@ impl<'a> Lexer<'a> {
             self.advance();
             return Token::ImagFloatLit(val);
         }
-        Token::FloatLit(val)
+        if single {
+            Token::FloatLit(val)
+        } else {
+            Token::DoubleLit(val)
+        }
     }
 
     /// Read the exponent part of a float literal (e.g. e+10, E-3).
@@ -371,8 +379,8 @@ impl<'a> Lexer<'a> {
             exp = -exp;
         }
         let val = mantissa * 10f64.powi(exp);
-        // Skip optional float suffix
-        if matches!(self.peek(), Some(b'f' | b'F' | b'l' | b'L')) {
+        let single = matches!(self.peek(), Some(b'f' | b'F'));
+        if single || matches!(self.peek(), Some(b'l' | b'L')) {
             self.advance();
         }
         // GCC imaginary suffix `i` / `j` on exp-form float literals.
@@ -380,7 +388,11 @@ impl<'a> Lexer<'a> {
             self.advance();
             return Token::ImagFloatLit(val);
         }
-        Token::FloatLit(val)
+        if single {
+            Token::FloatLit(val)
+        } else {
+            Token::DoubleLit(val)
+        }
     }
 
     fn read_ident_or_keyword(&mut self) -> Token {
@@ -1625,12 +1637,14 @@ mod tests {
 
     #[test]
     fn lex_float_literals() {
-        let tokens = tokenize("2.75 1.0 0.5 .25").unwrap();
-        assert_eq!(tokens.len(), 4);
-        assert!(matches!(&tokens[0], Token::FloatLit(v) if (*v - 2.75).abs() < 1e-10));
-        assert!(matches!(&tokens[1], Token::FloatLit(v) if (*v - 1.0).abs() < 1e-10));
-        assert!(matches!(&tokens[2], Token::FloatLit(v) if (*v - 0.5).abs() < 1e-10));
-        assert!(matches!(&tokens[3], Token::FloatLit(v) if (*v - 0.25).abs() < 1e-10));
+        // Without an `f` suffix a floating constant is a `double`.
+        let tokens = tokenize("2.75 1.0 0.5 .25 2.5L").unwrap();
+        assert_eq!(tokens.len(), 5);
+        assert!(matches!(&tokens[0], Token::DoubleLit(v) if (*v - 2.75).abs() < 1e-10));
+        assert!(matches!(&tokens[1], Token::DoubleLit(v) if (*v - 1.0).abs() < 1e-10));
+        assert!(matches!(&tokens[2], Token::DoubleLit(v) if (*v - 0.5).abs() < 1e-10));
+        assert!(matches!(&tokens[3], Token::DoubleLit(v) if (*v - 0.25).abs() < 1e-10));
+        assert!(matches!(&tokens[4], Token::DoubleLit(v) if (*v - 2.5).abs() < 1e-10));
     }
 
     #[test]
@@ -1643,11 +1657,12 @@ mod tests {
 
     #[test]
     fn lex_float_exponent() {
-        let tokens = tokenize("1e5 2.5e-3 1.0E+2").unwrap();
-        assert_eq!(tokens.len(), 3);
+        let tokens = tokenize("1e5f 2.5e-3f 1.0E+2f 1e5").unwrap();
+        assert_eq!(tokens.len(), 4);
         assert!(matches!(&tokens[0], Token::FloatLit(v) if (*v - 1e5).abs() < 1.0));
         assert!(matches!(&tokens[1], Token::FloatLit(v) if (*v - 2.5e-3).abs() < 1e-10));
         assert!(matches!(&tokens[2], Token::FloatLit(v) if (*v - 100.0).abs() < 1e-10));
+        assert!(matches!(&tokens[3], Token::DoubleLit(v) if (*v - 1e5).abs() < 1.0));
     }
 
     #[test]

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x06 */
-/* @exp_ticks 0x25 */
-/* @sim_err 29 */
+/* @exp_ticks 0x1e */
+/* @sim_err 14 */
 
 #include <float.h>
 #include <iso646.h>
@@ -20,8 +20,8 @@
 int test_main(void)
 {
    int e = 0;
-   double m = frexp(32.0, &e);
+   float m = frexpf(32.0f, &e);
    /* 32 = 0.5 * 2^6 */
-   if (fabs(m - 0.5) > 1e-9) return 0;
+   if (fabsf(m - 0.5f) > 1e-9f) return 0;
    return e;
 }

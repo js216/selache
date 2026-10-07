@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x54 */
-/* @sim_err 53 */
+/* @exp_ticks 0x47 */
+/* @sim_err 14 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,8 +19,8 @@
 
 int test_main(void)
 {
-   double l = log(2.718281828459045);
-   if (fabs(l - 1.0) > 1e-4) return 0;
-   if (fabs(log(1.0)) > 1e-6) return 0;
+   float l = logf(2.718281828459045f);
+   if (fabsf(l - 1.0f) > 1e-4f) return 0;
+   if (fabsf(logf(1.0f)) > 1e-6f) return 0;
    return 1;
 }

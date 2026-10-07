@@ -4,7 +4,7 @@
 
 /* @expect 0x05 */
 /* @exp_ticks 0x11 */
-/* @sim_err 11 */
+/* @sim_err 9 */
 
 #include <float.h>
 #include <iso646.h>
@@ -20,8 +20,8 @@
 
 int test_main(void)
 {
-   double _Complex z = 5.0 + 12.0 * I;
-   double r = creal(z);
-   if (r != 5.0) return 0;
+   float _Complex z = 5.0f + 12.0f * I;
+   float r = crealf(z);
+   if (r != 5.0f) return 0;
    return (int)r;
 }

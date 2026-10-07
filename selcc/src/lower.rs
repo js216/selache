@@ -170,6 +170,7 @@ struct LowerCtx {
     /// loses sign / zero extension. Populated by `emit_module`
     /// alongside `function_return_types`.
     function_param_types: HashMap<String, Vec<Type>>,
+    variadic_named_counts: HashMap<String, usize>,
     /// Frame slot (word index) holding the hidden struct-return pointer
     /// that the caller passed in R1 at entry. `Some` exactly when the
     /// current function returns a struct larger than
@@ -275,6 +276,7 @@ impl LowerCtx {
             switch_label_idx: 0,
             function_return_types: HashMap::new(),
             function_param_types: HashMap::new(),
+            variadic_named_counts: HashMap::new(),
             struct_ret_slot: None,
             va_named_slot_count: None,
         }
@@ -1179,6 +1181,7 @@ pub fn lower_function(
         declared_functions: &HashSet::new(),
         function_return_types: &returns,
         function_param_types: &params,
+        variadic_named_counts: &HashMap::new(),
         struct_packs: &[],
         asm_specs: &[],
     };
@@ -1204,6 +1207,8 @@ pub struct LowerUnitCtx<'a> {
     pub asm_specs: &'a [crate::ast::AsmSpec],
     pub function_return_types: &'a HashMap<String, Type>,
     pub function_param_types: &'a HashMap<String, Vec<Type>>,
+    /// Variadic callees and their named-parameter counts.
+    pub variadic_named_counts: &'a HashMap<String, usize>,
     pub struct_packs: &'a [(String, u8)],
 }
 
@@ -1235,6 +1240,7 @@ pub fn lower_function_with_known(
     ctx.asm_specs = unit.asm_specs.to_vec();
     ctx.function_return_types = unit.function_return_types.clone();
     ctx.function_param_types = unit.function_param_types.clone();
+    ctx.variadic_named_counts = unit.variadic_named_counts.clone();
     for (name, val) in enum_constants {
         ctx.enum_constants.insert(name.clone(), *val);
     }
@@ -5810,6 +5816,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
+            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // The destination vreg's float/int classification must match
             // the callee's return type. Without this, a function returning
@@ -5897,6 +5904,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 if let Some(ret_ty) = simple_direct_call_ret_type(ctx, &callee) {
                     let param_tys_owned: Option<Vec<Type>> =
                         lookup_callee_param_types(ctx, &callee).map(|p| p.to_vec());
+                    reject_float_varargs(ctx, args, callee_variadic_named(ctx, &callee))?;
                     let arg_vregs =
                         lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
                     let dst = if ret_ty.is_float() {
@@ -5914,6 +5922,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // widened to a 64-bit pair on the indirect path.
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
+            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // Mirror the float-vs-int classification fix from the direct
             // `Expr::Call` arm: an indirect callee whose return type is
@@ -6874,6 +6883,7 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
+            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let slot = ctx.alloc_frame(2);
             let storage_slot = slot + 1; // deepest of the two
@@ -6913,6 +6923,7 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
         Expr::CallIndirect { func_expr, args } => {
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
+            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let addr = lower_expr(ctx, func_expr)?;
             let slot = ctx.alloc_frame(2);
@@ -12484,6 +12495,7 @@ fn lower_struct_return_call_into_frame(
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
+            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -12522,6 +12534,7 @@ fn lower_struct_return_call_into_frame(
             let fn_addr = lower_expr(ctx, func_expr)?;
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
+            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -12692,6 +12705,7 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
+            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // Reserve the `num_words`-slot buffer and point the
             // destination address at the *deepest* slot: field 0 of an
@@ -12744,6 +12758,7 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let fn_addr = lower_expr(ctx, func_expr)?;
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
+            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // See direct-call branch for the rationale behind
             // pointing `dst_addr` at the deepest slot.
@@ -12894,6 +12909,30 @@ fn expr_function_ptr_variadic_named(expr: &Expr, ctx: &LowerCtx) -> Option<usize
         Expr::Deref(inner) => expr_function_ptr_variadic_named(inner, ctx),
         _ => None,
     }
+}
+
+/// A `float` passed where a variadic callee has no parameter for it is
+/// promoted to `double` (C99 6.5.2.2p7, the default argument promotions),
+/// which selcc does not implement.
+fn reject_float_varargs(ctx: &LowerCtx, args: &[Expr], named: Option<usize>) -> Result<()> {
+    let Some(named) = named else {
+        return Ok(());
+    };
+    for arg in args.iter().skip(named) {
+        if expr_type(arg, ctx).is_some_and(|t| matches!(resolve_type_chain(&t, ctx).unqualified(), Type::Float)) {
+            return Err(Error::Compile { msg: crate::parse::NO_DOUBLE_VARARG.to_string() });
+        }
+    }
+    Ok(())
+}
+
+/// The named-parameter count of a callee called by name, when it is
+/// variadic: declared so, or a function pointer of a variadic type.
+fn callee_variadic_named(ctx: &LowerCtx, name: &str) -> Option<usize> {
+    ctx.variadic_named_counts
+        .get(name)
+        .copied()
+        .or_else(|| expr_function_ptr_variadic_named(&Expr::Ident(name.to_string()), ctx))
 }
 
 /// Lower a call's arguments, applying C99 6.5.2.2p7 implicit
@@ -13521,6 +13560,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -15157,6 +15197,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -15745,6 +15786,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -16042,6 +16084,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -16180,6 +16223,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -16298,6 +16342,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -16718,7 +16763,7 @@ mod tests {
 
     #[test]
     fn lower_complex_return_uses_pair_return() {
-        let src = "double _Complex f(double _Complex z) { return z; }";
+        let src = "float _Complex f(float _Complex z) { return z; }";
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
@@ -16887,7 +16932,7 @@ mod tests {
 
     #[test]
     fn lower_complex_accessors_inline_extern_calls() {
-        let src = "int f() { double _Complex z = 2.0 + 3.0 * 1.0fi; return (int)creal(z) + (int)cimag(z); }";
+        let src = "int f() { float _Complex z = 2.0f + 3.0f * 1.0fi; return (int)crealf(z) + (int)cimagf(z); }";
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
@@ -16901,7 +16946,7 @@ mod tests {
         assert!(
             !ops.iter().any(|op| matches!(
                 op,
-                IrOp::Call(_, name, _) if name == "creal" || name == "cimag"
+                IrOp::Call(_, name, _) if name == "crealf" || name == "cimagf"
             )),
             "extern complex accessors should lower inline, got: {ops:?}"
         );
@@ -16909,7 +16954,7 @@ mod tests {
 
     #[test]
     fn lower_complex_accessors_preserve_local_definitions() {
-        let src = "double creal(double _Complex z) { return 7.0; } int f() { double _Complex z; return (int)creal(z); }";
+        let src = "float crealf(float _Complex z) { return 7.0f; } int f() { float _Complex z; return (int)crealf(z); }";
         let unit = parse::parse(src).unwrap();
         let known: HashSet<_> = unit.functions.iter().map(|f| f.name.clone()).collect();
         let returns: HashMap<_, _> = unit
@@ -16932,6 +16977,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -16948,7 +16994,7 @@ mod tests {
         .ops;
         assert!(
             ops.iter()
-                .any(|op| matches!(op, IrOp::Call(_, name, _) if name == "creal")),
+                .any(|op| matches!(op, IrOp::Call(_, name, _) if name == "crealf")),
             "same-translation-unit creal definition must remain callable, got: {ops:?}"
         );
     }
@@ -16978,6 +17024,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17038,6 +17085,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17094,6 +17142,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17161,6 +17210,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17210,6 +17260,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17243,6 +17294,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17280,6 +17332,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17323,6 +17376,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };

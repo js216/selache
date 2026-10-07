@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x02 */
-/* @exp_ticks 0x32 */
-/* @sim_err 32 */
+/* @exp_ticks 0x2f */
+/* @sim_err 9 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,8 +19,8 @@
 
 int test_main(void)
 {
-   double l = log10(100.0);
-   int n = (int)(l + 0.5);
+   float l = log10f(100.0f);
+   int n = (int)(l + 0.5f);
    if (n != 2) return 0;
    return n;
 }

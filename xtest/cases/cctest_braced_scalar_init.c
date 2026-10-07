@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x35 */
-/* @sim_err 28 */
+/* @sim_err 12 */
 
 #include <stdint.h>
 
@@ -16,7 +16,7 @@ int test_main(void)
    int64_t a = {(-1L)};
    uint64_t b = {(-1L)};
    int64_t c = {0x7EDCBA9876543210LL};
-   double d = {2.5};
+   float d = {2.5f};
    int32_t e = {-7};
    int bad = 0;
 
@@ -32,7 +32,7 @@ int test_main(void)
       bad++;
    if ((c >> 40) != 0x7EDCBALL)
       bad++;
-   if (d != 2.5)
+   if (d != 2.5f)
       bad++;
    if (e != -7)
       bad++;

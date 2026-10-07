@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x16 */
-/* @sim_err 14 */
+/* @sim_err 10 */
 
 #include <stdint.h>
 
@@ -29,7 +29,7 @@ int test_main(void)
    if (SUFF(2u) != 3u) bad |= 1 << 1;
    if (HEXD(1L) != 0xABCDEFaL + 1L) bad |= 1 << 2;
    if (EXPN(0.0f) != 1500.0f) bad |= 1 << 3;
-   if (0.5f != 0.5) bad |= 1 << 4;
+   if (0.5f != 0.5f) bad |= 1 << 4;
    if (1u != 1) bad |= 1 << 5;
    if (1.5e+3f != 1500.0f) bad |= 1 << 6;
    if (0xABCDEFaL != 180150010L) bad |= 1 << 7;

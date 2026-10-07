@@ -4,7 +4,7 @@
 
 /* @expect 0x1f623389 */
 /* @exp_ticks 0xaf */
-/* @sim_err 71 */
+/* @sim_err 19 */
 
 /* An automatic array of a packed struct whose float member sits at byte
    offset 1.  The static case goes through the byte packer at compile
@@ -23,7 +23,7 @@ static volatile unsigned sink;
 int test_main(void)
 {
    struct S0 a[2][2] = {{{1, 1.5f, 7u}, {2, -0.375f, 8u}},
-                        {{3, 0x7.4591F8p-80, 9u}, {4, 2, 10u}}};
+                        {{3, 0x7.4591F8p-80f, 9u}, {4, 2, 10u}}};
    struct S1 b[3] = {{11u, 2.5f, 12}, {13u, -4.5f, 14}, {15u, 0.0f, 16}};
    unsigned acc = 0u;
    union bits t;

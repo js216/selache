@@ -4,7 +4,7 @@
 
 /* @expect 0xfff */
 /* @exp_ticks 0x40 */
-/* @sim_err 33 */
+/* @sim_err 12 */
 
 /* Static initializers are folded by their own evaluator, which carried a
  * float as the i32 of its bit pattern and then did integer arithmetic on
@@ -21,13 +21,13 @@ static float prod = -1.0f * 3.0f;
 static float from_int = 1;
 static float from_neg_int = -3;
 static int trunc_neg = (int)(-2.75f);
-static int trunc_fold = (int)(1.5 * 3.0);
+static int trunc_fold = (int)(1.5f * 3.0f);
 static float widen_cast = (float)3;
 
 /* A 64-bit object takes the whole converted value, not just its low
  * word: the high word stayed zero and -2 read back as 4294967294. */
 static long long wide_cast = (long long)(-2.25f);
-static long long wide_arr[2] = {-2.25f, 3.75};
+static long long wide_arr[2] = {-2.25f, 3.75f};
 static unsigned long long wide_unsigned = (unsigned long long)2.75f;
 
 int test_main(void)

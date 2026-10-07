@@ -131,13 +131,33 @@ rule over csmith although sets 37 and 56 find that rule exact.  Which
 charge is high is not established; xtest per-site counts (RULESTATS
 instrumentation, not committed) are the tool.
 
-## selcc: double is 32-bit, -double-size-64 is ignored
+## selcc: no double
 
-C99 requires DBL_DIG and LDBL_DIG of at least 10 (5.2.4.2.2); selcc's
-double and long double are the 32-bit float (sizeof 4, DBL_MANT_DIG 24,
-DBL_DIG 6) whatever the command line says.  selcc parses
--double-size-32 and -double-size-64 into Options::double_size (default
-64) and nothing reads it, so -double-size-64 is accepted and silently
-does nothing.  libsel has no binary64 arithmetic for it to call.  Full
-C99 needs a 64-bit double: the type sizes, <float.h>, the arithmetic and
-conversion routines in libsel, printf/scanf and <math.h> in double.
+C99 requires DBL_DIG and LDBL_DIG of at least 10 (5.2.4.2.2), more than a
+32-bit float holds.  selcc used to make double and long double the 32-bit
+float silently; it now refuses them: the keywords, a floating constant
+without an `f` suffix (a double by C99 6.4.4.2), and a float passed to a
+variadic callee (promoted to double, 6.5.2.2p7) are errors.  A float passed
+to a function declared without a prototype (`int f();`) is promoted too and
+is not caught: selcc records such a declaration as no information.
+-double-size-32 and -double-size-64 are still parsed and do nothing.
+libsel has no double functions, no DBL_ or LDBL_ limits and no floating
+printf conversions (%f %e %g %a print as written).  A 64-bit double needs
+the type, <float.h>, binary64 arithmetic and conversions in libsel, the
+double <math.h> functions and printf's floating conversions.
+
+## libsel: the host test build does not compile
+
+`make -C libsel test` builds libsel with the host compiler and
+-Werror -pedantic: src/stdio/format.c fails on `#pragma section` (unknown
+to gcc) and a pointer-to-integer cast, as it did before the double
+removal; the host tests have not run since.
+
+## xtest: fuzz_host.sh reports a compile error as "too big for the part"
+
+When selcc refused every case (libsel's math.h still declaring double),
+fuzz_host.sh logged each as REJECT "l2_auto_code overflowed mem_l2 ...
+needs 1362736 units", the same figure for every case, instead of a build
+failure.  Which output it reads for the reason is not established; cases
+13791 to 13999 of master seed 1844579804 were rejected that way and want
+rerunning.

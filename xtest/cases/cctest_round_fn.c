@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x06 */
-/* @exp_ticks 0x5f */
-/* @sim_err 62 */
+/* @exp_ticks 0x55 */
+/* @sim_err 14 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   if (round(5.5) != 6.0) return 0;
-   if (round(5.4) != 5.0) return 0;
-   return (int)round(5.5);
+   if (roundf(5.5f) != 6.0f) return 0;
+   if (roundf(5.4f) != 5.0f) return 0;
+   return (int)roundf(5.5f);
 }

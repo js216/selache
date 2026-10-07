@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x47 */
-/* @sim_err 49 */
+/* @exp_ticks 0x3a */
+/* @sim_err 11 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,10 +19,10 @@
 
 int test_main(void)
 {
-   static const double PI_2 = 1.5707963267948966;
-   double s0 = sin(0.0);
-   double spi2 = sin(PI_2);
-   if (fabs(s0) > 1e-5) return 0;
-   if (fabs(spi2 - 1.0) > 1e-4) return 0;
+   static const float PI_2 = 1.5707963267948966f;
+   float s0 = sinf(0.0f);
+   float spi2 = sinf(PI_2);
+   if (fabsf(s0) > 1e-5f) return 0;
+   if (fabsf(spi2 - 1.0f) > 1e-4f) return 0;
    return 1;
 }

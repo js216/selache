@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x3d */
-/* @sim_err 40 */
+/* @exp_ticks 0x30 */
+/* @sim_err 12 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,8 +19,8 @@
 
 int test_main(void)
 {
-   double e = exp(1.0);
-   if (fabs(e - 2.718281828459045) > 1e-4) return 0;
-   if (fabs(exp(0.0) - 1.0) > 1e-6) return 0;
+   float e = expf(1.0f);
+   if (fabsf(e - 2.718281828459045f) > 1e-4f) return 0;
+   if (fabsf(expf(0.0f) - 1.0f) > 1e-6f) return 0;
    return 1;
 }

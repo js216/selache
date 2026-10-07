@@ -4,7 +4,7 @@
 
 /* @expect 0x64 */
 /* @exp_ticks 0xf */
-/* @sim_err 12 */
+/* @sim_err 11 */
 
 #include <float.h>
 #include <iso646.h>
@@ -18,6 +18,6 @@
 
 int test_main(void)
 {
-   double d = 100000.0;
-   return (int)(d / 1000.0); /* 100 = 0x64 */
+   float d = 100000.0f;
+   return (int)(d / 1000.0f); /* 100 = 0x64 */
 }

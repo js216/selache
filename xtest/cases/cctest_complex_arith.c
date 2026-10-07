@@ -10,8 +10,8 @@
 
 int test_main(void)
 {
-   double _Complex z = (2.0 + 3.0 * I) * (1.0 - I);
-   int re = (int)creal(z);
-   int im = (int)cimag(z);
+   float _Complex z = (2.0f + 3.0f * I) * (1.0f - I);
+   int re = (int)crealf(z);
+   int im = (int)cimagf(z);
    return (re << 8) | im;
 }

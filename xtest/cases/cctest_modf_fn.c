@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x09 */
-/* @exp_ticks 0x32 */
-/* @sim_err 29 */
+/* @exp_ticks 0x29 */
+/* @sim_err 14 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,8 +19,8 @@
 
 int test_main(void)
 {
-   double ip = 0.0;
-   double fp = modf(9.5, &ip);
-   if (fabs(fp - 0.5) > 1e-9) return 0;
+   float ip = 0.0f;
+   float fp = modff(9.5f, &ip);
+   if (fabsf(fp - 0.5f) > 1e-9f) return 0;
    return (int)ip;
 }

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x01 */
-/* @exp_ticks 0x23 */
-/* @sim_err 26 */
+/* @exp_ticks 0x1b */
+/* @sim_err 12 */
 
 #include <float.h>
 #include <iso646.h>
@@ -19,7 +19,7 @@
 
 int test_main(void)
 {
-   if (copysign(4.0, -2.0) != -4.0) return 0;
-   if (copysign(-4.0, 1.0) != 4.0) return 0;
+   if (copysignf(4.0f, -2.0f) != -4.0f) return 0;
+   if (copysignf(-4.0f, 1.0f) != 4.0f) return 0;
    return 1;
 }
