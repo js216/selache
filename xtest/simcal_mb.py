@@ -1725,6 +1725,235 @@ def set67():
                   q("NOP; " * pad + "JUMP {L}s; NOP; NOP; NOP; {L}s: " + " ".join([P] + ([f] * k + [P]) * 5)))
 
 
+def set68():
+    # F1 against the instruction reading it, in 40 drawn sequences: after a
+    # jump to the first probe, six FADDR stores 1 to 5 fillers of 16, 32 or
+    # 48 bits apart (a fixed pseudo-random draw); raw values printed.
+    import random
+    def q(text):
+        return '"' + text + ' "'
+
+    P = "DM(I0, M6) = FADDR;"
+    fill = ["R2 = R2 - 1;", "R2 = 5;", "R2 = 0x12345678;"]
+    rnd = random.Random(68)
+    for i in range(40):
+        parts = [P]
+        for _ in range(5):
+            parts += [rnd.choice(fill) for _ in range(rnd.randint(1, 5))] + [P]
+        v(f"fr_{i}", B0, "vals", q("JUMP {L}s; NOP; NOP; NOP; {L}s: " + " ".join(parts)))
+
+
+def set69():
+    # A load of an L2 word k = 0 to 40 NOPs after a store to it, or to the
+    # next word, timed by EMUCLK stamps: when a read may follow a write.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for tag, ld in (("same", "R1 = DM(0, I2);"), ("next", "R1 = DM(1, I2);")):
+        for k in (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 34, 40):
+            v(f"raw_{tag}_k{k}", B0, "trace", q(T + " DM(0, I2) = R4; " + "NOP; " * k + ld + " " + T + " " + T))
+
+
+def set70():
+    # set 5's c0_cst_l2 loop as selcc compiles it (a byte store to L2 by a
+    # load, merge and store of its word), 1 to 8 passes, timed by stamps;
+    # with the load or the store moved to an L1 word.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    body = ("R1 = LSHIFT R0 BY R12; R3 = R10 + R0; R1 = ASHIFT R1 BY R11; R4 = R3 AND R8; R1 = LSHIFT R1 BY R12; "
+            "R6 = LSHIFT R4 BY R8; R1 = ASHIFT R1 BY R11; R5 = R3 AND R9; I4 = R5; R3 = LSHIFT R13 BY R6; "
+            "R3 = NOT R3, R4 = DM(I4, M5); R1 = R1 AND R13; R3 = R4 AND R3; R1 = LSHIFT R1 BY R6; R1 = R3 OR R1; "
+            "R0 = R0 + R7; {L}e: R0 = PASS R0, DM(I4, M5) = R1;")
+    pre = "R0 = 0; R13 = 0xFF; R12 = 0x18; R11 = -0x18; R10 = I2; R9 = -0x4; R8 = 0x3; R7 = 0x1;"
+    l1 = "R10 = I3;"
+    for tag, setup, b in (("l2", pre, body), ("ld_l1", pre, body.replace("R4 = DM(I4, M5)", "R4 = DM(I9, M13)")),
+                          ("st_l1", pre, body.replace("DM(I4, M5) = R1", "DM(I9, M13) = R1"))):
+        for n in (1, 2, 4, 8):
+            v(f"cs_{tag}_n{n}", B0, "trace", q(setup + " NOP; NOP; NOP; NOP; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + b +
+                                              " " + T + " " + T))
+    # the same with stamps before and after the load and before the store
+    tb = (body.replace("R3 = NOT R3, R4 = DM(I4, M5);", T + " R3 = NOT R3, R4 = DM(I4, M5); " + T)
+              .replace("R0 = R0 + R7; {L}e:", "R0 = R0 + R7; " + T + " {L}e:"))
+    for n in (1, 2, 4):
+        v(f"cs_t_n{n}", B0, "trace", q(pre + " NOP; NOP; NOP; NOP; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + tb +
+                                       " " + T + " " + T))
+    # two passes in line, no loop
+    line = tb.replace("{L}e: ", "")
+    v("cs_t_line2", B0, "trace", q(pre + " NOP; NOP; NOP; NOP; " + T + " " + line + " " + line + " " + T + " " + T))
+
+
+def set71():
+    # An L2 load of the word just stored whose DAG register is written j
+    # NOPs before it, k NOPs after the store: how the write wait and the
+    # DAG wait combine.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for k in (0, 4, 8, 12, 16, 20):
+        for j in (0, 1, 2, 3, 4):
+            v(f"rd_k{k}_j{j}", B0, "trace", q("R5 = I2; NOP; NOP; NOP; NOP; " + T + " DM(0, I2) = R4; " + "NOP; " * k +
+                                                "I4 = R5; " + "NOP; " * j + "R1 = DM(I4, M5); " + T + " " + T))
+
+
+def set72():
+    # An L2 load of word 1 (rw_) or word 0 (rs_), k NOPs, a store to word
+    # 0, j NOPs, a load of word 0: whether the earlier read holds the write
+    # back, and whether it matters that it read the same word.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for k in (0, 2, 4, 6, 8, 10):
+        for j in (0, 4, 8):
+            v(f"rw_k{k}_j{j}", B0, "trace", q("NOP; NOP; NOP; NOP; " + T + " R2 = DM(1, I2); " + "NOP; " * k + "DM(0, I2) = R4; " +
+                                                "NOP; " * j + "R1 = DM(0, I2); " + T + " " + T))
+            v(f"rs_k{k}_j{j}", B0, "trace", q("NOP; NOP; NOP; NOP; " + T + " R2 = DM(0, I2); " + "NOP; " * k + "DM(0, I2) = R4; " +
+                                                "NOP; " * j + "R1 = DM(0, I2); " + T + " " + T))
+
+
+def set73():
+    # From set 72's exact rs_k6_j8 towards set 70's cs_t_line2 (2 cycles
+    # slower on the board than selsim), one change at a time and together:
+    # I4/M5 addressing, a compute with the store, a compute with the loads,
+    # I4 written just before each load.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    N6, N8 = "NOP; " * 6, "NOP; " * 8
+    forms = {
+        "base": ("R2 = DM(0, I2);", "DM(0, I2) = R4;", "R1 = DM(0, I2);", ""),
+        "dag": ("R2 = DM(I4, M5);", "DM(I4, M5) = R4;", "R1 = DM(I4, M5);", "I4 = I2;"),
+        "cst": ("R2 = DM(I4, M5);", "R0 = PASS R0, DM(I4, M5) = R4;", "R1 = DM(I4, M5);", "I4 = I2;"),
+        "cld": ("R3 = NOT R3, R2 = DM(I4, M5);", "DM(I4, M5) = R4;", "R3 = NOT R3, R1 = DM(I4, M5);", "I4 = I2;"),
+        "both": ("R3 = NOT R3, R2 = DM(I4, M5);", "R0 = PASS R0, DM(I4, M5) = R4;", "R3 = NOT R3, R1 = DM(I4, M5);",
+                 "I4 = I2;"),
+    }
+    for name, (ld1, st, ld2, setup) in forms.items():
+        for wr in (0, 1):
+            pre1 = "I4 = R5; " if wr else ""
+            body = (setup + " R5 = I2; NOP; NOP; NOP; NOP; " + T + " " + pre1 + ld1 + " " + N6 + st + " " + N8 + pre1 +
+                    ld2 + " " + T + " " + T)
+            v(f"sx_{name}_w{wr}", B0, "trace", q(body))
+
+
+def set74():
+    # Bisect set 70's two passes in line: each instruction of the body that
+    # neither accesses memory nor forms the address replaced by a NOP in
+    # turn (both passes).
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ins = ["R1 = LSHIFT R0 BY R12;", "R3 = R10 + R0;", "R1 = ASHIFT R1 BY R11;", "R4 = R3 AND R8;",
+           "R1 = LSHIFT R1 BY R12;", "R6 = LSHIFT R4 BY R8;", "R1 = ASHIFT R1 BY R11;", "R5 = R3 AND R9;", "I4 = R5;",
+           "R3 = LSHIFT R13 BY R6;", "R3 = NOT R3, R4 = DM(I4, M5);", "R1 = R1 AND R13;", "R3 = R4 AND R3;",
+           "R1 = LSHIFT R1 BY R6;", "R1 = R3 OR R1;", "R0 = R0 + R7;", "R0 = PASS R0, DM(I4, M5) = R1;"]
+    pre = "R0 = 0; R13 = 0xFF; R12 = 0x18; R11 = -0x18; R10 = I2; R9 = -0x4; R8 = 0x3; R7 = 0x1;"
+    # R3 = R10 + R0 and R5 = R3 AND R9 form the address: never dropped
+    for drop in [None] + [i for i, x in enumerate(ins) if "DM(" not in x and i not in (1, 7, 8)]:
+        b = [("NOP;" if i == drop else x) for i, x in enumerate(ins)]
+        v(f"bx_{'none' if drop is None else drop}", B0, "trace",
+          q(pre + " NOP; NOP; NOP; NOP; " + T + " " + " ".join(b) + " " + " ".join(b) + " " + T + " " + T))
+
+
+def set75():
+    # The address chain of set 70's loop: a compute forms the address, a
+    # move puts it in I4, an instruction later the L2 load of the word
+    # stored eight instructions before; d NOPs between compute and move.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for d in (0, 1, 2):
+        for first in (0, 1):
+            chain = "R5 = R3 AND R9; " + "NOP; " * d + "I4 = R5; R6 = R6 + R6; R1 = DM(I4, M5);"
+            pre = "R3 = I2; R9 = -0x4; NOP; NOP; NOP; NOP; " + T
+            head = (" " + chain) if first else " I4 = I2; NOP; NOP; R2 = DM(I4, M5);"
+            body = pre + head + " " + "NOP; " * 6 + "DM(I4, M5) = R4; " + "NOP; " * 8 + chain + " " + T + " " + T
+            v(f"ac_d{d}_f{first}", B0, "trace", q(body))
+
+
+def set76():
+    # An L2 load whose value is merged into the word stored back (as set
+    # 70's byte store does), then a load of that word: the store's data
+    # depends on the read; k instructions between the merge and the store.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for dep in (0, 1):
+        for k in (0, 2, 4):
+            merge = "R1 = R2 OR R1;" if dep else "R1 = R3 OR R1;"
+            body = ("I4 = I2; NOP; NOP; NOP; NOP; " + T + " R2 = DM(I4, M5); NOP; NOP; " + merge + " " + "NOP; " * k +
+                    "DM(I4, M5) = R1; " + "NOP; " * 8 + "R1 = DM(I4, M5); " + T + " " + T)
+            v(f"dp_d{dep}_k{k}", B0, "trace", q(body))
+
+
+def set77():
+    # Set 76's dp_d0_k0 with the instruction between the L2 load and the
+    # store varied: the compute writing the stored register, a NOP, a
+    # compute of other registers, at 2 or 3 instructions after the load.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for tag, mid in (("or_r1", "R1 = R3 OR R1;"), ("nop", "NOP;"), ("r6", "R6 = R6 + R6;"), ("r1imm", "R1 = 5;")):
+        for at in (0, 1, 2):
+            pre = "NOP; " * at
+            post = "NOP; " * (2 - at)
+            body = ("I4 = I2; NOP; NOP; NOP; NOP; " + T + " R2 = DM(I4, M5); " + pre + mid + " " + post +
+                    "DM(I4, M5) = R1; " + "NOP; " * 8 + "R1 = DM(I4, M5); " + T + " " + T)
+            v(f"mi_{tag}_a{at}", B0, "trace", q(body))
+
+
+def set78():
+    # Set 77's mi_nop_a0 with the stored register and the second load's
+    # destination crossed: R1 or R4 stored, loaded into R1 or R2.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for st in ("R1", "R4"):
+        for dst in ("R1", "R2"):
+            for gap in (3, 6):
+                body = ("I4 = I2; NOP; NOP; NOP; NOP; " + T + " R2 = DM(I4, M5); " + "NOP; " * gap +
+                        f"DM(I4, M5) = {st}; " + "NOP; " * 8 + f"{dst} = DM(I4, M5); " + T + " " + T)
+                v(f"rg_{st}_{dst}_g{gap}", B0, "trace", q(body))
+
+
+def set79():
+    # An L2 load, g = 0 to 9 NOPs, a store to the same word, 8 NOPs, a load
+    # of it: how long the earlier read holds the write back.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for g in range(10):
+        v(f"wg_g{g}", B0, "trace", q("I4 = I2; NOP; NOP; NOP; NOP; " + T + " R2 = DM(I4, M5); " + "NOP; " * g +
+                                      "DM(I4, M5) = R4; " + "NOP; " * 8 + "R1 = DM(I4, M5); " + T + " " + T))
+
+
+def set80():
+    # Set 48's stamp loops in bodies of 6, 8 and 12 with the L2 load at each
+    # place, 2 passes: how far before the end a read still costs the exit.
+    def q(text):
+        return '"' + text + ' "'
+
+    LD = "R1 = DM(I2, M6);"
+    T = "DM(I0, M6) = EMUCLK;"
+    for ln in (6, 8, 12):
+        for at in range(ln):
+            body = [T] * ln
+            body[at] = LD
+            v(f"xe_l{ln}_p{at}", B0, "trace", q("R4 = I2; " + T + " LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) +
+                                                " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -1784,13 +2013,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

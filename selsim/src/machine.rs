@@ -156,7 +156,8 @@ struct LoopExit {
     /// The body is one instruction that stores over the DM bus to the
     /// code's block or to L2.
     one_slow_dm: bool,
-    /// The body reads L2, its first instruction does; it writes L2.
+    /// The body reads L2 in its first five places, its first instruction
+    /// does; it writes L2.
     l2_read: bool,
     l2_first: bool,
     l2_write: bool,
@@ -192,8 +193,9 @@ impl LoopExit {
         // from L2 there costs more still on the board (oj_ld), not
         // established.
         let one = if self.len == 1 && self.one_slow_dm { 2 } else { 0 };
-        // A loop that reads L2 ends a cycle later (set 48: every place of
-        // the read in bodies of 4 and 5, every pass count).
+        // A loop that reads L2 in the first five places of its body ends a
+        // cycle later (sets 48 and 80: every place in bodies of 4 and 5,
+        // places 0 to 4 in bodies of 6 to 12, every pass count).
         let l2 = u64::from(self.l2_read);
         // In a body of three or fewer a wait at place 1 costs one cycle
         // more than itself, however long, unless place 2 waits too
@@ -392,7 +394,6 @@ pub struct Machine<'p> {
     /// When each write in the L2 write buffer has gone out.
     l2_wbuf: Vec<u64>,
     l2_writes: Vec<(u32, u64)>,
-    l2_reads_done: u64,
     /// The last L2 read had its data before it executed; when it issued.
     l2_read_early: bool,
     l2_read_issue: u64,
@@ -531,7 +532,6 @@ impl<'p> Machine<'p> {
             l2_write_second: false,
             l2_wbuf: Vec::new(),
             l2_writes: Vec::new(),
-            l2_reads_done: 0,
             l2_read_early: false,
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
@@ -641,13 +641,12 @@ impl<'p> Machine<'p> {
     /// A read issues its request three stages before it executes, so up
     /// to four reads within four instructions overlap; its data arrive
     /// 22 cycles after the request, on a SYSCLK edge, and the read waits
-    /// for them where it executes.  A read also waits until every
-    /// earlier L2 write has completed, 26 cycles after its request.
-    /// Writes are posted: the port takes one every other cycle, and a
-    /// write's request waits until L2 has sent the data of every earlier
-    /// read, one SYSCLK before the core has them.
+    /// for them where it executes.  Writes are posted; a write's data are
+    /// in L2 22 cycles after the store issues, on a SYSCLK edge, and a
+    /// read of that word waits for them (xtest/simcal_mb.py sets 69 to 79:
+    /// a load of the word just stored, after a read or not, k NOPs on).
     const L2_READ_LATENCY: u64 = 22;
-    const L2_WRITE_LATENCY: u64 = 26;
+    const L2_WRITE_LATENCY: u64 = 22;
     const L2_READ_INTERVAL: u64 = 2;
 
     /// A read of an L2 word waits for a write of that word still under
@@ -667,7 +666,6 @@ impl<'p> Machine<'p> {
         }
         self.l2_read_word = (word, request);
         let data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP);
-        self.l2_reads_done = self.l2_reads_done.max(data);
         self.l2_read_early = data <= self.cycles;
         self.l2_read_issue = self.y_hist[0];
         self.cycles = self.cycles.max(data);
@@ -701,8 +699,7 @@ impl<'p> Machine<'p> {
         let drained = self.l2_wbuf.last().map_or(0, |d| d + 2).max(self.cycles + L2_WBUF_FIRST);
         self.l2_wbuf.push(drained);
         self.l2_write_free = self.cycles + if self.l2_write_second { 2 } else { 1 };
-        let request = self.cur_x.max(self.l2_reads_done.saturating_sub(2));
-        let done = sysclk_edge(request + Self::L2_WRITE_LATENCY);
+        let done = sysclk_edge(self.cycles + Self::L2_WRITE_LATENCY);
         let now = self.cycles;
         self.l2_writes.retain(|w| w.1 > now);
         self.l2_writes.push((p >> 2, done));
@@ -2419,7 +2416,7 @@ impl<'p> Machine<'p> {
                     lp.exit.wait(t, 1, conflict_extra);
                     fp.late += 1 - conflict_extra;
                 }
-                lp.exit.l2_read |= self.data_blocks & DATA_L2_READ != 0;
+                lp.exit.l2_read |= fp.place < 5 && self.data_blocks & DATA_L2_READ != 0;
                 lp.exit.l2_write |= self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN) == DATA_IN_L2 | DATA_WRITTEN;
                 lp.exit.l2_first |= fp.place == 0 && self.data_blocks & DATA_L2_READ != 0;
                 if fp.place == 0 {
@@ -2470,10 +2467,11 @@ impl<'p> Machine<'p> {
                     }
                     // The next pass, fetched already, sends the L2 read of
                     // its first instruction before the exit flushes it, and
-                    // the exit waits for the port to take it on a SYSCLK
-                    // edge; in a body of one the next three passes are under
-                    // way, their reads every other cycle (xtest/simcal_mb.py
-                    // sets 48 and 49, xl_*_p0 and xp_*_p0; set 46 sp_l1).
+                    // in a body of five or fewer the exit waits for the port
+                    // to take it on a SYSCLK edge; in a body of one the next
+                    // three passes are under way, their reads every other
+                    // cycle (xtest/simcal_mb.py sets 48 and 49, xl_*_p0 and
+                    // xp_*_p0; set 46 sp_l1; set 80, xe_*_p0, not beyond 5).
                     if lp.exit.len == 3 && lp.exit.l2_read {
                         // In a body of three the next pass's read is three
                         // behind the last pass's and goes out with it: the
@@ -2484,7 +2482,7 @@ impl<'p> Machine<'p> {
                         if self.data_blocks & DATA_L2_READ != 0 {
                             self.cycles -= 1;
                         }
-                    } else if lp.exit.l2_first {
+                    } else if lp.exit.l2_first && lp.exit.len <= 5 {
                         self.cycles = sysclk_edge(self.cycles + 1) - 1;
                         if lp.exit.len == 1 {
                             self.cycles += 2 * Self::L2_READ_INTERVAL;
@@ -3367,8 +3365,10 @@ mod tests {
         assert!((19..=20).contains(&one), "{one}");
         let two = with(&["R1 = DM(I0, M5)", "R2 = DM(I0, M5)"]) - base;
         assert!(two <= one + 1, "{two}");
+        // The write's data are in L2 22 cycles after the store, the read's
+        // 22 after its request (xtest/simcal_mb.py set 69, raw_same_k0).
         let after_write = with(&["DM(I0, M5) = R0", "R1 = DM(I0, M5)"]) - base;
-        assert!(after_write >= 26 + 22 - 4, "{after_write}");
+        assert!((22 + 22 - 4..=22 + 22).contains(&after_write), "{after_write}");
     }
 
     /// A DAG stall holds back an L2 read's request, so the two waits add up
