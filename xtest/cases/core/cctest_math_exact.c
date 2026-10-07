@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
-/* @exp_ticks 0x1b128 */
-/* @sim_err 45863 */
+/* @exp_ticks 0x1c2b7 */
+/* @sim_err 1612 */
 #include <math.h>
 static const unsigned R[] = {
 0x0,0x0,0x0,0x0,0x0,
@@ -64,7 +64,7 @@ static const unsigned R[] = {
 0x3ee97900,0x42f60000,0x3f76e979,7,0x42f6e979,0x4476e979,0x4076e979,
 0xbee97900,0xc2f60000,0xbf76e979,7,0xc2f6e979,0xc476e979,0xc076e979,
 0x7fc00000,0x0,0x0,0x0,
-0x7fc00000,0x80000000,0x80000000,0x80000000,
+0x7fc00000,0x80000000,0x0,0x0,
 0x0,0x0,0x3f800000,0x0,
 0x0,0x80000000,0x0,0xbf800000,
 0x0,0x0,0x3f000000,0x0,
@@ -850,6 +850,11 @@ static const unsigned R[] = {
 };
 static unsigned bits(float f){union{float f;unsigned u;}u;u.f=f;return u.u;}
 static unsigned nb(float f){return isnan(f)?0x7FC00000u:bits(f);}
+/* C99 leaves the sign of fmaxf and fminf of +0 and -0 open (F.9.9.2). */
+static unsigned mm(float r, float x, float y)
+{
+   return x == 0.0f && r == 0.0f && (bits(x) ^ bits(y)) == 0x80000000u ? 0u : nb(r);
+}
 static const float V[] = {
    0.0f, -0.0f, 1.0f, -1.0f, 0.5f, -0.5f, 1.5f, -1.5f, 2.5f, -2.5f,
    0.2f, -0.2f, 0.7f, -0.7f, 3.0f, -3.0f, 1e-30f, -1e-30f,
@@ -881,8 +886,8 @@ int test_main(void)
       for (j = 0; j < NV; j++) {
          if (nb(fmodf(V[i], V[j]))     != R[k]) return k; k++;
          if (nb(copysignf(V[i], V[j])) != R[k]) return k; k++;
-         if (nb(fmaxf(V[i], V[j]))     != R[k]) return k; k++;
-         if (nb(fminf(V[i], V[j]))     != R[k]) return k; k++;
+         if (mm(fmaxf(V[i], V[j]), V[i], V[j]) != R[k]) return k; k++;
+         if (mm(fminf(V[i], V[j]), V[i], V[j]) != R[k]) return k; k++;
       }
    return -1;
 }
