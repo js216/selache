@@ -87,7 +87,10 @@ PROFILES = ("aggregate", "hard", "max")
 
 
 def capped():
-    resource.setrlimit(resource.RLIMIT_AS, (VM_CAP, VM_CAP))
+    # Never above a limit already in force: it cannot be raised again.
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    cap = min([VM_CAP] + [lim for lim in (soft, hard) if lim != resource.RLIM_INFINITY])
+    resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
 
 
 def tool(cmd, log, timeout=None):
