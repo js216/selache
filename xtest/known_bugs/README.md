@@ -142,6 +142,24 @@ regression of the corpus residue on selsim's charges points at the
 two-cycle loop of one DM store (-0.5 cycles per firing over csmith)
 although sets 37 and 56 find that rule exact.
 
+## selsim: two 64-bit stalls in a short hardware loop
+
+A 64-bit compute's stall in a loop body costs itself every pass and
+something once a loop (LoopExit::dp_stall).  selsim matches the board
+for one 64-bit compute at every place of bodies of 1 to 12 and for two
+at every pair of places in bodies of 6 and 8 at two passes, except one
+shape: a 2-cycle stall (FIX) at place 0 and another at the last place
+cost one cycle less once a loop on the board (xtest/dp_probe.py loops
+pair_: bodies of 5 and 6 at 1 to 3 passes; two_6_0f_5f, two_8_0f_7f).
+The same pair with the first at place 1, or a 5-cycle add at place 0,
+matches.  In bodies of 2 to 4 with two 64-bit computes, 27 of the 40
+shapes match and the rest are 1 or 2 cycles off once a loop, either
+way, the same at 1, 2 and 3 passes (pair_*_2_*, pair_*_3_*,
+pair_*_4_*); selsim's charges for these bodies are a table measured
+for one compute.  What the first pass and the exit of a short loop do
+with a stall is not established; a model of it needs the pipeline's
+loop-end handling, which the Programming Reference does not give.
+
 ## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 
 selsim charges each instruction fetched from L2 by its length (the L1
