@@ -2332,7 +2332,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.static_locals.push(StaticLocal {
                     symbol: mangled,
                     ty: ty.clone(),
-                    init: init.clone(),
+                    init: init.as_ref().map(|e| name_static_locals(ctx, e)),
                 });
             } else if vla_dim.is_some() || typedef_vla_count(ctx, ty).is_some() || array_of_vla_typedef(ctx, ty) {
                 // VLA: runtime stack allocation.
@@ -2654,7 +2654,14 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     if emit_string_into_byte_array(ctx, init_expr, ty, slot_offset, num_words) {
                         return Ok(());
                     }
-                    if is_struct_type(ty, ctx) && num_words > 1 {
+                    // A one-word struct read through a pointer or as a
+                    // member is its address to `lower_expr`, not its word:
+                    // `struct b b = *&g;` stored &g (pr115199).  Copy it.
+                    let read_by_address = matches!(
+                        init_expr,
+                        Expr::Deref(_) | Expr::Arrow(..) | Expr::Member(..) | Expr::Index(..)
+                    );
+                    if is_struct_type(ty, ctx) && (num_words > 1 || read_by_address) {
                         if !lower_struct_return_call_into_frame(
                             ctx,
                             init_expr,
@@ -3535,21 +3542,32 @@ fn expr_is_static_template_safe(expr: &Expr) -> bool {
 }
 
 fn materialize_static_template_type(ty: &Type, ctx: &LowerCtx) -> Type {
+    materialize_in(ty, ctx, &mut Vec::new())
+}
+
+/// `materialize_static_template_type` inside the tags in `open`, being
+/// spelled out around it: a reference to one of them stays a reference,
+/// as `struct block *sup` inside `struct block` does, or the expansion
+/// never ends (20020402-3).
+fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
     match ty {
         Type::Unsigned(inner) => {
-            Type::Unsigned(Box::new(materialize_static_template_type(inner, ctx)))
+            Type::Unsigned(Box::new(materialize_in(inner, ctx, open)))
         }
         Type::Pointer(inner) => {
-            Type::Pointer(Box::new(materialize_static_template_type(inner, ctx)))
+            Type::Pointer(Box::new(materialize_in(inner, ctx, open)))
         }
         Type::Array(elem, n) => {
-            Type::Array(Box::new(materialize_static_template_type(elem, ctx)), *n)
+            Type::Array(Box::new(materialize_in(elem, ctx, open)), *n)
         }
         Type::Struct {
             name,
             fields,
             packed,
         } => {
+            if fields.is_empty() && name.as_ref().is_some_and(|n| open.contains(n)) {
+                return ty.clone();
+            }
             let resolved_fields = if fields.is_empty() {
                 name.as_deref()
                     .and_then(|n| ctx.resolve_tag(n))
@@ -3565,12 +3583,17 @@ fn materialize_static_template_type(ty: &Type, ctx: &LowerCtx) -> Type {
                     .map(|n| ctx.resolve_tag_pack(n))
                     .unwrap_or(0)
             };
+            open.extend(name.clone());
+            let fields = resolved_fields
+                .into_iter()
+                .map(|(n, t)| (n, materialize_in(&t, ctx, open)))
+                .collect();
+            if name.is_some() {
+                open.pop();
+            }
             Type::Struct {
                 name: name.clone(),
-                fields: resolved_fields
-                    .into_iter()
-                    .map(|(n, t)| (n, materialize_static_template_type(&t, ctx)))
-                    .collect(),
+                fields,
                 packed: resolved_pack,
             }
         }
@@ -3579,6 +3602,9 @@ fn materialize_static_template_type(ty: &Type, ctx: &LowerCtx) -> Type {
             fields,
             packed,
         } => {
+            if fields.is_empty() && name.as_ref().is_some_and(|n| open.contains(n)) {
+                return ty.clone();
+            }
             let resolved_fields = if fields.is_empty() {
                 name.as_deref()
                     .and_then(|n| ctx.resolve_tag(n))
@@ -3594,25 +3620,30 @@ fn materialize_static_template_type(ty: &Type, ctx: &LowerCtx) -> Type {
                     .map(|n| ctx.resolve_tag_pack(n))
                     .unwrap_or(0)
             };
+            open.extend(name.clone());
+            let fields = resolved_fields
+                .into_iter()
+                .map(|(n, t)| (n, materialize_in(&t, ctx, open)))
+                .collect();
+            if name.is_some() {
+                open.pop();
+            }
             Type::Union {
                 name: name.clone(),
-                fields: resolved_fields
-                    .into_iter()
-                    .map(|(n, t)| (n, materialize_static_template_type(&t, ctx)))
-                    .collect(),
+                fields,
                 packed: resolved_pack,
             }
         }
         Type::Typedef(name) => ctx
             .resolve_typedef(name)
-            .map(|target| materialize_static_template_type(target, ctx))
+            .map(|target| materialize_in(target, ctx, open))
             .unwrap_or_else(|| ty.clone()),
         Type::Volatile(inner) => {
-            Type::Volatile(Box::new(materialize_static_template_type(inner, ctx)))
+            Type::Volatile(Box::new(materialize_in(inner, ctx, open)))
         }
-        Type::Const(inner) => Type::Const(Box::new(materialize_static_template_type(inner, ctx))),
+        Type::Const(inner) => Type::Const(Box::new(materialize_in(inner, ctx, open))),
         Type::Bitfield(inner, width) => Type::Bitfield(
-            Box::new(materialize_static_template_type(inner, ctx)),
+            Box::new(materialize_in(inner, ctx, open)),
             *width,
         ),
         Type::FunctionPtr {
@@ -3620,18 +3651,18 @@ fn materialize_static_template_type(ty: &Type, ctx: &LowerCtx) -> Type {
             params,
             variadic,
         } => Type::FunctionPtr {
-            return_type: Box::new(materialize_static_template_type(return_type, ctx)),
+            return_type: Box::new(materialize_in(return_type, ctx, open)),
             params: params
                 .iter()
-                .map(|p| materialize_static_template_type(p, ctx))
+                .map(|p| materialize_in(p, ctx, open))
                 .collect(),
             variadic: *variadic,
         },
         Type::Complex(inner) => {
-            Type::Complex(Box::new(materialize_static_template_type(inner, ctx)))
+            Type::Complex(Box::new(materialize_in(inner, ctx, open)))
         }
         Type::Imaginary(inner) => {
-            Type::Imaginary(Box::new(materialize_static_template_type(inner, ctx)))
+            Type::Imaginary(Box::new(materialize_in(inner, ctx, open)))
         }
         Type::Void
         | Type::Char
@@ -4432,6 +4463,35 @@ fn emit_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldI
         return masked;
     }
     masked
+}
+
+/// A static local's initializer as the module's data sees it: a static
+/// local it names, `static int *p = a;` with `a` a static local too, by
+/// the symbol it is emitted under.
+fn name_static_locals(ctx: &LowerCtx, e: &Expr) -> Expr {
+    let r = |x: &Expr| Box::new(name_static_locals(ctx, x));
+    match e {
+        Expr::Ident(n) => match ctx.locals.get(n) {
+            Some(LocalStorage::Static(sym)) => Expr::Ident(sym.clone()),
+            _ => e.clone(),
+        },
+        Expr::AddrOf(x) => Expr::AddrOf(r(x)),
+        Expr::Deref(x) => Expr::Deref(r(x)),
+        Expr::Cast(t, x) => Expr::Cast(t.clone(), r(x)),
+        Expr::Member(x, f) => Expr::Member(r(x), f.clone()),
+        Expr::Arrow(x, f) => Expr::Arrow(r(x), f.clone()),
+        Expr::Index(a, b) => Expr::Index(r(a), r(b)),
+        Expr::Binary { op, lhs, rhs } => Expr::Binary { op: *op, lhs: r(lhs), rhs: r(rhs) },
+        Expr::Unary { op, operand } => Expr::Unary { op: *op, operand: r(operand) },
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            Expr::Ternary { cond: r(cond), then_expr: r(then_expr), else_expr: r(else_expr) }
+        }
+        Expr::Comma(a, b) => Expr::Comma(r(a), r(b)),
+        Expr::InitList(items) => Expr::InitList(items.iter().map(|x| name_static_locals(ctx, x)).collect()),
+        Expr::DesignatedInit { field, value } => Expr::DesignatedInit { field: field.clone(), value: r(value) },
+        Expr::ArrayDesignator { index, value } => Expr::ArrayDesignator { index: r(index), value: r(value) },
+        _ => e.clone(),
+    }
 }
 
 /// Emit IR to store `val` into a bitfield whose storage unit starts at
@@ -11131,6 +11191,22 @@ fn lower_aggregate_init(
                     continue;
                 }
             }
+            // `.f.b = v` into a union: the designated member, at the
+            // union's base, takes the rest of the designation.
+            if let (Expr::DesignatedInit { field, .. }, true) = (item, is_union_type(&resolved_ty)) {
+                let member = struct_fields
+                    .as_deref()
+                    .and_then(|fields| fields.iter().find(|(n, _)| n == field))
+                    .map(|(_, t)| t.clone());
+                if let Some(fty) = member.filter(|t| is_aggregate_type(t, ctx)) {
+                    let inner_words = crate::types::size_words_ctx(&fty, ctx).max(1);
+                    let inner_base = slot_base + num_words - inner_words;
+                    lower_designator_into(ctx, inner_expr, &fty, inner_base, inner_words)?;
+                    cursor = next_cursor;
+                    i += consumed;
+                    continue;
+                }
+            }
         }
 
         // Brace elision for positional items targeting a nested
@@ -11919,6 +11995,19 @@ fn lower_struct_init(
             let pair = get_complex_operand(ctx, inner)?;
             emit_frame_slot_store_indirect(ctx, elem_slot, pair.real);
             emit_frame_slot_store_indirect(ctx, elem_slot - 1, pair.imag);
+            cursor = fidx + 1;
+            continue;
+        }
+        // A struct member initialized from a struct value is a copy of
+        // all of it, as an assignment would be (C99 6.7.8p13).
+        if is_struct_type(fty, ctx) && expr_type(inner, ctx).is_some_and(|t| is_struct_type(&t, ctx)) {
+            let byte_size = crate::types::size_bytes_ctx(fty, ctx);
+            let src_aligned = !lvalue_needs_unaligned_word_access(inner, ctx);
+            let src_addr = lower_struct_expr_addr(ctx, inner)?;
+            let base_addr = ctx.alloc_vreg_ptr();
+            ctx.emit(IrOp::FrameAddr(base_addr, (slot_base + num_words - 1) as i32));
+            let dst_addr = add_byte_offset(ctx, base_addr, byte_off);
+            emit_struct_copy_exact_aligned(ctx, dst_addr, src_addr, byte_size, src_aligned, byte_off % 4 == 0);
             cursor = fidx + 1;
             continue;
         }
@@ -16460,6 +16549,83 @@ mod tests {
         .unwrap();
         assert_eq!(result.arg_slots, 5);
         assert!(result.ops.iter().any(|op| matches!(op, IrOp::Copy64(_, 1))));
+    }
+
+    fn lowered_ops(src: &str, name: &str) -> Vec<IrOp> {
+        let unit = parse::parse(src).unwrap();
+        let func = unit.functions.iter().find(|f| f.name == name).unwrap();
+        let globals: HashMap<String, Type> = unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect();
+        lower_function(func, &globals, &unit.struct_defs, &unit.enum_constants, &unit.typedefs).unwrap().ops
+    }
+
+    /// `.f.b = x` in a union's struct member stores x in the member's
+    /// second word (20071029-1).
+    #[test]
+    fn nested_designator_into_a_union_member() {
+        let ops = lowered_ops(
+            "typedef union { struct { int a, b; } f; long c; } T;
+             int g(int x) { T t = { .f.b = x }; return t.f.b; }",
+            "g",
+        );
+        let copy = ops.iter().find_map(|op| match op {
+            IrOp::Copy(d, 0) => Some(*d),
+            _ => None,
+        });
+        let base = ops.iter().find_map(|op| match op {
+            IrOp::Store(v, a, 0) if Some(*v) == copy => Some(*a),
+            _ => None,
+        });
+        assert!(
+            ops.iter().any(|op| matches!(op, IrOp::FrameAddr(a, 0) if Some(*a) == base)),
+            "{ops:?}"
+        );
+    }
+
+    /// An int stored through a pointer to a typedef of float converts
+    /// (pr57359).
+    #[test]
+    fn store_through_a_typedef_float_pointer_converts() {
+        let ops = lowered_ops("typedef float B; void f(B *q, int i) { q[i] = i; }", "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::IntToFloat(..))), "{ops:?}");
+    }
+
+    /// `struct b b = *p;` copies the struct p points at, not p (pr115199).
+    #[test]
+    fn one_word_struct_from_a_dereference_is_a_copy() {
+        let ops = lowered_ops("struct b { char *c; }; char f(struct b *p) { struct b b = *p; return b.c[0]; }", "f");
+        let p_copies: Vec<VReg> = ops
+            .iter()
+            .filter_map(|op| match op {
+                IrOp::Copy(d, 0) => Some(*d),
+                _ => None,
+            })
+            .chain([0])
+            .collect();
+        assert!(ops.iter().any(|op| matches!(op, IrOp::Load(_, b, _) if p_copies.contains(b))), "{ops:?}");
+    }
+
+    /// A static local's initializer names another static local by the
+    /// symbol it is emitted under (builtin-prefetch-2).
+    #[test]
+    fn static_local_initializer_names_static_locals_by_symbol() {
+        let unit = parse::parse("int f(void) { static int gx[4]; static int *hx = gx; return *hx; }").unwrap();
+        let r = lower_function(&unit.functions[0], &HashMap::new(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+            .unwrap();
+        let hx = r.static_locals.iter().find(|s| s.symbol == "_f_hx").expect("hx");
+        assert_eq!(hx.init, Some(Expr::Ident("_f_gx".into())));
+    }
+
+    /// A constant initializer's template type of a struct pointing to its
+    /// own kind keeps the pointer a reference: spelling it out never ended
+    /// (20020402-3).
+    #[test]
+    fn template_of_a_self_referencing_struct_ends() {
+        let ops = lowered_ops(
+            "struct block { unsigned long long s, e; void *f; struct block *sup; unsigned char flag; int n; };
+             int f(void) { struct block a = { 0, 0x10000, 0, 0, 1, 20 }; return a.n; }",
+            "f",
+        );
+        assert!(!ops.is_empty());
     }
 
     #[test]

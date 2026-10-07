@@ -757,14 +757,20 @@ pub fn emit_module_sections(
             }
         }
     }
+    // A static local's initializer may name another: `&gx[2]` needs gx's
+    // type to scale the index.
+    let mut static_local_types = global_types.clone();
+    for sl in &all_static_locals {
+        static_local_types.insert(sl.symbol.clone(), sl.ty.clone());
+    }
     for sl in &all_static_locals {
         if let Some(init) = &sl.init {
-            let init = subst_init_consts(init, &unit.enum_constants, &global_types, &unit_tctx);
+            let init = subst_init_consts(init, &unit.enum_constants, &static_local_types, &unit_tctx);
             let mut ictx = InitCtx {
                 extra_data: &mut extra_data,
                 subword_syms: Vec::new(),
                 complit_counter: &mut complit_counter,
-                global_types: &global_types,
+                global_types: &static_local_types,
                 interior_reqs: &mut interior_reqs,
                 functions: &init_functions,
             };
@@ -785,6 +791,9 @@ pub fn emit_module_sections(
                 }),
                 Err(e) => {
                     eprintln!("selcc: {}: {e}", sl.symbol);
+                    // A block-scope static's initializer fails the compile
+                    // as a file-scope one's does.
+                    failed_globals.push(sl.symbol.clone());
                     let words = crate::types::size_bytes_ctx(&sl.ty, &unit_tctx)
                         .div_ceil(4)
                         .max(1);
@@ -1951,6 +1960,39 @@ fn resolve_struct_fields<'a>(
     }
 }
 
+/// The flexible array member `init` gives a value, when the members
+/// before it are scalars, so that items count members one to one.
+fn initialized_flexible_member(init: &Expr, ty: &crate::types::Type, tctx: &dyn crate::types::TypeCtx) -> Option<String> {
+    use crate::types::Type;
+    let Expr::InitList(items) = init else { return None };
+    if !matches!(strip_type(ty, tctx), Type::Struct { .. }) {
+        return None;
+    }
+    let fields = resolve_struct_fields(ty, tctx)?;
+    let (last, rest) = fields.split_last()?;
+    if !matches!(strip_type(&last.1, tctx), Type::Array(_, None)) {
+        return None;
+    }
+    if rest.iter().any(|(_, t)| {
+        matches!(strip_type(t, tctx), Type::Struct { .. } | Type::Union { .. } | Type::Array(..) | Type::Complex(_))
+    }) {
+        return None;
+    }
+    let mut cursor = 0;
+    for item in items {
+        let at = match item {
+            Expr::DesignatedInit { field, .. } => fields.iter().position(|(n, _)| n == field)?,
+            Expr::ArrayDesignator { .. } => return None,
+            _ => cursor,
+        };
+        if at == rest.len() {
+            return Some(last.0.clone());
+        }
+        cursor = at + 1;
+    }
+    None
+}
+
 /// Strip type wrappers (typedef/const/volatile) to a canonical form.
 fn strip_type<'a>(
     ty: &'a crate::types::Type,
@@ -2304,6 +2346,35 @@ fn place_const_int_bytes(
     Ok(())
 }
 
+/// Put `value` in the `width` bits from bit `bit` of the object, the
+/// rest of the word kept.
+fn place_const_bits(v: &mut Vec<InitWord>, field: &str, bit: u32, width: u32, value: u64) -> Result<()> {
+    let (word_idx, pos) = ((bit / 32) as usize, bit % 32);
+    if pos + width > 32 {
+        return Err(Error::Compile {
+            msg: format!("field {field}: a bit-field crossing a word boundary cannot be initialized"),
+        });
+    }
+    if word_idx >= MAX_INIT_WORDS {
+        return Err(Error::Compile {
+            msg: format!("field {field} initializer reaches bit {bit}, beyond any object"),
+        });
+    }
+    if word_idx >= v.len() {
+        v.resize(word_idx + 1, InitWord::Num(0));
+    }
+    let mask = (((1u64 << width) - 1) << pos) as u32;
+    v[word_idx] = match &v[word_idx] {
+        InitWord::Num(prev) => InitWord::Num((prev & !mask) | (((value << pos) as u32) & mask)),
+        InitWord::Sym(_) | InitWord::SymMinus(..) => {
+            return Err(Error::Compile {
+                msg: format!("field {field} initializer collides with a symbolic word initializer"),
+            });
+        }
+    };
+    Ok(())
+}
+
 /// Reserve a sub-word field's four bytes and record the address that
 /// belongs in them.  `#pragma pack(1)` puts a pointer that follows a
 /// `char` at byte 1, so its bytes straddle two words and no `.VAR` can
@@ -2537,8 +2608,8 @@ fn flatten_const_aggregate_bytes(
                 } else {
                     raw_fty
                 };
-                let field_off = if is_union {
-                    0
+                let (field_off, bit_off) = if is_union {
+                    (0, Some(0))
                 } else {
                     let pack = aggregate_pack(stripped, tctx);
                     let layout_name = match item {
@@ -2555,12 +2626,25 @@ fn flatten_const_aggregate_bytes(
                         _ => fname,
                     };
                     crate::types::struct_field_layout_ctx(fields, layout_name, pack, tctx)
-                        .map(|(off, _, _)| off)
+                        .map(|(off, bit, _)| (off, bit))
                         .ok_or_else(|| Error::Compile {
                             msg: format!("field {field}: internal nested field lookup failed"),
                         })?
                 };
-                flatten_const_aggregate_bytes(v, field, inner, fty, byte_off + field_off, tctx, ictx)?;
+                // A bit-field takes its own bits of the word, not the
+                // bytes from the start of its storage unit.
+                if let (Type::Bitfield(_, width), Some(bit)) = (strip_type(fty, tctx), bit_off) {
+                    let scalar = match inner {
+                        Expr::InitList(items) if items.len() == 1 => &items[0],
+                        other => other,
+                    };
+                    let n = eval_const_expr_i64(scalar).ok_or_else(|| Error::Compile {
+                        msg: format!("field {field}: bit-field initializer is not constant"),
+                    })?;
+                    place_const_bits(v, field, (byte_off + field_off) * 8 + bit as u32, *width as u32, n as u64)?;
+                } else {
+                    flatten_const_aggregate_bytes(v, field, inner, fty, byte_off + field_off, tctx, ictx)?;
+                }
                 cursor = fidx + 1;
                 if is_union {
                     break;
@@ -2854,6 +2938,11 @@ fn build_init_words(
     ictx: &mut InitCtx<'_>,
 ) -> Result<Vec<InitWord>> {
     use crate::types::Type;
+    if let Some(fam) = ty.and_then(|t| initialized_flexible_member(init, t, tctx)) {
+        return Err(Error::Compile {
+            msg: format!("field {fam}: a flexible array member takes no initializer (C99 6.7.2.1p16)"),
+        });
+    }
     // A complex object is two floats: the real part first, then the
     // imaginary, matching the layout the lowering's loads and stores use.
     if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Complex(_))) {
@@ -3374,10 +3463,16 @@ fn build_init_words(
                                         ));
                                 if packed {
                                     let byte_off = (woff as u32) * 4 + bin;
-                                    if matches!(
+                                    // A string literal fills a character
+                                    // array with its characters, not its
+                                    // address (C99 6.7.8p14).
+                                    let chars_of_string = matches!(strip_type(fty, tctx), Type::Array(..))
+                                        && string_literal_text(other).is_some();
+                                    if (matches!(
                                         strip_type(fty, tctx),
                                         Type::Struct { .. } | Type::Union { .. } | Type::Array(..)
-                                    ) && matches!(other, Expr::InitList(_))
+                                    ) && matches!(other, Expr::InitList(_)))
+                                        || chars_of_string
                                     {
                                         flatten_const_aggregate_bytes(
                                             &mut v, &fname, other, fty, byte_off, tctx, ictx,
@@ -10110,6 +10205,38 @@ mod tests {
         );
     }
 
+    /// A block-scope static whose initializer cannot be built fails the
+    /// compile, as a file-scope one does; another static local it names
+    /// is found by its symbol (builtin-prefetch-2).
+    #[test]
+    fn static_local_initializers_resolve_or_fail() {
+        let ok = "int f(void) { static int gx[4]; static int *px = &gx[2]; return *px; }";
+        let m = emit_module(&parse::parse(ok).unwrap(), 8).unwrap();
+        assert!(m.text.contains("_f_px. = .addrof__f_gx_2."), "{}", m.text);
+        let bad = "int f(void) { static int a[3]; static int *p = &a[1] + (int)&a; return *p; }";
+        assert!(emit_module(&parse::parse(bad).unwrap(), 8).is_err());
+    }
+
+    /// A designated bit-field takes its own bits, not the bytes its
+    /// storage unit starts at (pr49768).
+    #[test]
+    fn designated_bitfield_takes_its_own_bits() {
+        let src = "static struct { unsigned int : 1; unsigned int s : 1; } v = { .s = 1 };
+                   static struct { unsigned a : 3; unsigned b : 3; } w = { .b = 5, .a = 2 };";
+        let m = emit_module(&parse::parse(src).unwrap(), 8).unwrap();
+        assert!(m.text.contains("v. = 0x00000002"), "{}", m.text);
+        assert!(m.text.contains("w. = 0x0000002A"), "{}", m.text);
+    }
+
+    /// A string fills a char array member at byte 1 with its characters
+    /// (20010924-1).
+    #[test]
+    fn string_fills_a_char_array_member_off_a_word() {
+        let src = "struct { char c; char p[2]; } a2 = { 'v', \"cq\" };";
+        let m = emit_module(&parse::parse(src).unwrap(), 8).unwrap();
+        assert!(m.text.contains("a2. = 0x00716376"), "{}", m.text);
+    }
+
     #[test]
     fn anonymous_bitfield_does_not_consume_global_init() {
         let src = "struct S {
@@ -10572,6 +10699,28 @@ mod tests {
                 "expected the volatile read to survive in:\n{src}\n{body}"
             );
         }
+    }
+
+    /// A flexible array member given a value is named as such, not as a
+    /// field "four bytes, not 0" (20010924-1); one left out is fine.
+    #[test]
+    fn an_initialized_flexible_member_is_named() {
+        use crate::types::{NullCtx, Type};
+        let ty = Type::Struct {
+            name: None,
+            fields: vec![("c".into(), Type::Char), ("p".into(), Type::Array(Box::new(Type::Char), None))],
+            packed: 0,
+        };
+        let given = Expr::InitList(vec![Expr::CharLit(1), Expr::StringLit("wx".into())]);
+        assert_eq!(initialized_flexible_member(&given, &ty, &NullCtx), Some("p".into()));
+        let designated = Expr::InitList(vec![Expr::DesignatedInit {
+            field: "p".into(),
+            value: Box::new(Expr::StringLit("wx".into())),
+        }]);
+        assert_eq!(initialized_flexible_member(&designated, &ty, &NullCtx), Some("p".into()));
+        let left_out = Expr::InitList(vec![Expr::CharLit(1)]);
+        assert_eq!(initialized_flexible_member(&left_out, &ty, &NullCtx), None);
+        assert!(crate::compile_to_asm("struct { char c; char p[]; } a = { 1, \"wx\" };", "fam.c", &Default::default()).is_err());
     }
 
     #[test]

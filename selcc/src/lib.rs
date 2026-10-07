@@ -1857,6 +1857,10 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
 struct InitTypeEnv {
     typedefs: HashMap<String, types::Type>,
     tags: HashMap<String, Vec<(String, types::Type)>>,
+    /// The objects in scope, innermost last, and the unit's functions'
+    /// return types: what an initializer item names.
+    scope: Vec<(String, types::Type)>,
+    returns: HashMap<String, types::Type>,
 }
 
 impl InitTypeEnv {
@@ -1923,6 +1927,53 @@ impl InitTypeEnv {
             types::Type::Array(..) | types::Type::Struct { .. } | types::Type::Union { .. }
         )
     }
+
+    /// The type of an initializer item, as far as the forms that name an
+    /// object or a call give it.
+    fn item_type(&self, e: &ast::Expr) -> Option<types::Type> {
+        use ast::Expr;
+        let member = |base: &types::Type, field: &str| {
+            self.fields(base)?.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
+        };
+        let pointee = |t: types::Type| match self.resolve(&t) {
+            types::Type::Pointer(inner) | types::Type::Array(inner, _) => Some((**inner).clone()),
+            _ => None,
+        };
+        match e {
+            Expr::Ident(n) => self.scope.iter().rev().find(|(s, _)| s == n).map(|(_, t)| t.clone()),
+            Expr::Member(b, f) => member(&self.item_type(b)?, f),
+            Expr::Arrow(b, f) => member(&pointee(self.item_type(b)?)?, f),
+            Expr::Index(a, _) | Expr::Deref(a) => pointee(self.item_type(a)?),
+            Expr::Cast(t, _) => Some(t.clone()),
+            Expr::Call { name, .. } => self.returns.get(name).cloned(),
+            Expr::Comma(_, b) | Expr::Ternary { then_expr: b, .. } | Expr::Assign { target: b, .. } => {
+                self.item_type(b)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `e` is a struct or union value of `slot`'s type: it
+    /// initializes the slot whole (C99 6.7.8p13), it is no elided list.
+    fn initializes_whole(&self, e: &ast::Expr, slot: &types::Type) -> bool {
+        let Some(t) = self.item_type(e) else {
+            return false;
+        };
+        match (self.resolve(&t), self.resolve(slot)) {
+            (
+                types::Type::Struct { name: a, fields: fa, .. },
+                types::Type::Struct { name: b, fields: fb, .. },
+            )
+            | (
+                types::Type::Union { name: a, fields: fa, .. },
+                types::Type::Union { name: b, fields: fb, .. },
+            ) => match (a, b) {
+                (Some(a), Some(b)) => a == b,
+                _ => fa == fb,
+            },
+            _ => false,
+        }
+    }
 }
 
 /// C99 6.7.9p17: an aggregate member or element that is not itself given
@@ -1936,9 +1987,11 @@ impl InitTypeEnv {
 /// the folders that answer `g.c` from its initializer index the list
 /// positionally, and would otherwise read the member one slot off.
 fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) {
-    let env = InitTypeEnv {
+    let mut env = InitTypeEnv {
         typedefs: unit.typedefs.iter().cloned().collect(),
         tags: unit.struct_defs.iter().cloned().collect(),
+        scope: unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect(),
+        returns: unit.functions.iter().map(|f| (f.name.clone(), f.return_type.clone())).collect(),
     };
     for global in &mut unit.globals {
         if let Some(init) = &mut global.init {
@@ -1946,17 +1999,29 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) {
         }
     }
     for f in &mut unit.functions {
-        normalize_elided_initializers_in_stmts(&mut f.body, &env);
+        let mark = env.scope.len();
+        env.scope.extend(f.params.iter().cloned());
+        normalize_elided_initializers_in_stmts(&mut f.body, &mut env);
+        env.scope.truncate(mark);
     }
 }
 
-fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &InitTypeEnv) {
+fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut InitTypeEnv) {
     use ast::Stmt;
+    let mark = env.scope.len();
     for stmt in stmts {
         match stmt {
-            Stmt::VarDecl { ty, init, .. } => {
+            Stmt::VarDecl { name, ty, init, .. } => {
+                env.scope.push((name.clone(), ty.clone()));
                 if let Some(init) = init {
                     normalize_elided_init_expr(init, ty, env);
+                }
+            }
+            Stmt::DeclGroup(decls) => {
+                for d in decls.iter() {
+                    if let Stmt::VarDecl { name, ty, .. } = d {
+                        env.scope.push((name.clone(), ty.clone()));
+                    }
                 }
             }
             Stmt::If {
@@ -1982,6 +2047,7 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &InitTyp
             _ => {}
         }
     }
+    env.scope.truncate(mark);
 }
 
 /// Rewrite one initializer in place so every aggregate slot holds its own
@@ -2021,6 +2087,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         // brace list so nested elision is handled too.
         if !env.is_aggregate(slot_ty)
             || matches!(items[i], ast::Expr::InitList(_) | ast::Expr::StringLit(_))
+            || env.initializes_whole(&items[i], slot_ty)
         {
             let mut item = items[i].clone();
             normalize_elided_init_expr(&mut item, slot_ty, env);
@@ -2036,6 +2103,15 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             return;
         }
         let take = want.min(items.len() - i);
+        // A struct value among the items fills a member whole, not one
+        // leaf: the count above does not hold.
+        if items[i..i + take].iter().any(|e| {
+            env.item_type(e).is_some_and(|t| {
+                matches!(env.resolve(&t), types::Type::Struct { .. } | types::Type::Union { .. })
+            })
+        }) {
+            return;
+        }
         let mut grouped = ast::Expr::InitList(items[i..i + take].to_vec());
         normalize_elided_init_expr(&mut grouped, slot_ty, env);
         out.push(grouped);
@@ -20265,6 +20341,24 @@ mod tests {
             "uint16_t global array constant must promote to signed int in compare:\n{}",
             asm
         );
+    }
+
+    /// A struct value for a struct member initializes it whole: no brace
+    /// is elided around it (20020920-1).
+    #[test]
+    fn struct_value_initializes_a_member_whole() {
+        let src = "struct B { int x, y; }; struct A { int z; struct B b; };
+                   int f(void) { struct B b = { 0, 1 }; struct A a = { 2, b }; return a.b.y; }";
+        let mut unit = crate::parse::parse(src).unwrap();
+        crate::normalize_elided_initializers(&mut unit);
+        let crate::ast::Stmt::VarDecl { init: Some(crate::ast::Expr::InitList(items)), .. } = &unit.functions[0].body[1] else {
+            panic!("{:?}", unit.functions[0].body);
+        };
+        assert!(matches!(items.as_slice(), [_, crate::ast::Expr::Ident(n)] if n == "b"), "{items:?}");
+        let src = "struct B { int x, y; }; struct A { int z; struct B b; };
+                   int g(struct B *p) { struct A a = { 2, *p }; return a.b.y; }";
+        let asm = crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
+        assert!(asm.contains("=DM ("), "a.b.y is p->y, read at run time:\n{asm}");
     }
 
     #[test]
