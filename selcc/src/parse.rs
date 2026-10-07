@@ -140,6 +140,12 @@ struct Parser<'a> {
     pending_noinline_attr: bool,
     /// Functions declared or defined `noinline`.
     noinline_names: std::collections::HashSet<String>,
+    /// The size expression of the array parameter `parse_param_array_decay`
+    /// last read, when it is not a constant: the adjustment to a pointer
+    /// drops it, but it is still evaluated on entry (C99 6.9.1p10).
+    param_outer_size: Option<Expr>,
+    /// An attribute selcc refuses, seen where no error could be returned.
+    unsupported_attr: Option<Error>,
     pending_packed_attr: bool,
     /// `aligned(N)` seen in an attribute of the declaration being parsed,
     /// in bytes; 0 for none.
@@ -181,6 +187,8 @@ impl<'a> Parser<'a> {
             pending_weak_attr: false,
             pending_noinline_attr: false,
             noinline_names: std::collections::HashSet::new(),
+            param_outer_size: None,
+            unsupported_attr: None,
             pending_packed_attr: false,
             pending_aligned: 0,
             pointer_restrict: false,
@@ -262,6 +270,13 @@ impl<'a> Parser<'a> {
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
                     self.pending_aligned = 8;
                     aligned_at = Some(depth);
+                } else if matches!(&self.current, Token::Ident(name) if name == "vector_size" || name == "__vector_size__") {
+                    // Reported by the declaration around it: an attribute
+                    // is also read where no error can be returned.
+                    if self.unsupported_attr.is_none() {
+                        self.unsupported_attr =
+                            Some(self.err("__attribute__((vector_size)) is not supported: selcc has no vector types".to_string()));
+                    }
                 }
                 self.advance()?;
                 if depth == 0 {
@@ -319,31 +334,7 @@ impl<'a> Parser<'a> {
             {
                 self.advance()?;
             } else if Self::is_attr_ident_token(&self.current) {
-                self.advance()?;
-                if self.current == Token::LParen {
-                    let mut depth = 0;
-                    loop {
-                        if self.current == Token::LParen {
-                            depth += 1;
-                        }
-                        if self.current == Token::RParen {
-                            depth -= 1;
-                        }
-                        if matches!(&self.current, Token::Ident(name) if name == "weak") {
-                            self.pending_weak_attr = true;
-                        }
-                        if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
-                            self.pending_noinline_attr = true;
-                        }
-                        if matches!(&self.current, Token::Ident(name) if name == "packed") {
-                            self.pending_packed_attr = true;
-                        }
-                        self.advance()?;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                }
+                self.skip_attribute()?;
             } else {
                 break;
             }
@@ -545,7 +536,13 @@ impl<'a> Parser<'a> {
             Token::Ident(name) if self.typedef_names.contains(name) => {
                 let name = name.clone();
                 self.advance()?;
-                Type::Typedef(name)
+                // A typedef of float is the float itself: lowering asks
+                // `is_float` of a type without the typedefs at hand, and
+                // took `typedef float B` for an integer (pr57359).
+                match self.typedef_types.get(&name) {
+                    Some(t) if t.is_float() && !t.is_complex() => t.clone(),
+                    _ => Type::Typedef(name),
+                }
             }
             _ => return Err(self.err(format!("expected type, got {:?}", self.current))),
         };
@@ -809,6 +806,12 @@ impl<'a> Parser<'a> {
         let mut declared_param_types: std::collections::HashMap<String, Vec<Type>> =
             std::collections::HashMap::new();
         while self.current != Token::Eof {
+            if let Some(e) = self.unsupported_attr.take() {
+                return Err(e);
+            }
+            if self.pending_aligned != 0 {
+                return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+            }
             self.pending_weak_attr = false;
             self.pending_noinline_attr = false;
             self.pending_packed_attr = false;
@@ -913,12 +916,12 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 self.skip_attributes()?;
             }
-            let is_static = self.current == Token::Static;
+            let mut is_static = self.current == Token::Static;
             if is_static {
                 self.advance()?;
                 self.skip_attributes()?;
             }
-            let is_extern = self.current == Token::Extern;
+            let mut is_extern = self.current == Token::Extern;
             if is_extern {
                 self.advance()?;
                 // Skip optional linkage specifier: extern "asm", extern "C"
@@ -937,6 +940,13 @@ impl<'a> Parser<'a> {
                 self.advance()?;
             }
             let ty = self.parse_type()?;
+            // Specifiers come in any order (C99 6.7p1): `struct a {...}
+            // static g;` is static.
+            while matches!(self.current, Token::Static | Token::Extern) {
+                is_static |= self.current == Token::Static;
+                is_extern |= self.current == Token::Extern;
+                self.advance()?;
+            }
             record_tag(&ty, &mut struct_defs, &mut struct_packs);
             let is_weak = self.pending_weak_attr;
             self.pending_weak_attr = false;
@@ -1031,9 +1041,10 @@ impl<'a> Parser<'a> {
                     if self.current == Token::LBrace {
                         self.current_function = name.clone();
                         let externs_at = self.pending_block_extern_decls.len();
-                        let body = self.parse_block_stmts()?;
+                        let mut body = self.parse_block_stmts()?;
                         self.current_function.clear();
                         let block_externs = self.block_externs_since(externs_at);
+                        bind_block_externs(&mut params, &mut body);
                         functions.push(Function {
                             name,
                             return_type,
@@ -1108,6 +1119,7 @@ impl<'a> Parser<'a> {
                 let mut param_vla_dims = Vec::new();
                 let mut restrict_params = Vec::new();
                 let mut is_variadic = false;
+                let mut size_exprs = Vec::new();
                 // Check for K&R-style parameters: ident, ident, ...
                 // Detect by checking if first token is a non-type identifier.
                 let is_kr = if let Token::Ident(name) = &self.current {
@@ -1136,17 +1148,25 @@ impl<'a> Parser<'a> {
                         if matches!(self.current, Token::Register | Token::Auto) {
                             self.advance()?;
                         }
-                        let kr_ty = self.parse_type()?;
-                        let kr_ty = self.parse_pointer_type(kr_ty);
-                        let kr_name = self.expect_ident()?;
-                        self.expect(&Token::Semicolon)?;
-                        // Update param type by name
-                        for (pn, pt) in &mut params {
-                            if *pn == kr_name {
-                                *pt = kr_ty.clone();
+                        let kr_base = self.parse_type()?;
+                        // `int a, *b;`: the specifiers once, each declarator
+                        // its own pointers.
+                        loop {
+                            let kr_ty = self.parse_pointer_type(kr_base.clone());
+                            let kr_name = self.expect_ident()?;
+                            // Update param type by name
+                            for (pn, pt) in &mut params {
+                                if *pn == kr_name {
+                                    *pt = kr_ty.clone();
+                                    break;
+                                }
+                            }
+                            if self.current != Token::Comma {
                                 break;
                             }
+                            self.advance()?;
                         }
+                        self.expect(&Token::Semicolon)?;
                     }
                 } else {
                     if self.current != Token::RParen {
@@ -1190,6 +1210,7 @@ impl<'a> Parser<'a> {
                             } else if self.current == Token::LBracket {
                                 let pname = format!("__param{}", params.len());
                                 let (pty, param_vla_dim) = self.parse_param_array_decay(pty)?;
+                                size_exprs.extend(self.param_outer_size.take());
                                 params.push((pname, pty));
                                 param_vla_dims.push(param_vla_dim);
                             } else if self.current == Token::RParen || self.current == Token::Comma
@@ -1212,6 +1233,7 @@ impl<'a> Parser<'a> {
                                 let pty = if self.current == Token::LBracket {
                                     let (arr_param_ty, arr_vla_dim) =
                                         self.parse_param_array_decay(pty)?;
+                                    size_exprs.extend(self.param_outer_size.take());
                                     param_vla_dim = arr_vla_dim;
                                     arr_param_ty
                                 } else {
@@ -1268,9 +1290,11 @@ impl<'a> Parser<'a> {
                 } else {
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
-                    let body = self.parse_block_stmts()?;
+                    let mut body = self.parse_block_stmts()?;
                     self.current_function.clear();
                     let block_externs = self.block_externs_since(externs_at);
+                    body.splice(0..0, size_exprs.into_iter().map(Stmt::Expr));
+                    bind_block_externs(&mut params, &mut body);
                     functions.push(Function {
                         name,
                         return_type: ty,
@@ -1371,6 +1395,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 self.expect(&Token::Semicolon)?;
+                self.pending_aligned = 0;
             }
         }
         // Function definitions also contribute their variadic-ness to
@@ -1407,6 +1432,21 @@ impl<'a> Parser<'a> {
         }
         for f in &mut functions {
             f.is_noinline |= self.noinline_names.contains(&f.name);
+        }
+        // `__builtin_printf` links to printf (seld drops the prefix), so a
+        // call to it passes its variadic arguments the way printf reads
+        // them, declared or not (20020406-1).
+        for (name, named) in BUILTIN_VARIADICS {
+            let n = variadic_named_counts.get(*name).copied().unwrap_or(*named);
+            let builtin = format!("__builtin_{name}");
+            variadic_decls.insert(builtin.clone());
+            variadic_named_counts.entry(builtin).or_insert(n);
+        }
+        if let Some(e) = self.unsupported_attr.take() {
+            return Err(e);
+        }
+        if self.pending_aligned != 0 {
+            return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
         Ok(TranslationUnit {
             functions,
@@ -1538,6 +1578,7 @@ impl<'a> Parser<'a> {
 
     /// Parse struct or union type after the `struct`/`union` keyword.
     fn parse_struct_or_union(&mut self, is_struct: bool) -> Result<Type, Error> {
+        let outer_aligned = std::mem::take(&mut self.pending_aligned);
         let leading_packed_attr = self.pending_packed_attr;
         self.pending_packed_attr = false;
         self.skip_attributes()?;
@@ -1549,6 +1590,9 @@ impl<'a> Parser<'a> {
             None
         };
         self.skip_attributes()?;
+        if self.pending_aligned != 0 {
+            return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+        }
         let after_name_packed_attr = self.pending_packed_attr;
         self.pending_packed_attr = false;
         let fields = if self.current == Token::LBrace {
@@ -1557,8 +1601,8 @@ impl<'a> Parser<'a> {
             while self.current != Token::RBrace {
                 self.skip_attributes()?;
                 self.pending_packed_attr = false;
-                let field_ty = self.parse_type()?;
-                let field_ty = self.parse_pointer_type(field_ty);
+                let base_ty = self.parse_type()?;
+                let field_ty = self.parse_pointer_type(base_ty.clone());
                 // Anonymous struct/union member (no field name).
                 if self.current == Token::Semicolon
                     && matches!(&field_ty, Type::Struct { .. } | Type::Union { .. })
@@ -1590,8 +1634,12 @@ impl<'a> Parser<'a> {
                     fields.push((anon_name, bf_ty));
                     continue;
                 }
+                // The first declarator's pointers are read; each later one
+                // starts again from the specifiers (`struct A *x, *y;`).
+                let mut declarator_base = field_ty.clone();
                 loop {
-                    let mut decl_ty = self.parse_pointer_type(field_ty.clone());
+                    let mut decl_ty = self.parse_pointer_type(declarator_base);
+                    declarator_base = base_ty.clone();
                     let field_name = self.expect_ident()?;
                     let (arr_ty, _) = self.parse_array_dimensions(decl_ty)?;
                     decl_ty = arr_ty;
@@ -1616,11 +1664,16 @@ impl<'a> Parser<'a> {
                 self.expect(&Token::Semicolon)?;
             }
             self.expect(&Token::RBrace)?;
+            self.pending_aligned = 0;
             self.skip_attributes()?;
+            if self.pending_aligned != 0 {
+                return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+            }
             fields
         } else {
             Vec::new()
         };
+        self.pending_aligned = outer_aligned;
         let after_body_packed_attr = self.pending_packed_attr;
         self.pending_packed_attr = false;
         let packed = if leading_packed_attr
@@ -2059,6 +2112,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_param_array_decay(&mut self, base: Type) -> Result<(Type, Option<Expr>), Error> {
+        self.param_outer_size = None;
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
         while self.current == Token::LBracket {
             self.advance()?;
@@ -2082,6 +2136,7 @@ impl<'a> Parser<'a> {
         if dims.is_empty() {
             return Ok((base, None));
         }
+        self.param_outer_size = dims[0].1.clone();
         let vla_dim = dims
             .iter()
             .skip(1)
@@ -2159,6 +2214,19 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, Error> {
+        // `aligned` on a local object is not applied (xtest/known_bugs);
+        // on a local typedef it would change a type, and is refused.
+        let outer_aligned = std::mem::take(&mut self.pending_aligned);
+        let is_typedef = self.current == Token::Typedef;
+        let stmt = self.parse_stmt_inner()?;
+        if is_typedef && self.pending_aligned != 0 {
+            return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+        }
+        self.pending_aligned = outer_aligned;
+        Ok(stmt)
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<Stmt, Error> {
         if self.at_static_assert() {
             self.parse_static_assert()?;
             return Ok(Stmt::Block(Vec::new()));
@@ -2318,6 +2386,7 @@ impl<'a> Parser<'a> {
                 // Each declarator of `extern T a, *b, f(void);` in turn,
                 // with the specifiers once for all of them.
                 let base_ty = self.parse_type()?;
+                let mut objects = Vec::new();
                 loop {
                     let ret_ty = self.parse_pointer_type(base_ty.clone());
                     let name = self.expect_ident()?;
@@ -2373,6 +2442,10 @@ impl<'a> Parser<'a> {
                         });
                     } else {
                         let (decl_ty, _) = self.parse_array_dimensions(ret_ty)?;
+                        objects.push(Stmt::Expr(Expr::Call {
+                            name: EXTERN_MARK.to_string(),
+                            args: vec![Expr::Ident(name.clone())],
+                        }));
                         self.pending_block_extern_decls.push(GlobalDecl {
                             name,
                             ty: decl_ty,
@@ -2387,7 +2460,7 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                 }
                 self.expect(&Token::Semicolon)?;
-                Ok(Stmt::Block(Vec::new()))
+                Ok(if objects.is_empty() { Stmt::Block(Vec::new()) } else { Stmt::DeclGroup(objects) })
             }
             Token::Static => {
                 self.advance()?;
@@ -3672,12 +3745,266 @@ fn record_tag(
     struct_defs: &mut Vec<(String, Vec<(String, Type)>)>,
     struct_packs: &mut Vec<(String, u8)>,
 ) {
-    if let Type::Struct { name: Some(n), fields, packed } | Type::Union { name: Some(n), fields, packed } = ty {
-        if !fields.is_empty() && !struct_defs.iter().any(|(d, _)| d == n) {
-            struct_defs.push((n.clone(), fields.clone()));
-            if *packed != 0 {
-                struct_packs.push((n.clone(), *packed));
+    match ty {
+        Type::Struct { name, fields, packed } | Type::Union { name, fields, packed } => {
+            if let Some(n) = name {
+                if !fields.is_empty() && !struct_defs.iter().any(|(d, _)| d == n) {
+                    struct_defs.push((n.clone(), fields.clone()));
+                    if *packed != 0 {
+                        struct_packs.push((n.clone(), *packed));
+                    }
+                }
             }
+            // A tag defined inside a member's declaration has file scope
+            // too (C99 6.2.1p4): `struct S { struct T {...} t; }` declares T.
+            for (_, fty) in fields {
+                record_tag(fty, struct_defs, struct_packs);
+            }
+        }
+        Type::Array(inner, _) | Type::Pointer(inner) | Type::Const(inner) | Type::Volatile(inner) => {
+            record_tag(inner, struct_defs, struct_packs)
+        }
+        _ => {}
+    }
+}
+
+/// `aligned` changes a type's layout or an object's placement; selcc
+/// places a file-scope object by it, and refuses it where it would change
+/// a type.
+const ALIGNED_OBJECTS_ONLY: &str =
+    "__attribute__((aligned)) on a type is not supported: selcc aligns file-scope objects only";
+
+/// libsel's variadic functions and their named-parameter counts.
+const BUILTIN_VARIADICS: &[(&str, usize)] = &[("printf", 1), ("sprintf", 2), ("snprintf", 3)];
+
+/// The statement a block-scope `extern T v;` leaves where it stood, until
+/// `bind_block_externs` has taken it out.
+const EXTERN_MARK: &str = "\u{1}extern";
+
+/// Give every local that shares its name with a block-scope `extern`
+/// object a name of its own, so that the name, wherever the `extern` is
+/// in scope, means the file-scope object (C99 6.2.2p4) and nothing that
+/// looks names up later can take it for the local it hides.  Removes the
+/// marks the declarations left.
+fn bind_block_externs(params: &mut [(String, Type)], body: &mut [Stmt]) {
+    let mut externs = std::collections::HashSet::new();
+    collect_extern_marks(body, &mut externs);
+    if externs.is_empty() {
+        return;
+    }
+    let mut scopes = ExternScopes { externs, stack: vec![std::collections::HashMap::new()], fresh: 0 };
+    for (name, _) in params.iter_mut() {
+        scopes.declare(name);
+    }
+    scopes.block(body);
+}
+
+fn is_extern_mark(s: &Stmt) -> bool {
+    matches!(s, Stmt::Expr(Expr::Call { name, .. }) if name == EXTERN_MARK)
+}
+
+fn collect_extern_marks(stmts: &[Stmt], out: &mut std::collections::HashSet<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Expr(Expr::Call { name, args }) if name == EXTERN_MARK => {
+                if let [Expr::Ident(v)] = args.as_slice() {
+                    out.insert(v.clone());
+                }
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                collect_extern_marks(then_body, out);
+                if let Some(e) = else_body {
+                    collect_extern_marks(e, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => {
+                collect_extern_marks(body, out)
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(i) = init {
+                    collect_extern_marks(std::slice::from_ref(i.as_ref()), out);
+                }
+                collect_extern_marks(body, out);
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) => collect_extern_marks(b, out),
+            Stmt::Label(_, inner) => collect_extern_marks(std::slice::from_ref(inner.as_ref()), out),
+            _ => {}
+        }
+    }
+}
+
+/// Each scope maps a name to the local's new name, or to `None` where an
+/// `extern` made it the file-scope object's again.
+struct ExternScopes {
+    externs: std::collections::HashSet<String>,
+    stack: Vec<std::collections::HashMap<String, Option<String>>>,
+    fresh: usize,
+}
+
+impl ExternScopes {
+    fn declare(&mut self, name: &mut String) {
+        if self.externs.contains(name.as_str()) {
+            // No C identifier has a dot: the new name hides nothing.
+            let renamed = format!("{name}.{}", self.fresh);
+            self.fresh += 1;
+            self.stack.last_mut().unwrap().insert(name.clone(), Some(renamed.clone()));
+            *name = renamed;
+        }
+    }
+
+    fn block(&mut self, stmts: &mut [Stmt]) {
+        self.stack.push(std::collections::HashMap::new());
+        for s in stmts {
+            self.stmt(s);
+        }
+        self.stack.pop();
+    }
+
+    fn stmt(&mut self, s: &mut Stmt) {
+        match s {
+            Stmt::Expr(Expr::Call { name, args }) if name == EXTERN_MARK => {
+                if let [Expr::Ident(v)] = args.as_slice() {
+                    self.stack.last_mut().unwrap().insert(v.clone(), None);
+                }
+                *s = Stmt::Block(Vec::new());
+            }
+            Stmt::Return(e) => {
+                if let Some(e) = e {
+                    self.expr(e);
+                }
+            }
+            Stmt::Expr(e) | Stmt::CaseLabel(e) => self.expr(e),
+            Stmt::VarDecl { name, init, vla_dim, .. } => {
+                if let Some(v) = vla_dim {
+                    self.vla(v);
+                }
+                // A declarator's scope starts at its end, before its
+                // initializer (C99 6.2.1p7).
+                if !name.is_empty() {
+                    self.declare(name);
+                }
+                if let Some(i) = init {
+                    self.expr(i);
+                }
+            }
+            Stmt::Typedef { vla_dim: Some(v), .. } => self.vla(v),
+            Stmt::If { cond, then_body, else_body } => {
+                self.expr(cond);
+                self.block(then_body);
+                if let Some(e) = else_body {
+                    self.block(e);
+                }
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::Switch { expr, body } => {
+                self.expr(expr);
+                self.block(body);
+            }
+            Stmt::For { init, cond, step, body } => {
+                self.stack.push(std::collections::HashMap::new());
+                if let Some(i) = init {
+                    self.stmt(i);
+                }
+                if let Some(c) = cond {
+                    self.expr(c);
+                }
+                if let Some(st) = step {
+                    self.expr(st);
+                }
+                self.block(body);
+                self.stack.pop();
+            }
+            Stmt::Block(b) => self.block(b),
+            Stmt::DeclGroup(b) => {
+                let marks_only = b.iter().all(is_extern_mark);
+                for s in b.iter_mut() {
+                    self.stmt(s);
+                }
+                // What the declaration was before it carried marks.
+                if marks_only {
+                    *s = Stmt::Block(Vec::new());
+                }
+            }
+            Stmt::Label(_, inner) => self.stmt(inner),
+            _ => {}
+        }
+    }
+
+    fn vla(&mut self, v: &mut VlaDims) {
+        self.expr(&mut v.total);
+        for d in &mut v.dims {
+            self.expr(d);
+        }
+    }
+
+    fn expr(&mut self, e: &mut Expr) {
+        match e {
+            Expr::Ident(name) => {
+                if self.externs.contains(name.as_str()) {
+                    let bound = self.stack.iter().rev().find_map(|s| s.get(name.as_str()));
+                    if let Some(Some(renamed)) = bound {
+                        *name = renamed.clone();
+                    }
+                }
+            }
+            Expr::Unary { operand: a, .. }
+            | Expr::Deref(a)
+            | Expr::AddrOf(a)
+            | Expr::Member(a, _)
+            | Expr::Arrow(a, _)
+            | Expr::Cast(_, a)
+            | Expr::PreInc(a)
+            | Expr::PreDec(a)
+            | Expr::PostInc(a)
+            | Expr::PostDec(a)
+            | Expr::DesignatedInit { value: a, .. }
+            | Expr::RealPart(a)
+            | Expr::ImagPart(a) => self.expr(a),
+            Expr::Binary { lhs: a, rhs: b, .. }
+            | Expr::Assign { target: a, value: b }
+            | Expr::CompoundAssign { target: a, value: b, .. }
+            | Expr::Index(a, b)
+            | Expr::Comma(a, b)
+            | Expr::ArrayDesignator { index: a, value: b } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Expr::Ternary { cond, then_expr, else_expr } => {
+                self.expr(cond);
+                self.expr(then_expr);
+                self.expr(else_expr);
+            }
+            Expr::Call { name, args } => {
+                if self.externs.contains(name.as_str()) {
+                    let bound = self.stack.iter().rev().find_map(|s| s.get(name.as_str()));
+                    if let Some(Some(renamed)) = bound {
+                        *name = renamed.clone();
+                    }
+                }
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Expr::InitList(args) => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Expr::CallIndirect { func_expr, args } => {
+                self.expr(func_expr);
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            Expr::Sizeof(arg) => {
+                if let SizeofArg::Expr(x) = arg.as_mut() {
+                    self.expr(x);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -3688,6 +4015,86 @@ mod tests {
     use crate::ast::*;
     use crate::token::IntSuffix;
     use crate::types::Type;
+
+    /// `int a, b;` declares two K&R parameters (920604-1).
+    #[test]
+    fn knr_declaration_with_two_declarators() {
+        let unit = parse("int f(a, p) int a, *p; { return a + *p; }").unwrap();
+        let params = &unit.functions[0].params;
+        assert_eq!(params[0].1, Type::Int);
+        assert_eq!(params[1].1, Type::Pointer(Box::new(Type::Int)));
+    }
+
+    /// An undeclared `__builtin_printf` is variadic as printf is
+    /// (20020406-1).
+    #[test]
+    fn builtin_printf_is_variadic_undeclared() {
+        let unit = parse("int f(void) { return __builtin_printf(\"%d %d\", 1, 2); }").unwrap();
+        assert_eq!(unit.variadic_named_counts.get("__builtin_printf"), Some(&1));
+        assert!(unit.variadic_functions.contains("__builtin_printf"));
+    }
+
+    /// Each member declarator has its own pointers (pr61964).
+    #[test]
+    fn member_declarators_have_their_own_pointers() {
+        let unit = parse("struct A { int v; }; struct B { struct A *x, *y; int *p, q; };").unwrap();
+        let (_, fields) = unit.struct_defs.iter().find(|(n, _)| n == "B").unwrap();
+        let a = Type::Struct { name: Some("A".into()), fields: vec![], packed: 0 };
+        assert_eq!(fields[1].1, Type::Pointer(Box::new(a)));
+        assert_eq!(fields[3].1, Type::Int);
+    }
+
+    /// `struct a {...} static g` is a static g (20180921-1).
+    #[test]
+    fn storage_class_after_the_type() {
+        let unit = parse("struct a { int d; } static g; int static h;").unwrap();
+        assert!(unit.globals.iter().filter(|g| g.name == "g" || g.name == "h").all(|g| g.is_static));
+        assert_eq!(unit.globals.iter().filter(|g| g.is_static).count(), 2);
+    }
+
+    /// An array parameter's size expression is a statement at the top of
+    /// the body (pr77767).
+    #[test]
+    fn array_parameter_size_is_evaluated_on_entry() {
+        let unit = parse("int f(int a, int b[a++]) { return a; }").unwrap();
+        assert!(matches!(&unit.functions[0].body[0], Stmt::Expr(Expr::PostInc(_))));
+    }
+
+    /// A block-scope `extern int v;` names the file-scope v where a local
+    /// v would otherwise be found (scope-1).
+    #[test]
+    fn block_extern_renames_the_local_it_hides() {
+        let unit = parse("int v; int f(void) { int v = 4; { extern int v; return v; } }").unwrap();
+        let body = &unit.functions[0].body;
+        let Stmt::VarDecl { name, .. } = &body[0] else { panic!("{body:?}") };
+        assert_ne!(name, "v");
+        assert!(format!("{body:?}").contains("Return(Some(Ident(\"v\")))"), "{body:?}");
+    }
+
+    /// A tag defined in a member's declaration is declared at file scope
+    /// (pr22141).
+    #[test]
+    fn nested_tag_is_recorded() {
+        let unit = parse("struct S { struct T { char a; } t; } u;").unwrap();
+        assert!(unit.struct_defs.iter().any(|(n, _)| n == "T"));
+    }
+
+    /// An attribute that would change a type selcc does not implement is
+    /// refused (pr110817, 20010904-1).
+    #[test]
+    fn unimplemented_type_attributes_are_refused() {
+        for src in [
+            "typedef unsigned __attribute__((__vector_size__(8))) V;",
+            "typedef float v4 __attribute__((vector_size(16)));",
+            "typedef struct x { int a; } __attribute__((aligned(16))) X;",
+            "typedef int T __attribute__((aligned(8)));",
+        ] {
+            assert!(parse(src).is_err(), "{src}");
+        }
+        assert!(parse("int g __attribute__((aligned(8)));").is_ok());
+        assert!(parse("void f(void) { int v __attribute__((aligned(8))); }").is_ok());
+        assert!(parse("void f(void) { typedef int T __attribute__((aligned(8))); }").is_err());
+    }
 
     #[test]
     fn parse_return_42() {

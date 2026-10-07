@@ -80,7 +80,9 @@ Parts of C99 with no use on a booted DSP that has no operating system:
 - `#pragma section("seg")`: place the next object or function in `seg`
 - `#pragma function_name NAME`: link the next function as `NAME`
 - `#pragma pack(N)`, `()`, `(push, N)`, `(pop)`: cap member alignment
-- `__attribute__((weak, packed, aligned(N), noinline))`; others ignored
+- `__attribute__((weak, packed, aligned(N), noinline))`; `aligned` places
+  a file-scope object, is refused on a type and not applied to a local or
+  a member (xtest/known_bugs); `vector_size` refused; others ignored
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
 - `typeof`, `__alignof__`, `__builtin_offsetof`: as in GNU C
 - `__builtin_types_compatible_p(T1, T2)`: 1 when the two types match
