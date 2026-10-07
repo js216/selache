@@ -1752,15 +1752,17 @@ impl<'p> Machine<'p> {
             ClrMrb => self.mrb = 0,
             ReadMr0f { rn } => self.mr_to_reg(rn, self.mrf & 0xFFFF_FFFF, false),
             ReadMr1f { rn } => self.mr_to_reg(rn, (self.mrf >> 32) & 0xFFFF_FFFF, false),
-            ReadMr2f { rn } => self.mr_to_reg(rn, (self.mrf >> 64) & 0xFFFF, false),
+            // MR2 reads sign-extended, and an MR1 write extends its sign into
+            // MR2 (Programming Reference, Multiplier; xtest/dp_probe.py mr2_).
+            ReadMr2f { rn } => self.mr_to_reg(rn, self.mrf >> 64, false),
             ReadMr0b { rn } => self.mr_to_reg(rn, self.mrb & 0xFFFF_FFFF, false),
             ReadMr1b { rn } => self.mr_to_reg(rn, (self.mrb >> 32) & 0xFFFF_FFFF, false),
-            ReadMr2b { rn } => self.mr_to_reg(rn, (self.mrb >> 64) & 0xFFFF, false),
+            ReadMr2b { rn } => self.mr_to_reg(rn, self.mrb >> 64, false),
             WriteMr0f { rn } => {
                 self.mrf = (self.mrf & !0xFFFF_FFFF) | self.rf(rn) as i128;
             }
             WriteMr1f { rn } => {
-                self.mrf = (self.mrf & !(0xFFFF_FFFFi128 << 32)) | ((self.rf(rn) as i128) << 32);
+                self.mrf = (self.mrf & 0xFFFF_FFFF) | ((self.rf(rn) as i32 as i128) << 32);
             }
             WriteMr2f { rn } => {
                 self.mrf = wrap80((self.mrf & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
@@ -1769,7 +1771,7 @@ impl<'p> Machine<'p> {
                 self.mrb = (self.mrb & !0xFFFF_FFFF) | self.rf(rn) as i128;
             }
             WriteMr1b { rn } => {
-                self.mrb = (self.mrb & !(0xFFFF_FFFFi128 << 32)) | ((self.rf(rn) as i128) << 32);
+                self.mrb = (self.mrb & 0xFFFF_FFFF) | ((self.rf(rn) as i32 as i128) << 32);
             }
             WriteMr2b { rn } => {
                 self.mrb = wrap80((self.mrb & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
@@ -5056,6 +5058,15 @@ mod tests {
         assert_eq!(pair(&m, 4), 0x7FFF_FFFF_FFFF_FFFF);
         let m = run_dp(&[], &["R6 = 0x40490FDB", "R7 = 0xBDCCCCCD", "F5:4 = F6 * F7"]);
         assert_eq!(pair(&m, 4), (f32::from_bits(0x40490FDB) as f64 * f32::from_bits(0xBDCCCCCD) as f64).to_bits());
+    }
+
+    /// As on the board (xtest/dp_probe.py mr2_).
+    #[test]
+    fn mr2_reads_and_mr1_writes_extend_the_sign() {
+        let m = run(&["R8 = 0x1234", "R9 = 0x80000000", "MR2F = R8", "R10 = MR2F", "MR1F = R9", "R11 = MR2F"]);
+        assert_eq!((m.rf(10), m.rf(11)), (0x1234, 0xFFFF_FFFF));
+        let m = run(&["R8 = 0x8000", "R9 = 1", "MR2B = R8", "R10 = MR2B", "MR1B = R9", "R11 = MR2B"]);
+        assert_eq!((m.rf(10), m.rf(11)), (0xFFFF_8000, 0));
     }
 
     #[test]
