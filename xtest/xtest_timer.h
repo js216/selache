@@ -10,6 +10,9 @@
 // Start TIMER0 sub-timer 0 as a free-running SCLK0 counter.
 void xtest_timer_init(void);
 
+// The count xtest_timer_init left the timer at.
+extern uint32_t xtest_timer_start;
+
 // Read the current 32-bit SCLK0 tick count.
 uint32_t xtest_timer_ticks(void);
 

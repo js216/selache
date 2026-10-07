@@ -24,6 +24,8 @@
 #define TMR_PERIOD_MAX 0xFFFFFFFFU
 #define TMR_WIDTH_HALF 0x80000000U
 
+uint32_t xtest_timer_start;
+
 void xtest_timer_init(void)
 {
    MMR(REG_TIMER0_RUN_CLR) = 1U << 0U;
@@ -36,6 +38,7 @@ void xtest_timer_init(void)
    MMR(REG_TIMER0_TMR0_DLY) = 0U;
 
    MMR(REG_TIMER0_RUN_SET) = 1U << 0U;
+   xtest_timer_start = MMR(REG_TIMER0_TMR0_CNT);
 }
 
 uint32_t xtest_timer_ticks(void)
