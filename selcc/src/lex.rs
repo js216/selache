@@ -525,7 +525,7 @@ impl<'a> Lexer<'a> {
                 }
                 Some(b'\\') => {
                     self.advance();
-                    let ch = self.read_escape_char(line, col)?;
+                    let ch = self.read_escape_char(line, col, false)?;
                     if (ch as u32) > 0xFF {
                         // A universal character name stands for the
                         // multibyte encoding of that character (C99
@@ -568,7 +568,7 @@ impl<'a> Lexer<'a> {
                 }
                 Some(b'\\') => {
                     self.advance();
-                    let ch = self.read_escape_char(line, col)? as i64;
+                    let ch = self.read_escape_char(line, col, false)? as i64;
                     val = (val << 8) | (ch & 0xFF);
                 }
                 Some(ch) => {
@@ -596,7 +596,7 @@ impl<'a> Lexer<'a> {
             }
             Some(b'\\') => {
                 self.advance();
-                self.read_escape_char(line, col)? as u32 as i64
+                self.read_escape_char(line, col, true)? as u32 as i64
             }
             Some(ch) => {
                 self.advance();
@@ -636,7 +636,7 @@ impl<'a> Lexer<'a> {
                 }
                 Some(b'\\') => {
                     self.advance();
-                    let ch = self.read_escape_char(line, col)?;
+                    let ch = self.read_escape_char(line, col, true)?;
                     chars.push(ch as u32);
                 }
                 Some(ch) => {
@@ -648,7 +648,9 @@ impl<'a> Lexer<'a> {
         Ok(Token::WideStringLit(chars))
     }
 
-    fn read_escape_char(&mut self, line: u32, col: u32) -> Result<char, Error> {
+    /// One escape sequence after its backslash; `wide` in a wide literal,
+    /// where a hex escape may exceed a byte.
+    fn read_escape_char(&mut self, line: u32, col: u32, wide: bool) -> Result<char, Error> {
         match self.peek() {
             Some(b'a') => {
                 self.advance();
@@ -707,19 +709,26 @@ impl<'a> Lexer<'a> {
                 }
                 Ok(val as char)
             }
+            // Every hex digit that follows (C99 6.4.4.4p7); the value must
+            // fit the literal's character type (6.4.4.4p9).
             Some(b'x') => {
                 self.advance();
-                let mut val: u8 = 0;
-                for _ in 0..2 {
-                    match self.peek().and_then(hex_digit) {
-                        Some(d) => {
-                            val = val * 16 + d;
-                            self.advance();
-                        }
-                        None => break,
-                    }
+                let mut val: u32 = 0;
+                let mut fits = true;
+                while let Some(d) = self.peek().and_then(hex_digit) {
+                    fits &= val <= (u32::MAX >> 4);
+                    val = val.wrapping_mul(16) | u32::from(d);
+                    self.advance();
                 }
-                Ok(val as char)
+                let max = if wide { u32::MAX } else { 0xFF };
+                if !fits || val > max {
+                    return Err(Error::Lex { line, col, msg: "hex escape sequence out of range".to_string() });
+                }
+                char::from_u32(val).ok_or_else(|| Error::Lex {
+                    line,
+                    col,
+                    msg: format!("hex escape \\x{val:X} is no character selcc can hold"),
+                })
             }
             // Universal character name \uXXXX (C99 6.4.3)
             Some(b'u') => {
@@ -1184,6 +1193,16 @@ pub fn literal_wide_chars(s: &str) -> Vec<u32> {
 mod tests {
     use super::*;
     use crate::token::{IntSuffix, Token};
+
+    /// A hex escape takes every hex digit after it (C99 6.4.4.4p7) and
+    /// must fit a char (p9) (pr49079).
+    #[test]
+    fn hex_escape_takes_every_digit() {
+        let toks = tokenize("\"\\x0002\" '\\x041'").unwrap();
+        assert_eq!(toks[0], Token::StringLit("\u{2}".into()));
+        assert_eq!(toks[1], Token::CharLit(0x41));
+        assert!(tokenize("\"\\x100\"").is_err());
+    }
 
     fn tokenize(src: &str) -> Result<Vec<Token>, crate::error::Error> {
         let mut lexer = Lexer::new(src);
