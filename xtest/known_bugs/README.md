@@ -145,6 +145,20 @@ rule over csmith although sets 37 and 56 find that rule exact.  Which
 charge is high is not established; xtest per-site counts (RULESTATS
 instrumentation, not committed) are the tool.
 
+## selcc: source bytes outside ASCII
+
+The preprocessor walks its text a byte at a time and copies each byte on as
+`bytes[i] as char` (about 40 places in preproc.rs).  A byte of 0x80 or
+more becomes the Latin-1 character of that value, which the next stage
+sees as two UTF-8 bytes, so every pass doubles it: `"\xc3\xa9"` written in
+a string literal (an `e` with acute accent) compiles to a 29-byte array,
+`sizeof` gives 30, gcc gives 3.  `-E` output shows the same.  Separately,
+main.rs reads a source with `read_to_string` and an include with
+`from_utf8_lossy`, so a file that is not UTF-8 is refused (`stream did not
+contain valid UTF-8`) or has its bytes replaced; gcc.c-torture/execute
+20000227-1 holds a raw 0xff in a literal.  C source is bytes: the fix is a
+preprocessor that carries bytes, not `str`, from the file to the lexer.
+
 ## selcc: no double
 
 C99 requires DBL_DIG and LDBL_DIG of at least 10 (5.2.4.2.2), more than a
