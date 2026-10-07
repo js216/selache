@@ -44,6 +44,20 @@ and placement (set 56), as selsim charges.  cctest_csmith_9a21e5c7
 times a call (set 37 nf_pm, 35 cycles a run slower on the board; nf_dm,
 the same over the DM bus, exact).
 
+What the earlier code contributes (cctest_csmith_2defe9c6, 13 runs of
+such a loop, `PM(I8,M14)=R1` at 0x120975, board ticks run twice): the
+loop is fast only when an earlier PM access left an entry in its cache
+set, and never from its own earlier runs.  Moving only func_1, whose
+three PM accesses come earlier in the window, gives 4547 ticks at
+shifts of 0 or 14 mod 16 short words (0, 14, 16, 32, 48, 96) and 4551
+at 2 to 12, 24, 44 and 52: the set follows short-word address bits 3:0,
+and the upper bits are not compared on this path.  Flushing the cache
+before the window changes nothing; MODE2.CADIS, or either side's PM
+access moved to DM, makes every placement 4551 (builds in
+~/.cache/sr835-scratch/btbx).  selsim keys the cache by `pc / 3`.  Not
+established: whether the hit supplies an instruction or only finds the
+set occupied, and the key the loop's own miss writes.
+
 The Programming Reference (Instruction Alignment Buffer) describes the
 VISA fetch: 48 bits per fetch at addresses stepping by 3 short words,
 into a 5-short-word buffer through two 48-bit delay registers, the
