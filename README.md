@@ -53,24 +53,44 @@ Example workflow:
 After every successful link, seld prints how full each LDF memory region is,
 and `-Map` adds the same table to the map file.
 
-### Floating point
+### To do
 
-selcc's `float`, `double` and `long double` are all IEEE 754 single
-precision, the format the SHARC+ computes in. It does not define
-`__STDC_IEC_559__`, and where C99 leaves floating point to the
-implementation it does as the part does:
+- `double`, `long double` as IEEE binary64; selcc refuses them for now
 
-- Arithmetic rounds to nearest (`FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0).
-- An integer converted to `float` that does not fit its 24-bit mantissa
-  rounds toward zero (C99 6.3.1.4p2): `(float)2147483647` is 0x4EFFFFFF.
-  The part's `FLOAT` instruction delivers it so, and the reference
-  toolchain's code gives the same.
-- The part has no divide instruction: a quotient computed at run time is
-  a reciprocal estimate refined twice and corrected, within an ulp of the
-  correctly rounded one. A constant quotient selcc folds is the correctly
-  rounded one, as C99 6.6p5 allows; the two can differ in the last bit.
-- Dividing by zero (undefined, C99 6.5.5p5) gives a NaN, not an infinity:
-  the refinement multiplies the estimate's infinity by zero.
+### Implementation-defined
+
+- `float` is IEEE 754 single; `__STDC_IEC_559__` is not defined
+- Arithmetic rounds to nearest: `FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0
+- An int past 24 bits converts to `float` rounding toward zero
+- Run-time `/` is within an ulp; a constant quotient folds exactly
+
+### Won't implement
+
+Parts of C99 with no use on a booted DSP that has no operating system:
+
+- `FILE` streams, files, `stdin`: no file system; stdout is the UART
+- `getenv`, `system`: no environment and no command processor
+- `<signal.h>`: no OS to deliver signals; `abort` still works
+- `<time.h>`: no calendar clock on the part
+- `<locale.h>`, `<wchar.h>`, `<wctype.h>`: plain `char`, C locale only
+- `main`'s `argc` and `argv`: no command line to pass
+
+### Additions to C99
+
+- `#pragma section("seg")`: place the next object or function in `seg`
+- `#pragma function_name NAME`: link the next function as `NAME`
+- `#pragma pack(N)`, `()`, `(push, N)`, `(pop)`: cap member alignment
+- `__attribute__((weak, packed, aligned(N), noinline))`; others ignored
+- `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
+- `typeof`, `__alignof__`, `__builtin_offsetof`: as in GNU C
+- `__builtin_types_compatible_p(T1, T2)`: 1 when the two types match
+- `case LO ... HI:` labels every value from `LO` to `HI` inclusive
+- `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer
+- `__builtin_clipf`/`copysignf`/`fminf`/`fmaxf`: the ALU instructions
+- `__pm`, `__dm`, `__byte_addressed`, `__word_addressed`: ignored
+- `__builtin_quad`: accepted as a type name, meaning `long`
+- `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
+- `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
 
 ### Legal
 
