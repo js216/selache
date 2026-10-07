@@ -130,3 +130,14 @@ selsim's charges puts -0.5 cycles a firing on the loop-of-one-DM-store
 rule over csmith although sets 37 and 56 find that rule exact.  Which
 charge is high is not established; xtest per-site counts (RULESTATS
 instrumentation, not committed) are the tool.
+
+## selcc: double is 32-bit, -double-size-64 is ignored
+
+C99 requires DBL_DIG and LDBL_DIG of at least 10 (5.2.4.2.2); selcc's
+double and long double are the 32-bit float (sizeof 4, DBL_MANT_DIG 24,
+DBL_DIG 6) whatever the command line says.  selcc parses
+-double-size-32 and -double-size-64 into Options::double_size (default
+64) and nothing reads it, so -double-size-64 is accepted and silently
+does nothing.  libsel has no binary64 arithmetic for it to call.  Full
+C99 needs a 64-bit double: the type sizes, <float.h>, the arithmetic and
+conversion routines in libsel, printf/scanf and <math.h> in double.
