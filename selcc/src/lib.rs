@@ -11850,6 +11850,12 @@ fn single_use_pure_local_candidates(
             {
                 continue;
             }
+            // What a pointer reads may be any object a pointer can reach:
+            // `int i = p->i; a.b = (struct Y){0};` with p into a.b
+            // (pr44164).
+            if init_reads_memory && intervening_store_to_reachable_object(stmts, idx, name, alias) {
+                continue;
+            }
         }
         candidates.insert(
             name.clone(),
@@ -12047,6 +12053,31 @@ fn intervening_call_or_aliasing_store(stmts: &[ast::Stmt], decl_idx: usize, name
         .is_some_and(|s| stmt_contains_call_expr(&s) || stmt_contains_pointer_store(&s))
 }
 
+/// Whether a statement between the declaration of `name` and its use
+/// stores to an object a pointer could point into: one not local to the
+/// function, or a local whose address is taken.
+fn intervening_store_to_reachable_object(
+    stmts: &[ast::Stmt],
+    decl_idx: usize,
+    name: &str,
+    alias: &FuncAliasInfo,
+) -> bool {
+    let use_idx = stmts
+        .iter()
+        .enumerate()
+        .skip(decl_idx + 1)
+        .find(|(_, stmt)| stmt_header_mentions_name(stmt, name))
+        .map(|(i, _)| i)
+        .unwrap_or(stmts.len());
+    let reachable = |s: &ast::Stmt| {
+        stmt_assigned_names(s)
+            .iter()
+            .any(|n| !alias.locals.contains(n.as_str()) || alias.address_taken.contains(n.as_str()))
+    };
+    stmts.iter().take(use_idx).skip(decl_idx + 1).any(reachable)
+        || stmts.get(use_idx).and_then(use_stmt_scope).is_some_and(|s| reachable(&s))
+}
+
 /// True if `expr` reads memory through a pointer (`*p`, `p->m`) or an index
 /// (`a[i]`) anywhere inside it. Such a load names no single tracked operand, so
 /// an intervening call or pointer store could clobber the object it reads.
@@ -12160,11 +12191,13 @@ fn stmt_contains_pointer_store(stmt: &ast::Stmt) -> bool {
 /// True if `expr` performs a store through a pointer/index lvalue anywhere.
 fn expr_contains_pointer_store(expr: &ast::Expr) -> bool {
     use ast::Expr;
+    // `p->x.y = v` stores through `p` as much as `p->x = v` does.
     let target_is_pointer_lvalue = |target: &ast::Expr| -> bool {
-        matches!(
-            target,
-            Expr::Deref(_) | Expr::Arrow(_, _) | Expr::Index(_, _)
-        )
+        let mut t = target;
+        while let Expr::Member(base, _) = t {
+            t = base;
+        }
+        matches!(t, Expr::Deref(_) | Expr::Arrow(_, _) | Expr::Index(_, _))
     };
     match expr {
         Expr::Assign { target, value } => {
@@ -20350,6 +20383,36 @@ mod tests {
             asm.contains("COMP (") && !asm.contains("COMPU"),
             "uint16_t global array constant must promote to signed int in compare:\n{}",
             asm
+        );
+    }
+
+    /// A read through a pointer is not moved past a store to a global the
+    /// pointer may point into (pr44164).
+    #[test]
+    fn a_pointer_read_stays_before_a_store_to_a_global() {
+        let src = "struct Z { int i; }; struct Y { struct Z c; }; struct X { struct Y b; } a;
+                   int foo(struct Z *p) { int i = p->i; a.b.c.i = 0; return p->i + i; }";
+        let mut unit = crate::parse::parse(src).unwrap();
+        crate::substitute_single_use_pure_locals(&mut unit);
+        assert!(
+            matches!(&unit.functions[0].body[0], crate::ast::Stmt::VarDecl { init: Some(_), .. }),
+            "{:?}",
+            unit.functions[0].body
+        );
+    }
+
+    /// `p->x.y = v` is a store through a pointer: a read through another
+    /// is not moved past it.
+    #[test]
+    fn a_member_of_an_arrow_is_a_pointer_store() {
+        let src = "struct T { int y; }; struct S { struct T x; };
+                   int f(struct S *p, int *q) { int i = *q; p->x.y = 5; return i + *q; }";
+        let mut unit = crate::parse::parse(src).unwrap();
+        crate::substitute_single_use_pure_locals(&mut unit);
+        assert!(
+            matches!(&unit.functions[0].body[0], crate::ast::Stmt::VarDecl { init: Some(_), .. }),
+            "{:?}",
+            unit.functions[0].body
         );
     }
 

@@ -192,6 +192,9 @@ struct LowerCtx {
     /// Locals a callee may reach (`escaped_locals`): no value known for
     /// one survives a call.
     escaped: HashSet<String>,
+    /// The target of the assignment a statement throws the value of
+    /// away: a bit-field's value need not be cut for it.
+    discarded_target: Option<*const Expr>,
 }
 
 /// Snapshot of the variable-name binding state at block-scope entry.
@@ -290,6 +293,7 @@ impl LowerCtx {
             struct_ret_slot: None,
             va_named_slot_count: None,
             escaped: HashSet::new(),
+            discarded_target: None,
         }
     }
 
@@ -3235,7 +3239,14 @@ fn lower_discarded_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<()> {
     if expr_type(expr, ctx).is_some_and(|ty| is_struct_type(&ty, ctx)) {
         lower_struct_expr_addr(ctx, expr)?;
     } else {
-        let value = lower_expr(ctx, expr)?;
+        ctx.discarded_target = match expr {
+            Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => Some(target.as_ref() as *const Expr),
+            Expr::PreInc(target) | Expr::PreDec(target) => Some(target.as_ref() as *const Expr),
+            _ => None,
+        };
+        let value = lower_expr(ctx, expr);
+        ctx.discarded_target = None;
+        let value = value?;
         // `(void)MMR(STAT);` -- the read-to-clear idiom -- has no user, so
         // dead-code elimination would drop the load that C99 5.1.2.3 requires
         // to happen.  Anchor it.  A volatile read whose value *is* used needs
@@ -4794,6 +4805,73 @@ fn name_static_locals(ctx: &LowerCtx, e: &Expr) -> Expr {
         Expr::ArrayDesignator { index, value } => Expr::ArrayDesignator { index: r(index), value: r(value) },
         _ => e.clone(),
     }
+}
+
+/// The constant `v` holds, when the ops just before, in this block,
+/// load it, through copies: a def past a label may be one of several.
+fn block_constant(ctx: &LowerCtx, mut v: VReg) -> Option<i64> {
+    // `-k` and `~k` are lowered as an op on k's load.
+    let mut negate = false;
+    let mut invert = false;
+    for op in ctx.ops.iter().rev().take(32) {
+        match op {
+            IrOp::Label(_) => return None,
+            IrOp::LoadImm(d, k) if *d == v => {
+                let k = if invert { !*k } else { *k };
+                return Some(if negate { (k as i32).wrapping_neg() as i64 } else { k });
+            }
+            IrOp::Copy(d, src) if *d == v => v = *src,
+            IrOp::Neg(d, src) if *d == v && !negate && !invert => {
+                negate = true;
+                v = *src;
+            }
+            IrOp::BitNot(d, src) if *d == v && !negate && !invert => {
+                invert = true;
+                v = *src;
+            }
+            _ if crate::ir_opt::dest_vregs(op).contains(&v) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What a bit-field holds once `val` is stored in it, the value of the
+/// assignment (C99 6.5.16p3): `val` cut to the field's width, and
+/// sign-extended from it for a signed field.
+fn bitfield_value(ctx: &mut LowerCtx, val: VReg, info: &BitfieldInfo) -> VReg {
+    let width = info.bit_width as i64;
+    if width >= 32 {
+        return val;
+    }
+    // A constant is cut at compile time, and one the field holds as it
+    // is stays the same vreg: `(void)(s.f = 3)` costs nothing more.
+    if let Some(k) = block_constant(ctx, val) {
+        let cut = if info.signed { (k << (64 - width)) >> (64 - width) } else { k & ((1i64 << width) - 1) };
+        if cut == k {
+            return val;
+        }
+        let v = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(v, cut));
+        return v;
+    }
+    if info.signed {
+        let pad = 32 - width;
+        let pad_imm = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(pad_imm, pad));
+        let up = ctx.alloc_vreg();
+        ctx.emit(IrOp::Shl(up, val, pad_imm));
+        let neg_pad = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(neg_pad, -pad));
+        let down = ctx.alloc_vreg();
+        ctx.emit(IrOp::Shr(down, up, neg_pad));
+        return down;
+    }
+    let mask = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(mask, (1i64 << width) - 1));
+    let masked = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitAnd(masked, val, mask));
+    masked
 }
 
 /// Emit IR to store `val` into a bitfield whose storage unit starts at
@@ -6556,6 +6634,16 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     let addr = lower_lvalue_addr(ctx, target)?;
                     if let Some(info) = member_bitfield_info(target, ctx) {
                         emit_bitfield_store(ctx, addr, val, &info);
+                        match bitfield_const {
+                            Some((key, value)) => {
+                                ctx.const_bitfield_locals.insert(key, value);
+                            }
+                            None => ctx.const_bitfield_locals.clear(),
+                        }
+                        if ctx.discarded_target == Some(target.as_ref() as *const Expr) {
+                            return Ok(val);
+                        }
+                        return Ok(bitfield_value(ctx, val, &info));
                     } else if target_ty.as_ref().is_some_and(|ty| is_byte_scalar(ty, ctx)) {
                         emit_byte_store(ctx, addr, val);
                     } else if target_ty
@@ -8438,10 +8526,11 @@ fn constant_same_scalar_lvalue_comparison(
         return None;
     }
 
+    // One object read twice holds one value; two objects may hold the
+    // same value, so a different key decides nothing.
     let lhs_key = const_scalar_lvalue_key(ctx, lhs)?;
     let rhs_key = const_scalar_lvalue_key(ctx, rhs)?;
-    let eq = lhs_key == rhs_key;
-    Some(if op == BinaryOp::Eq { eq } else { !eq })
+    (lhs_key == rhs_key).then_some(op == BinaryOp::Eq)
 }
 
 fn type_contains_volatile(ty: &Type) -> bool {
@@ -10488,7 +10577,10 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
             };
             if let Some(ref info) = bitfield {
                 emit_bitfield_store(ctx, addr, new_val, info);
-                return if is_pre { Ok(new_val) } else { Ok(old_val) };
+                if is_pre && ctx.discarded_target == Some(operand as *const Expr) {
+                    return Ok(new_val);
+                }
+                return if is_pre { Ok(bitfield_value(ctx, new_val, info)) } else { Ok(old_val) };
             }
             if let Some(ref ty) = operand_ty {
                 if is_byte_scalar(ty, ctx) {
@@ -10691,9 +10783,22 @@ fn lower_compound_assign(
     target: &Expr,
     value: &Expr,
 ) -> Result<VReg> {
-    // Compound `>>=` etc. follow the C usual-arithmetic-conversions
-    // rule: if either operand is unsigned, the operation is unsigned.
-    let is_unsigned = is_unsigned_expr(target, ctx) || is_unsigned_expr(value, ctx);
+    // `E1 op= E2` computes `E1 op E2` (C99 6.5.16.2p3): in the type the
+    // usual arithmetic conversions give both, or for a shift, the
+    // promoted left operand's.  An `unsigned char` promotes to `int`, so
+    // `uc /= (short)-5` divides signed.
+    // With a float operand the flag is the integer side's own: it says
+    // how that side converts to float and back.
+    let float_side = [target, value]
+        .iter()
+        .any(|e| expr_type(e, ctx).is_some_and(|t| resolve_type_chain(&t, ctx).is_float()));
+    let is_unsigned = if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+        expr_type(target, ctx).is_some_and(|t| resolve_type_chain(&t, ctx).integer_promoted().is_unsigned())
+    } else if float_side {
+        is_unsigned_expr(target, ctx) || is_unsigned_expr(value, ctx)
+    } else {
+        binary_common_is_unsigned(ctx, target, value)
+    };
 
     // Detect 64-bit target: `long long x; x <<= n;` must load/op/store
     // as a two-word pair. Without this dispatch the 32-bit paths below
@@ -10919,7 +11024,10 @@ fn lower_compound_assign(
             }
             if let Some(ref info) = bitfield {
                 emit_bitfield_store(ctx, addr, result, info);
-                return Ok(result);
+                if ctx.discarded_target == Some(target as *const Expr) {
+                    return Ok(result);
+                }
+                return Ok(bitfield_value(ctx, result, info));
             }
             if let Some(ref ty) = target_ty {
                 if is_byte_scalar(ty, ctx) {
@@ -16985,6 +17093,36 @@ mod tests {
     fn variadic_named_parameters_count_words() {
         let ops = lowered_ops("int f(int i, long long j, ...) { return (int)__builtin_va_start_sel(); }", "f");
         assert!(ops.iter().any(|op| matches!(op, IrOp::StackArgAddr(_, 2))), "{ops:?}");
+    }
+
+    /// Elements of two arrays may hold equal values: their compare is
+    /// made at run time (pr108064).
+    #[test]
+    fn different_objects_are_compared_at_run_time() {
+        let ops = lowered_ops(
+            "int f(int x) { int c[1], e[1]; c[0] = x; e[0] = x; if (c[0] != e[0]) return 1; return 0; }",
+            "f",
+        );
+        assert!(ops.iter().any(|op| matches!(op, IrOp::Cmp(..))), "{ops:?}");
+    }
+
+    /// `uc /= s` divides in int, signed (20030128-1).
+    #[test]
+    fn compound_division_of_promoted_operands_is_signed() {
+        let ops = lowered_ops("unsigned char x; int f(short y) { x /= y; return x; }", "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::Div(..))), "{ops:?}");
+        assert!(!ops.iter().any(|op| matches!(op, IrOp::UDiv(..))), "{ops:?}");
+    }
+
+    /// The value of `l.m = j` is the 11-bit field's, sign-extended
+    /// (921016-1).
+    #[test]
+    fn bitfield_assignment_value_is_the_field() {
+        let ops = lowered_ops(
+            "struct { signed int m : 11; } l; int f(int j) { return (l.m = j) == j; }",
+            "f",
+        );
+        assert!(ops.iter().any(|op| matches!(op, IrOp::LoadImm(_, -21))), "{ops:?}");
     }
 
     #[test]
