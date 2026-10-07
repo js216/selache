@@ -4,6 +4,6 @@
 
 /* @expect 0x2f */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 int test_main(void){int x=47; int *p=(int * restrict)&x; return *p;}

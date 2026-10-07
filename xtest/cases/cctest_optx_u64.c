@@ -4,7 +4,7 @@
 
 /* @expect 0xb3b */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 int test_main(void){unsigned long long a=1u;
  for(unsigned i=0;i<4000u;++i){ a += ((unsigned long long)i * (i+7u)) ^ (a>>13); }

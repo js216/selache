@@ -4,7 +4,7 @@
 
 /* @expect 0 */
 /* @exp_ticks 0xf */
-/* @sim_err 11.42 */
+/* @sim_err 13 */
 
 /* selcc special-cases the csmith checksum helpers: it precomputes
  * `crc32_tab`, empties `crc32_gentab`, and replaces the byte loop inside

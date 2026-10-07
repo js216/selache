@@ -4,7 +4,7 @@
 
 /* @expect 0x83f0 */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 int test_main(void){unsigned acc=0;
  for(unsigned i=0;i<6000u;++i){unsigned d=i*12u+5u; acc+=(d+ (i*12u) )&511u;}

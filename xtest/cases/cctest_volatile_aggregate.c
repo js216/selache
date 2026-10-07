@@ -4,7 +4,7 @@
 
 /* @expect 0x1799b1b */
 /* @exp_ticks 0x8e */
-/* @sim_err 5.10 */
+/* @sim_err 57 */
 struct S { int a; char c[4]; short s; };
 struct Q { int x; volatile int v; int y; };
 static volatile struct S vs;

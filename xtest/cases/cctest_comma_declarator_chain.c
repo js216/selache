@@ -4,7 +4,7 @@
 
 /* @expect 0xb7 */
 /* @exp_ticks 0x16 */
-/* @sim_err 6.87 */
+/* @sim_err 12 */
 /* C99 6.7/5: every declarator of one declaration is in the enclosing
    scope, so a later one may read an earlier one.  The single-use
    substitution treated the declaration as its own statement level, so

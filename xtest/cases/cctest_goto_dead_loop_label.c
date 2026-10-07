@@ -4,7 +4,7 @@
 
 /* @expect 0xb */
 /* @exp_ticks 0x18 */
-/* @sim_err 7.29 */
+/* @sim_err 13 */
 
 /* A `goto` may jump into a block (C99 6.8.6.1), so a fold that proves code
  * unreachable still has to keep any label inside it.  Three folds did not:

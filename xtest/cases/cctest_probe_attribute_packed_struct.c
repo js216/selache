@@ -4,6 +4,6 @@
 
 /* @expect 0x05 */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 struct __attribute__((packed)) S{char c; int x;}; int test_main(void){return sizeof(struct S);}

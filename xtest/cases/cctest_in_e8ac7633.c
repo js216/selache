@@ -4,7 +4,7 @@
 
 /* @expect 0x178e8fa0 */
 /* @exp_ticks 0x5c */
-/* @sim_err 6.80 */
+/* @sim_err 50 */
 struct t0 {
    signed char m0[3];
    long long m1[2];

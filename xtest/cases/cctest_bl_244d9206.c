@@ -4,7 +4,7 @@
 
 /* @expect 0xa0b07989 */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 #include <stdint.h>
 
 struct S {

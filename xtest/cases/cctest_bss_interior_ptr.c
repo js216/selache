@@ -4,7 +4,7 @@
 
 /* @expect 0x3cd */
 /* @exp_ticks 0x16 */
-/* @sim_err 10.63 */
+/* @sim_err 18 */
 
 static int small[4];
 static char bytes[8];

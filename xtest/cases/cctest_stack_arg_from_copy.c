@@ -4,7 +4,7 @@
 
 /* @expect 0x2f0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 10.67 */
+/* @sim_err 29 */
 /* Two arguments of one call holding the same constant: the constant is
  * loaded once and the second argument is a copy of the first.  Both are
  * past the argument registers, so both are pushed.

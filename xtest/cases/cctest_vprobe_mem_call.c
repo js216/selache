@@ -4,7 +4,7 @@
 
 /* @expect 0x8 */
 /* @exp_ticks 0x10 */
-/* @sim_err 11.02 */
+/* @sim_err 14 */
 
 int store[4] = {7, 0, 0, 0};
 

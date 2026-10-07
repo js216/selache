@@ -5,10 +5,11 @@
 """usage: simcase.py <dxe> <expect> [<board ticks> [<case.c>]]
 
 Runs the case in selsim and prints `sim_got=0x.. sim_cyc=N`; given the
-board's ticks (SCLK0, CCLK = 8 x SCLK0) also `board_cyc=N sim_err=+x.xx%`,
-selsim's cycles against the board's, and given the case's source the
-verdict on its @sim_err budget, the most the error may be in percent
-either way.  Last on the line, the verdict:
+board's ticks (SCLK0, CCLK = 8 x SCLK0) also `board_cyc=N sim_diff=+N
+sim_err=+x.xx%`, selsim's cycles against the board's, and given the case's
+source the verdict on its @sim_err budget, the most selsim's cycles may
+differ from the board's, in cycles, either way.  Last on the line, the
+verdict:
 
   SIMOK        the right answer, the error within the budget
   SIMFAIL      a wrong answer, a fault, a timeout or no answer
@@ -26,12 +27,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SIM = ROOT / "target" / "release" / "selsim"
 CCLK_PER_SCLK = 8
-SIM_ERR = re.compile(r"@sim_err\s+([0-9]+(?:\.[0-9]+)?)")
+SIM_ERR = re.compile(r"@sim_err\s+([0-9]+)(?![0-9.])")
 
 
 def budget_of(src):
     m = SIM_ERR.search(src)
-    return float(m.group(1)) if m else None
+    return int(m.group(1)) if m else None
 
 
 def main():
@@ -61,8 +62,9 @@ def main():
         print(f"{fields} SIMOK")
         return 0
     board = ticks * CCLK_PER_SCLK
+    diff = cyc - board
     err = (cyc / board - 1) * 100 if board else 0.0
-    fields += f" board_cyc={board} sim_err={err:+.2f}%"
+    fields += f" board_cyc={board} sim_diff={diff:+d} sim_err={err:+.2f}%"
     if case is None:
         print(f"{fields} SIMOK")
         return 0
@@ -70,8 +72,8 @@ def main():
     if b is None:
         print(f"{fields} NOSIMBUDGET")
         return 1
-    if abs(err) > b:
-        print(f"{fields} budget={b:.2f}% SIMERR")
+    if abs(diff) > b:
+        print(f"{fields} budget={b} SIMERR")
         return 1
     print(f"{fields} SIMOK")
     return 0

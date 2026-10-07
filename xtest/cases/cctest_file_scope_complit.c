@@ -4,7 +4,7 @@
 
 /* @expect 0x1b2 */
 /* @exp_ticks 0x19 */
-/* @sim_err 10.50 */
+/* @sim_err 21 */
 /* C99 6.5.2.5p5-6: a compound literal at file scope denotes an object with
    static storage duration.  An array one decays to a pointer to its first
    element, so the pointer must hold that object's address; the literal's

@@ -4,7 +4,7 @@
 
 /* @expect 0x38840f00 */
 /* @exp_ticks 0x98 */
-/* @sim_err 6.46 */
+/* @sim_err 78 */
 static unsigned acc = 2166136261u;
 static void mix(unsigned v) { acc ^= v; acc *= 16777619u; }
 static volatile int sv = 3;

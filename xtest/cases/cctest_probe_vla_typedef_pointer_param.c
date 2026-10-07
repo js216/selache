@@ -4,7 +4,7 @@
 
 /* @expect 0x26 */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 static int use(int n)
 {

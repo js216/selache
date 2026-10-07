@@ -4,7 +4,7 @@
 
 /* @expect 0x1 */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 /* C99 6.5.15 p5: with two arithmetic operands a conditional has the type
  * the usual arithmetic conversions give them, not the type of whichever
  * branch was taken.  `c ? (unsigned long)5 : (short)-14` is an unsigned

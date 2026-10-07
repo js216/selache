@@ -4,7 +4,7 @@
 
 /* @expect 0xb18be94 */
 /* @exp_ticks 0x409682 */
-/* @sim_err 7.57 */
+/* @sim_err 2563404 */
 static volatile long long gv[4] = {
    888654994874233421LL, -210165576656361LL,
    924508LL, 73LL

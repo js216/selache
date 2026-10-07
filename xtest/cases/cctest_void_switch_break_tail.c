@@ -4,7 +4,7 @@
 
 /* @expect 0x22269 */
 /* @exp_ticks 0x5e */
-/* @sim_err 5.90 */
+/* @sim_err 44 */
 
 /* The last block is the switch's end, reached only by `break`s: it still
  * returns.  Called through a pointer so it stays out of line, with the

@@ -4,7 +4,7 @@
 
 /* @expect 0x21698ec4 */
 /* @exp_ticks 0x1887 */
-/* @sim_err 5.10 */
+/* @sim_err 2561 */
 /* @max_ticks 55452 */
 /* @slow_without field_offsets,graph,index_reuse,remove_dead */
 

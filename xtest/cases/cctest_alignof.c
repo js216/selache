@@ -4,7 +4,7 @@
 
 /* @expect 0x51f */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 struct U { char c; int i; };
 struct P { char a; char b; };

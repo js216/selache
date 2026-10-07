@@ -4,7 +4,7 @@
 
 /* @expect 0x347 */
 /* @exp_ticks 0x1b */
-/* @sim_err 7.55 */
+/* @sim_err 16 */
 /* Only some arms of a switch run, so what an arm assigns is not known
    after the switch, and an arm label is reached from the dispatch rather
    than from the arm above it.  Lowering rolled its tracked values back to

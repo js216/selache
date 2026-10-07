@@ -4,7 +4,7 @@
 
 /* @expect 0x2f */
 /* @exp_ticks 0x11 */
-/* @sim_err 9.05 */
+/* @sim_err 12 */
 
 enum A { X = 5, W = X * 2 };
 

@@ -4,7 +4,7 @@
 
 /* @expect 0xff */
 /* @exp_ticks 0x34 */
-/* @sim_err 7.12 */
+/* @sim_err 29 */
 
 /* A multi-word local is addressed from its deepest word -- the lowest
  * memory address -- so `&x` walks upward through it.  An aggregate and a

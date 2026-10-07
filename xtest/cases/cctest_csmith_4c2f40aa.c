@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xd9 */
-/* @sim_err 5.27 */
+/* @sim_err 91 */
 
 /* Reduced from a csmith case that hung on the DSP: the loop-invariant
  * frame-address hoist turned three addresses into a dozen copies of one

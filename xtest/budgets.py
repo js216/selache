@@ -13,10 +13,10 @@ count itself, with no margin, and it only ever comes down: the corpus is a
 ratchet.  A case over its budget is a performance regression to find;
 raising a budget is a decision for whoever finds its cause, made by hand.
 The same for @sim_err, the most selsim's cycles may differ from the
-board's, in percent: the error the sweep measured plus a tenth of it, and
-no less than a tenth of a percent over it (a small case's error is mostly
-the board timer's eight-cycle grain).  It only ever comes down too:
-selsim gets more accurate, never less.
+board's either way, in cycles: the difference the sweep measured plus a
+tenth of it, and no less than one board timer tick (eight cycles) over
+it, the grain of the board's count.  It only ever comes down too: selsim
+gets more accurate, never less.
 
 check: each case the sweep ran against its budget; exits non-zero if any
 is over or has none.
@@ -33,29 +33,30 @@ CASES = HERE / "cases"
 TICKS = re.compile(r"@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
 EXPECT = re.compile(r"(/\*\s*@expect\s+(?:0x[0-9a-fA-F]+|\d+)\s*\*/)")
 LINE = re.compile(r"#\d+ (\S+) status=(\w+) got=(\S+) exp=(\S+)(?: cyc=(\d+))?")
-SIM = re.compile(r"sim_got=(\S+) sim_cyc=\d+ board_cyc=\d+ sim_err=([-+][0-9.]+)%")
-SIM_ERR = re.compile(r"@sim_err\s+([0-9]+(?:\.[0-9]+)?)")
+SIM = re.compile(r"sim_got=(\S+) sim_cyc=\d+ board_cyc=\d+ sim_diff=([-+]\d+)")
+SIM_ERR = re.compile(r"@sim_err\s+([0-9]+)(?![0-9.])")
+TICK = 8
 
 
-def sim_budget_for(err):
-    """The @sim_err an error of `err` percent earns, rounded up."""
-    d = abs(err)
-    return math.ceil(max(d * 1.1, d + 0.1) * 100) / 100
+def sim_budget_for(diff):
+    """The @sim_err a difference of `diff` cycles earns."""
+    d = abs(diff)
+    return d + max(TICK, math.ceil(d / 10))
 
 
 def sim_budget_of(src):
     m = SIM_ERR.search(src)
-    return float(m.group(1)) if m else None
+    return int(m.group(1)) if m else None
 
 
 def sim_runs(raw):
-    """name -> (selsim's answer, its error in percent) for every case
+    """name -> (selsim's answer, its difference in cycles) for every case
     the sweep ran in selsim against board ticks."""
     out = {}
     for line in pathlib.Path(raw).read_text().splitlines():
         m, s = LINE.match(line), SIM.search(line)
         if m and s:
-            out[m.group(1)] = (int(s.group(1), 0), float(s.group(2)))
+            out[m.group(1)] = (int(s.group(1), 0), int(s.group(2)))
     return out
 
 
@@ -112,27 +113,27 @@ def record(raw):
 def record_sim(raw):
     added = lowered = over = 0
     ran = runs(raw)
-    for name, (got, err) in sorted(sim_runs(raw).items()):
+    for name, (got, diff) in sorted(sim_runs(raw).items()):
         path = CASES / f"{name}.c"
         if not path.exists() or name not in ran or ran[name][0] != ran[name][1] or got != ran[name][1]:
             continue
         src = path.read_text()
-        b, new = sim_budget_of(src), sim_budget_for(err)
+        b, new = sim_budget_of(src), sim_budget_for(diff)
         if b is not None:
-            if abs(err) > b:
+            if abs(diff) > b:
                 over += 1
-                print(f"SIMOVER {name}: error {err:+.2f}%, budget {b:.2f}% -- left as it is")
+                print(f"SIMOVER {name}: difference {diff:+d} cycles, budget {b} -- left as it is")
             elif new < b:
-                path.write_text(SIM_ERR.sub(f"@sim_err {new:.2f}", src, count=1))
+                path.write_text(SIM_ERR.sub(f"@sim_err {new}", src, count=1))
                 lowered += 1
             continue
-        line = f"/* @sim_err {new:.2f} */"
+        line = f"/* @sim_err {new} */"
         anchor = TICKS.search(src) and re.search(r"/\*\s*@exp_ticks[^*]*\*/", src)
         anchor = anchor or EXPECT.search(src)
         # Tags inside a block comment, one per ` * ` line: the same form.
         inner = re.search(r"^(\s*\*\s*)@exp_ticks[^\n]*", src, re.M)
         if not anchor and inner:
-            anchor, line = inner, f"{inner.group(1)}@sim_err {new:.2f}"
+            anchor, line = inner, f"{inner.group(1)}@sim_err {new}"
         if not anchor:
             print(f"SKIP {name}: no @expect line to put the selsim budget after")
             continue
@@ -156,16 +157,16 @@ def check(raw):
         elif cyc > b:
             print(f"SLOW {name}: {cyc} ticks > budget {b} ({cyc / b:.2f}x)")
             bad += 1
-    for name, (got, err) in sorted(sim_runs(raw).items()):
+    for name, (got, diff) in sorted(sim_runs(raw).items()):
         path = CASES / f"{name}.c"
         if not path.exists():
             continue
         b = sim_budget_of(path.read_text())
         if b is None:
-            print(f"NOSIMBUDGET {name}: error {err:+.2f}%")
+            print(f"NOSIMBUDGET {name}: difference {diff:+d} cycles")
             bad += 1
-        elif abs(err) > b:
-            print(f"SIMERR {name}: error {err:+.2f}% > budget {b:.2f}%")
+        elif abs(diff) > b:
+            print(f"SIMERR {name}: difference {diff:+d} cycles > budget {b}")
             bad += 1
     print(f"budgets: {len(ran)} ran, {bad} over or without a budget")
     return 1 if bad else 0

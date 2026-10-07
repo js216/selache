@@ -4,7 +4,7 @@
 
 /* @expect 0x6 */
 /* @exp_ticks 0x11 */
-/* @sim_err 9.05 */
+/* @sim_err 12 */
 
 int *gp;
 

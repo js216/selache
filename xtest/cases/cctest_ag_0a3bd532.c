@@ -4,7 +4,7 @@
 
 /* @expect 0x10bfb35f */
 /* @exp_ticks 0x4d */
-/* @sim_err 5.91 */
+/* @sim_err 36 */
 struct s0 {
    int m0[2];
    int m1[2];

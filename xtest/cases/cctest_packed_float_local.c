@@ -4,7 +4,7 @@
 
 /* @expect 0x1f623389 */
 /* @exp_ticks 0xaf */
-/* @sim_err 5.10 */
+/* @sim_err 71 */
 
 /* An automatic array of a packed struct whose float member sits at byte
    offset 1.  The static case goes through the byte packer at compile

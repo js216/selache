@@ -4,7 +4,7 @@
 
 /* @expect 0x160922db */
 /* @exp_ticks 0x5e */
-/* @sim_err 6.17 */
+/* @sim_err 46 */
 #include <string.h>
 static unsigned acc = 2166136261u;
 static void mix(unsigned v) { acc ^= v; acc *= 16777619u; }

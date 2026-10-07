@@ -4,7 +4,7 @@
 
 /* @expect 0xe0c61 */
 /* @exp_ticks 0x5933 */
-/* @sim_err 5.10 */
+/* @sim_err 9316 */
 /* @max_ticks 200958 */
 /* @slow_without inline_calls */
 

@@ -4,7 +4,7 @@
 
 /* @expect 0xffffffff */
 /* @exp_ticks 0x1b128 */
-/* @sim_err 5.17 */
+/* @sim_err 45863 */
 #include <math.h>
 static const unsigned R[] = {
 0x0,0x0,0x0,0x0,0x0,

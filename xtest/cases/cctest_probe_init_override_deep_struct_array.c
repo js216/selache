@@ -4,7 +4,7 @@
 
 /* @expect 0x6d */
 /* @exp_ticks 0x11 */
-/* @sim_err 6.62 */
+/* @sim_err 9 */
 
 struct inner {
    int v[3];

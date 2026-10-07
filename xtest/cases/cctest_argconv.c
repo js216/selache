@@ -4,7 +4,7 @@
 
 /* @expect 0x3dd1e3aa */
 /* @exp_ticks 0x63 */
-/* @sim_err 6.12 */
+/* @sim_err 48 */
 
 /* The conversion a call performs on an argument is the parameter's, and
    for a float parameter it has to read the argument's signedness.  It

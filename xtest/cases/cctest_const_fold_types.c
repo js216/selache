@@ -4,7 +4,7 @@
 
 /* @expect 0x7f */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 /* Each expression below was folded to the wrong answer at some point, and
  * every one of them was a wrong *type* rather than wrong arithmetic.  They

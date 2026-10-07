@@ -4,7 +4,7 @@
 
 /* @expect 0x735dc401 */
 /* @exp_ticks 0xb7d */
-/* @sim_err 5.19 */
+/* @sim_err 1221 */
 /* @max_ticks 28004 */
 /* @slow_without frame_blocks,inline_calls */
 

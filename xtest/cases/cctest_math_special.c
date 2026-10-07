@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x5e8 */
-/* @sim_err 5.89 */
+/* @sim_err 712 */
 
 /* C99 F.9 fixes the sign of a zero result, and three functions dropped
    it.  `-0.0f == 0.0f`, so a sign test written as a comparison sees

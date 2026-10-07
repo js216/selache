@@ -4,7 +4,7 @@
 
 /* @expect 0xd05218 */
 /* @exp_ticks 0x156 */
-/* @sim_err 6.78 */
+/* @sim_err 185 */
 struct s0 {
    unsigned char m0;
    unsigned short m1;

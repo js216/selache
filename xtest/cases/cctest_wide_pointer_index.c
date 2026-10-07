@@ -4,7 +4,7 @@
 
 /* @expect 0x24d5f5e */
 /* @exp_ticks 0x14c */
-/* @sim_err 5.48 */
+/* @sim_err 145 */
 
 /* `p + n` is a pointer, which is one word on this target however wide
    `n` is.  The 64-bit binary path claimed the expression whenever

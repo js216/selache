@@ -4,7 +4,7 @@
 
 /* @expect 0x10c */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 /* `a || (b = -22)` lowers both operands in sequence with a branch skipping
  * the second.  The store was correctly branched around, but the constant it

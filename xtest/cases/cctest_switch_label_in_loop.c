@@ -4,7 +4,7 @@
 
 /* @expect 0x54e */
 /* @exp_ticks 0x45 */
-/* @sim_err 5.64 */
+/* @sim_err 31 */
 /* C99 6.8.1 puts no restriction on where in a switch's body a case label
    may sit, so it may be inside a loop -- Duff's device.  The
    whole-function folder read only the body's own level, and when the

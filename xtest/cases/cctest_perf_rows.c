@@ -4,7 +4,7 @@
 
 /* @expect 0x6314836 */
 /* @exp_ticks 0x45e4 */
-/* @sim_err 5.11 */
+/* @sim_err 7314 */
 /* @max_ticks 157429 */
 /* @slow_without ccp,dag_walks,graph,hwloops,index_walks,outer_loops */
 

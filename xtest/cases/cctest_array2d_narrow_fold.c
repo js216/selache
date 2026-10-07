@@ -4,7 +4,7 @@
 
 /* @expect 0x000000ff */
 /* @exp_ticks 0x26 */
-/* @sim_err 9.35 */
+/* @sim_err 28 */
 
 /* fold_const_scalar_block_returns asked const_scalar_array_is_word_packed
  * whether it could pack byte stores into words.  That predicate looked at the

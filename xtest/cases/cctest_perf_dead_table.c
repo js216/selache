@@ -4,7 +4,7 @@
 
 /* @expect 0x9d51e4e1 */
 /* @exp_ticks 0x23 */
-/* @sim_err 8.15 */
+/* @sim_err 22 */
 
 /* A static table filled by a counted loop nest and never read: its stores
    are dead (internal linkage, nothing reads it), and then so are the loops

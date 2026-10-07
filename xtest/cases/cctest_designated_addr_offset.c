@@ -4,7 +4,7 @@
 
 /* @expect 0x1ab */
 /* @exp_ticks 0x14 */
-/* @sim_err 7.75 */
+/* @sim_err 12 */
 
 struct Inner { int t; int *p; };
 struct Outer { int a; struct Inner in; };

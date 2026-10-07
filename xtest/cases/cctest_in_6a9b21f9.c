@@ -4,7 +4,7 @@
 
 /* @expect 0x38ff0550 */
 /* @exp_ticks 0x4b */
-/* @sim_err 7.21 */
+/* @sim_err 43 */
 struct t0 {
    int m0;
    short m1;

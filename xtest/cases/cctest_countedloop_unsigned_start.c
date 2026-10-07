@@ -4,7 +4,7 @@
 
 /* @expect 0x5a5a */
 /* @exp_ticks 0x15 */
-/* @sim_err 10.24 */
+/* @sim_err 17 */
 
 // (unsigned long long)(-15) is above 59, so the comparison is false on the
 // first evaluation and the body never runs.

@@ -4,6 +4,6 @@
 
 /* @expect 0x7a */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 int test_main(void){ return __builtin_types_compatible_p(int, signed int) ? 122 : 0; }

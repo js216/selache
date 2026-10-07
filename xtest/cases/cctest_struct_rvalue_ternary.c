@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x30 */
-/* @sim_err 7.29 */
+/* @sim_err 27 */
 
 /* Taking a member of a struct rvalue -- `(c ? x : y).a`, `f().b` -- was
    refused: `lower_lvalue_addr` has no arm for an expression that is not

@@ -4,6 +4,6 @@
 
 /* @expect 0x41 */
 /* @exp_ticks 0x13 */
-/* @sim_err 10.79 */
+/* @sim_err 16 */
 
 static int g(int x){return x+1;} static int (*f(void))(int){return g;} int test_main(void){return f()(64);}

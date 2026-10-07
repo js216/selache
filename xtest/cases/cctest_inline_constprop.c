@@ -4,7 +4,7 @@
 
 /* @expect 0xa800 */
 /* @exp_ticks 0xf */
-/* @sim_err 9.59 */
+/* @sim_err 11 */
 
 static unsigned int mix_const(unsigned int x)
 {

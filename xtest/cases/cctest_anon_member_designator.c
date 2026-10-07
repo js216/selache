@@ -4,7 +4,7 @@
 
 /* @expect 0 */
 /* @exp_ticks 0x1b */
-/* @sim_err 10.10 */
+/* @sim_err 21 */
 /* C11 6.7.2.1 p13: a member of an anonymous struct or union is a member of
  * the enclosing struct, so `.y = 3` may name it directly.
  *
