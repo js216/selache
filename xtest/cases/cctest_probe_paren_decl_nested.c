@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_probe_paren_decl_nested.c --- cctest case probe_paren_decl_nested
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x42 */

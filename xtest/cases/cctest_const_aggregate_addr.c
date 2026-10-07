@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_const_aggregate_addr.c --- cctest case const_aggregate_addr
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a5 */

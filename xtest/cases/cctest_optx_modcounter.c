@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_optx_modcounter.c --- cctest case optx_modcounter
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xf9ec */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

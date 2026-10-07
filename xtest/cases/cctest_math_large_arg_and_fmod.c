@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_math_large_arg_and_fmod.c --- cctest case math_large_arg_and_fmod
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x55 */
 /* @exp_ticks 0x32b */
 /* @sim_err 5.64 */

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_probe_vla_param_forward.c --- cctest case probe_vla_param_forward
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5d */

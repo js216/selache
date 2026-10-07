@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_conv_from_float.c --- cctest case conv_from_float
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x0 */
 /* @exp_ticks 0x181e */
 /* @sim_err 5.70 */

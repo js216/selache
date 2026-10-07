@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_optx_memset.c --- cctest case optx_memset
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x37b8 */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

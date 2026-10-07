@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_inline_constprop.c --- cctest case inline_constprop
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xa800 */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_probe_compound_literal_struct_arg.c --- cctest case probe_compound_literal_struct_arg
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x67 */

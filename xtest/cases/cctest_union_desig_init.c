@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_union_desig_init.c --- cctest case union_desig_init
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xf40 */
 /* @exp_ticks 0x8a */
 /* @sim_err 5.29 */

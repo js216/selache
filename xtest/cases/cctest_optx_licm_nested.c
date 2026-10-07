@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_optx_licm_nested.c --- cctest case optx_licm_nested
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xda90 */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

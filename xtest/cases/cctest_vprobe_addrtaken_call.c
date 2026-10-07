@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_vprobe_addrtaken_call.c --- cctest case vprobe_addrtaken_call
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x6 */
 /* @exp_ticks 0x11 */
 /* @sim_err 9.05 */

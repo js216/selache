@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_pr_09be7bf9.c --- cctest case pr_09be7bf9
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x699 */
 /* @exp_ticks 0x14 */
 /* @sim_err 11.88 */

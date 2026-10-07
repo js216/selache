@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_call_tail_accum.c --- cctest case call_tail_accum
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xcdb */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

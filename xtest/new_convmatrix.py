@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -288,7 +289,7 @@ def main():
         body = (packed + PRELUDE + table + CHECK_CASE + helpers
                 + "\n\nint test_main(void)\n{\n" + cells
                 + "\n   return (int)bad;\n}\n")
-        (DRAFT_DIR / ("%s.c" % name)).write_text(header + body)
+        case_header.write(DRAFT_DIR / ("%s.c" % name), header + body)
         print("%s: %d cells" % (name, len(labels)))
 
 

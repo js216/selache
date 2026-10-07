@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import case_header
 
 HERE = Path(__file__).resolve().parent
 initialised: set = set()   # names declared with an initialiser
@@ -212,7 +213,8 @@ def derive(parent, count, outdir, rng):
         if introduces_error(variant, baseline):
             continue
         name = f"cctest_emi_{parent.stem.replace('cctest_', '')}_{rng.randrange(1<<16):04x}"
-        (outdir / f"{name}.c").write_text(variant)
+        case_header.write(outdir / f"{name}.c", case_header.strip(variant),
+                          f"EMI variant of {parent.stem}")
         made.append((name, len(take), len(cand)))
     return made
 
@@ -339,7 +341,8 @@ def main():
                       f"/* @expect 0x{int(want, 16):x} */", variant, count=1)
         if "@expect" not in body:
             body = f"/* @expect 0x{int(want, 16):x} */\n" + body
-        (outdir / f"{name}.c").write_text(body)
+        case_header.write(outdir / f"{name}.c", case_header.strip(body),
+                          f"EMI variant of {seed_case.stem}")
         made += 1
         print(f"  {name}: cut {len(take)} of {len(cand)} dead lines, "
               f"expect 0x{int(want, 16):x}")

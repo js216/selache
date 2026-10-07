@@ -94,13 +94,16 @@ CLANG_STAMPS := $(addprefix $(BUILD)/clang/,$(addsuffix .run,$(CASE_NAMES)))
 CCES_LDRS    := $(addprefix $(BUILD)/cces/, $(addsuffix .ldr,$(CASE_NAMES)))
 SEL_LDRS     := $(addprefix $(BUILD)/sel/,  $(addsuffix .ldr,$(CASE_NAMES)))
 
-.PHONY: all gcc clang cces sel clean
+.PHONY: all gcc clang cces sel clean headers
 
 all:   gcc clang cces sel
-gcc:   $(GCC_STAMPS)
-clang: $(CLANG_STAMPS)
-cces:  $(CCES_LDRS)
-sel:   $(SEL_LDRS)
+gcc:   headers $(GCC_STAMPS)
+clang: headers $(CLANG_STAMPS)
+cces:  headers $(CCES_LDRS)
+sel:   headers $(SEL_LDRS)
+
+headers:
+	$(Q)python3 case_header.py --check $(CASE_SRCS)
 
 clean:
 	$(Q)rm -rf $(BUILD)

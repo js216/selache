@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_loop_entered_from_outside.c --- cctest case loop_entered_from_outside
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x4b */
 /* @exp_ticks 0x30 */
 /* @sim_err 5.88 */

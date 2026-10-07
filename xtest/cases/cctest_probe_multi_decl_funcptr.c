@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_probe_multi_decl_funcptr.c --- cctest case probe_multi_decl_funcptr
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */

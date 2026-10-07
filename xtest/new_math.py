@@ -34,6 +34,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -216,7 +217,7 @@ def main():
         if expect is None:
             continue
         stem = f"{rnd.getrandbits(32):08x}"
-        (DRAFT_DIR / f"cctest_mt_{stem}.c").write_text(
+        case_header.write(DRAFT_DIR / f"cctest_mt_{stem}.c",
             f"/* @expect 0x{expect:x} */\n{text}")
         made += 1
     print(f"wrote {made} math drafts to {DRAFT_DIR}")

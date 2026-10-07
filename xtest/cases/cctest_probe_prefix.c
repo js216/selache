@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
-// cctest_csmith_02df2fdd.c --- cctest case csmith_02df2fdd (csmith seed 48181213)
+// cctest_probe_prefix.c --- csmith case 02df2fdd under another name (csmith seed 48181213)
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4df77d46 */

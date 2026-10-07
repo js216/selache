@@ -29,6 +29,7 @@ usage: new_bflayout.py [count] [seed]
 import pathlib
 import random
 import sys
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -112,7 +113,7 @@ def main():
             continue
         stem = f"{rnd.getrandbits(32):08x}"
         # placeholder; filled from the cc21k run
-        (DRAFT_DIR / f"cctest_bl_{stem}.c").write_text(PLACEHOLDER + text)
+        case_header.write(DRAFT_DIR / f"cctest_bl_{stem}.c", PLACEHOLDER + text)
         made += 1
     print(f"wrote {made} bitfield-layout drafts to {DRAFT_DIR}")
 

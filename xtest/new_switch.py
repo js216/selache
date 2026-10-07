@@ -24,6 +24,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -165,7 +166,7 @@ def main():
         if expect is None:
             continue
         stem = f"{rnd.getrandbits(32):08x}"
-        (DRAFT_DIR / f"cctest_sw_{stem}.c").write_text(
+        case_header.write(DRAFT_DIR / f"cctest_sw_{stem}.c",
             f"/* @expect 0x{expect:x} */\n{text}")
         made += 1
     print(f"wrote {made} switch drafts to {DRAFT_DIR}")

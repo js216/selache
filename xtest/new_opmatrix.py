@@ -38,6 +38,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -282,7 +283,7 @@ def emit(name, decls, cells, labels):
               "   disagreed with the host, plus one:\n\n%s\n*/\n\n" % index_map)
     body = (PRELUDE + decls + "\n" + table + CHECK_CASE
             + "\n\nint test_main(void)\n{\n" + cells + "\n   return (int)bad;\n}\n")
-    (DRAFT_DIR / ("%s.c" % name)).write_text(header + body)
+    case_header.write(DRAFT_DIR / ("%s.c" % name), header + body)
     print("%s: %d cells" % (name, len(labels)))
 
 

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_math_exact.c --- cctest case math_exact
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xffffffff */
 /* @exp_ticks 0x1b128 */
 /* @sim_err 5.17 */

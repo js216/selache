@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_bitfield_cond_assign.c --- cctest case bitfield_cond_assign
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0 */
 /* @exp_ticks 0x1e */
 /* @sim_err 9.13 */

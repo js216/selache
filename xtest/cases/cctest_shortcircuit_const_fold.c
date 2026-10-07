@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_shortcircuit_const_fold.c --- cctest case shortcircuit_const_fold
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0 */
 /* @exp_ticks 0x10 */
 /* @sim_err 10.16 */

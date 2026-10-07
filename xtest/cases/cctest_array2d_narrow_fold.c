@@ -1,12 +1,12 @@
-/* SPDX-License-Identifier: GPL-3.0
- * cctest_array2d_narrow_fold.c -- a narrow 2-D array must not fold word-packed
- * Copyright (c) 2026 Jakob Kastelic
- *
- * @expect 0x000000ff
- * @exp_ticks 0x26
- * @sim_err 9.35
- *
- * fold_const_scalar_block_returns asked const_scalar_array_is_word_packed
+// SPDX-License-Identifier: GPL-3.0
+// cctest_array2d_narrow_fold.c --- a narrow 2-D array must not fold word-packed
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @expect 0x000000ff */
+/* @exp_ticks 0x26 */
+/* @sim_err 9.35 */
+
+/* fold_const_scalar_block_returns asked const_scalar_array_is_word_packed
  * whether it could pack byte stores into words.  That predicate looked at the
  * array's element type, which for `uint8_t l[4][1]` is the row `uint8_t[1]`
  * -- not an integer -- so it fell through to "packed" while the model held

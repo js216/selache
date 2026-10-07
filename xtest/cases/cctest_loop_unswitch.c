@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_loop_unswitch.c --- cctest case loop_unswitch
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xf800 */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

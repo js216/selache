@@ -38,6 +38,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -169,7 +170,7 @@ def main():
         if expect is None:
             continue
         out = DRAFT_DIR / f"cctest_bf_{stem}.c"
-        out.write_text(f"/* @expect 0x{expect:x} */\n{text}")
+        case_header.write(out, f"/* @expect 0x{expect:x} */\n{text}")
         made += 1
     print(f"wrote {made} bitfield drafts to {DRAFT_DIR}")
 

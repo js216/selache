@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_optx_redundant_load.c --- cctest case optx_redundant_load
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xc0f0 */
 /* @exp_ticks 0x2ef3 */
 /* @sim_err 5.10 */

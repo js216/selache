@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_probe_attribute_func_noinline.c --- cctest case probe_attribute_func_noinline
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7b */

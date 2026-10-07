@@ -31,6 +31,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -176,7 +177,7 @@ def main():
         if not host_ok(text):
             continue
         stem = f"{rnd.getrandbits(32):08x}"
-        (DRAFT_DIR / f"cctest_sp_{stem}.c").write_text(PLACEHOLDER + text)
+        case_header.write(DRAFT_DIR / f"cctest_sp_{stem}.c", PLACEHOLDER + text)
         made += 1
     print(f"wrote {made} spelling drafts to {DRAFT_DIR}")
 

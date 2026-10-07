@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_optx_ifconv.c --- cctest case optx_ifconv
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xad2d */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

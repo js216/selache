@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_switch_fold.c --- cctest case switch_fold
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xd000 */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_divmod_var_divisor_spill.c --- cctest case divmod_var_divisor_spill
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x3fa8e305 */
 /* @exp_ticks 0xed */
 /* @sim_err 5.47 */

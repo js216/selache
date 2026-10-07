@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import case_header
 
 HERE = Path(__file__).resolve().parent
 YARPGEN = os.environ.get("YARPGEN", "yarpgen")
@@ -155,10 +156,10 @@ def main():
                 if ub != want:
                     continue
         name = f"cctest_yarpgen_{seed:08x}"
-        (outdir / f"{name}.c").write_text(
-            f"/* @expect 0x{int(want, 16):x} */\n"
-            f"/* yarpgen --std=c -s {seed}, spliced by new_yarpgen.py */\n"
-            + src)
+        case_header.write(outdir / f"{name}.c",
+                          f"/* @expect 0x{int(want, 16):x} */\n"
+                          f"/* yarpgen --std=c -s {seed}, spliced by new_yarpgen.py */\n"
+                          + src, f"yarpgen case, seed {seed}")
         made += 1
         print(f"  {name}: expect 0x{int(want, 16):x}")
     print(f"new_yarpgen: wrote {made} cases to {outdir}")

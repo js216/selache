@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_mem2reg_struct.c --- cctest case mem2reg_struct
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0xf800 */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

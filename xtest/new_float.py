@@ -29,6 +29,7 @@ usage: new_float.py [count] [seed]
 import pathlib
 import random
 import sys
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -115,8 +116,8 @@ def main():
         stem = f"{rnd.getrandbits(32):08x}"
         # @expect is a placeholder: fill it from the cc21k run, then build
         # the sel lane against it.
-        (DRAFT_DIR / f"cctest_fl_{stem}.c").write_text(
-            PLACEHOLDER + make_case(rnd))
+        case_header.write(DRAFT_DIR / f"cctest_fl_{stem}.c",
+                          PLACEHOLDER + make_case(rnd))
     print(f"wrote {count} float drafts to {DRAFT_DIR}")
 
 

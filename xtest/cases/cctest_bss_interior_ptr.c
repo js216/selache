@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_bss_interior_ptr.c --- cctest case bss_interior_ptr
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3cd */

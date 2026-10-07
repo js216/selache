@@ -37,6 +37,7 @@ import resource
 import subprocess
 import sys
 import tempfile
+import case_header
 
 SELCC = pathlib.Path(__file__).resolve().parents[1] / "target" / "release" / "selcc"
 VM_LIMIT = 4 << 30
@@ -224,7 +225,7 @@ def emit(count, rnd):
             if r.returncode != 0 or folded_value((d / "c.s").read_text()) is not None:
                 continue
             stem = f"{rnd.getrandbits(32):08x}"
-            (draft / f"cctest_blk_{stem}.c").write_text(
+            case_header.write(draft / f"cctest_blk_{stem}.c",
                 f"/* @expect 0x{vals[0]:x} */\n{text}")
             made += 1
     print(f"wrote {made} block drafts to {draft}")

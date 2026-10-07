@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_probe_stmt_expr_loop.c --- cctest case probe_stmt_expr_loop
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x77 */

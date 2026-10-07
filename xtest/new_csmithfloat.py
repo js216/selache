@@ -63,6 +63,7 @@ import sys
 import tempfile
 
 from new_csmith import (UBDetected, assemble_case, run, transform_csmith)
+import case_header
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -195,8 +196,8 @@ def main():
             print(f"reject {stem}: {why}", file=sys.stderr)
             continue
         prefix = "cf" if profile == "value" else "cp"
-        (DRAFT_DIR / f"cctest_{prefix}_{stem}.c").write_text(
-            PLACEHOLDER + case_text)
+        case_header.write(DRAFT_DIR / f"cctest_{prefix}_{stem}.c",
+                          PLACEHOLDER + case_text)
         made += 1
     print(f"wrote {made} csmith float drafts to {DRAFT_DIR}")
 

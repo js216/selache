@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0
-// cctest_libsel_ctype_isblank.c --- libsel ctype/isblank per-function selcc
-// test Copyright (c) 2026 Jakob Kastelic
+// cctest_libsel_ctype_isblank.c --- libsel ctype/isblank per-function selcc test
+// Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
 /* @exp_ticks 0xf */

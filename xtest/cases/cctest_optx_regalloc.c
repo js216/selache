@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_optx_regalloc.c --- cctest case optx_regalloc
 // Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x366e */
 /* @exp_ticks 0xf */
 /* @sim_err 9.59 */

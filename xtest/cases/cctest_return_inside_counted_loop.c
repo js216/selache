@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_return_inside_counted_loop.c --- cctest case return_inside_counted_loop
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x911 */
 /* @exp_ticks 0x20 */
 /* @sim_err 8.01 */

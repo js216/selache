@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_switch_arm_assign.c --- cctest case switch_arm_assign
+// Copyright (c) 2026 Jakob Kastelic
+
 /* @expect 0x347 */
 /* @exp_ticks 0x1b */
 /* @sim_err 7.55 */

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
+// cctest_ptr_difference.c --- cctest case ptr_difference
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb */
