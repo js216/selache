@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0
+# run.py --- build, check and run cases on the board, the board never waiting
+# Copyright (c) 2026 Jakob Kastelic
+"""usage: run.py corpus [-r] [-f FROM] [-l LOG] [CASE...]
+       run.py fuzz [--forever] [-s SEED] [-n INDEX] [-c COUNT] [-1] [-p PROFILE]
+       run.py build [CASE...]
+
+A CASE is a corpus case's name or the path of any case file, e.g.
+draft_cases/*.c.
+
+corpus  every case under cases/ (or the CASEs given), in name order.  Each
+        is checked on the host (gcc and clang must print its @expect), built
+        with selcc, run in selsim and on the board.  A case passes with the
+        right answer everywhere, its board ticks within @exp_ticks and
+        selsim's cycles within @sim_err of the board's.  Every line goes to
+        LOG.raw (default build/run.log.raw), failures also to LOG, for
+        budgets.py.  -r carries on a stopped run, appending to its logs and
+        skipping every case LOG.raw has a verdict for; -f N|NAME starts at
+        the Nth case, or the named one.
+fuzz    endless csmith programs, case INDEX from master seed SEED (random
+        unless given, always printed): gcc and clang settle the answer,
+        selcc builds it, selsim and the board must agree.  Stops at the first
+        failure, keeping everything under build/fuzz/failed/<stem>/; with
+        --forever keeps going and lists each in build/fuzz/failures.log.  -1
+        runs one case (with -s and -n, reproduces it), -c COUNT that many; -p
+        pins the profile.
+build   build the cases (default all) into build/sel/ and stop: assembly,
+        objects, .dxe and NAME.0xEXPECT.ldr for checks that need no board.
+
+A case's tags pick how it is judged.  `@expect V`: it returns V (or exits
+with it).  With `@expect_out` it must also print exactly what NAME.out beside
+it holds, on the host, in selsim and on the board.  `@sources a.c b.c`
+compiles those files from its directory with it.  `@rejects`: selcc must
+refuse it with an error, and `@compile_only`: selcc and selas must take it;
+neither goes to the board.  A case's directory is searched for headers.
+
+Builders run in parallel and keep up to READY_MAX (10) cases built ahead of
+the board; how many run at once follows the machine: no more than its cores,
+and another only while MemAvailable leaves a build's worth spare.  The board
+is shared through board.py.  Each line shows r=, the cases ready when the
+board took this one: r=0 means the board waited on the host.
+"""
+import concurrent.futures as cf
+import os
+import random
+import re
+import resource
+import shutil
+import subprocess
+import sys
+import time
+import json
+from pathlib import Path
+
+import board as boardlib
+import case_header
+import caselist
+import fits_part
+import simcase
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
+PROC = os.environ.get("SEL_PROC", "ADSP-21565")
+BAUD_DIV = os.environ.get("BAUD_DIV", "928")
+LIBSEL_INC = ROOT / "libsel" / "include"
+LDF = ROOT / "libsel" / "link.ldf"
+ARCHIVE = HERE / "build" / "sel" / "libxtest_sel.dlb"
+SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", "-I.", f"-I{LIBSEL_INC}"]
+HOST_FLAGS = ["-m32", "-funsigned-char", "-std=c99", "-w", "-O0"]
+READY_MAX = 10
+# The largest csmith case seen peaked at 700 MiB in selcc.
+BUILD_MEM_KB = 1 << 20
+# A selcc bug on a pathological declaration has twice eaten the machine's
+# memory before it faulted; no real case comes near this.
+VM_CAP = 6 << 30
+EXPECT = re.compile(r"@expect\s+(0x[0-9a-fA-F]+|\d+)")
+TICKS = re.compile(r"@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
+REJECTS = re.compile(r"/\*\s*@rejects\s*\*/")
+COMPILE_ONLY = re.compile(r"/\*\s*@compile_only\s*\*/")
+SOURCES = re.compile(r"/\*\s*@sources\s+([^*]*?)\s*\*/")
+EXPECT_OUT = re.compile(r"/\*\s*@expect_out\s*\*/")
+# Rust's exit status for a panic.
+PANIC = 101
+PROFILES = ("aggregate", "hard", "max")
+
+
+def capped():
+    resource.setrlimit(resource.RLIMIT_AS, (VM_CAP, VM_CAP))
+
+
+def tool(cmd, log, timeout=None):
+    """Run one build step; its output joins `log`.  True when it succeeded."""
+    p = subprocess.run([str(c) for c in cmd], cwd=HERE, capture_output=True, text=True,
+                       preexec_fn=capped, timeout=timeout)
+    log.append(p.stdout + p.stderr)
+    return p.returncode == 0
+
+
+def selcc(src, s, log):
+    """selcc on one source, its own directory searched for headers too; its
+    exit status."""
+    p = subprocess.run([str(REL / "selcc"), *SELCC_FLAGS, f"-I{src.parent}", "-S", "-o", str(s),
+                        os.path.relpath(src, HERE)], cwd=HERE, capture_output=True, text=True,
+                       preexec_fn=capped)
+    log.append(p.stdout + p.stderr)
+    return p.returncode
+
+
+def build_sel(src, expect, out, sources=()):
+    """selcc, selas, seld, selload: out/NAME.{s,doj,dxe} and NAME.0xEXPECT.ldr,
+    each of `sources` compiled beside it and linked in.  Returns (ldr or None,
+    build output)."""
+    name, log = src.stem, []
+    out.mkdir(parents=True, exist_ok=True)
+    dxe = out / f"{name}.dxe"
+    for old in out.glob(f"{name}.0x*.ldr"):
+        old.unlink()
+    ldr = out / f"{name}.{expect:#x}.ldr"
+    objs = []
+    for f in [src, *sources]:
+        stem = name if f == src else f"{name}__{f.stem}"
+        s, doj = out / f"{stem}.s", out / f"{stem}.doj"
+        if selcc(f, s, log) != 0 or not tool([REL / "selas", "-proc", PROC, "-o", doj, s], log):
+            return None, "".join(log)
+        objs.append(doj)
+    ok = (tool([REL / "seld", "-proc", PROC, "-T", LDF, "-o", dxe, *objs, ARCHIVE], log)
+          and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
+                    "-o", ldr, dxe], log))
+    return (ldr if ok else None), "".join(log)
+
+
+def printed(raw):
+    """What a program printed: the lines between the harness's `start` and its
+    `got` line, carriage returns dropped."""
+    text = raw.replace("\r", "")
+    if "start\n" in text:
+        text = text.split("start\n", 1)[1]
+    m = re.search(r"^got [0-9a-fA-F]+", text, re.M)
+    return text[:m.start()] if m else text
+
+
+def host_check(src, out, sources=()):
+    """What gcc and clang make the case return and print, as {cc: (hex or
+    why, text)}."""
+    got = {}
+    out.mkdir(parents=True, exist_ok=True)
+    for cc in ("gcc", "clang"):
+        exe = out / f"{src.stem}.{cc}"
+        p = subprocess.run([cc, *HOST_FLAGS, f"-I{src.parent}", "-o", str(exe), str(src),
+                            *map(str, sources), str(HERE / "host_wrap.c"), "-lm"],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            got[cc] = ("nobuild", "")
+            continue
+        try:
+            r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+            m = re.search(r"^got ([0-9a-fA-F]+)", r.stdout, re.M)
+            got[cc] = (f"0x{int(m.group(1), 16):x}" if m else "noanswer", printed(r.stdout))
+        except subprocess.TimeoutExpired:
+            got[cc] = ("timeout", "")
+        exe.unlink(missing_ok=True)
+    return got
+
+
+class Prepared:
+    """One case, built and checked as far as the host can take it."""
+    def __init__(self, key, name):
+        self.key, self.name = key, name
+        self.src = self.ldr = self.dxe = None
+        self.expect = None
+        self.verdict = None          # set when it cannot go to the board
+        self.why = ""
+        self.log = ""
+        self.sim = None
+        self.want_out = None         # what it must print, for @expect_out
+        self.board_out = ""
+        self.extra = {}
+
+
+def crashed(rc):
+    return rc == PANIC or rc < 0
+
+
+def panic_line(log):
+    lines = [l for l in log.splitlines() if "panicked" in l] or log.splitlines() or ["killed"]
+    return lines[0][:160]
+
+
+def refused(p):
+    """A @rejects case: selcc must refuse it with a diagnostic, not a crash."""
+    log = []
+    rc = selcc(p.src, os.devnull, log)
+    p.log = "".join(log)
+    p.why = first_error(p.log)
+    if rc == 0:
+        p.verdict, p.why = "ACCEPTED", "selcc took it without an error"
+    elif crashed(rc):
+        p.verdict, p.why = "CRASH", panic_line(p.log)
+    else:
+        p.verdict = "PASS"
+    return p
+
+
+def compiled(p):
+    """A @compile_only case: selcc and selas must take it."""
+    log = []
+    out = HERE / "build" / "compile"
+    out.mkdir(parents=True, exist_ok=True)
+    s, doj = out / f"{p.name}.s", out / f"{p.name}.doj"
+    rc = selcc(p.src, s, log)
+    if rc != 0:
+        p.verdict = "CRASH" if crashed(rc) else "BUILDFAIL"
+    elif not tool([REL / "selas", "-proc", PROC, "-o", doj, s], log):
+        p.verdict = "ASMFAIL"
+    else:
+        p.verdict = "PASS"
+    p.log = "".join(log)
+    if p.verdict == "PASS":
+        p.why = ""
+    else:
+        p.why = panic_line(p.log) if p.verdict == "CRASH" else first_error(p.log)
+    return p
+
+
+def prepare_corpus(key, src, board_too):
+    p = Prepared(key, src.stem)
+    p.src = src
+    text = src.read_text()
+    if REJECTS.search(text):
+        return refused(p)
+    if COMPILE_ONLY.search(text):
+        return compiled(p)
+    m = EXPECT.search(text)
+    if not m:
+        p.verdict, p.why = "BUILDFAIL", "no @expect"
+        return p
+    p.expect = int(m.group(1), 0)
+    m = SOURCES.search(text)
+    sources = [src.parent / f for f in m.group(1).split()] if m else []
+    if EXPECT_OUT.search(text):
+        p.want_out = src.with_suffix(".out").read_text()
+    out = HERE / "build" / "sel"
+    if board_too:
+        got = host_check(src, HERE / "build" / "host", sources)
+        want = f"{p.expect:#x}"
+        if any(v != want for v, _ in got.values()):
+            p.verdict = "HOSTFAIL"
+            p.why = f"exp={want} " + " ".join(f"{cc}={v}" for cc, (v, _) in got.items())
+            return p
+        if p.want_out is not None and any(t != p.want_out for _, t in got.values()):
+            p.verdict = "HOSTFAIL"
+            p.why = "printed other than " + os.path.relpath(src.with_suffix(".out"), HERE) + ": " + \
+                " ".join(cc for cc, (_, t) in got.items() if t != p.want_out)
+            return p
+    p.ldr, p.log = build_sel(src, p.expect, out, sources)
+    if p.ldr is None:
+        p.verdict, p.why = "BUILDFAIL", first_error(p.log)
+        return p
+    p.dxe = out / f"{src.stem}.dxe"
+    if board_too:
+        p.sim = simcase.simulate(p.dxe)
+    return p
+
+
+def resolve(args):
+    """Cases named on the command line: corpus names, or paths to .c files."""
+    out = []
+    for a in args:
+        p = Path(a).resolve() if a.endswith(".c") else caselist.path(a)
+        if p is None or not p.exists():
+            sys.exit(f"run.py: no case {a}")
+        out.append(p)
+    return out
+
+
+def first_error(log):
+    lines = [l for l in log.splitlines() if "error" in l.lower()] or log.splitlines() or ["?"]
+    return lines[0][:160]
+
+
+def fuzz_seed(master, i):
+    # Knuth's multiplicative constant spreads consecutive indices across the
+    # seed space, so neighbouring cases are unrelated programs.
+    return (master + i * 2654435761) % 4294967296
+
+
+def prepare_fuzz(i, master, profile):
+    seed = fuzz_seed(master, i)
+    stem = f"{seed:08x}"
+    p = Prepared(i, f"cctest_csmith_{stem}")
+    p.extra = {"seed": seed, "stem": stem, "profile": profile}
+    out = HERE / "build" / "fuzz" / "cases"
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    r = subprocess.run([sys.executable, str(HERE / "new_csmith.py"), "--report", "--seed", str(seed),
+                        "--profile", profile, "--out-dir", str(out)],
+                       capture_output=True, text=True, preexec_fn=capped)
+    p.extra["g"] = time.monotonic() - t0
+    try:
+        rep = json.loads(r.stdout)
+    except ValueError:
+        p.verdict, p.why = "GENFAIL", (r.stderr.strip().splitlines() or ["no report"])[-1][:160]
+        return p
+    p.extra["lines"] = rep.get("lines", 0)
+    p.extra["argv"] = " ".join(rep.get("csmith_argv", []))
+    if rep["status"] != "ok":
+        p.verdict, p.why = "REJECT", rep.get("reason", "")
+        return p
+    p.expect = rep["expect"]
+    p.src = out / f"{p.name}.c"
+    t0 = time.monotonic()
+    p.ldr, p.log = build_sel(p.src, p.expect, out)
+    p.extra["b"] = time.monotonic() - t0
+    if p.ldr is None:
+        big = fits_part.too_big(p.log)
+        p.verdict, p.why = ("REJECT", f"too big for the part: {big}") if big else ("BUILDFAIL", first_error(p.log))
+        return p
+    p.dxe = out / f"{p.name}.dxe"
+    t0 = time.monotonic()
+    p.sim = simcase.simulate(p.dxe)
+    p.extra["m"] = time.monotonic() - t0
+    return p
+
+
+def mem_available_kb():
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1])
+    return 0
+
+
+def pipeline(jobs, prepare):
+    """Yield (prepared, ready) as cases finish, keeping up to READY_MAX built
+    or in flight ahead of the consumer; `ready` is how many finished ones
+    wait.  Finishing order, not job order: one slow build must not hold back
+    the ones behind it while the board idles."""
+    jobs = iter(jobs)
+    ahead = []
+    more = True
+    with cf.ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        try:
+            while more or ahead:
+                while more and len(ahead) < READY_MAX:
+                    running = sum(not f.done() for f in ahead)
+                    cpus = os.cpu_count() or 1
+                    if running >= cpus:
+                        break
+                    if running and mem_available_kb() < BUILD_MEM_KB:
+                        break
+                    job = next(jobs, None)
+                    if job is None:
+                        more = False
+                        break
+                    ahead.append(pool.submit(prepare, *job))
+                finished = [f for f in ahead if f.done()]
+                if finished:
+                    ahead.remove(finished[0])
+                    yield finished[0].result(), len(finished) - 1
+                    continue
+                cf.wait([f for f in ahead if not f.done()], timeout=1, return_when=cf.FIRST_COMPLETED)
+        finally:
+            for f in ahead:
+                f.cancel()
+
+
+def ensure_archive():
+    r = subprocess.run(["make", "-s", "-C", str(HERE), f"SEL_PROC={PROC}", f"BAUD_DIV={BAUD_DIV}",
+                        "lib"], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"run.py: libsel did not build:\n{r.stdout}{r.stderr}")
+
+
+class BoardFeed:
+    """Ship prepared cases to the board keeping two queued, and hand each
+    back with its result, in the order shipped."""
+    def __init__(self):
+        self.board = boardlib.Board()
+        self.pending = []
+
+    def serving(self):
+        return self.board.serving()
+
+    def ship(self, p):
+        self.pending.append((p, self.board.ship(p.ldr)))
+
+    def full(self):
+        return len(self.pending) >= boardlib.DEPTH
+
+    def finish(self):
+        p, job = self.pending.pop(0)
+        res = self.board.wait(job)
+        p.board_out = self.board.text
+        return p, res
+
+    def close(self):
+        self.board.close()
+
+
+def field(res, key):
+    m = re.search(rf"\b{key}=(\S+)", res)
+    return m.group(1) if m else None
+
+
+# --- corpus ---------------------------------------------------------------
+
+def corpus(args):
+    log_path, frm, resume, names = Path("build/run.log").resolve(), None, False, []
+    it = iter(args)
+    for a in it:
+        if a == "-f":
+            frm = next(it, None)
+        elif a == "-r":
+            resume = True
+        elif a == "-l":
+            log_path = Path(next(it)).resolve()
+        elif a.startswith("-"):
+            print(__doc__, file=sys.stderr)
+            return 2
+        else:
+            names.append(a)
+    paths = resolve(names) if names else caselist.paths()
+    os.chdir(HERE)
+    bad = [str(p) for p in paths if not case_header.ok(p, p.read_text())]
+    if bad:
+        sys.exit("run.py: cases without the corpus header (case_header.py --fix):\n  " + "\n  ".join(bad))
+    total = len(paths)
+    raw = Path(f"{log_path}.raw")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    done = set()
+    if resume:
+        for line in raw.read_text().splitlines() if raw.exists() else []:
+            m = re.match(r"#\d+ (\S+)", line)
+            if m:
+                done.add(m.group(1))
+    else:
+        log_path.write_text("")
+        raw.write_text("")
+    start = 1
+    if frm:
+        start = int(frm) if frm.isdigit() else next((k + 1 for k, p in enumerate(paths) if p.stem == frm), 0)
+        if not start:
+            sys.exit(f"run.py: no case named {frm}")
+    todo = [(k + 1, p) for k, p in enumerate(paths) if k + 1 >= start and p.stem not in done]
+
+    logf, rawf = open(log_path, "a"), open(raw, "a")
+    tty = sys.stdout.isatty()
+    t = {"pass": 0, "incorrect": 0, "slow": 0, "simerr": 0, "nobudget": 0}
+    started = time.monotonic()
+    ran = 0
+
+    def note(s):
+        print(s, flush=True)
+        logf.write(s + "\n")
+        logf.flush()
+
+    def tally():
+        return (f"{t['pass']} passed, {t['incorrect']} incorrect, {t['slow']} slow, "
+                f"{t['simerr']} past their selsim error, {t['nobudget']} without a budget")
+
+    def report(seen, p, line, verdict):
+        nonlocal ran
+        ran += 1
+        rawf.write(line + "\n")
+        rawf.flush()
+        if tty:
+            print("\r" + " " * 78 + "\r", end="")
+        if verdict == "PASS":
+            t["pass"] += 1
+            print(line, flush=True)
+        else:
+            t[{"SLOW": "slow", "NOBUDGET": "nobudget", "NOSIMBUDGET": "nobudget",
+               "SIMERR": "simerr"}.get(verdict, "incorrect")] += 1
+            note(line)
+            if p.log and verdict == "BUILDFAIL":
+                logf.write(p.log)
+        if tty:
+            el = time.monotonic() - started
+            eta = el / ran * (len(todo) - ran)
+            print(f"[{ran}/{len(todo)}] {ran / el:.1f}/s ETA {int(eta) // 60}m{int(eta) % 60:02d}s ",
+                  end="", flush=True)
+
+    feed = BoardFeed()
+    if not feed.serving():
+        sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
+    ensure_archive()
+    note(f"run: {len(todo)} of {total} cases on {feed.board.host}; log {log_path}")
+    note("# idx case status got exp cyc us ms [why] sim_got sim_cyc board_cyc sim_diff sim_err r")
+
+    def judged(p, res, r):
+        seen = p.key
+        verdict = field(res, "status")
+        if not verdict:
+            return seen, f"#{seen} {p.name} NOANSWER -- is fuzz_board.sh running?", "NOANSWER"
+        src = p.src.read_text()
+        cyc = field(res, "cyc")
+        if verdict == "PASS":
+            m = TICKS.search(src)
+            if not m:
+                verdict = "NOBUDGET"
+                res = res.replace("status=PASS", "status=NOBUDGET") + f" why=no @exp_ticks in {os.path.relpath(p.src, HERE)}"
+            elif not cyc or int(cyc) > int(m.group(1), 0):
+                verdict = "SLOW"
+                res = res.replace("status=PASS", "status=SLOW") + f" why=cyc {cyc} > budget {int(m.group(1), 0)}"
+        fields, simv = simcase.judge(p.sim, p.expect, int(cyc) if cyc else None, src)
+        if p.want_out is not None and simv == "SIMOK" and printed(p.sim[2]) != p.want_out:
+            fields, simv = f"{fields} why=selsim printed other than the .out", "SIMFAIL"
+        res = f"{res} {fields}"
+        if p.want_out is not None and field(res, "got") and printed(p.board_out) != p.want_out:
+            verdict = "WRONGOUT"
+            res = re.sub(r"status=\w+", "status=WRONGOUT", res) + " why=the board printed other than the .out"
+        if verdict == "PASS" and simv != "SIMOK":
+            verdict = simv
+            res = res.replace("status=PASS", f"status={simv}")
+        return seen, f"#{seen} {p.name} {res} r={r}", verdict
+
+    try:
+        for p, r in pipeline(todo, lambda k, src: prepare_corpus(k, src, True)):
+            if p.verdict:
+                report(p.key, p, f"#{p.key} {p.name} {p.verdict} {p.why}", p.verdict)
+                continue
+            p.extra["r"] = r
+            feed.ship(p)
+            if feed.full():
+                q, res = feed.finish()
+                report(q.key, q, *judged(q, res, q.extra["r"])[1:])
+        while feed.pending:
+            q, res = feed.finish()
+            report(q.key, q, *judged(q, res, q.extra["r"])[1:])
+    except KeyboardInterrupt:
+        if tty:
+            print()
+        note(f"run: interrupted; {tally()}; carry on with -r")
+        feed.close()
+        return 130
+    feed.close()
+    if tty:
+        print()
+    note(f"TOTAL: {tally()}")
+    return 0 if t["pass"] == ran else 1
+
+
+# --- fuzz -----------------------------------------------------------------
+
+def fuzz(args):
+    forever, count, seed, index, profile = False, None, None, 0, None
+    it = iter(args)
+    for a in it:
+        if a == "--forever":
+            forever = True
+        elif a == "-1":
+            count = 1
+        elif a == "-c":
+            count = int(next(it))
+        elif a == "-s":
+            seed = int(next(it), 0)
+        elif a == "-n":
+            index = int(next(it))
+        elif a == "-p":
+            profile = next(it)
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    os.chdir(HERE)
+    if seed is None:
+        seed = random.SystemRandom().randrange(1 << 32)
+    work = HERE / "build" / "fuzz"
+    failed_dir = work / "failed"
+    failed_dir.mkdir(parents=True, exist_ok=True)
+    logf = open(work / "fuzz.log", "a")
+    feed = BoardFeed()
+    if not feed.serving():
+        sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
+    ensure_archive()
+    n = {"ok": 0, "rj": 0, "fail": 0}
+    started = time.monotonic()
+    reported = set()
+
+    def say(s):
+        print(s[:160], flush=True)
+        logf.write(s + "\n")
+        logf.flush()
+
+    def keep(p, reason):
+        d = failed_dir / p.extra["stem"]
+        d.mkdir(parents=True, exist_ok=True)
+        cases = work / "cases"
+        for f in cases.glob(f"{p.name}.*"):
+            shutil.copy(f, d)
+        (d / "repro.txt").write_text(
+            f"reason:   {reason}\nseed:     {p.extra['seed']}\nprofile:  {p.extra['profile']}\n\n"
+            f"reproduce this one case:\n  ./run.py fuzz -s {seed} -n {p.key} -1\n\n"
+            f"regenerate the raw csmith program:\n  {p.extra.get('argv', '')} -o {p.extra['stem']}.c\n")
+        if p.log:
+            (d / "build.log").write_text(p.log)
+        n["fail"] += 1
+        if forever:
+            with open(work / "failures.log", "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} #{p.key:05d} {p.extra['stem']} {d} -- {reason}\n")
+        say(f"run: FAILURE kept in {d} -- {reason}")
+
+    def clean(p):
+        for f in (work / "cases").glob(f"{p.name}.*"):
+            f.unlink()
+
+    def summary():
+        el = max(time.monotonic() - started, 1)
+        tot = n["ok"] + n["rj"] + n["fail"]
+        say(f"run: {tot} cases in {int(el) // 60}m{int(el) % 60:02d}s ({tot * 60 / el:.1f}/min) from master seed {seed}")
+        nxt = index
+        while nxt in reported:
+            nxt += 1
+        say(f"run: {n['ok']} passed, {n['rj']} rejected before the board, {n['fail']} failed, next index {nxt}")
+
+    def tag(p):
+        return f"#{p.key:05d} s={p.extra['stem']} {p.extra['profile']:<4} {p.extra.get('lines', 0):5}L"
+
+    def judged(p, res):
+        """True when the case passed."""
+        reported.add(p.key)
+        verdict = field(res, "status")
+        cyc = field(res, "cyc")
+        fields, simv = simcase.judge(p.sim, p.expect, int(cyc) if cyc else None)
+        e = p.extra
+        line = (f"{tag(p)} g{e['g']:.2f} b{e['b']:.2f} m{e['m']:.2f} e={p.expect:08x} "
+                f"{verdict or 'NOANSWER'} {n['ok'] + 1 if verdict == 'PASS' and simv == 'SIMOK' else n['ok']}ok/{n['rj']}rj "
+                f"{fields} r={e['r']}")
+        if verdict == "PASS" and simv == "SIMOK":
+            n["ok"] += 1
+            say(line)
+            clean(p)
+            return True
+        say(f"{line} {simv if verdict == 'PASS' else ''}".rstrip())
+        keep(p, f"board said {res}" if verdict != "PASS" else f"selsim: {fields} {simv}")
+        if not verdict and forever:
+            while not feed.serving():
+                say(f"run: waiting for the board ({time.strftime('%H:%M:%S')})")
+                time.sleep(60)
+        return False
+
+    def jobs():
+        i = index
+        while count is None or i < index + count:
+            yield i, seed, profile or PROFILES[i % 3]
+            i += 1
+
+    say(f"run: fuzz from master seed {seed} index {index} (rerun with -s {seed} -n {index}), board {feed.board.host}")
+    say("# idx seed prof lines g=gen b=build m=selsim [s] e=expect verdict ok/rj sim r=ready")
+    try:
+        for p, r in pipeline(jobs(), prepare_fuzz):
+            if p.verdict:
+                reported.add(p.key)
+            if p.verdict == "REJECT":
+                n["rj"] += 1
+                say(f"{tag(p)} REJECT {p.why}")
+                clean(p)
+                continue
+            if p.verdict:
+                say(f"{tag(p)} {p.verdict} {p.why}")
+                keep(p, f"{p.verdict}: {p.why}")
+                if not forever:
+                    break
+                continue
+            p.extra["r"] = r
+            feed.ship(p)
+            if feed.full():
+                q, res = feed.finish()
+                if not judged(q, res) and not forever:
+                    break
+        while feed.pending:
+            q, res = feed.finish()
+            if not judged(q, res) and not forever:
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for q, _ in feed.pending:
+            clean(q)
+        feed.close()
+    summary()
+    return 1 if n["fail"] else 0
+
+
+# --- build ----------------------------------------------------------------
+
+def build(args):
+    if any(a.startswith("-") for a in args):
+        print(__doc__, file=sys.stderr)
+        return 2
+    paths = resolve(args) if args else caselist.paths()
+    os.chdir(HERE)
+    ensure_archive()
+    bad = 0
+    for p, _ in pipeline([(k, src) for k, src in enumerate(paths)],
+                         lambda k, src: prepare_corpus(k, src, False)):
+        if p.verdict and p.verdict != "PASS":
+            bad += 1
+            print(f"{p.name} {p.verdict} {p.why}", flush=True)
+    print(f"run: {len(paths) - bad} of {len(paths)} built or judged, into build/sel")
+    return 1 if bad else 0
+
+
+def main(argv):
+    modes = {"corpus": corpus, "fuzz": fuzz, "build": build}
+    if not argv or argv[0] not in modes:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return modes[argv[0]](argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -152,12 +152,3 @@ double <math.h> functions and printf's floating conversions.
 -Werror -pedantic: src/stdio/format.c fails on `#pragma section` (unknown
 to gcc) and a pointer-to-integer cast, as it did before the double
 removal; the host tests have not run since.
-
-## xtest: fuzz_host.sh reports a compile error as "too big for the part"
-
-When selcc refused every case (libsel's math.h still declaring double),
-fuzz_host.sh logged each as REJECT "l2_auto_code overflowed mem_l2 ...
-needs 1362736 units", the same figure for every case, instead of a build
-failure.  Which output it reads for the reason is not established; cases
-13791 to 13999 of master seed 1844579804 were rejected that way and want
-rerunning.

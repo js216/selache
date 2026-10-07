@@ -16,8 +16,9 @@ usage: corpusub.py
 """
 import pathlib, re, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
+import caselist
 
-CASES = sorted(pathlib.Path("cases").glob("cctest_*.c"))
+CASES = caselist.paths()
 WRAP = ('#include <stdio.h>\nextern int test_main(void);\n'
         'int main(void){printf("%d\\n", test_main());return 0;}\n')
 local = threading.local()

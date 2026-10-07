@@ -12,7 +12,7 @@ was worth closing on its own.
 
 Only value semantics are exercised: no sizeof, no offsetof, no reading a
 struct through a char pointer.  Those depend on a layout the host does
-not have to share, and new_bflayout.py already covers layout directly.
+not have to share.
 What is compared is the arithmetic on the fields after the aggregate has
 been copied, passed, returned, nested, put in an array and read back.
 

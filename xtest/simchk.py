@@ -5,7 +5,7 @@
 
 """Run every built case in the simulator instead of on the board.
 
-`make sel BUILD=<dir>` leaves one linked `.dxe` per case; this runs each
+`run.py build` leaves one linked `.dxe` per case in build/sel; this runs each
 in selsim, reads the `got` line the harness prints and compares it with
 the case's `@expect`.  A fault (an instruction the simulator refuses, a
 jump out of a hardware loop, an access to unmapped memory) is reported
@@ -25,14 +25,14 @@ import subprocess
 import sys
 from collections import Counter
 from multiprocessing import Pool
+import caselist
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIM = os.path.join(ROOT, "target", "release", "selsim")
-CASES = os.path.join(ROOT, "xtest", "cases")
 
 
 def expect_of(name):
-    with open(os.path.join(CASES, name + ".c"), errors="replace") as f:
+    with open(caselist.path(name), errors="replace") as f:
         for line in f:
             m = re.search(r"@expect\s+(0x[0-9a-fA-F]+|\d+)", line)
             if m:
@@ -67,8 +67,7 @@ def main():
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
     build = sys.argv[1]
-    names = sorted(f[:-2] for f in os.listdir(CASES)
-                   if f.startswith("cctest_") and f.endswith(".c"))
+    names = [p.stem for p in caselist.paths()]
     if len(sys.argv) > 2:
         names = [n for n in names if re.search(sys.argv[2], n)]
     with Pool(int(os.environ.get("J", "3"))) as pool:

@@ -10,6 +10,7 @@
 
     /* @expect 0x... */
 
+where `/* @rejects */` or `/* @compile_only */` may stand for @expect.
 Generators write their cases through write(path, text).
 """
 import pathlib
@@ -20,6 +21,8 @@ USAGE = """usage: case_header.py --check FILE...   list the files without it, ex
        case_header.py --fix FILE...     give them it, keeping a description and
                                         any further copyright lines already there"""
 SPDX = "// SPDX-License-Identifier: GPL-3.0"
+# The first tag says how the case is judged (run.py).
+LANES = ("/* @expect", "/* @rejects", "/* @compile_only")
 COPYRIGHT = "// Copyright (c) 2026 Jakob Kastelic"
 
 
@@ -60,7 +63,7 @@ def ok(path, text):
     k = 3
     while k < len(lines) and lines[k].startswith(("// Copyright", "// Adapted")):
         k += 1
-    return k + 1 < len(lines) and lines[k] == "" and lines[k + 1].startswith("/* @expect")
+    return k + 1 < len(lines) and lines[k] == "" and lines[k + 1].startswith(LANES)
 
 
 def fix(path, text):

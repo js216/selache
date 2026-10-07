@@ -59,42 +59,26 @@ case "$WHAT" in
       ;;
 esac
 
-# `cases` is what `make sel` builds and `draft_cases` what `make
-# drafts-sel` builds; anything else has no rule, so say so rather than
-# quietly building the wrong directory.
-case "$SRC" in
-   cases|./cases)             TARGET=sel;        OUT=build/sel ;;
-   draft_cases|./draft_cases) TARGET=drafts-sel; OUT=build/drafts/sel ;;
-   *) echo "optcheck: only cases/ and draft_cases/ have build rules" >&2
-      exit 2 ;;
-esac
-
 [ -d "$SRC" ] || { echo "optcheck: no such directory: $SRC" >&2; exit 2; }
-n=$(ls "$SRC"/*.c 2>/dev/null | wc -l)
+mapfile -t CASES < <(find "$SRC" -name 'cctest_*.c' | LC_ALL=C sort)
+n=${#CASES[@]}
 [ "$n" -gt 0 ] || { echo "optcheck: no cases in $SRC" >&2; exit 2; }
 echo "optcheck: $n cases in $SRC, withholding $WHAT"
 
-# `-k` because a case can fail to build in one lane and not the other:
-# withholding the AST optimizer leaves the larger csmith functions past
-# the 32768 virtual registers this target can encode, and without -k the
-# first of those stops make and every case after it alphabetically is
-# missing.  Those are counted apart below, not read as a disagreement.
+# A case can fail to build in one lane and not the other: withholding the
+# AST optimizer leaves the larger csmith functions past the 32768 virtual
+# registers this target can encode.  Those are counted apart below, not
+# read as a disagreement.
 build() {
-   rm -rf "$OUT"
+   rm -f build/sel/cctest_*.0x*.ldr
    env ${2:+SELCC_SKIP_PASSES="$2"} ${3:+SELCC_SKIP_IR_PASSES="$3"} \
-       ${4:+SELCC_SKIP_PEEPHOLE="$4"} \
-      make -k "$TARGET" SEL_PROC=ADSP-21565 BAUD_DIV=928 -j8 >/dev/null 2>&1
+       ${4:+SELCC_SKIP_PEEPHOLE="$4"} ./run.py build "${CASES[@]}" >/dev/null 2>&1
    mkdir -p "$1"
-   cp "$OUT"/*.0x*.ldr "$1"/ 2>/dev/null
+   cp build/sel/cctest_*.0x*.ldr "$1"/ 2>/dev/null
 }
 
 build "$W/with" "" "" ""
 build "$W/without" "$skip_ast" "$skip_ir" "$skip_peep"
-
-for lane in with without; do
-   BOARD_BIN=${BOARD_BIN:-/tmp} bash sweep.sh "$W/$lane" 120 "$W/$lane.log" \
-      >/dev/null 2>&1
-done
 
 same=0; ident=0; differ=0; unbuilt=0
 for f in "$W"/with/*.ldr; do
@@ -109,8 +93,8 @@ for f in "$W"/with/*.ldr; do
       ident=$((ident + 1))
       continue
    fi
-   a=$(grep -E " $case " "$W/with.log.raw"    2>/dev/null | head -1 | grep -oE "got=0x[0-9a-f]+")
-   b=$(grep -E " $case " "$W/without.log.raw" 2>/dev/null | head -1 | grep -oE "got=0x[0-9a-f]+")
+   a=$(python3 board.py "$f" | grep -oE "got=0x[0-9a-f]+")
+   b=$(python3 board.py "$W/without/$(basename "$f")" | grep -oE "got=0x[0-9a-f]+")
    if [ "$a" = "$b" ]; then
       same=$((same + 1))
    else

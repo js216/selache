@@ -28,9 +28,12 @@ Utilities:
 
 Tests (xtest/):
 
-- **sweep.sh**: run the case corpus on a board, answers and
-  `@exp_ticks` cycle budgets
-- **fuzz_host.sh**, **fuzz_board.sh**: csmith fuzzing, host and board halves
+- **run.py**: run the case corpus (or csmith fuzzing) on the board:
+  host compilers, selsim and the board must agree, within the cases'
+  `@exp_ticks` and `@sim_err` budgets; builds run in parallel ahead of
+  the board
+- **board.py**, **fuzz_board.sh**: the board's shared job queue, client
+  and server
 - **budgets.py**: record and check the corpus's cycle budgets
 
 ### Getting Started

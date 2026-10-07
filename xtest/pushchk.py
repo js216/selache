@@ -12,7 +12,7 @@ because a value the allocator left in a callee-saved register really does
 survive a fall-through label.  Nothing earlier at all is unambiguous.
 Parameter registers count as written on entry.
 
-This is a whole-corpus check that needs no board: `make sel` leaves a .s
+This is a whole-corpus check that needs no board: `run.py build` leaves a .s
 beside every case, so
 
     python3 pushchk.py build/sel/*.s

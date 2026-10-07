@@ -1,24 +1,25 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
-# fuzz_board.sh -- board half of the csmith fuzz harness: run what arrives
+# fuzz_board.sh -- the board's job queue: run each boot stream that arrives
 # Copyright (c) 2026 Jakob Kastelic
 #
 # usage: fuzz_board.sh [spool]            (default spool /tmp/fuzz)
 #
-# Runs forever, serving whichever host-side driver is pointed at it --
-# fuzz_host.sh for endless generated cases, sweep.sh for the fixed corpus.
-# Both speak the same protocol, so only this one program runs on the board.
+# Runs forever, the one queue every host-side client shares: board.py for
+# the runner, the agents and anyone else.  Clients name their jobs uniquely,
+# so any number of them can queue at once and each collects only its own.
 #
-# The host drops a boot stream named
-# cctest_<name>.0x<expect>.ldr into <spool>/in and this boots it, reads the
+# A client drops a boot stream named
+# <name>.0x<expect>.ldr into <spool>/in and this boots it, reads the
 # harness's "got <hex> ticks <hex>" line back, compares against the expect
 # that travelled in the filename, and writes <spool>/out/<name>.res for the
 # host to collect.  A case that does not pass leaves its .ldr in
 # <spool>/failed and a .res saying why, and the run carries on: whether a
 # wrong answer ends the run is the driver's decision, not this program's.
 #
-# ~SYS_FAULT stops it at once either way: a faulted DSP poisons every case
-# after it, so continuing would only produce meaningless failures.
+# ~SYS_FAULT fails the case the moment it is asserted (dsp_load watches it
+# while it waits for the answer) and again if it is asserted after the
+# answer; the next case's boot resets the DSP, so the queue carries on.
 #
 # Set BOARD_BIN if dsp_load is not in /tmp (a board booted from the read-only
 # rootfs has no /mnt/bin; the firmware README deploys to /tmp).
@@ -53,10 +54,9 @@ cmd=${DSP_CMD:-spirun}
 ticks_per_ms=106875
 
 # The board serialises on GPIO claims -- two loads at once have made a
-# passing case report a wrong answer -- so every DSP touch goes through the
-# same lock sweep.sh takes.  Per case, not for the whole run: this program
-# never exits on its own, and holding the lock for the run would shut every
-# sweep out forever.
+# passing case report a wrong answer -- so every DSP touch goes through this
+# lock, which anything else loading the DSP takes too.  Per case, not for
+# the whole run: this program never exits on its own.
 BOARD_LOCK=${BOARD_LOCK:-/tmp/sel-board.lock}
 locked() { flock "$BOARD_LOCK" "$@"; }
 
@@ -65,9 +65,11 @@ if [ ! -x "$loader" ]; then
    exit 2
 fi
 
+# Read without touching the DSP: `dsp_load status` resets it to look, which
+# clears the fault it is looking for.
 fault_clear()
 {
-   locked "$loader" status 2>&1 | grep -q 'no fault is asserted'
+   locked "$loader" fault > /dev/null 2>&1
 }
 
 now_cs()
@@ -86,12 +88,16 @@ else
    verdict_colour="sed -e s/PASS/${grn}PASS${off}/ -e s/REJECT/${dim}REJECT${off}/ -e s/MISMATCH/${red}MISMATCH${off}/ -e s/NORESULT/${red}NORESULT${off}/ -e s/FAULT/${red}FAULT${off}/"
 fi
 
-# One line per case, capped at 80 columns.  `cut` rather than a fixed format
-# so a long case name truncates instead of pushing the verdict off the end,
-# and it runs before the colour: an escape sequence is characters to `cut`.
+# One line per job, the time and then the verdict first so a long job name
+# cannot push it out of sight; on a terminal capped at 80 columns, before the colour, since an
+# escape sequence is characters to `cut`.
 say()
 {
-   printf '%s\n' "$*" | cut -c1-80 | $verdict_colour
+   if [ -t 1 ]; then
+      printf '%s %s\n' "$(date -u '+%FT%TZ')" "$*" | cut -c1-80 | $verdict_colour
+   else
+      printf '%s %s\n' "$(date -u '+%FT%TZ')" "$*"
+   fi
 }
 
 n=${FUZZ_START_N:-0}
@@ -120,12 +126,6 @@ run_case()
 
    n=$((n + 1))
 
-   if ! fault_clear; then
-      verdict=FAULT; why="~SYS_FAULT asserted before the case"
-      cyc=0; us=0; ms=0; got=
-      return 1
-   fi
-
    t0=$(now_cs)
    : > "$LOADER_LOG"
    out=$(locked "$loader" -b "$baud" "$cmd" "$f" "$wait_ms" 2>> "$LOADER_LOG")
@@ -136,14 +136,16 @@ run_case()
       "$wait_ms" "$try1_ms" "$out" >> "$LOADER_LOG"
 
    got=$(echo "$out" | awk '/^got /{print $2; exit}')
+   faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
    # No answer yet: give it the long wait once.  If it answers now it was
    # slow, not hung -- but it outran the tick counter, so the cycle figure
-   # it prints has wrapped and is not reported.
+   # it prints has wrapped and is not reported.  A fault is no slow case.
    slow=
-   if [ -z "$got" ]; then
+   if [ -z "$got" ] && [ -z "$faulted" ]; then
       out=$(locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" 2>> "$LOADER_LOG")
       printf '== try 2, %s ms budget ==\n%s\n' "$slow_wait_ms" "$out" >> "$LOADER_LOG"
       got=$(echo "$out" | awk '/^got /{print $2; exit}')
+      faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
       [ -n "$got" ] && slow=1
       t1=$(now_cs)
       ms=$(((t1 - t0) * 10))
@@ -159,8 +161,10 @@ run_case()
    fi
 
    why=
-   if ! fault_clear; then
-      verdict=FAULT; why="~SYS_FAULT asserted after the case"
+   if [ -n "$faulted" ]; then
+      verdict=FAULT; why=$faulted
+   elif ! fault_clear; then
+      verdict=FAULT; why="~SYS_FAULT asserted after the answer"
    elif [ -z "$got" ]; then
       verdict=NORESULT; why="no 'got' line in ${ms} ms over two tries"
    elif [ $((0x$got)) -eq $((exp)) ]; then
@@ -170,7 +174,9 @@ run_case()
       verdict=MISMATCH; why="expect $exp got 0x$got"
    fi
 
-   say "#$n $name ${ms}ms ${us}us ${cyc}cyc got=0x${got:-?} $verdict $why"
+   if [ -n "$got" ]; then gotf=$(printf '%08x' "$((0x$got))"); else gotf=????????; fi
+   say "$(printf '%-8s %6sms %9sus %10scyc got=0x%s %s %s' \
+      "$verdict" "$ms" "$us" "$cyc" "$gotf" "$name" "$why")"
 
    # A first try that gave up before its budget is the same fault a NORESULT
    # is, caught on a case that answered second time round.  Nothing else
@@ -187,7 +193,7 @@ trap 'summary; exit 0' INT TERM
 trap 'summary' USR1
 
 # Names the fields of every case line below, in order.
-HEADER="# idx case wall_ms dsp_us cycles got verdict [why]"
+HEADER="# time verdict wall_ms dsp_us cycles got job [why]"
 
 mkdir -p "$SPOOL/in" "$SPOOL/out" "$SPOOL/failed" || exit 2
 LOADER_LOG=$SPOOL/.loader
@@ -205,11 +211,11 @@ if command -v flock > /dev/null 2>&1; then
    fi
 fi
 echo "fuzz_board: spool $SPOOL, loader $loader, $cmd, waiting for cases"
-say "$HEADER"
+printf '%s\n' "$HEADER"
 
 while :; do
-   # Oldest first, so the host's order is preserved.
-   f=$(ls -1 "$SPOOL"/in/*.0x*.ldr 2>/dev/null | head -1)
+   # Oldest first: every client is served in the order its jobs arrived.
+   f=$(ls -1tr "$SPOOL"/in/*.0x*.ldr 2>/dev/null | head -1)
    if [ -z "$f" ]; then
       sleep 0.2
       continue
@@ -218,6 +224,9 @@ while :; do
    run_case "$f"
    ok=$?
    res=$SPOOL/out/$name.res
+   # What the DSP sent, for a client that checks what a program prints;
+   # there before the result, which is what the client waits for.
+   printf '%s\n' "$out" > "$SPOOL/out/$name.txt"
    # Written under a temporary name and moved into place: the driver polls
    # for $res with `test -f`, which is true the moment the shell creates it,
    # and an empty answer reads as a board that never replied.
@@ -229,16 +238,11 @@ while :; do
       rm -f "$f"
    else
       # Report it and carry on.  Whether a wrong answer ends the run is the
-      # driver's call, not this program's: fuzz_host.sh stops at the first
-      # one, a corpus sweep wants the totals.  A fault is different -- it
-      # poisons every case after it, so nothing else here is worth running.
+      # client's call, not this program's: `run.py fuzz` stops at the first
+      # one, `run.py corpus` wants the totals.
       fail=$((fail + 1))
       mv "$f" "$SPOOL/failed/" 2>/dev/null
       cp "$LOADER_LOG" "$SPOOL/failed/$name.loader" 2>/dev/null
-      if [ "$verdict" = FAULT ]; then
-         echo "fuzz_board: stopping on the fault; $pass passed before it"
-         exit 2
-      fi
    fi
 done
 

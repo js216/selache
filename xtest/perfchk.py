@@ -29,10 +29,10 @@ import resource
 import subprocess
 import sys
 from multiprocessing import Pool
+import caselist
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 XTEST = os.path.join(ROOT, "xtest")
-CASES = os.path.join(XTEST, "cases")
 TOOLS = os.environ.get("TOOLS", os.path.join(ROOT, "target", "release"))
 PROC = os.environ.get("SEL_PROC", "ADSP-21565")
 BAUD_DIV = os.environ.get("BAUD_DIV", "928")
@@ -46,10 +46,9 @@ def tag(text, name):
 
 def cases(pattern):
     out = []
-    for f in sorted(os.listdir(CASES)):
-        if not (f.startswith("cctest_") and f.endswith(".c")):
-            continue
-        with open(os.path.join(CASES, f), errors="replace") as fh:
+    for p in caselist.paths():
+        f = p.name
+        with open(p, errors="replace") as fh:
             text = fh.read()
         budget = tag(text, "max_ticks")
         if budget is None or (pattern and not re.search(pattern, f)):
@@ -80,7 +79,7 @@ def build_and_run(args):
         ([os.path.join(TOOLS, "selcc"), "-proc", PROC, "-char-size-8",
           f"-DBOARD_BAUD_DIV={BAUD_DIV}U", "-I" + XTEST,
           "-I" + os.path.join(ROOT, "libsel", "include"),
-          "-S", "-o", stem + ".s", os.path.join(CASES, name + ".c")], cap),
+          "-S", "-o", stem + ".s", str(caselist.path(name))], cap),
         ([os.path.join(TOOLS, "selas"), "-proc", PROC, "-o", stem + ".doj", stem + ".s"], None),
         ([os.path.join(TOOLS, "seld"), "-proc", PROC, "-T",
           os.path.join(ROOT, "libsel", "link.ldf"), "-o", stem + ".dxe", stem + ".doj",

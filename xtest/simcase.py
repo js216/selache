@@ -35,48 +35,57 @@ def budget_of(src):
     return int(m.group(1)) if m else None
 
 
+def simulate(dxe):
+    """selsim's (got, cycles) for the case, or None and the SIMFAIL fields;
+    and what it sent on UART0."""
+    try:
+        p = subprocess.run([str(SIM), "-max", "4000000000", str(dxe)], capture_output=True, text=True, timeout=900)
+        out = p.stdout + p.stderr
+    except subprocess.TimeoutExpired:
+        return None, "sim=TIMEOUT", ""
+    m = re.search(r"got ([0-9a-fA-F]+) ticks ([0-9a-fA-F]+)", out)
+    if not m:
+        why = (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}").splitlines()[-1][:160]
+        return None, f'sim=NOANSWER why="{why}"', p.stdout
+    return (int(m.group(1), 16), int(m.group(2), 16)), None, p.stdout
+
+
+def judge(sim, expect, ticks=None, src=None):
+    """The fields and verdict for a simulate() result: beside the board's
+    ticks if given, held to the case source's @sim_err if given."""
+    if sim[0] is None:
+        return sim[1], "SIMFAIL"
+    got, cyc = sim[0]
+    fields = f"sim_got=0x{got:x} sim_cyc={cyc}"
+    if got != expect:
+        return fields, "SIMFAIL"
+    if ticks is None:
+        return fields, "SIMOK"
+    board = ticks * CCLK_PER_SCLK
+    diff = cyc - board
+    err = (cyc / board - 1) * 100 if board else 0.0
+    fields += f" board_cyc={board} sim_diff={diff:+d} sim_err={err:+.2f}%"
+    if src is None:
+        return fields, "SIMOK"
+    b = budget_of(src)
+    if b is None:
+        return fields, "NOSIMBUDGET"
+    if abs(diff) > b:
+        return f"{fields} budget={b}", "SIMERR"
+    return fields, "SIMOK"
+
+
 def main():
     if len(sys.argv) not in (3, 4, 5):
         print(__doc__, file=sys.stderr)
         return 2
     dxe, expect = sys.argv[1], int(sys.argv[2], 0)
     ticks = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
-    case = Path(sys.argv[4]) if len(sys.argv) > 4 else None
-    try:
-        p = subprocess.run([str(SIM), "-max", "4000000000", dxe], capture_output=True, text=True, timeout=900)
-        out = p.stdout + p.stderr
-    except subprocess.TimeoutExpired:
-        print("sim=TIMEOUT SIMFAIL")
-        return 1
-    m = re.search(r"got ([0-9a-fA-F]+) ticks ([0-9a-fA-F]+)", out)
-    if not m:
-        why = (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}").splitlines()[-1][:160]
-        print(f"sim=NOANSWER why=\"{why}\" SIMFAIL")
-        return 1
-    got, cyc = int(m.group(1), 16), int(m.group(2), 16)
-    fields = f"sim_got=0x{got:x} sim_cyc={cyc}"
-    if got != expect:
-        print(f"{fields} SIMFAIL")
-        return 1
-    if ticks is None:
-        print(f"{fields} SIMOK")
-        return 0
-    board = ticks * CCLK_PER_SCLK
-    diff = cyc - board
-    err = (cyc / board - 1) * 100 if board else 0.0
-    fields += f" board_cyc={board} sim_diff={diff:+d} sim_err={err:+.2f}%"
-    if case is None:
-        print(f"{fields} SIMOK")
-        return 0
-    b = budget_of(case.read_text())
-    if b is None:
-        print(f"{fields} NOSIMBUDGET")
-        return 1
-    if abs(diff) > b:
-        print(f"{fields} budget={b} SIMERR")
-        return 1
-    print(f"{fields} SIMOK")
-    return 0
+    src = Path(sys.argv[4]).read_text() if len(sys.argv) > 4 else None
+    fields, verdict = judge(simulate(dxe), expect, ticks, src)
+    print(f"{fields} {verdict}")
+    # An answer checked with no board ticks to judge the error by passes.
+    return 0 if verdict == "SIMOK" else 1
 
 
 if __name__ == "__main__":

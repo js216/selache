@@ -31,6 +31,7 @@ import sys
 import tempfile
 from pathlib import Path
 import case_header
+import caselist
 
 HERE = Path(__file__).resolve().parent
 initialised: set = set()   # names declared with an initialiser
@@ -266,7 +267,7 @@ def main():
     ap.add_argument("cases", nargs="*", help="seed cases (default: cases/*.c)")
     ap.add_argument("--from", dest="parent",
                     help="derive variants of this one case and print their "
-                         "names (the mode fuzz_host.sh drives)")
+                         "names")
     ap.add_argument("--verify", nargs=2, metavar=("CASE", "EXPECT"),
                     help="re-check one variant on the host; exit 0 if the "
                          "host still answers EXPECT")
@@ -292,9 +293,8 @@ def main():
     # Default to the generated corpus: a hand-written case is small and
     # mostly executes, so it has almost nothing dead to cut.  Yield from the
     # csmith cases is several times higher.
-    pool = [Path(p) for p in args.cases] or sorted(
-        (HERE / "cases").glob("cctest_csmith_*.c")) or sorted(
-        (HERE / "cases").glob("*.c"))
+    pool = [Path(p) for p in args.cases] or [
+        p for p in caselist.paths() if p.stem.startswith("cctest_csmith_")] or caselist.paths()
     if not pool:
         sys.exit("emi_fuzz: no seed cases")
     outdir = Path(args.o)

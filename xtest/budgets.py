@@ -21,15 +21,16 @@ gets more accurate, never less.
 check: each case the sweep ran against its budget; exits non-zero if any
 is over or has none.
 
-missing: the cases in cases/ with no @exp_ticks.
+missing: the cases with no @exp_ticks.
 """
 import math
 import pathlib
 import re
 import sys
 
+import caselist
+
 HERE = pathlib.Path(__file__).resolve().parent
-CASES = HERE / "cases"
 TICKS = re.compile(r"@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
 EXPECT = re.compile(r"(/\*\s*@expect\s+(?:0x[0-9a-fA-F]+|\d+)\s*\*/)")
 LINE = re.compile(r"#\d+ (\S+) status=(\w+) got=(\S+) exp=(\S+)(?: cyc=(\d+))?")
@@ -83,8 +84,8 @@ def runs(raw):
 def record(raw):
     added = lowered = over = 0
     for name, (got, exp, cyc) in sorted(runs(raw).items()):
-        path = CASES / f"{name}.c"
-        if not path.exists() or got != exp:
+        path = caselist.path(name)
+        if path is None or got != exp:
             continue
         src = path.read_text()
         b = budget_of(src)
@@ -114,8 +115,8 @@ def record_sim(raw):
     added = lowered = over = 0
     ran = runs(raw)
     for name, (got, diff) in sorted(sim_runs(raw).items()):
-        path = CASES / f"{name}.c"
-        if not path.exists() or name not in ran or ran[name][0] != ran[name][1] or got != ran[name][1]:
+        path = caselist.path(name)
+        if path is None or name not in ran or ran[name][0] != ran[name][1] or got != ran[name][1]:
             continue
         src = path.read_text()
         b, new = sim_budget_of(src), sim_budget_for(diff)
@@ -147,8 +148,8 @@ def check(raw):
     bad = 0
     ran = runs(raw)
     for name, (got, exp, cyc) in sorted(ran.items()):
-        path = CASES / f"{name}.c"
-        if not path.exists():
+        path = caselist.path(name)
+        if path is None:
             continue
         b = budget_of(path.read_text())
         if b is None:
@@ -158,8 +159,8 @@ def check(raw):
             print(f"SLOW {name}: {cyc} ticks > budget {b} ({cyc / b:.2f}x)")
             bad += 1
     for name, (got, diff) in sorted(sim_runs(raw).items()):
-        path = CASES / f"{name}.c"
-        if not path.exists():
+        path = caselist.path(name)
+        if path is None:
             continue
         b = sim_budget_of(path.read_text())
         if b is None:
@@ -173,7 +174,7 @@ def check(raw):
 
 
 def missing():
-    names = [p.stem for p in sorted(CASES.glob("*.c"))
+    names = [p.stem for p in caselist.paths()
              if budget_of(p.read_text()) is None]
     for n in names:
         print(n)

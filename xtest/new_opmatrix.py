@@ -64,7 +64,7 @@ TYPES = [
     # The divisor is the first value, and a power of two keeps every
     # quotient exact.  With 2.5f the quotients were inexact and selcc and
     # cc21k agreed with each other against the host, which is the part's
-    # rounding and not a compiler difference -- see new_csmithfloat.py.
+    # rounding and not a compiler difference.
     ("float", "fl", True, ["2.0f", "-1.25f"]),
 ]
 
@@ -164,8 +164,8 @@ def binop_cells(op, name, float_ok, nonzero_rhs, is_shift):
                         # the result is a float it also has to be exact:
                         # an inexact quotient puts selcc and cc21k
                         # together against the host, which is the part's
-                        # division rounding and not a compiler difference
-                        # (see new_csmithfloat.py).  Dividing each type's
+                        # division rounding and not a compiler difference.
+                        # Dividing each type's
                         # small value by four is exact for every pair
                         # here.
                         if ri != 0 or li != 0:

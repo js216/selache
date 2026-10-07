@@ -21,9 +21,9 @@
 #
 # Build the images first:
 #
-#     make sel SEL_PROC=ADSP-21565 BAUD_DIV=928 -j8
+#     ./run.py build
 #
-# The board is configured as for sweep.sh: fpga_load load and lmx_load
+# The board is configured as for run.py: fpga_load load and lmx_load
 # init since the last cold boot.
 set -u
 
@@ -61,7 +61,7 @@ done
 echo "loaderchk: $built vendor images built from $SRC, $failed_build refused"
 [ "$built" -gt 0 ] || exit 1
 
-BOARD_BIN=${BOARD_BIN:-/tmp} bash sweep.sh "$W" 60 "$W/sweep.log" >/dev/null 2>&1
-tail -1 "$W/sweep.log"
-grep FAIL "$W/sweep.log" | head -10
-! grep -q FAIL "$W/sweep.log"
+python3 board.py "$W"/*.ldr > "$W/board.log"
+echo "loaderchk: $(grep -c 'status=PASS' "$W/board.log") of $built passed"
+grep -v 'status=PASS' "$W/board.log" | head -10
+! grep -qv 'status=PASS' "$W/board.log"

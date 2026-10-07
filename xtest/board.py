@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0
+# board.py --- run boot streams on the board, sharing it with other clients
+# Copyright (c) 2026 Jakob Kastelic
+"""usage: board.py LDR...
+
+Runs each NAME.0xEXPECT.ldr on the board and prints `NAME status=... got=...
+exp=... cyc=... us=... ms=...` per stream, in order; exit status 1 when any
+did not PASS.  Any number of clients may run at once: each queues at most
+two jobs in fuzz_board.sh's spool under names of its own and collects only
+its own results, so the board is shared first come, first served.  Needs
+fuzz_board.sh running on the board.  $BOARD (default 192.168.0.104),
+$SPOOL (default /tmp/fuzz) and $BOARD_PW (default root) select the board.
+"""
+import collections
+import os
+import re
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+BOARD = os.environ.get("BOARD", "192.168.0.104")
+SPOOL = os.environ.get("SPOOL", "/tmp/fuzz")
+DEPTH = 2
+# Outlasts fuzz_board.sh's own two tries (39 s, then 240 s) at 0.1 s a poll.
+POLLS = 3000
+# Separates a job's result line from what the DSP sent.
+MARK = "--- sel-board-output ---"
+
+
+class Board:
+    def __init__(self, host=BOARD, spool=SPOOL):
+        self.host, self.spool = host, spool
+        self.id = re.sub(r"[^A-Za-z0-9-]", "-", f"{socket.gethostname()}-{os.getpid()}")
+        self.seq = 0
+        self.text = ""
+        self.ctl = f"/tmp/.sel-board-{os.getpid()}"
+        self.env = dict(os.environ, SSHPASS=os.environ.get("BOARD_PW", "root"))
+
+    def ssh(self, cmd, stdin=None):
+        opts = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", "ControlMaster=auto",
+                "-o", f"ControlPath={self.ctl}", "-o", "ControlPersist=120"]
+        p = subprocess.run(["sshpass", "-e", "ssh", *opts, f"root@{self.host}", cmd],
+                           stdin=stdin, capture_output=True, text=True, env=self.env)
+        return p.stdout.strip()
+
+    def serving(self):
+        return self.ssh(f"test -d {self.spool}/in && echo yes") == "yes"
+
+    def ship(self, ldr):
+        """Queue one boot stream; returns the job name its result comes back under."""
+        self.seq += 1
+        job = f"{self.id}-{self.seq}.{Path(ldr).name}"
+        with open(ldr, "rb") as f:
+            self.ssh(f"cat > {self.spool}/in/.{job} && mv {self.spool}/in/.{job} {self.spool}/in/{job}", f)
+        return re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", job)
+
+    def wait(self, job):
+        """The job's result line, or '' if the board never answered; what the
+        DSP sent meanwhile is left in self.text."""
+        out = f"{self.spool}/out/{job}"
+        cmd = (f"n=0; while [ ! -f {out}.res ] && [ $n -lt {POLLS} ]; do sleep 0.1; n=$((n+1)); done; "
+               f"cat {out}.res 2>/dev/null; echo {MARK}; cat {out}.txt 2>/dev/null; rm -f {out}.res {out}.txt")
+        reply = self.ssh(cmd)
+        if not reply.split(MARK)[0].strip():
+            # A dropped shared connection reads as silence; a fresh one finds
+            # the result if the board wrote it.
+            self.close_connection()
+            reply = self.ssh(cmd)
+        res, _, self.text = reply.partition(MARK + "\n")
+        return res.split(MARK)[0].strip()
+
+    def close_connection(self):
+        subprocess.run(["ssh", "-o", f"ControlPath={self.ctl}", "-O", "exit", f"root@{self.host}"],
+                       capture_output=True)
+
+    def close(self):
+        """Withdraw whatever of this client's is still queued, and disconnect."""
+        self.ssh(f"rm -f {self.spool}/in/{self.id}-* {self.spool}/in/.{self.id}-* {self.spool}/out/{self.id}-*")
+        self.close_connection()
+
+    def run(self, ldrs):
+        """Yield (ldr, result line) for each boot stream, in order, keeping
+        DEPTH queued so the board never waits on the next ship."""
+        pending = collections.deque()
+        it = iter(ldrs)
+        more = True
+        while True:
+            while more and len(pending) < DEPTH:
+                ldr = next(it, None)
+                if ldr is None:
+                    more = False
+                else:
+                    pending.append((ldr, self.ship(ldr)))
+            if not pending:
+                return
+            ldr, job = pending.popleft()
+            yield ldr, self.wait(job)
+
+
+def main(argv):
+    if not argv or argv[0].startswith("-"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    board = Board()
+    if not board.serving():
+        print(f"board.py: no spool at {board.host}:{board.spool} -- start fuzz_board.sh there", file=sys.stderr)
+        return 2
+    bad = 0
+    try:
+        for ldr, res in board.run(argv):
+            name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", Path(ldr).name)
+            print(f"{name} {res or 'status=NOANSWER'}", flush=True)
+            bad += "status=PASS" not in res
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        board.close()
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
