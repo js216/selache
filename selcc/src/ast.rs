@@ -44,6 +44,8 @@ pub enum SizeofArg {
 pub enum Expr {
     IntLit(i64, IntSuffix),
     FloatLit(f64),
+    /// A `double` constant, its binary64 value.
+    DoubleLit(f64),
     /// Imaginary float literal (GCC extension): `1.0fi` parses as
     /// `ImagLit(1.0)`. The implied real part is zero; the type is
     /// `_Complex float`.

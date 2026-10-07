@@ -112,7 +112,6 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             declared_functions: &unit.declared_functions,
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
-            variadic_named_counts: &unit.variadic_named_counts,
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
@@ -132,6 +131,9 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
 pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> {
     emit_module_sections(unit, _char_size, &std::collections::HashMap::new())
 }
+
+/// libsel's symbol for printf's floating conversions.
+const PRINTF_FP_SYMBOL: &str = "__sel_printf_fp";
 
 struct CompiledFunction {
     name: String,
@@ -252,6 +254,24 @@ pub fn emit_module_sections(
         })
         .collect();
 
+    // How many argument slots each variadic callee takes in `ARG_REGS`
+    // (`target::variadic_reg_slots`), by the words of its named
+    // parameters; one each when this TU never saw their types.
+    let variadic_reg_slots: HashMap<String, usize> = unit
+        .variadic_named_counts
+        .iter()
+        .map(|(name, &named)| {
+            let words: Vec<usize> = match function_param_types.get(name) {
+                Some(params) if params.len() == named => params
+                    .iter()
+                    .map(|t| crate::types::size_words_ctx(t, &unit_tctx) as usize)
+                    .collect(),
+                _ => vec![1; named],
+            };
+            (name.clone(), target::variadic_reg_slots(&words))
+        })
+        .collect();
+
     // Compile each function, threading static locals produced by earlier
     // functions back in as visible globals for later ones.
     let mut all_static_locals: Vec<lower::StaticLocal> = Vec::new();
@@ -269,7 +289,7 @@ pub fn emit_module_sections(
 
     let unit_ctx = UnitCtx {
         variadic_callees: &unit.variadic_functions,
-        variadic_named_counts: &unit.variadic_named_counts,
+        variadic_reg_slots: &variadic_reg_slots,
         complex_arg_callees: &complex_arg_reg_slots,
     };
     // Every function lowered first, so that calls between them can be
@@ -279,7 +299,6 @@ pub fn emit_module_sections(
         declared_functions: &unit.declared_functions,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
-        variadic_named_counts: &unit.variadic_named_counts,
         struct_packs: &unit.struct_packs,
         asm_specs: &unit.asm_specs,
     };
@@ -381,6 +400,10 @@ pub fn emit_module_sections(
         named
     };
     let lowered: HashMap<String, lower::LowerResult> = lowered.into_iter().map(|f| (f.name, f.ir)).collect();
+    // libsel links printf's floating conversions only into a program
+    // that names this symbol; a floating argument to `...` is the sign
+    // that it prints one.
+    let floating_vararg = lowered.values().any(|r| r.floating_vararg);
     for func in &unit.functions {
         let Some(lowered_fn) = lowered.get(&func.name) else { continue };
         if func.is_static && !named.contains(&func.name) {
@@ -553,6 +576,10 @@ pub fn emit_module_sections(
                 }
             }
         }
+    }
+
+    if floating_vararg && !defined_syms.contains(PRINTF_FP_SYMBOL) {
+        externs.push(with_abi_suffix(PRINTF_FP_SYMBOL));
     }
 
     // Header: file-level extern declarations.
@@ -2864,6 +2891,11 @@ fn flatten_const_aggregate_bytes(
             // `#pragma pack` inside an array of such structs puts the
             // member off a boundary, which is what routes it to the byte
             // packer.
+            if matches!(stripped, Type::Double) {
+                if let Some(f) = eval_const_float(scalar) {
+                    return place_const_int_bytes(v, field, byte_off, 8, f.to_bits());
+                }
+            }
             if stripped.is_float() {
                 if let Some(f) = eval_const_float(scalar) {
                     if nbytes != 4 {
@@ -3546,6 +3578,15 @@ fn build_init_words(
         other => {
             let words = size_bytes.div_ceil(4).max(1);
             let mut v: Vec<InitWord> = vec![InitWord::Num(0); words as usize];
+            if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Double)) {
+                let f = eval_const_float(other).ok_or_else(|| Error::Compile {
+                    msg: format!("non-constant initializer for a double: {other:?}"),
+                })?;
+                let bits = f.to_bits();
+                v[0] = InitWord::Num(bits as u32);
+                v[1] = InitWord::Num((bits >> 32) as u32);
+                return Ok(v);
+            }
             // For 64-bit (or wider) integer literals — `static uint64_t
             // g = 0x1021F5EB7F464F61LL;` — `eval_init_word` truncates
             // to 32 bits and only fills the low word, leaving the high
@@ -3582,7 +3623,8 @@ fn build_init_words(
                     }
                 };
                 if let Some(f) = floating {
-                    let n = f.trunc() as i64;
+                    // From 2^63 up only an unsigned type holds the value.
+                    let n = if f >= 9223372036854775808.0 { f as u64 as i64 } else { f.trunc() as i64 };
                     v[0] = InitWord::Num(n as u32);
                     v[1] = InitWord::Num((n >> 32) as u32);
                     return Ok(v);
@@ -3612,7 +3654,7 @@ fn convert_init_word_to(
         raw = (raw as i32 as f32).to_bits();
     } else if ty.is_integer() && is_floating_const_expr(expr) {
         match eval_const_float(expr) {
-            Some(v) => raw = v.trunc() as i32 as u32,
+            Some(v) => raw = v.trunc() as i64 as u32,
             None => return word,
         }
     }
@@ -4305,7 +4347,7 @@ fn eval_init_word(
         // `(float)3` as the integer 3.
         Expr::Cast(ty, inner) if ty.is_integer() && is_floating_const_expr(inner) => {
             match eval_const_float(inner) {
-                Some(v) => Ok(InitWord::Num(v.trunc() as i32 as u32)),
+                Some(v) => Ok(InitWord::Num(v.trunc() as i64 as u32)),
                 None => eval_init_word(inner, tctx, ictx),
             }
         }
@@ -4496,7 +4538,7 @@ fn eval_const_expr_i64(expr: &Expr) -> Option<i64> {
 /// result without an intervening cast to an integer type.
 fn is_floating_const_expr(expr: &Expr) -> bool {
     match expr {
-        Expr::FloatLit(_) => true,
+        Expr::FloatLit(_) | Expr::DoubleLit(_) => true,
         Expr::Unary {
             op: UnaryOp::Neg,
             operand,
@@ -4573,42 +4615,84 @@ fn eval_const_complex(expr: &Expr) -> Option<(f64, f64)> {
     }
 }
 
-fn eval_const_float(expr: &Expr) -> Option<f64> {
+/// The type a real constant is evaluated in (C99 6.3.1.8).
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum RealKind {
+    Int,
+    Float,
+    Double,
+}
+
+/// A constant expression's value, carried exactly in an `f64`, and the
+/// type it has: every `float` operation is rounded to `float` as it is
+/// done, a `double` one is done in binary64, and an integer one in the
+/// integers.
+fn eval_const_real(expr: &Expr) -> Option<(f64, RealKind)> {
     match expr {
-        Expr::FloatLit(f) => Some(*f),
-        Expr::IntLit(n, _) => Some(*n as f64),
-        Expr::CharLit(n) => Some(*n as f64),
+        Expr::FloatLit(f) => Some((f64::from(*f as f32), RealKind::Float)),
+        Expr::DoubleLit(f) => Some((*f, RealKind::Double)),
+        Expr::IntLit(n, _) => Some((*n as f64, RealKind::Int)),
+        Expr::CharLit(n) => Some((*n as f64, RealKind::Int)),
         Expr::Unary {
             op: UnaryOp::Neg,
             operand,
-        } => Some(-eval_const_float(operand)?),
-        Expr::Binary { op, lhs, rhs } => {
-            let l = eval_const_float(lhs)?;
-            let r = eval_const_float(rhs)?;
-            match op {
-                BinaryOp::Add => Some(l + r),
-                BinaryOp::Sub => Some(l - r),
-                BinaryOp::Mul => Some(l * r),
-                BinaryOp::Div if r != 0.0 => Some(l / r),
-                _ => None,
+        } => {
+            let (v, k) = eval_const_real(operand)?;
+            if k == RealKind::Int {
+                return Some((eval_const_expr_i64(expr)? as f64, k));
             }
+            Some((-v, k))
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let (l, lk) = eval_const_real(lhs)?;
+            let (r, rk) = eval_const_real(rhs)?;
+            let kind = if lk > rk { lk } else { rk };
+            if kind == RealKind::Int {
+                // Signed and unsigned division agree on operands that
+                // are not negative; others are left to the caller.
+                if let BinaryOp::Div | BinaryOp::Mod = op {
+                    let (a, b) = (eval_const_expr_i64(lhs)?, eval_const_expr_i64(rhs)?);
+                    if a < 0 || b <= 0 {
+                        return None;
+                    }
+                    let q = if *op == BinaryOp::Div { a / b } else { a % b };
+                    return Some((q as f64, kind));
+                }
+                return Some((eval_const_expr_i64(expr)? as f64, kind));
+            }
+            let v = match op {
+                BinaryOp::Add => l + r,
+                BinaryOp::Sub => l - r,
+                BinaryOp::Mul => l * r,
+                BinaryOp::Div if r != 0.0 => l / r,
+                _ => return None,
+            };
+            // A binary64 result rounded to `float` is the `float`
+            // operation's correctly rounded result for + - * /.
+            Some(match kind {
+                RealKind::Float => (f64::from(v as f32), kind),
+                _ => (v, kind),
+            })
         }
         Expr::Cast(ty, inner) => {
-            let v = eval_const_float(inner)?;
-            if ty.is_integer() {
-                Some(v.trunc())
-            } else if matches!(ty.unqualified(), crate::types::Type::Float) {
-                Some((v as f32) as f64)
-            } else {
-                Some(v)
+            let (v, _) = eval_const_real(inner)?;
+            match ty.unqualified() {
+                t if t.is_integer() => Some((v.trunc(), RealKind::Int)),
+                crate::types::Type::Float => Some((f64::from(v as f32), RealKind::Float)),
+                crate::types::Type::Double => Some((v, RealKind::Double)),
+                _ => Some((v, RealKind::Double)),
             }
         }
-        Expr::Comma(_, rhs) => eval_const_float(rhs),
+        Expr::Comma(_, rhs) => eval_const_real(rhs),
         Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => {
-            eval_const_float(value)
+            eval_const_real(value)
         }
         _ => None,
     }
+}
+
+fn eval_const_float(expr: &Expr) -> Option<f64> {
+    eval_const_real(expr).map(|(v, _)| v)
 }
 
 /// Evaluate a constant expression at compile time (for initializers).
@@ -4693,7 +4777,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         // the target type made `(int)1.5f` the bit pattern of 1.5f.
         Expr::Cast(ty, inner) if ty.is_integer() && is_floating_const_expr(inner) => {
             match eval_const_float(inner) {
-                Some(v) => Ok(v.trunc() as i32),
+                Some(v) => Ok(v.trunc() as i64 as i32),
                 None => eval_const_expr(inner, tctx),
             }
         }
@@ -4965,7 +5049,7 @@ struct FnEmitResult {
 /// time the compiler learns a new TU-level fact.
 struct UnitCtx<'a> {
     variadic_callees: &'a HashSet<String>,
-    variadic_named_counts: &'a HashMap<String, usize>,
+    variadic_reg_slots: &'a HashMap<String, usize>,
     complex_arg_callees: &'a HashMap<String, usize>,
 }
 
@@ -5206,6 +5290,9 @@ fn emit_function_with(
                 | crate::ir::IrOp::UDiv64(..)
                 | crate::ir::IrOp::Mod64(..)
                 | crate::ir::IrOp::UMod64(..)
+                | crate::ir::IrOp::DDiv(..)
+                | crate::ir::IrOp::LongLongToDouble(..)
+                | crate::ir::IrOp::DoubleToLongLong(..)
         )
     });
 
@@ -5222,7 +5309,7 @@ fn emit_function_with(
     // the block-local one would flush them to memory at every label.
     let graph = graph_allocator_for(&func.name);
     let ir = if run("promote_frame_slots") && graph {
-        ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects)
+        ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects, &lower_result.double_objects)
     } else {
         ir
     };
@@ -5371,7 +5458,7 @@ fn emit_function_with(
         &ir,
         &func.name,
         unit.variadic_callees,
-        unit.variadic_named_counts,
+        unit.variadic_reg_slots,
         unit.complex_arg_callees,
         &lower_result_asm_blocks,
     );

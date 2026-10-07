@@ -22,23 +22,31 @@ pub const SCRATCH_I: u8 = 4;
 ///
 /// A 4-argument function reads the 4th arg from the caller-pushed
 /// stack-arg area, not from R0.
+///
+/// A `long long` or a `double` (and `long double`, the same binary64)
+/// takes two consecutive slots, the low word of its bits first, and may
+/// straddle R12 and the stack; it is returned with the low word in R0 and
+/// the high word in R1.  In memory the low word is at the lower address,
+/// and the object needs only word alignment.  A `float` passed to `...`
+/// or to an unprototyped callee is promoted to `double`, two slots.
 pub const ARG_REGS: &[u8] = &[4, 8, 12];
 
 /// Number of `ARG_REGS` slots used to pass a variadic function's
-/// named arguments, given the total named-arg count. The SHARC+ ABI
-/// for variadic callees always pushes the *last* named arg onto the
-/// caller's stack so the callee has a stable anchor for the va_list,
-/// then fits as many of the *preceding* named args as it can into
-/// `ARG_REGS`. Variadic args after that always go on the stack.
-/// Concretely: `reg_named =
-/// min(named.saturating_sub(1), ARG_REGS.len())`. For named=1
-/// (e.g. printf) this yields zero register-passed args; for named>=4
-/// it caps at 3 (the full ARG_REGS). The reference SHARC+ toolchain emits
-/// exactly this layout and selcc must match it so the two toolchains
-/// can interoperate across calls into the reference-built libsel
-/// printf/snprintf family (and vice versa).
-pub fn variadic_reg_named(named: usize) -> usize {
-    named.saturating_sub(1).min(ARG_REGS.len())
+/// named arguments, given the argument words each named parameter takes.
+/// The SHARC+ ABI for variadic callees always pushes the *last* named arg
+/// onto the caller's stack so the callee has a stable anchor for the
+/// va_list, then fits as many of the *preceding* named args as it can
+/// into `ARG_REGS`. Variadic args after that always go on the stack.
+/// For one-word parameters that is `min(named - 1, ARG_REGS.len())`: none
+/// for printf, all three from four named on.  The reference SHARC+
+/// toolchain emits exactly that layout and selcc must match it so the two
+/// toolchains can interoperate across calls into the reference-built
+/// libsel printf/snprintf family (and vice versa).  A two-word `long long`
+/// or `double` counts two words, and may straddle the cut between
+/// registers and stack as it does for any callee.
+pub fn variadic_reg_slots(words: &[usize]) -> usize {
+    let ahead = words.len().saturating_sub(1);
+    words[..ahead].iter().sum::<usize>().min(ARG_REGS.len())
 }
 
 /// Data registers that do NOT need to be preserved across a
@@ -165,6 +173,18 @@ pub const fn ureg_i_pre(index: u8) -> Ureg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variadic_named_words_ahead_of_the_last_go_in_registers() {
+        assert_eq!(variadic_reg_slots(&[1]), 0);
+        assert_eq!(variadic_reg_slots(&[1, 1, 1]), 2);
+        assert_eq!(variadic_reg_slots(&[1, 1, 1, 1, 1]), 3);
+        assert_eq!(variadic_reg_slots(&[2]), 0);
+        assert_eq!(variadic_reg_slots(&[1, 2]), 1);
+        assert_eq!(variadic_reg_slots(&[2, 1]), 2);
+        assert_eq!(variadic_reg_slots(&[1, 1, 2, 1]), 3);
+        assert_eq!(variadic_reg_slots(&[]), 0);
+    }
 
     #[test]
     fn register_conventions() {

@@ -338,7 +338,12 @@ pub fn hoist_invariants(ops: &[IrOp]) -> Vec<IrOp> {
             if lp.top > 0
                 && matches!(
                     ops[lp.top - 1],
-                    IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..) | IrOp::Cmp64(..) | IrOp::UCmp64(..)
+                    IrOp::Cmp(..)
+                        | IrOp::UCmp(..)
+                        | IrOp::FCmp(..)
+                        | IrOp::DCmp(..)
+                        | IrOp::Cmp64(..)
+                        | IrOp::UCmp64(..)
                 )
             {
                 continue;
@@ -530,6 +535,9 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
             | IrOp::UDiv64(..)
             | IrOp::Mod64(..)
             | IrOp::UMod64(..)
+            | IrOp::DDiv(..)
+            | IrOp::LongLongToDouble(..)
+            | IrOp::DoubleToLongLong(..)
             | IrOp::Ret(..)
             | IrOp::RetStruct { .. }
             | IrOp::StackAlloc(..)
@@ -2893,6 +2901,7 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
             IrOp::Cmp(..)
                 | IrOp::UCmp(..)
                 | IrOp::FCmp(..)
+                | IrOp::DCmp(..)
                 | IrOp::Cmp64(..)
                 | IrOp::UCmp64(..)
                 | IrOp::CondMove(..)
@@ -3323,7 +3332,14 @@ fn affine(
 fn op_is_runtime_call(op: &IrOp) -> bool {
     matches!(
         op,
-        IrOp::Mul64(..) | IrOp::Div64(..) | IrOp::UDiv64(..) | IrOp::Mod64(..) | IrOp::UMod64(..)
+        IrOp::Mul64(..)
+            | IrOp::Div64(..)
+            | IrOp::UDiv64(..)
+            | IrOp::Mod64(..)
+            | IrOp::UMod64(..)
+            | IrOp::DDiv(..)
+            | IrOp::LongLongToDouble(..)
+            | IrOp::DoubleToLongLong(..)
     )
 }
 

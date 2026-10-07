@@ -13,6 +13,8 @@ pub struct Lexer<'a> {
     /// The file the text at `pos` came from, once a line marker has named
     /// one.
     file: Option<String>,
+    /// Where the number being read starts.
+    num_start: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -23,6 +25,7 @@ impl<'a> Lexer<'a> {
             line: 1,
             col: 1,
             file: None,
+            num_start: 0,
         }
     }
 
@@ -135,6 +138,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn read_number(&mut self) -> Token {
+        self.num_start = self.pos;
         let first = self.advance();
 
         // Hex: 0x...
@@ -170,14 +174,14 @@ impl<'a> Lexer<'a> {
                 }
                 // Hex float: 0x[hex].[hex]p[+-]exp or 0x[hex]p[+-]exp
                 if matches!(self.peek(), Some(b'.' | b'p' | b'P')) {
-                    return self.read_hex_float(val as f64);
+                    return self.read_hex_float();
                 }
                 let suffix = parse_int_suffix(self);
                 return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             // Check for float starting with "0."
             if self.peek() == Some(b'.') {
-                return self.read_float_fraction(0.0);
+                return self.read_float_fraction();
             }
             // Octal: 0...
             if matches!(self.peek(), Some(b'0'..=b'7')) {
@@ -204,17 +208,10 @@ impl<'a> Lexer<'a> {
 
         let mut val: i64 = (first - b'0') as i64;
         let mut mag: u128 = (first - b'0') as u128;
-        // The float paths below cannot read the integer accumulator: it
-        // wraps, and a floating constant is not bounded by the integer
-        // range.  `9223372036854775808.0f` is 2^63, which wraps an i64 to
-        // its most negative value, so the literal came out negative;
-        // `18446744073709551616.0f` is 2^64 and wrapped to zero.
-        let mut fval: f64 = (first - b'0') as f64;
         while let Some(ch) = self.peek() {
             if ch.is_ascii_digit() {
                 val = val.wrapping_mul(10).wrapping_add((ch - b'0') as i64);
                 mag = mag.saturating_mul(10).saturating_add((ch - b'0') as u128);
-                fval = fval * 10.0 + f64::from(ch - b'0');
                 self.advance();
             } else {
                 break;
@@ -223,23 +220,17 @@ impl<'a> Lexer<'a> {
 
         // Check for decimal point -> float literal
         if self.peek() == Some(b'.') {
-            return self.read_float_fraction(fval);
+            return self.read_float_fraction();
         }
 
         // Check for exponent without decimal point (e.g. 1e5)
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            return self.read_float_exponent(fval);
+            return self.read_float_exponent();
         }
 
         // Check for float suffix without decimal (e.g. 1f)
         if matches!(self.peek(), Some(b'f' | b'F')) {
-            self.advance();
-            // GCC imaginary suffix: `1fi` / `1Fi`
-            if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
-                self.advance();
-                return Token::ImagFloatLit(fval);
-            }
-            return Token::FloatLit(fval);
+            return self.finish_float(false);
         }
         // GCC imaginary suffix on integer: `1i`, `1j`
         if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
@@ -247,8 +238,7 @@ impl<'a> Lexer<'a> {
             // suffix if not followed by another ident char.
             let nxt = self.src.get(self.pos + 1).copied();
             if !matches!(nxt, Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
-                self.advance();
-                return Token::ImagFloatLit(fval);
+                return self.finish_float(false);
             }
         }
 
@@ -260,130 +250,64 @@ impl<'a> Lexer<'a> {
     /// `integer_part` is the value accumulated before the dot.
     /// Read a hex float literal: 0x[hex].[hex]p[+-]exp
     /// `integer_part` is the value of the hex digits before the dot/p.
-    fn read_hex_float(&mut self, integer_part: f64) -> Token {
-        let mut val = integer_part;
-        // Optional fractional part after '.'
+    fn read_hex_float(&mut self) -> Token {
         if self.peek() == Some(b'.') {
             self.advance();
-            let mut divisor: f64 = 16.0;
-            while let Some(ch) = self.peek() {
-                if let Some(d) = hex_digit(ch) {
-                    val += d as f64 / divisor;
-                    divisor *= 16.0;
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-        }
-        // Required binary exponent 'p' or 'P'
-        if matches!(self.peek(), Some(b'p' | b'P')) {
-            self.advance();
-            let neg = if self.peek() == Some(b'-') {
+            while self.peek().is_some_and(|ch| hex_digit(ch).is_some()) {
                 self.advance();
-                true
-            } else {
-                if self.peek() == Some(b'+') {
-                    self.advance();
-                }
-                false
-            };
-            let mut exp: i32 = 0;
-            while let Some(ch) = self.peek() {
-                if ch.is_ascii_digit() {
-                    exp = exp * 10 + (ch - b'0') as i32;
-                    self.advance();
-                } else {
-                    break;
-                }
             }
-            if neg {
-                exp = -exp;
-            }
-            val *= (2.0_f64).powi(exp);
         }
-        let single = matches!(self.peek(), Some(b'f' | b'F'));
-        if single || matches!(self.peek(), Some(b'l' | b'L')) {
-            self.advance();
+        if matches!(self.peek(), Some(b'p' | b'P')) {
+            self.skip_exponent();
         }
-        // GCC imaginary suffix `i` / `j` on hex float literals.
-        if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
-            self.advance();
-            return Token::ImagFloatLit(val);
-        }
-        if single {
-            Token::FloatLit(val)
-        } else {
-            Token::DoubleLit(val)
-        }
+        self.finish_float(true)
     }
 
-    fn read_float_fraction(&mut self, integer_part: f64) -> Token {
+    fn read_float_fraction(&mut self) -> Token {
         self.advance(); // consume '.'
-        let mut frac: f64 = 0.0;
-        let mut divisor: f64 = 10.0;
-        while let Some(ch) = self.peek() {
-            if ch.is_ascii_digit() {
-                frac += (ch - b'0') as f64 / divisor;
-                divisor *= 10.0;
-                self.advance();
-            } else {
-                break;
-            }
+        while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+            self.advance();
         }
-        let val = integer_part + frac;
-
-        // Check for exponent
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            return self.read_float_exponent(val);
+            return self.read_float_exponent();
         }
-
-        let single = matches!(self.peek(), Some(b'f' | b'F'));
-        if single || matches!(self.peek(), Some(b'l' | b'L')) {
-            self.advance();
-        }
-        // GCC imaginary suffix `i` / `j` (optionally after f/F/l/L).
-        if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
-            self.advance();
-            return Token::ImagFloatLit(val);
-        }
-        if single {
-            Token::FloatLit(val)
-        } else {
-            Token::DoubleLit(val)
-        }
+        self.finish_float(false)
     }
 
     /// Read the exponent part of a float literal (e.g. e+10, E-3).
-    fn read_float_exponent(&mut self, mantissa: f64) -> Token {
-        self.advance(); // consume 'e' or 'E'
-        let neg = if self.peek() == Some(b'-') {
+    fn read_float_exponent(&mut self) -> Token {
+        self.skip_exponent();
+        self.finish_float(false)
+    }
+
+    /// Step over `e`/`p`, an optional sign and the digits after it.
+    fn skip_exponent(&mut self) {
+        self.advance();
+        if matches!(self.peek(), Some(b'+' | b'-')) {
             self.advance();
-            true
-        } else {
-            if self.peek() == Some(b'+') {
-                self.advance();
-            }
-            false
-        };
-        let mut exp: i32 = 0;
-        while let Some(ch) = self.peek() {
-            if ch.is_ascii_digit() {
-                exp = exp * 10 + (ch - b'0') as i32;
-                self.advance();
-            } else {
-                break;
-            }
         }
-        if neg {
-            exp = -exp;
+        while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+            self.advance();
         }
-        let val = mantissa * 10f64.powi(exp);
+    }
+
+    /// The suffixes of a floating constant, and its value: the text read
+    /// since `num_start` rounded once, to `float` with an `f` suffix and
+    /// to binary64 otherwise.
+    fn finish_float(&mut self, hex: bool) -> Token {
+        let text = std::str::from_utf8(&self.src[self.num_start..self.pos]).unwrap_or("0");
         let single = matches!(self.peek(), Some(b'f' | b'F'));
         if single || matches!(self.peek(), Some(b'l' | b'L')) {
             self.advance();
         }
-        // GCC imaginary suffix `i` / `j` on exp-form float literals.
+        let val = if hex {
+            hex_float_value(text, single)
+        } else if single {
+            f64::from(text.parse::<f32>().unwrap_or(0.0))
+        } else {
+            text.parse::<f64>().unwrap_or(0.0)
+        };
+        // GCC imaginary suffix `i` / `j` (optionally after f/F/l/L).
         if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
             self.advance();
             return Token::ImagFloatLit(val);
@@ -806,7 +730,8 @@ impl<'a> Lexer<'a> {
             return Ok(self.read_number());
         }
         if ch == b'.' && matches!(self.src.get(self.pos + 1), Some(b'0'..=b'9')) {
-            return Ok(self.read_float_fraction(0.0));
+            self.num_start = self.pos;
+            return Ok(self.read_float_fraction());
         }
 
         // Wide character literal L'x' or wide string literal L"..."
@@ -1147,6 +1072,81 @@ fn widen_suffix_for_value(mag: u128, suffix: IntSuffix, decimal: bool) -> IntSuf
         }
         IntSuffix::Ull => IntSuffix::Ull,
     }
+}
+
+/// The value of a hexadecimal floating constant (`0x1.8p3`, without its
+/// suffix), rounded once to nearest, ties to even: to `float` when
+/// `single`, else to binary64.  The result is exact in an `f64` either way.
+fn hex_float_value(text: &str, single: bool) -> f64 {
+    let body = &text[2..];
+    let (digits, exp_text) = match body.find(['p', 'P']) {
+        Some(k) => (&body[..k], &body[k + 1..]),
+        None => (body, "0"),
+    };
+    // The digits as mant * 2^exp2, with the bits that do not fit in
+    // `mant` folded into `sticky`.
+    let mut mant: u128 = 0;
+    let mut sticky = false;
+    let mut exp2: i64 = exp_text.parse::<i64>().unwrap_or(0).clamp(-1 << 40, 1 << 40);
+    let mut after_point = false;
+    for ch in digits.bytes() {
+        if ch == b'.' {
+            after_point = true;
+            continue;
+        }
+        let Some(d) = hex_digit(ch) else { break };
+        if mant >> 120 == 0 {
+            mant = mant << 4 | u128::from(d);
+            if after_point {
+                exp2 -= 4;
+            }
+        } else {
+            sticky |= d != 0;
+            if !after_point {
+                exp2 += 4;
+            }
+        }
+    }
+    if mant == 0 {
+        return 0.0;
+    }
+    let (prec, emin): (i64, i64) = if single { (24, -126) } else { (53, -1022) };
+    let top = 127 - i64::from(mant.leading_zeros()) + exp2;
+    let lsb = (top - (prec - 1)).max(emin - (prec - 1));
+    if top > 1024 {
+        return f64::INFINITY;
+    }
+    let shift = lsb - exp2;
+    let m: u128 = if shift <= 0 {
+        mant << -shift
+    } else if shift > 127 {
+        0
+    } else {
+        let q = mant >> shift;
+        let rem = mant & ((1u128 << shift) - 1);
+        let half = 1u128 << (shift - 1);
+        q + u128::from(rem > half || (rem == half && (sticky || q & 1 == 1)))
+    };
+    let val = ldexp(m as f64, lsb);
+    if single {
+        f64::from(val as f32)
+    } else {
+        val
+    }
+}
+
+/// `x * 2^e` for an `x` that holds at most 54 significant bits, exact
+/// whenever the result is representable.
+fn ldexp(mut x: f64, mut e: i64) -> f64 {
+    while e > 1000 {
+        x *= 2f64.powi(1000);
+        e -= 1000;
+    }
+    while e < -1000 {
+        x *= 2f64.powi(-1000);
+        e += 1000;
+    }
+    x * 2f64.powi(e as i32)
 }
 
 fn hex_digit(ch: u8) -> Option<u8> {
@@ -1682,6 +1682,49 @@ mod tests {
         assert!(matches!(&tokens[1], Token::FloatLit(v) if (*v - 2.5e-3).abs() < 1e-10));
         assert!(matches!(&tokens[2], Token::FloatLit(v) if (*v - 100.0).abs() < 1e-10));
         assert!(matches!(&tokens[3], Token::DoubleLit(v) if (*v - 1e5).abs() < 1.0));
+    }
+
+    fn lit_bits(src: &str) -> (bool, u64) {
+        match tokenize(src).unwrap().as_slice() {
+            [Token::DoubleLit(v)] => (false, v.to_bits()),
+            [Token::FloatLit(v)] => (true, v.to_bits()),
+            other => panic!("{src}: {other:?}"),
+        }
+    }
+
+    /// A floating constant is rounded once, from its text: summing digit
+    /// by digit and scaling by a power of ten is off in the last bits of
+    /// a binary64, and rounding a `float` through binary64 rounds twice.
+    #[test]
+    fn floating_constants_round_once() {
+        assert_eq!(lit_bits("0.1"), (false, 0x3FB9_9999_9999_999A));
+        assert_eq!(lit_bits("1e23"), (false, 1e23f64.to_bits()));
+        assert_eq!(lit_bits("2.2250738585072014e-308"), (false, 0x0010_0000_0000_0000));
+        assert_eq!(lit_bits("4.9406564584124654e-324"), (false, 1));
+        assert_eq!(lit_bits("1e400"), (false, f64::INFINITY.to_bits()));
+        assert_eq!(lit_bits("123456789012345678901234567890.0"), (false, 123456789012345678901234567890f64.to_bits()));
+        // Below the halfway point between two floats, but its nearest
+        // binary64 is that halfway point, which ties to the even float.
+        let f = f64::from(1.000_000_119_209_289_6_f32).to_bits();
+        assert_eq!(lit_bits("1.0000001788139343261718749f"), (true, f));
+        assert_eq!(lit_bits("0.1f"), (true, f64::from(0.1f32).to_bits()));
+    }
+
+    #[test]
+    fn hex_floating_constants_round_once() {
+        assert_eq!(lit_bits("0x1.8p1"), (false, 3.0f64.to_bits()));
+        assert_eq!(lit_bits("0x.8p0"), (false, 0.5f64.to_bits()));
+        // 53 bits and a half: the tie goes to even.
+        assert_eq!(lit_bits("0x1.fffffffffffff8p0"), (false, 2.0f64.to_bits()));
+        assert_eq!(lit_bits("0x1.fffffffffffff7p0"), (false, 0x3FFF_FFFF_FFFF_FFFF));
+        assert_eq!(lit_bits("0x1p-1074"), (false, 1));
+        assert_eq!(lit_bits("0x1.8p-1074"), (false, 2));
+        assert_eq!(lit_bits("0x1p-1075"), (false, 0));
+        assert_eq!(lit_bits("0x1.0000000000000000001p-1075"), (false, 1));
+        assert_eq!(lit_bits("0x1p1024"), (false, f64::INFINITY.to_bits()));
+        assert_eq!(lit_bits("0x1.000001p0f"), (true, 1.0f64.to_bits()));
+        assert_eq!(lit_bits("0x1.000003p0f"), (true, f64::from(1.000_000_2_f32).to_bits()));
+        assert_eq!(lit_bits("0x1p-149f"), (true, f64::from(f32::from_bits(1)).to_bits()));
     }
 
     #[test]

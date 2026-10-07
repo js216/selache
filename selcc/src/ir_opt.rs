@@ -2099,7 +2099,7 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
 /// until the flags have been consumed or overwritten.
 fn flags_live_after(op: &IrOp, live: bool) -> bool {
     match op {
-        IrOp::Cmp(_, _) | IrOp::UCmp(_, _) | IrOp::FCmp(_, _) => true,
+        IrOp::Cmp(_, _) | IrOp::UCmp(_, _) | IrOp::FCmp(_, _) | IrOp::DCmp(_, _) => true,
         IrOp::Cmp64(_, _) | IrOp::UCmp64(_, _) => true,
         // The consumer takes the flags with it; anything that writes ASTAT
         // ends their life too, and every ALU result does that.
@@ -2636,6 +2636,9 @@ fn is_block_boundary(op: &IrOp) -> bool {
             | IrOp::UDiv64(..)
             | IrOp::Mod64(..)
             | IrOp::UMod64(..)
+            | IrOp::DDiv(..)
+            | IrOp::LongLongToDouble(..)
+            | IrOp::DoubleToLongLong(..)
             // A 64-bit compare is not one instruction either: isel emits
             // the high-word compare, a conditional branch over the low-word
             // one, and a label.  That branch is a control-flow edge inside
@@ -2794,13 +2797,39 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
 /// accessed while flags from a compare are still to be read stays in
 /// memory.  `objects` lists every frame object as its first and last
 /// slot (`LowerResult::frame_objects`).
-pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
+///
+/// A `double` local, two words named by the deeper one (`doubles`), is
+/// promoted the same way to a register pair when it is only ever moved
+/// whole.
+pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)], doubles: &[u32]) -> Vec<IrOp> {
     let mut candidates: HashSet<i32> = objects
         .iter()
         .filter(|(lo, hi)| lo == hi)
         .map(|&(lo, _)| lo as i32)
         .collect();
+    let mut pairs: HashSet<i32> = doubles
+        .iter()
+        .filter(|&&s| s > 0 && objects.contains(&(s - 1, s)))
+        .map(|&s| s as i32)
+        .collect();
     let flags_live = crate::loops::flags_live_out(ops);
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            IrOp::Load(_, 0, slot) | IrOp::Store(_, 0, slot) | IrOp::FrameAddr(_, slot) => {
+                pairs.remove(slot);
+                pairs.remove(&(slot + 1));
+            }
+            // A pair's copy is two ALU passes, which write the flags.
+            IrOp::Load64(_, 0, slot) | IrOp::Store64(_, 0, slot) => {
+                if flags_live[i] {
+                    pairs.remove(slot);
+                }
+                pairs.remove(&(slot - 1));
+                pairs.remove(&(slot + 1));
+            }
+            _ => {}
+        }
+    }
     for (i, op) in ops.iter().enumerate() {
         match op {
             IrOp::Load(_, 0, slot) | IrOp::Store(_, 0, slot) => {
@@ -2811,7 +2840,8 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
             IrOp::FrameAddr(_, slot) => {
                 candidates.remove(slot);
             }
-            IrOp::Load64(_, 0, slot) | IrOp::Store64(_, 0, slot) => {
+            // A promoted pair leaves memory alone.
+            IrOp::Load64(_, 0, slot) | IrOp::Store64(_, 0, slot) if !pairs.contains(slot) => {
                 for k in slot - 1..=slot + 1 {
                     candidates.remove(&k);
                 }
@@ -2819,22 +2849,24 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
             _ => {}
         }
     }
-    if candidates.is_empty() {
+    if candidates.is_empty() && pairs.is_empty() {
         return ops.to_vec();
     }
     let mut next = fresh_vreg(ops);
     let mut home: HashMap<i32, VReg> = HashMap::new();
-    let mut vreg_of = |slot: i32, home: &mut HashMap<i32, VReg>| -> VReg {
+    let mut vreg_of = |slot: i32, words: u32, home: &mut HashMap<i32, VReg>| -> VReg {
         *home.entry(slot).or_insert_with(|| {
             let v = next;
-            next += 1;
+            next += words;
             v
         })
     };
     ops.iter()
         .map(|op| match *op {
-            IrOp::Load(d, 0, slot) if candidates.contains(&slot) => IrOp::Copy(d, vreg_of(slot, &mut home)),
-            IrOp::Store(v, 0, slot) if candidates.contains(&slot) => IrOp::Copy(vreg_of(slot, &mut home), v),
+            IrOp::Load(d, 0, slot) if candidates.contains(&slot) => IrOp::Copy(d, vreg_of(slot, 1, &mut home)),
+            IrOp::Store(v, 0, slot) if candidates.contains(&slot) => IrOp::Copy(vreg_of(slot, 1, &mut home), v),
+            IrOp::Load64(d, 0, slot) if pairs.contains(&slot) => IrOp::Copy64(d, vreg_of(slot, 2, &mut home)),
+            IrOp::Store64(v, 0, slot) if pairs.contains(&slot) => IrOp::Copy64(vreg_of(slot, 2, &mut home), v),
             _ => op.clone(),
         })
         .collect()
@@ -4166,11 +4198,22 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::Load64(d, _, _)
         | IrOp::ReadGlobal64(d, _)
         | IrOp::IntToLongLong(d, _)
-        | IrOp::SExtToLongLong(d, _) => vec![*d, *d + 1],
+        | IrOp::SExtToLongLong(d, _)
+        | IrOp::DAdd(d, _, _)
+        | IrOp::DSub(d, _, _)
+        | IrOp::DMul(d, _, _)
+        | IrOp::DDiv(d, _, _)
+        | IrOp::DNeg(d, _)
+        | IrOp::FloatToDouble(d, _)
+        | IrOp::IntToDouble(d, _)
+        | IrOp::LongLongToDouble(d, _, _)
+        | IrOp::DoubleToLongLong(d, _, _) => vec![*d, *d + 1],
+        IrOp::DoubleToFloat(d, _) | IrOp::DoubleToInt(d, _) => vec![*d],
 
         IrOp::Cmp(..)
         | IrOp::UCmp(..)
         | IrOp::FCmp(..)
+        | IrOp::DCmp(..)
         | IrOp::Cmp64(..)
         | IrOp::UCmp64(..)
         | IrOp::Ret(_)
@@ -4311,6 +4354,15 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Cmp64(a, b) | IrOp::UCmp64(a, b) => vec![*a, *a + 1, *b, *b + 1],
         IrOp::Load64(_, base, _) => vec![*base],
         IrOp::Store64(val, base, _) => vec![*val, *val + 1, *base],
+        IrOp::DAdd(_, a, b) | IrOp::DSub(_, a, b) | IrOp::DMul(_, a, b) | IrOp::DDiv(_, a, b) | IrOp::DCmp(a, b) => {
+            vec![*a, *a + 1, *b, *b + 1]
+        }
+        IrOp::DNeg(_, s)
+        | IrOp::DoubleToFloat(_, s)
+        | IrOp::DoubleToInt(_, s)
+        | IrOp::LongLongToDouble(_, s, _)
+        | IrOp::DoubleToLongLong(_, s, _) => vec![*s, *s + 1],
+        IrOp::FloatToDouble(_, s) | IrOp::IntToDouble(_, s) => vec![*s],
     }
 }
 

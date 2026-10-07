@@ -8,14 +8,8 @@ use crate::lex::Lexer;
 use crate::token::Token;
 use crate::types::{struct_field_layout_ctx, Type};
 
-/// selcc's floating point is the 32-bit `float`; C99 asks more of
-/// `double` (DBL_DIG >= 10, 5.2.4.2.2), which selcc does not implement yet.
-pub const NO_DOUBLE_TYPE: &str =
-    "`double` is not implemented: selcc has only the 32-bit `float`; declare it `float`";
-pub const NO_DOUBLE_VARARG: &str =
-    "a `float` passed to a variadic function is promoted to `double`, which selcc does not implement";
-pub const NO_DOUBLE_CONSTANT: &str =
-    "a floating constant without an `f` suffix is a `double`, which selcc does not implement: write it as `1.5f`";
+/// selcc's complex types have `float` parts only.
+pub const NO_COMPLEX_DOUBLE: &str = "`double _Complex` is not implemented: selcc's complex types are `float _Complex`";
 
 /// The `*`s of a declarator, first first, each with its `(const,
 /// volatile)`.
@@ -347,6 +341,7 @@ impl<'a> Parser<'a> {
         let mut has_short = false;
         let mut has_char = false;
         let mut has_float = false;
+        let mut has_double = false;
         let mut has_void = false;
         let mut has_complex = false;
         let mut has_imaginary = false;
@@ -387,7 +382,11 @@ impl<'a> Parser<'a> {
                     consumed_specifier = true;
                     self.advance()?;
                 }
-                Token::Double => return Err(self.err(NO_DOUBLE_TYPE.to_string())),
+                Token::Double => {
+                    has_double = true;
+                    consumed_specifier = true;
+                    self.advance()?;
+                }
                 Token::Void => {
                     has_void = true;
                     consumed_specifier = true;
@@ -421,6 +420,12 @@ impl<'a> Parser<'a> {
                 Type::Void
             } else if has_float {
                 Type::Float
+            } else if has_double {
+                // `long double` is binary64 as `double` is.
+                if has_complex || has_imaginary {
+                    return Err(self.err(NO_COMPLEX_DOUBLE.to_string()));
+                }
+                Type::Double
             } else if has_char && has_unsigned {
                 Type::Unsigned(Box::new(Type::Char))
             } else if has_char {
@@ -3213,7 +3218,12 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Expr::FloatLit(val))
             }
-            Token::DoubleLit(_) => Err(self.err(NO_DOUBLE_CONSTANT.to_string())),
+            Token::DoubleLit(_) => {
+                let Token::DoubleLit(val) = self.advance()? else {
+                    unreachable!()
+                };
+                Ok(Expr::DoubleLit(val))
+            }
             Token::ImagFloatLit(_) => {
                 let Token::ImagFloatLit(val) = self.advance()? else {
                     unreachable!()
@@ -5639,14 +5649,22 @@ mod tests {
     }
 
     #[test]
-    fn double_is_refused_not_narrowed() {
-        // selcc's floating point is the 32-bit `float`; a `double` is an
-        // error rather than a `float` under another name.
-        for src in ["double d;", "double _Complex z;", "long double q;", "float x = 3.1;", "float y = 2.5L;"] {
+    fn double_and_long_double_are_binary64() {
+        let unit = parse("double d; long double q; const double c = 2.5; float x = 3.1; float y = 2.5L;").unwrap();
+        assert_eq!(unit.globals[0].ty, Type::Double);
+        assert_eq!(unit.globals[1].ty, Type::Double);
+        assert_eq!(unit.globals[2].ty, Type::Const(Box::new(Type::Double)));
+        assert_eq!(unit.globals[3].init, Some(Expr::DoubleLit(3.1)));
+        assert_eq!(unit.globals[4].init, Some(Expr::DoubleLit(2.5)));
+        assert_eq!(parse("float x = 3.1f;").unwrap().globals[0].init, Some(Expr::FloatLit(f64::from(3.1f32))));
+    }
+
+    #[test]
+    fn complex_double_is_refused() {
+        for src in ["double _Complex z;", "_Complex double z;", "long double _Complex z;"] {
             let err = parse(src).unwrap_err().to_string();
-            assert!(err.contains("double"), "{src}: {err}");
+            assert!(err.contains("double _Complex"), "{src}: {err}");
         }
-        assert!(parse("float x = 3.1f; float y = 1e3f; float z = 0x1p3f;").is_ok());
     }
 
     #[test]

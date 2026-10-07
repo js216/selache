@@ -70,6 +70,13 @@ struct LowerCtx {
     vreg_is_float: HashMap<VReg, bool>,
     /// Whether a given vreg is the lo half of a 64-bit register pair.
     vreg_is_64bit: HashSet<VReg>,
+    /// The lo halves of the pairs among `vreg_is_64bit` that hold a
+    /// `double` rather than a 64-bit integer.
+    vreg_is_double: HashSet<VReg>,
+    /// See `LowerResult::floating_vararg`.
+    floating_vararg: bool,
+    /// See `LowerResult::double_objects`.
+    double_objects: Vec<u32>,
     /// Current frame size in words.
     frame_size: u32,
     /// Every frame object as its first and last slot.
@@ -175,7 +182,6 @@ struct LowerCtx {
     /// loses sign / zero extension. Populated by `emit_module`
     /// alongside `function_return_types`.
     function_param_types: HashMap<String, Vec<Type>>,
-    variadic_named_counts: HashMap<String, usize>,
     /// Frame slot (word index) holding the hidden struct-return pointer
     /// that the caller passed in R1 at entry. `Some` exactly when the
     /// current function returns a struct larger than
@@ -267,6 +273,9 @@ impl LowerCtx {
             const_array_literal_ptrs: HashMap::new(),
             vreg_is_float: HashMap::new(),
             vreg_is_64bit: HashSet::new(),
+            vreg_is_double: HashSet::new(),
+            floating_vararg: false,
+            double_objects: Vec::new(),
             frame_size: 0,
             frame_objects: Vec::new(),
             saw_volatile: false,
@@ -299,7 +308,6 @@ impl LowerCtx {
             switch_label_idx: 0,
             function_return_types: HashMap::new(),
             function_param_types: HashMap::new(),
-            variadic_named_counts: HashMap::new(),
             struct_ret_slot: None,
             va_named_slot_count: None,
             escaped: HashSet::new(),
@@ -373,6 +381,28 @@ impl LowerCtx {
     /// Whether a vreg is the lo half of a 64-bit register pair.
     fn is_64bit_vreg(&self, vreg: VReg) -> bool {
         self.vreg_is_64bit.contains(&vreg)
+    }
+
+    /// Allocate a pair for a `double`: the low word of its binary64 in
+    /// lo, the sign, exponent and high mantissa in hi = lo + 1.
+    fn alloc_vreg_double(&mut self) -> VReg {
+        let lo = self.alloc_vreg_pair();
+        self.vreg_is_double.insert(lo);
+        lo
+    }
+
+    /// Whether a vreg is the lo half of a pair holding a `double`.
+    fn is_double_vreg(&self, vreg: VReg) -> bool {
+        self.vreg_is_double.contains(&vreg)
+    }
+
+    /// A pair for a value of a two-word scalar type, `double` or not.
+    fn alloc_pair_for(&mut self, double: bool) -> VReg {
+        if double {
+            self.alloc_vreg_double()
+        } else {
+            self.alloc_vreg_pair()
+        }
     }
 
     /// Snapshot the variable-name bindings for block-scope entry. C99
@@ -684,6 +714,7 @@ fn expr_contains_call(expr: &Expr) -> bool {
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -887,6 +918,7 @@ fn collect_assigned_expr(expr: &Expr, set: &mut HashSet<String>) {
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -1112,6 +1144,7 @@ fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
         Expr::IntLit(..)
         | Expr::CharLit(_)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -1650,6 +1683,13 @@ pub struct LowerResult {
     pub saw_volatile: bool,
     /// Frame slots allocated: every frame slot the body names is below it.
     pub frame_size: u32,
+    /// Whether the function passes a floating argument where no
+    /// parameter type converts it -- through `...` or to a function
+    /// without a prototype -- as a `double` (C99 6.5.2.2p6-7).
+    pub floating_vararg: bool,
+    /// The frame slot each `double` local is named by in `Load64` and
+    /// `Store64`: the deeper of its two words.
+    pub double_objects: Vec<u32>,
     /// The incoming values of the parameters declared `restrict`
     /// pointers: the argument register's vreg, or the one a stack argument
     /// is loaded into.
@@ -1675,7 +1715,6 @@ pub fn lower_function(
         declared_functions: &HashSet::new(),
         function_return_types: &returns,
         function_param_types: &params,
-        variadic_named_counts: &HashMap::new(),
         struct_packs: &[],
         asm_specs: &[],
     };
@@ -1701,8 +1740,6 @@ pub struct LowerUnitCtx<'a> {
     pub asm_specs: &'a [crate::ast::AsmSpec],
     pub function_return_types: &'a HashMap<String, Type>,
     pub function_param_types: &'a HashMap<String, Vec<Type>>,
-    /// Variadic callees and their named-parameter counts.
-    pub variadic_named_counts: &'a HashMap<String, usize>,
     pub struct_packs: &'a [(String, u8)],
 }
 
@@ -1734,7 +1771,6 @@ pub fn lower_function_with_known(
     ctx.asm_specs = unit.asm_specs.to_vec();
     ctx.function_return_types = unit.function_return_types.clone();
     ctx.function_param_types = unit.function_param_types.clone();
-    ctx.variadic_named_counts = unit.variadic_named_counts.clone();
     for (name, val) in enum_constants {
         ctx.enum_constants.insert(name.clone(), *val);
     }
@@ -1766,7 +1802,7 @@ pub fn lower_function_with_known(
     let has_call = contains_call(&func.body);
 
     // Variadic function prologue. The SHARC+ ABI for variadic
-    // callees passes the first `target::variadic_reg_named(named)`
+    // callees passes the first `target::variadic_reg_slots` words of the
     // named arguments in `ARG_REGS[0..reg_named]` (R4, R8, ...) and
     // *always* pushes the last named arg (and every variadic arg)
     // onto the caller's stack so `va_start` has a fixed anchor for
@@ -1776,11 +1812,10 @@ pub fn lower_function_with_known(
     // ...) and selcc-built variadic callees can be invoked from
     // reference-built callers without an ABI mismatch.
     //
-    // Inside the callee, named arg `i` for `i < reg_named` arrives
-    // in `ARG_REGS[i]`; named arg `i` for `i >= reg_named` lives at
-    // `DM(I6 + (i - reg_named) + 1)`, and the first variadic arg
-    // sits one slot past the last stack-passed named arg at
-    // `DM(I6 + (named - reg_named) + 1)`.
+    // Inside the callee, named-argument word `w` for `w < reg_named`
+    // arrives in `ARG_REGS[w]`; word `w >= reg_named` lives at
+    // `DM(I6 + (w - reg_named) + 1)`, and the first variadic arg
+    // sits one slot past the last stack-passed named word.
     //
     // Bind every named parameter to a local frame slot. The
     // local-copy step is mandatory for stack-passed named args: the
@@ -1794,11 +1829,12 @@ pub fn lower_function_with_known(
     // onto the stack so `__builtin_va_start_sel` can compute the
     // address of the first variadic arg.
     if func.is_variadic {
+        let words: Vec<usize> = func.params.iter().map(|(_, ty)| type_size_words(ty, &ctx) as usize).collect();
         // Pre-allocate vregs 0..reg_named so the prologue's
-        // `Copy(param_vreg, i as VReg)` reads from the same vreg
+        // `Copy(param_vreg, w as VReg)` reads from the same vreg
         // ids that emit_asm pins to `ARG_REGS[0..reg_named]`. The
         // pinning is driven by `arg_slots` reported below.
-        let reg_named = target::variadic_reg_named(func.params.len());
+        let reg_named = target::variadic_reg_slots(&words);
         for slot in 0..reg_named {
             let v = ctx.alloc_vreg();
             debug_assert_eq!(v as usize, slot);
@@ -1806,69 +1842,68 @@ pub fn lower_function_with_known(
         if ctx.next_vreg == 0 {
             ctx.next_vreg = 1;
         }
-        // The caller counts `reg_named` in words, not parameters: a
-        // struct or `long long` takes one word per slot, in registers
-        // or pushed, as in a plain call.
-        let mut word = 0usize;
-        let word_vreg = |ctx: &mut LowerCtx, w: usize| {
-            let tmp = ctx.alloc_vreg();
+        let load_word = |ctx: &mut LowerCtx, w: usize, param_vreg: VReg| {
             if w < reg_named {
-                ctx.emit(IrOp::Copy(tmp, w as VReg));
+                ctx.emit(IrOp::Copy(param_vreg, w as VReg));
             } else {
-                ctx.emit(IrOp::LoadStackArg(tmp, (w - reg_named) as u32));
+                ctx.emit(IrOp::LoadStackArg(param_vreg, (w - reg_named) as u32));
             }
-            tmp
         };
-        for (name, ty) in func.params.iter() {
+        let mut w = 0usize;
+        for (i, (name, ty)) in func.params.iter().enumerate() {
             ctx.local_types.insert(name.clone(), ty.clone());
-            if is_struct_type(ty, &ctx) {
-                let num_words = type_size_words(ty, &ctx);
-                let base_slot = ctx.alloc_frame(num_words) + num_words - 1;
-                let base_addr_vreg = ctx.alloc_vreg();
-                ctx.emit(IrOp::FrameAddr(base_addr_vreg, base_slot as i32));
-                for w in 0..num_words {
-                    let src = word_vreg(&mut ctx, word + w as usize);
-                    ctx.emit(IrOp::Store(src, base_addr_vreg, (w * 4) as i32));
+            if words[i] == 1 {
+                let is_float_param = ty.is_float();
+                let slot_offset = ctx.alloc_stack_slot();
+                let param_vreg = ctx.alloc_vreg();
+                if is_float_param {
+                    ctx.vreg_is_float.insert(param_vreg, true);
+                }
+                if w < reg_named && is_float_param {
+                    ctx.vreg_is_float.insert(w as VReg, true);
+                }
+                load_word(&mut ctx, w, param_vreg);
+                ctx.emit(IrOp::Store(param_vreg, 0, slot_offset as i32));
+                ctx.locals.insert(name.clone(), LocalStorage::Stack(slot_offset));
+            } else if ty_is_wide(ty, &ctx) {
+                // Recorded by its deeper slot, as a non-variadic wide
+                // parameter's snapshot is.
+                let double = ty_is_double(ty, &ctx);
+                let slot = ctx.alloc_frame(2) + 1;
+                if double {
+                    ctx.double_objects.push(slot);
+                }
+                let pair = ctx.alloc_pair_for(double);
+                let lo = ctx.alloc_vreg();
+                let hi = ctx.alloc_vreg();
+                load_word(&mut ctx, w, lo);
+                load_word(&mut ctx, w + 1, hi);
+                ctx.emit(IrOp::Copy(pair, lo));
+                ctx.emit(IrOp::Copy(pair + 1, hi));
+                ctx.emit(IrOp::Store64(pair, 0, slot as i32));
+                ctx.locals.insert(name.clone(), LocalStorage::Stack(slot));
+            } else if is_struct_type(ty, &ctx) {
+                // Word k of the struct at byte offset 4k, as the
+                // non-variadic struct parameter is unpacked.
+                let n = words[i] as u32;
+                let base_slot = ctx.alloc_frame(n) + n - 1;
+                let base = ctx.alloc_vreg();
+                ctx.emit(IrOp::FrameAddr(base, base_slot as i32));
+                for k in 0..n {
+                    let v = ctx.alloc_vreg();
+                    load_word(&mut ctx, w + k as usize, v);
+                    ctx.emit(IrOp::Store(v, base, (k * 4) as i32));
                 }
                 ctx.locals.insert(name.clone(), LocalStorage::Stack(base_slot));
-                word += num_words as usize;
-                continue;
-            }
-            if ty_is_long_long(ty, &ctx) {
-                let storage_slot = ctx.alloc_frame(2) + 1;
-                let param_pair = ctx.alloc_vreg_pair();
-                let lo = word_vreg(&mut ctx, word);
-                let hi = word_vreg(&mut ctx, word + 1);
-                ctx.emit(IrOp::Copy(param_pair, lo));
-                ctx.emit(IrOp::Copy(param_pair + 1, hi));
-                ctx.emit(IrOp::Store64(param_pair, 0, storage_slot as i32));
-                ctx.locals.insert(name.clone(), LocalStorage::Stack(storage_slot));
-                word += 2;
-                continue;
-            }
-            let is_float_param = ty.is_float();
-            let slot_offset = ctx.alloc_stack_slot();
-            let param_vreg = ctx.alloc_vreg();
-            if is_float_param {
-                ctx.vreg_is_float.insert(param_vreg, true);
-            }
-            if word < reg_named {
-                let arg_vreg = word as VReg;
-                if is_float_param {
-                    ctx.vreg_is_float.insert(arg_vreg, true);
-                }
-                ctx.emit(IrOp::Copy(param_vreg, arg_vreg));
             } else {
-                let stack_off = (word - reg_named) as u32;
-                ctx.emit(IrOp::LoadStackArg(param_vreg, stack_off));
+                return Err(Error::NotImplemented(format!(
+                    "'{}': named parameter '{name}' of a variadic function has type {ty:?}",
+                    func.name
+                )));
             }
-            ctx.emit(IrOp::Store(param_vreg, 0, slot_offset as i32));
-            ctx.locals
-                .insert(name.clone(), LocalStorage::Stack(slot_offset));
-            word += 1;
+            w += words[i];
         }
-        let stack_named = word.saturating_sub(reg_named) as u32;
-        ctx.va_named_slot_count = Some(stack_named);
+        ctx.va_named_slot_count = Some(w.saturating_sub(reg_named) as u32);
     }
 
     // Bind parameters to virtual registers pre-loaded from the ABI
@@ -1888,7 +1923,7 @@ pub fn lower_function_with_known(
     for (_, ty) in &func.params {
         if is_struct_type(ty, &ctx) {
             total_slots += type_size_words(ty, &ctx);
-        } else if ty_is_long_long(ty, &ctx) {
+        } else if ty_is_wide(ty, &ctx) {
             total_slots += 2;
         } else if ty.is_complex() {
             total_slots += 2;
@@ -1913,7 +1948,7 @@ pub fn lower_function_with_known(
             }
             n += if is_struct_type(ty, &ctx) {
                 type_size_words(ty, &ctx) as usize
-            } else if ty_is_long_long(ty, &ctx) {
+            } else if ty_is_wide(ty, &ctx) {
                 2
             } else {
                 1
@@ -2028,7 +2063,8 @@ pub fn lower_function_with_known(
                 continue;
             }
 
-            if ty_is_long_long(ty, &ctx) {
+            if ty_is_wide(ty, &ctx) {
+                let double = ty_is_double(ty, &ctx);
                 let load_word = |ctx: &mut LowerCtx, src_slot_idx: usize| {
                     let tmp = ctx.alloc_vreg();
                     if src_slot_idx < reg_budget {
@@ -2047,7 +2083,10 @@ pub fn lower_function_with_known(
                     // half one slot shallower, so a shallow base would
                     // write it outside the two words reserved here.
                     let storage_slot = slot_offset + 1;
-                    let param_pair = ctx.alloc_vreg_pair();
+                    if double {
+                        ctx.double_objects.push(storage_slot);
+                    }
+                    let param_pair = ctx.alloc_pair_for(double);
                     let lo = load_word(&mut ctx, slot_idx);
                     let hi = load_word(&mut ctx, slot_idx + 1);
                     ctx.emit(IrOp::Copy(param_pair, lo));
@@ -2058,9 +2097,12 @@ pub fn lower_function_with_known(
                 } else if slot_idx + 1 < reg_budget {
                     let arg_vreg = slot_idx as VReg;
                     ctx.vreg_is_64bit.insert(arg_vreg);
+                    if double {
+                        ctx.vreg_is_double.insert(arg_vreg);
+                    }
                     ctx.locals.insert(name.clone(), LocalStorage::Reg(arg_vreg));
                 } else {
-                    let param_pair = ctx.alloc_vreg_pair();
+                    let param_pair = ctx.alloc_pair_for(double);
                     let lo = load_word(&mut ctx, slot_idx);
                     let hi = load_word(&mut ctx, slot_idx + 1);
                     ctx.emit(IrOp::Copy(param_pair, lo));
@@ -2275,7 +2317,8 @@ pub fn lower_function_with_known(
     // arg registers free for regalloc, matching the reference convention
     // and avoiding collisions with the rest of the function body.
     let reported_arg_slots = if func.is_variadic {
-        target::variadic_reg_named(func.params.len()) as u32
+        target::variadic_reg_slots(&func.params.iter().map(|(_, t)| type_size_words(t, &ctx) as usize).collect::<Vec<_>>())
+            as u32
     } else if reg_budget < target::ARG_REGS.len() {
         // A `_Complex` parameter cuts register passing short: only the
         // slots ahead of it are pinned to `ARG_REGS`, and reporting the
@@ -2305,6 +2348,7 @@ pub fn lower_function_with_known(
         }
     }
 
+    check_double_uses(&ctx)?;
     Ok(LowerResult {
         ops: ctx.ops,
         strings: ctx.strings,
@@ -2315,8 +2359,101 @@ pub fn lower_function_with_known(
         frame_objects: ctx.frame_objects,
         saw_volatile: ctx.saw_volatile,
         frame_size: ctx.frame_size,
+        floating_vararg: ctx.floating_vararg,
+        double_objects: ctx.double_objects,
         restrict,
     })
+}
+
+/// A `double` and a 64-bit integer share the pair representation and the
+/// operations that move a pair; the ones that compute must not mix them,
+/// and no 32-bit computation may take a word of a `double`.  A path that
+/// forgot to ask whether its pair was a `double` would otherwise compute
+/// on its bits silently.
+fn check_double_uses(ctx: &LowerCtx) -> Result<()> {
+    let is_d = |v: VReg| ctx.vreg_is_double.contains(&v);
+    let half = |v: VReg| is_d(v) || (v > 0 && is_d(v - 1));
+    for op in &ctx.ops {
+        let ok = match op {
+            IrOp::DAdd(d, a, b) | IrOp::DSub(d, a, b) | IrOp::DMul(d, a, b) | IrOp::DDiv(d, a, b) => {
+                is_d(*d) && is_d(*a) && is_d(*b)
+            }
+            IrOp::DNeg(d, a) => is_d(*d) && is_d(*a),
+            IrOp::DCmp(a, b) => is_d(*a) && is_d(*b),
+            IrOp::FloatToDouble(d, s) | IrOp::IntToDouble(d, s) => is_d(*d) && !half(*s),
+            IrOp::DoubleToFloat(d, s) | IrOp::DoubleToInt(d, s) => is_d(*s) && !half(*d),
+            IrOp::LongLongToDouble(d, s, _) => is_d(*d) && !is_d(*s),
+            IrOp::DoubleToLongLong(d, s, _) => is_d(*s) && !is_d(*d),
+            IrOp::Add64(..)
+            | IrOp::Sub64(..)
+            | IrOp::Mul64(..)
+            | IrOp::Div64(..)
+            | IrOp::UDiv64(..)
+            | IrOp::Mod64(..)
+            | IrOp::UMod64(..)
+            | IrOp::BitAnd64(..)
+            | IrOp::BitOr64(..)
+            | IrOp::BitXor64(..)
+            | IrOp::Shl64(..)
+            | IrOp::Shr64(..)
+            | IrOp::UShr64(..)
+            | IrOp::Neg64(..)
+            | IrOp::BitNot64(..)
+            | IrOp::Cmp64(..)
+            | IrOp::UCmp64(..)
+            | IrOp::ExtractByte64(..)
+            | IrOp::IntToLongLong(..)
+            | IrOp::SExtToLongLong(..)
+            | IrOp::LongLongToInt(..) => crate::ir_opt::dest_vregs(op)
+                .into_iter()
+                .chain(crate::ir_opt::source_vregs(op))
+                .all(|v| !half(v)),
+            IrOp::Add(..)
+            | IrOp::Sub(..)
+            | IrOp::Mul(..)
+            | IrOp::MulUH(..)
+            | IrOp::Div(..)
+            | IrOp::UDiv(..)
+            | IrOp::Mod(..)
+            | IrOp::UMod(..)
+            | IrOp::BitAnd(..)
+            | IrOp::BitOr(..)
+            | IrOp::BitXor(..)
+            | IrOp::Shl(..)
+            | IrOp::Shr(..)
+            | IrOp::Lshr(..)
+            | IrOp::Neg(..)
+            | IrOp::BitNot(..)
+            | IrOp::Cmp(..)
+            | IrOp::UCmp(..)
+            | IrOp::FAdd(..)
+            | IrOp::FSub(..)
+            | IrOp::FMul(..)
+            | IrOp::FDiv(..)
+            | IrOp::FNeg(..)
+            | IrOp::FCmp(..)
+            | IrOp::IntToFloat(..)
+            | IrOp::FloatToInt(..)
+            | IrOp::Falu2(..)
+            | IrOp::CondArith { .. }
+            | IrOp::Test(_)
+            | IrOp::BitFieldExtract { .. }
+            | IrOp::BitFieldDeposit { .. } => crate::ir_opt::dest_vregs(op)
+                .into_iter()
+                .chain(crate::ir_opt::source_vregs(op))
+                .all(|v| !half(v)),
+            _ => true,
+        };
+        if !ok {
+            return Err(Error::Compile {
+                msg: format!(
+                    "internal error: '{}': {op:?} mixes a double with another kind of value",
+                    ctx.func_name
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The data registers an `asm` operand can be given, in order.  R0 and R1
@@ -2830,7 +2967,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     });
                     return Ok(());
                 }
-                if ty_is_long_long(&ctx.return_type.clone(), ctx) {
+                if ty_is_wide(&ctx.return_type.clone(), ctx) {
                     let pair = lower_return_expr(ctx, e)?;
                     let slot = ctx.alloc_frame(2);
                     // Lay out the long-long pair as a 2-word struct so
@@ -3118,6 +3255,9 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Stack(storage_slot));
                 ctx.local_types.insert(name.clone(), ty.clone());
+                if ty_is_double(ty, ctx) {
+                    ctx.double_objects.push(storage_slot);
+                }
                 // A volatile local's accesses have to reach memory, but
                 // IrOp::Load/Store carry no volatile flag for ir_opt to see, so
                 // the stack-slot forwarding and dead-store passes would treat
@@ -3258,10 +3398,12 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         let pair = lower_complex_expr(ctx, init_expr)?;
                         ctx.emit(IrOp::Store(pair.real, 0, storage_slot as i32));
                         ctx.emit(IrOp::Store(pair.imag, 0, (storage_slot - 1) as i32));
-                    } else if ty_is_long_long(ty, ctx) {
+                    } else if ty_is_wide(ty, ctx) {
                         let val = lower_expr(ctx, init_expr)?;
                         // Widen 32-bit value to 64-bit if needed.
-                        let val = if !ctx.is_64bit_vreg(val) {
+                        let val = if ty_is_double(ty, ctx) || ctx.is_double_vreg(val) {
+                            coerce_scalar_to_type(ctx, val, init_expr, ty)
+                        } else if !ctx.is_64bit_vreg(val) {
                             widen_or_convert_to_64(ctx, val, init_expr, ty)
                         } else {
                             val
@@ -3470,7 +3612,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
 fn lower_return_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     let val = lower_expr(ctx, expr)?;
     let ret_ty = ctx.return_type.clone();
-    let ret_is_64 = ty_is_long_long(&ret_ty, ctx);
+    let ret_is_64 = ty_is_wide(&ret_ty, ctx);
     let val_is_64 = ctx.is_64bit_vreg(val);
 
     if !val_is_64 && ret_is_64 {
@@ -3952,6 +4094,24 @@ fn ty_is_long_long(ty: &Type, ctx: &LowerCtx) -> bool {
     resolve_type(ty, ctx).is_long_long()
 }
 
+/// Typedef-aware `Type::is_double`.
+fn ty_is_double(ty: &Type, ctx: &LowerCtx) -> bool {
+    resolve_type(ty, ctx).is_double()
+}
+
+/// A scalar held in two words, in a register pair or two consecutive
+/// memory words: `long long` or `double`.
+fn ty_is_wide(ty: &Type, ctx: &LowerCtx) -> bool {
+    let ty = resolve_type(ty, ctx);
+    ty.is_long_long() || ty.is_double()
+}
+
+/// A pair for a value of the two-word scalar type `ty`.
+fn alloc_wide(ctx: &mut LowerCtx, ty: &Type) -> VReg {
+    let double = ty_is_double(ty, ctx);
+    ctx.alloc_pair_for(double)
+}
+
 fn aggregate_pack(ty: &Type, ctx: &LowerCtx) -> u8 {
     match ty.unqualified() {
         Type::Struct { name, packed, .. } | Type::Union { name, packed, .. } => {
@@ -4001,8 +4161,10 @@ fn is_zero_init(expr: &Expr) -> bool {
     match expr {
         Expr::InitList(items) => items.iter().all(is_zero_init),
         Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => is_zero_init(value),
-        Expr::FloatLit(v) => v.to_bits() == 0,
-        Expr::Cast(_, inner) if matches!(inner.as_ref(), Expr::FloatLit(_)) => is_zero_init(inner),
+        Expr::FloatLit(v) | Expr::DoubleLit(v) => v.to_bits() == 0,
+        Expr::Cast(_, inner) if matches!(inner.as_ref(), Expr::FloatLit(_) | Expr::DoubleLit(_)) => {
+            is_zero_init(inner)
+        }
         e => const_i64_expr(e) == Some(0),
     }
 }
@@ -4078,7 +4240,11 @@ fn full_word_array_init_covers_all(ctx: &mut LowerCtx, items: &[Expr], ty: &Type
 
 fn expr_is_static_template_safe(expr: &Expr) -> bool {
     match expr {
-        Expr::IntLit(..) | Expr::FloatLit(_) | Expr::CharLit(_) | Expr::StringLit(_) => true,
+        Expr::IntLit(..)
+        | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+        | Expr::CharLit(_)
+        | Expr::StringLit(_) => true,
         Expr::Unary { operand, .. } | Expr::Cast(_, operand) => {
             expr_is_static_template_safe(operand)
         }
@@ -4751,11 +4917,11 @@ fn emit_unaligned_word_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
     }
 }
 
-fn emit_unaligned_longlong_load(ctx: &mut LowerCtx, addr: VReg) -> VReg {
+fn emit_unaligned_longlong_load(ctx: &mut LowerCtx, addr: VReg, double: bool) -> VReg {
     let lo = emit_unaligned_word_load(ctx, addr);
     let hi_addr = add_byte_offset(ctx, addr, 4);
     let hi = emit_unaligned_word_load(ctx, hi_addr);
-    let pair = ctx.alloc_vreg_pair();
+    let pair = ctx.alloc_pair_for(double);
     ctx.emit(IrOp::Copy(pair, lo));
     ctx.emit(IrOp::Copy(pair + 1, hi));
     pair
@@ -5579,6 +5745,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         Expr::IntLit(val, suffix) => Some(int_literal_type(*val, *suffix)),
         Expr::CharLit(_) => Some(Type::Int),
         Expr::FloatLit(_) => Some(Type::Float),
+        Expr::DoubleLit(_) => Some(Type::Double),
         Expr::ImagLit(_) => Some(Type::Complex(Box::new(Type::Float))),
         // C99 6.4.5: a narrow string literal has type `char[N+1]` where
         // N is the byte length of the encoded sequence; the trailing
@@ -5671,6 +5838,9 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             match (&lt, &rt) {
                 (Some(Type::Complex(e)), _) | (_, Some(Type::Complex(e))) => {
                     Some(Type::Complex(e.clone()))
+                }
+                (Some(l), Some(r)) if l.is_float() || r.is_float() => {
+                    Some(Type::usual_arithmetic_conversion(l, r))
                 }
                 (Some(t), _) if t.is_float() => lt,
                 (_, Some(t)) if t.is_float() => rt,
@@ -5798,8 +5968,9 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                         (Type::Complex(c), _) | (_, Type::Complex(c)) => {
                             Some(Type::Complex(c.clone()))
                         }
-                        (a, _) if a.is_float() => Some(pt),
-                        (_, b) if b.is_float() => Some(pe),
+                        (a, b) if a.is_float() || b.is_float() => {
+                            Some(Type::usual_arithmetic_conversion(a, b))
+                        }
                         (a, b) if a.is_integer() && b.is_integer() => {
                             Some(Type::usual_arithmetic_conversion(a, b))
                         }
@@ -6058,7 +6229,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 // where that address points.  The degenerate scalar arm of
                 // `lower_aggregate_init` writes one word at `slot`, leaving
                 // the low half of the object holding stale frame data.
-                if !is_aggregate && num_words > 1 && ty_is_long_long(&resolved_ty, ctx) {
+                if !is_aggregate && num_words > 1 && ty_is_wide(&resolved_ty, ctx) {
                     let first = items.first().ok_or_else(|| Error::Compile {
                         msg: "compound literal requires an initializer".to_string(),
                     })?;
@@ -6133,6 +6304,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             ctx.emit(IrOp::LoadImm(dst, bits as i64));
             Ok(dst)
         }
+        Expr::DoubleLit(val) => Ok(emit_double_const(ctx, *val)),
         Expr::ImagLit(_) => {
             // The scalar half of an imaginary literal is the implied
             // real part — always zero. The imaginary half is recovered
@@ -6148,7 +6320,12 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 .local_types
                 .get(name)
                 .cloned()
-                .is_some_and(|t| ty_is_long_long(&t, ctx));
+                .is_some_and(|t| ty_is_wide(&t, ctx));
+            let is_double_var = ctx
+                .local_types
+                .get(name)
+                .cloned()
+                .is_some_and(|t| ty_is_double(&t, ctx));
             // C99 6.3.2.1: array-to-pointer decay.
             let is_array = ctx.local_types.get(name).is_some_and(|t| {
                 matches!(resolve_type_chain(t, ctx).unqualified(), Type::Array(..))
@@ -6175,18 +6352,18 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     // 64-bit variable: load two words from stack.
                     match storage {
                         LocalStorage::Stack(offset) => {
-                            let dst = ctx.alloc_vreg_pair();
+                            let dst = ctx.alloc_pair_for(is_double_var);
                             ctx.emit(IrOp::Load64(dst, 0, offset as i32));
                             return Ok(dst);
                         }
                         LocalStorage::Reg(vreg) => {
                             // Reg-allocated 64-bit: copy the pair.
-                            let dst = ctx.alloc_vreg_pair();
+                            let dst = ctx.alloc_pair_for(is_double_var);
                             ctx.emit(IrOp::Copy64(dst, vreg));
                             return Ok(dst);
                         }
                         LocalStorage::Static(ref sym) => {
-                            let dst = ctx.alloc_vreg_pair();
+                            let dst = ctx.alloc_pair_for(is_double_var);
                             ctx.emit(IrOp::ReadGlobal64(dst, sym.clone()));
                             return Ok(dst);
                         }
@@ -6283,9 +6460,10 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     .globals
                     .get(name)
                     .cloned()
-                    .is_some_and(|t| ty_is_long_long(&t, ctx));
+                    .is_some_and(|t| ty_is_wide(&t, ctx));
                 if is_global_64 {
-                    let dst = ctx.alloc_vreg_pair();
+                    let double = ctx.globals.get(name).cloned().is_some_and(|t| ty_is_double(&t, ctx));
+                    let dst = ctx.alloc_pair_for(double);
                     ctx.emit(IrOp::ReadGlobal64(dst, name.clone()));
                     return Ok(dst);
                 }
@@ -6370,6 +6548,29 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let src = lower_expr(ctx, operand)?;
             let is_float = ctx.is_float_vreg(src);
             let is_64 = ctx.is_64bit_vreg(src);
+            if ctx.is_double_vreg(src) {
+                match op {
+                    UnaryOp::Neg => {
+                        let dst = ctx.alloc_vreg_double();
+                        ctx.emit(IrOp::DNeg(dst, src));
+                        return Ok(dst);
+                    }
+                    UnaryOp::LogNot => {
+                        let dst = ctx.alloc_vreg();
+                        let one = ctx.alloc_vreg();
+                        ctx.emit(IrOp::LoadImm(one, 1));
+                        ctx.emit(IrOp::LoadImm(dst, 0));
+                        lower_compare_scalar_to_zero(ctx, src);
+                        ctx.emit(IrOp::CondMove(dst, one, Cond::Eq));
+                        return Ok(dst);
+                    }
+                    UnaryOp::BitNot => {
+                        return Err(Error::Compile {
+                            msg: "the operand of `~` has type `double`".into(),
+                        });
+                    }
+                }
+            }
             if is_64 {
                 match op {
                     UnaryOp::Neg => {
@@ -6537,7 +6738,6 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
-            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // The destination vreg's float/int classification must match
             // the callee's return type. Without this, a function returning
@@ -6574,7 +6774,8 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         None
                     }
                 });
-            if ret_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx)) {
+            if ret_ty.as_ref().is_some_and(|t| ty_is_wide(t, ctx)) {
+                let double = ret_ty.as_ref().is_some_and(|t| ty_is_double(t, ctx));
                 let slot = ctx.alloc_frame(2);
                 let storage_slot = slot + 1;
                 let dst_addr = ctx.alloc_vreg_ptr();
@@ -6600,7 +6801,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         num_words: 2,
                     });
                 }
-                let pair = ctx.alloc_vreg_pair();
+                let pair = ctx.alloc_pair_for(double);
                 ctx.emit(IrOp::Load64(pair, dst_addr, 0));
                 return Ok(pair);
             }
@@ -6625,7 +6826,6 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 if let Some(ret_ty) = simple_direct_call_ret_type(ctx, &callee) {
                     let param_tys_owned: Option<Vec<Type>> =
                         lookup_callee_param_types(ctx, &callee).map(|p| p.to_vec());
-                    reject_float_varargs(ctx, args, callee_variadic_named(ctx, &callee))?;
                     let arg_vregs =
                         lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
                     let dst = if ret_ty.is_float() {
@@ -6643,14 +6843,14 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // widened to a 64-bit pair on the indirect path.
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
-            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // Mirror the float-vs-int classification fix from the direct
             // `Expr::Call` arm: an indirect callee whose return type is
             // `float`/`double` must yield a float vreg so downstream
             // arithmetic does not insert a spurious IntToFloat coercion.
             let ret_ty = expr_function_ptr_ret_type(func_expr, ctx);
-            if ret_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx)) {
+            if ret_ty.as_ref().is_some_and(|t| ty_is_wide(t, ctx)) {
+                let double = ret_ty.as_ref().is_some_and(|t| ty_is_double(t, ctx));
                 let slot = ctx.alloc_frame(2);
                 let storage_slot = slot + 1;
                 let dst_addr = ctx.alloc_vreg_ptr();
@@ -6663,7 +6863,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     num_words: 2,
                     reg_args: va,
                 });
-                let pair = ctx.alloc_vreg_pair();
+                let pair = ctx.alloc_pair_for(double);
                 ctx.emit(IrOp::Load64(pair, dst_addr, 0));
                 return Ok(pair);
             }
@@ -6719,13 +6919,17 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             }
 
             // Check for 64-bit assignment.
-            let target_is_64 = target_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx));
+            let target_is_64 = target_ty.as_ref().is_some_and(|t| ty_is_wide(t, ctx));
+            let target_is_double = target_ty.as_ref().is_some_and(|t| ty_is_double(t, ctx));
 
             let val = lower_expr(ctx, value)?;
             let val_is_64 = ctx.is_64bit_vreg(val);
 
             // Coerce value to match target width.
             let val = match (target_is_64, val_is_64, target_ty.as_ref()) {
+                (_, _, Some(tty)) if target_is_double || ctx.is_double_vreg(val) => {
+                    coerce_scalar_to_type(ctx, val, value, tty)
+                }
                 (true, false, Some(tty)) => widen_or_convert_to_64(ctx, val, value, tty),
                 (true, false, None) => widen_to_64(ctx, val, value),
                 // A float target wants the whole 64-bit value, not the
@@ -7017,8 +7221,8 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // A long-long pointee occupies two words; emit Load64 so
             // 64-bit semantics survive into the consumer.
             if let Some(ref pt) = pointee {
-                if ty_is_long_long(pt, ctx) {
-                    let dst = ctx.alloc_vreg_pair();
+                if ty_is_wide(pt, ctx) {
+                    let dst = alloc_wide(ctx, pt);
                     ctx.emit(IrOp::Load64(dst, ptr, 0));
                     return Ok(dst);
                 }
@@ -7116,8 +7320,8 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // and let later 64-bit shifts treat a single word as the
             // entire value.
             if let Some(ref et) = elem_ty {
-                if ty_is_long_long(et, ctx) {
-                    let dst = ctx.alloc_vreg_pair();
+                if ty_is_wide(et, ctx) {
+                    let dst = alloc_wide(ctx, et);
                     ctx.emit(IrOp::Load64(dst, addr, 0));
                     return Ok(dst);
                 }
@@ -7153,7 +7357,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     ctx.emit(IrOp::Load(dst, 0, slot as i32));
                     return Ok(dst);
                 }
-                if resolved.is_float() {
+                if resolved.is_float() && !resolved.is_double() {
                     let dst = ctx.alloc_vreg_float();
                     ctx.emit(IrOp::Load(dst, 0, slot as i32));
                     return Ok(dst);
@@ -7186,11 +7390,12 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             }
             // A long-long member spans two words; emit Load64.
             if let Some(ref mty) = member_ty {
-                if ty_is_long_long(mty, ctx) {
+                if ty_is_wide(mty, ctx) {
                     if lvalue_needs_unaligned_word_access(expr, ctx) {
-                        return Ok(emit_unaligned_longlong_load(ctx, addr));
+                        let double = ty_is_double(mty, ctx);
+                        return Ok(emit_unaligned_longlong_load(ctx, addr, double));
                     } else {
-                        let dst = ctx.alloc_vreg_pair();
+                        let dst = alloc_wide(ctx, mty);
                         ctx.emit(IrOp::Load64(dst, addr, 0));
                         return Ok(dst);
                     }
@@ -7358,11 +7563,25 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     ctx.emit(IrOp::LoadImm(dst, i64::from((*v as f32) != 0.0)));
                     return Ok(dst);
                 }
+                if let Expr::DoubleLit(v) = inner.as_ref() {
+                    let dst = ctx.alloc_vreg();
+                    ctx.emit(IrOp::LoadImm(dst, i64::from(*v != 0.0)));
+                    return Ok(dst);
+                }
             }
             if let Some(byte) = lower_byte_extract_from_64_shift(ctx, ty, inner)? {
                 return Ok(byte);
             }
             let val = lower_expr(ctx, inner)?;
+            if ty_is_double(ty, ctx) {
+                return Ok(emit_to_double_for(ctx, val, inner));
+            }
+            if ctx.is_double_vreg(val) {
+                if matches!(resolve_type(ty, ctx), Type::Void) {
+                    return Ok(val);
+                }
+                return Ok(emit_from_double(ctx, val, ty));
+            }
             let src_is_float = ctx.is_float_vreg(val);
             let src_is_64 = ctx.is_64bit_vreg(val);
             let dst_is_float = ty.is_float();
@@ -7615,7 +7834,6 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
-            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let slot = ctx.alloc_frame(2);
             let storage_slot = slot + 1; // deepest of the two
@@ -7655,7 +7873,6 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
         Expr::CallIndirect { func_expr, args } => {
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
-            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let addr = lower_expr(ctx, func_expr)?;
             let slot = ctx.alloc_frame(2);
@@ -7979,6 +8196,12 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
 
     let l = lower_expr(ctx, lhs)?;
     let r = lower_expr(ctx, rhs)?;
+    // C99 6.3.1.8: with a `double` operand the other converts to double.
+    if ctx.is_double_vreg(l) || ctx.is_double_vreg(r) {
+        let l = emit_to_double_for(ctx, l, lhs);
+        let r = emit_to_double_for(ctx, r, rhs);
+        return lower_double_binary(ctx, op, l, r);
+    }
     let l_float = ctx.is_float_vreg(l);
     let r_float = ctx.is_float_vreg(r);
     let is_float = l_float || r_float;
@@ -8243,6 +8466,32 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
     Ok(dst)
 }
 
+/// `l op r` on two doubles.
+fn lower_double_binary(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg) -> Result<VReg> {
+    let dst = ctx.alloc_vreg_double();
+    match op {
+        BinaryOp::Add => ctx.emit(IrOp::DAdd(dst, l, r)),
+        BinaryOp::Sub => ctx.emit(IrOp::DSub(dst, l, r)),
+        BinaryOp::Mul => ctx.emit(IrOp::DMul(dst, l, r)),
+        BinaryOp::Div => ctx.emit(IrOp::DDiv(dst, l, r)),
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => {
+            let flag = ctx.alloc_vreg();
+            let one = ctx.alloc_vreg();
+            ctx.emit(IrOp::LoadImm(one, 1));
+            ctx.emit(IrOp::LoadImm(flag, 0));
+            ctx.emit(IrOp::DCmp(l, r));
+            ctx.emit(IrOp::CondMove(flag, one, comparison_branch_cond(op, true)));
+            return Ok(flag);
+        }
+        _ => {
+            return Err(Error::Compile {
+                msg: format!("invalid operands of type `double` to {op:?}"),
+            });
+        }
+    }
+    Ok(dst)
+}
+
 fn lower_comparison(
     ctx: &mut LowerCtx,
     op: BinaryOp,
@@ -8266,6 +8515,11 @@ fn lower_comparison(
 /// Widen a 32-bit vreg to a 64-bit register pair, using sign or zero extension
 /// based on the expression type.
 fn widen_to_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
+    if ctx.is_double_vreg(val) {
+        let dst = ctx.alloc_vreg_pair();
+        ctx.emit(IrOp::DoubleToLongLong(dst, val, false));
+        return dst;
+    }
     if ctx.is_float_vreg(val) {
         // A float's bits are not the integer, so it converts rather than
         // widens.  There is no destination type here to read the
@@ -8280,6 +8534,12 @@ fn widen_to_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
 /// destination converts the whole value; anything else keeps the low
 /// word, which is what a narrowing integer conversion means.
 fn narrow_or_convert_from_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr, dst_ty: &Type) -> VReg {
+    if ctx.is_double_vreg(val) {
+        return emit_from_double(ctx, val, dst_ty);
+    }
+    if ty_is_double(dst_ty, ctx) {
+        return emit_to_double_for(ctx, val, expr);
+    }
     if dst_ty.is_float() {
         return if is_unsigned_expr(expr, ctx) {
             emit_uint64_to_float(ctx, val)
@@ -8296,6 +8556,9 @@ fn narrow_or_convert_from_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr, dst_ty:
 /// A float converts, reading the destination's signedness; anything else
 /// widens by the source expression's.
 fn widen_or_convert_to_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr, dst_ty: &Type) -> VReg {
+    if ty_is_double(dst_ty, ctx) {
+        return emit_to_double_for(ctx, val, expr);
+    }
     if ctx.is_float_vreg(val) {
         return if ty_is_unsigned(dst_ty, ctx) {
             emit_float_to_uint64(ctx, val)
@@ -8671,7 +8934,10 @@ fn lower_branch_if_true(ctx: &mut LowerCtx, expr: &Expr, true_label: Label) -> R
 }
 
 fn lower_compare_scalar_to_zero(ctx: &mut LowerCtx, val: VReg) {
-    if ctx.is_float_vreg(val) {
+    if ctx.is_double_vreg(val) {
+        let zero = emit_double_const(ctx, 0.0);
+        ctx.emit(IrOp::DCmp(val, zero));
+    } else if ctx.is_float_vreg(val) {
         let zero = ctx.alloc_vreg();
         let fzero = ctx.alloc_vreg_float();
         ctx.emit(IrOp::LoadImm(zero, 0));
@@ -8717,6 +8983,15 @@ fn lower_comparison_branch(
 
     let lhs_ty = expr_type(lhs, ctx).map(|t| resolve_type(&t, ctx));
     let rhs_ty = expr_type(rhs, ctx).map(|t| resolve_type(&t, ctx));
+    if lhs_ty.as_ref().is_some_and(Type::is_double) || rhs_ty.as_ref().is_some_and(Type::is_double) {
+        let l = lower_expr(ctx, lhs)?;
+        let r = lower_expr(ctx, rhs)?;
+        let l = emit_to_double_for(ctx, l, lhs);
+        let r = emit_to_double_for(ctx, r, rhs);
+        ctx.emit(IrOp::DCmp(l, r));
+        ctx.emit(IrOp::BranchCond(comparison_branch_cond(op, jump_if_true), label));
+        return Ok(true);
+    }
     let lhs_is_float = lhs_ty.as_ref().is_some_and(|t| t.is_float());
     let rhs_is_float = rhs_ty.as_ref().is_some_and(|t| t.is_float());
     let unsupported = lhs_ty
@@ -8959,10 +9234,14 @@ fn const_i64_expr(expr: &Expr) -> Option<i64> {
             }
             match inner.as_ref() {
                 Expr::FloatLit(v) => Some(i64::from((*v as f32) != 0.0)),
+                Expr::DoubleLit(v) => Some(i64::from(*v != 0.0)),
                 _ => None,
             }
         }
         Expr::Cast(ty, inner) if ty.is_integer() => const_i64_expr(inner),
+        // A floating value is not an integer constant, whatever its
+        // operand was: `(double)1 / 3` is not 0.
+        Expr::Cast(ty, _) if ty.is_float() => None,
         Expr::Cast(_, inner) => const_i64_expr(inner),
         _ => None,
     }
@@ -9058,6 +9337,7 @@ fn const_local_i64_expr(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
             op: UnaryOp::LogNot,
             operand,
         } => const_local_i64_expr(ctx, operand).map(|v| i64::from(v == 0)),
+        Expr::Cast(ty, _) if resolve_type_chain(ty, ctx).is_float() => None,
         Expr::Cast(ty, inner) => {
             const_local_i64_expr(ctx, inner).map(|v| const_int_to_type(ctx, v, ty))
         }
@@ -9286,6 +9566,7 @@ fn expr_has_runtime_side_effect(expr: &Expr) -> bool {
         | Expr::IntLit(..)
         | Expr::CharLit(_)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_) => false,
@@ -9353,6 +9634,7 @@ fn collect_expr_idents(expr: &Expr, out: &mut HashSet<String>) {
         Expr::IntLit(..)
         | Expr::CharLit(_)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_) => {}
@@ -9470,6 +9752,7 @@ fn expr_uses_alias_only_as_const_index(name: &str, expr: &Expr) -> bool {
         Expr::IntLit(..)
         | Expr::CharLit(_)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_) => true,
@@ -9650,7 +9933,7 @@ fn simple_direct_call_ret_type(ctx: &LowerCtx, name: &str) -> Option<Type> {
     let resolved = resolve_type_chain(&ret_ty, ctx);
     if matches!(resolved.unqualified(), Type::Void)
         || is_struct_type(&ret_ty, ctx)
-        || ty_is_long_long(&ret_ty, ctx)
+        || ty_is_wide(&ret_ty, ctx)
         || resolved.is_complex()
     {
         return None;
@@ -9667,7 +9950,7 @@ fn const_local_float_bits_expr(ctx: &LowerCtx, expr: &Expr) -> Option<u32> {
             op: UnaryOp::Neg,
             operand,
         } => Some(const_local_float_bits_expr(ctx, operand)? ^ 0x8000_0000),
-        Expr::Cast(ty, inner) if ty.is_float() => const_local_float_bits_expr(ctx, inner)
+        Expr::Cast(ty, inner) if ty.is_float() && !ty_is_double(ty, ctx) => const_local_float_bits_expr(ctx, inner)
             .or_else(|| const_local_i64_expr(ctx, inner).map(|v| (v as f32).to_bits())),
         Expr::Binary { op, lhs, rhs } => {
             let lhs = f32::from_bits(const_local_float_bits_expr(ctx, lhs)?);
@@ -10064,6 +10347,7 @@ fn expr_reusable_for_comparison(expr: &Expr, ctx: &LowerCtx) -> bool {
     match expr {
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -10637,7 +10921,7 @@ fn lower_inc_dec_64(
             let old_val = if matches!(operand, Expr::Member(..) | Expr::Arrow(..))
                 && lvalue_needs_unaligned_word_access(operand, ctx)
             {
-                emit_unaligned_longlong_load(ctx, addr)
+                emit_unaligned_longlong_load(ctx, addr, false)
             } else {
                 let old_val = ctx.alloc_vreg_pair();
                 ctx.emit(IrOp::Load64(old_val, addr, 0));
@@ -10691,8 +10975,15 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
             // one whose address the compound assignment recomputes
             // without side effects.
             let old_val = lower_expr(ctx, operand)?;
-            let saved = ctx.alloc_vreg_float();
-            ctx.emit(IrOp::Copy(saved, old_val));
+            let saved = if ctx.is_double_vreg(old_val) {
+                let saved = ctx.alloc_vreg_double();
+                ctx.emit(IrOp::Copy64(saved, old_val));
+                saved
+            } else {
+                let saved = ctx.alloc_vreg_float();
+                ctx.emit(IrOp::Copy(saved, old_val));
+                saved
+            };
             lower_compound_assign(ctx, op, operand, &one)?;
             return Ok(saved);
         }
@@ -11120,6 +11411,39 @@ fn lower_compound_assign(
         );
     }
 
+    // With a `double` on either side the operation is done in double
+    // (C99 6.3.1.8) and its result converted back to the target's type:
+    // `E1 = E1 op E2` with E1 evaluated once (6.5.16.2p3).
+    let value_is_double = expr_type(value, ctx).is_some_and(|t| ty_is_double(&t, ctx));
+    if let Some(tty) = target_ty.as_ref().filter(|t| ty_is_double(t, ctx) || value_is_double) {
+        let target = if expr_has_runtime_side_effect(target) || tty.has_volatile_object() {
+            if member_bitfield_info(target, ctx).is_some() {
+                return Err(Error::NotImplemented(
+                    "compound assignment of a `double` to a bitfield with side effects in its lvalue".into(),
+                ));
+            }
+            let addr = lower_lvalue_addr(ctx, target)?;
+            let name = format!("\u{1}lvalue{}", ctx.next_vreg);
+            ctx.locals.insert(name.clone(), LocalStorage::Reg(addr));
+            ctx.local_types.insert(name.clone(), Type::Pointer(Box::new(tty.clone())));
+            Expr::Deref(Box::new(Expr::Ident(name)))
+        } else {
+            target.clone()
+        };
+        let combined = Expr::Binary {
+            op,
+            lhs: Box::new(target.clone()),
+            rhs: Box::new(value.clone()),
+        };
+        return lower_expr(
+            ctx,
+            &Expr::Assign {
+                target: Box::new(target),
+                value: Box::new(combined),
+            },
+        );
+    }
+
     let target_is_float = target_ty.as_ref().is_some_and(|t| t.is_float());
     let target_is_64 = target_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx));
     if target_is_64 {
@@ -11457,7 +11781,7 @@ fn lower_compound_assign_64(
             let use_unaligned = matches!(target, Expr::Member(..) | Expr::Arrow(..))
                 && lvalue_needs_unaligned_word_access(target, ctx);
             let lhs = if use_unaligned {
-                emit_unaligned_longlong_load(ctx, addr)
+                emit_unaligned_longlong_load(ctx, addr, false)
             } else {
                 let lhs = ctx.alloc_vreg_pair();
                 ctx.emit(IrOp::Load64(lhs, addr, 0));
@@ -12465,7 +12789,7 @@ fn lower_subword_aggregate_init(
                 } else {
                     emit_short_store(ctx, addr, val);
                 }
-            } else if ty_is_long_long(&resolved, ctx) {
+            } else if ty_is_wide(&resolved, ctx) {
                 if byte_base.is_multiple_of(4) {
                     ctx.emit(IrOp::Store(val, addr, 0));
                     let next = add_byte_offset(ctx, base_addr, byte_base + 4);
@@ -12723,7 +13047,11 @@ fn lower_struct_init(
         // bits in a float member.  A bitfield keeps the raw value: the
         // masking below is its conversion.
         let val = if matches!(resolved_fty.unqualified(), Type::Bitfield(_, _)) {
-            val
+            if ctx.is_double_vreg(val) {
+                emit_from_double(ctx, val, &Type::Int)
+            } else {
+                val
+            }
         } else {
             coerce_scalar_to_type(ctx, val, inner, fty)
         };
@@ -12776,7 +13104,7 @@ fn lower_struct_init(
             ));
             let addr = add_byte_offset(ctx, base_addr, byte_off);
             emit_unaligned_short_store(ctx, addr, val);
-        } else if ty_is_long_long(fty, ctx) && !byte_off.is_multiple_of(4) {
+        } else if ty_is_wide(fty, ctx) && !byte_off.is_multiple_of(4) {
             let base_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(
                 base_addr,
@@ -12864,7 +13192,7 @@ fn lower_struct_init(
             // order; direct frame Store64 uses scalar-local layout, so write
             // the two aggregate words explicitly here.
             emit_frame_slot_store_indirect(ctx, elem_slot, val);
-            if ty_is_long_long(fty, ctx) && word_off + 1 < num_words {
+            if ty_is_wide(fty, ctx) && word_off + 1 < num_words {
                 emit_frame_slot_store_indirect(ctx, elem_slot - 1, val + 1);
             }
         }
@@ -13013,7 +13341,9 @@ fn lower_designator_or_scalar(
         _ => {
             let inner = strip_designator(value);
             let val = lower_expr(ctx, inner)?;
-            let val = if ty_is_long_long(target_ty, ctx) && !ctx.is_64bit_vreg(val) {
+            let val = if ty_is_double(target_ty, ctx) || ctx.is_double_vreg(val) {
+                coerce_scalar_to_type(ctx, val, inner, target_ty)
+            } else if ty_is_long_long(target_ty, ctx) && !ctx.is_64bit_vreg(val) {
                 widen_or_convert_to_64(ctx, val, inner, target_ty)
             } else {
                 val
@@ -13033,7 +13363,7 @@ fn lower_designator_or_scalar(
                 } else {
                     emit_unaligned_short_store(ctx, addr, val);
                 }
-            } else if ty_is_long_long(target_ty, ctx) && byte_lane != 0 {
+            } else if ty_is_wide(target_ty, ctx) && byte_lane != 0 {
                 let base_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(base_addr, leaf_slot as i32));
                 let addr = add_byte_offset(ctx, base_addr, byte_lane);
@@ -13045,7 +13375,7 @@ fn lower_designator_or_scalar(
                 emit_unaligned_word_store(ctx, addr, val);
             } else {
                 emit_frame_slot_store_indirect(ctx, leaf_slot, val);
-                if ty_is_long_long(target_ty, ctx) && inner_words > 1 {
+                if ty_is_wide(target_ty, ctx) && inner_words > 1 {
                     emit_frame_slot_store_indirect(ctx, leaf_slot - 1, val + 1);
                 }
             }
@@ -13097,7 +13427,7 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
     // The degenerate scalar arm of `lower_aggregate_init` writes one 32-bit
     // word and the scalar read-back below loads one, so the high half came
     // from re-extending the low half rather than from the value itself.
-    if !is_aggregate && num_words > 1 && ty_is_long_long(&resolved_ty, ctx) {
+    if !is_aggregate && num_words > 1 && ty_is_wide(&resolved_ty, ctx) {
         let inner = items.first().ok_or_else(|| Error::Compile {
             msg: "compound literal requires an initializer".to_string(),
         })?;
@@ -13106,7 +13436,7 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
         let val = coerce_scalar_to_type(ctx, val, inner, &resolved_ty);
         let storage_slot = slot + num_words - 1;
         ctx.emit(IrOp::Store64(val, 0, storage_slot as i32));
-        let dst = ctx.alloc_vreg_pair();
+        let dst = alloc_wide(ctx, &resolved_ty);
         ctx.emit(IrOp::Load64(dst, 0, storage_slot as i32));
         return Ok(dst);
     }
@@ -13171,9 +13501,10 @@ fn lower_ternary(
     collect_assigned_expr(else_expr, &mut branch_assigned);
 
     let result_ty = ternary_scalar_result_type(ctx, then_expr, else_expr);
-    let result_is_64 = result_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx));
+    let result_is_64 = result_ty.as_ref().is_some_and(|t| ty_is_wide(t, ctx));
     let result = if result_is_64 {
-        ctx.alloc_vreg_pair()
+        let double = result_ty.as_ref().is_some_and(|t| ty_is_double(t, ctx));
+        ctx.alloc_pair_for(double)
     } else if result_ty.as_ref().is_some_and(|t| t.is_float()) {
         ctx.alloc_vreg_float()
     } else {
@@ -13250,6 +13581,9 @@ fn lower_ternary_arm(
     result_is_64: bool,
 ) -> Result<VReg> {
     let val = lower_expr(ctx, expr)?;
+    if let Some(ty) = result_ty.filter(|ty| ty_is_double(ty, ctx) || ctx.is_double_vreg(val)) {
+        return Ok(coerce_scalar_to_type(ctx, val, expr, ty));
+    }
     let val_is_64 = ctx.is_64bit_vreg(val);
     if result_is_64 {
         return Ok(if val_is_64 {
@@ -13289,11 +13623,8 @@ fn ternary_scalar_result_type(ctx: &LowerCtx, then_expr: &Expr, else_expr: &Expr
     if (tt.is_integer() || tt.is_float()) && (et.is_integer() || et.is_float()) {
         let pt = tt.integer_promoted();
         let pe = et.integer_promoted();
-        if pt.is_float() {
-            return Some(pt);
-        }
-        if pe.is_float() {
-            return Some(pe);
+        if pt.is_float() || pe.is_float() {
+            return Some(Type::usual_arithmetic_conversion(&pt, &pe));
         }
         if pt.is_integer() && pe.is_integer() {
             return Some(Type::usual_arithmetic_conversion(&pt, &pe));
@@ -13495,7 +13826,6 @@ fn lower_struct_return_call_into_frame(
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
-            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -13534,7 +13864,6 @@ fn lower_struct_return_call_into_frame(
             let fn_addr = lower_expr(ctx, func_expr)?;
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
-            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             let dst_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(dst_addr, storage_slot as i32));
@@ -13706,7 +14035,6 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     expr_function_ptr_param_types(&Expr::Ident(name.clone()), ctx)
                         .map(|p| p.to_vec())
                 });
-            reject_float_varargs(ctx, args, callee_variadic_named(ctx, name))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // Reserve the `num_words`-slot buffer and point the
             // destination address at the *deepest* slot: field 0 of an
@@ -13759,7 +14087,6 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let fn_addr = lower_expr(ctx, func_expr)?;
             let param_tys_owned: Option<Vec<Type>> =
                 expr_function_ptr_param_types(func_expr, ctx).map(|p| p.to_vec());
-            reject_float_varargs(ctx, args, expr_function_ptr_variadic_named(func_expr, ctx))?;
             let arg_vregs = lower_call_args_with_params(ctx, args, param_tys_owned.as_deref())?;
             // See direct-call branch for the rationale behind
             // pointing `dst_addr` at the deepest slot.
@@ -13834,26 +14161,31 @@ fn lookup_callee_param_types<'a>(ctx: &'a LowerCtx, name: &str) -> Option<&'a [T
 /// by looking through its `Type::FunctionPtr`. Used for
 /// `Expr::CallIndirect` and for direct calls through a function
 /// pointer variable.
-fn function_ptr_param_types(ty: &Type) -> Option<&[Type]> {
-    match ty {
-        Type::FunctionPtr { params, .. } => Some(params.as_slice()),
-        // `(*pp)(x)` on an `int (**pp)(int)` calls through the pointer
-        // the load yields, so the signature is the pointee's.
-        Type::Pointer(inner) => function_ptr_param_types(inner),
-        Type::Volatile(inner) | Type::Const(inner) => function_ptr_param_types(inner),
-        _ => None,
-    }
-}
-
-fn expr_function_ptr_param_types<'a>(expr: &Expr, ctx: &'a LowerCtx) -> Option<&'a [Type]> {
+fn expr_function_ptr_param_types(expr: &Expr, ctx: &LowerCtx) -> Option<Vec<Type>> {
     match expr {
         Expr::Ident(name) => ctx
             .local_types
             .get(name)
             .or_else(|| ctx.globals.get(name))
-            .and_then(function_ptr_param_types),
+            .and_then(|t| callee_pointer_signature(t, ctx))
+            .map(|(_, params)| params),
         // `(*fp)(x)` and `fp(x)` name the same callee.
         Expr::Deref(inner) => expr_function_ptr_param_types(inner, ctx),
+        // `ops[i](x)`, `s.f(x)`: the pointer's own type says.
+        _ => expr_type(expr, ctx)
+            .and_then(|t| callee_pointer_signature(&t, ctx))
+            .map(|(_, params)| params),
+    }
+}
+
+/// The return and parameter types of the function a pointer of type `ty`
+/// calls, through typedefs and pointers to pointers.
+fn callee_pointer_signature(ty: &Type, ctx: &LowerCtx) -> Option<(Type, Vec<Type>)> {
+    match resolve_type_chain(ty, ctx).unqualified() {
+        Type::FunctionPtr {
+            return_type, params, ..
+        } => Some(((**return_type).clone(), params.clone())),
+        Type::Pointer(inner) => callee_pointer_signature(inner, ctx),
         _ => None,
     }
 }
@@ -13886,10 +14218,16 @@ fn function_ptr_variadic_named(ty: &Type, ctx: &LowerCtx) -> Option<usize> {
 /// pointer used to take the plain register path while the callee read
 /// its arguments off the stack.
 fn expr_indirect_call_reg_args(expr: &Expr, ctx: &LowerCtx) -> Option<usize> {
-    if let Some(named) = expr_function_ptr_variadic_named(expr, ctx) {
-        return Some(target::variadic_reg_named(named));
+    let variadic = expr_function_ptr_variadic_named(expr, ctx);
+    let params = expr_function_ptr_param_types(expr, ctx);
+    if let Some(named) = variadic {
+        let words: Vec<usize> = match &params {
+            Some(ps) if ps.len() == named => ps.iter().map(|t| type_size_words(t, ctx) as usize).collect(),
+            _ => vec![1; named],
+        };
+        return Some(target::variadic_reg_slots(&words));
     }
-    let params = expr_function_ptr_param_types(expr, ctx)?.to_vec();
+    let params = params?;
     let mut n = 0usize;
     for t in &params {
         if t.is_complex() {
@@ -13908,32 +14246,8 @@ fn expr_function_ptr_variadic_named(expr: &Expr, ctx: &LowerCtx) -> Option<usize
             .or_else(|| ctx.globals.get(name))
             .and_then(|t| function_ptr_variadic_named(t, ctx)),
         Expr::Deref(inner) => expr_function_ptr_variadic_named(inner, ctx),
-        _ => None,
+        _ => expr_type(expr, ctx).and_then(|t| function_ptr_variadic_named(&t, ctx)),
     }
-}
-
-/// A `float` passed where a variadic callee has no parameter for it is
-/// promoted to `double` (C99 6.5.2.2p7, the default argument promotions),
-/// which selcc does not implement.
-fn reject_float_varargs(ctx: &LowerCtx, args: &[Expr], named: Option<usize>) -> Result<()> {
-    let Some(named) = named else {
-        return Ok(());
-    };
-    for arg in args.iter().skip(named) {
-        if expr_type(arg, ctx).is_some_and(|t| matches!(resolve_type_chain(&t, ctx).unqualified(), Type::Float)) {
-            return Err(Error::Compile { msg: crate::parse::NO_DOUBLE_VARARG.to_string() });
-        }
-    }
-    Ok(())
-}
-
-/// The named-parameter count of a callee called by name, when it is
-/// variadic: declared so, or a function pointer of a variadic type.
-fn callee_variadic_named(ctx: &LowerCtx, name: &str) -> Option<usize> {
-    ctx.variadic_named_counts
-        .get(name)
-        .copied()
-        .or_else(|| expr_function_ptr_variadic_named(&Expr::Ident(name.to_string()), ctx))
 }
 
 /// Lower a call's arguments, applying C99 6.5.2.2p7 implicit
@@ -13973,6 +14287,21 @@ fn lower_call_args_with_params(
         // and fall through to the legacy arg-type-only path.
         let param_ty = param_types.and_then(|pts| pts.get(i));
         let param_is_long_long = param_ty.is_some_and(|t| ty_is_long_long(t, ctx));
+        // A `double` parameter, or, with no parameter to convert to, a
+        // floating argument: the default argument promotions take a
+        // `float` to `double` (C99 6.5.2.2p6-7).  Either way two words.
+        let to_double = match param_ty {
+            Some(t) => ty_is_double(t, ctx),
+            None => arg_ty.as_ref().is_some_and(|t| resolve_type(t, ctx).is_float()),
+        };
+        if to_double && !arg_is_struct && !arg_is_complex {
+            ctx.floating_vararg |= param_ty.is_none();
+            let val = lower_expr(ctx, arg)?;
+            let val = emit_to_double_for(ctx, val, arg);
+            arg_vregs.push(val);
+            arg_vregs.push(val + 1);
+            continue;
+        }
         if arg_is_struct {
             let nw = arg_ty.as_ref().map_or(1, |t| type_size_words(t, ctx));
             let addr = lower_struct_expr_addr(ctx, arg)?;
@@ -14001,7 +14330,9 @@ fn lower_call_args_with_params(
             // assignment first; that case must consume one ABI slot,
             // not the source expression's two-word width.
             let pair = lower_expr(ctx, arg)?;
-            let pair = if ctx.is_64bit_vreg(pair) {
+            let pair = if ctx.is_double_vreg(pair) {
+                emit_from_double(ctx, pair, param_ty.unwrap_or(&Type::LongLong))
+            } else if ctx.is_64bit_vreg(pair) {
                 pair
             } else if ctx.is_float_vreg(pair) {
                 // A float converts to the parameter's type; widening its
@@ -14041,6 +14372,9 @@ fn coerce_call_arg_to_param(
     arg: &Expr,
     param_ty: &Type,
 ) -> VReg {
+    if ctx.is_double_vreg(val) {
+        return emit_from_double(ctx, val, param_ty);
+    }
     let param_is_64 = ty_is_long_long(param_ty, ctx);
     let val_is_64 = ctx.is_64bit_vreg(val);
 
@@ -14086,12 +14420,16 @@ fn expr_function_ptr_ret_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             .local_types
             .get(name)
             .or_else(|| ctx.globals.get(name))
-            .and_then(function_ptr_ret_type),
+            .and_then(|t| callee_pointer_signature(t, ctx))
+            .map(|(ret, _)| ret),
         // `(*fp)(x)` and `fp(x)` name the same callee; without this the
         // deref spelling lost the return type and a float result came
         // back through the integer path as `Fn = FLOAT Rn`.
         Expr::Deref(inner) => expr_function_ptr_ret_type(inner, ctx),
-        _ => None,
+        // `ops[i](x)`, `s.f(x)`: the pointer's own type says.
+        _ => expr_type(expr, ctx)
+            .and_then(|t| callee_pointer_signature(&t, ctx))
+            .map(|(ret, _)| ret),
     }
 }
 
@@ -14509,7 +14847,115 @@ fn emit_float_to_int64(ctx: &mut LowerCtx, val: VReg) -> VReg {
     dst
 }
 
+/// A `double` constant in a fresh pair.
+fn emit_double_const(ctx: &mut LowerCtx, value: f64) -> VReg {
+    let dst = ctx.alloc_vreg_double();
+    ctx.emit(IrOp::LoadImm64(dst, value.to_bits() as i64));
+    dst
+}
+
+/// Convert whatever arithmetic value `val` holds to `double`.  An
+/// integer converts by the signedness `unsigned` gives; `unsigned`
+/// matters only for a 32-bit or 64-bit integer.
+fn emit_to_double(ctx: &mut LowerCtx, val: VReg, unsigned: bool) -> VReg {
+    if ctx.is_double_vreg(val) {
+        return val;
+    }
+    let dst = ctx.alloc_vreg_double();
+    if ctx.is_float_vreg(val) {
+        ctx.emit(IrOp::FloatToDouble(dst, val));
+    } else if ctx.is_64bit_vreg(val) {
+        ctx.emit(IrOp::LongLongToDouble(dst, val, unsigned));
+    } else if unsigned {
+        // FLOAT reads its operand as signed: with the top bit flipped it
+        // is the value less 2^31, which converts exactly, and so does
+        // adding the 2^31 back.
+        let top = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(top, 0x8000_0000u32 as i32 as i64));
+        let flipped = ctx.alloc_vreg();
+        ctx.emit(IrOp::BitXor(flipped, val, top));
+        let less = ctx.alloc_vreg_double();
+        ctx.emit(IrOp::IntToDouble(less, flipped));
+        let bias = emit_double_const(ctx, 2147483648.0);
+        ctx.emit(IrOp::DAdd(dst, less, bias));
+    } else {
+        ctx.emit(IrOp::IntToDouble(dst, val));
+    }
+    dst
+}
+
+/// `emit_to_double` with the signedness of the expression `val` came
+/// from.
+fn emit_to_double_for(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
+    let unsigned = if ctx.is_64bit_vreg(val) {
+        is_unsigned_expr(expr, ctx)
+    } else {
+        is_unsigned_expr(expr, ctx)
+            && expr_type(expr, ctx).is_some_and(|t| crate::types::size_bytes_ctx(&t, ctx) == 4)
+    };
+    emit_to_double(ctx, val, unsigned)
+}
+
+/// Convert the `double` in `val` to the scalar type `dst_ty`: a real
+/// floating type rounds, an integer type truncates toward zero (C99
+/// 6.3.1.4).
+fn emit_from_double(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
+    let ty = resolve_type(dst_ty, ctx);
+    if ty == Type::Bool {
+        return lower_to_bool(ctx, val);
+    }
+    if ty.is_double() {
+        return val;
+    }
+    if ty.is_float() {
+        let dst = ctx.alloc_vreg_float();
+        ctx.emit(IrOp::DoubleToFloat(dst, val));
+        return dst;
+    }
+    let unsigned = ty_is_unsigned(&ty, ctx);
+    if ty.is_long_long() {
+        let dst = ctx.alloc_vreg_pair();
+        ctx.emit(IrOp::DoubleToLongLong(dst, val, unsigned));
+        return dst;
+    }
+    if unsigned && crate::types::size_bytes_ctx(&ty, ctx) == 4 {
+        return emit_double_to_uint(ctx, val);
+    }
+    let int_val = ctx.alloc_vreg();
+    ctx.emit(IrOp::DoubleToInt(int_val, val));
+    narrow_int_to_dst(ctx, int_val, dst_ty)
+}
+
+/// Truncate a `double` to a 32-bit integer read as unsigned.  TRUNC
+/// stops at the signed range, so from 2^31 up the value has 2^31 taken
+/// off first, exactly, and the top bit put back in the integer.  Both
+/// are computed and the compare picks one.
+fn emit_double_to_uint(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let bound = emit_double_const(ctx, 2147483648.0);
+    let small = ctx.alloc_vreg();
+    ctx.emit(IrOp::DoubleToInt(small, val));
+    let shifted = ctx.alloc_vreg_double();
+    ctx.emit(IrOp::DSub(shifted, val, bound));
+    let low = ctx.alloc_vreg();
+    ctx.emit(IrOp::DoubleToInt(low, shifted));
+    let top = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(top, 0x8000_0000u32 as i32 as i64));
+    let big = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitXor(big, low, top));
+    let dst = ctx.alloc_vreg();
+    ctx.emit(IrOp::Copy(dst, small));
+    ctx.emit(IrOp::DCmp(val, bound));
+    ctx.emit(IrOp::CondMove(dst, big, Cond::Ge));
+    dst
+}
+
 fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty: &Type) -> VReg {
+    if ty_is_double(dst_ty, ctx) {
+        return emit_to_double_for(ctx, val, src_expr);
+    }
+    if ctx.is_double_vreg(val) {
+        return emit_from_double(ctx, val, dst_ty);
+    }
     // An integer reaching a float destination converts by the source's
     // signedness, which only the expression can supply.
     if dst_ty.is_float() && !ctx.is_float_vreg(val) {
@@ -14551,6 +14997,9 @@ fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty:
 /// the expression carries: `coerce_vreg` alone has to assume signed, and
 /// on a 32-bit value with its top bit set that is a different number.
 fn coerce_vreg_for(ctx: &mut LowerCtx, val: VReg, src: &Expr, dst_ty: &Type) -> VReg {
+    if ty_is_double(dst_ty, ctx) {
+        return emit_to_double_for(ctx, val, src);
+    }
     if dst_ty.is_float() && !ctx.is_float_vreg(val) {
         return emit_int_to_float_for(ctx, val, src);
     }
@@ -14563,6 +15012,13 @@ fn coerce_vreg(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
     // later `b == 1` test would fail.
     if *dst_ty == Type::Bool {
         return lower_to_bool(ctx, val);
+    }
+    // No source expression here: an integer converts as signed.
+    if ty_is_double(dst_ty, ctx) {
+        return emit_to_double(ctx, val, false);
+    }
+    if ctx.is_double_vreg(val) {
+        return emit_from_double(ctx, val, dst_ty);
     }
     let src_is_float = ctx.is_float_vreg(val);
     let dst_is_float = dst_ty.is_float();
@@ -14736,7 +15192,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -16482,7 +16937,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17071,7 +17525,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17626,7 +18079,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17765,7 +18217,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -17884,7 +18335,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18519,7 +18969,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18566,7 +19015,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18627,7 +19075,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18684,7 +19131,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18752,7 +19198,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18802,7 +19247,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18836,7 +19280,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18874,7 +19317,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18918,7 +19360,6 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
-            variadic_named_counts: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
@@ -19116,5 +19557,218 @@ mod tests {
             let got = asm_error_of(src);
             assert!(got.contains(want), "{src}\nwant: {want}\ngot:  {got}");
         }
+    }
+
+    /// The named function of `src`, lowered with the unit's functions,
+    /// prototypes and globals in view as `emit_module` gives them.
+    fn lower_in_unit(src: &str, name: &str) -> Result<LowerResult> {
+        let processed = crate::preprocess_only(src, "double-test.c", &crate::cli::Options::default()).unwrap();
+        let unit = parse::parse(&processed).unwrap();
+        let globals: HashMap<String, Type> = unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect();
+        let returns: HashMap<String, Type> =
+            unit.functions.iter().map(|f| (f.name.clone(), f.return_type.clone())).collect();
+        let mut params: HashMap<String, Vec<Type>> = unit.declared_param_types.clone();
+        params.extend(unit.functions.iter().map(|f| (f.name.clone(), f.params.iter().map(|(_, t)| t.clone()).collect())));
+        let known: HashSet<String> = unit
+            .functions
+            .iter()
+            .map(|f| f.name.clone())
+            .chain(unit.declared_functions.iter().cloned())
+            .collect();
+        let unit_ctx = LowerUnitCtx {
+            known_functions: &known,
+            declared_functions: &unit.declared_functions,
+            function_return_types: &returns,
+            function_param_types: &params,
+            struct_packs: &unit.struct_packs,
+            asm_specs: &unit.asm_specs,
+        };
+        let func = unit.functions.iter().find(|f| f.name == name).expect("function");
+        lower_function_with_known(func, &globals, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &unit_ctx)
+    }
+
+    fn lower_ops(src: &str, name: &str) -> Vec<IrOp> {
+        lower_in_unit(src, name).unwrap().ops
+    }
+
+    #[test]
+    fn double_arithmetic_lowers_to_double_operations() {
+        let ops = lower_ops("double f(double a, double b) { return a * b + a / b - -a; }", "f");
+        for (what, found) in [
+            ("DMul", ops.iter().any(|op| matches!(op, IrOp::DMul(..)))),
+            ("DDiv", ops.iter().any(|op| matches!(op, IrOp::DDiv(..)))),
+            ("DAdd", ops.iter().any(|op| matches!(op, IrOp::DAdd(..)))),
+            ("DSub", ops.iter().any(|op| matches!(op, IrOp::DSub(..)))),
+            ("DNeg", ops.iter().any(|op| matches!(op, IrOp::DNeg(..)))),
+        ] {
+            assert!(found, "no {what}: {ops:?}");
+        }
+        assert!(
+            !ops.iter().any(|op| matches!(
+                op,
+                IrOp::Add64(..) | IrOp::Sub64(..) | IrOp::Mul64(..) | IrOp::Neg64(..) | IrOp::FAdd(..) | IrOp::FMul(..)
+            )),
+            "a double computed as something else: {ops:?}"
+        );
+    }
+
+    /// C99 6.3.1.8: the other operand of a `double` converts to `double`,
+    /// each by its own type.
+    #[test]
+    fn operands_convert_to_double_by_their_type() {
+        let src = "double f(int i, unsigned u, float x, long long l, unsigned long long ul, double d) \
+                   { return d + i + u + x + l + ul; }";
+        let ops = lower_ops(src, "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::IntToDouble(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::FloatToDouble(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::LongLongToDouble(_, _, false))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::LongLongToDouble(_, _, true))), "{ops:?}");
+        // The unsigned word: its top bit flipped, converted, 2^31 added.
+        let two31 = 2147483648f64.to_bits() as i64;
+        assert!(ops.iter().any(|op| matches!(op, IrOp::BitXor(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::LoadImm64(_, v) if *v == two31)), "{ops:?}");
+    }
+
+    #[test]
+    fn conversions_from_double_follow_the_destination() {
+        let src = "int f(double d) { unsigned u = d; long long l = d; unsigned long long ul = d; \
+                   float x = d; _Bool b = d; signed char c = d; return u + l + ul + x + b + c; }";
+        let ops = lower_ops(src, "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DoubleToLongLong(_, _, false))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DoubleToLongLong(_, _, true))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DoubleToFloat(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DCmp(..))), "{ops:?}");
+        // unsigned: a truncation from 2^31 down and one above, chosen by
+        // a compare, as well as the signed truncations.
+        assert!(ops.iter().filter(|op| matches!(op, IrOp::DoubleToInt(..))).count() >= 3, "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::CondMove(_, _, Cond::Ge))), "{ops:?}");
+    }
+
+    #[test]
+    fn double_relations_compare_as_doubles() {
+        let ops = lower_ops("int f(double a, double b) { return a < b; }", "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DCmp(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::CondMove(_, _, Cond::Lt))), "{ops:?}");
+        let ops = lower_ops("int f(double a, int b) { if (a >= b) return 1; return 2; }", "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DCmp(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::BranchCond(Cond::Lt, _))), "{ops:?}");
+        assert!(!ops.iter().any(|op| matches!(op, IrOp::FCmp(..) | IrOp::Cmp64(..))), "{ops:?}");
+    }
+
+    /// A `float` passed where there is no parameter for it is promoted
+    /// to `double` (C99 6.5.2.2p6-7) and takes two argument words.
+    #[test]
+    fn float_arguments_without_a_parameter_become_doubles() {
+        for src in [
+            "int printf(const char *, ...); int f(float x) { return printf(\"\", x); }",
+            "int k(); int f(float x) { return k(x); }",
+        ] {
+            let ops = lower_ops(src, "f");
+            assert!(ops.iter().any(|op| matches!(op, IrOp::FloatToDouble(..))), "{src}: {ops:?}");
+            let args = ops.iter().find_map(|op| match op {
+                IrOp::Call(_, _, args) => Some(args.len()),
+                _ => None,
+            });
+            let want = if src.contains("printf") { 3 } else { 2 };
+            assert_eq!(args, Some(want), "{src}: {ops:?}");
+        }
+    }
+
+    #[test]
+    fn a_double_parameter_takes_two_argument_slots() {
+        let r = lower_in_unit("double f(int a, double b, int c) { return a + b + c; }", "f").unwrap();
+        assert_eq!(r.arg_slots, 4);
+    }
+
+    /// A variadic callee reads its named arguments by their words: the
+    /// words ahead of the last named one in registers, as far as they go,
+    /// and two stack words for a two-word parameter.
+    #[test]
+    fn a_wide_named_parameter_of_a_variadic_function_takes_two_words() {
+        let stack_args = |r: &LowerResult| -> Vec<u32> {
+            r.ops
+                .iter()
+                .filter_map(|op| match op {
+                    IrOp::LoadStackArg(_, k) => Some(*k),
+                    _ => None,
+                })
+                .collect()
+        };
+        let r = lower_in_unit("double v(int a, double x, ...) { return x + a; }", "v").unwrap();
+        assert_eq!(r.arg_slots, 1);
+        assert_eq!(stack_args(&r), [0, 1]);
+        let r = lower_in_unit("long long w(int a, int b, long long x, int c, ...) { return x + a + b + c; }", "w").unwrap();
+        assert_eq!(r.arg_slots, 3);
+        assert_eq!(stack_args(&r), [0, 1]);
+    }
+
+    /// A floating value is not an integer constant: `(double)1 / 3` and
+    /// `(float)1 / 3` compare unequal to zero.
+    #[test]
+    fn a_floating_cast_is_not_an_integer_constant() {
+        let ops = lower_ops("int f(void) { return (double)1 / 3 == 0; }", "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DDiv(..))), "{ops:?}");
+        let ops = lower_ops("int f(void) { return (float)1 / 3 == 0; }", "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::FDiv(..))), "{ops:?}");
+    }
+
+    /// The return type of a call through an element of an array of
+    /// function pointers comes from the pointer's type: a `float` result
+    /// is not an integer to convert, and a `double` one is two words.
+    #[test]
+    fn a_call_through_an_array_element_returns_the_pointers_type() {
+        let src = "typedef float (*fp)(float); int f(fp *t) { float r = t[0](2.0f); return r > 1.0f; }";
+        let ops = lower_ops(src, "f");
+        assert!(!ops.iter().any(|op| matches!(op, IrOp::IntToFloat(..))), "{ops:?}");
+        let src = "typedef double (*dp)(double); int f(dp *t) { double r = t[1](2.0); return r > 1.0; }";
+        let ops = lower_ops(src, "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::CallIndirectStruct { num_words: 2, .. })), "{ops:?}");
+        assert!(!ops.iter().any(|op| matches!(op, IrOp::IntToDouble(..))), "{ops:?}");
+    }
+
+    /// `E1 op= E2` evaluates E1 once (C99 6.5.16.2p3), also when the
+    /// operation is done in `double`.
+    #[test]
+    fn a_double_compound_assignment_evaluates_its_target_once() {
+        let ops = lower_ops("void f(double *p, int i) { p[i++] += 1.0; }", "f");
+        assert_eq!(ops.iter().filter(|op| matches!(op, IrOp::Load64(..))).count(), 1, "{ops:?}");
+        assert_eq!(ops.iter().filter(|op| matches!(op, IrOp::Store64(..))).count(), 1, "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::DAdd(..))), "{ops:?}");
+    }
+
+    /// A pair holding a double must not reach an integer operation, nor a
+    /// word of one a 32-bit computation.
+    #[test]
+    fn mixing_a_double_with_an_integer_is_an_internal_error() {
+        let mut ctx = LowerCtx::new();
+        let d = ctx.alloc_vreg_double();
+        let l = ctx.alloc_vreg_pair();
+        ctx.emit(IrOp::Add64(l, l, d));
+        assert!(check_double_uses(&ctx).is_err());
+        let mut ctx = LowerCtx::new();
+        let d = ctx.alloc_vreg_double();
+        let f = ctx.alloc_vreg_float();
+        ctx.emit(IrOp::FAdd(f, f, d + 1));
+        assert!(check_double_uses(&ctx).is_err());
+        let mut ctx = LowerCtx::new();
+        let d = ctx.alloc_vreg_double();
+        let l = ctx.alloc_vreg_pair();
+        ctx.emit(IrOp::DAdd(d, d, l));
+        assert!(check_double_uses(&ctx).is_err());
+        let mut ctx = LowerCtx::new();
+        let d = ctx.alloc_vreg_double();
+        let e = ctx.alloc_vreg_double();
+        ctx.emit(IrOp::DAdd(d, d, e));
+        ctx.emit(IrOp::Copy64(e, d));
+        assert!(check_double_uses(&ctx).is_ok());
+    }
+
+    #[test]
+    fn double_locals_globals_and_returns_move_two_words() {
+        let src = "double g; double f(double *p, long double q) { double l = *p; g = l + q; return g; }";
+        let ops = lower_ops(src, "f");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::WriteGlobal64(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::ReadGlobal64(..))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::RetStruct { num_words: 2, .. })), "{ops:?}");
     }
 }

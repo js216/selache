@@ -226,20 +226,14 @@ contain valid UTF-8`) or has its bytes replaced; gcc.c-torture/execute
 20000227-1 holds a raw 0xff in a literal.  C source is bytes: the fix is a
 preprocessor that carries bytes, not `str`, from the file to the lexer.
 
-## selcc: no double
+## selcc: no double _Complex
 
-C99 requires DBL_DIG and LDBL_DIG of at least 10 (5.2.4.2.2), more than a
-32-bit float holds.  selcc used to make double and long double the 32-bit
-float silently; it now refuses them: the keywords, a floating constant
-without an `f` suffix (a double by C99 6.4.4.2), and a float passed to a
-variadic callee (promoted to double, 6.5.2.2p7) are errors.  A float passed
-to a function declared without a prototype (`int f();`) is promoted too and
-is not caught: selcc records such a declaration as no information.
--double-size-32 and -double-size-64 are still parsed and do nothing.
-libsel has no double functions, no DBL_ or LDBL_ limits and no floating
-printf conversions (%f %e %g %a print as written).  A 64-bit double needs
-the type, <float.h>, binary64 arithmetic and conversions in libsel, the
-double <math.h> functions and printf's floating conversions.
+selcc's `double` and `long double` are binary64, but `double _Complex` and
+`long double _Complex` are refused: its complex types have `float` parts
+only.  C99 6.2.5p11 asks for all three complex types.  The pieces are
+there (binary64 pairs, the complex ABI that passes both halves on the
+stack); what is missing is a complex type whose halves are two words each
+through lowering, the complex ABI and `creal`/`cimag`.
 
 ## libsel: the host test build does not compile
 

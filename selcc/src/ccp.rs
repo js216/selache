@@ -799,7 +799,13 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
         let unread = !live[i]
             && matches!(
                 op,
-                IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::Cmp64(..) | IrOp::UCmp64(..) | IrOp::Test(_) | IrOp::FCmp(..)
+                IrOp::Cmp(..)
+                    | IrOp::UCmp(..)
+                    | IrOp::Cmp64(..)
+                    | IrOp::UCmp64(..)
+                    | IrOp::Test(_)
+                    | IrOp::FCmp(..)
+                    | IrOp::DCmp(..)
             );
         i += 1;
         !unread

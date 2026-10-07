@@ -159,7 +159,11 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             }
             "-char-size-8" => opts.char_size = 8,
             "-char-size-32" => opts.char_size = 32,
-            "-double-size-32" => opts.double_size = 32,
+            "-double-size-32" => {
+                return Err(Error::NotImplemented(
+                    "-double-size-32: selcc's double is IEEE double precision".into(),
+                ))
+            }
             "-double-size-64" => opts.double_size = 64,
             "-features" | "-print-features" => {
                 opts.show_features = true;
@@ -296,8 +300,9 @@ mod tests {
 
     #[test]
     fn char_double_size() {
-        let opts = parse_args(&args("-char-size-8 -double-size-32 test.c")).unwrap();
+        let opts = parse_args(&args("-char-size-8 -double-size-64 test.c")).unwrap();
         assert_eq!(opts.char_size, 8);
-        assert_eq!(opts.double_size, 32);
+        assert_eq!(opts.double_size, 64);
+        assert!(parse_args(&args("-double-size-32 test.c")).is_err());
     }
 }

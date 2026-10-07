@@ -128,8 +128,8 @@ pub fn size_bytes_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
         Type::Bool => 1,
         Type::Char => 1,
         Type::Short => 2,
-        Type::Int | Type::Long | Type::Float | Type::Double => 4,
-        Type::LongLong | Type::ULongLong => 8,
+        Type::Int | Type::Long | Type::Float => 4,
+        Type::LongLong | Type::ULongLong | Type::Double => 8,
         Type::Unsigned(inner) => size_bytes_ctx(inner, ctx),
         Type::Pointer(_) => 4,
         Type::Array(elem, Some(n)) => size_bytes_ctx(elem, ctx) * (*n as u32),
@@ -209,9 +209,8 @@ pub fn size_words_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
         | Type::Short
         | Type::Int
         | Type::Long
-        | Type::Float
-        | Type::Double => 1,
-        Type::LongLong | Type::ULongLong => 2,
+        | Type::Float => 1,
+        Type::LongLong | Type::ULongLong | Type::Double => 2,
         Type::Unsigned(inner) => size_words_ctx(inner, ctx),
         Type::Pointer(_) | Type::FunctionPtr { .. } => 1,
         Type::Array(elem, Some(n)) => {
@@ -633,8 +632,8 @@ impl Type {
         match self {
             Type::Void => 0,
             Type::Bool => 1, // occupies 1 word on SHARC
-            Type::Char | Type::Short | Type::Int | Type::Long | Type::Float | Type::Double => 1,
-            Type::LongLong | Type::ULongLong => 2,
+            Type::Char | Type::Short | Type::Int | Type::Long | Type::Float => 1,
+            Type::LongLong | Type::ULongLong | Type::Double => 2,
             Type::Unsigned(inner) => inner.size_words(),
             Type::Pointer(_) => 1,
             Type::Array(elem, Some(n)) => {
@@ -674,8 +673,8 @@ impl Type {
             Type::Bool => 1, // C99 6.2.5: _Bool is 1 byte
             Type::Char => 1,
             Type::Short => 2,
-            Type::Int | Type::Long | Type::Float | Type::Double => 4,
-            Type::LongLong | Type::ULongLong => 8,
+            Type::Int | Type::Long | Type::Float => 4,
+            Type::LongLong | Type::ULongLong | Type::Double => 8,
             Type::Unsigned(inner) => inner.size_bytes(),
             Type::Pointer(_) => 4,
             Type::Array(elem, Some(n)) => elem.size_bytes() * (*n as u32),
@@ -733,6 +732,13 @@ impl Type {
         matches!(self, Type::Float | Type::Double)
             || matches!(self, Type::Volatile(inner) if inner.is_float())
             || matches!(self, Type::Const(inner) if inner.is_float())
+    }
+
+    /// Whether this is `double` (or `long double`, the same binary64),
+    /// possibly qualified.
+    pub fn is_double(&self) -> bool {
+        matches!(self, Type::Double)
+            || matches!(self, Type::Volatile(inner) | Type::Const(inner) if inner.is_double())
     }
 
     /// Whether this is a scalar type (arithmetic or pointer).
@@ -992,7 +998,9 @@ mod tests {
         assert_eq!(Type::Int.size_words(), 1);
         assert_eq!(Type::Long.size_words(), 1);
         assert_eq!(Type::Float.size_words(), 1);
-        assert_eq!(Type::Double.size_words(), 1);
+        assert_eq!(Type::Double.size_words(), 2);
+        assert_eq!(Type::Double.size_bytes(), 8);
+        assert_eq!(Type::Double.alignment(), 4);
     }
 
     #[test]
@@ -1359,10 +1367,6 @@ mod tests {
         assert!(fc.is_scalar());
         assert!(!fc.is_integer());
         assert!(!fc.is_float());
-
-        let dc = Type::Complex(Box::new(Type::Double));
-        assert_eq!(dc.size_bytes(), 8);
-        assert_eq!(dc.size_words(), 2);
     }
 
     #[test]

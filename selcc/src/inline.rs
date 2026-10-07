@@ -96,7 +96,10 @@ fn op_cost(op: &IrOp) -> i64 {
         | IrOp::Div64(..)
         | IrOp::UDiv64(..)
         | IrOp::Mod64(..)
-        | IrOp::UMod64(..) => 4,
+        | IrOp::UMod64(..)
+        | IrOp::DDiv(..)
+        | IrOp::LongLongToDouble(..)
+        | IrOp::DoubleToLongLong(..) => 4,
         IrOp::Call(_, _, a) | IrOp::CallIndirect(_, _, a, _) => CALL_COST + a.len() as i64,
         IrOp::CallStruct { args, .. } | IrOp::CallIndirectStruct { args, .. } => {
             CALL_COST + args.len() as i64
@@ -491,6 +494,8 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                         .iter()
                         .map(|(a, b)| (a + site.fbase, b + site.fbase)),
                 );
+                caller.double_objects.extend(callee.double_objects.iter().map(|s| s + site.fbase));
+                caller.floating_vararg |= callee.floating_vararg;
                 caller.frame_size += callee.frame_size;
                 caller.strings.extend(callee.strings.iter().cloned());
                 caller
@@ -611,6 +616,8 @@ mod tests {
             frame_objects: Vec::new(),
             saw_volatile: false,
             frame_size,
+            floating_vararg: false,
+            double_objects: Vec::new(),
             restrict: Vec::new(),
         }
     }

@@ -13,7 +13,8 @@ use crate::mach::{MachInstr, Reloc, RelocKind};
 use crate::target;
 
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, FaluOp, Instruction, MemAccess, MemWidth, MulOp, ShiftOp,
+    AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, MemAccess, MemWidth, MulOp,
+    ShiftOp,
 };
 
 /// Result of instruction selection for one function.
@@ -47,7 +48,7 @@ pub fn select_with_name(
     ir: &[IrOp],
     func_name: &str,
     variadic_callees: &std::collections::HashSet<String>,
-    variadic_named_counts: &std::collections::HashMap<String, usize>,
+    variadic_reg_slots: &std::collections::HashMap<String, usize>,
     complex_arg_callees: &std::collections::HashMap<String, usize>,
     asm_blocks: &[crate::ir::AsmBlock],
 ) -> IselResult {
@@ -817,16 +818,16 @@ pub fn select_with_name(
                     // argument (and every variadic argument after
                     // it) is always pushed on the caller's stack so
                     // the callee has a fixed anchor for the va_list.
-                    // The first
-                    // `target::variadic_reg_named(named)` *preceding*
-                    // named args fit into `ARG_REGS`; any beyond
+                    // The words of the *preceding* named args fit
+                    // into `ARG_REGS` as far as they go
+                    // (`target::variadic_reg_slots`); any beyond
                     // that overflow onto the stack as well. The
-                    // number of named args comes from the callee's
-                    // signature recorded in `variadic_named_counts`;
-                    // when missing (e.g. an unknown extern), fall
-                    // back to treating the entire arg list as named
-                    // so the call still lays out a valid stack-only
-                    // sequence. Pushes happen in reverse so that the
+                    // count comes from the callee's signature, in
+                    // `variadic_reg_slots`; when missing (e.g. an
+                    // unknown extern), fall back to treating the
+                    // entire arg list as named one-word args so the
+                    // call still lays out a valid sequence. Pushes
+                    // happen in reverse so that the
                     // lowest-indexed stack-passed arg ends up at the
                     // lowest address; CJUMP(DB) then captures
                     // I6 = I7 right after the pushes (before the
@@ -844,11 +845,10 @@ pub fn select_with_name(
                     let reg_count = if let Some(n) = complex_reg_slots {
                         n
                     } else {
-                        let named = variadic_named_counts
+                        variadic_reg_slots
                             .get(name)
                             .copied()
-                            .unwrap_or(args.len());
-                        target::variadic_reg_named(named)
+                            .unwrap_or_else(|| target::variadic_reg_slots(&vec![1; args.len()]))
                     };
                     let stack_arg_count = args.len().saturating_sub(reg_count);
                     for (i, arg) in args.iter().enumerate().rev() {
@@ -1232,11 +1232,10 @@ pub fn select_with_name(
                 let reg_count = if let Some(n) = complex_reg_slots {
                     n
                 } else if is_variadic {
-                    let named = variadic_named_counts
+                    variadic_reg_slots
                         .get(name)
                         .copied()
-                        .unwrap_or(args.len());
-                    target::variadic_reg_named(named)
+                        .unwrap_or_else(|| target::variadic_reg_slots(&vec![1; args.len()]))
                 } else {
                     target::ARG_REGS.len()
                 };
@@ -2960,6 +2959,82 @@ pub fn select_with_name(
                 });
             }
 
+            IrOp::DAdd(dst, lhs, rhs) | IrOp::DSub(dst, lhs, rhs) | IrOp::DMul(dst, lhs, rhs) => {
+                let (rn, rx, ry) = (DP_A, DP_A, DP_B);
+                let compute = match op {
+                    IrOp::DAdd(..) => ComputeOp::Dfalu(DfaluOp::Add { rn, rx, ry }),
+                    IrOp::DSub(..) => ComputeOp::Dfalu(DfaluOp::Sub { rn, rx, ry }),
+                    _ => ComputeOp::Dmul(DmulOp::Mul { rn, rx, ry }),
+                };
+                emit_double_island(&mut instrs, &[pair_in(DP_A, *lhs), pair_in(DP_B, *rhs)], compute, &[pair_out(*dst, DP_A)]);
+            }
+
+            IrOp::DNeg(dst, src) => {
+                let compute = ComputeOp::Dfalu(DfaluOp::Neg { rn: DP_A, rx: DP_A });
+                emit_double_island(&mut instrs, &[pair_in(DP_A, *src)], compute, &[pair_out(*dst, DP_A)]);
+            }
+
+            IrOp::DCmp(lhs, rhs) => {
+                let compute = ComputeOp::Dfalu(DfaluOp::Comp { rx: DP_A, ry: DP_B });
+                emit_double_island(&mut instrs, &[pair_in(DP_A, *lhs), pair_in(DP_B, *rhs)], compute, &[]);
+            }
+
+            // A single-word operand or result shares the pair's low
+            // register: the operand is read before the result is written.
+            IrOp::FloatToDouble(dst, src) | IrOp::IntToDouble(dst, src) => {
+                let compute = if matches!(op, IrOp::FloatToDouble(..)) {
+                    DfaluOp::CvtFromSingle { rn: DP_A, rx: DP_A }
+                } else {
+                    DfaluOp::Float { rn: DP_A, rx: DP_A }
+                };
+                emit_double_island(
+                    &mut instrs,
+                    &[vec![(DP_A, *src)]],
+                    ComputeOp::Dfalu(compute),
+                    &[pair_out(*dst, DP_A)],
+                );
+            }
+
+            IrOp::DoubleToFloat(dst, src) | IrOp::DoubleToInt(dst, src) => {
+                // TRUNC: C99 6.3.1.4p1 truncates toward zero, whatever
+                // MODE1's rounding.
+                let compute = if matches!(op, IrOp::DoubleToFloat(..)) {
+                    DfaluOp::CvtToSingle { rn: DP_A, rx: DP_A }
+                } else {
+                    DfaluOp::Trunc { rn: DP_A, rx: DP_A }
+                };
+                emit_double_island(
+                    &mut instrs,
+                    &[pair_in(DP_A, *src)],
+                    ComputeOp::Dfalu(compute),
+                    &[vec![(*dst, DP_A)]],
+                );
+            }
+
+            IrOp::DDiv(dst, lhs, rhs) => {
+                let mut ctx = CallSiteCtx {
+                    func_name,
+                    counter: &mut call_site_counter,
+                    return_labels: &mut call_return_labels,
+                };
+                emit_runtime_call_64_c_abi(&mut instrs, "___ddiv", *dst, *lhs, *rhs, &mut ctx);
+            }
+
+            IrOp::LongLongToDouble(dst, src, unsigned) | IrOp::DoubleToLongLong(dst, src, unsigned) => {
+                let name = match (op, unsigned) {
+                    (IrOp::LongLongToDouble(..), false) => "___lltod",
+                    (IrOp::LongLongToDouble(..), true) => "___ulltod",
+                    (_, false) => "___dtoll",
+                    (_, true) => "___dtoull",
+                };
+                let mut ctx = CallSiteCtx {
+                    func_name,
+                    counter: &mut call_site_counter,
+                    return_labels: &mut call_return_labels,
+                };
+                emit_runtime_call_64_unary(&mut instrs, name, *dst, *src, &mut ctx);
+            }
+
             IrOp::LongLongToInt(dst, src) => {
                 // Truncate: just take the lo word.
                 instrs.push(MachInstr::compute_pass(*dst as u32, *src as u32));
@@ -4293,6 +4368,115 @@ fn emit_runtime_call_64_c_abi(
     ));
 }
 
+/// The register pairs a `double` operation works in, by their even
+/// register: F5:4 and F7:6.  A 64-bit operation reads its operands from
+/// the register file a pair at a time (Programming Reference, 64-bit
+/// Floating-Point Computation Data Hazards), so they are moved into these
+/// before it and its result out after.  Both are caller-saved and none
+/// carries a return value or the frame link.
+const DP_A: u32 = 4;
+const DP_B: u32 = 6;
+
+/// The moves putting the pair `lo` (hi = lo + 1) in `F(reg+1):reg`.
+fn pair_in(reg: u32, lo: u32) -> Vec<(u32, u32)> {
+    vec![(reg, lo), (reg + 1, lo + 1)]
+}
+
+/// The moves taking the pair `F(reg+1):reg` out to `lo`, `lo + 1`.
+fn pair_out(lo: u32, reg: u32) -> Vec<(u32, u32)> {
+    vec![(lo, reg), (lo + 1, reg + 1)]
+}
+
+/// A `double` operation on fixed physical registers: each input vreg is
+/// moved into its register, the operation runs as an `asm` statement's
+/// instruction would -- its registers physical, nothing allowed to move
+/// it or rename them -- and each output register is copied out.  The
+/// allocators already reserve and free physical registers around `asm`.
+fn emit_double_island(
+    instrs: &mut Vec<MachInstr>,
+    inputs: &[Vec<(u32, u32)>],
+    compute: ComputeOp,
+    outputs: &[Vec<(u32, u32)>],
+) {
+    for &(reg, vreg) in inputs.iter().flatten() {
+        instrs.push(MachInstr::compute_pass(0xC000_0000 | reg, vreg));
+    }
+    let outs = outputs.iter().flatten().fold(0u16, |m, &(_, reg)| m | 1 << reg);
+    instrs.push(MachInstr {
+        instr: Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute,
+        },
+        reloc: Some(Reloc {
+            symbol: crate::mach::asm_marker_symbol(&[], &[], None),
+            kind: RelocKind::Asm {
+                first: true,
+                clobbers: outs,
+                outputs: outs,
+            },
+        }),
+    });
+    for &(vreg, reg) in outputs.iter().flatten() {
+        instrs.push(MachInstr::compute_pass(vreg, target::ASM_OUT_SRC | reg));
+    }
+}
+
+/// A CJUMP to a C-ABI runtime helper taking one 64-bit argument, its
+/// low word in R4 and its high word in R8, and returning a 64-bit value
+/// in R0:R1.
+fn emit_runtime_call_64_unary(
+    instrs: &mut Vec<MachInstr>,
+    name: &str,
+    dst: u32,
+    src: u32,
+    ctx: &mut CallSiteCtx<'_>,
+) {
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | target::ARG_REGS[0] as u32, src));
+    instrs.push(MachInstr::compute_pass(0xC000_0000u32 | target::ARG_REGS[1] as u32, src + 1));
+    emit_frame_link_save(instrs);
+    instrs.push(MachInstr {
+        instr: Instruction::CJump {
+            addr: 0,
+            delayed: true,
+        },
+        reloc: Some(Reloc {
+            symbol: name.to_string(),
+            kind: RelocKind::Addr24,
+        }),
+    });
+    instrs.push(MachInstr {
+        instr: Instruction::UregDagMove {
+            pm: false,
+            write: true,
+            ureg: target::UREG_FIXED_TAG | target::ureg_r(2),
+            i_reg: target::STACK_PTR,
+            m_reg: 7,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+            lw: false,
+        },
+        reloc: None,
+    });
+    let ret_label_name = format!(".L_ret_{}_{name}_{counter}", ctx.func_name, counter = *ctx.counter);
+    *ctx.counter += 1;
+    instrs.push(MachInstr {
+        instr: Instruction::ImmStore {
+            pm: false,
+            i_reg: target::STACK_PTR,
+            m_reg: 7,
+            value: 0,
+        },
+        reloc: Some(Reloc {
+            symbol: ret_label_name.clone(),
+            kind: RelocKind::Addr24,
+        }),
+    });
+    ctx.return_labels.push((instrs.len(), ret_label_name));
+    instrs.push(MachInstr::compute_pass(dst, target::RETURN_REG_VREG));
+    instrs.push(MachInstr::compute_pass(dst + 1, target::RETURN_REG_HI_VREG));
+}
+
 /// Caller-provided bookkeeping threaded into every runtime-helper
 /// emitter: the owning function's name (for synthesising unique
 /// return-label symbols), a counter that keeps those symbols distinct
@@ -4538,6 +4722,31 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                 bump(*b);
                 bump(*b + 1);
                 bump(*c);
+            }
+            IrOp::DAdd(a, b, c) | IrOp::DSub(a, b, c) | IrOp::DMul(a, b, c) | IrOp::DDiv(a, b, c) => {
+                for v in [*a, *b, *c] {
+                    bump(v);
+                    bump(v + 1);
+                }
+            }
+            IrOp::DNeg(a, b)
+            | IrOp::DCmp(a, b)
+            | IrOp::LongLongToDouble(a, b, _)
+            | IrOp::DoubleToLongLong(a, b, _) => {
+                for v in [*a, *b] {
+                    bump(v);
+                    bump(v + 1);
+                }
+            }
+            IrOp::FloatToDouble(a, b) | IrOp::IntToDouble(a, b) => {
+                bump(*a);
+                bump(*a + 1);
+                bump(*b);
+            }
+            IrOp::DoubleToFloat(a, b) | IrOp::DoubleToInt(a, b) => {
+                bump(*a);
+                bump(*b);
+                bump(*b + 1);
             }
             IrOp::FCmp(a, b)
             | IrOp::Cmp(a, b)

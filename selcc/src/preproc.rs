@@ -111,26 +111,12 @@ impl Preprocessor {
             "__BA_SHARC__".to_string(),
             MacroDef::Object("1".to_string()),
         );
-        // Suppress MISRA and other code-analysis pragmas.
-        pp.defines.insert(
-            "__NO_FLOAT64".to_string(),
-            MacroDef::Object("1".to_string()),
-        );
         // C99 standard conformance macros.
         pp.defines
             .insert("__STDC__".to_string(), MacroDef::Object("1".to_string()));
         pp.defines.insert(
             "__STDC_VERSION__".to_string(),
             MacroDef::Object("199901L".to_string()),
-        );
-        // `double` is the 32-bit single-precision type on this
-        // target, matching the base SHARC+ C runtime. Platform headers
-        // (stdio.h, math.h, ...) use this macro to select 32-bit
-        // printf/scanf link-time names such as `_printf32` rather
-        // than their 64-bit `_printf64` variants.
-        pp.defines.insert(
-            "__DOUBLES_ARE_FLOATS__".to_string(),
-            MacroDef::Object("1".to_string()),
         );
         pp
     }

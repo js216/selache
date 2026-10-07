@@ -53,16 +53,15 @@ Example workflow:
 After every successful link, seld prints how full each LDF memory region is,
 and `-Map` adds the same table to the map file.
 
-### To do
-
-- `double`, `long double` as IEEE binary64; selcc refuses them for now
-
 ### Implementation-defined
 
 - `float` is IEEE 754 single; `__STDC_IEC_559__` is not defined
+- `double` and `long double` are IEEE 754 double, in register pairs
+- Double `/` is a correctly rounded library call; the part has no divide
+- Run-time double arithmetic flushes denormals to zero, as the part does
 - Arithmetic rounds to nearest: `FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0
 - An integer past 24 bits converts to `float` rounding to nearest
-- Run-time `/` is within an ulp; a constant quotient folds exactly
+- Run-time float `/` is within an ulp; a constant quotient folds exactly
 
 ### Won't implement
 

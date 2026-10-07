@@ -1117,6 +1117,7 @@ fn collect_addr_taken_roots(expr: &ast::Expr, out: &mut HashSet<String>) {
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -1302,6 +1303,7 @@ fn expr_writes_lvalue_alias(expr: &ast::Expr, target: &ast::Expr) -> bool {
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -1412,6 +1414,7 @@ fn expr_has_pointer_store(expr: &ast::Expr) -> bool {
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -1580,6 +1583,7 @@ fn expr_mentions_lvalue(expr: &ast::Expr, target: &ast::Expr) -> bool {
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -1736,7 +1740,7 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
             fold_expr_constants(value, tu_functions);
         }
         Sizeof(_) => {}
-        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
         | Ident(_) => {}
     }
 
@@ -3906,7 +3910,7 @@ fn eval_const_scalar_block_stmt(
             init: Some(init),
             is_static: false,
             vla_dim: None,
-        } if ty.is_float() => {
+        } if ty.is_float() && !resolve_const_scalar_typedefs(ty, ctx).is_double() => {
             let value = eval_scoped_const_float_expr_mut(init, scopes, ctx)?;
             scopes
                 .last_mut()?
@@ -6091,6 +6095,8 @@ fn eval_scoped_const_float_expr_mut(
         ast::Expr::IntLit(value, _) | ast::Expr::CharLit(value) => Some(*value as f32 as f64),
         ast::Expr::Ident(name) => scoped_const_float_value(name, scopes)
             .or_else(|| scoped_const_int_value(name, scopes).map(|value| value as f32 as f64)),
+        // A `double` is not evaluated here: these values are `float`s.
+        ast::Expr::Cast(ty, _) if resolve_const_scalar_typedefs(ty, ctx).is_double() => None,
         ast::Expr::Cast(ty, operand) if ty.is_float() => {
             if let Some(value) = eval_scoped_const_float_expr_mut(operand, scopes, ctx) {
                 Some(value as f32 as f64)
@@ -6112,7 +6118,7 @@ fn scoped_const_expr_has_float(
 ) -> bool {
     use ast::Expr;
     match expr {
-        Expr::FloatLit(_) => true,
+        Expr::FloatLit(_) | Expr::DoubleLit(_) => true,
         Expr::Ident(name) => scopes
             .iter()
             .rev()
@@ -8284,6 +8290,7 @@ fn init_contains_designator(expr: &ast::Expr) -> bool {
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -8540,6 +8547,7 @@ fn global_init_is_const_expr(expr: &ast::Expr) -> bool {
     match expr {
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -8809,6 +8817,7 @@ fn substitute_const_global_aggregate_reads_in_expr(
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -9148,6 +9157,7 @@ fn substitute_const_global_fnptr_array_calls_in_expr(
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -9496,6 +9506,7 @@ fn substitute_const_string_array_indices_in_expr(
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -9635,6 +9646,7 @@ fn expr_contains_call_expr(expr: &ast::Expr) -> bool {
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -9920,6 +9932,7 @@ fn substitute_const_char_pointer_aliases_in_expr(
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -10197,6 +10210,7 @@ fn replace_const_ident_uses(
         | Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -10501,6 +10515,7 @@ fn replace_expr(expr: &mut ast::Expr, needle: &ast::Expr, replacement: &ast::Exp
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -10686,6 +10701,7 @@ fn substitute_bool_locals_in_expr(expr: &mut ast::Expr, env: &HashMap<String, as
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -11239,7 +11255,7 @@ fn is_fully_const_initializer(expr: &ast::Expr) -> bool {
         ast::Expr::ArrayDesignator { index, value } => {
             eval_const_int_expr(index).is_some() && is_fully_const_initializer(value)
         }
-        _ => eval_const_int_expr(expr).is_some() || matches!(expr, ast::Expr::FloatLit(_)),
+        _ => eval_const_int_expr(expr).is_some() || matches!(expr, ast::Expr::FloatLit(_) | ast::Expr::DoubleLit(_)),
     }
 }
 
@@ -12125,6 +12141,7 @@ fn expr_reads_memory(expr: &ast::Expr) -> bool {
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -12248,6 +12265,7 @@ fn expr_contains_pointer_store(expr: &ast::Expr) -> bool {
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -12740,6 +12758,7 @@ fn substitute_single_use_pure_locals_in_expr(
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -12817,6 +12836,7 @@ fn count_expr_ident_uses(expr: &ast::Expr, out: &mut HashMap<String, u32>) {
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -12906,6 +12926,7 @@ fn collect_address_taken_idents(expr: &ast::Expr, out: &mut std::collections::Ha
         }
         Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -13096,6 +13117,7 @@ fn simplify_signed_char_unsigned_range_compares_in_expr(
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -13394,6 +13416,7 @@ fn expr_has_unsigned_integer_suffix(expr: &ast::Expr) -> bool {
         }
         Expr::Sizeof(_)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -13690,6 +13713,7 @@ fn collect_expr_assigned_names(expr: &ast::Expr, out: &mut Vec<String>) {
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -13890,6 +13914,7 @@ fn collect_expr_ident_uses(expr: &ast::Expr, out: &mut HashMap<String, ()>) {
         Expr::Sizeof(_)
         | Expr::IntLit(..)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
@@ -14390,6 +14415,7 @@ fn expr_contains_suffixed_int_lit(expr: &ast::Expr) -> bool {
         Expr::Ident(_)
         | Expr::CharLit(_)
         | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
         | Expr::ImagLit(_)
         | Expr::StringLit(_)
         | Expr::WideStringLit(_) => false,
@@ -14427,6 +14453,7 @@ fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
             }
             match operand.as_ref() {
                 Expr::FloatLit(v) => Some(i64::from((*v as f32) != 0.0)),
+                Expr::DoubleLit(v) => Some(i64::from(*v != 0.0)),
                 _ => None,
             }
         }
@@ -14498,6 +14525,7 @@ fn eval_const_int_expr_with_env(
             }
             match operand.as_ref() {
                 Expr::FloatLit(v) => Some(i64::from((*v as f32) != 0.0)),
+                Expr::DoubleLit(v) => Some(i64::from(*v != 0.0)),
                 _ => None,
             }
         }
@@ -15081,7 +15109,7 @@ fn fold_const_switch_calls_in_expr(
             fold_const_switch_calls_in_expr(value, helpers);
         }
         Sizeof(_) => {}
-        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
         | Ident(_) => {}
     }
 }
@@ -15251,7 +15279,7 @@ fn collect_all_ident_uses_in_expr(expr: &ast::Expr, uses: &mut std::collections:
             collect_all_ident_uses_in_expr(index, uses);
             collect_all_ident_uses_in_expr(value, uses);
         }
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) => {}
     }
 }
@@ -15513,7 +15541,7 @@ fn transform_guarded_expr(
             transform_guarded_expr(index, helpers, gen);
             transform_guarded_expr(value, helpers, gen);
         }
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) | Ident(_) => {}
     }
 
@@ -15790,7 +15818,7 @@ fn expr_idents_are_params_or_globals(
             expr_idents_are_params_or_globals(index, params, globals)
                 && expr_idents_are_params_or_globals(value, params, globals)
         }
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) => true,
     }
 }
@@ -15858,7 +15886,7 @@ fn count_ident_uses<'a>(expr: &'a ast::Expr, uses: &mut std::collections::HashMa
             count_ident_uses(index, uses);
             count_ident_uses(value, uses);
         }
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) => {}
     }
 }
@@ -16115,7 +16143,7 @@ fn count_expr_calls(expr: &ast::Expr, counts: &mut dyn FnMut(&str, usize)) {
             count_expr_calls(value, counts);
         }
         Sizeof(_) => {}
-        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
         | Ident(_) => {}
     }
 }
@@ -16381,7 +16409,7 @@ fn inline_expr(
             inline_expr(value, inline_fns, inline_indirect_fns, function_names);
         }
         Sizeof(_) => {}
-        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
         | Ident(_) => {}
     }
 }
@@ -16463,7 +16491,7 @@ fn expr_takes_address_of_any(
                 || args.iter().any(|a| expr_takes_address_of_any(a, params))
         }
         InitList(items) => items.iter().any(|e| expr_takes_address_of_any(e, params)),
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) | Ident(_) => false,
     }
 }
@@ -16490,7 +16518,7 @@ fn pointer_like_params_used_as_values_only(
     }
 
     match expr {
-        Ident(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Ident(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) | Sizeof(_) => true,
         Deref(operand) | AddrOf(operand) | Arrow(operand, _) => {
             !starts_with_pointer_like_param(operand, pointer_like)
@@ -16800,7 +16828,7 @@ fn expr_contains_call(expr: &ast::Expr) -> bool {
         InitList(items) => items.iter().any(expr_contains_call),
         DesignatedInit { value, .. } => expr_contains_call(value),
         ArrayDesignator { index, value } => expr_contains_call(index) || expr_contains_call(value),
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) | Ident(_) => false,
     }
 }
@@ -16854,7 +16882,7 @@ fn expr_mentions_any_name(expr: &ast::Expr, names: &std::collections::HashSet<&s
         ArrayDesignator { index, value } => {
             expr_mentions_any_name(index, names) || expr_mentions_any_name(value, names)
         }
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) => false,
     }
 }
@@ -17186,7 +17214,7 @@ fn substitute_inline_stmt(
 fn expr_side_effect_free(expr: &ast::Expr) -> bool {
     use ast::Expr::*;
     match expr {
-        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
         | Ident(_) => true,
         Unary { operand, .. } | Cast(_, operand) | RealPart(operand) | ImagPart(operand) => {
             expr_side_effect_free(operand)
@@ -17322,7 +17350,7 @@ fn expr_may_access_volatile(
         DesignatedInit { value, .. } => sub(value),
         ArrayDesignator { index, value } => sub(index) || sub(value),
         Sizeof(_) => false,
-        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_) => {
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_) => {
             false
         }
     }
@@ -17372,7 +17400,7 @@ fn expr_mentions_name(expr: &ast::Expr, name: &str) -> bool {
             expr_mentions_name(index, name) || expr_mentions_name(value, name)
         }
         Sizeof(_) => false,
-        IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_) => {
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_) => {
             false
         }
     }
@@ -18111,7 +18139,7 @@ fn collect_expr_refs(
             collect_expr_refs(index, fns, out);
             collect_expr_refs(value, fns, out);
         }
-        Sizeof(_) | IntLit(..) | FloatLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
+        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
         | CharLit(_) => {}
     }
 }
@@ -22051,22 +22079,6 @@ mod tests {
         );
     }
 
-    /// A float passed through `...` becomes a double (C99 6.5.2.2p7),
-    /// which selcc refuses rather than passing 32 bits for it.
-    #[test]
-    fn a_float_through_varargs_is_refused() {
-        let decl = "int printf(const char *, ...); typedef int (*vf)(const char *, ...);";
-        for body in ["float f = 1.5f; return printf(\"%f\", f);",
-                     "float f = 1.5f; vf p = printf; return p(\"%f\", f);"] {
-            let src = format!("{decl} int test_main(void) {{ {body} }}");
-            // The reason goes to stderr; the program differs from the one
-            // that compiles below only in passing the float.
-            let err = crate::compile_to_asm(&src, "vararg-float.c", &Default::default()).unwrap_err().to_string();
-            assert!(err.contains("could not compile: test_main"), "{body}: {err}");
-        }
-        let src = format!("{decl} int test_main(void) {{ float f = 1.5f; return printf(\"%d\", (int)f); }}");
-        assert!(crate::compile_to_asm(&src, "vararg-int.c", &Default::default()).is_ok());
-    }
 
     #[test]
     fn folds_const_mixed_varargs_postinc_reads() {
@@ -23427,5 +23439,97 @@ mod tests {
             "constant while/switch state machine should preserve switch break semantics:\n{}",
             asm
         );
+    }
+
+    fn asm_of(src: &str) -> String {
+        crate::compile_to_asm(src, "double.c", &Default::default()).unwrap()
+    }
+
+    /// A `double` operation runs on the register pairs F5:4 and F7:6.
+    #[test]
+    fn double_operations_run_on_register_pairs() {
+        let asm = asm_of("double f(double a, double b) { return a + b; }\nint g(double a, double b) { return a < b; }\n");
+        assert!(asm.contains("F5:4 = F5:4 + F7:6"), "{asm}");
+        assert!(asm.contains("COMP (F5:4,F7:6)") || asm.contains("COMP(F5:4,F7:6)"), "{asm}");
+        let asm = asm_of("double f(float x) { return x; }\nfloat g(double d) { return d; }\nint h(double d) { return d; }\n");
+        assert!(asm.contains("F5:4 = CVT F4"), "{asm}");
+        assert!(asm.contains("= CVT F5:4"), "{asm}");
+        assert!(asm.contains("TRUNC F5:4"), "{asm}");
+    }
+
+    /// A copy of a register to itself that coalescing leaves before a
+    /// `double` operation goes: the operation reads no flags.
+    #[test]
+    fn no_self_copy_stays_ahead_of_a_double_operation() {
+        let asm = asm_of("double f(double a, double b) { return a * b; }\n");
+        for line in asm.lines() {
+            let t = line.trim().trim_end_matches(';');
+            if let Some((d, s)) = t.split_once(" = PASS ") {
+                assert_ne!(d.trim(), s.trim(), "{asm}");
+            }
+        }
+    }
+
+    #[test]
+    fn double_division_and_wide_conversions_call_the_runtime() {
+        let asm = asm_of("double f(double a, double b) { return a / b; }\n");
+        assert!(asm.contains("___ddiv."), "{asm}");
+        let asm = asm_of(
+            "double f(long long x) { return x; }\ndouble g(unsigned long long x) { return x; }\n\
+             long long h(double d) { return d; }\nunsigned long long k(double d) { return d; }\n",
+        );
+        for name in ["___lltod.", "___ulltod.", "___dtoll.", "___dtoull."] {
+            assert!(asm.contains(name), "{name}: {asm}");
+        }
+    }
+
+    /// A static double holds its binary64 bits, low word first; the
+    /// initializer is evaluated exactly in binary64.
+    #[test]
+    fn a_static_double_is_its_binary64_bits() {
+        let asm = asm_of("double g = 1.0 / 3.0;\ndouble h[2] = { 0.1, -2.0 };\n");
+        for line in [".VAR g. = 0x55555555;", ".VAR = 0x3FD55555;", ".VAR h. = 0x9999999A;", ".VAR = 0x3FB99999;", ".VAR = 0xC0000000;"] {
+            assert!(asm.contains(line), "{line}: {asm}");
+        }
+    }
+
+    /// A floating constant converts to an unsigned integer by its value,
+    /// wrapping into the type, not saturated at the signed range.
+    #[test]
+    fn a_floating_initializer_of_an_unsigned_object_is_not_saturated() {
+        let asm = asm_of("unsigned u = 3.5e9f;\nunsigned long long w = 1.8e19;\nunsigned v = (unsigned)3.5e9;\n");
+        assert!(asm.contains(".VAR u. = 0xD09DC300;"), "{asm}");
+        assert!(asm.contains(".VAR w. = 0xC5080000;") && asm.contains(".VAR = 0xF9CCD8A1;"), "{asm}");
+        assert!(asm.contains(".VAR v. = 0xD09DC300;"), "{asm}");
+    }
+
+    /// Each `float` operation of a constant initializer rounds to float,
+    /// as it does at run time: 2^24 + 1 is 2^24 again.
+    #[test]
+    fn a_constant_float_expression_rounds_each_operation() {
+        let asm = asm_of("float z = 16777216.0f + 1.0f - 16777216.0f;\n");
+        assert!(asm.contains(".VAR z. = 0x00000000;"), "{asm}");
+    }
+
+    /// A call to a variadic function puts the words of the named
+    /// arguments ahead of the last one in registers: a `double` first
+    /// takes R4 and R8, and only `n` and the variadic `3` are pushed.
+    #[test]
+    fn a_wide_named_argument_of_a_variadic_call_takes_two_registers() {
+        let asm = asm_of("int v(double x, int n, ...);\nint f(void) { return v(2.0, 1, 3); }\n");
+        let body = &asm[asm.find("f.:").unwrap()..asm.find("CJUMP v.").unwrap()];
+        assert!(body.contains("R4 = 0x0;") && body.contains("R8 = 0x40000000;"), "{asm}");
+        assert_eq!(body.matches("DM (I7,M7)=").count(), 2, "{asm}");
+    }
+
+    /// A floating argument through `...` names libsel's floating printf,
+    /// so that it is linked; without one nothing does.
+    #[test]
+    fn a_floating_vararg_names_the_floating_printf() {
+        let decl = "int printf(const char *, ...);\n";
+        let asm = asm_of(&format!("{decl}int f(float x) {{ return printf(\"%f\", x); }}\n"));
+        assert!(asm.contains(".EXTERN __sel_printf_fp.;"), "{asm}");
+        let asm = asm_of(&format!("{decl}int f(double x) {{ return printf(\"%d\", (int)x); }}\n"));
+        assert!(!asm.contains("__sel_printf_fp"), "{asm}");
     }
 }

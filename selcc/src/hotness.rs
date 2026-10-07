@@ -460,6 +460,7 @@ impl Tally<'_> {
         match e {
             Expr::IntLit(..)
             | Expr::FloatLit(_)
+            | Expr::DoubleLit(_)
             | Expr::ImagLit(_)
             | Expr::StringLit(_)
             | Expr::WideStringLit(_)

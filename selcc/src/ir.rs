@@ -326,6 +326,35 @@ pub enum IrOp {
     SExtToLongLong(VReg, VReg),
     /// Truncate a 64-bit value to 32 bits: dst = src_lo
     LongLongToInt(VReg, VReg),
+
+    // ---- double operations (binary64 in a pair, as a 64-bit integer
+    // is held: lo = the low word of its bits, hi = lo + 1) ----
+    /// dst = lhs + rhs
+    DAdd(VReg, VReg, VReg),
+    /// dst = lhs - rhs
+    DSub(VReg, VReg, VReg),
+    /// dst = lhs * rhs
+    DMul(VReg, VReg, VReg),
+    /// dst = lhs / rhs, a runtime call: the part has no divide
+    DDiv(VReg, VReg, VReg),
+    /// dst = -src
+    DNeg(VReg, VReg),
+    /// Compare two doubles: sets the flags as `FCmp` does.
+    DCmp(VReg, VReg),
+    /// dst (double) = src (float)
+    FloatToDouble(VReg, VReg),
+    /// dst (float) = src (double), rounded to nearest
+    DoubleToFloat(VReg, VReg),
+    /// dst (double) = src, a signed 32-bit integer
+    IntToDouble(VReg, VReg),
+    /// dst = src (double) truncated toward zero to a signed 32-bit integer
+    DoubleToInt(VReg, VReg),
+    /// dst (double) = src, a 64-bit integer read as unsigned when the
+    /// flag says so; a runtime call
+    LongLongToDouble(VReg, VReg, bool),
+    /// dst (64-bit integer) = src (double) truncated toward zero, to an
+    /// unsigned integer when the flag says so; a runtime call
+    DoubleToLongLong(VReg, VReg, bool),
     /// A pointer walked in a DAG register through a hardware loop; see
     /// `loops::dag_walks`.
     Dag(DagOp),
@@ -697,6 +726,26 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 record_used(*dst, &mut used);
                 record_anchor(*src, &mut anchors, &mut used);
             }
+            IrOp::DAdd(a, b, c) | IrOp::DSub(a, b, c) | IrOp::DMul(a, b, c) | IrOp::DDiv(a, b, c) => {
+                record_anchor(*a, &mut anchors, &mut used);
+                record_anchor(*b, &mut anchors, &mut used);
+                record_anchor(*c, &mut anchors, &mut used);
+            }
+            IrOp::DNeg(a, b)
+            | IrOp::DCmp(a, b)
+            | IrOp::LongLongToDouble(a, b, _)
+            | IrOp::DoubleToLongLong(a, b, _) => {
+                record_anchor(*a, &mut anchors, &mut used);
+                record_anchor(*b, &mut anchors, &mut used);
+            }
+            IrOp::FloatToDouble(dst, src) | IrOp::IntToDouble(dst, src) => {
+                record_anchor(*dst, &mut anchors, &mut used);
+                record_used(*src, &mut used);
+            }
+            IrOp::DoubleToFloat(dst, src) | IrOp::DoubleToInt(dst, src) => {
+                record_used(*dst, &mut used);
+                record_anchor(*src, &mut anchors, &mut used);
+            }
         }
     }
 
@@ -979,6 +1028,18 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
             cond: *cond,
             sub: *sub,
         },
+        IrOp::DAdd(a, b, c) => IrOp::DAdd(apply(*a), apply(*b), apply(*c)),
+        IrOp::DSub(a, b, c) => IrOp::DSub(apply(*a), apply(*b), apply(*c)),
+        IrOp::DMul(a, b, c) => IrOp::DMul(apply(*a), apply(*b), apply(*c)),
+        IrOp::DDiv(a, b, c) => IrOp::DDiv(apply(*a), apply(*b), apply(*c)),
+        IrOp::DNeg(a, b) => IrOp::DNeg(apply(*a), apply(*b)),
+        IrOp::DCmp(a, b) => IrOp::DCmp(apply(*a), apply(*b)),
+        IrOp::FloatToDouble(a, b) => IrOp::FloatToDouble(apply(*a), apply(*b)),
+        IrOp::DoubleToFloat(a, b) => IrOp::DoubleToFloat(apply(*a), apply(*b)),
+        IrOp::IntToDouble(a, b) => IrOp::IntToDouble(apply(*a), apply(*b)),
+        IrOp::DoubleToInt(a, b) => IrOp::DoubleToInt(apply(*a), apply(*b)),
+        IrOp::LongLongToDouble(a, b, u) => IrOp::LongLongToDouble(apply(*a), apply(*b), *u),
+        IrOp::DoubleToLongLong(a, b, u) => IrOp::DoubleToLongLong(apply(*a), apply(*b), *u),
         IrOp::LoadImm64(d, x) => IrOp::LoadImm64(apply(*d), *x),
         IrOp::Copy64(a, b) => IrOp::Copy64(apply(*a), apply(*b)),
         IrOp::Add64(a, b, c) => IrOp::Add64(apply(*a), apply(*b), apply(*c)),

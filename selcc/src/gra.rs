@@ -1589,7 +1589,17 @@ fn spill(
 /// again.  Conservative: anything unusual counts as a read.
 pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
     for mi in &instrs[i + 1..] {
-        if mi.is_asm() {
+        // An `asm` statement may test the flags, except for the one
+        // instruction a `double` operation runs as: an unconditional
+        // 64-bit compute, which reads only registers.
+        let double_op = matches!(
+            mi.instr,
+            Instruction::Compute {
+                cond: target::COND_TRUE,
+                compute: ComputeOp::Dfalu(_) | ComputeOp::Dmul(_),
+            }
+        );
+        if mi.is_asm() && !double_op {
             return true;
         }
         match mi.instr {
@@ -1597,7 +1607,7 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
                 if cond != target::COND_TRUE {
                     return true;
                 }
-                if matches!(compute, ComputeOp::Alu(_) | ComputeOp::Falu(_)) {
+                if matches!(compute, ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_)) {
                     return false;
                 }
             }
