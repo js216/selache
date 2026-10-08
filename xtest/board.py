@@ -23,8 +23,8 @@ from pathlib import Path
 BOARD = os.environ.get("BOARD", "192.168.0.104")
 SPOOL = os.environ.get("SPOOL", "/tmp/fuzz")
 DEPTH = 2
-# Outlasts fuzz_board.sh's own two tries (39 s, then 240 s) at 0.1 s a poll.
-POLLS = 3000
+# Outlasts fuzz_board.sh's own two tries (120 s, then 240 s) at 0.1 s a poll.
+POLLS = 4000
 # Separates a job's result line from what the DSP sent.
 MARK = "--- sel-board-output ---"
 

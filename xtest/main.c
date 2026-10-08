@@ -19,7 +19,7 @@ static uint32_t returned_ticks;
 void _Exit(int status)
 {
    uint32_t ticks = returned ? returned_ticks : xtest_timer_ticks() - xtest_timer_start;
-   printf("got %x ticks %x\r\n", status, ticks);
+   xtest_report("got %x ticks %x\r\n", status, ticks);
    for (;;) { }
 }
 

@@ -72,12 +72,16 @@ start:
       // fire spurious branches and replay calls. The boot ROM may
       // have left its predictions in a stale state. After writing
       // SHBTB_CFG, the SHARC+ errata require >= 12 uncompressed
-      // instructions before another change of flow.
+      // instructions before another change of flow.  The first four
+      // keep the core's cycle count, EMUCLK2:EMUCLK, which no reset
+      // clears, as the program's start in __sel_start_cycles.
       R0 = DM(REG_SHBTB_CFG);
       R0 = BSET R0 BY BITP_SHBTB_CFG_DIS;
       DM(REG_SHBTB_CFG) = R0;
       .NOCOMPRESS;
-      NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP;
+      R1 = EMUCLK2; R0 = EMUCLK;
+      DM(__sel_start_cycles. + 4) = R1; DM(__sel_start_cycles.) = R0;
+      NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP;
       .COMPRESS;
 
       // M-register defaults the the SHARC+ C compiler C calling convention
@@ -144,3 +148,11 @@ start:
       JUMP .halt;
 
 .start.end:
+
+// The core cycle count at start, low word first; last in block 3, so that
+// nothing placed by heat moves for it.
+.SECTION/DOUBLE32 seg_l1_block3_late;
+.GLOBAL __sel_start_cycles.;
+.VAR __sel_start_cycles. = 0x00000000;
+.VAR = 0x00000000;
+.ENDSEG;

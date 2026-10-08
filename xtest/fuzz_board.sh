@@ -32,11 +32,10 @@ loader=${DSP_LOAD:-$BOARD_BIN/dsp_load}
 # The harness's UART runs at 115200 (uart_init with BOARD_BAUD_DIV); the
 # loader otherwise reads a booted program at its own default rate.
 baud=${DSP_BAUD:-115200}
-# How long to wait for a case to print its answer.  The cycle counter is
-# 32 bits at `ticks_per_ms` below, so it wraps after 40.2 s and any longer
-# run reports a tick count that is simply wrong.  Stay under that, so every
-# measurement printed here is a real one.
-wait_ms=${DSP_WAIT_MS:-39000}
+# How long to wait for a case to print its answer.  The harness counts
+# 64-bit ticks (xtest/report.c), so a case may run past the timer's 40.2 s
+# wrap and still report its real count.
+wait_ms=${DSP_WAIT_MS:-120000}
 
 # A case that does not answer in `wait_ms` gets one more chance with this
 # much longer wait before it is called a hang.  The host-side filter keeps
@@ -138,8 +137,7 @@ run_case()
    got=$(echo "$out" | awk '/^got /{print $2; exit}')
    faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
    # No answer yet: give it the long wait once.  If it answers now it was
-   # slow, not hung -- but it outran the tick counter, so the cycle figure
-   # it prints has wrapped and is not reported.  A fault is no slow case.
+   # slow, not hung.  A fault is no slow case.
    slow=
    if [ -z "$got" ] && [ -z "$faulted" ]; then
       out=$(locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" 2>> "$LOADER_LOG")
@@ -151,9 +149,6 @@ run_case()
       ms=$(((t1 - t0) * 10))
    fi
    ticks=$(echo "$out" | awk '/^got /{print $4; exit}')
-   if [ -n "$slow" ]; then
-      ticks=
-   fi
    if [ -n "$ticks" ]; then
       cyc=$((0x$ticks)); us=$((cyc * 1000 / ticks_per_ms))
    else
@@ -169,7 +164,7 @@ run_case()
       verdict=NORESULT; why="no 'got' line in ${ms} ms over two tries"
    elif [ $((0x$got)) -eq $((exp)) ]; then
       verdict=PASS; pass=$((pass + 1))
-      [ -n "$slow" ] && why="answered only on the retry, ${try1_ms} ms into a ${wait_ms} ms first try; cycle count wrapped"
+      [ -n "$slow" ] && why="answered only on the retry, ${try1_ms} ms into a ${wait_ms} ms first try"
    else
       verdict=MISMATCH; why="expect $exp got 0x$got"
    fi

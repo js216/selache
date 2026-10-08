@@ -16,4 +16,8 @@ extern uint32_t xtest_timer_start;
 // Read the current 32-bit SCLK0 tick count.
 uint32_t xtest_timer_ticks(void);
 
+// printf(fmt, status, ticks) for the result line, fmt's last conversion
+// taking the 32-bit tick count, with that count widened to 64 bits.
+void xtest_report(const char *fmt, ...);
+
 #endif // XTEST_TIMER_H

@@ -235,6 +235,22 @@ PROCESSOR p0
          ldf_zero_b3_length = . - ldf_zero_b3_space;
       } > mem_l1_block3
 
+      // Code a program puts in block 3, and startup's data there, after
+      // everything else in the block: what goes here moves nothing placed
+      // by heat.
+      block3_sw_code SW
+      {
+         INPUT_SECTION_ALIGN(2)
+         FILL(0x1)
+         INPUT_SECTIONS( $OBJECTS(seg_l1_block3_swco) )
+      } > mem_l1_block3
+
+      block3_late NO_INIT BW
+      {
+         INPUT_SECTION_ALIGN(8)
+         INPUT_SECTIONS( $OBJECTS(seg_l1_block3_late) )
+      } > mem_l1_block3
+
       block1_auto_code SW
       {
          INPUT_SECTION_ALIGN(2)

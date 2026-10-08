@@ -40,7 +40,7 @@ libsel_obj = lib_$(notdir $(patsubst %/,%,$(dir $(1))))_$(basename $(notdir $(1)
 
 LIBSEL_OBJS_SEL   := $(foreach src,$(LIBSEL_C_SRCS) $(LIBSEL_S_SRCS),$(BUILD)/sel/$(call libsel_obj,$(src)))
 HARNESS_OBJS_SEL  := $(BUILD)/sel/xtest_main.doj  $(BUILD)/sel/xtest_uart.doj \
-                     $(BUILD)/sel/xtest_timer.doj
+                     $(BUILD)/sel/xtest_timer.doj $(BUILD)/sel/xtest_report.doj
 SEL_ARCHIVE  := $(BUILD)/sel/libxtest_sel.dlb
 
 .PHONY: lib clean
@@ -62,6 +62,7 @@ $(BUILD)/sel/xtest_timer.doj: xtest_timer.c xtest_timer.h $(SELCC) $(SELAS) $(MA
 	$(Q)$(SELAS) $(SELAS_FLAGS) -o $@ $(@:.doj=.s) > /dev/null
 
 $(BUILD)/sel/xtest_main.doj: xtest_timer.h uart.h
+$(BUILD)/sel/xtest_report.doj: xtest_timer.h
 $(BUILD)/sel/xtest_uart.doj: uart.h
 
 define SEL_LIB_RULES
