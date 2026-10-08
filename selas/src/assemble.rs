@@ -712,12 +712,14 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                     // a `symbol-1` expression), the value becomes the
                     // relocation addend so the linker computes
                     // symbol_address + addend.
-                    let addend =
-                        if let selinstr::encode::Instruction::ImmStore { value, .. } = &pi.instr {
-                            *value as i32
-                        } else {
-                            0
-                        };
+                    // So for `label + N` in a load immediate or an
+                    // absolute address.
+                    let addend = match &pi.instr {
+                        selinstr::encode::Instruction::ImmStore { value, .. }
+                        | selinstr::encode::Instruction::LoadImm { value, .. } => *value as i32,
+                        selinstr::encode::Instruction::UregAbsAccess { addr, .. } => *addr as i32,
+                        _ => 0,
+                    };
                     let sec = &sections[pi.section_idx].1;
                     let unit = if sec.is_visa { 2 } else { 6 };
                     let r_offset = (pi.byte_offset / unit) as u32;
@@ -1755,6 +1757,30 @@ mod tests {
             assert_eq!(r_addend, want, "{src}");
             assert_eq!(symbol_name(&data, &hdr, (r_info >> 8) as usize), "arr.", "{src}");
         }
+    }
+
+    /// `ureg = sym + N`, `DM(sym + N) = ureg` and `ureg = DM(sym - N)` are
+    /// relocations against `sym` with N in the addend: the offset was
+    /// dropped from the load immediate, and the absolute address named an
+    /// undefined symbol `sym + N`.  A difference of labels, which no
+    /// relocation computes, is refused rather than taken as its first label.
+    #[test]
+    fn test_instruction_symbol_offset_is_an_addend() {
+        for (insn, want) in [("R0 = v. + 4", 4), ("DM(v. + 8) = R1", 8), ("R2 = DM(v. - 4)", -4)] {
+            let data = assemble_str(&format!(
+                ".EXTERN v.;\n.SECTION/SW seg_swco;\nf.:\n   {insn};\n.ENDSEG;\n"
+            ));
+            let hdr = selelf::elf::parse_header(&data).unwrap();
+            let rela = find_section_by_name(&data, &hdr, ".rela.seg_swco").expect(".rela.seg_swco section not found");
+            assert_eq!(rela.sh_size, 12, "{insn}: expected exactly one relocation");
+            let off = rela.sh_offset as usize;
+            let r_info = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+            let r_addend = i32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
+            assert_eq!(r_addend, want, "{insn}");
+            assert_eq!(symbol_name(&data, &hdr, (r_info >> 8) as usize), "v.", "{insn}");
+        }
+        let src = ".EXTERN a., b.;\n.SECTION/SW seg_swco;\nf.:\n   R0 = a. - b.;\n.ENDSEG;\n";
+        assert!(assemble_source(src, false).is_err());
     }
 
     /// `.ADDR32 base + n, target` puts a 32-bit address at a byte that

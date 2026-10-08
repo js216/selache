@@ -817,12 +817,31 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
                 ));
             }
 
-            // ureg = label_expr — load immediate with label arithmetic
-            // Handles: "R0 = (label1 - label2)", "R0 = label - 1", etc.
-            // Detect by checking if the expression contains identifiers that
-            // are not register names (labels start with '.', '_', or alpha
-            // and are not in the ureg table).
+            // ureg = label_expr — load immediate with label arithmetic:
+            // `label + N` / `label - N`, the offset carried to the
+            // relocation's addend, or a sum of labels, each an Add
+            // relocation (parse_instruction_inner_with_extra).  Any
+            // other shape, a difference of labels among them, has no
+            // relocation that computes it.
             if !rhs.is_empty() && has_label_ident(rhs) {
+                if let Some((label, adj)) = split_label_addend(rhs) {
+                    if is_label_token(label) {
+                        return Ok((
+                            Instruction::LoadImm { ureg, value: adj as i32 as u32 },
+                            Some(label.to_string()),
+                        ));
+                    }
+                }
+                let sum_of_labels = rhs
+                    .split('+')
+                    .map(str::trim)
+                    .all(|t| is_label_token(t) && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
+                if !sum_of_labels {
+                    return Err(Error::Parse {
+                        line,
+                        msg: format!("expression `{rhs}` cannot be relocated: only `label + N`, `label - N` or a sum of labels"),
+                    });
+                }
                 let first_label = extract_first_label(rhs);
                 return Ok((
                     Instruction::LoadImm { ureg, value: 0 },
@@ -4948,6 +4967,12 @@ fn resolve_abs_addr(text: &str, _line: u32) -> (u32, Option<String>) {
     }
     if let Some(v) = eval_const_expr(text) {
         return (v as u32, None);
+    }
+    // `label + N` / `label - N`: the offset goes to the relocation's addend.
+    if let Some((label, adj)) = split_label_addend(text) {
+        if is_label_token(label) {
+            return (adj as i32 as u32, Some(label.to_string()));
+        }
     }
     // Treat as a forward-referenced symbol. Return 0 as placeholder;
     // the caller must emit a relocation so the linker patches the
