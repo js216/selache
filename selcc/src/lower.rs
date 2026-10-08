@@ -8093,6 +8093,24 @@ fn is_unsigned_expr(expr: &Expr, ctx: &LowerCtx) -> bool {
     expr_type(expr, ctx).is_some_and(|t| ty_is_unsigned(&t, ctx))
 }
 
+/// Whether `e`'s value, promoted to int, is never negative: an unsigned
+/// type narrower than int, or a constant at least zero.
+fn never_negative(e: &Expr, ctx: &LowerCtx) -> bool {
+    if crate::eval_const_int_expr(e).is_some_and(|v| (0..=i64::from(i32::MAX)).contains(&v)) {
+        return true;
+    }
+    let Some(ty) = expr_type(e, ctx) else { return false };
+    let narrow_unsigned = |t: &Type| match resolve_type_chain(t, ctx).unqualified() {
+        Type::Unsigned(inner) => matches!(inner.unqualified(), Type::Char | Type::Short),
+        Type::Bool => true,
+        _ => false,
+    };
+    match resolve_type_chain(&ty, ctx).unqualified() {
+        Type::Bitfield(base, width) => narrow_unsigned(base) || (ty_is_unsigned(base, ctx) && *width < 32),
+        t => narrow_unsigned(t),
+    }
+}
+
 fn binary_common_is_unsigned(ctx: &LowerCtx, lhs: &Expr, rhs: &Expr) -> bool {
     let Some(lty) = expr_type(lhs, ctx) else {
         return is_unsigned_expr(lhs, ctx) || is_unsigned_expr(rhs, ctx);
@@ -10831,6 +10849,9 @@ fn lower_compound_assign(
         is_unsigned_expr(target, ctx) || is_unsigned_expr(value, ctx)
     } else {
         binary_common_is_unsigned(ctx, target, value)
+            // Neither side below zero: the quotient and remainder are the
+            // same either way, and the unsigned divide is the cheaper.
+            || (matches!(op, BinaryOp::Div | BinaryOp::Mod) && never_negative(target, ctx) && never_negative(value, ctx))
     };
 
     // Detect 64-bit target: `long long x; x <<= n;` must load/op/store
@@ -17164,6 +17185,23 @@ mod tests {
         let ops = lowered_ops("unsigned char x; int f(short y) { x /= y; return x; }", "f");
         assert!(ops.iter().any(|op| matches!(op, IrOp::Div(..))), "{ops:?}");
         assert!(!ops.iter().any(|op| matches!(op, IrOp::UDiv(..))), "{ops:?}");
+    }
+
+    /// `uc /= us` and `uc /= 7`: neither side is ever negative, so the
+    /// unsigned divide gives the same quotient and is kept.
+    #[test]
+    fn compound_division_of_never_negative_operands_is_unsigned() {
+        for src in [
+            "unsigned char x; int f(unsigned short y) { x /= y; return x; }",
+            "unsigned char x; int f(void) { x /= 7; return x; }",
+            "unsigned short x; int f(unsigned char y) { x %= y; return x; }",
+        ] {
+            let ops = lowered_ops(src, "f");
+            assert!(!ops.iter().any(|op| matches!(op, IrOp::Div(..) | IrOp::Mod(..))), "{src}: {ops:?}");
+            if !src.contains("/= 7") {
+                assert!(ops.iter().any(|op| matches!(op, IrOp::UDiv(..) | IrOp::UMod(..))), "{src}: {ops:?}");
+            }
+        }
     }
 
     /// The value of `l.m = j` is the 11-bit field's, sign-extended
