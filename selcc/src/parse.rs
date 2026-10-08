@@ -1463,6 +1463,25 @@ impl<'a> Parser<'a> {
                 complex_arg_callees.insert(f.name.clone());
             }
         }
+        // C99 6.2.7p3, 6.9.2p2: the file-scope declarations of one object
+        // take their composite type, so `int a[]; int a[32];` is one
+        // `int a[32]` whichever declaration storage and sizeof read.
+        let mut array_sizes: std::collections::HashMap<String, Type> =
+            std::collections::HashMap::new();
+        for g in &globals {
+            if let Type::Array(_, Some(_)) = g.ty {
+                array_sizes.entry(g.name.clone()).or_insert_with(|| g.ty.clone());
+            }
+        }
+        for g in &mut globals {
+            if let (Type::Array(elem, None), Some(full @ Type::Array(full_elem, Some(_)))) =
+                (&g.ty, array_sizes.get(&g.name))
+            {
+                if elem == full_elem {
+                    g.ty = full.clone();
+                }
+            }
+        }
         // Surface block-scope extern declarations into the unit's
         // globals so call sites resolve and the implicit-declaration
         // check accepts them. Skip duplicates: an outer file-scope

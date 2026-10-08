@@ -18246,6 +18246,25 @@ mod tests {
         assert!(crate::compile_to_asm(ext, "extern.c", &Default::default()).is_ok());
     }
 
+    /// C99 6.9.2p2, 6.2.7p3: `int a[]; int a[32];` declare one object of
+    /// the composite type int[32].  Storage came from the first declaration
+    /// (one word) and sizeof from the last, so each read a different type.
+    #[test]
+    fn file_scope_redeclaration_takes_the_composite_array_type() {
+        let words = |asm: &str, name: &str| {
+            let at = asm.find(&format!(".VAR {name}. =")).expect("storage");
+            asm[at..].lines().take_while(|l| !l.starts_with(".ENDSEG")).count()
+        };
+        let later = "int a[];\nint a[32];\nint f(void) { return sizeof a; }\n";
+        let asm = crate::compile_to_asm(later, "later.c", &Default::default()).unwrap();
+        assert_eq!(words(&asm, "a"), 32, "{asm}");
+        assert!(asm.contains("R0 = 0x80;"), "{asm}");
+        let earlier = "int b[8];\nint b[];\nint f(void) { return sizeof b; }\n";
+        let asm = crate::compile_to_asm(earlier, "earlier.c", &Default::default()).unwrap();
+        assert_eq!(words(&asm, "b"), 8, "{asm}");
+        assert!(asm.contains("R0 = 0x20;"), "{asm}");
+    }
+
     // C99 6.3.1.8: `int16 ^ uint32` has type uint32, so widening the folded
     // result to uint64 must zero-extend.  `eval_const_int_expr` works in i64
     // and left the value negative, which promoted the folded literal to
