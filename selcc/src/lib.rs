@@ -2152,7 +2152,7 @@ fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
                 })
         };
         let mut env = HashMap::new();
-        substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &address_taken);
+        substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &address_taken, &typedefs);
     }
 }
 
@@ -10529,6 +10529,7 @@ fn substitute_bool_locals_in_stmts(
     env: &mut HashMap<String, ast::Expr>,
     trackable: &dyn Fn(&ast::Expr) -> bool,
     address_taken: &HashSet<String>,
+    typedefs: &HashMap<String, types::Type>,
 ) {
     use ast::Stmt;
     for stmt in stmts {
@@ -10575,8 +10576,18 @@ fn substitute_bool_locals_in_stmts(
                         && expr_side_effect_free(expr)
                         && trackable(expr)
                     {
-                        // The 0 or 1 stands in as the local's own type.
-                        env.insert(name.clone(), ast::Expr::Cast(ty.unqualified().clone(), Box::new(expr.clone())));
+                        // The int 0 or 1 stands in for a local of a type
+                        // that promotes to int unchanged; any other type
+                        // takes it through a cast to that type.
+                        let local_ty = resolve_optimizer_typedefs(ty, typedefs);
+                        let value = if local_ty.is_integer()
+                            && local_ty.integer_promoted().unqualified() == &types::Type::Int
+                        {
+                            expr.clone()
+                        } else {
+                            ast::Expr::Cast(local_ty.unqualified().clone(), Box::new(expr.clone()))
+                        };
+                        env.insert(name.clone(), value);
                     }
                 }
                 continue;
@@ -10588,10 +10599,10 @@ fn substitute_bool_locals_in_stmts(
             } => {
                 substitute_bool_locals_in_expr(cond, env);
                 let mut then_env = env.clone();
-                substitute_bool_locals_in_stmts(then_body, &mut then_env, trackable, address_taken);
+                substitute_bool_locals_in_stmts(then_body, &mut then_env, trackable, address_taken, typedefs);
                 if let Some(body) = else_body {
                     let mut else_env = env.clone();
-                    substitute_bool_locals_in_stmts(body, &mut else_env, trackable, address_taken);
+                    substitute_bool_locals_in_stmts(body, &mut else_env, trackable, address_taken, typedefs);
                 }
             }
             // A loop reads its values again after its body ran: what the
@@ -10600,7 +10611,7 @@ fn substitute_bool_locals_in_stmts(
                 invalidate_bool_env(env, &changed);
                 substitute_bool_locals_in_expr(cond, env);
                 let mut body_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken);
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs);
             }
             Stmt::For {
                 init,
@@ -10616,28 +10627,29 @@ fn substitute_bool_locals_in_stmts(
                         &mut loop_env,
                         trackable,
                         address_taken,
+                        typedefs,
                     );
                 }
                 if let Some(cond) = cond {
                     substitute_bool_locals_in_expr(cond, &loop_env);
                 }
                 let mut body_env = loop_env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken);
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs);
                 if let Some(step) = step {
                     substitute_bool_locals_in_expr(step, &body_env);
                 }
             }
             Stmt::Block(body) | Stmt::DeclGroup(body) => {
                 let mut block_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut block_env, trackable, address_taken);
+                substitute_bool_locals_in_stmts(body, &mut block_env, trackable, address_taken, typedefs);
             }
             Stmt::Switch { expr, body } => {
                 substitute_bool_locals_in_expr(expr, env);
                 let mut body_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken);
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs);
             }
             Stmt::Label(_, inner) => {
-                substitute_bool_locals_in_stmts(std::slice::from_mut(inner.as_mut()), env, trackable, address_taken);
+                substitute_bool_locals_in_stmts(std::slice::from_mut(inner.as_mut()), env, trackable, address_taken, typedefs);
             }
         }
         invalidate_bool_env(env, &changed);
@@ -23549,6 +23561,16 @@ mod tests {
         assert!(!asm.contains("RECIPS"), "{asm}");
         let asm = asm_of("int f(void) { float a = 7.0; float b = 2.0; return (int)(a / b); }\n");
         assert!(!asm.contains("RECIPS"), "{asm}");
+    }
+
+    /// An `int` local holding a comparison stands in as the comparison
+    /// itself: a branch on it tests the condition, with no 0 or 1 made.
+    #[test]
+    fn an_int_boolean_local_branches_on_its_comparison() {
+        let lines = |src: &str| asm_of(src).lines().filter(|l| l.starts_with("    ")).count();
+        let with_local = lines("int f(int a, int b) { int lt = a < b; return lt ? a : b; }\n");
+        let without = lines("int f(int a, int b) { return a < b ? a : b; }\n");
+        assert_eq!(with_local, without);
     }
 
     /// A local holding a comparison stands in for its reads as a value of
