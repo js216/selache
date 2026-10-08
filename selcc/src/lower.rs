@@ -189,9 +189,19 @@ struct LowerCtx {
     /// variadic argument (`I6 + va_named_slot_count + 1`). `None` outside
     /// variadic functions.
     va_named_slot_count: Option<u32>,
-    /// Locals a callee may reach (`escaped_locals`): no value known for
+    /// Locals a callee may reach so far (`escape_points`): no value known for
     /// one survives a call.
     escaped: HashSet<String>,
+    /// What `escaped` holds once each statement of the body starts:
+    /// a local escapes where its address first gets out, and a loop's
+    /// escapes hold for the whole loop (`escape_points`).
+    escape_at: HashMap<*const Stmt, HashSet<String>>,
+    /// Every local that escapes anywhere: a statement not in
+    /// `escape_at` takes them all.
+    escape_all: HashSet<String>,
+    /// For a name, the escaping locals that using it, or taking its
+    /// address, may hand on: marked as lowering reaches the use.
+    escape_reach: HashMap<String, HashSet<String>>,
     /// The target of the assignment a statement throws the value of
     /// away: a bit-field's value need not be cut for it.
     discarded_target: Option<*const Expr>,
@@ -293,6 +303,9 @@ impl LowerCtx {
             struct_ret_slot: None,
             va_named_slot_count: None,
             escaped: HashSet::new(),
+            escape_at: HashMap::new(),
+            escape_all: HashSet::new(),
+            escape_reach: HashMap::new(),
             discarded_target: None,
         }
     }
@@ -1125,11 +1138,24 @@ fn lvalue_root_ident(expr: &Expr) -> Option<&str> {
 /// and `s.q = &x` do not.  A static local is never contained: a call
 /// that reenters the function reaches it.  An array inside a local
 /// (`m[0]`, `s.buf`, `*m`) used as a value hands on the local's address.
-fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> HashSet<String> {
-    #[derive(Default)]
+/// Returned whole, and as the set escaped by the start of each statement:
+/// a call before `&x` cannot write x through a pointer not yet made.
+fn escape_points(
+    params: &[(String, Type)],
+    body: &[Stmt],
+    ctx: &LowerCtx,
+) -> (HashSet<String>, HashMap<*const Stmt, HashSet<String>>, HashMap<String, HashSet<String>>) {
+    #[derive(Default, Clone)]
     struct Walk {
+        snaps: Vec<(*const Stmt, HashSet<String>)>,
+        floor: HashSet<String>,
+        /// Automatic locals declared once per name, by the name.
+        declared_once: HashSet<String>,
         locals: HashSet<String>,
         holds_array: HashSet<String>,
+        /// Array levels of a local array whose elements hold no array:
+        /// an index chain shorter than this is still an array.
+        array_rank: HashMap<String, usize>,
         local_typedefs: HashSet<String>,
         direct: HashSet<String>,
         leaked: HashSet<String>,
@@ -1191,6 +1217,16 @@ fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> H
                 w.locals.insert(name.clone());
                 if holds_array(ty, ctx, w, 0) {
                     w.holds_array.insert(name.clone());
+                    let local_typedef = matches!(ty.unqualified(), Type::Typedef(n) if w.local_typedefs.contains(n));
+                    let mut rank = 0usize;
+                    let mut cur = resolve_type(ty, ctx);
+                    while let Type::Array(inner, _) = cur.unqualified().clone() {
+                        rank += 1;
+                        cur = resolve_type(&inner, ctx);
+                    }
+                    if !local_typedef && rank > 0 && !holds_array(&cur, ctx, w, 0) {
+                        w.array_rank.insert(name.clone(), rank);
+                    }
                 }
             }
             Stmt::If { then_body, else_body, .. } => {
@@ -1209,10 +1245,24 @@ fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> H
             _ => {}
         }
     }
+    fn uncast(mut e: &Expr) -> &Expr {
+        while let Expr::Cast(_, inner) = e {
+            e = inner;
+        }
+        e
+    }
     fn addr_into(target: &str, value: &Expr, w: &mut Walk) -> bool {
         let mut v = value;
-        while let Expr::Cast(_, inner) = v {
-            v = inner;
+        loop {
+            match v {
+                Expr::Cast(_, inner) => v = inner,
+                // `p = (f(), &x)`: the left operand's value is dropped.
+                Expr::Comma(lhs, rhs) if matches!(uncast(rhs), Expr::AddrOf(_)) => {
+                    expr(lhs, w, false);
+                    v = rhs;
+                }
+                _ => break,
+            }
         }
         if let Expr::AddrOf(inner) = v {
             if let Some(root) = lvalue_root_ident(inner) {
@@ -1225,9 +1275,28 @@ fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> H
     }
     // `m[0]`, `s.buf` or `*m` as a value may be an array inside the local,
     // which decays to its address.
+    // An index chain on an array of scalars no longer than its rank
+    // reads an element, which hands on nothing.
     fn leak_inner_array(e: &Expr, w: &mut Walk, bare: bool) {
         if let (true, Some(root)) = (bare, lvalue_root_ident(e)) {
-            if w.holds_array.contains(root) {
+            if !w.holds_array.contains(root) {
+                return;
+            }
+            let mut depth = 0usize;
+            let mut cur = e;
+            let through_member = loop {
+                match cur {
+                    Expr::Index(inner, _) | Expr::Deref(inner) => {
+                        depth += 1;
+                        cur = inner;
+                    }
+                    Expr::Cast(_, inner) => cur = inner,
+                    Expr::Ident(_) => break false,
+                    _ => break true,
+                }
+            };
+            let element = !through_member && w.array_rank.get(root).is_some_and(|&rank| depth >= rank);
+            if !element {
                 w.leaked.insert(root.to_string());
             }
         }
@@ -1255,6 +1324,11 @@ fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> H
                 expr(target, w, false);
                 if !handled {
                     expr(value, w, true);
+                } else if bare {
+                    // `g(p = &x)` hands p's new value, &x, on as well.
+                    if let Expr::Ident(t) = target.as_ref() {
+                        w.leaked.insert(t.clone());
+                    }
                 }
             }
             Expr::Deref(inner) => {
@@ -1275,6 +1349,19 @@ fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> H
             | Expr::RealPart(operand)
             | Expr::ImagPart(operand) => expr(operand, w, true),
             Expr::PreInc(a) | Expr::PreDec(a) | Expr::PostInc(a) | Expr::PostDec(a) => expr(a, w, true),
+            // `&x != 0` compares the address and keeps nothing of it.
+            Expr::Binary { op: BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge, lhs, rhs } => {
+                for side in [lhs, rhs] {
+                    let mut v = side.as_ref();
+                    while let Expr::Cast(_, inner) = v {
+                        v = inner;
+                    }
+                    match v {
+                        Expr::AddrOf(inner) => expr(inner, w, false),
+                        _ => expr(side, w, false),
+                    }
+                }
+            }
             Expr::Binary { lhs, rhs, .. } | Expr::CompoundAssign { target: lhs, value: rhs, .. } | Expr::Comma(lhs, rhs) => {
                 expr(lhs, w, true);
                 expr(rhs, w, true);
@@ -1298,7 +1385,75 @@ fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> H
             _ => {}
         }
     }
+    // The locals escaped so far: what got out directly, an array or an
+    // array-holding local handed on, and what a leaked or escaped pointer
+    // local points at, to the end of the chain.
+    fn closure(w: &Walk) -> HashSet<String> {
+        let mut escaped: HashSet<String> = w.direct.clone();
+        escaped.extend(w.leaked.iter().filter(|n| w.holds_array.contains(*n)).cloned());
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (holder, target) in &w.edges {
+                if (w.leaked.contains(holder) || escaped.contains(holder)) && escaped.insert(target.clone()) {
+                    changed = true;
+                }
+            }
+        }
+        escaped
+    }
+    fn snap(s: &Stmt, w: &mut Walk) {
+        let mut set = closure(w);
+        set.extend(w.floor.iter().cloned());
+        w.snaps.push((s as *const Stmt, set));
+    }
+    // What earlier statements let out counts from a statement's start;
+    // its own expressions mark theirs as lowering reaches them
+    // (`mark_escapes`).  A loop's whole body, back edge included, counts
+    // from the loop's start and all through it.
     fn stmt(s: &Stmt, w: &mut Walk) {
+        if matches!(s, Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. }) {
+            let mut whole = w.clone();
+            whole.snaps.clear();
+            body_of(s, &mut whole);
+            let saved = w.floor.clone();
+            // A local declared in the body is a new object each pass
+            // (C99 6.2.4p5): no pointer from an earlier pass reaches it.
+            let mut fresh = HashSet::new();
+            if let Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } = s {
+                let mut names = Vec::new();
+                body.iter().for_each(|b| auto_decls(b, &mut names));
+                fresh.extend(names.into_iter().filter(|n| w.declared_once.contains(n)));
+            }
+            w.floor.extend(closure(&whole).into_iter().filter(|n| !fresh.contains(n)));
+            snap(s, w);
+            body_of(s, w);
+            w.floor = saved;
+        } else {
+            snap(s, w);
+            body_of(s, w);
+        }
+    }
+    fn auto_decls(s: &Stmt, out: &mut Vec<String>) {
+        match s {
+            Stmt::VarDecl { name, is_static: false, .. } => out.push(name.clone()),
+            Stmt::If { then_body, else_body, .. } => {
+                then_body.iter().for_each(|s| auto_decls(s, out));
+                else_body.iter().flatten().for_each(|s| auto_decls(s, out));
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => {
+                body.iter().for_each(|s| auto_decls(s, out))
+            }
+            Stmt::For { init, body, .. } => {
+                init.iter().for_each(|s| auto_decls(s, out));
+                body.iter().for_each(|s| auto_decls(s, out));
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) => b.iter().for_each(|s| auto_decls(s, out)),
+            Stmt::Label(_, s) => auto_decls(s, out),
+            _ => {}
+        }
+    }
+    fn body_of(s: &Stmt, w: &mut Walk) {
         match s {
             Stmt::VarDecl { name, init, vla_dim, .. } => {
                 if let Some(v) = vla_dim {
@@ -1344,21 +1499,81 @@ fn escaped_locals(params: &[(String, Type)], body: &[Stmt], ctx: &LowerCtx) -> H
         }
     }
     body.iter().for_each(|s| decls(s, &mut w, ctx));
+    let mut names = Vec::new();
+    body.iter().for_each(|s| auto_decls(s, &mut names));
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for n in names {
+        *counts.entry(n).or_default() += 1;
+    }
+    let params_named: HashSet<&String> = params.iter().map(|(n, _)| n).collect();
+    w.declared_once = counts
+        .into_iter()
+        .filter(|(n, c)| *c == 1 && !params_named.contains(n))
+        .map(|(n, _)| n)
+        .collect();
     body.iter().for_each(|s| stmt(s, &mut w));
-    let mut escaped: HashSet<String> = w.direct.clone();
-    escaped.extend(w.leaked.iter().filter(|n| w.holds_array.contains(*n)).cloned());
-    // A pointer local leaks what it points at when it is itself passed
-    // on or reachable; a chain of them leaks to the end.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (holder, target) in &w.edges {
-            if (w.leaked.contains(holder) || escaped.contains(holder)) && escaped.insert(target.clone()) {
-                changed = true;
+    let all = closure(&w);
+    // Each name's escaping locals: itself, and what a chain of pointer
+    // locals from it reaches.
+    // Keyed by name: what using it hands on (an array-holding local
+    // itself, and what a chain of pointer locals from it reaches), and,
+    // under `&name`, what taking its address hands on besides.
+    let mut reach: HashMap<String, HashSet<String>> = HashMap::new();
+    for n in w.locals.iter() {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut work = vec![n.clone()];
+        while let Some(h) = work.pop() {
+            for (holder, target) in &w.edges {
+                if *holder == h && seen.insert(target.clone()) {
+                    work.push(target.clone());
+                }
             }
         }
+        if w.holds_array.contains(n) {
+            seen.insert(n.clone());
+        }
+        seen.retain(|x| all.contains(x));
+        if !seen.is_empty() {
+            reach.insert(n.clone(), seen);
+        }
+        if all.contains(n) {
+            reach.insert(format!("&{n}"), HashSet::from([n.clone()]));
+        }
     }
-    escaped
+    (all, w.snaps.into_iter().collect(), reach)
+}
+
+/// A use of a name, or of its address, is where what it can hand on
+/// escapes: calls emitted after it may reach those locals.
+fn mark_escapes(ctx: &mut LowerCtx, expr: &Expr) {
+    if ctx.escape_reach.is_empty() {
+        return;
+    }
+    let (root, addr) = match expr {
+        Expr::AddrOf(inner) => (lvalue_root_ident(inner), true),
+        Expr::Ident(_) | Expr::Member(..) | Expr::Arrow(..) | Expr::Index(..) | Expr::Deref(_) | Expr::Cast(..) => {
+            (lvalue_root_ident(expr), false)
+        }
+        _ => (None, false),
+    };
+    let Some(root) = root else { return };
+    let mut set: HashSet<String> = ctx.escape_reach.get(root).cloned().unwrap_or_default();
+    if addr {
+        set.extend(ctx.escape_reach.get(&format!("&{root}")).cloned().unwrap_or_default());
+    }
+    ctx.escaped.extend(set);
+}
+
+fn body_has_goto(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Goto(_) => true,
+        Stmt::If { then_body, else_body, .. } => body_has_goto(then_body) || else_body.as_deref().is_some_and(body_has_goto),
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => body_has_goto(body),
+        Stmt::For { init, body, .. } => init.as_deref().is_some_and(|i| body_has_goto(std::slice::from_ref(i))) || body_has_goto(body),
+        Stmt::Block(b) | Stmt::DeclGroup(b) => body_has_goto(b),
+        Stmt::Label(_, inner) => body_has_goto(std::slice::from_ref(inner.as_ref())),
+        _ => false,
+    })
 }
 
 fn invalidate_const_locals(ctx: &mut LowerCtx, names: &HashSet<String>) {
@@ -1527,7 +1742,16 @@ pub fn lower_function_with_known(
     // Collect local struct/union definitions from the function body so that
     // forward references to locally-defined types can be resolved.
     collect_local_struct_defs(&func.body, &mut ctx.struct_defs);
-    ctx.escaped = escaped_locals(&func.params, &func.body, &ctx);
+    let (all, at, reach) = escape_points(&func.params, &func.body, &ctx);
+    // A goto may jump back past where an address got out: the whole
+    // function counts from its start.
+    if body_has_goto(&func.body) {
+        ctx.escaped = all.clone();
+    } else {
+        ctx.escape_at = at;
+        ctx.escape_reach = reach;
+    }
+    ctx.escape_all = all;
 
     // Determine which parameters are reassigned in the function body.
     // Volatile parameters are always treated as reassigned to force stack
@@ -2512,6 +2736,16 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
 }
 
 fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
+    match ctx.escape_at.get(&(stmt as *const Stmt)) {
+        Some(set) => {
+            let set = set.clone();
+            ctx.escaped.extend(set);
+        }
+        None => {
+            let all = ctx.escape_all.clone();
+            ctx.escaped.extend(all);
+        }
+    }
     match stmt {
         Stmt::Return(None)
             if !matches!(resolve_type_chain(&ctx.return_type, ctx).unqualified(), Type::Void) =>
@@ -5621,6 +5855,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
 /// holding the address. Used for assignment targets and address-of on complex
 /// lvalues.
 fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
+    mark_escapes(ctx, expr);
     match expr {
         Expr::Ident(name) => {
             if let Some(storage) = ctx.locals.get(name).cloned() {
@@ -5868,6 +6103,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 
 /// Lower an expression, returning the vreg that holds the result.
 fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
+    mark_escapes(ctx, expr);
     if !ctx.saw_volatile && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0)) {
         ctx.saw_volatile = true;
     }
@@ -13317,6 +13553,7 @@ fn lower_struct_return_call_into_frame(
 }
 
 fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
+    mark_escapes(ctx, expr);
     match expr {
         Expr::Ident(_) | Expr::Member(..) | Expr::Arrow(..) | Expr::Deref(..) | Expr::Index(..) => {
             lower_lvalue_addr(ctx, expr)
@@ -17101,6 +17338,66 @@ mod tests {
             "f",
         );
         let call = ops.iter().position(|op| matches!(op, IrOp::Call(..))).unwrap();
+        assert!(ops[call..].iter().any(|op| matches!(op, IrOp::Load(..))), "{ops:?}");
+    }
+
+    /// A call before `&x` gets out keeps x's value; one after forgets it.
+    #[test]
+    fn a_call_before_the_address_escapes_keeps_the_value() {
+        let ops = lowered_ops(
+            "int *volatile gp; void g(void); int f(void) { int x = 5; g(); int r = x; gp = &x; return r; }",
+            "f",
+        );
+        let call = ops.iter().position(|op| matches!(op, IrOp::Call(..))).unwrap();
+        assert!(!ops[call..].iter().any(|op| matches!(op, IrOp::Load(..))), "{ops:?}");
+        let ops = lowered_ops(
+            "int *volatile gp; void g(void); int f(void) { int x = 5; gp = &x; g(); return x; }",
+            "f",
+        );
+        let call = ops.iter().position(|op| matches!(op, IrOp::Call(..))).unwrap();
+        assert!(ops[call..].iter().any(|op| matches!(op, IrOp::Load(..))), "{ops:?}");
+    }
+
+    /// In a loop, `&x` taken after the call still reaches it through the
+    /// back edge: the call forgets x's value.
+    #[test]
+    fn a_loop_counts_an_escape_after_the_call() {
+        let ops = lowered_ops(
+            "int *volatile gp; void g(void); int f(int n) { int x = 5, s = 0; \
+             for (int i = 0; i < n; i++) { x = 5; g(); s += x; gp = &x; } return s; }",
+            "f",
+        );
+        // `s += x` after the call reads both s and x from memory.
+        let call = ops.iter().position(|op| matches!(op, IrOp::Call(..))).unwrap();
+        let end = call + ops[call..].iter().position(|op| matches!(op, IrOp::StoreGlobal(..))).unwrap();
+        let loads = ops[call..end].iter().filter(|op| matches!(op, IrOp::Load(..))).count();
+        assert!(loads >= 2, "{ops:?}");
+    }
+
+    /// A local declared in the loop body is a new object each pass: `&x`
+    /// after the call does not reach the call through the back edge.
+    #[test]
+    fn a_local_declared_in_the_loop_is_fresh_each_pass() {
+        let ops = lowered_ops(
+            "int *volatile gp; void g(void); int f(int n) { int s = 0; \
+             for (int i = 0; i < n; i++) { int x = 5; g(); s += x; gp = &x; } return s; }",
+            "f",
+        );
+        let call = ops.iter().position(|op| matches!(op, IrOp::Call(..))).unwrap();
+        let end = call + ops[call..].iter().position(|op| matches!(op, IrOp::StoreGlobal(..))).unwrap();
+        let loads = ops[call..end].iter().filter(|op| matches!(op, IrOp::Load(..))).count();
+        assert!(loads <= 1, "{ops:?}");
+    }
+
+    /// `h(p = &x)` hands &x to h, which may keep it: a later call may
+    /// write x.
+    #[test]
+    fn an_address_assigned_inside_an_argument_escapes() {
+        let ops = lowered_ops(
+            "void h(int *q); void g(void); int f(void) { int x = 5; int *p; h(p = &x); x = 7; g(); return x; }",
+            "f",
+        );
+        let call = ops.iter().rposition(|op| matches!(op, IrOp::Call(..))).unwrap();
         assert!(ops[call..].iter().any(|op| matches!(op, IrOp::Load(..))), "{ops:?}");
     }
 
