@@ -207,7 +207,10 @@ pub enum IrOp {
     /// dst = TRUNC src (float to integer conversion, truncation toward
     /// zero per C99 6.3.1.4p1)
     FloatToInt(VReg, VReg),
-    /// Compare float: sets flags for subsequent BranchCond
+    /// Compare float: sets flags for subsequent BranchCond.  On an
+    /// unordered pair `Eq`, `Lt` and `Le` are false and `Ne`, `Ge` and `Gt`
+    /// true, so `Ge` is the complement of `Lt`, not `Le` with the operands
+    /// swapped: a pass may invert a condition but not mirror it.
     FCmp(VReg, VReg),
     /// Hardware loop: LCNTR = count, DO end_label UNTIL LCE.
     /// The body follows immediately and ends at `end_label`.

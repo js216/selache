@@ -1381,3 +1381,38 @@ fn a_volatile_local_keeps_every_access() {
         assert!(stores >= 2 && loads >= 1, "{src}\n{}", r.asm);
     }
 }
+
+/// A NaN operand makes `<`, `<=`, `>`, `>=` and `==` false and `!=` true,
+/// in a value, a branch and the branch's inverse alike.  COMP leaves EQ,
+/// LT and LE false on an unordered pair and their complements true, so
+/// `a > b` must be tested as `b < a`, and `!(a > b)` is not `a <= b`.
+#[test]
+fn a_nan_compares_unordered_in_every_form() {
+    let src = r"volatile unsigned nan_bits = 0x7fc00000U;
+volatile float vone = 1.0f;
+static float nan_of(void) { union { unsigned u; float f; } x; x.u = nan_bits; return x.f; }
+int main(void) {
+   float n = nan_of(), a = vone;
+   unsigned bad = 0, k;
+   bad |= (unsigned)(a > n) << 0 | (unsigned)(a >= n) << 1 | (unsigned)(n > a) << 2
+        | (unsigned)(n >= a) << 3 | (unsigned)(a < n) << 4 | (unsigned)(a <= n) << 5
+        | (unsigned)(n == n) << 6 | (unsigned)!(n != a) << 7;
+   if (a > n) bad |= 1U << 8;
+   if (n >= a) bad |= 1U << 9;
+   if (n < a) bad |= 1U << 10;
+   if (a <= n) bad |= 1U << 11;
+   if (!(a > n)) {} else bad |= 1U << 12;
+   if (!(a >= n)) {} else bad |= 1U << 13;
+   if (!(n < a)) {} else bad |= 1U << 14;
+   if (!(n <= a)) {} else bad |= 1U << 15;
+   bad |= (a > n ? 1U : 0U) << 16 | (unsigned)((a > n ? a : n) == a) << 17;
+   for (k = 0; !(n >= a) && k < 3; k++) {}
+   bad |= (unsigned)(k != 3) << 18;
+   for (k = 0; n > a && k < 3; k++) {}
+   bad |= (unsigned)(k != 0) << 19;
+   bad |= (unsigned)(n > 0.0f) << 20 | (unsigned)(0.0f <= n) << 21 | (unsigned)!n << 22;
+   return (int)bad;
+}";
+    let r = run(src);
+    assert_eq!(r.r0, 0, "{}", r.asm);
+}

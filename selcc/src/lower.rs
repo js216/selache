@@ -8003,11 +8003,8 @@ fn lower_comparison_branch(
         } else {
             emit_int_to_float_for(ctx, r, rhs)
         };
-        ctx.emit(IrOp::FCmp(l, r));
-        ctx.emit(IrOp::BranchCond(
-            comparison_branch_cond(op, jump_if_true),
-            label,
-        ));
+        let cond = emit_float_compare(ctx, op, l, r, jump_if_true);
+        ctx.emit(IrOp::BranchCond(cond, label));
         return Ok(true);
     }
     let cond = emit_compare_for_branch(ctx, op, l, r, is_unsigned, jump_if_true);
@@ -9030,6 +9027,33 @@ fn emit_compare_for_branch(
     comparison_branch_cond(op, jump_if_true)
 }
 
+/// Compare two floats for `l op r` and return the condition that holds
+/// when the relation does (`jump_if_true`) or when it does not.
+///
+/// `COMP(Fx, Fy)` on an unordered pair clears AZ and AN, so EQ, LT and LE
+/// are false and their complements NE, GE and GT true (measured on the
+/// ADSP-21565).  IEEE 754 makes `<`, `<=`, `>`, `>=` and `==` false on an
+/// unordered pair, so a relation is tested as EQ, LT or LE -- `l > r` as
+/// `r < l` -- and its negation as the complement: `!(l > r)` is GE after
+/// `COMP(r, l)`, true on a NaN, never LE after `COMP(l, r)`.
+fn emit_float_compare(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg, jump_if_true: bool) -> Cond {
+    let (swap, holds, fails) = match op {
+        BinaryOp::Eq => (false, Cond::Eq, Cond::Ne),
+        BinaryOp::Ne => (false, Cond::Ne, Cond::Eq),
+        BinaryOp::Lt => (false, Cond::Lt, Cond::Ge),
+        BinaryOp::Le => (false, Cond::Le, Cond::Gt),
+        BinaryOp::Gt => (true, Cond::Lt, Cond::Ge),
+        BinaryOp::Ge => (true, Cond::Le, Cond::Gt),
+        _ => unreachable!(),
+    };
+    ctx.emit(if swap { IrOp::FCmp(r, l) } else { IrOp::FCmp(l, r) });
+    if jump_if_true {
+        holds
+    } else {
+        fails
+    }
+}
+
 fn comparison_branch_cond(op: BinaryOp, jump_if_true: bool) -> Cond {
     match (op, jump_if_true) {
         (BinaryOp::Eq, true) | (BinaryOp::Ne, false) => Cond::Eq,
@@ -9749,17 +9773,7 @@ fn lower_float_comparison(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg) ->
     let one = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(zero, 0));
     ctx.emit(IrOp::LoadImm(one, 1));
-    ctx.emit(IrOp::FCmp(l, r));
-
-    let cond = match op {
-        BinaryOp::Eq => Cond::Eq,
-        BinaryOp::Ne => Cond::Ne,
-        BinaryOp::Lt => Cond::Lt,
-        BinaryOp::Gt => Cond::Gt,
-        BinaryOp::Le => Cond::Le,
-        BinaryOp::Ge => Cond::Ge,
-        _ => unreachable!(),
-    };
+    let cond = emit_float_compare(ctx, op, l, r, true);
 
     let lbl_true = ctx.alloc_label();
     let lbl_end = ctx.alloc_label();
