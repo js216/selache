@@ -23511,6 +23511,25 @@ mod tests {
         assert!(asm.contains(".VAR z. = 0x00000000;"), "{asm}");
     }
 
+    /// A value already of a narrow type, or of a narrower one of the same
+    /// signedness, converts to it unchanged: no shifts or masks for the
+    /// cast, the initializer, the argument or the return.  An `int` still
+    /// narrows, and so does an `unsigned char` to `short`.  The pair left
+    /// in `use(s)` is the reload of `s` saved across the call.
+    #[test]
+    fn an_identity_narrowing_emits_nothing() {
+        let ops = |src: &str| {
+            let asm = asm_of(src);
+            asm.matches("SHIFT").count() + asm.matches(" AND ").count()
+        };
+        assert_eq!(ops("typedef short s16;\nshort f(short s) { return (s16)s; }\n"), 0);
+        assert_eq!(ops("short f(signed char c) { return c; }\n"), 0);
+        assert_eq!(ops("unsigned short f(unsigned char c) { unsigned short t = c; return t; }\n"), 0);
+        assert_eq!(ops("extern void use(short);\nvoid f(short s) { use(s); }\n"), 2);
+        assert_eq!(ops("extern void use(short);\nvoid f(int x) { use(x); }\n"), 2);
+        assert_eq!(ops("short f(unsigned char c) { return c; }\n"), 2);
+    }
+
     /// A call to a variadic function puts the words of the named
     /// arguments ahead of the last one in registers: a `double` first
     /// takes R4 and R8, and only `n` and the variadic `3` are pushed.

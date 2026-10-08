@@ -7669,7 +7669,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 // Without this, `(signed char)0x80` would stay 0x80
                 // instead of sign-extending to 0xFFFFFF80 (-128).
                 let dst_bytes = crate::types::size_bytes_ctx(ty, ctx);
-                if !dst_is_float && dst_bytes < 4 {
+                if !dst_is_float && dst_bytes < 4 && !narrow_value_fits(ctx, inner, ty) {
                     let bits = dst_bytes * 8;
                     let mask = (1u32 << bits).wrapping_sub(1) as i64;
                     let shift = (32 - bits) as i64;
@@ -14395,6 +14395,8 @@ fn coerce_call_arg_to_param(
         // flattening the pair. Keep this branch for completeness when
         // callers reuse the scalar coercion helper.
         val
+    } else if narrow_value_fits(ctx, arg, param_ty) {
+        val
     } else {
         coerce_vreg(ctx, val, param_ty)
     }
@@ -14982,7 +14984,7 @@ fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty:
     } else {
         val
     };
-    if dst_is_64 {
+    if dst_is_64 || narrow_value_fits(ctx, src_expr, dst_ty) {
         val
     } else {
         coerce_vreg(ctx, val, dst_ty)
@@ -15003,7 +15005,32 @@ fn coerce_vreg_for(ctx: &mut LowerCtx, val: VReg, src: &Expr, dst_ty: &Type) -> 
     if dst_ty.is_float() && !ctx.is_float_vreg(val) {
         return emit_int_to_float_for(ctx, val, src);
     }
+    if narrow_value_fits(ctx, src, dst_ty) {
+        return val;
+    }
     coerce_vreg(ctx, val, dst_ty)
+}
+
+/// True when converting `src` to the narrow integer type `dst_ty` leaves
+/// its value as it is: `src` has a narrow integer type of the same
+/// signedness and no wider.  Every value of a narrow type is kept
+/// sign- or zero-extended to the word where it is made (loads, stores,
+/// casts, arguments, returns), so there is nothing left to narrow.
+fn narrow_value_fits(ctx: &LowerCtx, src: &Expr, dst_ty: &Type) -> bool {
+    let dst = resolve_type(dst_ty, ctx);
+    let dst_bytes = crate::types::size_bytes_ctx(&dst, ctx);
+    if !dst.is_integer() || dst_bytes == 0 || dst_bytes >= 4 {
+        return false;
+    }
+    let Some(src_ty) = expr_type(src, ctx) else {
+        return false;
+    };
+    let src = resolve_type(&src_ty, ctx);
+    if matches!(dst, Type::Bool) || matches!(src, Type::Bool) || !src.is_integer() {
+        return matches!(dst, Type::Bool) && matches!(src, Type::Bool);
+    }
+    let src_bytes = crate::types::size_bytes_ctx(&src, ctx);
+    src_bytes != 0 && src_bytes <= dst_bytes && src.is_unsigned() == dst.is_unsigned()
 }
 
 fn coerce_vreg(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
