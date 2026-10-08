@@ -643,6 +643,28 @@ impl<'a> Parser<'a> {
     /// at parse time, causing the lowering pipeline to use word-stride
     /// allocation that disagrees with the byte-stride indexing in
     /// `lower_expr` and corrupts the array's stack region.
+    /// The type a K&R parameter of type `ty` is passed as, when the
+    /// default argument promotions change it (C99 6.5.2.2p6).
+    fn kr_promoted(&self, ty: &Type) -> Option<Type> {
+        let mut t = ty;
+        loop {
+            match t {
+                Type::Typedef(n) => match self.typedef_types.get(n) {
+                    Some(inner) => t = inner,
+                    None => return None,
+                },
+                Type::Const(inner) | Type::Volatile(inner) => t = inner,
+                _ => break,
+            }
+        }
+        match t {
+            Type::Bool | Type::Char | Type::Short => Some(Type::Int),
+            Type::Unsigned(inner) if matches!(**inner, Type::Char | Type::Short) => Some(Type::Int),
+            Type::Float => Some(Type::Double),
+            _ => None,
+        }
+    }
+
     fn type_ctx(&self) -> ParserTypeCtx<'_> {
         ParserTypeCtx {
             structs: &self.known_struct_defs,
@@ -1125,6 +1147,7 @@ impl<'a> Parser<'a> {
                 let mut restrict_params = Vec::new();
                 let mut is_variadic = false;
                 let mut size_exprs = Vec::new();
+                let mut kr_entry = Vec::new();
                 // Check for K&R-style parameters: ident, ident, ...
                 // Detect by checking if first token is a non-type identifier.
                 let is_kr = if let Token::Ident(name) = &self.current {
@@ -1172,6 +1195,23 @@ impl<'a> Parser<'a> {
                             self.advance()?;
                         }
                         self.expect(&Token::Semicolon)?;
+                    }
+                    // No prototype: the argument arrives promoted, and
+                    // converts to the declared type on entry (C99
+                    // 6.9.1p10).
+                    for (pn, pt) in &mut params {
+                        if let Some(promoted) = self.kr_promoted(pt) {
+                            let arrived = format!("__kr_{pn}");
+                            kr_entry.push(Stmt::VarDecl {
+                                name: pn.clone(),
+                                ty: pt.clone(),
+                                init: Some(Expr::Ident(arrived.clone())),
+                                is_static: false,
+                                vla_dim: None,
+                            });
+                            *pn = arrived;
+                            *pt = promoted;
+                        }
                     }
                 } else {
                     if self.current != Token::RParen {
@@ -1296,9 +1336,16 @@ impl<'a> Parser<'a> {
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
                     let mut body = self.parse_block_stmts()?;
+                    // The K&R entry conversions come first: a parameter's
+                    // size expression reads the converted value.
+                    let kr_len = kr_entry.len();
+                    if !kr_entry.is_empty() {
+                        kr_entry.append(&mut body);
+                        body = kr_entry;
+                    }
                     self.current_function.clear();
                     let block_externs = self.block_externs_since(externs_at);
-                    body.splice(0..0, size_exprs.into_iter().map(Stmt::Expr));
+                    body.splice(kr_len..kr_len, size_exprs.into_iter().map(Stmt::Expr));
                     bind_block_externs(&mut params, &mut body);
                     functions.push(Function {
                         name,

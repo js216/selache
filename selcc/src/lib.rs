@@ -23558,6 +23558,18 @@ mod tests {
         assert_eq!(ops("short f(unsigned char c) { return c; }\n"), 2);
     }
 
+    /// A K&R definition is no prototype (C99 6.9.1p10): a `short`
+    /// parameter arrives as an `int` and narrows on entry, and a `float`
+    /// one arrives as a `double` in R4 and R8 and is rounded to float.
+    #[test]
+    fn a_kr_parameter_arrives_promoted_and_converts_on_entry() {
+        let asm = asm_of("int kr(s) short s; { return s; }\n");
+        assert!(asm.contains("ASHIFT"), "{asm}");
+        let asm = asm_of("int kf(x) float x; { return x > 1.5f; }\n");
+        assert!(asm.contains("= CVT F"), "{asm}");
+        assert!(asm.contains("R8"), "{asm}");
+    }
+
     /// A call to a variadic function puts the words of the named
     /// arguments ahead of the last one in registers: a `double` first
     /// takes R4 and R8, and only `n` and the variadic `3` are pushed.
