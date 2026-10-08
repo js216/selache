@@ -2544,7 +2544,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // alone once its address escapes, so escape it deliberately:
                 // KeepAlive is not an internal frame-address use, which is
                 // exactly what marks the slot.
-                if ty.has_volatile_object() {
+                if object_is_volatile(ty, ctx) {
                     let a = ctx.alloc_vreg_ptr();
                     ctx.emit(IrOp::FrameAddr(a, storage_slot as i32));
                     ctx.emit(IrOp::KeepAlive(a));
@@ -5436,13 +5436,14 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if is_array {
                 return lower_lvalue_addr(ctx, expr);
             }
-            if !is_float_var && !is_64bit_var {
+            let volatile = local_is_volatile(ctx, name);
+            if !is_float_var && !is_64bit_var && !volatile {
                 if let Some(value) = ctx.const_locals.get(name).copied() {
                     let dst = ctx.alloc_vreg();
                     ctx.emit(IrOp::LoadImm(dst, value));
                     return Ok(dst);
                 }
-            } else if is_float_var && !is_64bit_var {
+            } else if is_float_var && !is_64bit_var && !volatile {
                 if let Some(bits) = ctx.const_float_locals.get(name).copied() {
                     let dst = ctx.alloc_vreg_float();
                     ctx.emit(IrOp::LoadImm(dst, bits as i64));
@@ -8250,8 +8251,25 @@ fn const_int_to_type(ctx: &LowerCtx, val: i64, dst_ty: &Type) -> i64 {
     }
 }
 
+/// Whether an object of type `ty` is volatile, through any typedefs.
+fn object_is_volatile(ty: &Type, ctx: &LowerCtx) -> bool {
+    match ty {
+        Type::Volatile(_) => true,
+        Type::Const(inner) | Type::Array(inner, _) => object_is_volatile(inner, ctx),
+        Type::Typedef(name) => ctx.resolve_typedef(name).is_some_and(|t| object_is_volatile(t, ctx)),
+        _ => false,
+    }
+}
+
+/// Whether local `name` is a volatile object, whose every read has to
+/// reach memory.
+fn local_is_volatile(ctx: &LowerCtx, name: &str) -> bool {
+    ctx.local_types.get(name).is_some_and(|t| object_is_volatile(t, ctx))
+}
+
 fn const_local_i64_expr(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
     match expr {
+        Expr::Ident(name) if local_is_volatile(ctx, name) => None,
         Expr::Ident(name) => ctx.const_locals.get(name).copied(),
         Expr::Member(..) => direct_local_member_key(expr)
             .and_then(|key| ctx.const_bitfield_locals.get(&key).copied()),
@@ -8896,6 +8914,7 @@ fn simple_direct_call_ret_type(ctx: &LowerCtx, name: &str) -> Option<Type> {
 fn const_local_float_bits_expr(ctx: &LowerCtx, expr: &Expr) -> Option<u32> {
     match expr {
         Expr::FloatLit(value) => Some((*value as f32).to_bits()),
+        Expr::Ident(name) if local_is_volatile(ctx, name) => None,
         Expr::Ident(name) => ctx.const_float_locals.get(name).copied(),
         Expr::Unary {
             op: UnaryOp::Neg,

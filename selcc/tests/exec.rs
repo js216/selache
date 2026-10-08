@@ -1317,3 +1317,19 @@ int main(void) { return f(3) % 1000000; }
     let r = run(src);
     assert_eq!(r.r0, 618_035, "{}", r.asm);
 }
+
+/// Every access to a volatile local reaches memory, the qualifier
+/// spelled out or carried by a typedef: two stores, then the read.
+#[test]
+fn a_volatile_local_keeps_every_access() {
+    for src in [
+        "int main(void) { volatile int j = 1; j = 2; return j; }",
+        "typedef volatile int vi; int main(void) { vi j = 1; j = 2; return j; }",
+    ] {
+        let r = run(src);
+        assert_eq!(r.r0, 2);
+        let stores = r.asm.lines().filter(|l| l.trim_start().starts_with("DM (")).count();
+        let loads = r.asm.lines().filter(|l| l.contains("=DM (") && !l.contains("I12=")).count();
+        assert!(stores >= 2 && loads >= 1, "{src}\n{}", r.asm);
+    }
+}
