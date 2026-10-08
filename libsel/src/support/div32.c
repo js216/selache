@@ -94,11 +94,18 @@ static unsigned long long udiv_u64(unsigned long long dividend,
     return dividend / divisor;
 }
 
+static unsigned long long umod_u64(unsigned long long dividend,
+                                   unsigned long long divisor)
+{
+    return dividend % divisor;
+}
+
 
 long long ___div64(long long dividend, long long divisor)
 {
     int dividend_neg = ((int)(dividend >> 32)) < 0;
     int divisor_neg = ((int)(divisor >> 32)) < 0;
+
     unsigned long long lhs = dividend_neg
                                  ? (~(unsigned long long)dividend + 1ULL)
                                  : (unsigned long long)dividend;
@@ -120,8 +127,9 @@ long long ___mod64(long long dividend, long long divisor)
     unsigned long long rhs = divisor_neg
                                  ? (~(unsigned long long)divisor + 1ULL)
                                  : (unsigned long long)divisor;
-    unsigned long long q = udiv_u64(lhs, rhs);
-    unsigned long long r = lhs - q * rhs;
+    /* The unsigned modulo's remainder, not lhs - q * rhs: that took a
+       quotient and a 64-bit multiply for one value. */
+    unsigned long long r = umod_u64(lhs, rhs);
 
     return (long long)(dividend_neg ? (~r + 1ULL) : r);
 }
