@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x95 */
+/* @exp_ticks 0xf */
+/* @sim_err 13 */
 
 /* Declaration specifiers come in any order: `struct a {...} static g`
    is a static g, `int static h` a static h. */

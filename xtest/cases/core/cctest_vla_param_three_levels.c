@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0x7a */
+/* @sim_err 15 */
 
 /* In `int d[][w][w2]`, d[i] steps by w*w2 elements and d[i][j] by w2.
    Each bit of the result is one dimension's check failing. */

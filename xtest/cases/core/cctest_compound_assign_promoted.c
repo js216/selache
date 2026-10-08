@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf61e */
+/* @exp_ticks 0x23 */
+/* @sim_err 12 */
 
 /* `E1 op= E2` computes `E1 op E2`: an unsigned char and a short both
    promote to int, so the division is signed; a shift takes the left

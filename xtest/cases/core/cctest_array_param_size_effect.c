@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x26 */
+/* @exp_ticks 0x14 */
+/* @sim_err 12 */
 
 /* The size expression of an array parameter is evaluated on entry, side
    effects included, though the parameter is a pointer. */

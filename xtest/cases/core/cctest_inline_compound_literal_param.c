@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb7 */
+/* @exp_ticks 0xf */
+/* @sim_err 11 */
 
 /* A helper whose compound literal reads its pointer parameter is inlined
    into a caller whose local has the parameter's name. */

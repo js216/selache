@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x15 */
+/* @exp_ticks 0x10 */
+/* @sim_err 15 */
 
 /* A value read through a pointer before a store to the global object
    the pointer points into is the value from before the store. */

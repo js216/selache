@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x932 */
+/* @exp_ticks 0xf */
+/* @sim_err 11 */
 
 /* A struct value initializing a struct member, in a declaration and in a
    compound literal, is copied whole, as an assignment would copy it. */

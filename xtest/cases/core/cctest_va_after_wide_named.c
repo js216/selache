@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4324 */
+/* @exp_ticks 0x4f */
+/* @sim_err 12 */
 
 /* A variadic function's named struct or long long parameter takes a word
    per slot: the named parameters after it and the first variadic

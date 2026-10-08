@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x633 */
+/* @exp_ticks 0x29d */
+/* @sim_err 22 */
 
 /* With no <stdio.h>, __builtin_sprintf still passes its variadic
    arguments the way sprintf reads them. */

@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2023 */
+/* @exp_ticks 0xf */
+/* @sim_err 11 */
 
 /* `\x` takes every hex digit after it: "\x0002" is one character, 2, and
    "\x041" one character, 'A'. */

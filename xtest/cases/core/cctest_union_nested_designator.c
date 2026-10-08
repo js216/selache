@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x52 */
+/* @exp_ticks 0x10 */
+/* @sim_err 14 */
 
 /* A designator list naming a member of a union's struct member puts the
    value there, and zeroes the rest of the union. */

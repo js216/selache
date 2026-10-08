@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5b */
+/* @exp_ticks 0x13 */
+/* @sim_err 12 */
 
 /* An old-style parameter declaration may declare several parameters,
    each declarator with its own pointers. */

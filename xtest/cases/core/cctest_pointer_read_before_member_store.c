@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x11 */
+/* @exp_ticks 0xf */
+/* @sim_err 11 */
 
 /* A store to a member of a member reached through a pointer may change
    what another pointer reads: a value read before it is read before. */

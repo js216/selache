@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0xfe5 */
+/* @sim_err 73 */
 
 /* Each of ___div32, ___mod32, ___div64 and ___mod64 against the answer C99
    6.5.5p6 gives, for both operands of either sign, a remainder of zero,
