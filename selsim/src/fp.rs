@@ -77,6 +77,7 @@ pub fn from_f64(x: f64, frac_bits: u32, trunc: bool) -> (u64, RoundFlags) {
     };
     // 53-bit significand with the hidden bit.
     let sig = mant | (1u64 << 52);
+    let e_exact = e;
     let drop = 52 - frac_bits;
     let mut kept = sig >> drop;
     let rem = sig & ((1u64 << drop) - 1);
@@ -99,6 +100,21 @@ pub fn from_f64(x: f64, frac_bits: u32, trunc: bool) -> (u64, RoundFlags) {
         return ((sign << 39) | (0xFFu64 << 31), fl);
     }
     if biased <= 0 {
+        // Below the smallest normal the part rounds as IEEE 754 does, to
+        // the subnormal grid, and flushes what lands there: what rounds up
+        // to the smallest normal stays (board, xtest/cases/core/
+        // cctest_flush_after_rounding.c).
+        let shift = (-126 - frac_bits as i32) - (e_exact - 52);
+        let up = !trunc && shift <= 63 && {
+            let q = sig >> shift;
+            let rem = sig & ((1u64 << shift) - 1);
+            let half = 1u64 << (shift - 1);
+            let q = if rem > half || (rem == half && q & 1 == 1) { q + 1 } else { q };
+            q >> frac_bits != 0
+        };
+        if up {
+            return ((sign << 39) | (1u64 << 31), fl);
+        }
         fl.zero = true;
         return (sign << 39, fl);
     }
@@ -117,6 +133,24 @@ mod tests {
 
     fn f32_reg(x: f32) -> u64 {
         from_word(x.to_bits())
+    }
+
+    /// A result below the smallest normal that IEEE 754 rounds up to it
+    /// is that normal, as on the board; one it rounds to a subnormal is a
+    /// zero of its sign.
+    #[test]
+    fn flushes_after_rounding_to_the_subnormal_grid() {
+        let min = 2f64.powi(-126);
+        let (r, fl) = from_f64(min * (1.0 - 2f64.powi(-24)), 23, false);
+        assert_eq!(r, from_word(0x0080_0000));
+        assert!(!fl.zero);
+        let (r, _) = from_f64(-min * (1.0 - 2f64.powi(-24)), 23, false);
+        assert_eq!(r, from_word(0x8080_0000));
+        let (r, fl) = from_f64(min * (1.0 - 2f64.powi(-23)), 23, false);
+        assert_eq!(r, 0);
+        assert!(fl.zero);
+        let (r, _) = from_f64(min * (1.0 - 2f64.powi(-24)), 23, true);
+        assert_eq!(r, 0);
     }
 
     #[test]
