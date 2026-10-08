@@ -1916,11 +1916,44 @@ pub fn lower_function_with_known(
         }
     }
 
-    for ((name, _), dim_expr) in func.params.iter().zip(func.param_vla_dims.iter()) {
-        if let Some(expr) = dim_expr {
-            let dim_vreg = lower_expr(&mut ctx, expr)?;
-            ctx.vla_dims.insert(name.clone(), dim_vreg);
+    for ((name, ty), dim_expr) in func.params.iter().zip(func.param_vla_dims.iter()) {
+        let Some(expr) = dim_expr else { continue };
+        // `int d[][w][w2]`: d[i][j] steps by w2, not by the row.  The
+        // parser hands over the bounds' product, `w * w2`, built left to
+        // right; one bound per run-time level of the row comes back off
+        // its right, each evaluated once.
+        let mut levels = None;
+        if let Type::Pointer(row) = resolve_type(ty, &ctx) {
+            let mut dynamic = 0usize;
+            let mut cur = resolve_type(&row, &ctx);
+            while let Type::Array(inner, size) = cur.unqualified().clone() {
+                dynamic += usize::from(size.is_none());
+                cur = resolve_type(&inner, &ctx);
+            }
+            if dynamic >= 2 {
+                let mut bounds = Vec::new();
+                let mut rest = expr;
+                while bounds.len() + 1 < dynamic {
+                    let Expr::Binary { op: BinaryOp::Mul, lhs, rhs } = rest else { break };
+                    bounds.push(rhs.as_ref().clone());
+                    rest = lhs;
+                }
+                bounds.push(rest.clone());
+                bounds.reverse();
+                if bounds.len() == dynamic {
+                    let whole = Type::Array(row.clone(), Some(1));
+                    levels = vla_level_vregs(&mut ctx, &whole, &bounds)?;
+                }
+            }
         }
+        let dim_vreg = match levels {
+            Some(levels) => {
+                ctx.vla_dim_vregs.insert(name.clone(), levels);
+                vla_product_from(&mut ctx, name, 1).expect("a row has levels")
+            }
+            None => lower_expr(&mut ctx, expr)?,
+        };
+        ctx.vla_dims.insert(name.clone(), dim_vreg);
     }
 
     // Hidden struct-return pointer: when this function's return type is
@@ -17085,6 +17118,25 @@ mod tests {
             "f",
         );
         assert!(!ops.is_empty());
+    }
+
+    /// `d[0][j]` in `int d[][w][w2]` steps j by w2 (llvm vla): beside
+    /// the row's `w * w2` there is a second run-time multiply.
+    #[test]
+    fn vla_parameter_inner_levels_have_their_own_strides() {
+        let ops = lowered_ops("int f(int w, int w2, int d[][w][w2], int j) { return d[0][j][0]; }", "f");
+        let consts: HashSet<VReg> = ops
+            .iter()
+            .filter_map(|op| match op {
+                IrOp::LoadImm(d, _) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        let muls = ops
+            .iter()
+            .filter(|op| matches!(op, IrOp::Mul(_, a, b) if !consts.contains(a) && !consts.contains(b)))
+            .count();
+        assert!(muls >= 2, "{ops:?}");
     }
 
     /// A variadic function's named `long long` takes two words: the
