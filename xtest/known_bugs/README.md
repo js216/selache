@@ -212,6 +212,15 @@ matches to the cycle.  Loads also cost 208 more cycles every 256 words
 past 216 words; selsim charges that as measured.  The cause of neither
 is established.
 
+## selsim: 64-bit float instructions run slow
+
+selsim counts more cycles than the board on code using the part's 64-bit
+float instructions: cctest_double_bits +329 cycles over 86,368 (0.38 %),
+double_convert +36, double_calls +22, measured on the selache board.
+Their @sim_err budgets record those gaps.  An earlier note on the ISA
+branch suspected two 64-bit stalls in a short hardware loop; which
+instruction pairs selsim charges wrongly is not established.
+
 ## selcc: source bytes outside ASCII
 
 The preprocessor walks its text a byte at a time and copies each byte on as
