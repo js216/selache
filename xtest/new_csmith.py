@@ -27,6 +27,7 @@ import os
 import pathlib
 import random
 import re
+import resource
 import subprocess
 import sys
 import tempfile
@@ -287,7 +288,7 @@ def transform_csmith(src):
 
 SAFE_MATH_PATH = SCRIPT_DIR / "csmith_safe_math.h.inc"
 
-# Seconds a generated case may run on the host before it is discarded.
+# CPU seconds a generated case may run on the host before it is discarded.
 #
 # A hang catch, not a complexity limit, and it cannot be derived from the
 # board's own wait: DSP_WAIT_MS is 39 s, where the cycle counter wraps, but
@@ -297,7 +298,31 @@ SAFE_MATH_PATH = SCRIPT_DIR / "csmith_safe_math.h.inc"
 # Raise it with $CSMITH_RUN_TIMEOUT to admit genuinely long-running cases --
 # and raise DSP_WAIT_MS on the board to match, or they will be built and
 # then time out on the part.
-HOST_RUN_TIMEOUT = float(os.environ.get("CSMITH_RUN_TIMEOUT", "2"))
+HOST_RUN_TIMEOUT = int(os.environ.get("CSMITH_RUN_TIMEOUT", "2"))
+
+# CPU seconds csmith and each host compile may take.  Every limit here is CPU
+# time, not wall time: the fuzz loop runs at nice 19 beside other jobs, and a
+# wall-clock limit there rejects cases by scheduler share.
+GEN_CPU_LIMIT = 60
+COMPILE_CPU_LIMIT = 30
+
+
+def cpu_limit(seconds):
+    """preexec_fn: SIGXCPU after `seconds` of CPU time, SIGKILL a second on."""
+    def apply():
+        resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1))
+    return apply
+
+
+def run_cpu(cmd, seconds, **kwargs):
+    """subprocess.run; also says whether it used more than `seconds` of CPU,
+    counting every process it waited for (gcc's cc1 too).  The kill comes a
+    second later, as rusage reads a killed process's time a little short."""
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cp = subprocess.run(cmd, preexec_fn=cpu_limit(seconds + 1), **kwargs)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    used = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+    return cp, used > seconds
 
 
 def assemble_case(src, seed, stem):
@@ -346,29 +371,30 @@ def host_eval(case_text, stats=None):
         for tool in ("gcc", "clang"):
             t_compile = time.monotonic()
             bin_path = tmpd / f"host_bin_{tool}"
-            cp = subprocess.run(
+            cp, over = run_cpu(
                 [tool, *flags, "-o", str(bin_path),
                  str(case_path), str(wrap_path), "-lm"],
-                capture_output=True, text=True, timeout=30)
+                COMPILE_CPU_LIMIT, capture_output=True, text=True)
             if stats is not None:
                 stats[f"{tool}_compile_s"] = time.monotonic() - t_compile
+            if over:
+                raise UBDetected(
+                    f"{tool} compile used > {COMPILE_CPU_LIMIT} CPU s")
             if cp.returncode != 0:
                 raise UBDetected(
                     f"{tool} failed to compile case:\n{cp.stderr}")
             t_run = time.monotonic()
-            try:
-                cp = subprocess.run(
-                    [str(bin_path)], capture_output=True, text=True,
-                    timeout=HOST_RUN_TIMEOUT,
-                    env={**os.environ, "UBSAN_OPTIONS":
-                         "print_stacktrace=0:halt_on_error=0"})
-            except subprocess.TimeoutExpired:
+            cp, over = run_cpu(
+                [str(bin_path)], HOST_RUN_TIMEOUT,
+                capture_output=True, text=True,
+                env={**os.environ, "UBSAN_OPTIONS":
+                     "print_stacktrace=0:halt_on_error=0"})
+            if stats is not None:
+                stats[f"{tool}_run_s"] = time.monotonic() - t_run
+            if over:
                 raise UBDetected(
-                    f"{tool} binary ran > {HOST_RUN_TIMEOUT:g} s "
+                    f"{tool} binary ran > {HOST_RUN_TIMEOUT} CPU s "
                     f"(raise $CSMITH_RUN_TIMEOUT to keep it)")
-            finally:
-                if stats is not None:
-                    stats[f"{tool}_run_s"] = time.monotonic() - t_run
             both = (cp.stdout or "") + "\n" + (cp.stderr or "")
             if "runtime error:" in both or "UndefinedBehaviorSanitizer" in both:
                 rm = re.search(r"runtime error: [^\n]+", both)
@@ -520,10 +546,10 @@ def report_one(args):
         try:
             subprocess.run(
                 [*rec["csmith_argv"], "-o", str(raw_path)],
-                cwd=tmp, capture_output=True, text=True, timeout=60,
+                cwd=tmp, capture_output=True, text=True,
+                preexec_fn=cpu_limit(GEN_CPU_LIMIT),
                 check=True)
-        except (subprocess.TimeoutExpired,
-                subprocess.CalledProcessError) as e:
+        except subprocess.CalledProcessError as e:
             rec.update(status="reject", reason=f"csmith: {e}",
                        csmith_s=time.monotonic() - t0)
             print(json.dumps(rec))
@@ -607,10 +633,10 @@ def main():
                 subprocess.run(
                     [*csmith_argv(seed, args.profile),
                      "-o", str(raw_path)],
-                    cwd=tmp, capture_output=True, text=True, timeout=60,
+                    cwd=tmp, capture_output=True, text=True,
+                    preexec_fn=cpu_limit(GEN_CPU_LIMIT),
                     check=True)
-            except (subprocess.TimeoutExpired,
-                    subprocess.CalledProcessError) as e:
+            except subprocess.CalledProcessError as e:
                 last_reason = f"seed {seed:#x}: csmith did not generate: {e}"
                 print(f"reject {last_reason}", file=sys.stderr)
                 continue

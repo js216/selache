@@ -57,6 +57,7 @@ import board as boardlib
 import case_header
 import caselist
 import fits_part
+import new_csmith
 import simcase
 
 HERE = Path(__file__).resolve().parent
@@ -293,7 +294,8 @@ def prepare_fuzz(i, master, profile):
     seed = fuzz_seed(master, i)
     stem = f"{seed:08x}"
     p = Prepared(i, f"cctest_csmith_{stem}")
-    p.extra = {"seed": seed, "stem": stem, "profile": profile}
+    p.extra = {"seed": seed, "stem": stem, "profile": profile,
+               "argv": " ".join(new_csmith.csmith_argv(seed, profile))}
     out = HERE / "build" / "fuzz" / "cases"
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
@@ -307,7 +309,6 @@ def prepare_fuzz(i, master, profile):
         p.verdict, p.why = "GENFAIL", (r.stderr.strip().splitlines() or ["no report"])[-1][:160]
         return p
     p.extra["lines"] = rep.get("lines", 0)
-    p.extra["argv"] = " ".join(rep.get("csmith_argv", []))
     if rep["status"] != "ok":
         p.verdict, p.why = "REJECT", rep.get("reason", "")
         return p
