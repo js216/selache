@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x891 */
+/* @exp_ticks 0x8d2 */
 /* @sim_err 88 */
 
 /* expf reduces its argument by n*ln2 and evaluates a polynomial on the

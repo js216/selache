@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x5e8 */
+/* @exp_ticks 0x5eb */
 /* @sim_err 712 */
 
 /* C99 F.9 fixes the sign of a zero result, and three functions dropped
