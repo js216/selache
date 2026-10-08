@@ -129,6 +129,10 @@ struct Parser<'a> {
     asm_specs: Vec<crate::ast::AsmSpec>,
     known_struct_defs: std::collections::HashMap<String, Vec<(String, Type)>>,
     known_struct_packs: std::collections::HashMap<String, u8>,
+    /// Tags whose body is being parsed: still incomplete (C99 6.7.2.3p4).
+    defining_tags: Vec<String>,
+    /// Tags defined with an empty body (a GNU extension): complete.
+    empty_struct_tags: std::collections::HashSet<String>,
     pending_weak_attr: bool,
     /// `noinline` seen in an attribute of the declaration being parsed.
     pending_noinline_attr: bool,
@@ -178,6 +182,8 @@ impl<'a> Parser<'a> {
             asm_specs: Vec::new(),
             known_struct_defs: std::collections::HashMap::new(),
             known_struct_packs: std::collections::HashMap::new(),
+            defining_tags: Vec::new(),
+            empty_struct_tags: std::collections::HashSet::new(),
             pending_weak_attr: false,
             pending_noinline_attr: false,
             noinline_names: std::collections::HashSet::new(),
@@ -1680,6 +1686,7 @@ impl<'a> Parser<'a> {
         self.pending_packed_attr = false;
         let fields = if self.current == Token::LBrace {
             self.advance()?;
+            self.defining_tags.extend(name.clone());
             let mut fields = Vec::new();
             while self.current != Token::RBrace {
                 self.skip_attributes()?;
@@ -1691,6 +1698,7 @@ impl<'a> Parser<'a> {
                     && matches!(&field_ty, Type::Struct { .. } | Type::Union { .. })
                 {
                     let anon_name = format!("__anon{}", fields.len());
+                    self.check_member_complete(&anon_name, &field_ty)?;
                     self.advance()?; // consume semicolon
                     fields.push((anon_name, field_ty));
                     continue;
@@ -1737,6 +1745,7 @@ impl<'a> Parser<'a> {
                     } else {
                         decl_ty
                     };
+                    self.check_member_complete(&field_name, &decl_ty)?;
                     fields.push((field_name, decl_ty));
                     if self.current == Token::Comma {
                         self.advance()?;
@@ -1749,6 +1758,12 @@ impl<'a> Parser<'a> {
             self.expect(&Token::RBrace)?;
             self.pending_aligned = 0;
             self.skip_attributes()?;
+            if let Some(n) = &name {
+                self.defining_tags.pop();
+                if fields.is_empty() {
+                    self.empty_struct_tags.insert(n.clone());
+                }
+            }
             if self.pending_aligned != 0 {
                 return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
             }
@@ -1799,6 +1814,35 @@ impl<'a> Parser<'a> {
                 packed,
             })
         }
+    }
+
+    /// C99 6.7.2.1p2: a member must not have incomplete type.  A struct
+    /// holding itself, `struct A { struct A a; }`, would otherwise send
+    /// every layout query round the tag forever.
+    fn check_member_complete(&self, field: &str, ty: &Type) -> Result<(), Error> {
+        let mut ty = ty.unqualified();
+        loop {
+            match ty {
+                Type::Typedef(n) => match self.typedef_types.get(n) {
+                    Some(target) => ty = target.unqualified(),
+                    None => return Ok(()),
+                },
+                Type::Array(elem, _) => ty = elem.unqualified(),
+                _ => break,
+            }
+        }
+        let (kind, n, fields) = match ty {
+            Type::Struct { name: Some(n), fields, .. } => ("struct", n, fields),
+            Type::Union { name: Some(n), fields, .. } => ("union", n, fields),
+            _ => return Ok(()),
+        };
+        if fields.is_empty()
+            && (self.defining_tags.contains(n)
+                || !(self.known_struct_defs.contains_key(n) || self.empty_struct_tags.contains(n)))
+        {
+            return Err(self.err(format!("field '{field}' has incomplete type '{kind} {n}'")));
+        }
+        Ok(())
     }
 
     /// Consume `*` tokens to build a pointer type.
@@ -5256,6 +5300,30 @@ mod tests {
                 Type::Bitfield(_, w) => assert_eq!(*w, 4, "width of {name}"),
                 other => panic!("{name} is not a bitfield: {other:?}"),
             }
+        }
+    }
+
+    /// C99 6.7.2.1p2: a member of incomplete type is refused.  A struct
+    /// holding itself overflowed selcc's stack in the layout code.
+    #[test]
+    fn a_member_of_incomplete_type_is_refused() {
+        for src in [
+            "struct A { int i; struct A a; };",
+            "struct A { struct A a[2]; };",
+            "typedef struct A T; struct A { T a; };",
+            "union U { int i; union U u; };",
+            "struct B; struct A { struct B b; };",
+            "struct A { int x; }; void f(void) { struct A { struct A a; }; }",
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("has incomplete type"), "{src}: {msg}");
+        }
+        for src in [
+            "struct A { struct A *p; }; struct B { struct A a; };",
+            "struct E {}; struct A { struct E e; int i; };",
+            "struct O { struct I { int x; } i; struct I j; };",
+        ] {
+            assert!(parse(src).is_ok(), "{src}");
         }
     }
 
