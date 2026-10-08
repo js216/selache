@@ -16,6 +16,18 @@ pub const NO_COMPLEX_DOUBLE: &str = "`double _Complex` is not implemented: selcc
 type Stars = Vec<(bool, bool)>;
 
 /// Check if a token starts a type specifier.
+/// A function declarator's parameters.
+struct ParamList {
+    params: Vec<(String, Type)>,
+    param_vla_dims: Vec<Option<Expr>>,
+    restrict_params: Vec<String>,
+    is_variadic: bool,
+    /// Array-parameter size expressions, evaluated on entry.
+    size_exprs: Vec<Expr>,
+    /// K&R entry conversions from the promoted argument to the declared type.
+    kr_entry: Vec<Stmt>,
+}
+
 fn is_type_start(t: &Token) -> bool {
     if matches!(
         t,
@@ -1065,100 +1077,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            // Check for parenthesized pointer declarator: type (*name)(params), type (*name)[N], etc.
-            if self.current == Token::LParen && self.is_fnptr_declarator() {
-                let remaining = self.lexer.remaining_bytes();
-                if remaining
-                    .iter()
-                    .position(|&b| b == b')')
-                    .is_some_and(|pos| remaining.get(pos + 1) == Some(&b')'))
-                {
-                    self.advance()?; // (
-                    self.expect(&Token::Star)?;
-                    let name = self.expect_ident()?;
-                    self.expect(&Token::LParen)?;
-                    let mut params = Vec::new();
-                    let mut param_vla_dims = Vec::new();
-                    if self.current != Token::RParen {
-                        if self.current == Token::Void {
-                            self.advance()?;
-                        } else {
-                            loop {
-                                let pty = self.parse_type()?;
-                                let pty = self.parse_pointer_type(pty);
-                                let pname = if let Token::Ident(n) = &self.current {
-                                    if !self.typedef_names.contains(n) {
-                                        self.expect_ident()?
-                                    } else {
-                                        format!("__param{}", params.len())
-                                    }
-                                } else {
-                                    format!("__param{}", params.len())
-                                };
-                                params.push((pname, pty));
-                                param_vla_dims.push(None);
-                                if self.current == Token::Comma {
-                                    self.advance()?;
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    self.expect(&Token::RParen)?;
-                    self.expect(&Token::RParen)?;
-                    let return_type = if self.current == Token::LBracket {
-                        let (arr_ty, _) = self.parse_array_dimensions(ty)?;
-                        Type::Pointer(Box::new(arr_ty))
-                    } else if self.current == Token::LParen {
-                        let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
-                        Type::FunctionPtr {
-                            return_type: Box::new(ty),
-                            params: fp_params,
-                            variadic: fp_variadic,
-                        }
-                    } else {
-                        Type::Pointer(Box::new(ty))
-                    };
-                    if self.current == Token::LBrace {
-                        self.current_function = name.clone();
-                        let externs_at = self.pending_block_extern_decls.len();
-                        let mut body = self.parse_block_stmts()?;
-                        self.current_function.clear();
-                        let block_externs = self.block_externs_since(externs_at);
-                        bind_block_externs(&mut params, &mut body);
-                        functions.push(Function {
-                            name,
-                            return_type,
-                            params,
-                            param_vla_dims,
-                            is_variadic: false,
-                            body,
-                            is_static,
-                            is_weak,
-                            is_noinline: self.pending_noinline_attr,
-                            globals_before: globals.len(),
-                            block_externs,
-                            restrict_params: Vec::new(),
-                        });
-                        continue;
-                    }
-                    self.expect(&Token::Semicolon)?;
-                    declared_functions.insert(name.clone());
-                    if self.pending_noinline_attr {
-                        self.noinline_names.insert(name.clone());
-                    }
-                    globals.push(GlobalDecl {
-                        name,
-                        ty: return_type,
-                        init: None,
-                        is_static,
-                        is_extern: true,
-                    });
-                    continue;
-                }
-            }
-            if self.current == Token::LParen && self.is_fnptr_declarator() {
+            if self.current == Token::LParen && self.is_fnptr_declarator() && !self.is_fn_returning_ptr_declarator() {
                 self.advance()?; // (
                 let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
                 let final_ty = self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
@@ -1183,180 +1102,42 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            // Handle parenthesized declarator name: type (name)(params)
-            let name = if self.current == Token::LParen && self.is_paren_declarator() {
+            // A function returning a pointer, its declarator in parentheses:
+            // `type (*name(params))(fparams)`, `type (*name(params))[N]`
+            // (C99 6.7.5); its parameters are parsed here, and what follows
+            // the parentheses makes the return type.
+            let mut preparsed = None;
+            let (name, ty) = if self.current == Token::LParen && self.is_fn_returning_ptr_declarator() {
+                self.advance()?; // (
+                let stars = self.parse_qualified_stars()?;
+                let n = self.expect_ident()?;
+                self.skip_attributes()?;
+                self.expect(&Token::LParen)?;
+                preparsed = Some(self.parse_param_list()?);
+                self.expect(&Token::RParen)?;
+                let ret = self.finish_paren_ptr_type(ty, stars, false, None)?;
+                (n, ret)
+            } else if self.current == Token::LParen && self.is_paren_declarator() {
+                // Handle parenthesized declarator name: type (name)(params)
                 self.advance()?; // skip (
                 let n = self.expect_ident()?;
                 self.expect(&Token::RParen)?;
-                n
+                (n, ty)
             } else {
-                self.expect_ident()?
+                (self.expect_ident()?, ty)
             };
             self.skip_attributes()?;
 
-            if self.current == Token::LParen {
+            if preparsed.is_some() || self.current == Token::LParen {
                 // Function definition.
-                self.advance()?;
-                let mut params = Vec::new();
-                let mut param_vla_dims = Vec::new();
-                let mut restrict_params = Vec::new();
-                let mut is_variadic = false;
-                let mut size_exprs = Vec::new();
-                let mut kr_entry = Vec::new();
-                // Check for K&R-style parameters: ident, ident, ...
-                // Detect by checking if first token is a non-type identifier.
-                let is_kr = if let Token::Ident(name) = &self.current {
-                    !is_type_start(&self.current) && !self.typedef_names.contains(name)
-                } else {
-                    false
-                };
-                if is_kr {
-                    // K&R parameter names only
-                    while let Token::Ident(_) = &self.current {
-                        let pname = self.expect_ident()?;
-                        params.push((pname, Type::Int));
-                        param_vla_dims.push(None);
-                        if self.current == Token::Comma {
+                let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry } =
+                    match preparsed.take() {
+                        Some(p) => p,
+                        None => {
                             self.advance()?;
-                        } else {
-                            break;
+                            self.parse_param_list()?
                         }
-                    }
-                    self.expect(&Token::RParen)?;
-                    // Skip K&R type declarations: `int a; int b;` etc.
-                    while is_type_start(&self.current)
-                        || matches!(self.current, Token::Register | Token::Auto)
-                        || (matches!(&self.current, Token::Ident(n) if self.typedef_names.contains(n)))
-                    {
-                        if matches!(self.current, Token::Register | Token::Auto) {
-                            self.advance()?;
-                        }
-                        let kr_base = self.parse_type()?;
-                        // `int a, *b;`: the specifiers once, each declarator
-                        // its own pointers.
-                        loop {
-                            let kr_ty = self.parse_pointer_type(kr_base.clone());
-                            let kr_name = self.expect_ident()?;
-                            // Update param type by name
-                            for (pn, pt) in &mut params {
-                                if *pn == kr_name {
-                                    *pt = kr_ty.clone();
-                                    break;
-                                }
-                            }
-                            if self.current != Token::Comma {
-                                break;
-                            }
-                            self.advance()?;
-                        }
-                        self.expect(&Token::Semicolon)?;
-                    }
-                    // No prototype: the argument arrives promoted, and
-                    // converts to the declared type on entry (C99
-                    // 6.9.1p10).
-                    for (pn, pt) in &mut params {
-                        if let Some(promoted) = self.kr_promoted(pt) {
-                            let arrived = format!("__kr_{pn}");
-                            kr_entry.push(Stmt::VarDecl {
-                                name: pn.clone(),
-                                ty: pt.clone(),
-                                init: Some(Expr::Ident(arrived.clone())),
-                                is_static: false,
-                                vla_dim: None,
-                            });
-                            *pn = arrived;
-                            *pt = promoted;
-                        }
-                    }
-                } else {
-                    if self.current != Token::RParen {
-                        loop {
-                            if self.current == Token::Ellipsis {
-                                self.advance()?;
-                                is_variadic = true;
-                                break;
-                            }
-                            if matches!(self.current, Token::Register | Token::Auto) {
-                                self.advance()?;
-                            }
-                            let pty = self.parse_type()?;
-                            let pty = self.parse_pointer_type(pty);
-                            let restrict = self.pointer_restrict;
-                            // C89/C99 6.7.5.3/10: `(void)` as the sole
-                            // parameter list means "no arguments", not
-                            // "one parameter of type void". It must be
-                            // unnamed and immediately followed by `)`.
-                            if matches!(pty, crate::types::Type::Void)
-                                && params.is_empty()
-                                && !is_variadic
-                                && self.current == Token::RParen
-                            {
-                                break;
-                            }
-                            // An unnamed parameter's declarator is abstract:
-                            // `int (*)(void *)`, `int (*)[3]`.
-                            if self.current == Token::LParen && self.is_abstract_paren_ptr() {
-                                let param_ty = self.parse_paren_abstract_declarator(pty)?;
-                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(param_ty)));
-                                param_vla_dims.push(None);
-                            } else if self.current == Token::LParen && self.is_fnptr_declarator() {
-                                self.advance()?; // (
-                                let (stars, pname, has_brackets, array_dim) =
-                                    self.parse_paren_ptr_decl()?;
-                                let param_ty = self.finish_paren_ptr_type(
-                                    pty,
-                                    stars,
-                                    has_brackets,
-                                    array_dim,
-                                )?;
-                                let param_ty = Self::decay_parameter_type(param_ty);
-                                params.push((pname, param_ty));
-                                param_vla_dims.push(None);
-                            } else if self.current == Token::LBracket {
-                                let pname = format!("__param{}", params.len());
-                                let (pty, param_vla_dim) = self.parse_param_array_decay(pty)?;
-                                size_exprs.extend(self.param_outer_size.take());
-                                params.push((pname, pty));
-                                param_vla_dims.push(param_vla_dim);
-                            } else if self.current == Token::RParen || self.current == Token::Comma
-                            {
-                                // Unnamed parameter (declaration only).
-                                let pname = format!("__param{}", params.len());
-                                params.push((pname, pty));
-                                param_vla_dims.push(None);
-                            } else {
-                                // Skip const/volatile/__restrict between type and parameter name
-                                self.skip_qualifiers_and_attrs()?;
-                                let pname = self.expect_ident()?;
-                                self.skip_attributes()?;
-                                if restrict {
-                                    restrict_params.push(pname.clone());
-                                }
-                                // Array parameter decay: int arr[N] -> int *arr
-                                // C99 6.7.5.3: allows static/const/restrict/volatile inside []
-                                let mut param_vla_dim = None;
-                                let pty = if self.current == Token::LBracket {
-                                    let (arr_param_ty, arr_vla_dim) =
-                                        self.parse_param_array_decay(pty)?;
-                                    size_exprs.extend(self.param_outer_size.take());
-                                    param_vla_dim = arr_vla_dim;
-                                    arr_param_ty
-                                } else {
-                                    pty
-                                };
-                                params.push((pname, pty));
-                                param_vla_dims.push(param_vla_dim);
-                            }
-                            if self.current == Token::Comma {
-                                self.advance()?;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(&Token::RParen)?;
-                }
-
+                    };
                 if self.current == Token::Semicolon {
                     // Forward declaration -- treat as extern.
                     // Track variadic-ness so the call lowering can
@@ -1928,6 +1709,200 @@ impl<'a> Parser<'a> {
             }
         }
         ty
+    }
+
+    /// A function declarator's parameter list, after its `(` and up to
+    /// and including its `)`: prototype or K&R identifier list.
+    fn parse_param_list(&mut self) -> Result<ParamList, Error> {
+                let mut params = Vec::new();
+                let mut param_vla_dims = Vec::new();
+                let mut restrict_params = Vec::new();
+                let mut is_variadic = false;
+                let mut size_exprs = Vec::new();
+                let mut kr_entry = Vec::new();
+                // Check for K&R-style parameters: ident, ident, ...
+                // Detect by checking if first token is a non-type identifier.
+                let is_kr = if let Token::Ident(name) = &self.current {
+                    !is_type_start(&self.current) && !self.typedef_names.contains(name)
+                } else {
+                    false
+                };
+                if is_kr {
+                    // K&R parameter names only
+                    while let Token::Ident(_) = &self.current {
+                        let pname = self.expect_ident()?;
+                        params.push((pname, Type::Int));
+                        param_vla_dims.push(None);
+                        if self.current == Token::Comma {
+                            self.advance()?;
+                        } else {
+                            break;
+                        }
+                    }
+                    self.expect(&Token::RParen)?;
+                    // Skip K&R type declarations: `int a; int b;` etc.
+                    while is_type_start(&self.current)
+                        || matches!(self.current, Token::Register | Token::Auto)
+                        || (matches!(&self.current, Token::Ident(n) if self.typedef_names.contains(n)))
+                    {
+                        if matches!(self.current, Token::Register | Token::Auto) {
+                            self.advance()?;
+                        }
+                        let kr_base = self.parse_type()?;
+                        // `int a, *b;`: the specifiers once, each declarator
+                        // its own pointers.
+                        loop {
+                            let kr_ty = self.parse_pointer_type(kr_base.clone());
+                            let kr_name = self.expect_ident()?;
+                            // Update param type by name
+                            for (pn, pt) in &mut params {
+                                if *pn == kr_name {
+                                    *pt = kr_ty.clone();
+                                    break;
+                                }
+                            }
+                            if self.current != Token::Comma {
+                                break;
+                            }
+                            self.advance()?;
+                        }
+                        self.expect(&Token::Semicolon)?;
+                    }
+                    // No prototype: the argument arrives promoted, and
+                    // converts to the declared type on entry (C99
+                    // 6.9.1p10).
+                    for (pn, pt) in &mut params {
+                        if let Some(promoted) = self.kr_promoted(pt) {
+                            let arrived = format!("__kr_{pn}");
+                            kr_entry.push(Stmt::VarDecl {
+                                name: pn.clone(),
+                                ty: pt.clone(),
+                                init: Some(Expr::Ident(arrived.clone())),
+                                is_static: false,
+                                vla_dim: None,
+                            });
+                            *pn = arrived;
+                            *pt = promoted;
+                        }
+                    }
+                } else {
+                    if self.current != Token::RParen {
+                        loop {
+                            if self.current == Token::Ellipsis {
+                                self.advance()?;
+                                is_variadic = true;
+                                break;
+                            }
+                            if matches!(self.current, Token::Register | Token::Auto) {
+                                self.advance()?;
+                            }
+                            let pty = self.parse_type()?;
+                            let pty = self.parse_pointer_type(pty);
+                            let restrict = self.pointer_restrict;
+                            // C89/C99 6.7.5.3/10: `(void)` as the sole
+                            // parameter list means "no arguments", not
+                            // "one parameter of type void". It must be
+                            // unnamed and immediately followed by `)`.
+                            if matches!(pty, crate::types::Type::Void)
+                                && params.is_empty()
+                                && !is_variadic
+                                && self.current == Token::RParen
+                            {
+                                break;
+                            }
+                            // Check for function pointer or pointer-to-array parameter
+                            // An unnamed parameter's declarator is abstract:
+                            // `int (*)(void *)`, `int (*)[3]`.
+                            if self.current == Token::LParen && self.is_abstract_paren_ptr() {
+                                let param_ty = self.parse_paren_abstract_declarator(pty)?;
+                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(param_ty)));
+                                param_vla_dims.push(None);
+                            } else if self.current == Token::LParen && self.is_fnptr_declarator() {
+                                self.advance()?; // (
+                                let (stars, pname, has_brackets, array_dim) =
+                                    self.parse_paren_ptr_decl()?;
+                                let param_ty = self.finish_paren_ptr_type(
+                                    pty,
+                                    stars,
+                                    has_brackets,
+                                    array_dim,
+                                )?;
+                                let param_ty = Self::decay_parameter_type(param_ty);
+                                params.push((pname, param_ty));
+                                param_vla_dims.push(None);
+                            } else if self.current == Token::LBracket {
+                                let pname = format!("__param{}", params.len());
+                                let (pty, param_vla_dim) = self.parse_param_array_decay(pty)?;
+                                size_exprs.extend(self.param_outer_size.take());
+                                params.push((pname, pty));
+                                param_vla_dims.push(param_vla_dim);
+                            } else if self.current == Token::RParen || self.current == Token::Comma
+                            {
+                                // Unnamed parameter (declaration only).
+                                let pname = format!("__param{}", params.len());
+                                params.push((pname, pty));
+                                param_vla_dims.push(None);
+                            } else {
+                                // Skip const/volatile/__restrict between type and parameter name
+                                self.skip_qualifiers_and_attrs()?;
+                                let pname = self.expect_ident()?;
+                                self.skip_attributes()?;
+                                if restrict {
+                                    restrict_params.push(pname.clone());
+                                }
+                                // Array parameter decay: int arr[N] -> int *arr
+                                // C99 6.7.5.3: allows static/const/restrict/volatile inside []
+                                let mut param_vla_dim = None;
+                                let pty = if self.current == Token::LBracket {
+                                    let (arr_param_ty, arr_vla_dim) =
+                                        self.parse_param_array_decay(pty)?;
+                                    size_exprs.extend(self.param_outer_size.take());
+                                    param_vla_dim = arr_vla_dim;
+                                    arr_param_ty
+                                } else {
+                                    pty
+                                };
+                                params.push((pname, pty));
+                                param_vla_dims.push(param_vla_dim);
+                            }
+                            if self.current == Token::Comma {
+                                self.advance()?;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&Token::RParen)?;
+                }
+        Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry })
+    }
+
+    /// Whether the tokens from the current `(` form `(*name(` -- the
+    /// declarator of a function that returns a pointer -- rather than
+    /// the `(*name)` of a pointer object.  Peeks at the raw bytes.
+    fn is_fn_returning_ptr_declarator(&self) -> bool {
+        let r = self.lexer.remaining_bytes();
+        let ws = |i: &mut usize| {
+            while *i < r.len() && r[*i].is_ascii_whitespace() {
+                *i += 1;
+            }
+        };
+        let mut i = 0;
+        ws(&mut i);
+        let mut stars = 0;
+        while i < r.len() && r[i] == b'*' {
+            stars += 1;
+            i += 1;
+            ws(&mut i);
+        }
+        if stars == 0 || i >= r.len() || !(r[i].is_ascii_alphabetic() || r[i] == b'_') {
+            return false;
+        }
+        while i < r.len() && (r[i].is_ascii_alphanumeric() || r[i] == b'_') {
+            i += 1;
+        }
+        ws(&mut i);
+        i < r.len() && r[i] == b'('
     }
 
     /// Check if the next tokens form `(*ident)` — i.e. a function pointer
@@ -4401,6 +4376,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unit.functions[0].restrict_params, vec!["a".to_owned(), "b".to_owned(), "e".to_owned()]);
+    }
+
+    /// C99 6.7.5: `void (*signal(int, void (*)(int)))(int)` declares a
+    /// function returning a function pointer, its parameters inside the
+    /// parentheses; one of them a function pointer made the declaration a
+    /// syntax error, and a definition took its parameters by type and name
+    /// alone.
+    #[test]
+    fn a_function_returning_a_pointer_has_its_parameters_inside() {
+        let unit = parse(
+            "void (*signal(int sig, void (*func)(int)))(int);\n\
+             static int t[3];\n\
+             int (*pick(int k, int (*f)(int)))(int) { return k ? f : 0; }\n\
+             int (*row(void))[3] { return &t; }\n",
+        )
+        .unwrap();
+        let sig = unit.globals.iter().find(|g| g.name == "signal").expect("signal declared");
+        assert!(matches!(sig.ty, Type::FunctionPtr { .. }), "{:?}", sig.ty);
+        let pick = unit.functions.iter().find(|f| f.name == "pick").expect("pick defined");
+        assert_eq!(pick.params.len(), 2);
+        assert!(matches!(pick.params[1].1, Type::FunctionPtr { .. }), "{:?}", pick.params[1].1);
+        assert!(matches!(pick.return_type, Type::FunctionPtr { .. }), "{:?}", pick.return_type);
+        let row = unit.functions.iter().find(|f| f.name == "row").expect("row defined");
+        assert!(matches!(&row.return_type, Type::Pointer(t) if matches!(**t, Type::Array(_, Some(3)))), "{:?}", row.return_type);
     }
 
     #[test]
