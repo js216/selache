@@ -23558,6 +23558,26 @@ mod tests {
         assert_eq!(ops("short f(unsigned char c) { return c; }\n"), 2);
     }
 
+    /// A call converts its arguments the same way whichever path names
+    /// the callee: directly, through a plain function pointer or through
+    /// a typedef'd one; a `short` passed on to a `short` is not narrowed
+    /// again.
+    #[test]
+    fn every_call_path_converts_arguments_alike() {
+        let ops = |call: &str| {
+            let src = format!(
+                "typedef int (*fn)(int, short, signed char);\nextern int g(int, short, signed char);\n\
+                 extern fn gp;\nextern int (*rp)(int, short, signed char);\n\
+                 int f(short s, signed char c) {{ return {call}(1, s, c); }}\n"
+            );
+            let asm = asm_of(&src);
+            asm.matches("SHIFT").count() + asm.matches(" AND ").count()
+        };
+        assert_eq!(ops("g"), ops("gp"));
+        assert_eq!(ops("g"), ops("rp"));
+        assert_eq!(ops("gp"), 4, "only the reloads of `s` and `c`, saved across the call");
+    }
+
     /// A K&R definition is no prototype (C99 6.9.1p10): a `short`
     /// parameter arrives as an `int` and narrows on entry, and a `float`
     /// one arrives as a `double` in R4 and R8 and is rounded to float.
