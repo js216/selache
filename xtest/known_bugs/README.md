@@ -297,3 +297,26 @@ constant) and is a NaN, but `static float s = NAN;` assembles as
 0.0f/0.0f.  HUGE_VALF (1.0e38f * 1.0e38f) folds to 0x7F800000 as it should.
 The division specials above are the same quotient at run time.
 
+## selcc: paranoia finds FLT_MAX / FLT_MAX is 0
+
+paranoia/cctest_paranoia_2 (paranoia_import.py) answers 0xA000000.  Site
+55: `X / X` for X = FLT_MAX (7f7fffff) gives 0, so X/X - 1/2 - 1/2 is -1
+(a SERIOUS DEFECT to paranoia), the RECIPS-flush class of the float
+division specials above.  Site 57: powf(0.5, 42) is 2a7fffff, not 2^-42
+(next section).  The case moves to cases/paranoia once both are fixed.
+
+## libsel: powf of an integer power is not exact
+
+powf is exp(y * log(x)) with the log and the product carried as pairs,
+and exp's own rounding leaves an ulp: powf(2, 16) is 65535.996 (477fffff),
+powf(0.5, 42) 2a7fffff; paranoia counts it a DEFECT (site 57).
+libsel/powf_int.patch (beside cctest_powf_int_exact.c, which fails 8 of 12
+without it) computes an integer power by repeated squaring on Dekker
+pairs, rounded once: on the host it is correctly rounded for all of
+500610 random bases and exponents -40 to 40 in range, and it passes on
+the board and in selsim.  It is not applied because it makes powf slower
+where the exponent is not an integer, which needs the user's leave: on
+the board, against main, cctest_powf_ulp takes 7520 ticks for 6872 (+648),
+pow_fn, pow_edge and powf_fn 7 to 8 more; the cause of the non-integer
+slowdown (an int conversion and a compare more per call, about 90 cycles
+a call measured) is not established.
