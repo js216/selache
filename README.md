@@ -9,7 +9,8 @@ Core toolchain:
 
 Libraries:
 
-- **libsel**: C standard library (string, math, stdlib, ctype, stdio)
+- **libsel**: C standard library (string, math, stdlib, ctype, stdio,
+  setjmp, signal)
 - **selelf**: ELF/archive parsing and writing
 - **selinstr**: SHARC+ instruction encoder, disassembler, and VISA
   compression
@@ -63,6 +64,9 @@ and `-Map` adds the same table to the map file.
 - An integer past 24 bits converts to `float` rounding to nearest
 - Run-time float `/` is within an ulp; a constant quotient folds exactly
 - An integer converted to a signed type too narrow for it wraps modulo 2^N
+- `<signal.h>`: `raise` resets a handler to `SIG_DFL` before it runs;
+  nothing but `raise` and `abort` raises a signal, with no OS to deliver
+  one, and the default action ends the program with status 128 + the signal
 
 ### Won't implement
 
@@ -70,7 +74,6 @@ Parts of C99 with no use on a booted DSP that has no operating system:
 
 - `FILE` streams, files, `stdin`: no file system; stdout is the UART
 - `getenv`, `system`: no environment and no command processor
-- `<signal.h>`: no OS to deliver signals; `abort` still works
 - `<time.h>`: no calendar clock on the part
 - `<locale.h>`, `<wchar.h>`, `<wctype.h>`: plain `char`, C locale only
 - `main`'s `argc` and `argv`: no command line to pass
