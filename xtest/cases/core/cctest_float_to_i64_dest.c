@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2404be2c */
-/* @exp_ticks 0x5fa */
+/* @exp_ticks 0x632 */
 /* @sim_err 780 */
 
 /* A float reaching a 64-bit integer destination.  An explicit cast and

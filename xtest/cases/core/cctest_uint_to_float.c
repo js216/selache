@@ -2,8 +2,8 @@
 // cctest_uint_to_float.c --- a 32-bit unsigned reaching a float
 // Copyright (c) 2026 Jakob Kastelic
 
-/* @expect 0x1e1caea2 */
-/* @exp_ticks 0x291 */
+/* @expect 0x3353c93d */
+/* @exp_ticks 0x310 */
 /* @sim_err 275 */
 
 /* FLOAT reads its operand as signed, so a value from 2^31 up needs

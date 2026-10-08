@@ -1318,6 +1318,54 @@ int main(void) { return f(3) % 1000000; }
     assert_eq!(r.r0, 618_035, "{}", r.asm);
 }
 
+/// A 32-bit integer converts to `float` rounding to nearest, ties to
+/// even; FLOAT alone truncates on this part.
+#[test]
+fn word_to_float_rounds_to_nearest() {
+    let src = "volatile int imax = 2147483647, tie = 16777219, ntie = -2147483585;
+        volatile unsigned umax = 0xFFFFFFFFu, uhalf = 0x80000081u;
+        static unsigned bits(float f) { union { float f; unsigned u; } v; v.f = f; return v.u; }
+        int main(void) {
+            return (bits((float)imax) == 0x4f000000u)
+                 | (bits((float)tie) == 0x4b800002u) << 1
+                 | (bits((float)ntie) == 0xcf000000u) << 2
+                 | (bits((float)umax) == 0x4f800000u) << 3
+                 | (bits((float)uhalf) == 0x4f000001u) << 4;
+        }";
+    assert_eq!(exec(src), 0x1f);
+}
+
+/// A 64-bit integer converts to `float` with one rounding, to nearest.
+#[test]
+fn long_long_to_float_rounds_to_nearest() {
+    let src = "volatile long long smax = 9223372036854775807LL, stie = -0x1000001000000000LL;
+        volatile unsigned long long uabove = 0x8000008000000001ull, ulow = 0x00000001FFFFFF7Full;
+        static unsigned bits(float f) { union { float f; unsigned u; } v; v.f = f; return v.u; }
+        int main(void) {
+            return (bits((float)smax) == 0x5f000000u)
+                 | (bits((float)stie) == 0xdd800000u) << 1
+                 | (bits((float)uabove) == 0x5f000001u) << 2
+                 | (bits((float)ulow) == 0x50000000u) << 3;
+        }";
+    assert_eq!(exec(src), 0xf);
+}
+
+/// The single-FLOAT path for bounded integers keeps the value, and does
+/// not take a wrapped unsigned value for a small one.
+#[test]
+fn bounded_integers_convert_exactly() {
+    let src = "volatile int x = 37, m = -5; volatile short s = -32768;
+        static unsigned bits(float f) { union { float f; unsigned u; } v; v.f = f; return v.u; }
+        int main(void) {
+            return (bits((float)((x & 63) - 32)) == 0x40a00000u)
+                 | (bits((float)s) == 0xc7000000u) << 1
+                 | (bits((float)(unsigned)(m & 7)) == 0x40400000u) << 2
+                 | (bits((float)(unsigned)((m & 7) - 8)) == 0x4f800000u) << 3
+                 | (bits((float)((m & 7) + 4294967295u)) == 0x40000000u) << 4;
+        }";
+    assert_eq!(exec(src), 0x1f);
+}
+
 /// Every access to a volatile local reaches memory, the qualifier
 /// spelled out or carried by a typedef: two stores, then the read.
 #[test]

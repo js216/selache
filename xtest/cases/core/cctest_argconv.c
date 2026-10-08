@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3dd1e3aa */
-/* @exp_ticks 0x63 */
+/* @exp_ticks 0x72 */
 /* @sim_err 48 */
 
 /* The conversion a call performs on an argument is the parameter's, and

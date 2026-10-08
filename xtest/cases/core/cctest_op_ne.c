@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xacf */
+/* @exp_ticks 0xaf9 */
 /* @sim_err 1135 */
 
 /* A nonzero answer is the index of the first cell that

@@ -55,6 +55,11 @@ struct LowerCtx {
     const_bitfield_locals: HashMap<(String, String), i64>,
     /// Known elements of local function-pointer arrays.
     const_fn_ptr_arrays: HashMap<String, Vec<Option<String>>>,
+    /// `for` counters bounded in the body being lowered: name, storage
+    /// and largest value (`for_counter_bound`).
+    counter_bounds: Vec<(String, String, u64)>,
+    /// Every name whose address the function takes anywhere.
+    func_address_taken: HashSet<String>,
     /// Local pointer aliases to a known element in one of those arrays.
     const_fn_ptr_aliases: HashMap<String, (String, usize)>,
     /// Local pointer variables initialized to a constant scalar compound literal.
@@ -239,6 +244,8 @@ impl LowerCtx {
             const_float_locals: HashMap::new(),
             const_bitfield_locals: HashMap::new(),
             const_fn_ptr_arrays: HashMap::new(),
+            counter_bounds: Vec::new(),
+            func_address_taken: HashSet::new(),
             const_fn_ptr_aliases: HashMap::new(),
             const_scalar_ptr_values: HashMap::new(),
             const_array_literal_ptrs: HashMap::new(),
@@ -1642,6 +1649,7 @@ pub fn lower_function_with_known(
     // Lower the function body.
     let mut body_labels = HashSet::new();
     collect_labels_and_gotos(&func.body, &mut body_labels, &mut ctx.func_goto_counts);
+    add_address_taken_roots_in_stmts(&func.body, &mut ctx.func_address_taken);
 
     for stmt in &func.body {
         lower_stmt(&mut ctx, stmt)?;
@@ -6700,6 +6708,9 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 ctx.emit(IrOp::FloatToInt(dst, val));
                 Ok(dst)
             } else if !src_is_float && dst_is_float {
+                if !ctx.is_64bit_vreg(val) && converts_exactly(inner, ctx) {
+                    return Ok(emit_exact_int_to_float(ctx, val));
+                }
                 // Int -> float: FLOAT reads its operand as signed, so an
                 // unsigned source at or above 2^31 needs the corrected
                 // path.
@@ -6709,9 +6720,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 {
                     return Ok(emit_uint_to_float(ctx, val));
                 }
-                let dst = ctx.alloc_vreg_float();
-                ctx.emit(IrOp::IntToFloat(dst, val));
-                Ok(dst)
+                Ok(emit_word_to_float(ctx, val))
             } else {
                 // Same-kind cast. For narrow integer types (char, short)
                 // C requires truncation to the target width and then
@@ -9104,11 +9113,15 @@ fn lower_if(
         let lbl_end = ctx.alloc_label();
         // Branch to else when condition is zero (not nonzero).
         lower_branch_if_false(ctx, cond, lbl_else)?;
+        let guarded = if_guard_bounds(ctx, cond, then_body);
+        let outer = ctx.counter_bounds.len();
+        ctx.counter_bounds.extend(guarded);
         let snap_then = ctx.snapshot_scope();
         for s in then_body {
             lower_stmt(ctx, s)?;
         }
         ctx.restore_scope(snap_then);
+        ctx.counter_bounds.truncate(outer);
         ctx.emit(IrOp::Branch(lbl_end));
         ctx.emit(IrOp::Label(lbl_else));
         let snap_else = ctx.snapshot_scope();
@@ -9120,11 +9133,15 @@ fn lower_if(
     } else {
         let lbl_end = ctx.alloc_label();
         lower_branch_if_false(ctx, cond, lbl_end)?;
+        let guarded = if_guard_bounds(ctx, cond, then_body);
+        let outer = ctx.counter_bounds.len();
+        ctx.counter_bounds.extend(guarded);
         let snap_then = ctx.snapshot_scope();
         for s in then_body {
             lower_stmt(ctx, s)?;
         }
         ctx.restore_scope(snap_then);
+        ctx.counter_bounds.truncate(outer);
         ctx.emit(IrOp::Label(lbl_end));
     }
     invalidate_const_locals(ctx, &assigned);
@@ -9405,6 +9422,9 @@ fn lower_for(
         break_label,
         continue_label: Some(continue_label),
     });
+    let counter = for_counter_bound(ctx, init, cond, step, body);
+    let counted = counter.is_some();
+    ctx.counter_bounds.extend(counter);
     // The loop body is itself a nested block.
     let snap_body = ctx.snapshot_scope();
     for (idx, s) in body.iter().enumerate() {
@@ -9414,6 +9434,9 @@ fn lower_for(
         lower_stmt(ctx, s)?;
     }
     ctx.restore_scope(snap_body);
+    if counted {
+        ctx.counter_bounds.pop();
+    }
     ctx.loop_stack.pop();
 
     ctx.emit(IrOp::Label(continue_label));
@@ -9425,6 +9448,162 @@ fn lower_for(
     ctx.restore_scope(snap_for);
     invalidate_const_locals(ctx, &assigned);
     Ok(())
+}
+
+/// Whether control can reach `stmts` without the loop test: a label a
+/// `goto` may target, or a `case` of a switch outside them.
+fn enterable_past_the_test(stmts: &[Stmt], in_switch: bool) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Label(..) => true,
+        Stmt::CaseLabel(_) | Stmt::DefaultLabel => !in_switch,
+        Stmt::Switch { body, .. } => enterable_past_the_test(body, true),
+        Stmt::If { then_body, else_body, .. } => {
+            enterable_past_the_test(then_body, in_switch)
+                || else_body.as_ref().is_some_and(|e| enterable_past_the_test(e, in_switch))
+        }
+        Stmt::While { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::Block(body)
+        | Stmt::DeclGroup(body) => enterable_past_the_test(body, in_switch),
+        _ => false,
+    })
+}
+
+fn storage_key(storage: &LocalStorage) -> String {
+    match storage {
+        LocalStorage::Reg(v) => format!("r{v}"),
+        LocalStorage::Stack(off) => format!("s{off}"),
+        LocalStorage::Static(name) => format!("g{name}"),
+    }
+}
+
+/// A `for` counter its body may take as bounded: set from a constant of
+/// at least 0, tested `< C` or `<= C` against a constant, stepped by one,
+/// and neither written nor addressed in the body.  Its name, its storage
+/// and its largest value in the body.
+fn for_counter_bound(
+    ctx: &LowerCtx,
+    init: Option<&Stmt>,
+    cond: Option<&Expr>,
+    step: Option<&Expr>,
+    body: &[Stmt],
+) -> Option<(String, String, u64)> {
+    let Expr::Binary { op, lhs, rhs } = cond? else {
+        return None;
+    };
+    let Expr::Ident(name) = lhs.as_ref() else {
+        return None;
+    };
+    let limit = crate::eval_const_int_expr(rhs)?;
+    let largest = match op {
+        BinaryOp::Lt => limit - 1,
+        BinaryOp::Le => limit,
+        _ => return None,
+    };
+    let start = match init? {
+        Stmt::VarDecl { name: n, init: Some(e), .. } if n == name => crate::eval_const_int_expr(e)?,
+        Stmt::Expr(Expr::Assign { target, value })
+            if matches!(target.as_ref(), Expr::Ident(n) if n == name) =>
+        {
+            crate::eval_const_int_expr(value)?
+        }
+        _ => return None,
+    };
+    if start < 0
+        || largest < 0
+        || !crate::loop_step_is_increment_of(step?, lhs)
+        || enterable_past_the_test(body, false)
+    {
+        return None;
+    }
+    let key = steady_local_key(ctx, name, body)?;
+    Some((name.clone(), key, largest as u64))
+}
+
+/// The storage key of local `name` if nothing but a plain assignment in
+/// `body` can change it there: not static, not volatile, its address
+/// never taken in the function, not assigned in `body`, and `body` not
+/// enterable past the test that guards it.
+fn steady_local_key(ctx: &LowerCtx, name: &str, body: &[Stmt]) -> Option<String> {
+    let storage = ctx.locals.get(name)?;
+    if matches!(storage, LocalStorage::Static(_))
+        || ctx.func_address_taken.contains(name)
+        || local_is_volatile(ctx, name)
+        || ctx.local_types.get(name).is_none_or(|t| !resolve_type(t, ctx).is_integer())
+        || assigned_in_stmts(body).contains(name)
+        || enterable_past_the_test(body, false)
+    {
+        return None;
+    }
+    Some(storage_key(storage))
+}
+
+/// Locals an `if` condition bounds in its then-branch: each `&&` term a
+/// comparison of the local against a constant; a signed local needs both
+/// sides, an unsigned one only the upper.
+fn if_guard_bounds(ctx: &LowerCtx, cond: &Expr, then_body: &[Stmt]) -> Vec<(String, String, u64)> {
+    fn terms<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match e {
+            Expr::Binary { op: BinaryOp::LogAnd, lhs, rhs } => {
+                terms(lhs, out);
+                terms(rhs, out);
+            }
+            _ => out.push(e),
+        }
+    }
+    let mut list = Vec::new();
+    terms(cond, &mut list);
+    // Each local's (lowest, highest) value.
+    let mut ranges: Vec<(String, Option<i64>, Option<i64>)> = Vec::new();
+    for t in list {
+        let Expr::Binary { op, lhs, rhs } = t else { continue };
+        let flipped = match op {
+            BinaryOp::Lt => BinaryOp::Gt,
+            BinaryOp::Le => BinaryOp::Ge,
+            BinaryOp::Gt => BinaryOp::Lt,
+            BinaryOp::Ge => BinaryOp::Le,
+            _ => continue,
+        };
+        let (name, op, c) = match (lhs.as_ref(), rhs.as_ref()) {
+            (Expr::Ident(n), r) => (n, *op, crate::eval_const_int_expr(r)),
+            (l, Expr::Ident(n)) => (n, flipped, crate::eval_const_int_expr(l)),
+            _ => continue,
+        };
+        let Some(c) = c else { continue };
+        // An unsigned comparison of a signed local reads it as unsigned.
+        let unsigned = is_unsigned_expr(lhs, ctx) || is_unsigned_expr(rhs, ctx);
+        let local_unsigned = is_unsigned_expr(&Expr::Ident(name.clone()), ctx);
+        if unsigned && (c < 0 || !local_unsigned) {
+            continue;
+        }
+        let entry = match ranges.iter().position(|(n, ..)| n == name) {
+            Some(i) => &mut ranges[i],
+            None => {
+                let lowest = local_unsigned.then_some(0);
+                ranges.push((name.clone(), lowest, None));
+                ranges.last_mut().unwrap()
+            }
+        };
+        match op {
+            BinaryOp::Lt => entry.2 = Some(entry.2.map_or(c.saturating_sub(1), |h| h.min(c.saturating_sub(1)))),
+            BinaryOp::Le => entry.2 = Some(entry.2.map_or(c, |h| h.min(c))),
+            BinaryOp::Gt => entry.1 = Some(entry.1.map_or(c.saturating_add(1), |l| l.max(c.saturating_add(1)))),
+            BinaryOp::Ge => entry.1 = Some(entry.1.map_or(c, |l| l.max(c))),
+            _ => {}
+        }
+    }
+    ranges
+        .into_iter()
+        .filter_map(|(name, lo, hi)| {
+            let (lo, hi) = (lo?, hi?);
+            if lo > hi {
+                return None;
+            }
+            let key = steady_local_key(ctx, &name, then_body)?;
+            Some((name, key, lo.unsigned_abs().max(hi.unsigned_abs())))
+        })
+        .collect()
 }
 
 fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> {
@@ -10044,9 +10223,7 @@ fn emit_compound_op(
         } else if ctx.is_64bit_vreg(lhs) {
             emit_wide_int_to_float(ctx, lhs, is_unsigned)
         } else {
-            let conv = ctx.alloc_vreg_float();
-            ctx.emit(IrOp::IntToFloat(conv, lhs));
-            conv
+            emit_word_to_float(ctx, lhs)
         };
         let rhs = if rhs_float {
             rhs
@@ -10055,9 +10232,7 @@ fn emit_compound_op(
         } else if ctx.is_64bit_vreg(rhs) {
             emit_wide_int_to_float(ctx, rhs, is_unsigned)
         } else {
-            let conv = ctx.alloc_vreg_float();
-            ctx.emit(IrOp::IntToFloat(conv, rhs));
-            conv
+            emit_word_to_float(ctx, rhs)
         };
         let result = ctx.alloc_vreg_float();
         match op {
@@ -13122,46 +13297,184 @@ fn emit_int_to_float_for(ctx: &mut LowerCtx, val: VReg, expr: &Expr) -> VReg {
     if ctx.is_64bit_vreg(val) {
         return emit_wide_int_to_float(ctx, val, is_unsigned_expr(expr, ctx));
     }
+    if converts_exactly(expr, ctx) {
+        return emit_exact_int_to_float(ctx, val);
+    }
     let unsigned_word = is_unsigned_expr(expr, ctx)
         && expr_type(expr, ctx).is_some_and(|t| crate::types::size_bytes_ctx(&t, ctx) == 4);
     if unsigned_word {
         return emit_uint_to_float(ctx, val);
     }
-    let conv = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::IntToFloat(conv, val));
-    conv
+    emit_word_to_float(ctx, val)
 }
 
-/// Convert a 32-bit integer to `float` reading it as unsigned.  The
-/// machine's FLOAT instruction reads its operand as signed, so anything
-/// from 2^31 up converts to a negative number; adding 2^32 back puts it
-/// where it belongs, and that addition is what rounds the result.
-///
-/// The halve-with-a-sticky-bit sequence this replaced was a unit out:
-/// it assumed FLOAT rounds to nearest, and on this part FLOAT truncates
-/// (see the README's Floating point), so 0xFFFFFFFF came back
-/// 4294967040.0f where both hosts and cc21k give 4294967296.0f.  cc21k
-/// converts and corrects the same way this does.
+/// A 32-bit integer's top 24 bits and its low 8 as two floats, each
+/// converted exactly.  FLOAT rounds toward zero on this part whatever
+/// MODE1 says (measured; see selsim's FLOAT), so the conversion to
+/// nearest is left to the one addition that puts them together.
+fn word_halves_to_float(ctx: &mut LowerCtx, val: VReg) -> (VReg, VReg) {
+    let top_mask = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(top_mask, -256));
+    let top = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitAnd(top, val, top_mask));
+    let low_mask = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(low_mask, 255));
+    let low = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitAnd(low, val, low_mask));
+    let ftop = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::IntToFloat(ftop, top));
+    let flow = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::IntToFloat(flow, low));
+    (ftop, flow)
+}
+
+/// The largest magnitude `expr` can take, where its form bounds it:
+/// literals, masks, narrow types, and the arithmetic between them that
+/// cannot wrap.
+fn magnitude_bound(expr: &Expr, ctx: &LowerCtx) -> Option<u64> {
+    let narrow = |e: &Expr| {
+        expr_type(e, ctx)
+            .map(|t| resolve_type(&t, ctx))
+            .filter(|t| t.is_integer() && crate::types::size_bytes_ctx(t, ctx) <= 2)
+            .map(|t| (1u64 << (8 * crate::types::size_bytes_ctx(&t, ctx))) - 1)
+    };
+    let literal = |e: &Expr| match e {
+        Expr::IntLit(v, _) | Expr::CharLit(v) => Some(*v),
+        _ => None,
+    };
+    let bound = match expr {
+        Expr::IntLit(v, _) | Expr::CharLit(v) => Some(v.unsigned_abs()),
+        Expr::Ident(name) => {
+            let key = ctx.locals.get(name).map(storage_key);
+            ctx.counter_bounds
+                .iter()
+                .rev()
+                .find(|(n, k, _)| n == name && Some(k) == key.as_ref())
+                .map(|&(_, _, b)| b)
+        }
+        Expr::Cast(ty, inner) => {
+            let ty = resolve_type(ty, ctx);
+            let room = ty
+                .is_integer()
+                .then(|| (1u64 << (8 * crate::types::size_bytes_ctx(&ty, ctx) - 1)) - 1);
+            let no_wider = expr_type(inner, ctx).is_some_and(|t| {
+                crate::types::size_bytes_ctx(&ty, ctx) <= crate::types::size_bytes_ctx(&t, ctx)
+            });
+            match inner.as_ref() {
+                // An unsigned difference that wrapped below zero, converted
+                // to a signed type no wider, is the difference again.
+                Expr::Binary { op: BinaryOp::Sub, lhs, rhs }
+                    if !ty.is_unsigned()
+                        && no_wider
+                        && is_unsigned_expr(lhs, ctx)
+                        && is_unsigned_expr(rhs, ctx) =>
+                {
+                    magnitude_bound(lhs, ctx)
+                        .zip(magnitude_bound(rhs, ctx))
+                        .map(|(l, r)| l.max(r))
+                        .filter(|&b| room.is_some_and(|room| b <= room))
+                }
+                // A negative value converted to an unsigned type wraps.
+                _ if !ty.is_unsigned() || is_unsigned_expr(inner, ctx) => {
+                    magnitude_bound(inner, ctx).filter(|&b| room.is_some_and(|room| b <= room))
+                }
+                _ => None,
+            }
+        }
+        Expr::Unary { op: UnaryOp::LogNot, .. } => Some(1),
+        Expr::Binary { op, lhs, rhs } => {
+            // Unsigned arithmetic stays in range only on unsigned operands.
+            let in_range = !is_unsigned_expr(expr, ctx)
+                || is_unsigned_expr(lhs, ctx) && is_unsigned_expr(rhs, ctx);
+            let (l, r) = (magnitude_bound(lhs, ctx), magnitude_bound(rhs, ctx));
+            match op {
+                BinaryOp::Add if in_range => l?.checked_add(r?),
+                BinaryOp::Sub if !is_unsigned_expr(expr, ctx) => l?.checked_add(r?),
+                BinaryOp::Mul if in_range => l?.checked_mul(r?),
+                BinaryOp::BitAnd => [literal(lhs), literal(rhs)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&c| c >= 0)
+                    .map(|c| c as u64)
+                    .min(),
+                // Any word shifted right by k keeps at most 32 - k bits.
+                BinaryOp::Shr => match literal(rhs) {
+                    Some(k @ 0..=31) => l.map(|l| (l >> k) + 1).or_else(|| {
+                        expr_type(lhs, ctx)
+                            .map(|t| resolve_type(&t, ctx))
+                            .filter(|t| t.is_integer() && crate::types::size_bytes_ctx(t, ctx) <= 4)
+                            .map(|_| 1u64 << (32 - k))
+                    }),
+                    _ => None,
+                },
+                BinaryOp::Mod => literal(rhs).filter(|&c| c != 0).map(|c| c.unsigned_abs() - 1),
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::LogAnd
+                | BinaryOp::LogOr => Some(1),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    bound.filter(|&b| b < 1 << 32).or_else(|| narrow(expr))
+}
+
+/// Whether the integer `expr` is small enough, 2^24 at most, that
+/// FLOAT converts it exactly.
+fn converts_exactly(expr: &Expr, ctx: &LowerCtx) -> bool {
+    let integer = match expr {
+        Expr::Cast(ty, inner) if !resolve_type(ty, ctx).is_integer() => inner,
+        _ => expr,
+    };
+    magnitude_bound(integer, ctx).is_some_and(|b| b <= 1 << 24)
+}
+
+/// Convert an integer `converts_exactly` vouches for: FLOAT alone.
+fn emit_exact_int_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let dst = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::IntToFloat(dst, val));
+    dst
+}
+
+/// Convert a 32-bit integer read as signed to `float`, rounding to
+/// nearest (see `word_halves_to_float`).
+fn emit_word_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    let (ftop, flow) = word_halves_to_float(ctx, val);
+    let dst = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FAdd(dst, ftop, flow));
+    dst
+}
+
+/// Convert a 32-bit integer to `float` reading it as unsigned.  FLOAT
+/// reads its operand as signed, so from 2^31 up the top part comes out
+/// 2^32 low; adding 2^32 back is exact, and the low part's addition
+/// still rounds once.
 fn emit_uint_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
     let dst = ctx.alloc_vreg_float();
     let big_label = ctx.alloc_label();
     let end_label = ctx.alloc_label();
-
-    let signed = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::IntToFloat(signed, val));
+    let (ftop, flow) = word_halves_to_float(ctx, val);
 
     lower_compare_scalar_to_zero(ctx, val);
     ctx.emit(IrOp::BranchCond(Cond::Lt, big_label));
-
-    ctx.emit(IrOp::Copy(dst, signed));
+    let small = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FAdd(small, ftop, flow));
+    ctx.emit(IrOp::Copy(dst, small));
     ctx.emit(IrOp::Branch(end_label));
 
     ctx.emit(IrOp::Label(big_label));
     let two32 = ctx.alloc_vreg_float();
     ctx.emit(IrOp::LoadImm(two32, i64::from(f32::to_bits(4294967296.0))));
-    let corrected = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::FAdd(corrected, signed, two32));
-    ctx.emit(IrOp::Copy(dst, corrected));
+    let top_up = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FAdd(top_up, ftop, two32));
+    let big = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::FAdd(big, top_up, flow));
+    ctx.emit(IrOp::Copy(dst, big));
     ctx.emit(IrOp::Label(end_label));
     dst
 }
@@ -13223,15 +13536,12 @@ fn emit_wide_int_to_float(ctx: &mut LowerCtx, val: VReg, unsigned: bool) -> VReg
 
 /// Convert a 64-bit integer read as unsigned to `float`.
 ///
-/// The machine converts 32 bits at a time, so the value is split into
-/// its two words and recombined: `hi * 2^32 + lo`, with each word going
-/// through the unsigned 32-bit path.  Scaling by 2^32 is exact.  Each
-/// word rounds on its own, so the sum can sit one unit in the last
-/// place from the correctly rounded result -- a float carries 24 bits
-/// and the value has up to 64, so nothing nearer is representable
-/// anyway, and this part truncates the conversion regardless (see
-/// the README's Floating point).  With `hi` zero the low word converts
-/// alone and the result is exact.
+/// With the high word zero the low word converts alone.  Otherwise the
+/// value is shifted down to 30 or 31 significant bits, everything shifted
+/// out kept as a sticky bit, converted with its one rounding, and scaled
+/// back by the shift, which is exact.  The shift comes from the exponent
+/// of the high word converted: the position of its top bit, or one more
+/// when the conversion rounded up.
 fn emit_uint64_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
     let dst = ctx.alloc_vreg_float();
     let (lo, hi) = split_64_words(ctx, val);
@@ -13241,15 +13551,57 @@ fn emit_uint64_to_float(ctx: &mut LowerCtx, val: VReg) -> VReg {
     lower_compare_scalar_to_zero(ctx, hi);
     ctx.emit(IrOp::BranchCond(Cond::Eq, low_word_only));
 
+    let imm = |ctx: &mut LowerCtx, v: i64| {
+        let r = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(r, v));
+        r
+    };
     let fhi = emit_uint_to_float(ctx, hi);
-    let two32 = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::LoadImm(two32, i64::from(f32::to_bits(4294967296.0))));
+    let hi_bits = ctx.alloc_vreg();
+    ctx.emit(IrOp::Copy(hi_bits, fhi));
+    let down_mant = imm(ctx, -23);
+    let biased = ctx.alloc_vreg();
+    ctx.emit(IrOp::Lshr(biased, hi_bits, down_mant));
+    // Top bit of the value at 32 + (biased - 127); keep it at bit 30.
+    let bias_less_two = imm(ctx, 125);
+    let shift = ctx.alloc_vreg();
+    ctx.emit(IrOp::Sub(shift, biased, bias_less_two));
+
+    let top_pair = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::UShr64(top_pair, val, shift));
+    let top = ctx.alloc_vreg();
+    ctx.emit(IrOp::LongLongToInt(top, top_pair));
+    let sixty_four = imm(ctx, 64);
+    let back = ctx.alloc_vreg();
+    ctx.emit(IrOp::Sub(back, sixty_four, shift));
+    let out_pair = ctx.alloc_vreg_pair();
+    ctx.emit(IrOp::Shl64(out_pair, val, back));
+    let (out_lo, out_hi) = split_64_words(ctx, out_pair);
+    let out_any = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitOr(out_any, out_lo, out_hi));
+    // 1 when any bit was shifted out: x | -x has its sign set for x != 0.
+    let out_neg = ctx.alloc_vreg();
+    ctx.emit(IrOp::Neg(out_neg, out_any));
+    let out_sign = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitOr(out_sign, out_any, out_neg));
+    let down_sign = imm(ctx, -31);
+    let sticky = ctx.alloc_vreg();
+    ctx.emit(IrOp::Lshr(sticky, out_sign, down_sign));
+    let word = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitOr(word, top, sticky));
+    let fword = emit_word_to_float(ctx, word);
+
+    let bias = imm(ctx, 127);
+    let scale_exp = ctx.alloc_vreg();
+    ctx.emit(IrOp::Add(scale_exp, shift, bias));
+    let mant_bits = imm(ctx, 23);
+    let scale_bits = ctx.alloc_vreg();
+    ctx.emit(IrOp::Shl(scale_bits, scale_exp, mant_bits));
+    let scale = ctx.alloc_vreg_float();
+    ctx.emit(IrOp::Copy(scale, scale_bits));
     let scaled = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::FMul(scaled, fhi, two32));
-    let flo = emit_uint_to_float(ctx, lo);
-    let sum = ctx.alloc_vreg_float();
-    ctx.emit(IrOp::FAdd(sum, scaled, flo));
-    ctx.emit(IrOp::Copy(dst, sum));
+    ctx.emit(IrOp::FMul(scaled, fword, scale));
+    ctx.emit(IrOp::Copy(dst, scaled));
     ctx.emit(IrOp::Branch(end_label));
 
     ctx.emit(IrOp::Label(low_word_only));
@@ -13424,9 +13776,7 @@ fn coerce_vreg(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
             // `coerce_scalar_to_type` instead.
             return emit_int64_to_float(ctx, val);
         }
-        let dst = ctx.alloc_vreg_float();
-        ctx.emit(IrOp::IntToFloat(dst, val));
-        dst
+        emit_word_to_float(ctx, val)
     } else if !src_is_float && !dst_is_float {
         // Integer -> integer assignment to a narrow type (char, short)
         // requires truncation to the target width. Without this,
@@ -14324,6 +14674,115 @@ mod tests {
         assert!(!ops
             .iter()
             .any(|op| matches!(op, IrOp::StoreGlobal(_, name) if name == "g")));
+    }
+
+    fn int_to_float_ops(src: &str) -> usize {
+        let unit = parse::parse(src).unwrap();
+        lower_function(
+            &unit.functions[0],
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops
+        .iter()
+        .filter(|op| matches!(op, IrOp::IntToFloat(..)))
+        .count()
+    }
+
+    /// An integer the expression bounds to 2^24 converts with one FLOAT;
+    /// any other takes the two halves that round to nearest.
+    #[test]
+    fn a_bounded_integer_converts_with_one_float() {
+        assert_eq!(int_to_float_ops("float f(int x) { return (float)((x & 63) - 32); }"), 1);
+        assert_eq!(int_to_float_ops("float f(short x) { return (float)x; }"), 1);
+        assert_eq!(int_to_float_ops("float f(unsigned x) { return (float)(x % 1000u); }"), 1);
+        assert_eq!(int_to_float_ops("float f(int x) { return (float)x; }"), 2);
+        assert_eq!(int_to_float_ops("float f(int x) { return (float)((x & 0x1FFFFFF) + 1); }"), 2);
+        assert_eq!(int_to_float_ops("float f(int x) { return (float)(unsigned)((x & 7) - 8); }"), 2);
+        assert_eq!(int_to_float_ops("float f(int x) { return (float)((x & 7) + 3u); }"), 2);
+        assert_eq!(int_to_float_ops("float f(unsigned x) { return (float)(int)((x & 63u) - 30u); }"), 1);
+        assert_eq!(int_to_float_ops("float f(unsigned x) { return (float)(int)(x - 30u); }"), 2);
+        assert_eq!(int_to_float_ops("float f(unsigned x) { return (float)(unsigned)((x & 63u) - 30u); }"), 2);
+        assert_eq!(int_to_float_ops("float f(int x) { return (float)(x < 3) + (float)!x; }"), 2);
+        assert_eq!(int_to_float_ops("float f(int x) { return (float)(x >> 15); }"), 1);
+        assert_eq!(int_to_float_ops("float f(unsigned x) { return (float)(x >> 8); }"), 1);
+        assert_eq!(int_to_float_ops("float f(unsigned x) { return (float)(x >> 7); }"), 2);
+        assert_eq!(int_to_float_ops("float f(long long x) { return (float)(int)(x >> 40); }"), 2);
+        let typedefs = "typedef unsigned int u32; typedef int i32;";
+        assert_eq!(int_to_float_ops(&format!("{typedefs} float f(int x) {{ return (float)(u32)((x & 7) - 8); }}")), 2);
+        assert_eq!(int_to_float_ops(&format!("{typedefs} float f(u32 x) {{ return (float)(i32)((x & 63u) - 30u); }}")), 1);
+    }
+
+    /// A `for` counter tested against a constant is bounded in the body,
+    /// unless the body writes it, takes its address, or can be entered
+    /// past the test.
+    #[test]
+    fn a_counted_loop_bounds_its_counter() {
+        let one = "float f(void) { float s = 0.0f; for (int j = 0; j < 256; j++) s += (float)j; return s; }";
+        assert_eq!(int_to_float_ops(one), 1);
+        let unbounded = "float f(int n) { float s = 0.0f; for (int j = 0; j < n; j++) s += (float)j; return s; }";
+        assert_eq!(int_to_float_ops(unbounded), 2);
+        let written = "float f(void) { float s = 0.0f;
+            for (int j = 0; j < 256; j++) { j += 99999999; s += (float)j; } return s; }";
+        assert_eq!(int_to_float_ops(written), 2);
+        let addressed = "float f(void) { float s = 0.0f; int *p = 0;
+            for (int j = 0; j < 256; j++) { p = &j; s += (float)j; } return s + (float)(p != 0); }";
+        assert_eq!(int_to_float_ops(addressed), 3);
+        let entered = "float f(int c) { float s = 0.0f; int j = 99999999;
+            switch (c) { for (j = 0; j < 256; j++) { case 1: s += (float)j; } } return s; }";
+        assert_eq!(int_to_float_ops(entered), 2);
+        let shadowed = "float f(int x) { float s = 0.0f;
+            for (int j = 0; j < 256; j++) { int j = x; s += (float)j; } return s; }";
+        assert_eq!(int_to_float_ops(shadowed), 2);
+        let volatile = "float f(void) { float s = 0.0f;
+            for (volatile int j = 0; j < 256; j++) s += (float)j; return s; }";
+        assert_eq!(int_to_float_ops(volatile), 2);
+        let volatile_typedef = "typedef volatile int vi; float f(void) { float s = 0.0f;
+            for (vi j = 0; j < 256; j++) s += (float)j; return s; }";
+        assert_eq!(int_to_float_ops(volatile_typedef), 2);
+        let typedef_counter = "typedef int i32; float f(void) { float s = 0.0f;
+            for (i32 j = 0; j < 256; j++) s += (float)j; return s; }";
+        assert_eq!(int_to_float_ops(typedef_counter), 1);
+    }
+
+    /// A counter whose address the function takes elsewhere can change
+    /// through that pointer inside the loop.
+    #[test]
+    fn an_addressed_counter_is_not_bounded() {
+        let src = "float f(void) { float s = 0.0f; int j; int *p = &j;
+            for (j = 0; j < 256; j++) { *p += 99999999; s += (float)j; } return s; }";
+        assert_eq!(int_to_float_ops(src), 2);
+    }
+
+    /// An `if` that compares a local against constants bounds it in the
+    /// then-branch only.
+    #[test]
+    fn an_if_guard_bounds_its_local() {
+        let both = "float f(int q) { float r = 0.0f;
+            if (q > -32768 && q < 32768) r = (float)q; return r; }";
+        assert_eq!(int_to_float_ops(both), 1);
+        let reversed = "float f(int q) { float r = 0.0f;
+            if (-32768 < q && 32768 >= q) r = (float)q; return r; }";
+        assert_eq!(int_to_float_ops(reversed), 1);
+        let one_side = "float f(int q) { float r = 0.0f; if (q < 100) r = (float)q; return r; }";
+        assert_eq!(int_to_float_ops(one_side), 2);
+        let unsigned = "float f(unsigned q) { float r = 0.0f; if (q < 100u) r = (float)q; return r; }";
+        assert_eq!(int_to_float_ops(unsigned), 1);
+        let either = "float f(int q) { float r = 0.0f;
+            if (q > -5 || q < 5) r = (float)q; return r; }";
+        assert_eq!(int_to_float_ops(either), 2);
+        let other_arm = "float f(int q) { float r;
+            if (q > -5 && q < 5) r = 1.0f; else r = (float)q; return r; }";
+        assert_eq!(int_to_float_ops(other_arm), 2);
+        let written = "float f(int q) { float r = 0.0f;
+            if (q > -5 && q < 5) { q *= 99999999; r = (float)q; } return r; }";
+        assert_eq!(int_to_float_ops(written), 2);
+        let through_pointer = "float f(int q) { float r = 0.0f; int *p = &q;
+            if (q > -5 && q < 5) { *p = 99999999; r = (float)q; } return r; }";
+        assert_eq!(int_to_float_ops(through_pointer), 2);
     }
 
     #[test]

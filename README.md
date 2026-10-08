@@ -61,7 +61,7 @@ and `-Map` adds the same table to the map file.
 
 - `float` is IEEE 754 single; `__STDC_IEC_559__` is not defined
 - Arithmetic rounds to nearest: `FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0
-- An int past 24 bits converts to `float` rounding toward zero
+- An integer past 24 bits converts to `float` rounding to nearest
 - Run-time `/` is within an ulp; a constant quotient folds exactly
 
 ### Won't implement

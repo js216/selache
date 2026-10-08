@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0
-// cctest_int_to_float_rounding.c --- an inexact int-to-float rounds toward zero
+// cctest_int_to_float_rounding.c --- an inexact int-to-float rounds to nearest
 // Copyright (c) 2026 Jakob Kastelic
 
-/* @expect 0x4effffff */
-/* @exp_ticks 0xf */
+/* @expect 0x4f000000 */
+/* @exp_ticks 0x10 */
 /* @sim_err 14 */
 
 #include <stdint.h>
