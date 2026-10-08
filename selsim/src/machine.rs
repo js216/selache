@@ -1036,8 +1036,11 @@ impl<'p> Machine<'p> {
                 self.l[n] = v;
                 self.dag_written(n, self.dag_write_stall());
             }
+            // A write of Bn loads In with it too (board: xtest/cases/core/
+            // cctest_b_write_sets_i.c).
             4 => {
                 self.b[n] = v;
+                self.i[n] = v;
                 self.dag_written(n, self.dag_write_stall());
             }
             5 => self.s[n] = (v as u64) << 8,
@@ -3920,6 +3923,17 @@ fn seed_rsqrt(x: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::load::Decoded;
+
+    /// A write of a B register loads its I register too, as on the board;
+    /// an L register write leaves it.
+    #[test]
+    fn a_b_write_sets_its_i_register() {
+        let p = Box::leak(Box::new(program(&["R1 = 0x1234", "I0 = 5", "B0 = R1", "R0 = I0", "I1 = 3", "L1 = R1", "R2 = I1", "L1 = 0"])));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!(m.rf(0), 0x1234);
+        assert_eq!(m.rf(2), 3);
+    }
 
     /// RECIPS and RSQRTS give what the board's do (cctest_seed_tables
     /// prints both tables and these): the seed comes from a table of the
