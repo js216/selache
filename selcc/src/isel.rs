@@ -1810,224 +1810,96 @@ pub fn select_with_name(
             }
 
             IrOp::FDiv(dst, lhs, rhs) => {
-                // Inline single-precision float divide via RECIPS
-                // (reciprocal seed) plus two Newton-Raphson refinement
-                // iterations, an initial-quotient multiply, and a
-                // Markstein residual-correction step that yields a
-                // correctly-rounded single-precision quotient.
+                // a / b: a RECIPS seed refined by two Newton-Raphson steps,
+                // y' = y * (2 - b*y), then q0 = a*y and the Markstein
+                // correction q = q0 + (a - b*q0) * y.  On the board, of
+                // 3000 random pairs of normal operands 2606 quotients are
+                // correctly rounded and 394 one ulp away: faithful, not
+                // correct, rounding (the residual is itself rounded; the
+                // part has no single-precision fused multiply-add).  The
+                // constant folder answers with the correctly rounded
+                // quotient.
                 //
-                //     y_0 = RECIPS(b)              // ~8-bit accuracy
-                //     y_1 = y_0 * (2.0 - b*y_0)    // ~16-bit
-                //     y_2 = y_1 * (2.0 - b*y_1)    // ~22-24-bit
-                //     q_0 = a * y_2                // initial quotient
-                //     r   = a - b * q_0            // residual
-                //     q   = q_0 + r * y_2          // Markstein correction
+                // What the board does at the edges (probes, ADSP-21565):
+                // RECIPS gives 0, and sets AZ, for |b| >= 2^126 and for
+                // +-inf; +-inf for +-0 and a denormal; a NaN for a NaN.  A
+                // product keeps the sign of a zero, also when it underflows,
+                // and an ALU NaN is all ones.  Left alone the sequence
+                // gives 0 for a divisor past 2^126, a NaN for an infinite
+                // operand, a zero divisor or an overflowing quotient, and
+                // +0 for -0 / x.  So, without a branch:
                 //
-                // Two Newton iterations from an 8-bit RECIPS seed do
-                // not reliably saturate the 24-bit mantissa: each step
-                // rounds back to single precision, and the worst-case
-                // error in y_2 is a few ulps of 1/b. For a boundary
-                // case like 100000.0 / 1000.0 the un-corrected product
-                // a*y_2 can fall just below 100.0 and TRUNC rounds it
-                // to 99 instead of the mathematically correct 100.
+                // - a divisor RECIPS sends to zero has both operands scaled
+                //   by 1/4 first, which leaves a / b as it is;
+                // - when the residual is exactly zero (a zero dividend, or
+                //   an exact quotient) it is multiplied by q0 instead of y,
+                //   which makes the correction a zero of the quotient's sign;
+                // - when the quotient comes out a NaN it is replaced by
+                //   2 * a * y0: x / inf is 0, x / 0 inf, inf / x inf, 0 / 0,
+                //   inf / inf and a NaN operand NaN, and where q0 overflowed
+                //   the product does too, the seed being 8-bit accurate
+                //   (Programming Reference, RECIPS), so the quotient is inf.
                 //
-                // The Markstein step computes the residual r = a - b*q_0
-                // (which captures the rounding error of a*y_2) and
-                // adds r*y_2 to fold it back in.  That is not enough
-                // for correct rounding, whatever this comment used to
-                // claim: the residual is itself computed with a
-                // rounding, since the part has no single-precision
-                // fused multiply-add to form a - b*q_0 exactly.
-                // Measured on hardware over 729 pairs of normal
-                // operands the quotient is always within 1 ulp of the
-                // correctly rounded one and sometimes exactly 1 ulp
-                // away -- faithful, not correct, rounding.  Closing
-                // that last ulp needs the residual formed exactly, by
-                // a Dekker split as libsel's powf does, which is about
-                // eight more instructions on every divide.
-                //
-                // The constant folder answers with the correctly
-                // rounded quotient, so `1.0f/3.0f` written with
-                // literals and computed from variables can differ in
-                // the last bit; see the README's Floating point.
-                //
-                // This lowering intentionally does not handle the
-                // full set of IEEE edge cases (denormals, signed zero,
-                // rounding mode beyond the default round-to-nearest).
-                // Those would require the substantially longer library
-                // routine that SHARC C runtimes ship for `fdiv`.
-                // The six scratch slots (a, b, two-point-zero, y, t, a_save)
-                // live at vreg ids `s(0)..s(5)` -- strictly above the IR's
-                // own max vreg, so they cannot alias any live value the
-                // surrounding code holds. The previous fixed ids 0..5
-                // collided with IR vregs assigned the same low ids; when an
-                // IR variable mapped to physical R3, the FDiv expansion
-                // overwrote it during the Newton-Raphson refinement and
-                // returned a corrupt quotient.
+                // The extra work sits in the slots where each step waits
+                // for the one before; on the board it costs seven cycles
+                // over the plain sequence, in as many registers.  Normal
+                // operands give the same bits as before.
                 let s_a = s(0);
                 let s_b = s(1);
                 let s_two = s(2);
                 let s_y = s(3);
                 let s_t = s(4);
-                let s_a_save = s(5);
+                let s_q = s(5);
+                let op = |cond: u8, compute: ComputeOp| MachInstr {
+                    instr: Instruction::Compute { cond, compute },
+                    reloc: None,
+                };
+                let imm = |ureg: u32, value: u32| MachInstr {
+                    instr: Instruction::LoadImm { ureg, value },
+                    reloc: None,
+                };
+                let t = target::COND_TRUE;
+                let fmul = |cond: u8, rn: u32, rx: u32, ry: u32| op(cond, ComputeOp::Mul(MulOp::FMul { rn, rx, ry }));
+                let fsub = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Falu(FaluOp::Sub { rn, rx, ry }));
+                let fadd = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Falu(FaluOp::Add { rn, rx, ry }));
+                let recips = |cond: u8, rn: u32, rx: u32| op(cond, ComputeOp::Falu(FaluOp::Recips { rn, rx }));
+                let pass_if = |cond: u8, rn: u32, rx: u32| op(cond, ComputeOp::Alu(AluOp::Pass { rn, rx }));
                 if *lhs as u32 != s_a {
                     instrs.push(MachInstr::compute_pass(s_a, *lhs as u32));
                 }
                 if *rhs as u32 != s_b {
                     instrs.push(MachInstr::compute_pass(s_b, *rhs as u32));
                 }
-                // s_two = 2.0f (IEEE single-precision bit pattern).
-                instrs.push(MachInstr {
-                    instr: Instruction::LoadImm {
-                        ureg: s_two,
-                        value: 0x4000_0000,
-                    },
-                    reloc: None,
-                });
-                // s_y = RECIPS s_b  (initial seed for 1 / b).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Falu(FaluOp::Recips { rn: s_y, rx: s_b }),
-                    },
-                    reloc: None,
-                });
-                // s_t = s_b * s_y  (b * y_0).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: s_t,
-                            rx: s_b,
-                            ry: s_y,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // s_t = s_two - s_t  (2.0 - b*y_0).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Falu(FaluOp::Sub {
-                            rn: s_t,
-                            rx: s_two,
-                            ry: s_t,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // s_y = s_y * s_t  (y_1 = y_0 * (2 - b*y_0)).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: s_y,
-                            rx: s_y,
-                            ry: s_t,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // Second Newton iteration for full 24-bit mantissa.
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: s_t,
-                            rx: s_b,
-                            ry: s_y,
-                        }),
-                    },
-                    reloc: None,
-                });
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Falu(FaluOp::Sub {
-                            rn: s_t,
-                            rx: s_two,
-                            ry: s_t,
-                        }),
-                    },
-                    reloc: None,
-                });
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: s_y,
-                            rx: s_y,
-                            ry: s_t,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // s_a_save = s_a  (save numerator a; the next FMul clobbers s_a).
-                instrs.push(MachInstr::compute_pass(s_a_save, s_a));
-                // s_a = s_a * s_y  (initial quotient q_0 = a * y_2).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: s_a,
-                            rx: s_a,
-                            ry: s_y,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // Markstein residual correction: r = a - b*q_0,
-                //                                q = q_0 + r * y_2.
-                // s_t = s_b * s_a  (b * q_0).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: s_t,
-                            rx: s_b,
-                            ry: s_a,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // s_t = s_a_save - s_t  (residual r = a - b*q_0).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Falu(FaluOp::Sub {
-                            rn: s_t,
-                            rx: s_a_save,
-                            ry: s_t,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // s_t = s_t * s_y  (r * y_2).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(MulOp::FMul {
-                            rn: s_t,
-                            rx: s_t,
-                            ry: s_y,
-                        }),
-                    },
-                    reloc: None,
-                });
-                // s_a = s_a + s_t  (corrected quotient).
-                instrs.push(MachInstr {
-                    instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
-                        compute: ComputeOp::Falu(FaluOp::Add {
-                            rn: s_a,
-                            rx: s_a,
-                            ry: s_t,
-                        }),
-                    },
-                    reloc: None,
-                });
-                if *dst as u32 != s_a {
-                    instrs.push(MachInstr::compute_pass(*dst as u32, s_a));
+                // Six registers, as the plain sequence took: the constant
+                // register holds 1/4 and then 2.0, and the divisor's turns
+                // into the NaN replacement once its last product is formed.
+                instrs.extend([
+                    imm(s_two, 0x3E80_0000), // 0.25
+                    recips(t, s_y, s_b),
+                    fmul(target::COND_EQ, s_b, s_b, s_two),
+                    fmul(target::COND_EQ, s_a, s_a, s_two),
+                    recips(target::COND_EQ, s_y, s_b),
+                    imm(s_two, 0x4000_0000),
+                    fmul(t, s_t, s_b, s_y),
+                    fsub(s_t, s_two, s_t),
+                    fmul(t, s_y, s_y, s_t),
+                    fmul(t, s_t, s_b, s_y),
+                    fsub(s_t, s_two, s_t),
+                    fmul(t, s_y, s_y, s_t),
+                    fmul(t, s_q, s_a, s_y),
+                    fmul(t, s_t, s_b, s_q),
+                    recips(t, s_b, s_b),
+                    fsub(s_t, s_a, s_t),
+                    pass_if(target::COND_EQ, s_y, s_q),
+                    fmul(t, s_b, s_a, s_b),
+                    fmul(t, s_t, s_t, s_y),
+                    fadd(s_b, s_b, s_b),
+                    fadd(s_q, s_q, s_t),
+                    op(t, ComputeOp::Falu(FaluOp::Comp { rx: s_q, ry: s_q })),
+                    pass_if(target::COND_NE, s_q, s_b),
+                ]);
+                if *dst as u32 != s_q {
+                    instrs.push(MachInstr::compute_pass(*dst as u32, s_q));
                 }
             }
 

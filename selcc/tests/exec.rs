@@ -1441,3 +1441,34 @@ fn a_conditional_volatile_read_is_not_speculated() {
         assert!(f.contains("JUMP .L_branch"), "{body}\n{f}");
     }
 }
+
+/// Division at the IEEE edges: an infinite operand, a zero divisor, an
+/// overflowing quotient, a divisor past 2^126, a signed zero dividend and
+/// a NaN.  RECIPS gives 0 past 2^126 and inf for 0, and the Markstein
+/// residual of an infinite quotient is inf - inf, so each needs its fix.
+#[test]
+fn division_at_the_ieee_edges() {
+    let src = r"static const unsigned rows[][3] = {
+   {0x7f800000U, 0x40000000U, 0x7f800000U}, {0x40000000U, 0xff800000U, 0x80000000U},
+   {0x7f800000U, 0x7f800000U, 0x7fc00000U}, {0xc0000000U, 0x00000000U, 0xff800000U},
+   {0x00000000U, 0x00000000U, 0x7fc00000U}, {0x80000000U, 0x40000000U, 0x80000000U},
+   {0x00000000U, 0xc0000000U, 0x80000000U}, {0x7f7fffffU, 0x3f000000U, 0x7f800000U},
+   {0x7f7fffffU, 0x7effffffU, 0x40000000U}, {0x40400000U, 0xfe800000U, 0x81400000U},
+   {0x3f800000U, 0x7fc00000U, 0x7fc00000U}, {0x40c00000U, 0x40400000U, 0x40000000U},
+};
+static unsigned rep(float f) { union { float f; unsigned u; } x; x.f = f; return x.u; }
+static float bits(unsigned u) { union { float f; unsigned u; } x; x.u = u; return x.f; }
+static int is_nan(unsigned u) { return (u & 0x7fffffffU) > 0x7f800000U; }
+int main(void) {
+   unsigned bad = 0;
+   for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+      volatile float a = bits(rows[i][0]), b = bits(rows[i][1]);
+      unsigned q = rep(a / b), want = rows[i][2];
+      if (is_nan(want) ? !is_nan(q) : q != want)
+         bad |= 1U << i;
+   }
+   return (int)bad;
+}";
+    let r = run(src);
+    assert_eq!(r.r0, 0, "{}", r.asm);
+}
