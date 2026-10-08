@@ -262,3 +262,38 @@ through lowering, the complex ABI and `creal`/`cimag`.
 -Werror -pedantic: src/stdio/format.c fails on `#pragma section` (unknown
 to gcc) and a pointer-to-integer cast, as it did before the double
 removal; the host tests have not run since.
+
+## selcc: float division specials (Berkeley TestFloat f32_div)
+
+testfloat/cctest_tf_f32_div_1 to _8 (testfloat_import.py) take a finite
+non-zero quotient within an ulp of IEEE 754's, as README.md promises, and
+want everything else exact.  On the board and in selsim alike (the same
+answer in every part since RECIPS is modelled from the part's table) about
+6000 of the 46464 vectors fail, in selsim:
+
+- 1902 overflow: a quotient past FLT_MAX is a NaN (0xFFFFFFFF), not an
+  infinity: 4bffffff/80800017 gives ffffffff, IEEE ff800000
+- 1829 a zero (or subnormal, a zero to the part) divisor gives a NaN, not
+  an infinity of the right sign: df7effff/00000000 gives ffffffff
+- 1277 a divisor of 2^126 or more: its RECIPS seed is below the smallest
+  normal and flushes, so the quotient is 0: deffff80/fe804020 gives 0,
+  IEEE 1fff7f80
+- 669 an infinite or NaN operand: x/inf is a NaN, not a zero
+- 331 a zero quotient has the wrong sign: 807c1fff/2c4716ea gives +0
+- 30 others, among them a quotient twice IEEE's (00800000/bf04fb30 gives
+  81766927, IEEE 80f66928), two ulps off (81001400/be080007 gives
+  0271168c, IEEE 0271168a) and FLT_MAX/7.5 an infinity of the wrong sign
+  (7f7fffff/40effffd gives ff800000, IEEE 7e08888a)
+
+All are the inline FDiv expansion (isel.rs) and __lib_fdiv, which the IEEE
+division work in hand is changing; not reworked here.
+
+## selcc: NAN in a static initializer is 0
+
+libsel's <math.h> defines NAN for selcc as (0.0f / 0.0f).  At run time the
+quotient is computed (16 instructions of the FDiv expansion, for a
+constant) and is a NaN, but `static float s = NAN;` assembles as
+`.VAR s. = 0x00000000`: the initializer's constant evaluation gives 0 for
+0.0f/0.0f.  HUGE_VALF (1.0e38f * 1.0e38f) folds to 0x7F800000 as it should.
+The division specials above are the same quotient at run time.
+

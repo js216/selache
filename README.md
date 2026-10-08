@@ -67,6 +67,10 @@ and `-Map` adds the same table to the map file.
 - `<signal.h>`: `raise` resets a handler to `SIG_DFL` before it runs;
   nothing but `raise` and `abort` raises a signal, with no OS to deliver
   one, and the default action ends the program with status 128 + the signal
+- The part flushes subnormal floats: arithmetic, comparisons and `sqrtf`
+  take a subnormal operand as a zero of its sign, and a result IEEE 754
+  rounds to a subnormal is a zero of its sign (a product that rounds up to
+  the smallest normal stays); copies and `fabsf` keep the bits
 
 ### Won't implement
 
