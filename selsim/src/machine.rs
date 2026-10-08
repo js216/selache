@@ -3842,10 +3842,52 @@ impl<'p> Machine<'p> {
     }
 }
 
-/// An 8-bit-accurate reciprocal seed, as RECIPS gives.  The silicon's
-/// ROM table is not published; this rounds 1/x to eight fraction bits,
-/// which is what an 8-bit table indexed by the top seven fraction bits
-/// can at best return.
+/// The fraction RECIPS gives, eight bits, for each value of the top seven
+/// fraction bits of its operand: the silicon's table, read off the board
+/// (xtest/cases/core/cctest_seed_tables.c prints it).  The low fraction
+/// bits do not take part.
+const RECIPS_FRAC: [u8; 128] = [
+    0xFF, 0xFC, 0xF8, 0xF4, 0xF0, 0xEC, 0xE8, 0xE4, 0xE0, 0xDE, 0xDA, 0xD6, 0xD4, 0xD0, 0xCC, 0xCA,
+    0xC6, 0xC2, 0xC0, 0xBC, 0xBA, 0xB6, 0xB4, 0xB2, 0xAE, 0xAC, 0xA8, 0xA6, 0xA4, 0xA0, 0x9E, 0x9C,
+    0x98, 0x96, 0x94, 0x92, 0x8E, 0x8C, 0x8A, 0x88, 0x86, 0x82, 0x80, 0x7E, 0x7C, 0x7A, 0x78, 0x76,
+    0x74, 0x72, 0x70, 0x6E, 0x6C, 0x6A, 0x68, 0x66, 0x64, 0x62, 0x60, 0x5E, 0x5C, 0x5A, 0x58, 0x56,
+    0x54, 0x52, 0x50, 0x50, 0x4E, 0x4C, 0x4A, 0x48, 0x46, 0x46, 0x44, 0x42, 0x40, 0x3E, 0x3E, 0x3C,
+    0x3A, 0x38, 0x38, 0x36, 0x34, 0x32, 0x32, 0x30, 0x2E, 0x2E, 0x2C, 0x2A, 0x28, 0x28, 0x26, 0x24,
+    0x24, 0x22, 0x20, 0x20, 0x1E, 0x1E, 0x1C, 0x1A, 0x1A, 0x18, 0x18, 0x16, 0x14, 0x14, 0x12, 0x12,
+    0x10, 0x0E, 0x0E, 0x0C, 0x0C, 0x0A, 0x0A, 0x08, 0x08, 0x06, 0x06, 0x04, 0x04, 0x02, 0x02, 0x00,
+];
+
+/// The fraction RSQRTS gives for each value of the top six fraction bits,
+/// for an operand with an even unbiased exponent and with an odd one; read
+/// off the board as RECIPS_FRAC is.
+const RSQRTS_FRAC_EVEN: [u8; 64] = [
+    0xFF, 0xFC, 0xF8, 0xF4, 0xF0, 0xEC, 0xE8, 0xE6, 0xE2, 0xDE, 0xDC, 0xD8, 0xD4, 0xD2, 0xCE, 0xCC,
+    0xC8, 0xC6, 0xC4, 0xC0, 0xBE, 0xBC, 0xB8, 0xB6, 0xB4, 0xB2, 0xAE, 0xAC, 0xAA, 0xA8, 0xA6, 0xA4,
+    0xA2, 0x9E, 0x9C, 0x9A, 0x98, 0x96, 0x94, 0x92, 0x90, 0x8E, 0x8C, 0x8A, 0x8A, 0x88, 0x86, 0x84,
+    0x82, 0x80, 0x7E, 0x7C, 0x7C, 0x7A, 0x78, 0x76, 0x74, 0x74, 0x72, 0x70, 0x6E, 0x6E, 0x6C, 0x6A,
+];
+const RSQRTS_FRAC_ODD: [u8; 64] = [
+    0x6A, 0x66, 0x64, 0x60, 0x5E, 0x5C, 0x5A, 0x56, 0x54, 0x52, 0x50, 0x4E, 0x4C, 0x4A, 0x46, 0x44,
+    0x42, 0x40, 0x3E, 0x3C, 0x3C, 0x3A, 0x38, 0x36, 0x34, 0x32, 0x30, 0x2E, 0x2C, 0x2C, 0x2A, 0x28,
+    0x26, 0x26, 0x24, 0x22, 0x20, 0x20, 0x1E, 0x1C, 0x1C, 0x1A, 0x18, 0x16, 0x16, 0x14, 0x14, 0x12,
+    0x10, 0x10, 0x0E, 0x0E, 0x0C, 0x0A, 0x0A, 0x08, 0x08, 0x06, 0x06, 0x04, 0x04, 0x02, 0x02, 0x00,
+];
+
+/// The unbiased exponent and the top `bits` fraction bits of a finite
+/// non-zero x.
+fn exp_and_top(x: f64, bits: u32) -> (i32, usize) {
+    let b = x.abs().to_bits();
+    (((b >> 52) & 0x7FF) as i32 - 1023, ((b >> (52 - bits)) & ((1 << bits) - 1)) as usize)
+}
+
+/// (1 + frac/256) * 2^e, a zero of x's sign where that is below the
+/// smallest normal float, as the part flushes it.
+fn seed_value(frac: u8, e: i32, negative: bool) -> f64 {
+    let v = if e < -126 { 0.0 } else { (1.0 + f64::from(frac) / 256.0) * 2f64.powi(e) };
+    if negative { -v } else { v }
+}
+
+/// RECIPS: the seed of 1/x from the part's table.
 fn seed_recip(x: f64) -> f64 {
     if x == 0.0 {
         return if x.is_sign_negative() { f64::NEG_INFINITY } else { f64::INFINITY };
@@ -3853,33 +3895,59 @@ fn seed_recip(x: f64) -> f64 {
     if x.is_infinite() {
         return 0.0f64.copysign(x);
     }
-    let e = x.abs().log2().floor() as i32;
-    let m = x.abs() / 2f64.powi(e);
-    let idx = ((m - 1.0) * 128.0).floor();
-    let mid = 1.0 + (idx + 0.5) / 128.0;
-    let s = (2.0 / mid * 128.0).round() / 128.0 / 2.0;
-    let v = s * 2f64.powi(-e);
-    if e > 125 {
-        0.0f64.copysign(x)
-    } else {
-        v.copysign(x)
-    }
+    let (e, top) = exp_and_top(x, 7);
+    seed_value(RECIPS_FRAC[top], -1 - e, x < 0.0)
 }
 
+/// RSQRTS: the seed of 1/sqrt(x) from the part's table.  A zero gives an
+/// infinity of its sign and +infinity +0, as on the board.
 fn seed_rsqrt(x: f64) -> f64 {
-    if x <= 0.0 {
-        return if x == 0.0 { f64::INFINITY } else { f64::NAN };
+    if x == 0.0 {
+        return if x.is_sign_negative() { f64::NEG_INFINITY } else { f64::INFINITY };
     }
-    let v = 1.0 / x.sqrt();
-    let e = v.log2().floor() as i32;
-    let m = v / 2f64.powi(e);
-    (m * 256.0).round() / 256.0 * 2f64.powi(e)
+    if x < 0.0 {
+        return f64::NAN;
+    }
+    if x.is_infinite() {
+        return 0.0;
+    }
+    let (e, top) = exp_and_top(x, 6);
+    let frac = if e % 2 == 0 { RSQRTS_FRAC_EVEN[top] } else { RSQRTS_FRAC_ODD[top] };
+    seed_value(frac, -1 - e.div_euclid(2), false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::load::Decoded;
+
+    /// RECIPS and RSQRTS give what the board's do (cctest_seed_tables
+    /// prints both tables and these): the seed comes from a table of the
+    /// operand's top fraction bits, not 1/x rounded to eight bits.
+    #[test]
+    fn seeds_are_the_parts_tables() {
+        let r = |f: fn(f64) -> f64, x: u32| (f(f64::from(f32::from_bits(x))) as f32).to_bits();
+        for (x, recip, rsqrt) in [
+            (0x3F80_0000, 0x3F7F_8000, 0x3F7F_8000),
+            (0x0080_0000, 0x7E7F_8000, 0x5EFF_8000),
+            (0x7E80_0000, 0x0000_0000, 0x1FFF_8000),
+            (0x3E12_3456, 0x40E0_0000, 0x4029_0000),
+            (0x5E65_4321, 0x208F_0000, 0x3007_0000),
+            (0x2000_0000, 0x5EFF_8000, 0x4F35_0000),
+            (0x1F80_0000, 0x5F7F_8000, 0x4F7F_8000),
+            (0xBF80_0000, 0xBF7F_8000, 0x7FC0_0000),
+            (0x8000_0000, 0xFF80_0000, 0xFF80_0000),
+            (0x7F80_0000, 0x0000_0000, 0x0000_0000),
+        ] {
+            assert_eq!(r(seed_recip, x), recip, "RECIPS {x:08x}");
+            let got = r(seed_rsqrt, x);
+            if rsqrt == 0x7FC0_0000 {
+                assert!(f32::from_bits(got).is_nan(), "RSQRTS {x:08x}");
+            } else {
+                assert_eq!(got, rsqrt, "RSQRTS {x:08x}");
+            }
+        }
+    }
 
     /// A program of 48-bit instructions at consecutive addresses from
     /// 0x100, ending in IDLE.
