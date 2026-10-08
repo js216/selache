@@ -162,6 +162,10 @@ struct Parser<'a> {
     pending_aligned: u32,
     /// The pointer parse_pointer_type last made is `restrict` itself.
     pointer_restrict: bool,
+    /// After a function declarator and a comma, the specifiers of the
+    /// declaration for the next declarator: whether static, extern, the
+    /// type, whether weak, and the type again.
+    pending_declarator: Option<(bool, bool, Type, bool, Type)>,
     /// File-scope objects declared `aligned(N)`, with N.
     aligned_names: std::collections::HashMap<String, u32>,
     /// Effective `#pragma pack(N)` for the next struct/union declared
@@ -203,6 +207,7 @@ impl<'a> Parser<'a> {
             unsupported_attr: None,
             pending_packed_attr: false,
             pending_aligned: 0,
+            pending_declarator: None,
             pointer_restrict: false,
             aligned_names: std::collections::HashMap::new(),
             current_pack: 0,
@@ -1002,67 +1007,71 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            while matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__inline" | "__inline__" | "inline" | "__extension__"))
-            {
-                self.advance()?;
-                self.skip_attributes()?;
-            }
-            let mut is_static = self.current == Token::Static;
-            if is_static {
-                self.advance()?;
-                self.skip_attributes()?;
-            }
-            let mut is_extern = self.current == Token::Extern;
-            if is_extern {
-                self.advance()?;
-                // Skip optional linkage specifier: extern "asm", extern "C"
-                if let Token::StringLit(_) = &self.current {
+            // The declarator after the comma of `int f(void), g(int);`
+            // takes the specifiers the first one had.
+            let (is_static, is_extern, ty, is_weak, spec_ty) = if let Some(p) = self.pending_declarator.take() {
+                p
+            } else {
+                while matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__inline" | "__inline__" | "inline" | "__extension__"))
+                {
+                    self.advance()?;
+                    self.skip_attributes()?;
+                }
+                let mut is_static = self.current == Token::Static;
+                if is_static {
+                    self.advance()?;
+                    self.skip_attributes()?;
+                }
+                let mut is_extern = self.current == Token::Extern;
+                if is_extern {
+                    self.advance()?;
+                    // Skip optional linkage specifier: extern "asm", extern "C"
+                    if let Token::StringLit(_) = &self.current {
+                        self.advance()?;
+                    }
+                    self.skip_attributes()?;
+                }
+                // Parse optional const/volatile qualifiers before the type.
+                let is_const = self.current == Token::Const;
+                if is_const {
                     self.advance()?;
                 }
-                self.skip_attributes()?;
-            }
-            // Parse optional const/volatile qualifiers before the type.
-            let is_const = self.current == Token::Const;
-            if is_const {
-                self.advance()?;
-            }
-            let is_volatile = self.current == Token::Volatile;
-            if is_volatile {
-                self.advance()?;
-            }
-            let ty = self.parse_type()?;
-            // Specifiers come in any order (C99 6.7p1): `struct a {...}
-            // static g;` is static.
-            while matches!(self.current, Token::Static | Token::Extern) {
-                is_static |= self.current == Token::Static;
-                is_extern |= self.current == Token::Extern;
-                self.advance()?;
-            }
-            record_tag(&ty, &mut struct_defs, &mut struct_packs);
-            let is_weak = self.pending_weak_attr;
-            self.pending_weak_attr = false;
-            // A declaration's qualifiers belong to the type the
-            // specifiers name, before any declarator adds pointers or
-            // array bounds to it.  Applying them afterwards made
-            // `volatile int *p` a *volatile pointer to plain int*
-            // rather than a plain pointer to volatile int, so every
-            // access through it -- which is how a memory-mapped
-            // register is normally reached -- lost its volatility and
-            // could be folded or dropped.  Arrays were already right,
-            // because their bounds are applied after this point.
-            let ty = if is_volatile && !ty.is_volatile() {
-                Type::Volatile(Box::new(ty))
-            } else {
-                ty
+                let is_volatile = self.current == Token::Volatile;
+                if is_volatile {
+                    self.advance()?;
+                }
+                let ty = self.parse_type()?;
+                // Specifiers come in any order (C99 6.7p1): `struct a {...}
+                // static g;` is static.
+                while matches!(self.current, Token::Static | Token::Extern) {
+                    is_static |= self.current == Token::Static;
+                    is_extern |= self.current == Token::Extern;
+                    self.advance()?;
+                }
+                record_tag(&ty, &mut struct_defs, &mut struct_packs);
+                let is_weak = self.pending_weak_attr;
+                self.pending_weak_attr = false;
+                // A declaration's qualifiers belong to the type the
+                // specifiers name, before any declarator adds pointers or
+                // array bounds to it.  Applying them afterwards made
+                // `volatile int *p` a *volatile pointer to plain int*
+                // rather than a plain pointer to volatile int, so every
+                // access through it -- which is how a memory-mapped
+                // register is normally reached -- lost its volatility and
+                // could be folded or dropped.  Arrays were already right,
+                // because their bounds are applied after this point.
+                let ty = if is_volatile && !ty.is_volatile() {
+                    Type::Volatile(Box::new(ty))
+                } else {
+                    ty
+                };
+                let ty = if is_const && !ty.is_const() {
+                    Type::Const(Box::new(ty))
+                } else {
+                    ty
+                };
+                (is_static, is_extern, ty.clone(), is_weak, ty)
             };
-            let ty = if is_const && !ty.is_const() {
-                Type::Const(Box::new(ty))
-            } else {
-                ty
-            };
-            // Each further declarator of the list builds on the specifiers
-            // alone: `struct node *cur, gl;` makes gl a struct, not a pointer.
-            let spec_ty = ty.clone();
             // Handle pointer types at top level.
             let ty = self.parse_pointer_type(ty);
 
@@ -1138,7 +1147,8 @@ impl<'a> Parser<'a> {
                             self.parse_param_list()?
                         }
                     };
-                if self.current == Token::Semicolon {
+                let comma = self.current == Token::Comma;
+                if self.current == Token::Semicolon || comma {
                     // Forward declaration -- treat as extern.
                     // Track variadic-ness so the call lowering can
                     // see whether the callee is variadic; without this,
@@ -1173,6 +1183,9 @@ impl<'a> Parser<'a> {
                         is_static,
                         is_extern: true,
                     });
+                    if comma {
+                        self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), is_weak, spec_ty));
+                    }
                 } else {
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
@@ -4400,6 +4413,27 @@ mod tests {
         assert!(matches!(pick.return_type, Type::FunctionPtr { .. }), "{:?}", pick.return_type);
         let row = unit.functions.iter().find(|f| f.name == "row").expect("row defined");
         assert!(matches!(&row.return_type, Type::Pointer(t) if matches!(**t, Type::Array(_, Some(3)))), "{:?}", row.return_type);
+    }
+
+    /// C99 6.7: one declaration may declare several functions, and
+    /// objects after them, each declarator taking the specifiers: `float
+    /// Sign(float), Random(void);` was a syntax error at the comma.
+    #[test]
+    fn a_declaration_declares_several_functions() {
+        let unit = parse(
+            "float Sign(float), Random(void);\n\
+             static int f(void), *g(int), h;\n\
+             int use(void) { return f() + *g(1) + h + (int)Sign(Random()); }\n",
+        )
+        .unwrap();
+        for name in ["Sign", "Random", "f", "g", "h"] {
+            assert!(unit.globals.iter().any(|d| d.name == name), "{name} not declared: {:?}", unit.globals);
+        }
+        let g = unit.globals.iter().find(|d| d.name == "g").unwrap();
+        assert!(matches!(&g.ty, Type::Pointer(t) if matches!(**t, Type::Int)), "{:?}", g.ty);
+        assert!(g.is_static);
+        let h = unit.globals.iter().find(|d| d.name == "h").unwrap();
+        assert!(matches!(h.ty, Type::Int) && h.is_static, "{h:?}");
     }
 
     #[test]
