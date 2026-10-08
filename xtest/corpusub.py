@@ -29,7 +29,7 @@ def check(path):
         d = local.dir = pathlib.Path(tempfile.mkdtemp())
         (d / "m.c").write_text(WRAP)
     cc = subprocess.run(
-        ["gcc", "-m32", "-funsigned-char", "-std=c99", "-O0",
+        ["gcc", "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-O0",
          "-fsanitize=undefined", "-fno-sanitize-recover=all", "-w",
          "-o", str(d / "a"), str(path), str(d / "m.c"), "-lm"],
         capture_output=True, text=True)

@@ -141,7 +141,7 @@ def host_expect(text):
         for cc in (["gcc", "-O0"], ["gcc", "-O2"], ["clang", "-O0"]):
             exe = d / "a.out"
             r = subprocess.run(
-                cc + ["-m32", "-funsigned-char", "-std=c99", "-w", "-o", str(exe),
+                cc + ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-o", str(exe),
                       str(d / "c.c"), str(d / "m.c")],
                 capture_output=True)
             if r.returncode != 0:

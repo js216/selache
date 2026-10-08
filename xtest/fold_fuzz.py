@@ -145,7 +145,7 @@ def host_value(path):
     vals = []
     for cc in (["gcc", "-O0"], ["gcc", "-O2"], ["clang", "-O0"]):
         exe = os.path.join(W, "f.host")
-        r = subprocess.run(cc + ["-m32", "-funsigned-char", "-std=c99", "-w",
+        r = subprocess.run(cc + ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w",
                                  "-o", exe, path, src], capture_output=True)
         if r.returncode != 0:
             return None

@@ -201,7 +201,7 @@ def host_layout(decl, init):
         '  for (size_t i = 0; i < sizeof g; i++) printf("%d ", p[i]);\n'
         '  printf("\\n"); return 0; }\n')
     exe = os.path.join(W, "h.exe")
-    r = subprocess.run(["gcc", "-m32", "-std=c99", "-w", "-o", exe, src],
+    r = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-w", "-o", exe, src],
                        capture_output=True)
     if r.returncode != 0:
         return None
@@ -243,7 +243,7 @@ def leaf_ranges(W, decl, members):
     open(src, "w").write(decl + "\nstruct S g;\n#include <stdio.h>\n"
                          "int main(void){\n" + body + "   return 0; }\n")
     exe = os.path.join(W, "o.exe")
-    r = subprocess.run(["gcc", "-m32", "-std=c99", "-w", "-o", exe, src],
+    r = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-w", "-o", exe, src],
                        capture_output=True)
     if r.returncode != 0:
         return None

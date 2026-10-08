@@ -180,7 +180,7 @@ def host_expect(text):
         vals = []
         for cc in (["gcc", "-O0"], ["clang", "-O0"]):
             r = subprocess.run(
-                cc + ["-m32", "-funsigned-char", "-std=c99", "-w",
+                cc + ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w",
                       "-o", str(d / "a.out"), str(d / "c.c"), str(d / "m.c")],
                 capture_output=True)
             if r.returncode != 0:

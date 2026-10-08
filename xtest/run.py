@@ -68,7 +68,7 @@ LIBSEL_INC = ROOT / "libsel" / "include"
 LDF = ROOT / "libsel" / "link.ldf"
 ARCHIVE = HERE / "build" / "sel" / "libxtest_sel.dlb"
 SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", "-I.", f"-I{LIBSEL_INC}"]
-HOST_FLAGS = ["-m32", "-funsigned-char", "-std=c99", "-w", "-O0"]
+HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-O0"]
 READY_MAX = 10
 # The largest csmith case seen peaked at 700 MiB in selcc.
 BUILD_MEM_KB = 1 << 20

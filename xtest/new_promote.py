@@ -102,7 +102,7 @@ def host_expect(text):
             "int main(void){printf(\"%d\\n\", test_main());return 0;}\n")
         for cc in (["gcc", "-O0"], ["gcc", "-O2"], ["clang", "-O0"]):
             r = subprocess.run(
-                cc + ["-m32", "-funsigned-char", "-std=c99", "-w",
+                cc + ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w",
                       "-o", str(d / "a.out"), str(d / "c.c"), str(d / "m.c")],
                 capture_output=True)
             if r.returncode != 0:

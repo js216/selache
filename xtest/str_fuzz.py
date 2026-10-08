@@ -97,7 +97,7 @@ def host(decl, sym):
         f'  for (int i = 0; i < (int)sizeof {sym}; i++) printf("%d ", p[i]);\n'
         '  printf("\\n"); return 0; }\n')
     exe = os.path.join(W, "h.exe")
-    r = subprocess.run(["gcc", "-m32", "-std=c99", "-Werror", "-o", exe, src],
+    r = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-Werror", "-o", exe, src],
                        capture_output=True)
     if r.returncode != 0:
         return None

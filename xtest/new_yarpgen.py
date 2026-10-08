@@ -47,7 +47,7 @@ TERNARY_MACROS = """#define max(a,b) (((a) > (b)) ? (a) : (b))
 #define min(a,b) (((a) < (b)) ? (a) : (b))
 """
 
-HOST_CFLAGS = ["-m32", "-funsigned-char", "-std=c99", "-w", "-O0"]
+HOST_CFLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-O0"]
 UBSAN_CFLAGS = ["-fsanitize=undefined,integer-divide-by-zero",
                 "-fno-sanitize-recover=all"]
 

@@ -207,7 +207,7 @@ def main():
         for _ in range(count):
             text = make(rnd)
             src.write_text(text)
-            h = subprocess.run(["gcc", "-m32"] + host_cc
+            h = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse"] + host_cc
                                + ["-funsigned-char", "-std=c99", "-w",
                                   "-o", str(d / "a.out"), str(src), str(wrap)],
                                capture_output=True)

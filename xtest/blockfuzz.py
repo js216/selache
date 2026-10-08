@@ -208,7 +208,7 @@ def emit(count, rnd):
             src.write_text(text)
             vals = []
             for cc in (["gcc", "-O0"], ["clang", "-O0"]):
-                h = subprocess.run(cc + ["-m32", "-funsigned-char", "-std=c99", "-w",
+                h = subprocess.run(cc + ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w",
                                          "-o", str(d / "a.out"), str(src), str(wrap)],
                                    capture_output=True)
                 if h.returncode != 0:
@@ -250,7 +250,7 @@ def main():
         for _ in range(count):
             text = gen(rnd)
             src.write_text(text)
-            h = subprocess.run(["gcc", "-m32", "-funsigned-char", "-std=c99", "-w",
+            h = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w",
                                 "-o", str(d / "a.out"), str(src), str(wrap)],
                                capture_output=True)
             if h.returncode != 0:

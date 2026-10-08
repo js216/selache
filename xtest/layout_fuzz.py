@@ -80,7 +80,7 @@ def value_of(src_prefix, expr, path):
     open(main, "w").write('#include <stdio.h>\nextern int f(void);\n'
                           'int main(void){ printf("%d\\n", f()); return 0; }\n')
     exe = os.path.join(W, "a.out")
-    r = subprocess.run(["gcc", "-m32", "-w", "-std=c99", "-o", exe, path, main],
+    r = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-w", "-std=c99", "-o", exe, path, main],
                        capture_output=True)
     if r.returncode != 0:
         return None

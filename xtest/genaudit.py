@@ -51,7 +51,7 @@ def audit(gen, count, seed):
         (d / "m.c").write_text(WRAP)
         for c in cases:
             cc = subprocess.run(
-                ["gcc", "-m32", "-funsigned-char", "-std=c99", "-O0",
+                ["gcc", "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-O0",
                  "-Wall", "-Wextra", "-Wno-unused", "-Wno-sign-compare",
                  "-fsanitize=undefined,float-cast-overflow", "-fno-sanitize-recover=all",
                  "-o", str(d / "a"), str(c), str(d / "m.c"), "-lm"],
