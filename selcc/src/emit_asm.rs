@@ -1266,7 +1266,9 @@ const BLOCK1_DATA_MARGIN: usize = 8 * 1024;
 const BLOCK2_BYTE_BUDGET: usize = 96 * 1024;
 
 /// The sections a function body may be put in by `#pragma section`.
-const CODE_SECTIONS: [&str; 4] = ["seg_l1_block0_swco", "seg_l1_block1_swco", "seg_swco", "seg_l2_swco"];
+/// Block 3 holds code only where a program asks for it, after all its data.
+const CODE_SECTIONS: [&str; 5] =
+    ["seg_l1_block0_swco", "seg_l1_block1_swco", "seg_swco", "seg_l1_block3_swco", "seg_l2_swco"];
 
 /// A body the placer may move to a further-out section when a block's
 /// budget is spent.  A symbol that lands in L2 keeps a thunk in block0, so

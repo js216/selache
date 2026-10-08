@@ -18242,6 +18242,20 @@ mod tests {
         assert!(crate::compile_to_asm(main_out, "main.c", &Default::default()).is_err());
     }
 
+    /// Block 3 takes code a program places there, called directly: it is
+    /// in L1, within CJUMP's reach.
+    #[test]
+    fn pragma_section_places_a_function_in_block3() {
+        let src = "#pragma section(\"seg_l1_block3_swco\")\nint tail(int a) { return a + 1; }\nint hot(int a) { return tail(a) * 2; }\n";
+        let asm = crate::compile_to_asm(src, "place.c", &Default::default()).unwrap();
+        let b3 = asm.find(".SECTION/SW seg_l1_block3_swco;").expect("a block3 code section");
+        let rest = &asm[b3 + 1..];
+        let b3_text = &rest[..rest.find(".SECTION").unwrap_or(rest.len())];
+        assert!(b3_text.contains("tail.:"), "{asm}");
+        assert!(!b3_text.contains("hot.:"), "hot followed tail into block3: {asm}");
+        assert!(asm.contains("CJUMP tail."), "{asm}");
+    }
+
     /// C99 6.2.1: a file-scope identifier's scope begins at its declarator,
     /// so a function above the declaration cannot name it; one below can,
     /// and so can one below an `extern` declaration of it.
