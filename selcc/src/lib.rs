@@ -10,6 +10,7 @@ pub mod ast;
 pub mod cli;
 pub mod emit_asm;
 pub mod error;
+pub mod frame_layout;
 pub mod gra;
 pub mod hotness;
 pub mod inline;
