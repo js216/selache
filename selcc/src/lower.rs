@@ -60,6 +60,16 @@ struct LowerCtx {
     counter_bounds: Vec<(String, String, u64)>,
     /// Every name whose address the function takes anywhere.
     func_address_taken: HashSet<String>,
+    /// Pointer locals that only ever hold the address of a named object
+    /// big enough for what they point at (`safe_pointer_locals`).
+    safe_ptr_locals: HashSet<String>,
+    /// The `for` counters among `counter_bounds`: these start at 0 or
+    /// more, so their bound is a range from 0.
+    for_counters: Vec<(String, String, u64)>,
+    /// Pointers dereferenced on every path to here (`lower_stmt`), by
+    /// `deref_fact_key`: the loop depth each was seen at, and whether
+    /// memory writes can change it.
+    deref_facts: HashMap<String, (usize, bool)>,
     /// Local pointer aliases to a known element in one of those arrays.
     const_fn_ptr_aliases: HashMap<String, (String, usize)>,
     /// Local pointer variables initialized to a constant scalar compound literal.
@@ -239,6 +249,7 @@ struct ScopeSnapshot {
     /// Enum constants snapshot — inner `enum { E = 9 }` must not leak
     /// out to the enclosing scope.
     enum_constants: HashMap<String, i64>,
+    deref_facts: HashMap<String, (usize, bool)>,
 }
 
 /// A static local variable collected during lowering.
@@ -268,6 +279,9 @@ impl LowerCtx {
             const_fn_ptr_arrays: HashMap::new(),
             counter_bounds: Vec::new(),
             func_address_taken: HashSet::new(),
+            safe_ptr_locals: HashSet::new(),
+            for_counters: Vec::new(),
+            deref_facts: HashMap::new(),
             const_fn_ptr_aliases: HashMap::new(),
             const_scalar_ptr_values: HashMap::new(),
             const_array_literal_ptrs: HashMap::new(),
@@ -432,6 +446,7 @@ impl LowerCtx {
             vla_typedef_dims: self.vla_typedef_dims.clone(),
             typedefs_len: self.typedefs.len(),
             enum_constants: self.enum_constants.clone(),
+            deref_facts: self.deref_facts.clone(),
         }
     }
 
@@ -458,6 +473,7 @@ impl LowerCtx {
         self.vla_typedef_dims = snap.vla_typedef_dims;
         self.typedefs.truncate(snap.typedefs_len);
         self.enum_constants = snap.enum_constants;
+        self.deref_facts = snap.deref_facts;
     }
 
     fn emit(&mut self, op: IrOp) {
@@ -2255,6 +2271,7 @@ pub fn lower_function_with_known(
     let mut body_labels = HashSet::new();
     collect_labels_and_gotos(&func.body, &mut body_labels, &mut ctx.func_goto_counts);
     add_address_taken_roots_in_stmts(&func.body, &mut ctx.func_address_taken);
+    ctx.safe_ptr_locals = safe_pointer_locals(&ctx, func);
 
     for stmt in &func.body {
         lower_stmt(&mut ctx, stmt)?;
@@ -2872,7 +2889,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
     result
 }
 
-fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
+fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
     match ctx.escape_at.get(&(stmt as *const Stmt)) {
         Some(set) => {
             let set = set.clone();
@@ -8692,7 +8709,7 @@ fn lower_log_and(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
 
     // Branchless: result = (lhs != 0) & (rhs != 0), when the right operand is
     // safe to evaluate unconditionally.
-    if is_speculatable(ctx, rhs) {
+    if speculatable_after(ctx, lhs, rhs) {
         let l = lower_expr(ctx, lhs)?;
         let lb = if expr_is_boolean(lhs) {
             l
@@ -8755,7 +8772,7 @@ fn lower_log_or(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
 
     // Branchless: result = (lhs != 0) | (rhs != 0), when the right operand is
     // safe to evaluate unconditionally.
-    if is_speculatable(ctx, rhs) {
+    if speculatable_after(ctx, lhs, rhs) {
         let l = lower_expr(ctx, lhs)?;
         let lb = if expr_is_boolean(lhs) {
             l
@@ -9556,7 +9573,9 @@ fn loads_only_named_objects(ctx: &LowerCtx, expr: &Expr) -> bool {
         | Expr::StringLit(_)
         | Expr::WideStringLit(_)
         | Expr::Sizeof(_) => true,
-        Expr::Member(..) | Expr::Index(..) => names_fixed_place(ctx, expr),
+        Expr::Member(..) | Expr::Index(..) | Expr::Deref(_) | Expr::Arrow(..) => {
+            names_fixed_place(ctx, expr)
+        }
         Expr::AddrOf(place) => address_loads_only_named_objects(ctx, place),
         Expr::Unary { operand, .. }
         | Expr::Cast(_, operand)
@@ -9578,21 +9597,561 @@ fn loads_only_named_objects(ctx: &LowerCtx, expr: &Expr) -> bool {
     }
 }
 
-/// True if the lvalue `place` is a named object or a fixed part of one.
+/// True if the lvalue `place` is a named object or a part of one that
+/// is certainly inside it: a member, an element at a constant index or
+/// at a `for` counter's in-bounds range, or what a pointer local that
+/// only holds such addresses points at.
 fn names_fixed_place(ctx: &LowerCtx, place: &Expr) -> bool {
+    let safe_ptr = |e: &Expr| {
+        let Expr::Ident(p) = e else { return false };
+        (ctx.safe_ptr_locals.contains(p) && ctx.locals.contains_key(p))
+            || deref_fact_key(ctx, p).is_some_and(|(key, _)| {
+                ctx.deref_facts.get(&key).is_some_and(|&(depth, _)| depth == ctx.loop_stack.len())
+            })
+    };
     match place {
         Expr::Ident(_) => true,
         Expr::Member(base, _) => names_fixed_place(ctx, base),
+        Expr::Deref(ptr) | Expr::Arrow(ptr, _) => match ptr.as_ref() {
+            Expr::AddrOf(target) => names_fixed_place(ctx, target),
+            _ => safe_ptr(ptr),
+        },
+        Expr::Index(base, index) if safe_ptr(base) => const_local_i64_expr(ctx, index) == Some(0),
         Expr::Index(base, index) => {
             let len = match expr_type(base, ctx).map(|t| resolve_type(&t, ctx)) {
-                Some(Type::Array(_, Some(n))) => n as i64,
+                Some(Type::Array(_, Some(n))) => n as u64,
                 _ => return false,
             };
-            names_fixed_place(ctx, base)
-                && const_local_i64_expr(ctx, index).is_some_and(|i| (0..len).contains(&i))
+            let in_bounds = match const_local_i64_expr(ctx, index) {
+                Some(i) => i >= 0 && (i as u64) < len,
+                None => in_bounds_counter(ctx, index, len),
+            };
+            names_fixed_place(ctx, base) && in_bounds
         }
         _ => false,
     }
+}
+
+/// The key a dereference fact about pointer `name` is kept under, and
+/// whether something other than an assignment to `name` can change it:
+/// a global, a static or a local whose address is taken.  None for a
+/// volatile pointer, which no earlier read vouches for.
+fn deref_fact_key(ctx: &LowerCtx, name: &str) -> Option<(String, bool)> {
+    if let Some(storage) = ctx.locals.get(name) {
+        if local_is_volatile(ctx, name) {
+            return None;
+        }
+        let indirect = matches!(storage, LocalStorage::Static(_)) || ctx.func_address_taken.contains(name);
+        return Some((storage_key(storage), indirect));
+    }
+    let ty = ctx.globals.get(name)?;
+    if ctx.declared_functions.contains(name) || object_is_volatile(ty, ctx) {
+        return None;
+    }
+    Some((format!("G{name}"), true))
+}
+
+/// The pointer names `expr` dereferences whenever it is evaluated: not
+/// under the right of `&&` or `||`, an arm of `?:`, `sizeof` or `&`.
+fn unconditional_derefs<'e>(expr: &'e Expr, out: &mut Vec<&'e str>) {
+    match expr {
+        Expr::Deref(p) | Expr::Arrow(p, _) => {
+            if let Expr::Ident(n) = p.as_ref() {
+                out.push(n);
+            }
+            unconditional_derefs(p, out);
+        }
+        Expr::AddrOf(place) => address_derefs(place, out),
+        Expr::Binary {
+            op: BinaryOp::LogAnd | BinaryOp::LogOr,
+            lhs,
+            ..
+        } => unconditional_derefs(lhs, out),
+        Expr::Ternary { cond, .. } => unconditional_derefs(cond, out),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Comma(lhs, rhs)
+        | Expr::Index(lhs, rhs)
+        | Expr::Assign { target: lhs, value: rhs }
+        | Expr::CompoundAssign { target: lhs, value: rhs, .. }
+        | Expr::ArrayDesignator { index: lhs, value: rhs } => {
+            unconditional_derefs(lhs, out);
+            unconditional_derefs(rhs, out);
+        }
+        Expr::Unary { operand: e, .. }
+        | Expr::Cast(_, e)
+        | Expr::Member(e, _)
+        | Expr::RealPart(e)
+        | Expr::ImagPart(e)
+        | Expr::PreInc(e)
+        | Expr::PreDec(e)
+        | Expr::PostInc(e)
+        | Expr::PostDec(e)
+        | Expr::DesignatedInit { value: e, .. } => unconditional_derefs(e, out),
+        Expr::Call { args, .. } | Expr::InitList(args) => {
+            args.iter().for_each(|a| unconditional_derefs(a, out));
+        }
+        Expr::CallIndirect { func_expr, args } => {
+            unconditional_derefs(func_expr, out);
+            args.iter().for_each(|a| unconditional_derefs(a, out));
+        }
+        Expr::Sizeof(_)
+        | Expr::Ident(_)
+        | Expr::IntLit(..)
+        | Expr::CharLit(_)
+        | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+        | Expr::ImagLit(_)
+        | Expr::StringLit(_)
+        | Expr::WideStringLit(_) => {}
+    }
+}
+
+/// The dereferences taking the address of `place` makes: `&p->f` reads
+/// nothing through p, `&(*q)->f` reads through q.
+fn address_derefs<'e>(place: &'e Expr, out: &mut Vec<&'e str>) {
+    match place {
+        Expr::Deref(p) | Expr::Arrow(p, _) => unconditional_derefs(p, out),
+        Expr::Member(base, _) => address_derefs(base, out),
+        Expr::Index(base, index) => {
+            unconditional_derefs(base, out);
+            unconditional_derefs(index, out);
+        }
+        Expr::Ident(_) => {}
+        _ => unconditional_derefs(place, out),
+    }
+}
+
+/// True if `expr` can write memory other than the named objects it
+/// assigns: a call, or a store through a pointer.
+fn writes_memory(ctx: &LowerCtx, expr: &Expr) -> bool {
+    fn named(ctx: &LowerCtx, t: &Expr) -> bool {
+        match t {
+            Expr::Ident(_) => true,
+            Expr::Member(base, _) => named(ctx, base),
+            Expr::Index(base, _) => {
+                matches!(expr_type(base, ctx).map(|t| resolve_type(&t, ctx)), Some(Type::Array(..)))
+                    && named(ctx, base)
+            }
+            _ => false,
+        }
+    }
+    let direct = |t: &Expr| named(ctx, t);
+    match expr {
+        Expr::Call { .. } | Expr::CallIndirect { .. } => true,
+        Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
+            !direct(target) || writes_memory(ctx, target) || writes_memory(ctx, value)
+        }
+        Expr::PreInc(e) | Expr::PreDec(e) | Expr::PostInc(e) | Expr::PostDec(e) => {
+            !direct(e) || writes_memory(ctx, e)
+        }
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Comma(lhs, rhs)
+        | Expr::Index(lhs, rhs)
+        | Expr::ArrayDesignator { index: lhs, value: rhs } => {
+            writes_memory(ctx, lhs) || writes_memory(ctx, rhs)
+        }
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            writes_memory(ctx, cond) || writes_memory(ctx, then_expr) || writes_memory(ctx, else_expr)
+        }
+        Expr::Unary { operand: e, .. }
+        | Expr::Cast(_, e)
+        | Expr::Member(e, _)
+        | Expr::Arrow(e, _)
+        | Expr::Deref(e)
+        | Expr::AddrOf(e)
+        | Expr::RealPart(e)
+        | Expr::ImagPart(e)
+        | Expr::DesignatedInit { value: e, .. } => writes_memory(ctx, e),
+        Expr::InitList(items) => items.iter().any(|e| writes_memory(ctx, e)),
+        _ => false,
+    }
+}
+
+/// Record that the pointers `expr` always dereferences are valid from
+/// here on, at loop depth `depth`.
+fn note_derefs(ctx: &mut LowerCtx, expr: &Expr, depth: usize) {
+    let mut names = Vec::new();
+    unconditional_derefs(expr, &mut names);
+    for n in names {
+        if let Some((key, indirect)) = deref_fact_key(ctx, n) {
+            ctx.deref_facts.insert(key, (depth, indirect));
+        }
+    }
+}
+
+/// Drop what `exprs` may make stale: the facts about every pointer they
+/// assign, and every fact about memory if they may write it.
+fn forget_derefs(ctx: &mut LowerCtx, exprs: &[&Expr]) {
+    let mut assigned = HashSet::new();
+    for e in exprs {
+        collect_assigned_expr(e, &mut assigned);
+    }
+    for n in &assigned {
+        if let Some((key, _)) = deref_fact_key(ctx, n) {
+            ctx.deref_facts.remove(&key);
+        }
+    }
+    if exprs.iter().any(|e| writes_memory(ctx, e)) {
+        ctx.deref_facts.retain(|_, (_, indirect)| !*indirect);
+    }
+}
+
+/// Every expression in `stmt`, nested statements included.
+fn stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
+    match stmt {
+        Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => out.push(e),
+        Stmt::VarDecl { init, vla_dim, .. } => {
+            out.extend(init);
+            out.extend(vla_dim.as_ref().map(|d| &d.total));
+        }
+        Stmt::Typedef { vla_dim, .. } => out.extend(vla_dim.as_ref().map(|d| &d.total)),
+        Stmt::If { cond, then_body, else_body } => {
+            out.push(cond);
+            then_body.iter().chain(else_body.iter().flatten()).for_each(|s| stmt_exprs(s, out));
+        }
+        Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+            out.push(cond);
+            body.iter().for_each(|s| stmt_exprs(s, out));
+        }
+        Stmt::For { init, cond, step, body } => {
+            if let Some(i) = init {
+                stmt_exprs(i, out);
+            }
+            out.extend(cond.iter().chain(step.iter()));
+            body.iter().for_each(|s| stmt_exprs(s, out));
+        }
+        Stmt::Switch { expr, body } => {
+            out.push(expr);
+            body.iter().for_each(|s| stmt_exprs(s, out));
+        }
+        Stmt::Block(b) | Stmt::DeclGroup(b) => b.iter().for_each(|s| stmt_exprs(s, out)),
+        Stmt::Label(_, inner) => stmt_exprs(inner, out),
+        _ => {}
+    }
+}
+
+/// Lower one statement, keeping `deref_facts`: the pointers a statement
+/// dereferences unconditionally are valid for the statements after it in
+/// the same straight-line run, until something writes them.  Any other
+/// statement is a join or a branch, and starts and ends with no facts;
+/// an `if` or `while` condition's dereferences hold in its body.
+fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
+    let straight = matches!(
+        stmt,
+        Stmt::Expr(_)
+            | Stmt::VarDecl { .. }
+            | Stmt::DeclGroup(_)
+            | Stmt::Block(_)
+            | Stmt::EnumDecl(_)
+            | Stmt::Typedef { .. }
+    );
+    if !straight {
+        ctx.deref_facts.clear();
+        let depth = ctx.loop_stack.len();
+        match stmt {
+            Stmt::If { cond, .. } => note_derefs(ctx, cond, depth),
+            Stmt::While { cond, .. } => note_derefs(ctx, cond, depth + 1),
+            _ => {}
+        }
+        if let Stmt::If { cond, .. } | Stmt::While { cond, .. } = stmt {
+            forget_derefs(ctx, &[cond]);
+        }
+    }
+    lower_stmt_inner(ctx, stmt)?;
+    if !straight {
+        ctx.deref_facts.clear();
+        return Ok(());
+    }
+    let depth = ctx.loop_stack.len();
+    match stmt {
+        Stmt::Expr(e) => note_derefs(ctx, e, depth),
+        Stmt::VarDecl { init: Some(e), .. } => note_derefs(ctx, e, depth),
+        _ => {}
+    }
+    let mut exprs = Vec::new();
+    stmt_exprs(stmt, &mut exprs);
+    forget_derefs(ctx, &exprs);
+    if let Stmt::VarDecl { name, .. } = stmt {
+        if let Some((key, _)) = deref_fact_key(ctx, name) {
+            ctx.deref_facts.remove(&key);
+        }
+    }
+    Ok(())
+}
+
+/// `is_speculatable` for `expr` evaluated only after `guard`, whose
+/// dereferences then vouch for the same pointers in `expr`.
+fn speculatable_after(ctx: &mut LowerCtx, guard: &Expr, expr: &Expr) -> bool {
+    let saved = ctx.deref_facts.clone();
+    if !expr_has_runtime_side_effect(guard) {
+        let depth = ctx.loop_stack.len();
+        note_derefs(ctx, guard, depth);
+    }
+    let ok = is_speculatable(ctx, expr);
+    ctx.deref_facts = saved;
+    ok
+}
+
+/// True if `index` is a `for` counter whose every value in the body
+/// being lowered is below `len`.  Its type must hold its largest value:
+/// a `signed char` counted to 200 wraps negative on the way.
+fn in_bounds_counter(ctx: &LowerCtx, index: &Expr, len: u64) -> bool {
+    let Expr::Ident(name) = index else {
+        return false;
+    };
+    let Some(ty) = ctx.local_types.get(name).map(|t| resolve_type(t, ctx)) else {
+        return false;
+    };
+    let bits = 8 * u64::from(crate::types::size_bytes_ctx(&ty, ctx));
+    let room = if ty.is_unsigned() { bits } else { bits - 1 };
+    let key = ctx.locals.get(name).map(storage_key);
+    ctx.for_counters
+        .iter()
+        .rev()
+        .find(|(n, k, _)| n == name && Some(k) == key.as_ref())
+        .is_some_and(|&(_, _, largest)| largest < len && room < 64 && largest < 1 << room)
+}
+
+/// Every write to a name a function body makes: its declarations with
+/// their types and initializers, and the values plain assignments store
+/// to it (`None` for a write whose value is not one expression: `p++`,
+/// `p += n`).
+#[derive(Default)]
+struct NameWrites<'a> {
+    decls: HashMap<&'a str, Vec<(&'a Type, Option<&'a Expr>)>>,
+    stores: HashMap<&'a str, Vec<Option<&'a Expr>>>,
+}
+
+impl<'a> NameWrites<'a> {
+    fn stmts(&mut self, stmts: &'a [Stmt]) {
+        for s in stmts {
+            self.stmt(s);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => self.expr(e),
+            Stmt::VarDecl { name, ty, init, vla_dim, .. } => {
+                self.decls.entry(name).or_default().push((ty, init.as_ref()));
+                if let Some(e) = init {
+                    self.expr(e);
+                }
+                if let Some(d) = vla_dim {
+                    self.expr(&d.total);
+                }
+            }
+            Stmt::If { cond, then_body, else_body } => {
+                self.expr(cond);
+                self.stmts(then_body);
+                if let Some(e) = else_body {
+                    self.stmts(e);
+                }
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                self.expr(cond);
+                self.stmts(body);
+            }
+            Stmt::For { init, cond, step, body } => {
+                if let Some(i) = init {
+                    self.stmt(i);
+                }
+                for e in cond.iter().chain(step.iter()) {
+                    self.expr(e);
+                }
+                self.stmts(body);
+            }
+            Stmt::Switch { expr, body } => {
+                self.expr(expr);
+                self.stmts(body);
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) => self.stmts(b),
+            Stmt::Label(_, inner) => self.stmt(inner),
+            Stmt::Typedef { vla_dim: Some(d), .. } => self.expr(&d.total),
+            _ => {}
+        }
+    }
+
+    fn expr(&mut self, expr: &'a Expr) {
+        let named = |e: &'a Expr| {
+            let mut e = e;
+            while let Expr::Cast(_, inner) = e {
+                e = inner;
+            }
+            match e {
+                Expr::Ident(n) => Some(n.as_str()),
+                _ => None,
+            }
+        };
+        match expr {
+            Expr::Assign { target, value } => {
+                if let Some(n) = named(target) {
+                    let plain = matches!(target.as_ref(), Expr::Ident(_));
+                    self.stores.entry(n).or_default().push(plain.then_some(value.as_ref()));
+                }
+                self.expr(target);
+                self.expr(value);
+            }
+            Expr::CompoundAssign { target, value, .. } => {
+                if let Some(n) = named(target) {
+                    self.stores.entry(n).or_default().push(None);
+                }
+                self.expr(target);
+                self.expr(value);
+            }
+            Expr::PreInc(e) | Expr::PreDec(e) | Expr::PostInc(e) | Expr::PostDec(e) => {
+                if let Some(n) = named(e) {
+                    self.stores.entry(n).or_default().push(None);
+                }
+                self.expr(e);
+            }
+            Expr::Unary { operand: e, .. }
+            | Expr::Deref(e)
+            | Expr::AddrOf(e)
+            | Expr::Cast(_, e)
+            | Expr::Member(e, _)
+            | Expr::Arrow(e, _)
+            | Expr::RealPart(e)
+            | Expr::ImagPart(e)
+            | Expr::DesignatedInit { value: e, .. } => self.expr(e),
+            Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) | Expr::Index(lhs, rhs) => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            Expr::ArrayDesignator { index, value } => {
+                self.expr(index);
+                self.expr(value);
+            }
+            Expr::Ternary { cond, then_expr, else_expr } => {
+                self.expr(cond);
+                self.expr(then_expr);
+                self.expr(else_expr);
+            }
+            Expr::Call { args, .. } => args.iter().for_each(|a| self.expr(a)),
+            Expr::CallIndirect { func_expr, args } => {
+                self.expr(func_expr);
+                args.iter().for_each(|a| self.expr(a));
+            }
+            Expr::InitList(items) => items.iter().for_each(|a| self.expr(a)),
+            Expr::Sizeof(_)
+            | Expr::Ident(_)
+            | Expr::IntLit(..)
+            | Expr::CharLit(_)
+            | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+            | Expr::ImagLit(_)
+            | Expr::StringLit(_)
+            | Expr::WideStringLit(_) => {}
+        }
+    }
+}
+
+/// The type of the object a constant address `&place` names, when every
+/// name in it denotes one object throughout the function.
+fn place_type(place: &Expr, object_type: &dyn Fn(&str) -> Option<Type>, ctx: &LowerCtx) -> Option<Type> {
+    match place {
+        Expr::Ident(n) => object_type(n),
+        Expr::Member(base, field) => {
+            let bt = place_type(base, object_type, ctx)?;
+            let fields = resolve_struct_fields(&bt, ctx)?;
+            if is_union_type(&resolve_type_chain(&bt, ctx)) {
+                union_field_type(fields, field, ctx)
+            } else {
+                struct_field_offset(fields, field, aggregate_pack(&bt, ctx), ctx).map(|(_, t)| t)
+            }
+        }
+        Expr::Index(base, index) => {
+            let bt = place_type(base, object_type, ctx)?;
+            match resolve_type_chain(&bt, ctx).unqualified() {
+                Type::Array(elem, Some(n)) => {
+                    let i = crate::eval_const_int_expr(index)?;
+                    (i >= 0 && (i as usize) < *n).then(|| (**elem).clone())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The pointer locals of `func` whose every value is the address of a
+/// named object, or of a part of one, at least as big as what the pointer
+/// points at, so reading through them cannot fault: `int *p = &g;`, then
+/// only `p = &h;` or `p = q;` with q another such pointer.  Each must be
+/// declared once with an initializer, share its name with no parameter or
+/// global, never have its address taken and not be volatile; every name
+/// in an address it takes must denote one object throughout the function.
+fn safe_pointer_locals(ctx: &LowerCtx, func: &Function) -> HashSet<String> {
+    let mut w = NameWrites::default();
+    w.stmts(&func.body);
+    let params: HashSet<&str> = func.params.iter().map(|(n, _)| n.as_str()).collect();
+    let object_type = |n: &str| -> Option<Type> {
+        if params.contains(n) {
+            return None;
+        }
+        match (w.decls.get(n).map(Vec::as_slice), ctx.globals.get(n)) {
+            (Some([(ty, _)]), None) => Some((*ty).clone()),
+            (None, Some(ty)) if !ctx.declared_functions.contains(n) => Some(ty.clone()),
+            _ => None,
+        }
+    };
+    let size = |t: &Type| u64::from(crate::types::size_bytes_ctx(t, ctx));
+    // The candidates, with the size of what each points at.
+    let mut pointee: HashMap<&str, u64> = HashMap::new();
+    for (&n, decls) in &w.decls {
+        let [(ty, Some(_))] = decls.as_slice() else { continue };
+        if params.contains(n)
+            || ctx.globals.contains_key(n)
+            || ctx.func_address_taken.contains(n)
+            || object_is_volatile(ty, ctx)
+            || w.stores.get(n).is_some_and(|s| s.iter().any(Option::is_none))
+        {
+            continue;
+        }
+        if let Type::Pointer(target) = resolve_type_chain(ty, ctx).unqualified() {
+            let bytes = size(target);
+            if bytes > 0 {
+                pointee.insert(n, bytes);
+            }
+        }
+    }
+    // How many bytes from each candidate's address certainly lie in one
+    // object, the least over every value it can hold; refined down to a
+    // fixed point, since candidates copy each other.
+    let mut valid: HashMap<&str, u64> = pointee.keys().map(|&n| (n, u64::MAX)).collect();
+    loop {
+        let mut changed = false;
+        for &n in pointee.keys() {
+            let init = w.decls[n][0].1;
+            let stored = w.stores.get(n).into_iter().flatten().flatten().copied();
+            let least = init
+                .into_iter()
+                .chain(stored)
+                .map(|v| match v {
+                    Expr::AddrOf(place) => place_type(place, &object_type, ctx).map_or(0, |t| size(&t)),
+                    Expr::Ident(q) if valid.contains_key(q.as_str()) => valid[q.as_str()],
+                    Expr::Ident(a) => match object_type(a).map(|t| resolve_type_chain(&t, ctx)) {
+                        Some(t @ Type::Array(_, Some(_))) => size(&t),
+                        _ => 0,
+                    },
+                    _ => 0,
+                })
+                .min()
+                .unwrap_or(0);
+            if least < valid[n] {
+                valid.insert(n, least);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    pointee
+        .iter()
+        .filter(|&(n, &bytes)| valid[n] >= bytes)
+        .map(|(n, _)| n.to_string())
+        .collect()
 }
 
 /// True if taking the address of `place` loads only from named objects:
@@ -10594,6 +11153,7 @@ fn lower_for(
     });
     let counter = for_counter_bound(ctx, init, cond, step, body);
     let counted = counter.is_some();
+    ctx.for_counters.extend(counter.clone());
     ctx.counter_bounds.extend(counter);
     // The loop body is itself a nested block.
     let snap_body = ctx.snapshot_scope();
@@ -10606,6 +11166,7 @@ fn lower_for(
     ctx.restore_scope(snap_body);
     if counted {
         ctx.counter_bounds.pop();
+        ctx.for_counters.pop();
     }
     ctx.loop_stack.pop();
 
@@ -13648,8 +14209,8 @@ fn lower_ternary(
     let result_is_float = result_ty.as_ref().is_some_and(|t| t.is_float());
     if !result_is_64
         && !result_is_float
-        && is_speculatable(ctx, then_expr)
-        && is_speculatable(ctx, else_expr)
+        && speculatable_after(ctx, cond, then_expr)
+        && speculatable_after(ctx, cond, else_expr)
     {
         let tv = lower_ternary_arm(ctx, then_expr, result_ty.as_ref(), result_is_64)?;
         let ev = lower_ternary_arm(ctx, else_expr, result_ty.as_ref(), result_is_64)?;

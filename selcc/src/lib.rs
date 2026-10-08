@@ -18264,6 +18264,51 @@ mod tests {
         assert!(!asm.contains("JUMP .L_branch"), "{asm}");
     }
 
+    /// A guarded load may still go early when its address is known good:
+    /// the pointer only ever holds addresses of named objects, the same
+    /// pointer was dereferenced on every path here and not written since,
+    /// or the index is a `for` counter that stays in bounds.  Each pair
+    /// is a function that may speculate and one that must not.
+    #[test]
+    fn a_load_through_a_known_good_pointer_is_speculated() {
+        let decls = "struct n { struct n *next; int d; };\nint sink, g, h[4], *gp;\nvoid k(void);\n";
+        let cases = [
+            (
+                "void f(int c) { int *q = &h[1]; if (c > 1) q = &g; sink = c ? *q : 2; }",
+                "void f(int c) { int *q = &h[1]; if (c > 1) q = q + 3; sink = c ? *q : 2; }",
+            ),
+            (
+                "void f(struct n *p, int c) { sink = p->d; sink += c ? p->d : 0; }",
+                "void f(struct n *p, int c) { sink = p->d; p = p->next; sink += c ? p->d : 0; }",
+            ),
+            (
+                "void f(int c) { sink = *gp; sink += c ? *gp : 0; }",
+                "void f(int c) { sink = *gp; k(); sink += c ? *gp : 0; }",
+            ),
+            (
+                "void f(int *p, int c) { if (*p) sink = 1; else sink = c ? *p : 3; }",
+                "void f(int *p, int c) { if (c) sink = *p; else sink = c ? *p : 3; }",
+            ),
+            (
+                "void f(int c) { int i; for (i = 0; i < 4; i++) sink += c ? h[i] : 0; }",
+                "void f(int c) { int i; for (i = 0; i < 5; i++) sink += c ? h[i] : 0; }",
+            ),
+        ];
+        let cmovs = |body: &str| {
+            let src = format!("{decls}{body}\n");
+            let asm = crate::compile_to_asm(&src, "known.c", &Default::default()).unwrap();
+            let f = &asm[asm.find("\nf.:").expect("f")..];
+            let f = &f[..f[1..].find(".SECTION").map_or(f.len(), |e| e + 1)];
+            (f.lines().filter(|l| l.contains("IF NE R") && l.contains("= PASS")).count(), f.to_string())
+        };
+        // The pairs differ only in what vouches for the load, so the one
+        // that speculates has the extra conditional move.
+        for (good, bad) in cases {
+            let ((g, good_asm), (b, bad_asm)) = (cmovs(good), cmovs(bad));
+            assert!(g > b, "{good}\n{good_asm}\n{bad}\n{bad_asm}");
+        }
+    }
+
     /// C99 6.9.2p2, 6.2.7p3: `int a[]; int a[32];` declare one object of
     /// the composite type int[32].  Storage came from the first declaration
     /// (one word) and sizeof from the last, so each read a different type.
