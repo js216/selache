@@ -145,6 +145,17 @@ rule over csmith although sets 37 and 56 find that rule exact.  Which
 charge is high is not established; xtest per-site counts (RULESTATS
 instrumentation, not committed) are the tool.
 
+## selsim: FIR0 soft lengths and long loads
+
+selsim's FIR0 model matches the board within 3 % on 90 % of 218 measured
+polling shapes (1 to 2048 taps, windows 0 to 1023, ratios 1 to 8, L1 and
+L2, chains).  Two shapes are not.  A soft length that is not a multiple
+of 1024 taps finishes later on the board, mostly in the coefficient
+phase: 1008 cycles at 1025 taps, 2608 at 1100, 3328 at 1536; 2048 taps
+matches to the cycle.  Loads also cost 208 more cycles every 256 words
+past 216 words; selsim charges that as measured.  The cause of neither
+is established.
+
 ## selcc: source bytes outside ASCII
 
 The preprocessor walks its text a byte at a time and copies each byte on as
