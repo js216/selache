@@ -11883,6 +11883,15 @@ fn single_use_pure_local_candidates(
                 // it lands.
                 init: match init {
                     ast::Expr::Cast(t, _) if t.unqualified() == resolved_ty.unqualified() => init.clone(),
+                    ast::Expr::FloatLit(_) if matches!(resolved_ty.unqualified(), types::Type::Float) => init.clone(),
+                    ast::Expr::DoubleLit(_) if matches!(resolved_ty.unqualified(), types::Type::Double) => init.clone(),
+                    // A constant converts here, as the run-time cast would.
+                    ast::Expr::DoubleLit(v) if matches!(resolved_ty.unqualified(), types::Type::Float) => {
+                        ast::Expr::FloatLit(f64::from(*v as f32))
+                    }
+                    ast::Expr::FloatLit(v) if matches!(resolved_ty.unqualified(), types::Type::Double) => {
+                        ast::Expr::DoubleLit(*v)
+                    }
                     _ => ast::Expr::Cast(resolved_ty.unqualified().clone(), Box::new(init.clone())),
                 },
             },
@@ -23529,6 +23538,17 @@ mod tests {
         assert!(!asm.contains("COMPU"), "{asm}");
         let asm = asm_of("int f(double d) { float x = d; return x == d; }\n");
         assert_eq!(asm.matches("= CVT F").count(), 2, "{asm}");
+    }
+
+    /// A floating constant substituted for a local is converted to the
+    /// local's type on the spot, so the expression it lands in still
+    /// folds: no divide is left to run.
+    #[test]
+    fn a_substituted_floating_constant_still_folds() {
+        let asm = asm_of("int f(void) { float a = 7.0f; float b = 2.0f; return (int)(a / b); }\n");
+        assert!(!asm.contains("RECIPS"), "{asm}");
+        let asm = asm_of("int f(void) { float a = 7.0; float b = 2.0; return (int)(a / b); }\n");
+        assert!(!asm.contains("RECIPS"), "{asm}");
     }
 
     /// A local holding a comparison stands in for its reads as a value of
