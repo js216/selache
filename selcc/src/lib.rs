@@ -18246,6 +18246,24 @@ mod tests {
         assert!(crate::compile_to_asm(ext, "extern.c", &Default::default()).is_ok());
     }
 
+    /// A load the guard protects stays behind it: `p ? p->d : -1`, `p &&
+    /// p->d` and `!p || p->d` were made branchless, reading p->d with p
+    /// null.  A guarded load from a named object may still be speculated.
+    #[test]
+    fn a_guarded_load_through_a_pointer_is_not_speculated() {
+        let decls = "struct n { struct n *next; int d; };\nint sink, g[4];\n";
+        for body in ["sink = p ? p->d : -1;", "sink = p && p->d;", "sink = !p || p->d;"] {
+            let src = format!("{decls}void f(struct n *p) {{ {body} }}\n");
+            let asm = crate::compile_to_asm(&src, "guard.c", &Default::default()).unwrap();
+            let load = asm.find("DM (0x1,I4)").expect("load of p->d");
+            let guard = asm.find("JUMP .L_branch").expect("guard branch");
+            assert!(guard < load, "{body}\n{asm}");
+        }
+        let src = format!("{decls}void f(int c) {{ sink = c ? g[2] : g[3]; }}\n");
+        let asm = crate::compile_to_asm(&src, "named.c", &Default::default()).unwrap();
+        assert!(!asm.contains("JUMP .L_branch"), "{asm}");
+    }
+
     /// C99 6.9.2p2, 6.2.7p3: `int a[]; int a[32];` declare one object of
     /// the composite type int[32].  Storage came from the first declaration
     /// (one word) and sizeof from the last, so each read a different type.

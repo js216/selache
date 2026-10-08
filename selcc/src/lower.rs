@@ -9483,13 +9483,15 @@ fn expr_contains_raw_division(expr: &Expr) -> bool {
 }
 
 /// True if `expr` can be evaluated unconditionally in place of a short-circuit
-/// operand: no side effects, no raw division and no volatile read, which
-/// done early or when the source skips it is an access the program did
-/// not make (C99 5.1.2.3p2).
+/// operand: no side effects, no raw division, no volatile read, which done
+/// early or when the source skips it is an access the program did not make
+/// (C99 5.1.2.3p2), and no load from an address the guard may be what keeps
+/// valid (`p ? p->d : -1` with p null).
 fn is_speculatable(ctx: &LowerCtx, expr: &Expr) -> bool {
     !expr_has_runtime_side_effect(expr)
         && !expr_contains_raw_division(expr)
         && !reads_volatile(ctx, expr)
+        && loads_only_named_objects(ctx, expr)
 }
 
 /// True if evaluating `expr` reads a volatile object.
@@ -9537,6 +9539,73 @@ fn reads_volatile_in_address(ctx: &LowerCtx, place: &Expr) -> bool {
         Expr::Index(a, b) => reads_volatile_in_address(ctx, a) || reads_volatile(ctx, b),
         Expr::Ident(_) => false,
         _ => reads_volatile(ctx, place),
+    }
+}
+
+/// True if every load `expr` makes is from a named object at a fixed
+/// offset inside it: a variable, a member of one, or a constant in-bounds
+/// element of a named array.  A load through a pointer or at a computed
+/// index may read an address that does not exist, or a peripheral register.
+fn loads_only_named_objects(ctx: &LowerCtx, expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_)
+        | Expr::IntLit(..)
+        | Expr::CharLit(_)
+        | Expr::FloatLit(_)
+        | Expr::ImagLit(_)
+        | Expr::StringLit(_)
+        | Expr::WideStringLit(_)
+        | Expr::Sizeof(_) => true,
+        Expr::Member(..) | Expr::Index(..) => names_fixed_place(ctx, expr),
+        Expr::AddrOf(place) => address_loads_only_named_objects(ctx, place),
+        Expr::Unary { operand, .. }
+        | Expr::Cast(_, operand)
+        | Expr::RealPart(operand)
+        | Expr::ImagPart(operand) => loads_only_named_objects(ctx, operand),
+        Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
+            loads_only_named_objects(ctx, lhs) && loads_only_named_objects(ctx, rhs)
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            loads_only_named_objects(ctx, cond)
+                && loads_only_named_objects(ctx, then_expr)
+                && loads_only_named_objects(ctx, else_expr)
+        }
+        _ => false,
+    }
+}
+
+/// True if the lvalue `place` is a named object or a fixed part of one.
+fn names_fixed_place(ctx: &LowerCtx, place: &Expr) -> bool {
+    match place {
+        Expr::Ident(_) => true,
+        Expr::Member(base, _) => names_fixed_place(ctx, base),
+        Expr::Index(base, index) => {
+            let len = match expr_type(base, ctx).map(|t| resolve_type(&t, ctx)) {
+                Some(Type::Array(_, Some(n))) => n as i64,
+                _ => return false,
+            };
+            names_fixed_place(ctx, base)
+                && const_local_i64_expr(ctx, index).is_some_and(|i| (0..len).contains(&i))
+        }
+        _ => false,
+    }
+}
+
+/// True if taking the address of `place` loads only from named objects:
+/// `&p->d` adds to p and reads nothing through it.
+fn address_loads_only_named_objects(ctx: &LowerCtx, place: &Expr) -> bool {
+    match place {
+        Expr::Ident(_) => true,
+        Expr::Member(base, _) => address_loads_only_named_objects(ctx, base),
+        Expr::Arrow(base, _) | Expr::Deref(base) => loads_only_named_objects(ctx, base),
+        Expr::Index(base, index) => {
+            loads_only_named_objects(ctx, base) && loads_only_named_objects(ctx, index)
+        }
+        _ => loads_only_named_objects(ctx, place),
     }
 }
 
