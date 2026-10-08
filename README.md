@@ -62,6 +62,7 @@ and `-Map` adds the same table to the map file.
 - Arithmetic rounds to nearest: `FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0
 - An integer past 24 bits converts to `float` rounding to nearest
 - Run-time float `/` is within an ulp; a constant quotient folds exactly
+- An integer converted to a signed type too narrow for it wraps modulo 2^N
 
 ### Won't implement
 

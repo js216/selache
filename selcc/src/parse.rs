@@ -780,7 +780,19 @@ impl<'a> Parser<'a> {
                     self.try_const_eval_with_enums(else_expr)
                 }
             }
-            Expr::Cast(_, inner) => self.try_const_eval_with_enums(inner),
+            // The conversion the generated code makes: to a narrower or
+            // signed type the value wraps, so (int)0x80000000U is negative.
+            Expr::Cast(ty, inner) => {
+                let v = self.try_const_eval_with_enums(inner)?;
+                let mut ty = ty.unqualified();
+                while let Type::Typedef(name) = ty {
+                    match self.typedef_types.get(name) {
+                        Some(target) => ty = target.unqualified(),
+                        None => break,
+                    }
+                }
+                Some(crate::eval_integer_cast(ty, v))
+            }
             Expr::Sizeof(arg) => match arg.as_ref() {
                 SizeofArg::Type(ty) => {
                     let ctx = self.type_ctx();
@@ -5221,6 +5233,25 @@ mod tests {
         let fields = &unit.struct_defs[0].1;
         assert_eq!(fields.len(), 7);
         for (name, ty) in fields {
+            match ty {
+                Type::Bitfield(_, w) => assert_eq!(*w, 4, "width of {name}"),
+                other => panic!("{name} is not a bitfield: {other:?}"),
+            }
+        }
+    }
+
+    /// A cast in an integer constant expression converts as the generated
+    /// code does; it was dropped, so (int)0x80000000U stayed +2^31.
+    #[test]
+    fn a_cast_in_a_constant_expression_converts_the_value() {
+        let src = "typedef int I;
+                   struct s { unsigned a : ((int)0x80000000U < 0) ? 4 : 5;
+                              unsigned b : ((unsigned)-1 == 0xFFFFFFFF) ? 4 : 5;
+                              unsigned c : ((I)0x80000000U < 0) ? 4 : 5;
+                              unsigned d : (unsigned char)260;
+                              unsigned e : ((short)0x18000 == -32768) ? 4 : 5; };";
+        let unit = parse(src).unwrap();
+        for (name, ty) in &unit.struct_defs[0].1 {
             match ty {
                 Type::Bitfield(_, w) => assert_eq!(*w, 4, "width of {name}"),
                 other => panic!("{name} is not a bitfield: {other:?}"),
