@@ -8692,7 +8692,7 @@ fn lower_log_and(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
 
     // Branchless: result = (lhs != 0) & (rhs != 0), when the right operand is
     // safe to evaluate unconditionally.
-    if is_speculatable(rhs) {
+    if is_speculatable(ctx, rhs) {
         let l = lower_expr(ctx, lhs)?;
         let lb = if expr_is_boolean(lhs) {
             l
@@ -8755,7 +8755,7 @@ fn lower_log_or(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
 
     // Branchless: result = (lhs != 0) | (rhs != 0), when the right operand is
     // safe to evaluate unconditionally.
-    if is_speculatable(rhs) {
+    if is_speculatable(ctx, rhs) {
         let l = lower_expr(ctx, lhs)?;
         let lb = if expr_is_boolean(lhs) {
             l
@@ -9483,9 +9483,61 @@ fn expr_contains_raw_division(expr: &Expr) -> bool {
 }
 
 /// True if `expr` can be evaluated unconditionally in place of a short-circuit
-/// operand: no side effects and no raw division (loads cannot fault here).
-fn is_speculatable(expr: &Expr) -> bool {
-    !expr_has_runtime_side_effect(expr) && !expr_contains_raw_division(expr)
+/// operand: no side effects, no raw division and no volatile read, which
+/// done early or when the source skips it is an access the program did
+/// not make (C99 5.1.2.3p2).
+fn is_speculatable(ctx: &LowerCtx, expr: &Expr) -> bool {
+    !expr_has_runtime_side_effect(expr)
+        && !expr_contains_raw_division(expr)
+        && !reads_volatile(ctx, expr)
+}
+
+/// True if evaluating `expr` reads a volatile object.
+fn reads_volatile(ctx: &LowerCtx, expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) | Expr::Deref(_) | Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..)
+            if discarded_expr_reads_volatile(expr, ctx) =>
+        {
+            true
+        }
+        Expr::AddrOf(place) => match place.as_ref() {
+            Expr::Member(base, _) => reads_volatile_in_address(ctx, base),
+            Expr::Arrow(base, _) | Expr::Deref(base) => reads_volatile(ctx, base),
+            Expr::Index(a, b) => reads_volatile(ctx, a) || reads_volatile(ctx, b),
+            _ => false,
+        },
+        Expr::Member(base, _) => reads_volatile_in_address(ctx, base),
+        Expr::Arrow(inner, _) | Expr::Deref(inner) => reads_volatile(ctx, inner),
+        Expr::Unary { operand, .. }
+        | Expr::Cast(_, operand)
+        | Expr::RealPart(operand)
+        | Expr::ImagPart(operand) => reads_volatile(ctx, operand),
+        Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) | Expr::Index(lhs, rhs) => {
+            reads_volatile(ctx, lhs) || reads_volatile(ctx, rhs)
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            reads_volatile(ctx, cond)
+                || reads_volatile(ctx, then_expr)
+                || reads_volatile(ctx, else_expr)
+        }
+        _ => false,
+    }
+}
+
+/// True if forming the address of the lvalue `place` reads a volatile
+/// object: the pointer of `p->f`, an index, never the named object itself.
+fn reads_volatile_in_address(ctx: &LowerCtx, place: &Expr) -> bool {
+    match place {
+        Expr::Member(base, _) => reads_volatile_in_address(ctx, base),
+        Expr::Arrow(base, _) | Expr::Deref(base) => reads_volatile(ctx, base),
+        Expr::Index(a, b) => reads_volatile_in_address(ctx, a) || reads_volatile(ctx, b),
+        Expr::Ident(_) => false,
+        _ => reads_volatile(ctx, place),
+    }
 }
 
 /// True if `expr` already evaluates to a 0/1 boolean (so re-normalising it
@@ -13525,7 +13577,10 @@ fn lower_ternary(
     // picks the right one based on the condition's flags. Removes the two
     // branches a ternary otherwise needs (common in inlined shift guards).
     let result_is_float = result_ty.as_ref().is_some_and(|t| t.is_float());
-    if !result_is_64 && !result_is_float && is_speculatable(then_expr) && is_speculatable(else_expr)
+    if !result_is_64
+        && !result_is_float
+        && is_speculatable(ctx, then_expr)
+        && is_speculatable(ctx, else_expr)
     {
         let tv = lower_ternary_arm(ctx, then_expr, result_ty.as_ref(), result_is_64)?;
         let ev = lower_ternary_arm(ctx, else_expr, result_ty.as_ref(), result_is_64)?;

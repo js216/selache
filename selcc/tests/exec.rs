@@ -1416,3 +1416,28 @@ int main(void) {
     let r = run(src);
     assert_eq!(r.r0, 0, "{}", r.asm);
 }
+
+/// A volatile read the source makes only on one side of `?:`, `&&` or
+/// `||` is made only there: evaluating it unconditionally to save the
+/// branch read a device register the program did not read.
+#[test]
+fn a_conditional_volatile_read_is_not_speculated() {
+    for (body, want) in [
+        ("sink = c ? v : 0;", 0x05),
+        ("sink = c && v;", 0x01),
+        ("sink = !c || rs.b;", 0x11),
+        ("sink = c ? va[1] : 0;", 0x07),
+    ] {
+        let src = format!(
+            "volatile int v = 5; struct r {{ int a; volatile int b; }} rs = {{ 1, 6 }};
+             volatile int va[2] = {{ 0, 7 }}; int sink;
+             __attribute__((noinline)) void f(int c) {{ {body} }}
+             int main(void) {{ f(0); int a = sink; f(1); return a << 4 | sink; }}"
+        );
+        let r = run(&src);
+        assert_eq!(r.r0, want, "{body}");
+        let f = &r.asm[r.asm.find("\nf.:").expect("f")..];
+        let f = &f[..f[1..].find(".SECTION").map_or(f.len(), |e| e + 1)];
+        assert!(f.contains("JUMP .L_branch"), "{body}\n{f}");
+    }
+}
