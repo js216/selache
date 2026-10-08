@@ -86,7 +86,7 @@ static int trig_reduce(float x, float *r)
 		   whose own exponent has been shifted to match, and both
 		   products stay exact. */
 		int qh = q >> 15;
-		int ql = q - (qh << 15);
+		int ql = q & 0x7fff;
 		float fh = (float)qh;
 		float fl = (float)ql;
 		const float s = 32768.0f;
