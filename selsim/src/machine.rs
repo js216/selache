@@ -14,6 +14,7 @@ use selinstr::encode::{
     ShiftOp,
 };
 
+use crate::fir::{self, Fir};
 use crate::fp;
 use crate::load::Program;
 
@@ -43,6 +44,22 @@ const UART0_CLK: u32 = 0x3100_3010;
 /// it too: a tick of xtest's timer is eight cycles).
 const CCLK_PER_SCLK0: u64 = 8;
 const TIMER0_TMR0_CNT: u32 = 0x3101_8064;
+
+/// FIR0's DMA reads and writes memory as it is, past the core's timing.
+impl fir::Bus for Machine<'_> {
+    fn dma_read(&mut self, addr: u32) -> Result<u32, String> {
+        let p = fir::core_addr(addr)?;
+        Ok(u32::from_le_bytes([self.peek8(p), self.peek8(p + 1), self.peek8(p + 2), self.peek8(p + 3)]))
+    }
+
+    fn dma_write(&mut self, addr: u32, v: u32) -> Result<(), String> {
+        let p = fir::core_addr(addr)?;
+        for (k, b) in v.to_le_bytes().iter().enumerate() {
+            self.poke8(p + k as u32, *b);
+        }
+        Ok(())
+    }
+}
 
 /// Why a run stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -350,6 +367,10 @@ pub struct Machine<'p> {
     pub uart: Vec<u8>,
     /// When each character written to UART0 and not yet sent is out.
     uart_tx: Vec<u64>,
+    /// The FIR accelerator, FIR0, and when the core last wrote one of
+    /// its registers.
+    fir: Fir,
+    fir_written: u64,
     pub instret: u64,
     pub cycles: u64,
     producers: [Producer; 16],
@@ -508,6 +529,8 @@ impl<'p> Machine<'p> {
             mmr: HashMap::new(),
             uart: Vec::new(),
             uart_tx: Vec::new(),
+            fir: Fir::default(),
+            fir_written: 0,
             instret: 0,
             cycles: 0,
             producers: [Producer::default(); 16],
@@ -596,6 +619,9 @@ impl<'p> Machine<'p> {
 
     pub fn read32(&mut self, a: u32) -> Result<u32, String> {
         let a = self.implicit(a);
+        if self.fir.busy() {
+            self.fir_advance()?;
+        }
         match self.phys(a)? {
             Some(p) => {
                 self.note_block(p);
@@ -610,6 +636,14 @@ impl<'p> Machine<'p> {
                 ]))
             }
             None => {
+                if (fir::BASE..fir::END).contains(&a) {
+                    let mut f = std::mem::take(&mut self.fir);
+                    self.cycles = self.cycles.max(self.fir_written + Self::FIR_WRITE_TO_READ);
+                    let r = f.read(a, self.cycles, self);
+                    self.fir = f;
+                    self.cycles += Self::FIR_READ_STALL;
+                    return r;
+                }
                 let v = match a {
                     UART0_STAT => self.uart_stat(),
                     TIMER0_TMR0_CNT => self.cycles as u32,
@@ -634,6 +668,14 @@ impl<'p> Machine<'p> {
     /// ("multicycle"); on the board two TIMER0 reads back to back sample
     /// 64 cycles apart (xtest/simcal_mb.py, mmr_b2b).
     const SMMR_READ_STALL: u64 = 59;
+
+    /// FIR0's registers sit on the core's own bus, not the system
+    /// fabric: on the board a loop of DMASTAT reads takes 13.4 cycles a
+    /// pass where one of TIMER0 reads takes 72.4; a read right after a
+    /// write of FIR0_CTL1 waits for the write, 20.4 a pass where the
+    /// writes alone take 6.4.
+    const FIR_READ_STALL: u64 = 7;
+    const FIR_WRITE_TO_READ: u64 = 7;
 
     /// L2 timing, from the board (xtest/simcal_mb.py set 2; the
     /// Programming Reference says only that L2 accesses are multicycle
@@ -705,6 +747,15 @@ impl<'p> Machine<'p> {
         self.l2_writes.push((p >> 2, done));
     }
 
+    /// Bring FIR0 up to the present: what it has written by now is in
+    /// memory before the core looks.
+    fn fir_advance(&mut self) -> Result<(), String> {
+        let mut f = std::mem::take(&mut self.fir);
+        let r = f.advance(self.cycles, self);
+        self.fir = f;
+        r
+    }
+
     fn note_block(&mut self, p: u32) {
         if let Some(b) = l1_block(p) {
             self.data_blocks |= 1 << b;
@@ -735,6 +786,9 @@ impl<'p> Machine<'p> {
                 eprintln!("store 0x{v:08x} to 0x{a:08x} by instruction {}", self.instret);
             }
         }
+        if self.fir.busy() {
+            self.fir_advance()?;
+        }
         match self.phys(a)? {
             Some(p) => {
                 self.note_block(p);
@@ -747,6 +801,14 @@ impl<'p> Machine<'p> {
                 }
             }
             None => {
+                if (fir::BASE..fir::END).contains(&a) {
+                    let mut f = std::mem::take(&mut self.fir);
+                    let r = f.write(a, v, self.cycles, self);
+                    self.fir = f;
+                    self.cycles = self.cycles.max(r?);
+                    self.fir_written = self.cycles;
+                    return Ok(());
+                }
                 if a == UART0_THR {
                     self.uart.push(v as u8);
                     let char_cycles = self.uart_char_cycles();
@@ -4250,5 +4312,206 @@ mod tests {
     fn dual_forwarding_to_the_multiplier_stalls_twice() {
         let m = run(&["R0 = 0x40000000", "R1 = 0x3F800000", "F2 = F0 + F1, F3 = F0 - F1", "F4 = F2 * F3"]);
         assert_eq!(m.cycles - m.instret, 2);
+    }
+
+    const FIR0_CTL1: u32 = 0x310C_3000;
+    const FIR0_DMASTAT: u32 = 0x310C_3004;
+    const FIR0_CHNPTR: u32 = 0x310C_3070;
+    const FIR_GO: u32 = 0x141;
+    const FIR_COEF: u32 = 0x2000_0000;
+    const FIR_IN: u32 = 0x2000_1000;
+    const FIR_TCB: u32 = 0x2000_3000;
+
+    fn fir_out(chan: u32) -> u32 {
+        0x2000_2000 + 0x400 * chan
+    }
+
+    /// A machine with `chans` chained channels of `taps` taps and window
+    /// `window` ready in L2: coefficients 1, 16, 256, ..., inputs 1, 2, 3,
+    /// ..., outputs to -1.  Channel k writes at fir_out(k).
+    fn fir_setup(chans: u32, taps: u32, window: u32) -> Machine<'static> {
+        let p = Box::leak(Box::new(program(&[])));
+        let mut m = Machine::new(p);
+        for k in 0..taps {
+            m.write32(FIR_COEF + 4 * k, (16f32.powi(k as i32 % 8)).to_bits()).unwrap();
+        }
+        for k in 0..1024 {
+            m.write32(FIR_IN + 4 * k, (k as f32 + 1.0).to_bits()).unwrap();
+        }
+        for c in 0..chans {
+            for k in 0..256 {
+                m.write32(fir_out(c) + 4 * k, (-1f32).to_bits()).unwrap();
+            }
+            let tcb = FIR_TCB + 52 * c;
+            let next = FIR_TCB + 52 * ((c + 1) % chans) + 48;
+            let words = [
+                if chans > 1 { next >> 2 } else { 0 },
+                taps,
+                1,
+                FIR_COEF >> 2,
+                fir_out(c) >> 2,
+                256,
+                1,
+                fir_out(c) >> 2,
+                FIR_IN >> 2,
+                1024,
+                1,
+                FIR_IN >> 2,
+                (taps - 1) | window << 14,
+            ];
+            for (k, w) in words.iter().enumerate() {
+                m.write32(tcb + 4 * k as u32, *w).unwrap();
+            }
+        }
+        m.write32(FIR0_CTL1, 0).unwrap();
+        m.read32(FIR0_DMASTAT).unwrap();
+        m.write32(FIR0_CHNPTR, (FIR_TCB + 48) >> 2).unwrap();
+        m.write32(FIR0_CTL1, FIR_GO | (chans - 1) << 1).unwrap();
+        m
+    }
+
+    fn fir_word(m: &mut Machine, a: u32) -> f32 {
+        f32::from_bits(m.read32(a).unwrap())
+    }
+
+    /// A pass runs from the enable, its phases in DMASTAT, and ends with
+    /// the done bits, which a read clears; it writes window + 1 outputs and
+    /// moves the TCB's indices on (board probe e1).
+    #[test]
+    fn fir0_runs_a_pass_to_its_done_bits() {
+        let mut m = fir_setup(1, 4, 6);
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 1);
+        m.cycles += 20_000;
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0x60);
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0);
+        assert_eq!(fir_word(&mut m, fir_out(0)), 17185.0);
+        assert_eq!(fir_word(&mut m, fir_out(0) + 24), 43399.0);
+        assert_eq!(fir_word(&mut m, fir_out(0) + 28), -1.0);
+        assert_eq!(m.read32(FIR_TCB + 28).unwrap(), (fir_out(0) >> 2) + 7);
+        assert_eq!(m.read32(FIR_TCB + 44).unwrap(), (FIR_IN >> 2) + 7);
+    }
+
+    /// Clearing EN once a pass is done leaves ACDONE set (board e3:
+    /// 0x60 read after the disable).
+    #[test]
+    fn disabling_fir0_after_a_pass_leaves_acdone() {
+        let mut m = fir_setup(1, 4, 6);
+        m.cycles += 20_000;
+        m.write32(FIR0_CTL1, 0).unwrap();
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0x60);
+    }
+
+    /// Clearing EN does not stop the channel under way: a single channel
+    /// still writes every output and raises ACDONE (board e4, e5).
+    #[test]
+    fn disabling_fir0_mid_pass_still_finishes_the_pass() {
+        let mut m = fir_setup(1, 64, 200);
+        m.cycles += 2_000;
+        let busy = m.read32(FIR0_DMASTAT).unwrap();
+        m.write32(FIR0_CTL1, 0).unwrap();
+        assert_eq!(busy & 0x60, 0);
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap() & 0x1F, busy & 0x1F);
+        m.cycles += 100_000;
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0x60);
+        assert_ne!(fir_word(&mut m, fir_out(0) + 4 * 200), -1.0);
+    }
+
+    /// In a chain the channel under way finishes and no other starts:
+    /// WDONE without ACDONE, the next channel's count left in CURCHNL
+    /// (board e7: four channels, 0x120 after a disable in the first).
+    #[test]
+    fn disabling_fir0_mid_chain_stops_after_the_channel() {
+        let mut m = fir_setup(4, 64, 200);
+        m.cycles += 2_000;
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap() & !0x1F, 3 << 7);
+        m.write32(FIR0_CTL1, 0).unwrap();
+        m.cycles += 100_000;
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0x120);
+        assert_ne!(fir_word(&mut m, fir_out(0) + 4 * 200), -1.0);
+        assert_eq!(fir_word(&mut m, fir_out(1)), -1.0);
+    }
+
+    /// Enabling again while a disabled channel still runs holds the core
+    /// until that channel is done (board e14).
+    #[test]
+    fn enabling_fir0_while_a_pass_runs_waits_for_it() {
+        let mut m = fir_setup(1, 64, 200);
+        m.cycles += 1_000;
+        m.write32(FIR0_CTL1, 0).unwrap();
+        let before = m.cycles;
+        m.write32(FIR0_CTL1, FIR_GO).unwrap();
+        let waited = m.cycles - before;
+        assert!(waited > 5_000, "{waited}");
+        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0x61);
+    }
+
+    /// Cycles from now until DMASTAT shows ACDONE, polled every 100.
+    fn fir_until_done(m: &mut Machine) -> u64 {
+        let t0 = m.cycles;
+        while m.read32(FIR0_DMASTAT).unwrap() & 0x40 == 0 {
+            m.cycles += 100;
+        }
+        m.cycles - t0
+    }
+
+    /// Writing 0 to FIR0_CTL1 clears BURSTEN too, and what the channel has
+    /// still to load comes a word at a time; clearing EN alone changes
+    /// nothing (board: 1024 taps, window 8, 68458 cycles against 16646).
+    #[test]
+    fn clearing_bursten_mid_pass_slows_its_loads() {
+        let mut m = fir_setup(1, 1024, 8);
+        m.write32(FIR0_CTL1, 0).unwrap();
+        let off = fir_until_done(&mut m);
+        assert!((68_000..69_000).contains(&off), "{off}");
+        let mut m = fir_setup(1, 1024, 8);
+        m.write32(FIR0_CTL1, 0x140).unwrap();
+        let en_only = fir_until_done(&mut m);
+        assert!((16_400..16_900).contains(&en_only), "{en_only}");
+    }
+
+    /// The same when the disable comes before the channel has even
+    /// loaded its TCB (board e5: it still runs to the end).
+    #[test]
+    fn enabling_fir0_at_once_after_a_disable_waits_for_the_pass() {
+        let mut m = fir_setup(1, 64, 200);
+        m.write32(FIR0_CTL1, 0).unwrap();
+        let before = m.cycles;
+        m.write32(FIR0_CTL1, FIR_GO).unwrap();
+        assert!(m.cycles - before > 5_000, "{}", m.cycles - before);
+        assert_ne!(fir_word(&mut m, fir_out(0) + 4 * 200), -1.0);
+    }
+
+    /// A channel reads what the one before it wrote (board e9).
+    #[test]
+    fn a_chained_channel_reads_the_last_ones_outputs() {
+        let mut m = fir_setup(2, 2, 3);
+        let tcb1 = FIR_TCB + 52;
+        m.write32(tcb1 + 32, fir_out(0) >> 2).unwrap();
+        m.write32(tcb1 + 44, fir_out(0) >> 2).unwrap();
+        m.cycles += 20_000;
+        let a: Vec<f32> = (0..4).map(|k| fir_word(&mut m, fir_out(0) + 4 * k)).collect();
+        assert_eq!(fir_word(&mut m, fir_out(1)), a[0] + 16.0 * a[1]);
+    }
+
+    /// FIR0 reads cost the core 13.4 cycles a pass in a loop, not a system
+    /// MMR's 72.
+    #[test]
+    fn fir0_registers_are_quick_to_read() {
+        let p = Box::leak(Box::new(program(&[])));
+        let mut m = Machine::new(p);
+        m.cycles = 100;
+        let t = m.cycles;
+        m.read32(FIR0_DMASTAT).unwrap();
+        assert_eq!(m.cycles - t, 7);
+    }
+
+    /// Modes not modelled stop the run.
+    #[test]
+    fn fir0_modes_not_modelled_are_faults() {
+        let p = Box::leak(Box::new(program(&[])));
+        let mut m = Machine::new(p);
+        assert!(m.write32(FIR0_CTL1, FIR_GO | 1 << 12).is_err());
+        assert!(m.write32(FIR0_CTL1, 0x101).is_err());
+        assert!(m.read32(0x310C_3008).is_err());
     }
 }
