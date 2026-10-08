@@ -697,6 +697,13 @@ impl<'a> Parser<'a> {
     }
 
     fn try_const_eval_with_enums(&self, expr: &Expr) -> Option<i64> {
+        self.const_eval_typed(expr).map(|(v, _)| v)
+    }
+
+    /// The value of an integer constant expression with its promoted type.
+    /// The arithmetic is done in that type, as the generated code does it
+    /// (C99 6.3.1.8), so `-1 < 0u` is 0 and `0xFFFFFFFFu + 1` is 0.
+    fn const_eval_typed(&self, expr: &Expr) -> Option<(i64, ConstTy)> {
         if let Expr::Ident(name) = expr {
             if let Some((_, v)) = self
                 .pending_block_enum_consts
@@ -704,92 +711,110 @@ impl<'a> Parser<'a> {
                 .rev()
                 .find(|(n, _)| n == name)
             {
-                return Some(*v);
+                return Some((*v, CONST_INT));
             }
             if let Some((_, v)) = self.enum_constants.iter().rev().find(|(n, _)| n == name) {
-                return Some(*v);
+                return Some((*v, CONST_INT));
             }
             return None;
         }
+        let bool_int = |b: bool| Some((i64::from(b), CONST_INT));
         match expr {
+            Expr::IntLit(v, suffix) => {
+                let ty = ConstTy::of(&crate::int_literal_type_for_fold(*v, *suffix));
+                Some((ty.wrap(*v), ty))
+            }
             Expr::Unary { op, operand } => {
-                let v = self.try_const_eval_with_enums(operand)?;
+                let (v, ty) = self.const_eval_typed(operand)?;
                 match op {
-                    UnaryOp::Neg => Some(-v),
-                    UnaryOp::BitNot => Some(!v),
-                    UnaryOp::LogNot => Some(if v == 0 { 1 } else { 0 }),
+                    UnaryOp::Neg => Some((ty.wrap(v.wrapping_neg()), ty)),
+                    UnaryOp::BitNot => Some((ty.wrap(!v), ty)),
+                    UnaryOp::LogNot => bool_int(v == 0),
                 }
             }
             Expr::Binary { op, lhs, rhs } => {
                 match op {
                     BinaryOp::LogAnd => {
-                        let l = self.try_const_eval_with_enums(lhs)?;
-                        if l == 0 {
-                            return Some(0);
+                        if self.const_eval_typed(lhs)?.0 == 0 {
+                            return bool_int(false);
                         }
-                        let r = self.try_const_eval_with_enums(rhs)?;
-                        return Some(if r != 0 { 1 } else { 0 });
+                        return bool_int(self.const_eval_typed(rhs)?.0 != 0);
                     }
                     BinaryOp::LogOr => {
-                        let l = self.try_const_eval_with_enums(lhs)?;
-                        if l != 0 {
-                            return Some(1);
+                        if self.const_eval_typed(lhs)?.0 != 0 {
+                            return bool_int(true);
                         }
-                        let r = self.try_const_eval_with_enums(rhs)?;
-                        return Some(if r != 0 { 1 } else { 0 });
+                        return bool_int(self.const_eval_typed(rhs)?.0 != 0);
                     }
                     _ => {}
                 }
-                let l = self.try_const_eval_with_enums(lhs)?;
-                let r = self.try_const_eval_with_enums(rhs)?;
-                match op {
-                    BinaryOp::Add => Some(l + r),
-                    BinaryOp::Sub => Some(l - r),
-                    BinaryOp::Mul => Some(l * r),
-                    BinaryOp::Div => {
-                        if r == 0 {
-                            None
-                        } else {
-                            Some(l / r)
-                        }
+                let (l, lt) = self.const_eval_typed(lhs)?;
+                let (r, rt) = self.const_eval_typed(rhs)?;
+                // C99 6.5.7p3: a shift has its left operand's type.
+                if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    if r < 0 || r >= i64::from(lt.bits) {
+                        return None;
                     }
-                    BinaryOp::Mod => {
-                        if r == 0 {
-                            None
-                        } else {
-                            Some(l % r)
-                        }
-                    }
-                    BinaryOp::BitAnd => Some(l & r),
-                    BinaryOp::BitOr => Some(l | r),
-                    BinaryOp::BitXor => Some(l ^ r),
-                    BinaryOp::Shl => Some(l << r),
-                    BinaryOp::Shr => Some(l >> r),
-                    BinaryOp::Eq => Some(if l == r { 1 } else { 0 }),
-                    BinaryOp::Ne => Some(if l != r { 1 } else { 0 }),
-                    BinaryOp::Lt => Some(if l < r { 1 } else { 0 }),
-                    BinaryOp::Gt => Some(if l > r { 1 } else { 0 }),
-                    BinaryOp::Le => Some(if l <= r { 1 } else { 0 }),
-                    BinaryOp::Ge => Some(if l >= r { 1 } else { 0 }),
-                    BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
+                    let v = match op {
+                        BinaryOp::Shl => l.wrapping_shl(r as u32),
+                        _ if lt.unsigned => ((l as u64) >> r) as i64,
+                        _ => l >> r,
+                    };
+                    return Some((lt.wrap(v), lt));
                 }
+                let ty = ConstTy::common(lt, rt);
+                let (l, r) = (ty.wrap(l), ty.wrap(r));
+                let (ul, ur) = (l as u64, r as u64);
+                let v = match op {
+                    BinaryOp::Add => l.wrapping_add(r),
+                    BinaryOp::Sub => l.wrapping_sub(r),
+                    BinaryOp::Mul => l.wrapping_mul(r),
+                    BinaryOp::Div | BinaryOp::Mod if r == 0 => return None,
+                    BinaryOp::Div if ty.unsigned => (ul / ur) as i64,
+                    BinaryOp::Mod if ty.unsigned => (ul % ur) as i64,
+                    BinaryOp::Div => l.wrapping_div(r),
+                    BinaryOp::Mod => l.wrapping_rem(r),
+                    BinaryOp::BitAnd => l & r,
+                    BinaryOp::BitOr => l | r,
+                    BinaryOp::BitXor => l ^ r,
+                    BinaryOp::Eq => return bool_int(l == r),
+                    BinaryOp::Ne => return bool_int(l != r),
+                    BinaryOp::Lt if ty.unsigned => return bool_int(ul < ur),
+                    BinaryOp::Gt if ty.unsigned => return bool_int(ul > ur),
+                    BinaryOp::Le if ty.unsigned => return bool_int(ul <= ur),
+                    BinaryOp::Ge if ty.unsigned => return bool_int(ul >= ur),
+                    BinaryOp::Lt => return bool_int(l < r),
+                    BinaryOp::Gt => return bool_int(l > r),
+                    BinaryOp::Le => return bool_int(l <= r),
+                    BinaryOp::Ge => return bool_int(l >= r),
+                    BinaryOp::Shl | BinaryOp::Shr | BinaryOp::LogAnd | BinaryOp::LogOr => {
+                        unreachable!()
+                    }
+                };
+                Some((ty.wrap(v), ty))
             }
             Expr::Ternary {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                let c = self.try_const_eval_with_enums(cond)?;
-                if c != 0 {
-                    self.try_const_eval_with_enums(then_expr)
+                let (taken, other) = if self.const_eval_typed(cond)?.0 != 0 {
+                    (then_expr, else_expr)
                 } else {
-                    self.try_const_eval_with_enums(else_expr)
-                }
+                    (else_expr, then_expr)
+                };
+                let (v, ty) = self.const_eval_typed(taken)?;
+                // C99 6.5.15p5: the result has the arms' common type.
+                let ty = match self.const_eval_typed(other) {
+                    Some((_, other_ty)) => ConstTy::common(ty, other_ty),
+                    None => ty,
+                };
+                Some((ty.wrap(v), ty))
             }
             // The conversion the generated code makes: to a narrower or
             // signed type the value wraps, so (int)0x80000000U is negative.
             Expr::Cast(ty, inner) => {
-                let v = self.try_const_eval_with_enums(inner)?;
+                let (v, _) = self.const_eval_typed(inner)?;
                 let mut ty = ty.unqualified();
                 while let Type::Typedef(name) = ty {
                     match self.typedef_types.get(name) {
@@ -797,7 +822,7 @@ impl<'a> Parser<'a> {
                         None => break,
                     }
                 }
-                Some(crate::eval_integer_cast(ty, v))
+                Some((crate::eval_integer_cast(ty, v), ConstTy::of(ty)))
             }
             Expr::Sizeof(arg) => match arg.as_ref() {
                 SizeofArg::Type(ty) => {
@@ -805,12 +830,12 @@ impl<'a> Parser<'a> {
                     if Self::tag_is_unknown(ty, &ctx) {
                         None
                     } else {
-                        Some(i64::from(crate::types::size_bytes_ctx(ty, &ctx)))
+                        Some((i64::from(crate::types::size_bytes_ctx(ty, &ctx)), CONST_SIZE))
                     }
                 }
                 SizeofArg::Expr(_) => None,
             },
-            _ => try_const_eval(expr),
+            _ => try_const_eval(expr).map(|v| (v, CONST_INT)),
         }
     }
 
@@ -3757,6 +3782,56 @@ fn eval_simple_expr(expr: &Expr, env: &mut std::collections::HashMap<String, i64
     }
 }
 
+/// The promoted type of a value in an integer constant expression: its
+/// width and signedness.  `long` is `int` on this target.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct ConstTy {
+    bits: u32,
+    unsigned: bool,
+}
+
+const CONST_INT: ConstTy = ConstTy { bits: 32, unsigned: false };
+/// `size_t`, which `sizeof` yields.
+const CONST_SIZE: ConstTy = ConstTy { bits: 32, unsigned: true };
+
+impl ConstTy {
+    /// An integer type after the integer promotions (C99 6.3.1.1p2).
+    fn of(ty: &Type) -> ConstTy {
+        match ty.unqualified() {
+            Type::LongLong => ConstTy { bits: 64, unsigned: false },
+            Type::ULongLong => ConstTy { bits: 64, unsigned: true },
+            Type::Unsigned(inner) => match inner.unqualified() {
+                Type::Char | Type::Short | Type::Bool => CONST_INT,
+                Type::LongLong | Type::ULongLong => ConstTy { bits: 64, unsigned: true },
+                _ => CONST_SIZE,
+            },
+            Type::Pointer(_) => CONST_SIZE,
+            _ => CONST_INT,
+        }
+    }
+
+    /// C99 6.3.1.8: the usual arithmetic conversions.  A 64-bit signed
+    /// type holds every unsigned 32-bit value, so it wins over one.
+    fn common(a: ConstTy, b: ConstTy) -> ConstTy {
+        if a.bits == b.bits {
+            ConstTy { bits: a.bits, unsigned: a.unsigned || b.unsigned }
+        } else if a.bits > b.bits {
+            a
+        } else {
+            b
+        }
+    }
+
+    /// `v` reduced to a value of this type.
+    fn wrap(self, v: i64) -> i64 {
+        match (self.bits, self.unsigned) {
+            (64, _) => v,
+            (_, true) => v & 0xFFFF_FFFF,
+            _ => v as i32 as i64,
+        }
+    }
+}
+
 /// Try to evaluate a constant expression. Returns `None` when the expression
 /// contains non-constant sub-expressions (e.g. variable references), which
 /// indicates a VLA dimension.
@@ -5294,6 +5369,29 @@ mod tests {
                               unsigned c : ((I)0x80000000U < 0) ? 4 : 5;
                               unsigned d : (unsigned char)260;
                               unsigned e : ((short)0x18000 == -32768) ? 4 : 5; };";
+        let unit = parse(src).unwrap();
+        for (name, ty) in &unit.struct_defs[0].1 {
+            match ty {
+                Type::Bitfield(_, w) => assert_eq!(*w, 4, "width of {name}"),
+                other => panic!("{name} is not a bitfield: {other:?}"),
+            }
+        }
+    }
+
+    /// An integer constant expression computes in its operands' common
+    /// type (C99 6.3.1.8): `-1 < 0u` compares unsigned and is 0.  The
+    /// evaluator worked in signed i64 throughout and got 1.
+    #[test]
+    fn a_constant_expression_computes_in_its_common_type() {
+        let src = "struct s { unsigned a : (-1 < 0u) ? 5 : 4;
+                              unsigned b : (0xFFFFFFFFu + 1 == 0) ? 4 : 5;
+                              unsigned c : (-1 / 2u > 0) ? 4 : 5;
+                              unsigned d : ((-8 >> 1) == -4) ? 4 : 5;
+                              unsigned e : ((0x80000000u >> 31) == 1) ? 4 : 5;
+                              unsigned f : (sizeof(int) - 5 > 0) ? 4 : 5;
+                              unsigned g : ((1 ? -1 : 0u) > 0) ? 4 : 5;
+                              unsigned h : (-1LL < 0u) ? 4 : 5;
+                              unsigned i : (~0u == 0xFFFFFFFF) ? 4 : 5; };";
         let unit = parse(src).unwrap();
         for (name, ty) in &unit.struct_defs[0].1 {
             match ty {
