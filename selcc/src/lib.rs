@@ -10575,7 +10575,8 @@ fn substitute_bool_locals_in_stmts(
                         && expr_side_effect_free(expr)
                         && trackable(expr)
                     {
-                        env.insert(name.clone(), expr.clone());
+                        // The 0 or 1 stands in as the local's own type.
+                        env.insert(name.clone(), ast::Expr::Cast(ty.unqualified().clone(), Box::new(expr.clone())));
                     }
                 }
                 continue;
@@ -11877,10 +11878,12 @@ fn single_use_pure_local_candidates(
             name.clone(),
             PureLocalCandidate {
                 decl_idx: idx,
-                init: if matches!(resolved_ty, types::Type::Bool) || const_int_init {
-                    ast::Expr::Cast(resolved_ty, Box::new(init.clone()))
-                } else {
-                    init.clone()
+                // The use reads the local, a value of its declared type:
+                // the initializer converts to it (C99 6.7.8p11) wherever
+                // it lands.
+                init: match init {
+                    ast::Expr::Cast(t, _) if t.unqualified() == resolved_ty.unqualified() => init.clone(),
+                    _ => ast::Expr::Cast(resolved_ty.unqualified().clone(), Box::new(init.clone())),
                 },
             },
         );
@@ -23509,6 +23512,31 @@ mod tests {
     fn a_constant_float_expression_rounds_each_operation() {
         let asm = asm_of("float z = 16777216.0f + 1.0f - 16777216.0f;\n");
         assert!(asm.contains(".VAR z. = 0x00000000;"), "{asm}");
+    }
+
+    /// A local substituted away by its single use still converts its
+    /// initializer to its own type: the narrowing, the int-to-float, the
+    /// signedness of a compare and the rounding of a double to float.
+    #[test]
+    fn a_substituted_local_keeps_its_conversion() {
+        let asm = asm_of("int f(int a) { short s = a; return s; }\n");
+        assert!(asm.contains("ASHIFT"), "{asm}");
+        let asm = asm_of("int f(int a) { float x = a; return x / 2 * 2; }\n");
+        assert!(asm.contains("= FLOAT R"), "{asm}");
+        let asm = asm_of("int f(int a) { unsigned u = a; return u > 5; }\n");
+        assert!(asm.contains("COMPU"), "{asm}");
+        let asm = asm_of("int f(unsigned a) { int i = a; return i < 0; }\n");
+        assert!(!asm.contains("COMPU"), "{asm}");
+        let asm = asm_of("int f(double d) { float x = d; return x == d; }\n");
+        assert_eq!(asm.matches("= CVT F").count(), 2, "{asm}");
+    }
+
+    /// A local holding a comparison stands in for its reads as a value of
+    /// its own type, not as the int 0 or 1.
+    #[test]
+    fn a_boolean_local_keeps_its_type() {
+        let asm = asm_of("int f(int a, int b) { float x = a < b; return x / 2 * 2; }\n");
+        assert!(asm.contains("= FLOAT R"), "{asm}");
     }
 
     /// A value already of a narrow type, or of a narrower one of the same
