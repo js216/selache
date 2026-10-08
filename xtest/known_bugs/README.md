@@ -235,6 +235,20 @@ there (binary64 pairs, the complex ABI that passes both halves on the
 stack); what is missing is a complex type whose halves are two words each
 through lowering, the complex ABI and `creal`/`cimag`.
 
+## selcc: a narrow argument is sign-extended twice
+
+A `short` or `signed char` argument is narrowed by the caller to the
+parameter's type, and narrowed again by the callee on entry; when the
+value is already of that type (a `short` parameter passed on) both pairs
+of shifts are redundant.  Direct calls always did this.  Calls through a
+typedef'd function pointer did not convert their arguments at all (an
+`int` reached a `float` parameter as raw bits); now that they convert as
+direct calls do, cctest_fp_29bac30f, cctest_fp_64cf522e,
+cctest_fp_bee739ed and cctest_fp_de7bd671 are one board tick over their
+budgets.  A pass that drops a sign extension of a value already extended
+from as narrow or narrower a width removes them, but moves other cases
+both ways; it waits for a decision on those budgets.
+
 ## libsel: the host test build does not compile
 
 `make -C libsel test` builds libsel with the host compiler and
