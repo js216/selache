@@ -98,6 +98,11 @@ impl SegmentCursor {
     }
 
     fn allocate(&mut self, size_bytes: u32, align: u32, section_name: &str) -> Result<u32> {
+        self.allocate_below(size_bytes, align, 0, section_name)
+    }
+
+    /// `allocate`, leaving the last `held` units of the segment free.
+    fn allocate_below(&mut self, size_bytes: u32, align: u32, held: u32, section_name: &str) -> Result<u32> {
         let effective_align = if align == 0 { 1 } else { align };
         let aligned = (self.current + effective_align - 1) & !(effective_align - 1);
         // Convert the byte size into unit count (words for PM,
@@ -113,7 +118,7 @@ impl SegmentCursor {
         // message naming the section, the target segment, the
         // requested unit count, and the number of units still
         // available from the current cursor.
-        let end_exclusive = self.end.saturating_add(1);
+        let end_exclusive = self.end.saturating_add(1).saturating_sub(held).max(self.current);
         if aligned > end_exclusive || size_units > end_exclusive - aligned {
             let remaining = end_exclusive.saturating_sub(aligned);
             return Err(Error::LayoutOverflow {
@@ -434,6 +439,48 @@ fn named_later(later: &[OutputSection], path: &str, sec_name: &str, variables: &
     })
 }
 
+/// The units that later rules naming their inputs outright (no
+/// wildcard) will take in `memory`: each live input they match that no
+/// rule has claimed yet, with its worst-case alignment padding, keyed by
+/// (object, section).
+fn held_for_later(
+    later: &[OutputSection],
+    memory: &str,
+    objects: &[InputObject],
+    variables: &HashMap<String, Vec<String>>,
+    claimed: &std::collections::HashSet<(usize, usize)>,
+    live_sections: &LiveSections,
+    stride: u32,
+) -> Vec<((usize, usize), u32)> {
+    let mut held = Vec::new();
+    for o in later.iter().filter(|o| o.target_memory == memory) {
+        let code = matches!(o.qualifier, SectionQualifier::Sw | SectionQualifier::Pm);
+        for spec in o.input_sections.iter().filter(|s| !s.sections.iter().any(|p| p.contains('*'))) {
+            let refs = resolve_object_refs(&spec.objects, variables);
+            for (oi, obj) in objects.iter().enumerate() {
+                if !object_matches(&obj.path, &refs) {
+                    continue;
+                }
+                for (si, name) in obj.section_names.iter().enumerate() {
+                    let sec = &obj.sections[si];
+                    if !spec.sections.iter().any(|p| section_matches(p, name))
+                        || claimed.contains(&(oi, si))
+                        || !live_sections.is_live(oi, si)
+                        || (sec.sh_type != SHT_PROGBITS && sec.sh_type != SHT_NOBITS)
+                        || held.iter().any(|(k, _)| *k == (oi, si))
+                    {
+                        continue;
+                    }
+                    let bytes = if code { (sec.sh_size + 3) & !3 } else { sec.sh_size };
+                    let align = o.alignment.unwrap_or(1).max(sec.sh_addralign).max(1);
+                    held.push(((oi, si), bytes.div_ceil(stride.max(1)) + align - 1));
+                }
+            }
+        }
+    }
+    held
+}
+
 fn place_output_section(
     out_sec: &OutputSection,
     later: &[OutputSection],
@@ -454,6 +501,18 @@ fn place_output_section(
 
     // Apply section alignment if specified
     let sec_align = out_sec.alignment.unwrap_or(1);
+
+    // What later rules place in this memory by name keeps its room: a
+    // section placed here first, by heat or otherwise, must leave it.
+    let held = held_for_later(
+        later,
+        &out_sec.target_memory,
+        objects,
+        variables,
+        claimed,
+        live_sections,
+        cursor.byte_stride,
+    );
 
     for input_spec in &out_sec.input_sections {
         // Resolve which objects this spec refers to
@@ -535,7 +594,8 @@ fn place_output_section(
                 // output section naming it, as a later rule for the same
                 // input is the LDF's way of saying where the rest may
                 // spill; with no such rule the overflow is an error.
-                let addr = match cursor.allocate(alloc_size, effective_align, &out_sec.name) {
+                let held_units = held.iter().filter(|(k, _)| *k != (obj_idx, sec_idx)).map(|(_, u)| u).sum();
+                let addr = match cursor.allocate_below(alloc_size, effective_align, held_units, &out_sec.name) {
                     Ok(addr) => addr,
                     Err(Error::LayoutOverflow { .. }) if named_later(later, &obj.path, sec_name, variables) => continue,
                     Err(e) => return Err(e),
@@ -844,6 +904,53 @@ mod tests {
             layout(&alone, &objects, &vars, None, &live),
             Err(Error::LayoutOverflow { .. })
         ));
+    }
+
+    /// Heat-placed `seg_auto_data.*` against a 12-byte segment that a later
+    /// rule also puts a 6-byte `seg_late` in: the first 6-byte auto section
+    /// fits beside it, the second spills, and `seg_late` still has room.
+    #[test]
+    fn a_wildcard_rule_leaves_room_for_a_later_named_section() {
+        let text = "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+             MEMORY { small { TYPE(BW RAM) START(0x1000) END(0x100B) WIDTH(8) }\n\
+             big { TYPE(BW RAM) START(0x2000) END(0x2FFF) WIDTH(8) } }\n\
+             PROCESSOR p0 { OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS {\n\
+             auto BW { INPUT_SECTIONS( $OBJECTS(seg_auto_data.*) ) } > small\n\
+             late BW { INPUT_SECTIONS( $OBJECTS(seg_late) ) } > small\n\
+             spill BW { INPUT_SECTIONS( $OBJECTS(seg_auto_data.*) ) } > big } }\n";
+        let shdr = |sh_type: u32, sh_offset: u32| selelf::elf::Elf32Shdr {
+            sh_name: 0,
+            sh_type,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset,
+            sh_size: if sh_type == 0 { 0 } else { 6 },
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 0,
+            sh_entsize: 0,
+        };
+        let obj = |path: &str, names: &[&str]| InputObject {
+            path: path.into(),
+            data: vec![0; 6 * names.len()],
+            sections: std::iter::once(shdr(0, 0))
+                .chain((0..names.len() as u32).map(|i| shdr(SHT_PROGBITS, 6 * i)))
+                .collect(),
+            section_names: std::iter::once(String::new()).chain(names.iter().map(|n| n.to_string())).collect(),
+            endian: selelf::elf::Endian::Little,
+        };
+        let objects = vec![obj("a.doj", &["seg_auto_data.x.", "seg_auto_data.y."]), obj("b.doj", &["seg_late"])];
+        let live = LiveSections::all(&objects);
+        let mut vars = HashMap::new();
+        vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
+        let ldf = crate::ldf_parse::parse(text, &HashMap::new()).unwrap();
+        let l = layout(&ldf, &objects, &vars, None, &live).unwrap();
+        let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
+        at.sort();
+        assert_eq!(
+            at,
+            [("auto".to_string(), 0x1000), ("late".to_string(), 0x1006), ("spill".to_string(), 0x2000)]
+        );
     }
 
     #[test]
