@@ -11670,6 +11670,11 @@ mod tests {
         assert!(run(&format!("{head}int g(void) {{ return v(1, 2, 3) + f(1, 2); }}")).is_ok());
         assert!(run(&format!("{head}int g(void) {{ return v(); }}")).unwrap_err().contains("at least 1"));
         assert!(run(&format!("{head}int g(void) {{ return u(1, 2); }}")).is_ok());
+        // Only `f()` is in scope ahead of the definition: no constraint.
+        let late = "static int w();\nint g(void) { return w(1); }\nstatic int w(int x, int y) { return x + y; }\n";
+        assert!(run(late).is_ok());
+        let after = "static int w();\nstatic int w(int x, int y) { return x + y; }\nint g(void) { return w(1); }\n";
+        assert!(run(after).unwrap_err().contains("too few arguments"));
     }
 
     /// A loop in the first arm of an `if` exits to the join, past the

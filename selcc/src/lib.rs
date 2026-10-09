@@ -15937,31 +15937,40 @@ fn direct_call_counts(unit: &ast::TranslationUnit) -> std::collections::HashMap<
 /// 6.5.2.2p2, a constraint: the call is refused).  An empty parameter list
 /// may be an unprototyped `()`, which is not checked.
 pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
-    let mut arity: std::collections::HashMap<&str, (usize, bool)> = std::collections::HashMap::new();
+    // A prototype declaration is taken to be in scope everywhere; a
+    // definition's own parameters only from the definition on.  A call
+    // ahead of `static int f(int x, int y) {...}`, with only `f()` declared
+    // before it, has no prototype in scope, so its count is no constraint
+    // (C99 6.5.2.2p2; a mismatch is undefined behaviour when it runs).
+    let mut declared: std::collections::HashMap<&str, (usize, bool)> = std::collections::HashMap::new();
     for (name, params) in &unit.declared_param_types {
         if !params.is_empty() {
-            arity.insert(name, (params.len(), unit.variadic_functions.contains(name)));
+            declared.insert(name, (params.len(), unit.variadic_functions.contains(name)));
         }
     }
-    for f in &unit.functions {
+    let mut defined: std::collections::HashMap<&str, (usize, usize, bool)> = std::collections::HashMap::new();
+    for (k, f) in unit.functions.iter().enumerate() {
         if !f.params.is_empty() {
-            arity.insert(&f.name, (f.params.len(), f.is_variadic));
+            defined.insert(&f.name, (k, f.params.len(), f.is_variadic));
         }
     }
     let mut bad: Option<String> = None;
-    let mut check = |name: &str, n: usize| {
-        if let Some(&(want, variadic)) = arity.get(name) {
-            let ok = if variadic { n >= want } else { n == want };
-            if !ok && bad.is_none() {
-                bad = Some(format!(
-                    "too {} arguments to function '{name}': {n} given, {}{want} expected",
-                    if n < want { "few" } else { "many" },
-                    if variadic { "at least " } else { "" }
-                ));
+    for (at, func) in unit.functions.iter().enumerate() {
+        let mut check = |name: &str, n: usize| {
+            let want = declared.get(name).copied().or_else(|| {
+                defined.get(name).filter(|&&(k, _, _)| k <= at).map(|&(_, w, v)| (w, v))
+            });
+            if let Some((want, variadic)) = want {
+                let ok = if variadic { n >= want } else { n == want };
+                if !ok && bad.is_none() {
+                    bad = Some(format!(
+                        "too {} arguments to function '{name}': {n} given, {}{want} expected",
+                        if n < want { "few" } else { "many" },
+                        if variadic { "at least " } else { "" }
+                    ));
+                }
             }
-        }
-    };
-    for func in &unit.functions {
+        };
         for stmt in &func.body {
             count_stmt_calls(stmt, &mut check);
         }
