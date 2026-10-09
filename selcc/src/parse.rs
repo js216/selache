@@ -3079,12 +3079,21 @@ impl<'a> Parser<'a> {
         self.expect(&Token::LParen)?;
         let expr = self.parse_expr()?;
         self.expect(&Token::RParen)?;
-        self.expect(&Token::LBrace)?;
 
         // Parse the switch body as a flat list of statements.  Case and
         // default labels are represented as CaseLabel / DefaultLabel
         // statements and may appear at any nesting depth (Duff's device).
         let mut body = Vec::new();
+        if self.current != Token::LBrace {
+            // Any statement may be the body (C99 6.8.4): `switch (c) case
+            // 4: return 1;` is the labels and the one statement they label.
+            while matches!(self.current, Token::Case | Token::Default) {
+                body.push(self.parse_stmt()?);
+            }
+            body.push(self.parse_stmt()?);
+            return Ok(Stmt::Switch { expr, body });
+        }
+        self.expect(&Token::LBrace)?;
         while self.current != Token::RBrace {
             body.push(self.parse_stmt()?);
         }
@@ -5076,6 +5085,25 @@ mod tests {
             &unit.functions[0].body[1],
             Stmt::Expr(Expr::PostInc(_))
         ));
+    }
+
+    /// A typedef's name may be parenthesized: `typedef int (F)(int)` is
+    /// `typedef int F(int)`.
+    #[test]
+    fn a_parenthesized_typedef_name_is_the_name() {
+        let a = parse("typedef int (F)(int);\nF *p;\n").unwrap();
+        let b = parse("typedef int F(int);\nF *p;\n").unwrap();
+        assert_eq!(format!("{:?}", a.typedefs), format!("{:?}", b.typedefs));
+    }
+
+    /// A switch body need not be a compound statement: the labels and
+    /// the statement they label (C99 6.8.4).
+    #[test]
+    fn a_switch_body_may_be_a_labelled_statement() {
+        let unit = parse("int f(int c) { switch (c) case 4: case 5: return 1; return 0; }").unwrap();
+        let Stmt::Switch { body, .. } = &unit.functions[0].body[0] else { panic!("no switch") };
+        assert_eq!(body.len(), 3, "{body:?}");
+        assert!(matches!(body[2], Stmt::Return(_)));
     }
 
     #[test]
