@@ -1048,6 +1048,9 @@ impl<'a> Parser<'a> {
             } else {
                 ty
             };
+            // Each further declarator of the list builds on the specifiers
+            // alone: `struct node *cur, gl;` makes gl a struct, not a pointer.
+            let spec_ty = ty.clone();
             // Handle pointer types at top level.
             let ty = self.parse_pointer_type(ty);
 
@@ -1460,7 +1463,7 @@ impl<'a> Parser<'a> {
                 // Additional comma-separated declarators.
                 while self.current == Token::Comma {
                     self.advance()?;
-                    let ptr_ty = self.parse_pointer_type(base_ty.clone());
+                    let ptr_ty = self.parse_pointer_type(spec_ty.clone());
                     let extra_name = self.expect_ident()?;
                     self.skip_attributes()?;
                     let (extra_ty, _) = self.parse_array_dimensions(ptr_ty)?;
@@ -5097,6 +5100,17 @@ mod tests {
             &unit.functions[0].body[1],
             Stmt::Expr(Expr::PostInc(_))
         ));
+    }
+
+    /// Each further declarator of a file-scope list builds on the
+    /// specifiers alone: `struct node *cur, gl;` makes gl a struct.
+    #[test]
+    fn a_file_scope_declarator_list_shares_only_the_specifiers() {
+        let unit = parse("struct node { int a; };\nstruct node *cur, gl, *p2;\n").unwrap();
+        let ty = |n: &str| unit.globals.iter().find(|g| g.name == n).unwrap().ty.clone();
+        assert!(matches!(ty("cur"), Type::Pointer(_)));
+        assert!(matches!(ty("gl"), Type::Struct { .. }), "{:?}", ty("gl"));
+        assert!(matches!(ty("p2"), Type::Pointer(t) if matches!(*t, Type::Struct { .. })));
     }
 
     /// A typedef's name may be parenthesized: `typedef int (F)(int)` is
