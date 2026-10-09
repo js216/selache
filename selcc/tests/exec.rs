@@ -1472,3 +1472,12 @@ int main(void) {
     let r = run(src);
     assert_eq!(r.r0, 0, "{}", r.asm);
 }
+
+/// `sizeof` of a compound literal is the size of its type, an array of
+/// unknown size completed by its initializer.
+#[test]
+fn sizeof_a_compound_literal_is_its_type_size() {
+    let src = "struct s { int a; int b; };
+        int main(void) { return sizeof (struct s){ 1, 2 } * 100 + sizeof (int[]){ 1, 2, 3 }; }";
+    assert_eq!(exec(src), 812);
+}

@@ -3546,6 +3546,18 @@ impl<'a> Parser<'a> {
                         };
                         let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
                         self.expect(&Token::RParen)?;
+                        // `sizeof (struct s){1, 2}`: a compound literal, whose
+                        // initializer completes an array of unknown size.
+                        if self.current == Token::LBrace && vla_dim.is_none() {
+                            let init = self.parse_init_list()?;
+                            let ty = match (&ty, &init) {
+                                (Type::Array(elem, None), Expr::InitList(items)) => {
+                                    Type::Array(elem.clone(), Some(items.len()))
+                                }
+                                _ => ty,
+                            };
+                            return Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty))));
+                        }
                         if let Some(dim) = vla_dim {
                             let elem_size = match &ty {
                                 Type::Array(elem, _) => elem.size_bytes().max(1),
