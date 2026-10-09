@@ -682,6 +682,11 @@ impl<'p> Machine<'p> {
             if (0x3000_0000..0x4000_0000).contains(&a) {
                 return Ok(None);
             }
+            // L1 seen from the system side, where the DMA reaches it (fir.rs).
+            // A core access there is not measured, so it is not guessed at.
+            if (0x2824_0000..0x2840_0000).contains(&a) {
+                return Err(format!("core access to the L1 system alias 0x{a:08x} is not modelled"));
+            }
             // SISD normal-word accesses have no alignment restriction
             // (Programming Reference table 6-13).
             return Ok(Some(a));
@@ -3865,6 +3870,15 @@ mod tests {
 
     fn cycles(lines: &[&str]) -> u64 {
         run(lines).cycles
+    }
+
+    /// The core reaching L1 through its system alias would bypass the L1
+    /// selsim models, so it faults instead of using separate memory.
+    #[test]
+    fn a_core_access_to_the_l1_alias_faults() {
+        let p = Box::leak(Box::new(program(&["R0 = DM (0x28240010)"])));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("L1 system alias")));
     }
 
     /// A read of a register selsim does not model faults with its
