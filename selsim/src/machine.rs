@@ -55,6 +55,10 @@ const PORTA_FER: u32 = 0x3100_4000;
 const PORTA_MUX: u32 = 0x3100_4030;
 const SHBTB_CFG: u32 = 0x0003_1400;
 const DPM0_PER_DIS0: u32 = 0x3109_0070;
+/// The core MMRs xtest/simcal_mb.py prints as `sysctl` and `l1c`: both
+/// read 0 on the board (simcal_mb*.log).
+const SYSCTL: u32 = 0x0003_0024;
+const L1C_CFG: u32 = 0x0003_e000;
 
 /// FIR0's DMA reads and writes memory as it is, past the core's timing.
 impl fir::Bus for Machine<'_> {
@@ -732,7 +736,7 @@ impl<'p> Machine<'p> {
                     TIMER0_TMR0_CNT => self.cycles as u32,
                     // Plain read/write configuration registers: a read
                     // returns the last write, 0 before one.
-                    PORTA_FER | PORTA_MUX | SHBTB_CFG | DPM0_PER_DIS0 => {
+                    PORTA_FER | PORTA_MUX | SHBTB_CFG | DPM0_PER_DIS0 | SYSCTL | L1C_CFG => {
                         self.mmr.get(&a).copied().unwrap_or(0)
                     }
                     _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
@@ -3891,6 +3895,8 @@ mod tests {
         assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("0x31004010")));
         let m = run(&["R0 = DM (0x31004000)", "R1 = 0x40", "DM (0x31004000) = R1", "R2 = DM (0x31004000)"]);
         assert_eq!((m.r[0] >> 8, m.r[2] >> 8), (0, 0x40));
+        let m = run(&["R0 = DM (0x30024)", "R1 = DM (0x3E000)"]);
+        assert_eq!((m.r[0], m.r[1]), (0, 0));
     }
 
     /// Taken branches lose six cycles unconditional, eleven conditional,
