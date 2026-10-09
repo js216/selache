@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x60c */
+/* @exp_ticks 0x12 */
+/* @sim_err 15 */
 
 struct node {
    int a, b, c;

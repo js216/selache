@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x29 */
+/* @exp_ticks 0x14 */
+/* @sim_err 16 */
 
 struct U {
    char d[4];

@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7 */
+/* @exp_ticks 0xf */
+/* @sim_err 11 */
 
 static int call(int (*)(void *), void *);
 static int seven(void *p) { return *(int *)p; }

@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5 */
+/* @exp_ticks 0x1b */
+/* @sim_err 14 */
 
 static volatile int v[3] = {4, 5, 6};
 
