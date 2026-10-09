@@ -2986,6 +2986,14 @@ fn build_init_words(
         }
     }
     match init {
+        // `(struct U *) ""`: a pointer cast of a literal is still its
+        // address, the cast's type standing in for the declared one.
+        Expr::Cast(cty, inner)
+            if matches!(strip_type(cty, tctx), Type::Pointer(_))
+                && matches!(inner.as_ref(), Expr::StringLit(_) | Expr::WideStringLit(_)) =>
+        {
+            build_init_words(inner, size_bytes, tctx, Some(cty), ictx)
+        }
         // A wide literal is a sequence of wide characters, one word each
         // on this target. Without an arm here it fell through to the
         // scalar path and a file-scope `const int s[] = L"abz";` came out
@@ -3769,6 +3777,15 @@ fn resolve_static_lvalue(
             };
             Some((root, off + foff, fty))
         }
+        // `(&x)->m` is `x.m`, and `*&x` is `x` (C99 6.5.3.2p3).
+        Expr::Arrow(base, field) => match base.as_ref() {
+            Expr::AddrOf(inner) => resolve_static_lvalue(&Expr::Member(inner.clone(), field.clone()), tctx, global_types),
+            _ => None,
+        },
+        Expr::Deref(base) => match base.as_ref() {
+            Expr::AddrOf(inner) => resolve_static_lvalue(inner, tctx, global_types),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -4170,6 +4187,34 @@ fn const_pointer_difference(
     Some((i64::from(loff) - i64::from(roff)) / i64::from(elem))
 }
 
+/// The compound literal an lvalue chain (`[i]`, `.m`, `->m` through `&`,
+/// `*&`) starts from, if it starts from one: its type and initializer.
+fn complit_chain_root(expr: &Expr) -> Option<(&crate::types::Type, &Expr)> {
+    match expr {
+        Expr::Cast(ty, init) if matches!(init.as_ref(), Expr::InitList(_)) => Some((ty, init)),
+        Expr::Index(base, _) | Expr::Member(base, _) => complit_chain_root(base),
+        Expr::Arrow(base, _) | Expr::Deref(base) => match base.as_ref() {
+            Expr::AddrOf(inner) => complit_chain_root(inner),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `expr` with the compound literal at the root of its chain replaced
+/// by the global `name`.
+fn rename_chain_root(expr: &Expr, name: &str) -> Expr {
+    match expr {
+        Expr::Cast(_, init) if matches!(init.as_ref(), Expr::InitList(_)) => Expr::Ident(name.to_string()),
+        Expr::Index(base, i) => Expr::Index(Box::new(rename_chain_root(base, name)), i.clone()),
+        Expr::Member(base, m) => Expr::Member(Box::new(rename_chain_root(base, name)), m.clone()),
+        Expr::Arrow(base, m) => Expr::Arrow(Box::new(rename_chain_root(base, name)), m.clone()),
+        Expr::Deref(base) => Expr::Deref(Box::new(rename_chain_root(base, name))),
+        Expr::AddrOf(inner) => Expr::AddrOf(Box::new(rename_chain_root(inner, name))),
+        other => other.clone(),
+    }
+}
+
 /// Peel `&x` and any casts, leaving the lvalue an address refers to.
 /// A bare array name is already that address.
 fn strip_addr_of(expr: &Expr) -> &Expr {
@@ -4318,9 +4363,36 @@ fn eval_init_word(
                 });
                 Ok(InitWord::Sym(label))
             }
-            Expr::Index(_, _) | Expr::Member(_, _) => {
+            Expr::Index(_, _) | Expr::Member(_, _) | Expr::Arrow(_, _) | Expr::Deref(_) => {
+                // `&((struct S){ .s = 42 }).s`: the chain's root is a file-
+                // scope compound literal, an object of static storage
+                // (C99 6.5.2.5p6).  Materialise it, then walk the chain
+                // from its name as from any global's.
+                let named;
+                let mut types;
+                let (inner, global_types) = match complit_chain_root(inner) {
+                    Some((lit_ty, lit_init)) => {
+                        let name = format!(".complit{}", *ictx.complit_counter);
+                        *ictx.complit_counter += 1;
+                        let size = crate::types::size_bytes_ctx(lit_ty, tctx);
+                        let (values, subword_syms) =
+                            build_nested_entry_words(lit_init, size, tctx, Some(lit_ty), ictx)?;
+                        ictx.extra_data.push(DataEntry {
+                            name: name.clone(),
+                            values,
+                            interior: Vec::new(),
+                            subword_syms,
+                            is_static: true,
+                        });
+                        types = ictx.global_types.clone();
+                        types.insert(name.clone(), lit_ty.clone());
+                        named = rename_chain_root(inner, &name);
+                        (&named, &types)
+                    }
+                    None => (inner.as_ref(), ictx.global_types),
+                };
                 if let Some((root, byte_off, _leaf_ty)) =
-                    resolve_static_lvalue(inner, tctx, ictx.global_types)
+                    resolve_static_lvalue(inner, tctx, global_types)
                 {
                     let word_offset = (byte_off / 4) as usize;
                     let byte_in_word = byte_off % 4;
