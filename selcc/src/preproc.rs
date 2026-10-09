@@ -1089,6 +1089,12 @@ impl Preprocessor {
                     i += 1;
                 }
                 let ident = &text[start..i];
+                // `L'X'` and `L"s"` are one token each, a wide literal: its
+                // `L` is no identifier a macro named L may replace.
+                if ident == "L" && matches!(bytes.get(i), Some(b'\'' | b'"')) {
+                    result.push('L');
+                    continue;
+                }
 
                 // `_Pragma("...")` (C99 6.10.9) is the directive its
                 // destringized operand spells; it is left as a marker the line
