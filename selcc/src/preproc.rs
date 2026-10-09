@@ -1221,15 +1221,24 @@ impl Preprocessor {
                                 // arguments get rescanned before
                                 // substitution unless they feed
                                 // stringification or token-paste).
+                                // An argument only `#` or `##` uses is
+                                // never expanded: `k(k(1,2))` with `#a`
+                                // spells "k(1,2)", whatever k would make
+                                // of two arguments.
                                 let mut expanded_args = Vec::with_capacity(args.len());
-                                for arg in &args {
-                                    let ea = self.expand_macros_inner(
-                                        arg,
-                                        filename,
-                                        line_num,
-                                        expanding,
-                                        depth + 1,
-                                    )?;
+                                for (k, arg) in args.iter().enumerate() {
+                                    let name = params.get(k).map_or("__VA_ARGS__", |p| p.as_str());
+                                    let ea = if param_used_plain(&body, name) {
+                                        self.expand_macros_inner(
+                                            arg,
+                                            filename,
+                                            line_num,
+                                            expanding,
+                                            depth + 1,
+                                        )?
+                                    } else {
+                                        arg.clone()
+                                    };
                                     expanded_args.push(ea);
                                 }
                                 let expanded_body = substitute_params(
@@ -1963,6 +1972,39 @@ fn pp_number_len(bytes: &[u8], i: usize) -> Option<usize> {
         }
     }
     Some(j - i)
+}
+
+/// Whether parameter `name` appears in a macro body anywhere neither `#`
+/// nor `##` takes it, the uses that see the argument macro-expanded.
+fn param_used_plain(body: &str, name: &str) -> bool {
+    let b = body.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                if &body[start..i] == name {
+                    let before = body[..start].trim_end();
+                    let after = body[i..].trim_start();
+                    if !before.ends_with('#') && !after.starts_with("##") {
+                        return true;
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 fn substitute_params(
@@ -2771,6 +2813,24 @@ fn line_marker(line: u32, file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wide literal's `L` is part of its token, not a macro name.
+    #[test]
+    fn a_wide_literal_prefix_is_not_a_macro() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define L 264\nint c = L'X';\nint d = L;\n", "test.c").unwrap();
+        assert!(r.contains("int c = L'X';"), "{r}");
+        assert!(r.contains("int d = 264;"), "{r}");
+    }
+
+    /// The operand of `#` is not macro-expanded, so a nested call with
+    /// any arguments is just text (C99 6.10.3.1).
+    #[test]
+    fn a_stringized_argument_is_not_expanded() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define k(a) #a\nchar *s = k(k(1,2));\n", "test.c").unwrap();
+        assert!(r.contains("char *s = \"k(1,2)\";"), "{r}");
+    }
 
     #[test]
     fn test_simple_define() {
