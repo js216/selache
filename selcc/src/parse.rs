@@ -938,7 +938,16 @@ impl<'a> Parser<'a> {
                     typedefs.push((alias, final_ty));
                     continue;
                 }
-                let mut alias = self.expect_ident()?;
+                // A parenthesized name declares the same as a bare one:
+                // `typedef int (F)(int);` (C99 6.7.5p6).
+                let mut alias = if self.current == Token::LParen && self.is_paren_declarator() {
+                    self.advance()?;
+                    let name = self.expect_ident()?;
+                    self.expect(&Token::RParen)?;
+                    name
+                } else {
+                    self.expect_ident()?
+                };
                 self.skip_attributes()?;
                 // Check for function type typedef: typedef rettype name(params);
                 if self.current == Token::LParen {
