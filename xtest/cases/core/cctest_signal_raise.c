@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xFF */
-/* @exp_ticks 0xc0 */
+/* @exp_ticks 0xd7 */
 /* @sim_err 16 */
 
 /* C99 7.14: signal returns the previous handler, SIG_ERR and a positive
@@ -36,6 +36,10 @@ int test_main(void)
 {
    volatile int bits = 0;
 
+   /* What a signal starts as is the environment's (C99 7.14.1.1p6): a
+    * shell starts a background job with SIGINT ignored. */
+   signal(SIGTERM, SIG_DFL);
+   signal(SIGINT, SIG_DFL);
    bits |= (signal(SIGTERM, note) == SIG_DFL) << 0;
    bits |= (raise(SIGTERM) == 0 && got == SIGTERM) << 1;
    bits |= (signal(SIGTERM, SIG_IGN) == SIG_DFL) << 2;
