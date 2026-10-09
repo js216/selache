@@ -51,6 +51,10 @@ const UART0_CLK: u32 = 0x3100_3010;
 /// it too: a tick of xtest's timer is eight cycles).
 const CCLK_PER_SCLK0: u64 = 8;
 const TIMER0_TMR0_CNT: u32 = 0x3101_8064;
+const PORTA_FER: u32 = 0x3100_4000;
+const PORTA_MUX: u32 = 0x3100_4030;
+const SHBTB_CFG: u32 = 0x0003_1400;
+const DPM0_PER_DIS0: u32 = 0x3109_0070;
 
 /// FIR0's DMA reads and writes memory as it is, past the core's timing.
 impl fir::Bus for Machine<'_> {
@@ -721,7 +725,12 @@ impl<'p> Machine<'p> {
                 let v = match a {
                     UART0_STAT => self.uart_stat(),
                     TIMER0_TMR0_CNT => self.cycles as u32,
-                    _ => self.mmr.get(&a).copied().unwrap_or(0),
+                    // Plain read/write configuration registers: a read
+                    // returns the last write, 0 before one.
+                    PORTA_FER | PORTA_MUX | SHBTB_CFG | DPM0_PER_DIS0 => {
+                        self.mmr.get(&a).copied().unwrap_or(0)
+                    }
+                    _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
                 };
                 if (0x3000_0000..0x4000_0000).contains(&a) {
                     self.cycles = (self.cycles + Self::SMMR_READ_STALL).div_ceil(MMR_GRID) * MMR_GRID;
@@ -3856,6 +3865,18 @@ mod tests {
 
     fn cycles(lines: &[&str]) -> u64 {
         run(lines).cycles
+    }
+
+    /// A read of a register selsim does not model faults with its
+    /// address, so a missing model stops a program instead of feeding it
+    /// zeros; the plain configuration registers read back their writes.
+    #[test]
+    fn an_unmodelled_mmr_read_faults() {
+        let p = Box::leak(Box::new(program(&["R0 = DM (0x31004010)"])));
+        let mut m = Machine::new(p);
+        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("0x31004010")));
+        let m = run(&["R0 = DM (0x31004000)", "R1 = 0x40", "DM (0x31004000) = R1", "R2 = DM (0x31004000)"]);
+        assert_eq!((m.r[0] >> 8, m.r[2] >> 8), (0, 0x40));
     }
 
     /// Taken branches lose six cycles unconditional, eleven conditional,
