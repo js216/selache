@@ -33,7 +33,9 @@ with it).  With `@expect_out` it must also print exactly what NAME.out beside
 it holds, on the host, in selsim and on the board.  `@sources a.c b.c`
 compiles those files from its directory with it.  `@rejects`: selcc must
 refuse it with an error, and `@compile_only`: selcc and selas must take it;
-neither goes to the board.  A case's directory is searched for headers.
+neither goes to the board.  `@board_only`: no host check, for an answer the
+toolchain alone defines, such as where the linker placed something.  A
+case's directory is searched for headers.
 
 Builders run in parallel and keep up to READY_MAX (10) cases built ahead of
 the board; how many run at once follows the machine: no more than its cores,
@@ -82,6 +84,7 @@ REJECTS = re.compile(r"/\*\s*@rejects\s*\*/")
 COMPILE_ONLY = re.compile(r"/\*\s*@compile_only\s*\*/")
 SOURCES = re.compile(r"/\*\s*@sources\s+([^*]*?)\s*\*/")
 EXPECT_OUT = re.compile(r"/\*\s*@expect_out\s*\*/")
+BOARD_ONLY = re.compile(r"/\*\s*@board_only\s*\*/")
 # Rust's exit status for a panic.
 PANIC = 101
 PROFILES = ("aggregate", "hard", "max")
@@ -246,7 +249,7 @@ def prepare_corpus(key, src, board_too):
     if EXPECT_OUT.search(text):
         p.want_out = src.with_suffix(".out").read_text()
     out = HERE / "build" / "sel"
-    if board_too:
+    if board_too and not BOARD_ONLY.search(text):
         got = host_check(src, HERE / "build" / "host", sources)
         want = f"{p.expect:#x}"
         if any(v != want for v, _ in got.values()):

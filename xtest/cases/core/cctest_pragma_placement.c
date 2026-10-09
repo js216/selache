@@ -5,6 +5,7 @@
 /* @expect 0x3FF */
 /* @exp_ticks 0x32 */
 /* @sim_err 28 */
+/* @board_only */
 
 /* One object or function per section libsel/link.ldf maps, each checked by
  * its address against the block the LDF gives that section.  Data addresses
