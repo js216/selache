@@ -36,11 +36,11 @@ def budget_of(src):
 
 
 # Whatever the board can finish, selsim must too: fuzz_board.sh waits up to
-# 39 s for an answer, 33.3e9 cycles at the part's 855 MHz, and selsim's
+# 120 s for an answer, 102.6e9 cycles at the part's 855 MHz, and selsim's
 # instructions never outnumber its cycles.  At about 3.4e6 instructions a
-# second that is under 3 h; the wall limit only stops a selsim that hangs.
-SIM_MAX_INSTR = 34_000_000_000
-SIM_WALL_S = 4 * 3600
+# second that is under 9 h; the wall limit only stops a selsim that hangs.
+SIM_MAX_INSTR = 103_000_000_000
+SIM_WALL_S = 10 * 3600
 
 
 def simulate(dxe):
