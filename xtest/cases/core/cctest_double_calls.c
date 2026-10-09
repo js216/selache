@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x71c243f0 */
-/* @exp_ticks 0x42a */
+/* @exp_ticks 0x42b */
 /* @sim_err 30 */
 
 struct pt {

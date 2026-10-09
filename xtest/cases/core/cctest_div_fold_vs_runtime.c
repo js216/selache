@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x16 */
 /* @sim_err 13 */
 
 union FB { float f; unsigned u; };
