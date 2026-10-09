@@ -1293,8 +1293,13 @@ impl<'a> Parser<'a> {
                             {
                                 break;
                             }
-                            // Check for function pointer or pointer-to-array parameter
-                            if self.current == Token::LParen && self.is_fnptr_declarator() {
+                            // An unnamed parameter's declarator is abstract:
+                            // `int (*)(void *)`, `int (*)[3]`.
+                            if self.current == Token::LParen && self.is_abstract_paren_ptr() {
+                                let param_ty = self.parse_paren_abstract_declarator(pty)?;
+                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(param_ty)));
+                                param_vla_dims.push(None);
+                            } else if self.current == Token::LParen && self.is_fnptr_declarator() {
                                 self.advance()?; // (
                                 let (stars, pname, has_brackets, array_dim) =
                                     self.parse_paren_ptr_decl()?;
@@ -1942,6 +1947,22 @@ impl<'a> Parser<'a> {
             }
         }
         i < remaining.len() && remaining[i] == b'*'
+    }
+
+    /// Whether the `(` at hand opens an abstract pointer declarator, only
+    /// stars before its `)`: the `(*)` of an unnamed `int (*)(void *)`.
+    fn is_abstract_paren_ptr(&self) -> bool {
+        let rest = self.lexer.remaining_bytes();
+        let mut stars = 0;
+        for &b in rest {
+            match b {
+                b'*' => stars += 1,
+                b')' => return stars > 0,
+                b if b.is_ascii_whitespace() => {}
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Check if the tokens after `(` form a parenthesized declarator name
@@ -5100,6 +5121,16 @@ mod tests {
             &unit.functions[0].body[1],
             Stmt::Expr(Expr::PostInc(_))
         ));
+    }
+
+    /// A parameter's declarator may be abstract in a prototype:
+    /// `int (*)(void *)`, `int *(*)(int *)`, `int (*)[3]`.
+    #[test]
+    fn an_unnamed_parameter_may_have_an_abstract_declarator() {
+        let unit = parse("int d(int *(*)(int *));\nint c(int (*)(void *), void *);\nint a(int (*)[3]);\n").unwrap();
+        for n in ["d", "c", "a"] {
+            assert!(unit.globals.iter().any(|g| g.name == n), "{n} missing");
+        }
     }
 
     /// Each further declarator of a file-scope list builds on the
