@@ -10344,7 +10344,11 @@ fn const_array_compound_ptr_init(
     let Expr::InitList(items) = value.as_ref() else {
         return None;
     };
-    if items.iter().any(expr_has_runtime_side_effect) {
+    // A string initializes many elements from one item: `(char[]){"xyz"}`
+    // has its bytes, not the literal's address, at s[0] to s[3].
+    if items.iter().any(expr_has_runtime_side_effect)
+        || items.iter().any(|i| matches!(strip_designator(i), Expr::StringLit(_) | Expr::WideStringLit(_)))
+    {
         return None;
     }
     let mut deps = HashSet::new();
