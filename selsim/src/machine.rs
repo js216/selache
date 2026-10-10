@@ -3253,16 +3253,18 @@ impl<'p> Machine<'p> {
                         self.cycles += stall;
                         self.compute_held += stall;
                     }
-                    if late {
-                        // On the board the next compute waits for it all
-                        // the same (xtest/simcal_mb.py set 16, gt_never).
-                        for r in Self::compute_writes(&compute) {
-                            self.producers[(r & 15) as usize] = Producer {
-                                at: self.instret,
-                                cond: true,
-                                ..Producer::default()
-                            };
-                        }
+                    // On the board the next compute waits for it all the
+                    // same if the instruction before set the condition (set
+                    // 16, gt_never), and a 64-bit compute after it waits as
+                    // for a compute's result whatever set the condition (set
+                    // 88, dc_ne_* against dc_eq_* and dc_un_*).
+                    for r in Self::compute_writes(&compute) {
+                        self.producers[(r & 15) as usize] = Producer {
+                            at: self.instret,
+                            cond: late,
+                            compute: true,
+                            ..Producer::default()
+                        };
                     }
                 }
             }
@@ -5195,6 +5197,26 @@ mod tests {
         assert_eq!(after("R0 = R5 - R4", "F1 = RECIPS F3", true), nop("R0 = R5 - R4"));
         assert_eq!(after("F0 = F5 - F4", "F1 = RECIPS F3", false), nop("F0 = F5 - F4"));
         assert_eq!(after("F0 = F5 - F4", "IF EQ R1 = PASS R4", false), nop("F0 = F5 - F4"));
+    }
+
+    /// A 64-bit compute right after a conditional compute writing its
+    /// source waits as long whether the condition held or not, wherever it
+    /// was set (xtest/simcal_mb.py set 88, dc_*).
+    #[test]
+    fn a_64_bit_compute_waits_for_a_conditional_write_not_done() {
+        let after = |cmp_gap: &str, pass: &str| {
+            let mut v = vec!["R3 = 0x40400000", "R4 = 0x3E800000", "COMP (F4,F4)"];
+            if !cmp_gap.is_empty() {
+                v.push(cmp_gap);
+            }
+            v.extend([pass, "F5:4 = CVT F4"]);
+            cycles(&v)
+        };
+        for gap in ["", "NOP"] {
+            let plain = after(gap, "R4 = PASS R3");
+            assert_eq!(after(gap, "IF NE R4 = PASS R3"), plain, "false, gap {gap:?}");
+            assert_eq!(after(gap, "IF EQ R4 = PASS R3"), plain, "true, gap {gap:?}");
+        }
     }
 
     /// An add, subtract, compare or multiply stalls the next instruction

@@ -61,7 +61,7 @@ read; set 88 the end of libsel's double divide refinement, piece by
 piece.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|87 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|88 <case.c>
 """
 
 import sys
@@ -2088,6 +2088,34 @@ def set87():
                   "IF NE R0 = PASS R3; " + last)
 
 
+def set88():
+    # From `IF NE R4 = PASS R3` after COMP to the 64-bit product after it,
+    # in ___ddiv (R8, R9 and R15 as R1, R0 and R2), then with a part made
+    # NOPs.
+    init = "R3 = 0x40400000; R4 = 0x3E800000; R6 = 0; R7 = 0x3FF00000; "
+    parts = ["COMP (F4,F4);", "IF NE R4 = PASS R3;", "F5:4 = CVT F4;", "R3 = PASS R5;", "R2 = PASS R4;", "R1 = 0x0;",
+             "R0 = 0x40000000;", "R6 = PASS R4;", "R7 = PASS R3;", "R4 = PASS R0;", "R5 = PASS R1;",
+             "F5:4 = F5:4 * F7:6;", "R6 = PASS R4;", "R7 = PASS R5;", "R4 = PASS R1;"]
+    v("dd_all", B0, "hx", init + " ".join(parts))
+    for k in range(len(parts)):
+        v(f"dd_no{k}", B0, "hx", init + " ".join(p if j != k else "NOP;" for j, p in enumerate(parts)))
+    uncond = list(parts)
+    uncond[1] = "R4 = PASS R3;"
+    v("dd_uncond", B0, "hx", init + " ".join(uncond))
+    # The conditional pass then a 64-bit compute reading what it writes:
+    # condition false or true, set just before or two before, and against
+    # an unconditional pass and a 32-bit reader.
+    for cond in ("NE", "EQ"):
+        for gap in ("", "NOP; "):
+            for rd, reader in (("cvt", "F5:4 = CVT F4;"), ("add", "R5 = R4 + R4;")):
+                v(f"dc_{cond.lower()}_{'g1' if gap else 'g0'}_{rd}", B0, "hx",
+                  init + f"COMP (F4,F4); {gap}IF {cond} R4 = PASS R3; {reader} NOP; NOP; NOP; NOP; NOP; NOP;")
+    for gap in ("", "NOP; "):
+        for rd, reader in (("cvt", "F5:4 = CVT F4;"), ("add", "R5 = R4 + R4;")):
+            v(f"dc_un_{'g1' if gap else 'g0'}_{rd}", B0, "hx",
+              init + f"COMP (F4,F4); {gap}R4 = PASS R3; {reader} NOP; NOP; NOP; NOP; NOP; NOP;")
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -2147,13 +2175,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
@@ -2170,6 +2198,20 @@ for name, sec, style, body in V:
         core = '"%0 = DM(M5, I1);" ' + body.replace("{L}", name + "_") + ' "%1 = DM(M5, I1);"'
     else:
         core = f'"%0 = DM(M5, I1);" "LCNTR = 16, DO e{name} UNTIL LCE;" X64("{body} ") "e{name}: NOP;" "%1 = DM(M5, I1);"'
+    if style == "hx":
+        # 4 copies a pass in a hardware loop of 16, the count taken inside:
+        # R2, R6, R7 and R15 are free for the body, M0 is not set.
+        out += [f'#pragma section("{sec}")', f"static unsigned {name}(int **p)", "{", "   unsigned t0;",
+                f'''   asm volatile("R8 = I0; R9 = I1; R10 = I2; R11 = I3; R12 = I4; R13 = I5;"
+                "I5 = %1; I1 = 0x31018064; I0 = DM(0, I5); I2 = DM(1, I5); I3 = DM(2, I5); I4 = DM(3, I5); DM(4, I5) = I8; DM(5, I5) = I9; DM(6, I5) = I10; I8 = I0; I9 = I3; I10 = I4;"
+                "R0 = 0; R1 = 1; R3 = I0; R4 = 0;"
+                "%0 = DM(M5, I1);" "LCNTR = 16, DO e{name} UNTIL LCE;" X4("{body} ") "e{name}: NOP;" "R2 = DM(M5, I1);" "%0 = R2 - %0;"
+                "I8 = DM(4, I5); I9 = DM(5, I5); I10 = DM(6, I5); L0 = 0; I0 = R8; I1 = R9; I2 = R10; I3 = R11; I4 = R12; I5 = R13;"
+                : "=r"(t0)
+                : "r"(p)
+                : "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "memory");''',
+                "   return t0;", "}", ""]
+        continue
     out += [f'#pragma section("{sec}")', f"static unsigned {name}(int **p)", "{", "   unsigned t0, t1;",
             f'''   asm volatile("R8 = I0; R9 = I1; R10 = I2; R11 = I3; R12 = I4; R13 = I5; R15 = M0;"
                 "I5 = %2; I1 = 0x31018064; I0 = DM(0, I5); I2 = DM(1, I5); I3 = DM(2, I5); I4 = DM(3, I5); DM(4, I5) = I8; DM(5, I5) = I9; DM(6, I5) = I10; I8 = I0; I9 = I3; I10 = I4;"

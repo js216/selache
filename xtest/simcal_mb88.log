@@ -1,0 +1,31 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb dd_all 243
+mb dd_no0 243
+mb dd_no1 227
+mb dd_no2 219
+mb dd_no3 235
+mb dd_no4 243
+mb dd_no5 243
+mb dd_no6 243
+mb dd_no7 243
+mb dd_no8 243
+mb dd_no9 243
+mb dd_no10 243
+mb dd_no11 187
+mb dd_no12 235
+mb dd_no13 243
+mb dd_no14 243
+mb dd_uncond 243
+mb dc_ne_g0_cvt 131
+mb dc_ne_g0_add 123
+mb dc_ne_g1_cvt 139
+mb dc_ne_g1_add 123
+mb dc_eq_g0_cvt 131
+mb dc_eq_g0_add 123
+mb dc_eq_g1_cvt 139
+mb dc_eq_g1_add 123
+mb dc_un_g0_cvt 131
+mb dc_un_g0_add 115
+mb dc_un_g1_cvt 139
+mb dc_un_g1_add 123
+got 55 ticks 4cbf57
