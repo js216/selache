@@ -151,6 +151,7 @@ fn is_type_start(t: &Token) -> bool {
             | Token::Const
             | Token::Volatile
             | Token::Bool
+            | Token::Complex
     ) {
         return true;
     }
@@ -390,7 +391,7 @@ impl<'a> Parser<'a> {
     }
 
     fn is_attr_ident_token(tok: &Token) -> bool {
-        matches!(tok, Token::Ident(name) if name == "__attribute__")
+        matches!(tok, Token::Ident(name) if name == "__attribute__" || name == "__attribute")
     }
 
     fn is_restrict_ident_token(tok: &Token) -> bool {
@@ -1564,6 +1565,7 @@ impl<'a> Parser<'a> {
                             self.parse_param_list()?
                         }
                     };
+                self.skip_attributes()?;
                 let comma = self.current == Token::Comma;
                 if self.current == Token::Semicolon || comma {
                     // Forward declaration -- treat as extern.
@@ -1866,9 +1868,7 @@ impl<'a> Parser<'a> {
 
     fn parse_asm_stmt(&mut self) -> Result<Stmt, Error> {
         self.advance()?;
-        if matches!(&self.current, Token::Volatile)
-            || matches!(&self.current, Token::Ident(kw) if kw == "__volatile__" || kw == "__volatile")
-        {
+        if self.current == Token::Volatile {
             self.advance()?;
         }
         self.expect(&Token::LParen)?;
@@ -2480,6 +2480,13 @@ impl<'a> Parser<'a> {
     /// current == LParen and is_fnptr_declarator() returned false.  Peeks
     /// at raw bytes: skip whitespace, extract the identifier word, reject
     /// if the word is a C type keyword.
+    /// Whether the next token is `:`.
+    fn colon_follows(&self) -> bool {
+        let rest = self.lexer.remaining_bytes();
+        let i = rest.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(rest.len());
+        rest.get(i) == Some(&b':')
+    }
+
     fn is_paren_declarator(&self) -> bool {
         let remaining = self.lexer.remaining_bytes();
         let mut i = 0;
@@ -3367,6 +3374,12 @@ impl<'a> Parser<'a> {
                     // Designated initializer: parse chain of designators
                     // e.g. .x, [1], [0].x.y, .a[3].b
                     items.push(self.parse_designator_chain()?);
+                } else if matches!(self.current, Token::Ident(_)) && self.colon_follows() {
+                    // GCC's obsolete `field: value`, the same as `.field = value`.
+                    let field = self.expect_ident()?;
+                    self.advance()?;
+                    let value = if self.current == Token::LBrace { self.parse_init_list()? } else { self.parse_assign()? };
+                    items.push(Expr::DesignatedInit { field, value: Box::new(value) });
                 } else if self.current == Token::LBrace {
                     // Nested initializer list: {{1,2},{3,4}}
                     items.push(self.parse_init_list()?);
@@ -3962,8 +3975,9 @@ impl<'a> Parser<'a> {
                 let Token::Ident(name) = self.advance()? else {
                     unreachable!()
                 };
-                // C99 6.4.2.2: __func__ is implicitly declared as a string literal
-                if name == "__func__" {
+                // C99 6.4.2.2: __func__ is implicitly declared as a string literal;
+                // GCC spells it __FUNCTION__ too.
+                if name == "__func__" || name == "__FUNCTION__" {
                     return Ok(Expr::StringLit(self.current_function.clone()));
                 }
                 if name == "__builtin_types_compatible_p" {
@@ -4785,6 +4799,31 @@ mod tests {
         let params = &unit.functions[0].params;
         assert_eq!(params[0].1, Type::Int);
         assert_eq!(params[1].1, Type::Pointer(Box::new(Type::Int)));
+    }
+
+    /// `_Complex` before the base type starts a declaration in a block
+    /// and a cast's type name (C99 6.7.2p2 lets the specifiers come in any
+    /// order).
+    #[test]
+    fn complex_may_lead_the_specifiers() {
+        parse("float f(void) { _Complex float a = 1.0f; return __real__ (_Complex float)a; }").unwrap();
+    }
+
+    /// GCC's alternate keyword spellings are those keywords.
+    #[test]
+    fn gnu_keyword_spellings() {
+        let unit = parse("__const int a = 1; __signed__ char b; __volatile int c; __complex__ float d;
+                          int f(void) __attribute((noinline));").unwrap();
+        let tys: Vec<String> = unit.globals.iter().map(|g| format!("{:?}", g.ty)).collect();
+        assert!(tys[0].contains("Const") && tys[2].contains("Volatile") && tys[3].contains("Complex"), "{tys:?}");
+    }
+
+    /// GCC's obsolete `field: value` designates as `.field = value` does.
+    #[test]
+    fn a_colon_designator_names_a_field() {
+        let unit = parse("struct S { int a, b; } x = {b: 1, a: 2};").unwrap();
+        let init = format!("{:?}", unit.globals[0].init);
+        assert!(init.contains("field: \"b\"") && init.contains("field: \"a\""), "{init}");
     }
 
     /// An undeclared `__builtin_printf` is variadic as printf is

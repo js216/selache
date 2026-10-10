@@ -1765,11 +1765,10 @@ pub struct LowerUnitCtx<'a> {
 /// call and the arithmetic, shift and equality operators may take.
 fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     // A function's name used as a value is its address; expr_type gives
-    // it the function's return type.
-    let function_name = |e: &Expr| {
-        matches!(e, Expr::Ident(n) if !ctx.local_types.contains_key(n)
-            && (ctx.function_return_types.contains_key(n) || ctx.known_functions.contains(n)))
-    };
+    // it the function's return type.  `known_functions` also holds every
+    // extern object, so it cannot tell a function.
+    let is_function = |n: &str| ctx.function_return_types.contains_key(n) || ctx.declared_functions.contains(n);
+    let function_name = |e: &Expr| matches!(e, Expr::Ident(n) if !ctx.local_types.contains_key(n) && is_function(n));
     let ty = |e: &Expr| {
         if function_name(e) {
             Some(Type::Pointer(Box::new(Type::Void)))
@@ -1783,6 +1782,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     let is_flt = |t: &Option<Type>| t.as_ref().is_some_and(Type::is_float);
     match expr {
         Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
+            if function_name(target) {
+                return bad("assignment to a function (C99 6.5.16p2)");
+            }
             let tt = ty(target);
             if tt.as_ref().is_some_and(Type::is_const) {
                 return bad("assignment to a const object (C99 6.5.16p2)");
@@ -1856,7 +1858,10 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
         }
         Expr::Ternary { then_expr, else_expr, .. } => {
-            if is_void(&ty(then_expr)) != is_void(&ty(else_expr)) {
+            // An operand whose type is not known here (an undeclared
+            // `__builtin_abort()`) is neither.
+            let (tt, et) = (ty(then_expr), ty(else_expr));
+            if tt.is_some() && et.is_some() && is_void(&tt) != is_void(&et) {
                 return bad("?: with one void operand and one not (C99 6.5.15p3)");
             }
         }
@@ -1867,7 +1872,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 let t = resolve_type(t, ctx);
                 let callable = matches!(t.unqualified(), Type::FunctionPtr { .. })
                     || matches!(t.unqualified(), Type::Pointer(inner) if matches!(resolve_type(inner, ctx).unqualified(), Type::FunctionPtr { .. }));
-                if !callable && !ctx.function_return_types.contains_key(name) && !ctx.known_functions.contains(name) {
+                if !callable && !is_function(name) {
                     return bad(&format!("`{name}` called, which is no function (C99 6.5.2.2p1)"));
                 }
             }

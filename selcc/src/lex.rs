@@ -367,7 +367,7 @@ impl<'a> Lexer<'a> {
             "float" => Token::Float,
             "double" => Token::Double,
             "unsigned" => Token::Unsigned,
-            "signed" => Token::Signed,
+            "signed" | "__signed" | "__signed__" => Token::Signed,
             "struct" => Token::Struct,
             "union" => Token::Union,
             "enum" => Token::Enum,
@@ -376,10 +376,12 @@ impl<'a> Lexer<'a> {
             // `_Alignof` is C11, which cc21k rejects; `__alignof__` is
             // the spelling it and gcc both take.
             "__alignof__" => Token::Alignof,
-            "const" => Token::Const,
+            // `__const`, `__volatile__` and the like: GCC's alternate
+            // spellings, which its headers and tests use.
+            "const" | "__const" | "__const__" => Token::Const,
             "static" => Token::Static,
             "extern" => Token::Extern,
-            "volatile" => Token::Volatile,
+            "volatile" | "__volatile" | "__volatile__" => Token::Volatile,
             "register" => Token::Register,
             "auto" => Token::Auto,
             "return" => Token::Return,
@@ -395,7 +397,7 @@ impl<'a> Lexer<'a> {
             "continue" => Token::Continue,
             "goto" => Token::Goto,
             "_Bool" => Token::Bool,
-            "_Complex" => Token::Complex,
+            "_Complex" | "__complex" | "__complex__" => Token::Complex,
             "_Imaginary" => Token::Imaginary,
             // `asm` is no C99 keyword (J.5.10 has it as an extension): it
             // stays an identifier, and the parser takes `asm (` and

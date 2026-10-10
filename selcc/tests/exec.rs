@@ -379,6 +379,24 @@ fn pointer_walks() {
     }
 }
 
+/// An attribute after a function declarator applies to that function:
+/// `noinline` there keeps the calls, as before the name.
+#[test]
+fn attributes_after_a_function_declarator() {
+    let src = "static int twice(int x) __attribute__((__noinline__));
+               extern int thrice(int x) __attribute__((noinline)), once(int);
+               static int twice(int x) { return x * 2; }
+               int thrice(int x) { return x * 3; }
+               int once(int x) { return x; }
+               volatile int v[3] = {5, 7, 1};
+               int main(void) { return twice(v[0]) + thrice(v[1]) * 16 + once(v[2]) * 1024; }";
+    let run = run(src);
+    assert_eq!(run.r0, 10 + 21 * 16 + 1024, "{}", run.asm);
+    for name in ["twice.", "thrice."] {
+        assert!(run.asm.contains(&format!("CJUMP {name} (DB)")), "{name} inlined:\n{}", run.asm);
+    }
+}
+
 /// `__builtin_circptr` moves a pointer round a ring, computed inline or,
 /// in a counted loop, by circular buffering; either way the L register is
 /// zero again after the loop, so a later plain walk is not wrapped.

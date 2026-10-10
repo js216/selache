@@ -399,7 +399,7 @@ impl Preprocessor {
                     output.push('\n');
                     continue;
                 }
-                if directive == "else" || directive.starts_with("else ") {
+                if let Some(extra) = strip_directive(directive, "else") {
                     if let Some(state) = cond_stack.last_mut() {
                         if state.parent_active {
                             if state.seen_else {
@@ -409,7 +409,7 @@ impl Preprocessor {
                                     msg: "#else after #else (C99 6.10.1p1)".to_string(),
                                 });
                             }
-                            if directive != "else" {
+                            if !extra.is_empty() {
                                 return Err(Error::Preprocess {
                                     file: current_filename.clone(),
                                     line: current_line,
@@ -430,7 +430,7 @@ impl Preprocessor {
                     output.push('\n');
                     continue;
                 }
-                if directive == "endif" || directive.starts_with("endif ") {
+                if let Some(extra) = strip_directive(directive, "endif") {
                     let Some(state) = cond_stack.pop() else {
                         return Err(Error::Preprocess {
                             file: current_filename.clone(),
@@ -438,7 +438,7 @@ impl Preprocessor {
                             msg: "#endif without #if".to_string(),
                         });
                     };
-                    if state.parent_active && directive != "endif" {
+                    if state.parent_active && !extra.is_empty() {
                         return Err(Error::Preprocess {
                             file: current_filename.clone(),
                             line: current_line,
@@ -486,10 +486,6 @@ impl Preprocessor {
                 }
                 if let Some(rest) = strip_directive(directive, "pragma") {
                     output.push_str(&self.pragma(rest, &mut pending_section, &mut pending_function_name));
-                    output.push('\n');
-                    continue;
-                }
-                if directive == "pragma" {
                     output.push('\n');
                     continue;
                 }
@@ -1852,20 +1848,13 @@ fn is_c_keyword_or_type(ident: &str) -> bool {
 }
 
 fn strip_directive<'a>(directive: &'a str, keyword: &str) -> Option<&'a str> {
-    if let Some(rest) = directive.strip_prefix(keyword) {
-        if rest.is_empty() {
-            return Some(rest);
-        }
-        let first = rest.as_bytes()[0];
-        if first == b' ' || first == b'\t' {
-            return Some(rest.trim_start());
-        }
-        // For function-like macros: #define NAME(...
-        if keyword == "define" && (first.is_ascii_alphanumeric() || first == b'_') {
-            return None;
-        }
+    // The directive's name is a whole identifier: `#if(1)` is `#if`,
+    // `#ifdef` is not `#if`.
+    let rest = directive.strip_prefix(keyword)?;
+    match rest.bytes().next() {
+        Some(c) if c.is_ascii_alphanumeric() || c == b'_' => None,
+        _ => Some(rest.trim_start()),
     }
-    None
 }
 
 /// Collect function-like macro arguments from text starting at the open paren.
@@ -3625,6 +3614,19 @@ mod tests {
         let src = "#line 42\nint x = __LINE__;\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int x = 42;"), "got: {result}");
+    }
+
+    /// A directive's name ends where its identifier does: `#if(1)` is
+    /// `#if`, and `#ifdef` and `#iffy` are not.
+    #[test]
+    fn a_directive_name_is_a_whole_identifier() {
+        let mut pp = Preprocessor::new();
+        let src = "#if(0)\nint a;\n#elif(1)\nint b;\n#else\nint c;\n#endif\n";
+        let result = pp.process(src, "test.c").unwrap();
+        assert!(result.contains("int b;") && !result.contains("int a;") && !result.contains("int c;"), "got: {result}");
+        let mut pp = Preprocessor::new();
+        let result = pp.process("#if 1\n#iffy\nint d;\n#endif\n", "test.c").unwrap();
+        assert!(result.contains("int d;"), "got: {result}");
     }
 
     #[test]

@@ -61,8 +61,8 @@ fn make_preprocessor(opts: &cli::Options) -> preproc::Preprocessor {
     }
     if opts.char_size == 8 {
         pp.define("__BYTE_ADDRESSING__", "1");
-        // The sizes GCC and clang predefine, which their tests read; in
-        // bytes, so only with 8-bit chars.
+        // The sizes, limits and types GCC and clang predefine, which their
+        // tests read; libsel's headers give the same, with 8-bit chars.
         for (name, value) in [
             ("__CHAR_BIT__", "8"),
             ("__SIZEOF_SHORT__", "2"),
@@ -76,6 +76,56 @@ fn make_preprocessor(opts: &cli::Options) -> preproc::Preprocessor {
             ("__SIZEOF_SIZE_T__", "4"),
             ("__SIZEOF_PTRDIFF_T__", "4"),
             ("__SIZEOF_WCHAR_T__", "4"),
+            ("__SCHAR_MAX__", "127"),
+            ("__SHRT_MAX__", "32767"),
+            ("__INT_MAX__", "2147483647"),
+            ("__LONG_MAX__", "2147483647L"),
+            ("__LONG_LONG_MAX__", "9223372036854775807LL"),
+            ("__WCHAR_MAX__", "2147483647"),
+            ("__SIZE_MAX__", "4294967295U"),
+            ("__PTRDIFF_MAX__", "2147483647"),
+            ("__INTMAX_MAX__", "9223372036854775807LL"),
+            ("__UINTMAX_MAX__", "18446744073709551615ULL"),
+            ("__INT8_TYPE__", "signed char"),
+            ("__INT16_TYPE__", "short"),
+            ("__INT32_TYPE__", "int"),
+            ("__INT64_TYPE__", "long long"),
+            ("__UINT8_TYPE__", "unsigned char"),
+            ("__UINT16_TYPE__", "unsigned short"),
+            ("__UINT32_TYPE__", "unsigned int"),
+            ("__UINT64_TYPE__", "unsigned long long"),
+            ("__INT_LEAST8_TYPE__", "signed char"),
+            ("__INT_LEAST16_TYPE__", "short"),
+            ("__INT_LEAST32_TYPE__", "int"),
+            ("__INT_LEAST64_TYPE__", "long long"),
+            ("__UINT_LEAST8_TYPE__", "unsigned char"),
+            ("__UINT_LEAST16_TYPE__", "unsigned short"),
+            ("__UINT_LEAST32_TYPE__", "unsigned int"),
+            ("__UINT_LEAST64_TYPE__", "unsigned long long"),
+            ("__INT_FAST8_TYPE__", "int"),
+            ("__INT_FAST16_TYPE__", "int"),
+            ("__INT_FAST32_TYPE__", "int"),
+            ("__INT_FAST64_TYPE__", "long long"),
+            ("__UINT_FAST8_TYPE__", "unsigned int"),
+            ("__UINT_FAST16_TYPE__", "unsigned int"),
+            ("__UINT_FAST32_TYPE__", "unsigned int"),
+            ("__UINT_FAST64_TYPE__", "unsigned long long"),
+            ("__INTPTR_TYPE__", "int"),
+            ("__UINTPTR_TYPE__", "unsigned int"),
+            ("__INTMAX_TYPE__", "long long"),
+            ("__UINTMAX_TYPE__", "unsigned long long"),
+            ("__FLT_MANT_DIG__", "24"),
+            ("__FLT_MAX__", "3.40282346638528859812e+38F"),
+            ("__FLT_MIN__", "1.17549435082228750797e-38F"),
+            ("__FLT_EPSILON__", "1.19209289550781250000e-7F"),
+            ("__DBL_MANT_DIG__", "53"),
+            ("__DBL_MAX__", "1.79769313486231570815e+308"),
+            ("__DBL_MIN__", "2.22507385850720138309e-308"),
+            ("__DBL_EPSILON__", "2.22044604925031308085e-16"),
+            ("__LDBL_MANT_DIG__", "53"),
+            ("__LDBL_MAX__", "1.79769313486231570815e+308L"),
+            ("__LDBL_MIN__", "2.22507385850720138309e-308L"),
+            ("__LDBL_EPSILON__", "2.22044604925031308085e-16L"),
         ] {
             pp.define(name, value);
         }
@@ -23682,8 +23732,8 @@ mod tests {
     }
 
     /// The operand constraints of C99 6.5 lowering can see, and the uses of
-    /// function names and of functions returning function pointers that
-    /// meet them.
+    /// function names, extern objects, functions returning function
+    /// pointers and calls of unknown type that meet them.
     #[test]
     fn operand_constraints_are_checked_in_lowering() {
         let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
@@ -23695,6 +23745,8 @@ mod tests {
             "int *f(int *p) { return -p; }",
             "void g(void); int f(void) { int x = g(); return x; }",
             "void f(void) { return 1; }",
+            "void f(void) { int i(); i += 0; }",
+            "int g(void); void f(void) { g = 0; }",
         ] {
             assert!(compile(bad).is_err(), "accepted: {bad}");
         }
