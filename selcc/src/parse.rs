@@ -40,17 +40,71 @@ fn check_type_specifiers(seen: &[&str]) -> Result<(), String> {
         "long double", "float _Complex", "double _Complex", "long double _Complex",
         "float _Imaginary", "double _Imaginary", "long double _Imaginary",
     ];
+    let listed = |got: &[&str]| {
+        ALLOWED.iter().any(|a| {
+            let mut want: Vec<&str> = a.split(' ').collect();
+            want.sort_unstable();
+            want == got
+        })
+    };
     let mut got: Vec<&str> = seen.to_vec();
     got.sort_unstable();
-    let ok = ALLOWED.iter().any(|a| {
-        let mut want: Vec<&str> = a.split(' ').collect();
-        want.sort_unstable();
-        want == got
-    });
+    // `_Complex int` and the like: GCC's complex integer types, which its
+    // tests use; not `_Complex` alone, GCC's complex double.
+    let integer: Vec<&str> = got.iter().copied().filter(|s| *s != "_Complex").collect();
+    let complex_integer = integer.len() + 1 == got.len()
+        && !integer.is_empty()
+        && !integer.iter().any(|s| matches!(*s, "float" | "double" | "void" | "_Imaginary"))
+        && listed(&integer);
+    let ok = listed(&got) || complex_integer;
     if ok {
         Ok(())
     } else {
         Err(format!("`{}` is not a type (C99 6.7.2p2)", seen.join(" ")))
+    }
+}
+
+/// The case values and default labels of a switch body, not those of a
+/// switch nested in it.
+fn switch_labels<'a>(stmts: &'a [Stmt], values: &mut Vec<&'a Expr>, defaults: &mut usize) {
+    for s in stmts {
+        match s {
+            Stmt::CaseLabel(e) => values.push(e),
+            Stmt::DefaultLabel => *defaults += 1,
+            Stmt::Switch { .. } => {}
+            Stmt::Label(_, inner) => switch_labels(std::slice::from_ref(inner.as_ref()), values, defaults),
+            Stmt::If { then_body, else_body, .. } => {
+                switch_labels(then_body, values, defaults);
+                if let Some(b) = else_body {
+                    switch_labels(b, values, defaults);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } | Stmt::Block(body) | Stmt::DeclGroup(body) => {
+                switch_labels(body, values, defaults)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The label names of a function body, nested statements included.
+fn body_labels<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
+    for s in stmts {
+        match s {
+            Stmt::Label(name, inner) => {
+                out.push(name);
+                body_labels(std::slice::from_ref(inner.as_ref()), out);
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                body_labels(then_body, out);
+                if let Some(b) = else_body {
+                    body_labels(b, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } | Stmt::Block(body)
+            | Stmt::DeclGroup(body) | Stmt::Switch { body, .. } => body_labels(body, out),
+            _ => {}
+        }
     }
 }
 
@@ -157,6 +211,9 @@ struct Parser<'a> {
     /// drains this into a [`Stmt::EnumDecl`] so that lowering can
     /// honour per-block enumerator shadowing (C99 6.2.1).
     pending_block_enum_consts: Vec<(String, i64)>,
+    /// The enumerators declared in each block being parsed, innermost
+    /// last, for constant expressions after their declaration.
+    block_enums: Vec<Vec<(String, i64)>>,
     /// Block-scope `extern` declarations collected during statement
     /// parsing. C99 6.2.2p4 says these have the same linkage as a
     /// prior file-scope declaration if any, otherwise external
@@ -245,6 +302,7 @@ impl<'a> Parser<'a> {
             inner_fn: None,
             vla_stars: 0,
             pending_block_enum_consts: Vec::new(),
+            block_enums: Vec::new(),
             pending_block_extern_decls: Vec::new(),
             pending_block_extern_variadic: std::collections::HashSet::new(),
             pending_block_extern_variadic_named: std::collections::HashMap::new(),
@@ -828,6 +886,9 @@ impl<'a> Parser<'a> {
                 .rev()
                 .find(|(n, _)| n == name)
             {
+                return Some((*v, CONST_INT));
+            }
+            if let Some((_, v)) = self.block_enums.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name) {
                 return Some((*v, CONST_INT));
             }
             if let Some((_, v)) = self.enum_constants.iter().rev().find(|(n, _)| n == name) {
@@ -1461,6 +1522,12 @@ impl<'a> Parser<'a> {
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
                     let mut body = self.parse_block_stmts()?;
+                    let mut labels = Vec::new();
+                    body_labels(&body, &mut labels);
+                    let mut seen = std::collections::HashSet::new();
+                    if let Some(l) = labels.iter().find(|l| !seen.insert(**l)) {
+                        return Err(self.err(format!("label {l} defined twice in {name} (C99 6.8.1p3)")));
+                    }
                     // The K&R entry conversions come first: a parameter's
                     // size expression reads the converted value.
                     let kr_len = kr_entry.len();
@@ -2114,26 +2181,39 @@ impl<'a> Parser<'a> {
                     if self.current != Token::RParen {
                         loop {
                             if self.current == Token::Ellipsis {
+                                if params.is_empty() {
+                                    return Err(self.err("`...` with no parameter before it (C99 6.7.5)".to_string()));
+                                }
                                 self.advance()?;
                                 is_variadic = true;
                                 break;
                             }
-                            if matches!(self.current, Token::Register | Token::Auto) {
+                            // Only register is a parameter's storage class
+                            // (C99 6.7.5.3p2).
+                            if self.current == Token::Register {
                                 self.advance()?;
                             }
                             let pty = self.parse_type()?;
+                            if self.type_storage.take().is_some_and(|c| c != Token::Register) {
+                                return Err(self.err("a parameter's only storage class is register (C99 6.7.5.3p2)".to_string()));
+                            }
                             let pty = self.parse_pointer_type(pty);
                             let restrict = self.pointer_restrict;
                             // C89/C99 6.7.5.3/10: `(void)` as the sole
                             // parameter list means "no arguments", not
                             // "one parameter of type void". It must be
                             // unnamed and immediately followed by `)`.
-                            if matches!(pty, crate::types::Type::Void)
+                            if matches!(self.resolve_typedefs(&pty), crate::types::Type::Void)
                                 && params.is_empty()
                                 && !is_variadic
                                 && self.current == Token::RParen
                             {
                                 break;
+                            }
+                            // Otherwise a parameter of type void is none
+                            // (C99 6.7.5.3p10, 6.9.1p5).
+                            if matches!(self.resolve_typedefs(&pty), crate::types::Type::Void) && self.current != Token::LParen {
+                                return Err(self.err("a parameter of type void (C99 6.7.5.3p10)".to_string()));
                             }
                             // Check for function pointer or pointer-to-array parameter
                             // An unnamed parameter's declarator is abstract:
@@ -2620,6 +2700,9 @@ impl<'a> Parser<'a> {
     /// Returns `(type, vla_dim_expr)` where `vla_dim_expr` is `Some` when
     /// the outermost dimension is a runtime expression (VLA).
     fn parse_array_dimensions(&mut self, base: Type) -> Result<(Type, Option<VlaDims>), Error> {
+        if self.current == Token::LBracket && matches!(self.resolve_typedefs(&base), Type::Void) {
+            return Err(self.err("an array of void (C99 6.7.5.2p1)".to_string()));
+        }
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
         while self.current == Token::LBracket {
             self.advance()?;
@@ -2736,12 +2819,14 @@ impl<'a> Parser<'a> {
         // bind per-block rather than leak out to the translation-unit
         // enum table (C99 6.2.1).
         self.block_depth += 1;
+        self.block_enums.push(Vec::new());
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
             stmts.push(self.parse_stmt()?);
         }
         self.expect(&Token::RBrace)?;
         self.block_depth -= 1;
+        self.block_enums.pop();
         Ok(stmts)
     }
 
@@ -2819,36 +2904,13 @@ impl<'a> Parser<'a> {
             Token::For => self.parse_for(),
             Token::Do => self.parse_do_while(),
             Token::Switch => self.parse_switch(),
-            Token::Case => {
-                self.advance()?;
-                let val = self.parse_expr()?;
-                if self.current == Token::Ellipsis {
-                    self.advance()?;
-                    let end = self.parse_expr()?;
-                    self.expect(&Token::Colon)?;
-                    let (Some(start_v), Some(end_v)) = (
-                        self.try_const_eval_with_enums(&val),
-                        self.try_const_eval_with_enums(&end),
-                    ) else {
-                        return Err(self
-                            .err("case range bound is not a constant expression".to_string()));
-                    };
-                    let mut labels = Vec::new();
-                    for v in start_v..=end_v {
-                        labels.push(Stmt::CaseLabel(Expr::IntLit(
-                            v,
-                            crate::token::IntSuffix::None,
-                        )));
-                    }
-                    return Ok(Stmt::DeclGroup(labels));
-                }
-                self.expect(&Token::Colon)?;
-                Ok(Stmt::CaseLabel(val))
-            }
-            Token::Default => {
-                self.advance()?;
-                self.expect(&Token::Colon)?;
-                Ok(Stmt::DefaultLabel)
+            // In a block a label is a statement of its own, the ones after
+            // it the ones it labels; `parse_body` gathers a label with its
+            // statement where only one statement may stand.
+            Token::Case | Token::Default => {
+                let mut group = Vec::new();
+                self.parse_case_label(&mut group)?;
+                Ok(if group.len() == 1 { group.pop().expect("one label") } else { Stmt::DeclGroup(group) })
             }
             Token::Break => {
                 if self.loop_depth == 0 && self.switch_depth == 0 {
@@ -3044,6 +3106,9 @@ impl<'a> Parser<'a> {
         // the current block scope alongside the variable being declared.
         let leading_enum_decl = if !self.pending_block_enum_consts.is_empty() {
             let consts = std::mem::take(&mut self.pending_block_enum_consts);
+            if let Some(scope) = self.block_enums.last_mut() {
+                scope.extend(consts.iter().cloned());
+            }
             Some(Stmt::EnumDecl(consts))
         } else {
             None
@@ -3394,7 +3459,20 @@ impl<'a> Parser<'a> {
         self.switch_depth += 1;
         let body = self.parse_switch_body();
         self.switch_depth -= 1;
-        Ok(Stmt::Switch { expr, body: body? })
+        let body = body?;
+        let mut values = Vec::new();
+        let mut defaults = 0;
+        switch_labels(&body, &mut values, &mut defaults);
+        if defaults > 1 {
+            return Err(self.err("two default labels in one switch (C99 6.8.4.2p3)".to_string()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for v in values.iter().filter_map(|e| self.try_const_eval_with_enums(e)) {
+            if !seen.insert(v) {
+                return Err(self.err(format!("case {v} twice in one switch (C99 6.8.4.2p3)")));
+            }
+        }
+        Ok(Stmt::Switch { expr, body })
     }
 
     /// A switch's body as a flat list of statements, its case and default
@@ -3403,12 +3481,9 @@ impl<'a> Parser<'a> {
         let mut body = Vec::new();
         if self.current != Token::LBrace {
             // Any statement may be the body (C99 6.8.4): `switch (c) case
-            // 4: return 1;` is the labels and the one statement they label.
-            while matches!(self.current, Token::Case | Token::Default) {
-                body.push(self.parse_stmt()?);
-            }
-            body.push(self.parse_stmt()?);
-            return Ok(body);
+            // 4: return 1;` is a labeled statement, its labels taking the
+            // statement they label.
+            return self.parse_body();
         }
         self.expect(&Token::LBrace)?;
         while self.current != Token::RBrace {
@@ -3418,11 +3493,61 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
 
-    /// The statement an `if`, `else` or loop governs: a block, or one
-    /// statement, which a declaration is not (C99 6.8).
+    /// One case or default label, its colon too, onto `group`.
+    fn parse_case_label(&mut self, group: &mut Vec<Stmt>) -> Result<(), Error> {
+        if self.current == Token::Default {
+            self.advance()?;
+            self.expect(&Token::Colon)?;
+            if self.switch_depth == 0 {
+                return Err(self.err("default outside a switch (C99 6.8.1p2)".to_string()));
+            }
+            group.push(Stmt::DefaultLabel);
+            return Ok(());
+        }
+        self.expect(&Token::Case)?;
+        let val = self.parse_expr()?;
+        if self.current == Token::Ellipsis {
+            self.advance()?;
+            let end = self.parse_expr()?;
+            self.expect(&Token::Colon)?;
+            let (Some(start_v), Some(end_v)) = (
+                self.try_const_eval_with_enums(&val),
+                self.try_const_eval_with_enums(&end),
+            ) else {
+                return Err(self.err("case range bound is not a constant expression".to_string()));
+            };
+            for v in start_v..=end_v {
+                group.push(Stmt::CaseLabel(Expr::IntLit(v, crate::token::IntSuffix::None)));
+            }
+            return Ok(());
+        }
+        self.expect(&Token::Colon)?;
+        if self.switch_depth == 0 {
+            return Err(self.err("case outside a switch (C99 6.8.1p2)".to_string()));
+        }
+        if self.try_const_eval_with_enums(&val).is_none() {
+            return Err(self.err("a case label that is not an integer constant expression (C99 6.8.4.2p3)".to_string()));
+        }
+        group.push(Stmt::CaseLabel(val));
+        Ok(())
+    }
+
+    /// The statement an `if`, `else`, loop or braceless switch governs: a
+    /// block, or one statement, which a declaration is not (C99 6.8).  A
+    /// case or default label takes the statement it labels (6.8.1): the
+    /// run of labels and that statement come back together, so `if (d)
+    /// case 2: f();` keeps the call in the if.
     fn parse_body(&mut self) -> Result<Vec<Stmt>, Error> {
         if self.current == Token::LBrace {
             return self.parse_block_stmts();
+        }
+        if matches!(self.current, Token::Case | Token::Default) {
+            let mut stmts = Vec::new();
+            while matches!(self.current, Token::Case | Token::Default) {
+                self.parse_case_label(&mut stmts)?;
+            }
+            stmts.extend(self.parse_body()?);
+            return Ok(stmts);
         }
         let declares = (self.is_type_token() && !self.is_label_stmt())
             || matches!(self.current, Token::Static | Token::Extern | Token::Register | Token::Auto | Token::Typedef);
@@ -6334,6 +6459,39 @@ mod tests {
         assert!(unit.enum_constants.iter().any(|(n, v)| n == "O" && *v == 12), "{:?}", unit.enum_constants);
         assert!(parse("struct s { int a; };\nint x = __builtin_offsetof(struct s, z);\n").is_err());
         assert!(parse("struct s { int a : 3; };\nint x = __builtin_offsetof(struct s, a);\n").is_err());
+    }
+
+    /// Case labels are constant and once per switch, one default, labels
+    /// once per function; a label takes the statement it labels, so a
+    /// braceless switch keeps its own labels.
+    #[test]
+    fn labels_are_checked_and_take_their_statements() {
+        for bad in [
+            "int f(int x, int y) { switch (x) { case y: return 1; } return 0; }",
+            "int f(int x) { switch (x) { case 1: return 1; case 1: return 2; } return 0; }",
+            "int f(int x) { switch (x) { default: return 1; default: return 2; } }",
+            "int f(void) { l: ; l: ; return 0; }",
+            "int f(void) { case 1: return 0; }",
+        ] {
+            assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+        let unit = parse("void g(void);\nvoid f(int c, int d) { switch (c) case 1: if (d) case 2: case 3: g(); g(); }").unwrap();
+        let Stmt::Switch { body, .. } = &unit.functions[0].body[0] else { panic!("{:?}", unit.functions[0].body) };
+        assert!(matches!(&body[..], [Stmt::CaseLabel(_), Stmt::If { then_body, .. }] if then_body.len() == 3), "{body:?}");
+        assert!(matches!(unit.functions[0].body[1], Stmt::Expr(_)), "{:?}", unit.functions[0].body);
+        assert!(parse("int f(int x) { enum { A = 1, B }; switch (x) { case A: case B: return 1; case 3 ... 5: return 2; } return 0; }").is_ok());
+    }
+
+    /// `(...)` alone, a parameter of type void or with a storage class
+    /// other than register, and an array of void are refused.
+    #[test]
+    fn parameters_and_arrays_are_checked() {
+        for bad in ["int f(...);", "int f(void x) { return 0; }", "int f(int, void);", "int f(static int a) { return a; }", "void a[3];"] {
+            assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+        for good in ["int f(void);", "typedef void V; int g(V);", "int h(register int a, void (*cb)(void));", "int k(int a, ...);"] {
+            assert!(parse(good).is_ok(), "refused: {good}");
+        }
     }
 
     /// A storage class may come anywhere among the specifiers (C99

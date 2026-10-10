@@ -106,6 +106,11 @@ impl Preprocessor {
         // Selache compiler identity.
         pp.defines
             .insert("__SELACHE__".to_string(), MacroDef::Object("1".to_string()));
+        // The type macros GCC and clang predefine, which their test suites
+        // use; the types stddef.h gives size_t, ptrdiff_t and wchar_t.
+        for (name, ty) in [("__SIZE_TYPE__", "unsigned int"), ("__PTRDIFF_TYPE__", "int"), ("__WCHAR_TYPE__", "int")] {
+            pp.defines.insert(name.to_string(), MacroDef::Object(ty.to_string()));
+        }
         // SHARC backend identifier (used by adi_types.h and other platform headers).
         pp.defines.insert(
             "__BA_SHARC__".to_string(),
