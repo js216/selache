@@ -15,6 +15,9 @@ pub struct Lexer<'a> {
     file: Option<String>,
     /// Where the number being read starts.
     num_start: usize,
+    /// The integer constant just read is too large for any type (C99
+    /// 6.4.4.1p6): `token` reports it.
+    int_too_big: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -26,6 +29,7 @@ impl<'a> Lexer<'a> {
             col: 1,
             file: None,
             num_start: 0,
+            int_too_big: false,
         }
     }
 
@@ -157,6 +161,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 let suffix = parse_int_suffix(self);
+                self.int_too_big = mag > u128::from(u64::MAX);
                 return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             if let Some(b'x' | b'X') = self.peek() {
@@ -177,6 +182,7 @@ impl<'a> Lexer<'a> {
                     return self.read_hex_float();
                 }
                 let suffix = parse_int_suffix(self);
+                self.int_too_big = mag > u128::from(u64::MAX);
                 return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             // Check for float starting with "0."
@@ -197,6 +203,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 let suffix = parse_int_suffix(self);
+                self.int_too_big = mag > u128::from(u64::MAX);
                 return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             // Just 0
@@ -243,6 +250,7 @@ impl<'a> Lexer<'a> {
         }
 
         let suffix = parse_int_suffix(self);
+        self.int_too_big = mag > u128::from(u64::MAX);
         Token::IntLit(val, widen_suffix_for_value(mag, suffix, true))
     }
 
@@ -677,10 +685,11 @@ impl<'a> Lexer<'a> {
                     msg: format!("invalid universal character name: \\U{val:08X}"),
                 })
             }
-            Some(ch) => {
-                self.advance();
-                Ok(ch as char)
-            }
+            Some(ch) => Err(Error::Lex {
+                line,
+                col,
+                msg: format!("unknown escape sequence \\{} (C99 6.4.4.4p1)", ch as char),
+            }),
             None => Err(Error::Lex {
                 line,
                 col,
@@ -730,7 +739,12 @@ impl<'a> Lexer<'a> {
 
         // Numbers (including .5 style floats)
         if ch.is_ascii_digit() {
-            return Ok(self.read_number());
+            let (line, col) = (self.line, self.col);
+            let token = self.read_number();
+            if std::mem::take(&mut self.int_too_big) {
+                return Err(Error::Lex { line, col, msg: "an integer constant too large for any type (C99 6.4.4.1p6)".to_string() });
+            }
+            return Ok(token);
         }
         if ch == b'.' && matches!(self.src.get(self.pos + 1), Some(b'0'..=b'9')) {
             self.num_start = self.pos;

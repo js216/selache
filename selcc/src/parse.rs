@@ -87,6 +87,31 @@ fn switch_labels<'a>(stmts: &'a [Stmt], values: &mut Vec<&'a Expr>, defaults: &m
     }
 }
 
+/// The initialized declarations of a function body, nested ones included.
+fn var_decls<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Type, &'a Expr)>) {
+    for s in stmts {
+        match s {
+            Stmt::VarDecl { name, ty, init: Some(init), .. } => out.push((name, ty, init)),
+            Stmt::Label(_, inner) => var_decls(std::slice::from_ref(inner.as_ref()), out),
+            Stmt::If { then_body, else_body, .. } => {
+                var_decls(then_body, out);
+                if let Some(b) = else_body {
+                    var_decls(b, out);
+                }
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(i) = init {
+                    var_decls(std::slice::from_ref(i.as_ref()), out);
+                }
+                var_decls(body, out);
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Block(body) | Stmt::DeclGroup(body)
+            | Stmt::Switch { body, .. } => var_decls(body, out),
+            _ => {}
+        }
+    }
+}
+
 /// The label names of a function body, nested statements included.
 fn body_labels<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
     for s in stmts {
@@ -676,6 +701,9 @@ impl<'a> Parser<'a> {
                             };
                             next_val = v;
                         }
+                        if i32::try_from(next_val).is_err() {
+                            return Err(self.err(format!("enumerator {const_name} = {next_val} is outside int (C99 6.7.2.2p2)")));
+                        }
                         if self.block_depth > 0 {
                             // Inside a function body: collect for a
                             // block-scoped `Stmt::EnumDecl`.
@@ -1184,10 +1212,70 @@ impl<'a> Parser<'a> {
         Err(self.err(format!("offsetof: no member `{field}`")))
     }
 
+    /// The constraints of C99 6.7.8p2 and p6 an initializer can be held to
+    /// before its type is laid out: one item for a scalar, a string no
+    /// longer than its char array, and an array of scalars given no items
+    /// or designators past its end.  Brace elision makes the item count of
+    /// an array of aggregates a matter for the lowering.
+    fn check_initializer(&self, name: &str, ty: &Type, init: &Expr) -> Result<(), Error> {
+        let ty = self.resolve_typedefs(ty);
+        let char_like = |t: &Type| match self.resolve_typedefs(t) {
+            Type::Char => true,
+            Type::Unsigned(b) => matches!(b.as_ref(), Type::Char),
+            _ => false,
+        };
+        let scalar = |t: &Type| {
+            !matches!(self.resolve_typedefs(t), Type::Array(..) | Type::Struct { .. } | Type::Union { .. })
+        };
+        match (&ty, init) {
+            (_, Expr::InitList(items)) if scalar(&ty) && items.len() > 1 => {
+                Err(self.err(format!("{} initializers for the scalar {name} (C99 6.7.8p11)", items.len())))
+            }
+            (Type::Array(elem, Some(n)), Expr::StringLit(s)) if char_like(elem) => {
+                let len = crate::lex::literal_len(s);
+                if len > *n {
+                    Err(self.err(format!("a string of {len} chars for {name}[{n}] (C99 6.7.8p2)")))
+                } else {
+                    Ok(())
+                }
+            }
+            (Type::Array(elem, Some(n)), Expr::InitList(items)) if scalar(elem) => {
+                if let [Expr::StringLit(_)] = items.as_slice() {
+                    return self.check_initializer(name, &ty, &items[0]);
+                }
+                let mut at: i64 = 0;
+                for item in items {
+                    if let Expr::ArrayDesignator { index, .. } = item {
+                        let Some(k) = self.try_const_eval_with_enums(index) else {
+                            return Err(self.err(format!("a designator of {name} that is not an integer constant (C99 6.7.8p6)")));
+                        };
+                        at = k;
+                    }
+                    if at < 0 || at >= *n as i64 {
+                        return Err(self.err(format!("an initializer for {name}[{at}], past its {n} elements (C99 6.7.8p2, p6)")));
+                    }
+                    at += 1;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// A `_Bool` bit-field has at most one bit (C99 6.7.2.1p3).
-    fn check_bitfield_type(&self, ty: &Type, width: u8) -> Result<(), Error> {
-        if matches!(ty.unqualified(), Type::Bool) && width > 1 {
+    /// A bit-field's width: no more bits than its type has, one for
+    /// `_Bool`, and zero only unnamed (C99 6.7.2.1p3).
+    fn check_bitfield_type(&self, ty: &Type, width: u8, named: bool) -> Result<(), Error> {
+        let ty = self.resolve_typedefs(ty);
+        if matches!(ty, Type::Bool) && width > 1 {
             return Err(self.err(format!("a _Bool bit-field of {width} bits (C99 6.7.2.1p3)")));
+        }
+        if named && width == 0 {
+            return Err(self.err("a named bit-field of zero width (C99 6.7.2.1p3)".to_string()));
+        }
+        let bits = crate::types::size_bytes_ctx(&ty, &self.type_ctx()) * 8;
+        if bits > 0 && u32::from(width) > bits {
+            return Err(self.err(format!("a bit-field of {width} bits in a {bits}-bit type (C99 6.7.2.1p3)")));
         }
         Ok(())
     }
@@ -1719,6 +1807,18 @@ impl<'a> Parser<'a> {
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
+        for g in &globals {
+            if let Some(init) = &g.init {
+                self.check_initializer(&g.name, &g.ty, init)?;
+            }
+        }
+        for f in &functions {
+            let mut decls = Vec::new();
+            var_decls(&f.body, &mut decls);
+            for (name, ty, init) in decls {
+                self.check_initializer(name, ty, init)?;
+            }
+        }
         Ok(TranslationUnit {
             functions,
             globals,
@@ -1920,7 +2020,7 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                     let width_expr = self.parse_assign()?;
                     let width = self.bitfield_width(&width_expr)?;
-                    self.check_bitfield_type(&field_ty, width)?;
+                    self.check_bitfield_type(&field_ty, width, false)?;
                     self.expect(&Token::Semicolon)?;
                     let anon_name = format!("__anon{}", fields.len());
                     let bf_ty = Type::Bitfield(Box::new(field_ty), width);
@@ -1943,7 +2043,7 @@ impl<'a> Parser<'a> {
                         self.advance()?;
                         let width_expr = self.parse_assign()?;
                         let width = self.bitfield_width(&width_expr)?;
-                        self.check_bitfield_type(&decl_ty, width)?;
+                        self.check_bitfield_type(&decl_ty, width, true)?;
                         Type::Bitfield(Box::new(decl_ty), width)
                     } else {
                         decl_ty
@@ -2703,14 +2803,23 @@ impl<'a> Parser<'a> {
         if self.current == Token::LBracket && matches!(self.resolve_typedefs(&base), Type::Void) {
             return Err(self.err("an array of void (C99 6.7.5.2p1)".to_string()));
         }
+        if self.current == Token::LBracket {
+            if let Type::Struct { fields, name, .. } = self.resolve_typedefs(&base) {
+                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
+                if matches!(fields.last(), Some((_, Type::Array(_, None)))) {
+                    return Err(self.err("an array of a struct with a flexible array member (C99 6.7.2.1p2)".to_string()));
+                }
+            }
+        }
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
         while self.current == Token::LBracket {
             self.advance()?;
-            // C99 6.7.5.3: allows static/const/restrict/volatile inside []
-            while matches!(self.current, Token::Static | Token::Const | Token::Volatile)
+            // Only a parameter's bound may hold static or a qualifier
+            // (C99 6.7.5.2p1); `parse_param_array_decay` reads those.
+            if matches!(self.current, Token::Static | Token::Const | Token::Volatile)
                 || matches!(&self.current, Token::Ident(n) if matches!(n.as_str(), "restrict" | "__restrict" | "__restrict__"))
             {
-                self.advance()?;
+                return Err(self.err("static or a qualifier in an array bound outside a parameter (C99 6.7.5.2p1)".to_string()));
             }
             let dim = if self.current == Token::RBracket {
                 (None, None)
@@ -6490,6 +6599,36 @@ mod tests {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }
         for good in ["int f(void);", "typedef void V; int g(V);", "int h(register int a, void (*cb)(void));", "int k(int a, ...);"] {
+            assert!(parse(good).is_ok(), "refused: {good}");
+        }
+    }
+
+    /// Bit-field widths, enumerator ranges, array bounds and initializers
+    /// held to C99 6.7.2.1, 6.7.2.2, 6.7.5.2 and 6.7.8.
+    #[test]
+    fn widths_ranges_bounds_and_initializers_are_checked() {
+        for bad in [
+            "struct S { int f : 0; };",
+            "struct S { int a : 33; };",
+            "struct S { char c : 9; };",
+            "enum E { A = 0x100000000LL };",
+            "struct S { int n; int d[]; }; struct S arr[2];",
+            "int f(void) { int a[static 3]; return 0; }",
+            "int a[2] = { [5] = 1 };",
+            "int a[2] = { 1, 2, 3 };",
+            "int f(void) { int x = { 1, 2 }; return x; }",
+            "char s[3] = \"abcd\";",
+            "char s[3] = { \"abcd\" };",
+        ] {
+            assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+        for good in [
+            "struct S { int : 0; unsigned u : 32; long long w : 40; _Bool b : 1; };",
+            "enum E { A = -2147483647 - 1, B = 2147483647 };",
+            "char s[4] = \"abcd\"; char t[] = \"xy\"; int a[2][2] = { 1, 2, 3, 4 };",
+            "int a[3] = { [2] = 1, [0] = 2, 3 }; char *p[2] = { \"a\", \"b\" };",
+            "int f(int n, int a[static 3]) { int x = { 1 }; return x + n; }",
+        ] {
             assert!(parse(good).is_ok(), "refused: {good}");
         }
     }
