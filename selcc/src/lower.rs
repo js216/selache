@@ -1760,6 +1760,123 @@ pub struct LowerUnitCtx<'a> {
 }
 
 /// A name used where no declaration before it is in scope.
+/// The constraints of C99 6.5 an expression's operand types decide, held
+/// where the expression is lowered: what an assignment, `&`, `sizeof`, a
+/// call and the arithmetic, shift and equality operators may take.
+fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
+    // A function's name used as a value is its address; expr_type gives
+    // it the function's return type.
+    let function_name = |e: &Expr| {
+        matches!(e, Expr::Ident(n) if !ctx.local_types.contains_key(n)
+            && (ctx.function_return_types.contains_key(n) || ctx.known_functions.contains(n)))
+    };
+    let ty = |e: &Expr| {
+        if function_name(e) {
+            Some(Type::Pointer(Box::new(Type::Void)))
+        } else {
+            expr_type(e, ctx).map(|t| resolve_type(&t, ctx))
+        }
+    };
+    let bad = |msg: &str| Err(Error::Compile { msg: msg.to_string() });
+    let is_void = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::Void));
+    let is_ptr = |t: &Option<Type>| t.as_ref().is_some_and(|t| t.is_pointer() || matches!(t.unqualified(), Type::Array(..)));
+    let is_flt = |t: &Option<Type>| t.as_ref().is_some_and(Type::is_float);
+    match expr {
+        Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
+            let tt = ty(target);
+            if tt.as_ref().is_some_and(Type::is_const) {
+                return bad("assignment to a const object (C99 6.5.16p2)");
+            }
+            if matches!(tt.as_ref().map(Type::unqualified), Some(Type::Array(..))) {
+                return bad("assignment to an array (C99 6.5.16p2)");
+            }
+            if is_void(&ty(value)) {
+                return bad("a void value assigned (C99 6.5.16.1p1)");
+            }
+        }
+        Expr::PreInc(target) | Expr::PostInc(target) | Expr::PreDec(target) | Expr::PostDec(target) => {
+            if ty(target).as_ref().is_some_and(Type::is_const) {
+                return bad("increment or decrement of a const object (C99 6.5.2.4p1)");
+            }
+        }
+        Expr::AddrOf(inner) => {
+            if matches!(ty(inner).as_ref().map(Type::unqualified), Some(Type::Bitfield(..))) {
+                return bad("& of a bit-field (C99 6.5.3.2p1)");
+            }
+        }
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            crate::ast::SizeofArg::Expr(e) => {
+                if matches!(ty(e).as_ref().map(Type::unqualified), Some(Type::Bitfield(..))) {
+                    return bad("sizeof of a bit-field (C99 6.5.3.4p1)");
+                }
+                if let Expr::Ident(name) = e {
+                    let object = ctx.local_types.contains_key(name) || ctx.globals.contains_key(name);
+                    if !object && ctx.function_return_types.contains_key(name) {
+                        return bad("sizeof of a function (C99 6.5.3.4p1)");
+                    }
+                }
+            }
+            crate::ast::SizeofArg::Type(t) => {
+                let t = resolve_type(t, ctx);
+                if matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. })
+                    && resolve_struct_fields(&t, ctx).is_none_or(|f| f.is_empty())
+                {
+                    return bad("sizeof of an incomplete type (C99 6.5.3.4p1)");
+                }
+            }
+        },
+        Expr::Unary { op, operand } => {
+            let ot = ty(operand);
+            if is_void(&ot) {
+                return bad("a void value as an operand (C99 6.5.3.3p1)");
+            }
+            match op {
+                UnaryOp::BitNot if is_flt(&ot) => return bad("~ of a floating operand (C99 6.5.3.3p1)"),
+                UnaryOp::Neg if is_ptr(&ot) => return bad("unary - of a pointer (C99 6.5.3.3p1)"),
+                _ => {}
+            }
+        }
+        Expr::Binary { op, lhs, rhs } => {
+            let (lt, rt) = (ty(lhs), ty(rhs));
+            if is_void(&lt) || is_void(&rt) {
+                return bad("a void value as an operand (C99 6.5)");
+            }
+            match op {
+                BinaryOp::Mod if is_flt(&lt) || is_flt(&rt) => return bad("% with a floating operand (C99 6.5.5p2)"),
+                BinaryOp::Add if is_ptr(&lt) && is_ptr(&rt) => return bad("pointer + pointer (C99 6.5.6p2)"),
+                BinaryOp::Eq | BinaryOp::Ne => {
+                    let null = |e: &Expr| const_i64_expr(e) == Some(0);
+                    let int_vs_ptr = (is_ptr(&lt) && rt.as_ref().is_some_and(Type::is_integer) && !null(rhs))
+                        || (is_ptr(&rt) && lt.as_ref().is_some_and(Type::is_integer) && !null(lhs));
+                    if int_vs_ptr {
+                        return bad("a pointer compared with an integer other than 0 (C99 6.5.9p2)");
+                    }
+                }
+                _ => {}
+            }
+        }
+        Expr::Ternary { then_expr, else_expr, .. } => {
+            if is_void(&ty(then_expr)) != is_void(&ty(else_expr)) {
+                return bad("?: with one void operand and one not (C99 6.5.15p3)");
+            }
+        }
+        // A local object called (a global's entry does not tell an object
+        // from a function only declared).
+        Expr::Call { name, .. } => {
+            if let Some(t) = ctx.local_types.get(name) {
+                let t = resolve_type(t, ctx);
+                let callable = matches!(t.unqualified(), Type::FunctionPtr { .. })
+                    || matches!(t.unqualified(), Type::Pointer(inner) if matches!(resolve_type(inner, ctx).unqualified(), Type::FunctionPtr { .. }));
+                if !callable && !ctx.function_return_types.contains_key(name) && !ctx.known_functions.contains(name) {
+                    return bad(&format!("`{name}` called, which is no function (C99 6.5.2.2p1)"));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn undeclared(name: &str) -> Error {
     Error::Compile { msg: format!("'{name}' undeclared") }
 }
@@ -2906,6 +3023,14 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         }
     }
     match stmt {
+        Stmt::Return(Some(e))
+            if matches!(resolve_type_chain(&ctx.return_type, ctx).unqualified(), Type::Void)
+                && !matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void)) =>
+        {
+            return Err(Error::Compile {
+                msg: format!("a value returned from '{}', which returns void (C99 6.8.6.4p1)", ctx.func_name),
+            });
+        }
         Stmt::Return(None)
             if !matches!(resolve_type_chain(&ctx.return_type, ctx).unqualified(), Type::Void) =>
         {
@@ -3052,6 +3177,11 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             is_static,
             vla_dim,
         } => {
+            if let Some(e) = init {
+                if matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void)) {
+                    return Err(Error::Compile { msg: format!("'{name}' initialized from a void value (C99 6.7.8p11)") });
+                }
+            }
             // Standalone struct/union definition (no variable name).
             if name.is_empty() {
                 // Type already collected by collect_local_struct_defs.
@@ -6023,20 +6153,17 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             .function_return_types
             .get(name)
             .cloned()
+            .or_else(|| ctx.local_types.get(name).and_then(function_ptr_ret_type))
             .or_else(|| {
-                ctx.local_types
-                    .get(name)
-                    .or_else(|| ctx.globals.get(name))
-                    .and_then(function_ptr_ret_type)
-            })
-            .or_else(|| {
-                // Forward-declared external functions: parser records
-                // the return type directly in `globals`. See the
-                // matching note in the `Expr::Call` lowering arm.
+                // A function this unit only declares: the parser records
+                // its return type directly in `globals`, which for
+                // `void (*signal(int, void (*)(int)))(int)` is a function
+                // pointer, not one `signal` is a variable of (see the
+                // matching note in the `Expr::Call` lowering arm).
                 if ctx.known_functions.contains(name) {
                     ctx.globals.get(name).cloned()
                 } else {
-                    None
+                    ctx.globals.get(name).and_then(function_ptr_ret_type)
                 }
             }),
         Expr::CallIndirect { func_expr, .. } => expr_function_ptr_ret_type(func_expr, ctx),
@@ -6296,6 +6423,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 
 /// Lower an expression, returning the vreg that holds the result.
 fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
+    check_constraints(ctx, expr)?;
     mark_escapes(ctx, expr);
     if !ctx.saw_volatile && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0)) {
         ctx.saw_volatile = true;

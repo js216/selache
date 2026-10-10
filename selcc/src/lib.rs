@@ -61,6 +61,24 @@ fn make_preprocessor(opts: &cli::Options) -> preproc::Preprocessor {
     }
     if opts.char_size == 8 {
         pp.define("__BYTE_ADDRESSING__", "1");
+        // The sizes GCC and clang predefine, which their tests read; in
+        // bytes, so only with 8-bit chars.
+        for (name, value) in [
+            ("__CHAR_BIT__", "8"),
+            ("__SIZEOF_SHORT__", "2"),
+            ("__SIZEOF_INT__", "4"),
+            ("__SIZEOF_LONG__", "4"),
+            ("__SIZEOF_LONG_LONG__", "8"),
+            ("__SIZEOF_POINTER__", "4"),
+            ("__SIZEOF_FLOAT__", "4"),
+            ("__SIZEOF_DOUBLE__", "8"),
+            ("__SIZEOF_LONG_DOUBLE__", "8"),
+            ("__SIZEOF_SIZE_T__", "4"),
+            ("__SIZEOF_PTRDIFF_T__", "4"),
+            ("__SIZEOF_WCHAR_T__", "4"),
+        ] {
+            pp.define(name, value);
+        }
     }
     if opts.swc {
         pp.define("__SWC__", "1");
@@ -2082,7 +2100,6 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     let mut out: Vec<ast::Expr> = Vec::with_capacity(items.len());
     let mut i = 0usize;
     let mut slot = 0usize;
-    let mut regrouped = false;
     while i < items.len() {
         let Some(slot_ty) = slot_types.get(slot) else {
             return;
@@ -2120,13 +2137,14 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         let mut grouped = ast::Expr::InitList(items[i..i + take].to_vec());
         normalize_elided_init_expr(&mut grouped, slot_ty, env);
         out.push(grouped);
-        regrouped = true;
         i += take;
         slot += 1;
     }
-    if regrouped {
-        *init = ast::Expr::InitList(out);
-    }
+    // Every item is in `out`, each normalized: a brace list among them may
+    // have been regrouped inside even where none was here, as the
+    // elements of `struct S a[] = {{1, 2, 3, 4}}` with `struct S { int
+    // u[4]; }` are.
+    *init = ast::Expr::InitList(out);
 }
 
 fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
@@ -23661,6 +23679,32 @@ mod tests {
 
     fn asm_of(src: &str) -> String {
         crate::compile_to_asm(src, "double.c", &Default::default()).unwrap()
+    }
+
+    /// The operand constraints of C99 6.5 lowering can see, and the uses of
+    /// function names and of functions returning function pointers that
+    /// meet them.
+    #[test]
+    fn operand_constraints_are_checked_in_lowering() {
+        let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        for bad in [
+            "struct S { int f : 3; }; int f(void) { struct S s; s.f = 1; return sizeof s.f; }",
+            "int f(void) { int x = 1; return x(); }",
+            "int f(float g) { return ~g; }",
+            "float f(float g) { return g % 2; }",
+            "int *f(int *p) { return -p; }",
+            "void g(void); int f(void) { int x = g(); return x; }",
+            "void f(void) { return 1; }",
+        ] {
+            assert!(compile(bad).is_err(), "accepted: {bad}");
+        }
+        for good in [
+            "void (*sig(int, void (*)(int)))(int); void h(int s) { (void)s; } int f(void) { void (*o)(int) = sig(1, h); return o == h || sig(2, h) == (void (*)(int))0; }",
+            "static int g(void) { return 1; } int f(int (*p)(void)) { return p == g; }",
+            "void e(int); void (*t)(int); void f(void) { t = e; }",
+        ] {
+            assert!(compile(good).is_ok(), "refused: {good}: {:?}", compile(good).err());
+        }
     }
 
     /// A store to a local function pointer that is then called by name
