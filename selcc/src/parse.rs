@@ -149,6 +149,9 @@ struct Parser<'a> {
     /// `int (*(*pg)(void))(int)`, with its stars: `parse_paren_ptr_decl`
     /// leaves them for `finish_paren_ptr_type` to wrap the rest in.
     inner_fn: Option<(Stars, Vec<Type>, bool)>,
+    /// `[*]` array parameters parsed so far, of unspecified size: only a
+    /// prototype may have them (C99 6.7.5.2p4).
+    vla_stars: u32,
     /// Constants collected by the most recent `enum { ... }` parsed
     /// while `block_depth > 0`. The enclosing block-scoped statement
     /// drains this into a [`Stmt::EnumDecl`] so that lowering can
@@ -240,6 +243,7 @@ impl<'a> Parser<'a> {
             switch_depth: 0,
             type_storage: None,
             inner_fn: None,
+            vla_stars: 0,
             pending_block_enum_consts: Vec::new(),
             pending_block_extern_decls: Vec::new(),
             pending_block_extern_variadic: std::collections::HashSet::new(),
@@ -1306,6 +1310,7 @@ impl<'a> Parser<'a> {
 
             if preparsed.is_some() || self.current == Token::LParen {
                 // Function definition.
+                let stars_before = self.vla_stars;
                 let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry } =
                     match preparsed.take() {
                         Some(p) => p,
@@ -1354,6 +1359,9 @@ impl<'a> Parser<'a> {
                         self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), is_weak, spec_ty));
                     }
                 } else {
+                    if self.vla_stars > stars_before {
+                        return Err(self.err(format!("`[*]` in the definition of `{name}`: only a prototype may have it (C99 6.7.5.2p4)")));
+                    }
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
                     let mut body = self.parse_block_stmts()?;
@@ -2458,6 +2466,14 @@ impl<'a> Parser<'a> {
     /// one, and an indirect call has nothing but this type to tell it
     /// which convention the callee was compiled for.
     fn parse_fnptr_params(&mut self) -> Result<(Vec<Type>, bool), Error> {
+        // A `[*]` here is in the pointer's own prototype, where it may be.
+        let stars = self.vla_stars;
+        let params = self.parse_fnptr_params_list();
+        self.vla_stars = stars;
+        params
+    }
+
+    fn parse_fnptr_params_list(&mut self) -> Result<(Vec<Type>, bool), Error> {
         self.expect(&Token::LParen)?;
         let mut params = Vec::new();
         let mut variadic = false;
@@ -2564,7 +2580,14 @@ impl<'a> Parser<'a> {
             {
                 self.advance()?;
             }
+            let star = self.current == Token::Star
+                && self.lexer.remaining_bytes().iter().find(|b| !b.is_ascii_whitespace()) == Some(&b']');
             let dim = if self.current == Token::RBracket {
+                (None, None)
+            } else if star {
+                // `[*]`: a variable length array of unspecified size.
+                self.advance()?;
+                self.vla_stars += 1;
                 (None, None)
             } else {
                 let expr = self.parse_assign()?;
@@ -6235,6 +6258,14 @@ mod tests {
         let Type::FunctionPtr { return_type, params, .. } = pg else { panic!("{pg:?}") };
         assert!(params.is_empty() || params == &vec![Type::Void], "{params:?}");
         assert!(matches!(return_type.as_ref(), Type::FunctionPtr { params, .. } if params == &vec![Type::Int]), "{pg:?}");
+    }
+
+    /// `[*]` declares a variable length array of unspecified size, in a
+    /// prototype only (C99 6.7.5.2p4).
+    #[test]
+    fn a_star_bound_is_for_prototypes() {
+        assert!(parse("int f(int n, int a[*]);\nint g(int n, int a[][*]);\nint h(int n, int (*p)(int m, int b[*])) { return n; }").is_ok());
+        assert!(parse("int f(int n, int a[*]) { return n; }").is_err());
     }
 
     /// A storage class may come anywhere among the specifiers (C99
