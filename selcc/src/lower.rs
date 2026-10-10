@@ -2778,7 +2778,12 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
     let mut refs: Vec<(Option<String>, String)> = Vec::new();
     for stmt in text.split([';', '\n']) {
         let mut stmt = stmt.trim();
-        while let Some((name, rest)) = stmt.split_once(':').filter(|(n, _)| is_asm_label(n.trim())) {
+        // No instruction starts with a digit: `F5:4 = ...` names a register
+        // pair, not a label F5.
+        while let Some((name, rest)) = stmt
+            .split_once(':')
+            .filter(|(n, r)| is_asm_label(n.trim()) && !r.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+        {
             let name = name.trim();
             if labels.iter().any(|(_, n)| *n == local(name)) {
                 return Err(asm_error(format!("label {name} is defined twice")));
@@ -20189,6 +20194,12 @@ mod tests {
         assert_eq!(block.outputs, [4]);
         assert_eq!(block.inputs, [6]);
         assert_eq!(block.clobbers, 1 << 3 | 1 << 5 | 1 << 4);
+    }
+
+    #[test]
+    fn asm_register_pairs_are_not_labels() {
+        let r = lower_with_asm(r#"void f(void) { asm("F5:4 = F5:4 * F7:6; l: F1:0 = CVT F3" : : : "r0", "r1", "r4", "r5"); }"#).unwrap();
+        assert_eq!(asm_body_text(&r.asm_blocks[0]).len(), 2);
     }
 
     #[test]
