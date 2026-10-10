@@ -177,14 +177,68 @@ pub fn compile_to_asm_deps(
     Ok((asm, pp.deps().to_vec()))
 }
 
+/// GCC's types for the builtins whose arguments or result are not plain
+/// `int`, declared ahead of every unit as GCC knows them undeclared.
+/// libsel defines each as `___name` (seld's alias) or under its library
+/// name; lowering calls the float variant of a classification or
+/// comparison builtin for float arguments and the plain one for `long
+/// double`'s and `long`'s.
+const BUILTIN_PROTOTYPES: &str = "\
+int __builtin_isnan(double); int __builtin_isnanf(float); int __builtin_isnanl(long double);
+int __builtin_isinf(double); int __builtin_isinff(float); int __builtin_isinfl(long double);
+int __builtin_isfinite(double); int __builtin_isfinitef(float); int __builtin_isfinitel(long double);
+int __builtin_isnormal(double); int __builtin_isnormalf(float); int __builtin_isnormall(long double);
+int __builtin_signbit(double); int __builtin_signbitf(float); int __builtin_signbitl(long double);
+int __builtin_isinf_sign(double); int __builtin_isinf_signf(float); int __builtin_isinf_signl(long double);
+int __builtin_fpclassify(int, int, int, int, int, double);
+int __builtin_fpclassifyf(int, int, int, int, int, float);
+int __builtin_isgreater(double, double); int __builtin_isgreaterf(float, float);
+int __builtin_isgreaterequal(double, double); int __builtin_isgreaterequalf(float, float);
+int __builtin_isless(double, double); int __builtin_islessf(float, float);
+int __builtin_islessequal(double, double); int __builtin_islessequalf(float, float);
+int __builtin_islessgreater(double, double); int __builtin_islessgreaterf(float, float);
+int __builtin_isunordered(double, double); int __builtin_isunorderedf(float, float);
+double __builtin_fabs(double); float __builtin_fabsf(float); long double __builtin_fabsl(long double);
+double __builtin_copysign(double, double); float __builtin_copysignf(float, float);
+long double __builtin_copysignl(long double, long double);
+float __builtin_sqrtf(float); float __builtin_sinf(float); float __builtin_cosf(float);
+float __builtin_tanf(float); float __builtin_asinf(float); float __builtin_acosf(float);
+float __builtin_atanf(float); float __builtin_atan2f(float, float); float __builtin_expf(float);
+float __builtin_logf(float); float __builtin_log2f(float); float __builtin_log10f(float);
+float __builtin_powf(float, float); float __builtin_floorf(float); float __builtin_ceilf(float);
+float __builtin_truncf(float); float __builtin_roundf(float); float __builtin_fmodf(float, float);
+float __builtin_frexpf(float, int *); float __builtin_ldexpf(float, int);
+float __builtin_modff(float, float *); float __builtin_fminf(float, float); float __builtin_fmaxf(float, float);
+int __builtin_ffs(int); int __builtin_ffsl(long); int __builtin_ffsll(long long);
+int __builtin_clz(unsigned int); int __builtin_clzl(unsigned long); int __builtin_clzll(unsigned long long);
+int __builtin_ctz(unsigned int); int __builtin_ctzl(unsigned long); int __builtin_ctzll(unsigned long long);
+int __builtin_popcount(unsigned int); int __builtin_popcountl(unsigned long);
+int __builtin_popcountll(unsigned long long);
+int __builtin_parity(unsigned int); int __builtin_parityl(unsigned long); int __builtin_parityll(unsigned long long);
+unsigned short __builtin_bswap16(unsigned short); unsigned int __builtin_bswap32(unsigned int);
+unsigned long long __builtin_bswap64(unsigned long long);
+long long __builtin_llabs(long long);
+void *__builtin_memcpy(void *, const void *, unsigned int);
+void *__builtin_memmove(void *, const void *, unsigned int);
+void *__builtin_memset(void *, int, unsigned int);
+void *__builtin_memchr(const void *, int, unsigned int);
+char *__builtin_strcpy(char *, const char *); char *__builtin_strncpy(char *, const char *, unsigned int);
+char *__builtin_strcat(char *, const char *); char *__builtin_strncat(char *, const char *, unsigned int);
+char *__builtin_strchr(const char *, int); char *__builtin_strrchr(const char *, int);
+char *__builtin_strstr(const char *, const char *); char *__builtin_strpbrk(const char *, const char *);
+unsigned int __builtin_strlen(const char *);
+void *__builtin_malloc(unsigned int); void *__builtin_calloc(unsigned int, unsigned int);
+void *__builtin_realloc(void *, unsigned int);
+";
+
 fn compile_to_asm_in(
     processed: &str,
     filename: &str,
     opts: &cli::Options,
     sections: &std::collections::HashMap<String, String>,
 ) -> Result<String> {
-    let _ = filename;
-    let mut unit = parse::parse(processed)?;
+    let source = format!("{BUILTIN_PROTOTYPES}# 1 \"{filename}\"\n{processed}");
+    let mut unit = parse::parse(&source)?;
     // The AST optimizer, as an ordered table rather than a call list.  A
     // pass named in SELCC_SKIP_PASSES is not run, which is how a miscompile
     // gets bisected to the pass that causes it in a few builds instead of an
@@ -23760,6 +23814,26 @@ mod tests {
         ] {
             assert!(compile(good).is_ok(), "refused: {good}: {:?}", compile(good).err());
         }
+    }
+
+    /// A constant division by zero is IEEE's infinity or default NaN
+    /// (C99 F.8.4).
+    #[test]
+    fn constant_division_by_zero_is_ieee() {
+        let asm = asm_of("double n = 0.0 / 0.0;\ndouble i = -1.0 / 0.0;\nfloat f = 1.0f / 0.0f;\n");
+        assert!(asm.contains("0x7FF80000") && asm.contains("0xFFF00000") && asm.contains("0x7F800000"), "{asm}");
+    }
+
+    /// A classification builtin calls its float variant for a float and
+    /// the double one for a `long double` variant; the code-free ones
+    /// call nothing.
+    #[test]
+    fn gnu_builtins_pick_their_variant() {
+        let asm = asm_of("int f(float x, long double y) { return __builtin_isnan(x) + __builtin_isinfl(y) + __builtin_ffsl(3); }\n");
+        assert!(asm.contains("__builtin_isnanf.") && asm.contains("__builtin_isinf.") && asm.contains("__builtin_ffs."), "{asm}");
+        assert!(!asm.contains("__builtin_isinfl.") && !asm.contains("__builtin_ffsl."), "{asm}");
+        let asm = asm_of("double f(void) { __builtin_prefetch(0); return __builtin_inf() + __builtin_expect(2, 1) + __builtin_constant_p(4); }\n");
+        assert!(!asm.contains("__builtin_"), "{asm}");
     }
 
     /// A read of a const object at an index constant propagation finds is

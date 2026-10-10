@@ -1120,6 +1120,63 @@ impl<'a> Parser<'a> {
     /// `__builtin_offsetof(type, member-designator)` after its name: the
     /// byte offset as a `size_t` constant (C99 7.17p3), the designator a
     /// member then `.member` and `[constant]` steps.
+    /// GCC's builtins that need no code: what the call is instead.
+    /// `__builtin_constant_p` answers 1 only for an integer or floating
+    /// constant, which GCC permits; trap and unreachable abort.
+    fn constant_builtin(&self, name: &str, args: &mut Vec<Expr>) -> Result<Option<Expr>, Error> {
+        let Some(base) = name.strip_prefix("__builtin_") else { return Ok(None) };
+        let count = |n: usize| -> Result<(), Error> {
+            if args.len() == n {
+                Ok(())
+            } else {
+                Err(self.err(format!("{name} takes {n} argument(s), not {}", args.len())))
+            }
+        };
+        let e = match base {
+            "inf" | "huge_val" | "infl" | "huge_vall" => {
+                count(0)?;
+                Expr::DoubleLit(f64::INFINITY)
+            }
+            "inff" | "huge_valf" => {
+                count(0)?;
+                Expr::FloatLit(f64::INFINITY)
+            }
+            "nan" | "nanf" | "nanl" => {
+                count(1)?;
+                if !matches!(&args[0], Expr::StringLit(t) if t.is_empty()) {
+                    return Err(self.err(format!("{name}: only \"\" is supported, a quiet NaN with no payload")));
+                }
+                if base == "nanf" { Expr::FloatLit(f64::NAN) } else { Expr::DoubleLit(f64::NAN) }
+            }
+            "expect" => {
+                count(2)?;
+                let c = args.pop().unwrap();
+                let e = Expr::Cast(Type::Long, Box::new(args.pop().unwrap()));
+                if try_const_eval(&c).is_some() { e } else { Expr::Comma(Box::new(Expr::Cast(Type::Void, Box::new(c))), Box::new(e)) }
+            }
+            "constant_p" => {
+                count(1)?;
+                let constant = self.try_const_eval_with_enums(&args[0]).is_some()
+                    || matches!(args[0], Expr::FloatLit(_) | Expr::DoubleLit(_));
+                Expr::IntLit(i64::from(constant), crate::token::IntSuffix::None)
+            }
+            "trap" | "unreachable" => {
+                count(0)?;
+                Expr::Call { name: "__builtin_abort".into(), args: Vec::new() }
+            }
+            "prefetch" => {
+                if args.is_empty() || args.len() > 3 {
+                    return Err(self.err(format!("{name} takes an address and up to two constants")));
+                }
+                let mut it = args.drain(..).map(|a| Expr::Cast(Type::Void, Box::new(a)));
+                let first = it.next().unwrap();
+                Expr::Cast(Type::Void, Box::new(it.fold(first, |acc, a| Expr::Comma(Box::new(acc), Box::new(a)))))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(e))
+    }
+
     fn parse_offsetof(&mut self) -> Result<Expr, Error> {
         self.expect(&Token::LParen)?;
         let mut ty = self.parse_type()?;
@@ -4011,6 +4068,9 @@ impl<'a> Parser<'a> {
                         }
                     }
                     self.expect(&Token::RParen)?;
+                    if let Some(e) = self.constant_builtin(&name, &mut args)? {
+                        return Ok(e);
+                    }
                     Ok(Expr::Call { name, args })
                 } else {
                     Ok(Expr::Ident(name))

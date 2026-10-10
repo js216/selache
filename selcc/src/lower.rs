@@ -581,6 +581,36 @@ pub const FABSF: &str = "fabsf";
 /// They are the instructions (Programming Reference, 32-bit and 40-bit
 /// Operations): a NaN operand gives all ones, where the C library's
 /// `copysignf`, `fminf` and `fmaxf` would answer otherwise.
+/// GCC's floating classification and comparison builtins, each with a
+/// float variant ending in `f` and a `long double` one ending in `l`.
+const FLOAT_GENERIC_BUILTINS: [&str; 13] = [
+    "isnan", "isinf", "isfinite", "isnormal", "signbit", "isinf_sign", "fpclassify",
+    "isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater", "isunordered",
+];
+
+/// The builtin a call names in fact: the plain one for a `long double`
+/// variant (it is double) and for a `long` bit builtin (it is int); the
+/// float variant of a classification or comparison builtin whose
+/// floating arguments are all float, as GCC's type-generic ones are.
+fn builtin_variant(ctx: &LowerCtx, name: &str, args: &[Expr]) -> Option<String> {
+    let base = name.strip_prefix("__builtin_")?;
+    let plain = |b: &str| format!("__builtin_{b}");
+    if let Some(b) = base.strip_suffix('l') {
+        let long_variant = FLOAT_GENERIC_BUILTINS.contains(&b)
+            || matches!(b, "fabs" | "copysign" | "ffs" | "clz" | "ctz" | "popcount" | "parity");
+        if long_variant {
+            return Some(plain(b));
+        }
+    }
+    if !FLOAT_GENERIC_BUILTINS.contains(&base) {
+        return None;
+    }
+    let floating = if base == "fpclassify" { args.get(5..)? } else { args };
+    let all_float = !floating.is_empty()
+        && floating.iter().all(|a| matches!(expr_type(a, ctx).map(|t| resolve_type(&t, ctx)), Some(t) if matches!(t.unqualified(), Type::Float)));
+    all_float.then(|| format!("{name}f"))
+}
+
 pub const FALU_BUILTINS: [(&str, crate::ir::Falu2); 4] = [
     ("__builtin_clipf", crate::ir::Falu2::Clip),
     ("__builtin_copysignf", crate::ir::Falu2::Copysign),
@@ -6803,6 +6833,9 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         Expr::Call { name, args } => {
             if let Some(index) = name.strip_prefix(crate::ast::ASM_CALL_PREFIX) {
                 return lower_asm(ctx, index, args);
+            }
+            if let Some(variant) = builtin_variant(ctx, name, args) {
+                return lower_expr(ctx, &Expr::Call { name: variant, args: args.clone() });
             }
             // Recognised compiler builtins: lowered inline rather than
             // emitted as real call instructions.

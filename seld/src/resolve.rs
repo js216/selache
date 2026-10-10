@@ -190,7 +190,8 @@ pub fn relocation_referenced_symbols(objects: &[InputObject]) -> HashSet<String>
 /// suffix. Both forms coexist in archive symbol indices, and a
 /// reference in one dialect must match a definition in the other.
 /// `__builtin_<name>.` references from the C front end resolve to
-/// the same library entry as a plain `<name>.` reference.
+/// libsel's `___<name>.` helper, or else to the same library entry as a
+/// plain `<name>.` reference.
 pub fn name_aliases(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |s: String| {
@@ -204,6 +205,9 @@ pub fn name_aliases(name: &str) -> Vec<String> {
     // first so the remaining alias rules can apply to the stripped
     // form.
     if let Some(stripped) = name.strip_prefix("__builtin_") {
+        // libsel's own helper for a builtin with no library function of
+        // that name: `__builtin_isnan.` is `___isnan.`.
+        push(format!("___{stripped}"));
         push(stripped.to_string());
         // Recurse one level so trailing-dot / leading-underscore
         // variants of the stripped name are also considered.
@@ -328,6 +332,16 @@ mod tests {
     use super::*;
     use selelf::elf::ELFDATA2LSB;
     use selelf::testutil;
+
+    /// A builtin resolves to libsel's helper first, then to the plain
+    /// library name.
+    #[test]
+    fn a_builtin_resolves_to_its_helper_then_its_name() {
+        let a = name_aliases("__builtin_isnan.");
+        let helper = a.iter().position(|n| n == "___isnan.").unwrap();
+        let plain = a.iter().position(|n| n == "isnan.").unwrap();
+        assert!(helper < plain, "{a:?}");
+    }
 
     #[test]
     fn load_simple_object() {
