@@ -249,6 +249,27 @@ impl Preprocessor {
             // has in the source.
             let mut joined = 0usize;
 
+            // A comment is one space (translation phase 3, before the
+            // directives of phase 4): one spanning lines leaves the line it
+            // began on going, `#define X 1 /* a<newline> b */ + 2` too.
+            while in_block_comment && idx < raw_lines.len() {
+                let more = strip_comments(raw_lines[idx], &mut in_block_comment);
+                line.push(' ');
+                line.push_str(&more);
+                idx += 1;
+                line_num += 1;
+                joined += 1;
+            }
+            // A directive's branches below go straight to the next line,
+            // and what one leaves in the output is blank: its padding goes
+            // out now, keeping later lines at their numbers.
+            if line.trim_start().starts_with('#') {
+                for _ in 0..joined {
+                    output.push('\n');
+                }
+                joined = 0;
+            }
+
             if !line.trim_start().starts_with('#') {
                 while self.call_left_open(&line)
                     && idx < raw_lines.len()
@@ -899,6 +920,23 @@ impl Preprocessor {
         Ok(format!("{}{call}", &trimmed[..start]))
     }
 
+    /// Whether the macro `name` is object-like and its expansion, rescanned,
+    /// ends in the name of a function-like macro.
+    fn expands_to_function_name(&self, name: &str, depth: u32) -> bool {
+        let Some(MacroDef::Object(body)) = self.defines.get(name) else {
+            return false;
+        };
+        let body = body.trim_end();
+        let start = body
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |k| k + 1);
+        let last = &body[start..];
+        if last.is_empty() || last == name || depth > 16 {
+            return false;
+        }
+        matches!(self.defines.get(last), Some(MacroDef::Function(..))) || self.expands_to_function_name(last, depth + 1)
+    }
+
     fn call_left_open(&self, line: &str) -> bool {
         let b = line.as_bytes();
         let mut i = 0usize;
@@ -935,6 +973,14 @@ impl Preprocessor {
 
             while j < b.len() && (b[j] as char).is_whitespace() {
                 j += 1;
+            }
+
+            // A line ending in an object-like macro whose expansion ends
+            // in a function-like one's name (`#define G F`, `x = G` then
+            // `(3);`) is open too: the call forms after the rescan (C99
+            // 6.10.3.4p1).
+            if j >= b.len() && self.expands_to_function_name(name, 0) {
+                return true;
             }
 
             if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
@@ -2423,7 +2469,20 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                             b'\\' => 92,
                             b'\'' => 39,
                             b'"' => 34,
-                            b'0' => 0,
+                            // Up to three octal digits (C99 6.4.4.4).
+                            b'0'..=b'7' => {
+                                let mut v = i64::from(c - b'0');
+                                for _ in 0..2 {
+                                    match bytes.get(i) {
+                                        Some(&d @ b'0'..=b'7') => {
+                                            v = v * 8 + i64::from(d - b'0');
+                                            i += 1;
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                                v
+                            }
                             b'a' => 7,
                             b'b' => 8,
                             b'f' => 12,
@@ -2459,6 +2518,29 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
     tokens
 }
 
+thread_local! {
+    /// Above zero while an `#if` operand is parsed that is not evaluated:
+    /// the far side of `||` or `&&` the left decides, the branch of `?:`
+    /// not taken (C99 6.5.13-15).  A division by zero there is no error.
+    static PP_UNEVALUATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `parse` run on an operand that is not evaluated if `skip`.
+fn pp_maybe_unevaluated<T>(skip: bool, parse: impl FnOnce() -> T) -> T {
+    if skip {
+        PP_UNEVALUATED.with(|d| d.set(d.get() + 1));
+    }
+    let out = parse();
+    if skip {
+        PP_UNEVALUATED.with(|d| d.set(d.get() - 1));
+    }
+    out
+}
+
+fn pp_evaluated() -> bool {
+    PP_UNEVALUATED.with(|d| d.get() == 0)
+}
+
 fn peek_op(tokens: &[ExprToken], pos: usize, want: &str) -> bool {
     matches!(tokens.get(pos), Some(ExprToken::Op(op)) if op == want)
 }
@@ -2474,7 +2556,7 @@ fn parse_conditional(
         return Ok(cond);
     }
     *pos += 1;
-    let then_val = parse_conditional(tokens, pos, filename, line)?;
+    let then_val = pp_maybe_unevaluated(!cond.truthy(), || parse_conditional(tokens, pos, filename, line))?;
     if !peek_op(tokens, *pos, ":") {
         return Err(pp_err(
             filename,
@@ -2483,7 +2565,7 @@ fn parse_conditional(
         ));
     }
     *pos += 1;
-    let else_val = parse_conditional(tokens, pos, filename, line)?;
+    let else_val = pp_maybe_unevaluated(cond.truthy(), || parse_conditional(tokens, pos, filename, line))?;
     Ok(if cond.truthy() { then_val } else { else_val })
 }
 
@@ -2491,7 +2573,7 @@ fn parse_lor(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -
     let mut left = parse_land(tokens, pos, filename, line)?;
     while peek_op(tokens, *pos, "||") {
         *pos += 1;
-        let right = parse_land(tokens, pos, filename, line)?;
+        let right = pp_maybe_unevaluated(left.truthy(), || parse_land(tokens, pos, filename, line))?;
         left = PpVal::flag(left.truthy() || right.truthy());
     }
     Ok(left)
@@ -2501,7 +2583,7 @@ fn parse_land(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) 
     let mut left = parse_bor(tokens, pos, filename, line)?;
     while peek_op(tokens, *pos, "&&") {
         *pos += 1;
-        let right = parse_bor(tokens, pos, filename, line)?;
+        let right = pp_maybe_unevaluated(!left.truthy(), || parse_bor(tokens, pos, filename, line))?;
         left = PpVal::flag(left.truthy() && right.truthy());
     }
     Ok(left)
@@ -2656,22 +2738,30 @@ fn parse_multiplicative(
             *pos += 1;
             let right = parse_unary(tokens, pos, filename, line)?;
             if right.v == 0 {
-                return Err(pp_err(
-                    filename,
-                    line,
-                    "division by zero in preprocessor expression".to_string(),
-                ));
+                if pp_evaluated() {
+                    return Err(pp_err(
+                        filename,
+                        line,
+                        "division by zero in preprocessor expression".to_string(),
+                    ));
+                }
+                left = PpVal { v: 0, uns: left.uns || right.uns };
+                continue;
             }
             left = pp_arith(left, right, i64::wrapping_div, u64::wrapping_div);
         } else if peek_op(tokens, *pos, "%") {
             *pos += 1;
             let right = parse_unary(tokens, pos, filename, line)?;
             if right.v == 0 {
-                return Err(pp_err(
-                    filename,
-                    line,
-                    "modulo by zero in preprocessor expression".to_string(),
-                ));
+                if pp_evaluated() {
+                    return Err(pp_err(
+                        filename,
+                        line,
+                        "modulo by zero in preprocessor expression".to_string(),
+                    ));
+                }
+                left = PpVal { v: 0, uns: left.uns || right.uns };
+                continue;
             }
             left = pp_arith(left, right, i64::wrapping_rem, u64::wrapping_rem);
         } else {
@@ -3565,6 +3655,39 @@ mod tests {
             result.contains("__assert_fail") || result.contains("((void)0)"),
             "expected assert expansion, got: {result}"
         );
+    }
+
+    /// Operands `||`, `&&` and `?:` do not evaluate may divide by zero; an
+    /// octal escape in a character constant is its value.
+    #[test]
+    fn if_expressions_evaluate_as_c99_does() {
+        let mut pp = Preprocessor::new();
+        let src = "#if 1 ? 2 : (1 / 0)\nint a;\n#endif\n#if (2 || 1 / 0) && !(0 && 1 % 0)\nint b;\n#endif\n#if '\\101' == 65 && '\\0' == 0\nint c;\n#endif\n";
+        let out = pp.process(src, "t.c").unwrap();
+        for v in ["int a;", "int b;", "int c;"] {
+            assert!(out.contains(v), "{v} missing: {out}");
+        }
+        assert!(Preprocessor::new().process("#if 0 || 1 / 0\nint a;\n#endif\n", "t.c").is_err());
+    }
+
+    /// A comment spanning lines is a space: a directive goes on past it,
+    /// and the lines after keep their numbers.
+    #[test]
+    fn a_comment_across_lines_continues_the_directive() {
+        let mut pp = Preprocessor::new();
+        let out = pp.process("#define X 1 /* a\n b */ + 2\nint x = X;\nint y;\n", "t.c").unwrap();
+        assert!(out.contains("int x = 1") && out.contains("+ 2;"), "{out}");
+        let line_of_y = out.lines().position(|l| l.contains("int y;")).unwrap();
+        assert_eq!(line_of_y, 3, "{out}");
+    }
+
+    /// An object-like macro naming a function-like one, its `(` on the
+    /// next line, makes the call (C99 6.10.3.4p1).
+    #[test]
+    fn a_call_formed_by_rescan_takes_its_arguments_from_the_next_line() {
+        let mut pp = Preprocessor::new();
+        let out = pp.process("#define F(x) (x + 1)\n#define G F\nint b = G\n(3);\n", "t.c").unwrap();
+        assert!(out.contains("(3 + 1)"), "{out}");
     }
 
     #[test]
