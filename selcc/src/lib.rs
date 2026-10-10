@@ -12914,7 +12914,11 @@ fn collect_address_taken_idents(expr: &ast::Expr, out: &mut std::collections::Ha
             collect_address_taken_idents(lhs, out);
             collect_address_taken_idents(rhs, out);
         }
-        Expr::Call { args, .. } => {
+        // A call by name through a local function pointer reads the
+        // pointer: like a taken address, it keeps a pass from dropping or
+        // rewriting the stores to it.
+        Expr::Call { name, args } => {
+            out.insert(name.clone());
             for arg in args {
                 collect_address_taken_idents(arg, out);
             }
@@ -23559,6 +23563,14 @@ mod tests {
 
     fn asm_of(src: &str) -> String {
         crate::compile_to_asm(src, "double.c", &Default::default()).unwrap()
+    }
+
+    /// A store to a local function pointer that is then called by name
+    /// is live: `p = c; return p(n);` reads c.
+    #[test]
+    fn a_store_to_a_called_function_pointer_is_kept() {
+        let asm = asm_of("int (*c)(int);\nint f(int n) { int (*p)(int); p = c; return p(n); }\n");
+        assert!(asm.contains("DM (c.)"), "{asm}");
     }
 
     /// A `double` operation runs on the register pairs F5:4 and F7:6.
