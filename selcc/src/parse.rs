@@ -584,6 +584,9 @@ impl<'a> Parser<'a> {
                 };
                 if self.current == Token::LBrace {
                     self.advance()?;
+                    if self.current == Token::RBrace {
+                        return Err(self.err("an enum with no enumerators (C99 6.7.2.2p1)".to_string()));
+                    }
                     let mut next_val: i64 = 0;
                     while self.current != Token::RBrace {
                         let const_name = self.expect_ident()?;
@@ -607,6 +610,8 @@ impl<'a> Parser<'a> {
                         next_val += 1;
                         if self.current == Token::Comma {
                             self.advance()?;
+                        } else if self.current != Token::RBrace {
+                            self.expect(&Token::Comma)?;
                         }
                     }
                     self.expect(&Token::RBrace)?;
@@ -936,6 +941,37 @@ impl<'a> Parser<'a> {
     /// A bitfield width.  C requires a constant expression here, so one
     /// that will not evaluate is an error: folding it to zero would
     /// silently collapse the field and every later one in the struct.
+    /// A `_Bool` bit-field has at most one bit (C99 6.7.2.1p3).
+    fn check_bitfield_type(&self, ty: &Type, width: u8) -> Result<(), Error> {
+        if matches!(ty.unqualified(), Type::Bool) && width > 1 {
+            return Err(self.err(format!("a _Bool bit-field of {width} bits (C99 6.7.2.1p3)")));
+        }
+        Ok(())
+    }
+
+    /// A member list's names are distinct (C99 6.7p3), and a flexible array
+    /// member is a struct's last of more than one named member (C99
+    /// 6.7.2.1p2).
+    fn check_members(&self, is_struct: bool, fields: &[(String, Type)]) -> Result<(), Error> {
+        for (k, (name, ty)) in fields.iter().enumerate() {
+            if !name.starts_with("__anon") && fields[..k].iter().any(|(n, _)| n == name) {
+                return Err(self.err(format!("member `{name}` declared twice (C99 6.7p3)")));
+            }
+            if matches!(ty, Type::Array(_, None)) {
+                if !is_struct {
+                    return Err(self.err(format!("`{name}`: a union cannot have a flexible array member (C99 6.7.2.1p2)")));
+                }
+                if k + 1 != fields.len() {
+                    return Err(self.err(format!("flexible array member `{name}` is not the last (C99 6.7.2.1p2)")));
+                }
+                if !fields[..k].iter().any(|(n, _)| !n.starts_with("__anon")) {
+                    return Err(self.err(format!("flexible array member `{name}` with no other named member (C99 6.7.2.1p2)")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn bitfield_width(&self, expr: &Expr) -> Result<u8, Error> {
         let Some(v) = self.try_const_eval_with_enums(expr) else {
             return Err(self.err("bitfield width is not a constant expression".to_string()));
@@ -1662,6 +1698,7 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                     let width_expr = self.parse_assign()?;
                     let width = self.bitfield_width(&width_expr)?;
+                    self.check_bitfield_type(&field_ty, width)?;
                     self.expect(&Token::Semicolon)?;
                     let anon_name = format!("__anon{}", fields.len());
                     let bf_ty = Type::Bitfield(Box::new(field_ty), width);
@@ -1684,6 +1721,7 @@ impl<'a> Parser<'a> {
                         self.advance()?;
                         let width_expr = self.parse_assign()?;
                         let width = self.bitfield_width(&width_expr)?;
+                        self.check_bitfield_type(&decl_ty, width)?;
                         Type::Bitfield(Box::new(decl_ty), width)
                     } else {
                         decl_ty
@@ -1699,6 +1737,7 @@ impl<'a> Parser<'a> {
                 self.expect(&Token::Semicolon)?;
             }
             self.expect(&Token::RBrace)?;
+            self.check_members(is_struct, &fields)?;
             self.pending_aligned = 0;
             self.skip_attributes()?;
             if let Some(n) = &name {
@@ -1860,7 +1899,9 @@ impl<'a> Parser<'a> {
                         }
                     }
                     self.expect(&Token::RParen)?;
-                    // Skip K&R type declarations: `int a; int b;` etc.
+                    // The declarations of the identifier list: each name
+                    // in it declared once, and nothing else (C99 6.9.1p6).
+                    let mut declared = std::collections::HashSet::new();
                     while is_type_start(&self.current)
                         || matches!(self.current, Token::Register | Token::Auto)
                         || (matches!(&self.current, Token::Ident(n) if self.typedef_names.contains(n)))
@@ -1874,6 +1915,12 @@ impl<'a> Parser<'a> {
                         loop {
                             let kr_ty = self.parse_pointer_type(kr_base.clone());
                             let kr_name = self.expect_ident()?;
+                            if !params.iter().any(|(pn, _)| *pn == kr_name) {
+                                return Err(self.err(format!("`{kr_name}` is not a parameter (C99 6.9.1p6)")));
+                            }
+                            if !declared.insert(kr_name.clone()) {
+                                return Err(self.err(format!("parameter `{kr_name}` declared twice (C99 6.9.1p6)")));
+                            }
                             // Update param type by name
                             for (pn, pt) in &mut params {
                                 if *pn == kr_name {
@@ -1887,6 +1934,9 @@ impl<'a> Parser<'a> {
                             self.advance()?;
                         }
                         self.expect(&Token::Semicolon)?;
+                    }
+                    if let Some((pn, _)) = params.iter().find(|(pn, _)| !declared.contains(pn)) {
+                        return Err(self.err(format!("parameter `{pn}` has no declaration (C99 6.9.1p6)")));
                     }
                     // No prototype: the argument arrives promoted, and
                     // converts to the declared type on entry (C99
@@ -1994,6 +2044,11 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(&Token::RParen)?;
                 }
+        for (k, (name, _)) in params.iter().enumerate() {
+            if !name.starts_with("__param") && params[..k].iter().any(|(n, _)| n == name) {
+                return Err(self.err(format!("parameter `{name}` declared twice (C99 6.7p3)")));
+            }
+        }
         Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry })
     }
 
@@ -5270,6 +5325,37 @@ mod tests {
         let unit = parse("int f(void) { const static int s = 2; return s; }").unwrap();
         let Stmt::VarDecl { is_static, .. } = &unit.functions[0].body[0] else { panic!() };
         assert!(*is_static);
+    }
+
+    /// Parameters and members are named once, a K&R parameter is declared,
+    /// a flexible array member comes last after a named one, a _Bool
+    /// bit-field has one bit, and an enum has an enumerator.
+    #[test]
+    fn declarations_name_their_parts_once() {
+        for bad in [
+            "int f(a, b) int b; { return b; }",
+            "int f(a) int a; int a; { return a; }",
+            "int f(a) int z; { return 0; }",
+            "int f(int x, int x);",
+            "struct s { int x; char x; };",
+            "struct s { int a; int x[]; int b; };",
+            "struct s { int x[]; };",
+            "union u { int a; int x[]; };",
+            "struct { _Bool b : 2; } x;",
+            "enum e {};",
+            "enum e { A B };",
+        ] {
+            assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+        for good in [
+            "int f(a, b) int b; char *a; { return b; }",
+            "int f(int, int);",
+            "struct s { int n; int x[]; };",
+            "struct { _Bool b : 1; unsigned u : 3; } x;",
+            "enum e { A, B, };",
+        ] {
+            assert!(parse(good).is_ok(), "refused: {good}");
+        }
     }
 
     /// A function declared in a block has external linkage and its

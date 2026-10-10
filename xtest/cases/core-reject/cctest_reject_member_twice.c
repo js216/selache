@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_member_twice.c --- 6.7p3: a member declared twice
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+struct s {
+   int x;
+   char x;
+};
