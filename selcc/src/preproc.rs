@@ -307,12 +307,14 @@ impl Preprocessor {
                             active: defined,
                             seen_true: defined,
                             parent_active: true,
+                            seen_else: false,
                         });
                     } else {
                         cond_stack.push(CondState {
                             active: false,
                             seen_true: true,
                             parent_active: false,
+                            seen_else: false,
                         });
                     }
                     output.push('\n');
@@ -326,12 +328,14 @@ impl Preprocessor {
                             active: not_defined,
                             seen_true: not_defined,
                             parent_active: true,
+                            seen_else: false,
                         });
                     } else {
                         cond_stack.push(CondState {
                             active: false,
                             seen_true: true,
                             parent_active: false,
+                            seen_else: false,
                         });
                     }
                     output.push('\n');
@@ -345,12 +349,14 @@ impl Preprocessor {
                             active: is_true,
                             seen_true: is_true,
                             parent_active: true,
+                            seen_else: false,
                         });
                     } else {
                         cond_stack.push(CondState {
                             active: false,
                             seen_true: true,
                             parent_active: false,
+                            seen_else: false,
                         });
                     }
                     output.push('\n');
@@ -358,6 +364,13 @@ impl Preprocessor {
                 }
                 if let Some(rest) = strip_directive(directive, "elif") {
                     if let Some(state) = cond_stack.last_mut() {
+                        if state.seen_else && state.parent_active {
+                            return Err(Error::Preprocess {
+                                file: current_filename.clone(),
+                                line: current_line,
+                                msg: "#elif after #else (C99 6.10.1p1)".to_string(),
+                            });
+                        }
                         if state.parent_active {
                             if state.seen_true {
                                 state.active = false;
@@ -384,9 +397,24 @@ impl Preprocessor {
                 if directive == "else" || directive.starts_with("else ") {
                     if let Some(state) = cond_stack.last_mut() {
                         if state.parent_active {
+                            if state.seen_else {
+                                return Err(Error::Preprocess {
+                                    file: current_filename.clone(),
+                                    line: current_line,
+                                    msg: "#else after #else (C99 6.10.1p1)".to_string(),
+                                });
+                            }
+                            if directive != "else" {
+                                return Err(Error::Preprocess {
+                                    file: current_filename.clone(),
+                                    line: current_line,
+                                    msg: format!("tokens after #else: {directive} (C99 6.10.1p1)"),
+                                });
+                            }
                             state.active = !state.seen_true;
                             state.seen_true = true;
                         }
+                        state.seen_else = true;
                     } else {
                         return Err(Error::Preprocess {
                             file: current_filename.clone(),
@@ -398,11 +426,18 @@ impl Preprocessor {
                     continue;
                 }
                 if directive == "endif" || directive.starts_with("endif ") {
-                    if cond_stack.pop().is_none() {
+                    let Some(state) = cond_stack.pop() else {
                         return Err(Error::Preprocess {
                             file: current_filename.clone(),
                             line: current_line,
                             msg: "#endif without #if".to_string(),
+                        });
+                    };
+                    if state.parent_active && directive != "endif" {
+                        return Err(Error::Preprocess {
+                            file: current_filename.clone(),
+                            line: current_line,
+                            msg: format!("tokens after #endif: {directive} (C99 6.10.1p1)"),
                         });
                     }
                     output.push('\n');
@@ -711,8 +746,9 @@ impl Preprocessor {
                     }
                 }
                 let body = after_name[close_idx + 1..].trim().to_string();
-                self.defines
-                    .insert(name.to_string(), MacroDef::Function(params, body, variadic));
+                let def = MacroDef::Function(params, body, variadic);
+                check_macro(name, &def).map_err(|msg| Error::Preprocess { file: filename.to_string(), line, msg })?;
+                self.define_checked(name, def, filename, line)?;
             } else {
                 return Err(Error::Preprocess {
                     file: filename.to_string(),
@@ -721,11 +757,42 @@ impl Preprocessor {
                 });
             }
         } else {
-            // Object-like macro.
-            let value = after_name.trim().to_string();
-            self.defines
-                .insert(name.to_string(), MacroDef::Object(value));
+            // Object-like macro: white space between its name and its
+            // replacement list (C99 6.10.3p3).
+            if after_name.chars().next().is_some_and(|c| !c.is_whitespace()) {
+                return Err(Error::Preprocess {
+                    file: filename.to_string(),
+                    line,
+                    msg: format!("no white space after the name of object-like macro {name} (C99 6.10.3p3)"),
+                });
+            }
+            let def = MacroDef::Object(after_name.trim().to_string());
+            check_macro(name, &def).map_err(|msg| Error::Preprocess { file: filename.to_string(), line, msg })?;
+            self.define_checked(name, def, filename, line)?;
         }
+        Ok(())
+    }
+
+    /// Define `name`; a definition already there must be the same, white
+    /// space amounts aside (C99 6.10.3p2).
+    fn define_checked(&mut self, name: &str, def: MacroDef, filename: &str, line: u32) -> Result<()> {
+        if let Some(old) = self.defines.get(name) {
+            let same = match (old, &def) {
+                (MacroDef::Object(a), MacroDef::Object(b)) => squeeze(a) == squeeze(b),
+                (MacroDef::Function(pa, a, va), MacroDef::Function(pb, b, vb)) => {
+                    pa == pb && va == vb && squeeze(a) == squeeze(b)
+                }
+                _ => false,
+            };
+            if !same {
+                return Err(Error::Preprocess {
+                    file: filename.to_string(),
+                    line,
+                    msg: format!("macro {name} redefined differently (C99 6.10.3p2)"),
+                });
+            }
+        }
+        self.defines.insert(name.to_string(), def);
         Ok(())
     }
 
@@ -1443,6 +1510,8 @@ struct CondState {
     active: bool,
     seen_true: bool,
     parent_active: bool,
+    /// An `#else` closed the group's alternatives (C99 6.10.1p1).
+    seen_else: bool,
 }
 
 /// Replace trigraph sequences with their single-character equivalents (C99 5.2.1.1).
@@ -1997,6 +2066,85 @@ fn is_adjacent_to_paste(bytes: &[u8], start: usize, end: usize) -> bool {
 /// `.`, and a sign after `e`, `E`, `p` or `P`.  The letters inside it
 /// belong to the number -- the `f` of `0.5f`, the `u` of `1u` -- so no
 /// scanner may treat them as an identifier to replace.
+/// A replacement list with each run of white space one space, trimmed.
+fn squeeze(body: &str) -> String {
+    body.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The tokens of a replacement list in order: identifiers as themselves,
+/// `#` and `##`, and "" for each other token (literal, number, punctuator).
+fn macro_body_tokens(body: &str) -> Vec<&str> {
+    let b = body.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < b.len() && b[i] != c {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push("");
+        } else if c == b'#' && b.get(i + 1) == Some(&b'#') {
+            out.push("##");
+            i += 2;
+        } else if c == b'#' {
+            out.push("#");
+            i += 1;
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push(&body[s..i]);
+        } else if c.is_ascii_digit() {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'.') {
+                i += 1;
+            }
+            out.push("");
+        } else if c.is_ascii_whitespace() {
+            i += 1;
+        } else {
+            out.push("");
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The constraints of C99 6.10.3 on a definition: parameters named once,
+/// `__VA_ARGS__` only in a variadic macro, `#` before a parameter, `##`
+/// not at either end.
+fn check_macro(name: &str, def: &MacroDef) -> std::result::Result<(), String> {
+    let (params, body, variadic, function) = match def {
+        MacroDef::Object(body) => (&[][..], body.as_str(), false, false),
+        MacroDef::Function(params, body, variadic) => (params.as_slice(), body.as_str(), *variadic, true),
+    };
+    for (k, p) in params.iter().enumerate() {
+        if params[..k].contains(p) {
+            return Err(format!("macro {name} names parameter {p} twice (C99 6.10.3p6)"));
+        }
+    }
+    let toks = macro_body_tokens(body);
+    if !variadic && toks.contains(&"__VA_ARGS__") {
+        return Err(format!("__VA_ARGS__ in macro {name}, which is not variadic (C99 6.10.3p5)"));
+    }
+    if function {
+        for (k, t) in toks.iter().enumerate() {
+            let next = toks.get(k + 1).copied().unwrap_or("");
+            let is_param = params.iter().any(|p| p == next) || (variadic && next == "__VA_ARGS__");
+            if *t == "#" && !is_param {
+                return Err(format!("# not followed by a parameter in macro {name} (C99 6.10.3.2p1)"));
+            }
+        }
+    }
+    if toks.first() == Some(&"##") || toks.last() == Some(&"##") {
+        return Err(format!("## at an end of macro {name}'s replacement list (C99 6.10.3.3p1)"));
+    }
+    Ok(())
+}
+
 fn pp_number_len(bytes: &[u8], i: usize) -> Option<usize> {
     if i >= bytes.len() {
         return None;
@@ -3655,6 +3803,34 @@ mod tests {
             result.contains("__assert_fail") || result.contains("((void)0)"),
             "expected assert expansion, got: {result}"
         );
+    }
+
+    /// The constraints of C99 6.10.1 and 6.10.3 on directives, with the
+    /// forms that meet them still taken.
+    #[test]
+    fn directives_meet_their_constraints() {
+        for bad in [
+            "#define f(x, x) x\n",
+            "#if 1\n#else\n#else\n#endif\n",
+            "#if 1\n#else\n#elif 1\n#endif\n",
+            "#if 1\n#endif garbage\n",
+            "#define f(x) #y\n",
+            "#define X+1\n",
+            "#define f(x) x ##\n",
+            "#define f(x) ## x\n",
+            "#define X 1\n#define X 2\n",
+            "#define f(x) __VA_ARGS__\n",
+        ] {
+            assert!(Preprocessor::new().process(bad, "t.c").is_err(), "accepted: {bad:?}");
+        }
+        for good in [
+            "#define X 1\n#define X  1\n#define S(x) #x\n#define C(a, b) a ## b\n#define V(f, ...) f(__VA_ARGS__)\n",
+            "#if 1\n#else /* c */\n#endif /* end */\n",
+            "#if 0\n#if 1\n#endif junk\n#if 1\n#else\n#else\n#endif\n#else\n#endif\n",
+            "#define E\n#define F(x) (x)\n",
+        ] {
+            assert!(Preprocessor::new().process(good, "t.c").is_ok(), "refused: {good:?}");
+        }
     }
 
     /// Operands `||`, `&&` and `?:` do not evaluate may divide by zero; an
