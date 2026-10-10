@@ -1027,6 +1027,102 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// `__builtin_offsetof(type, member-designator)` after its name: the
+    /// byte offset as a `size_t` constant (C99 7.17p3), the designator a
+    /// member then `.member` and `[constant]` steps.
+    fn parse_offsetof(&mut self) -> Result<Expr, Error> {
+        self.expect(&Token::LParen)?;
+        let mut ty = self.parse_type()?;
+        self.expect(&Token::Comma)?;
+        let mut offset: i64 = 0;
+        loop {
+            let field = self.expect_ident()?;
+            let (field_off, field_ty) = self.member_offset(&ty, &field)?;
+            offset += field_off;
+            ty = field_ty;
+            loop {
+                if self.current == Token::LBracket {
+                    self.advance()?;
+                    let index_expr = self.parse_expr()?;
+                    let Some(index) = self.try_const_eval_with_enums(&index_expr) else {
+                        return Err(self.err("offsetof: an index that is not an integer constant".to_string()));
+                    };
+                    self.expect(&Token::RBracket)?;
+                    let Type::Array(elem, _) = self.resolve_typedefs(&ty) else {
+                        return Err(self.err("offsetof: an index into a member that is no array".to_string()));
+                    };
+                    let size = crate::types::size_bytes_ctx(&elem, &self.type_ctx());
+                    offset += index * i64::from(size);
+                    ty = *elem;
+                } else {
+                    break;
+                }
+            }
+            if self.current != Token::Dot {
+                break;
+            }
+            self.advance()?;
+        }
+        self.expect(&Token::RParen)?;
+        Ok(Expr::Cast(Type::Unsigned(Box::new(Type::Int)), Box::new(Expr::IntLit(offset, crate::token::IntSuffix::None))))
+    }
+
+    /// `ty` with its typedefs and qualifiers peeled.
+    fn resolve_typedefs(&self, ty: &Type) -> Type {
+        let mut ty = ty.unqualified().clone();
+        while let Type::Typedef(name) = &ty {
+            match self.typedef_types.get(name) {
+                Some(target) => ty = target.unqualified().clone(),
+                None => break,
+            }
+        }
+        ty
+    }
+
+    /// The byte offset and type of member `field` of the struct or union
+    /// `ty`, looking inside anonymous members; a bit-field has no offset.
+    fn member_offset(&self, ty: &Type, field: &str) -> Result<(i64, Type), Error> {
+        let ty = self.resolve_typedefs(ty);
+        let (name, fields, packed, is_union) = match &ty {
+            Type::Struct { name, fields, packed } => (name, fields, *packed, false),
+            Type::Union { name, fields, packed } => (name, fields, *packed, true),
+            _ => return Err(self.err(format!("offsetof: `{field}` of a type that is no struct or union"))),
+        };
+        let fields: &[(String, Type)] = if fields.is_empty() {
+            match name.as_ref().and_then(|n| self.known_struct_defs.get(n)) {
+                Some(f) => f,
+                None => return Err(self.err(format!("offsetof: `{field}` of an incomplete type"))),
+            }
+        } else {
+            fields
+        };
+        let pack = if packed != 0 {
+            packed
+        } else {
+            name.as_ref().and_then(|n| self.known_struct_packs.get(n).copied()).unwrap_or(0)
+        };
+        let ctx = self.type_ctx();
+        let place = |member: &str| -> i64 {
+            if is_union {
+                0
+            } else {
+                struct_field_layout_ctx(fields, member, pack, &ctx).map_or(0, |(off, _, _)| i64::from(off))
+            }
+        };
+        if let Some((_, fty)) = fields.iter().find(|(n, _)| n == field) {
+            if matches!(fty, Type::Bitfield(..)) {
+                return Err(self.err(format!("offsetof: `{field}` is a bit-field")));
+            }
+            return Ok((place(field), fty.clone()));
+        }
+        for (anon, aty) in fields.iter().filter(|(n, _)| n.starts_with("__anon")) {
+            if let Ok((inner, fty)) = self.member_offset(aty, field) {
+                return Ok((place(anon) + inner, fty));
+            }
+        }
+        Err(self.err(format!("offsetof: no member `{field}`")))
+    }
+
     /// A `_Bool` bit-field has at most one bit (C99 6.7.2.1p3).
     fn check_bitfield_type(&self, ty: &Type, width: u8) -> Result<(), Error> {
         if matches!(ty.unqualified(), Type::Bool) && width > 1 {
@@ -3650,45 +3746,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 if name == "__builtin_offsetof" {
-                    self.expect(&Token::LParen)?;
-                    let ty = self.parse_type()?;
-                    self.expect(&Token::Comma)?;
-                    let field = self.expect_ident()?;
-                    self.expect(&Token::RParen)?;
-                    let offset = match ty {
-                        Type::Struct {
-                            name,
-                            fields,
-                            packed,
-                        }
-                        | Type::Union {
-                            name,
-                            fields,
-                            packed,
-                        } => {
-                            let ctx = self.type_ctx();
-                            let resolved_fields = if fields.is_empty() {
-                                name.as_ref().and_then(|n| self.known_struct_defs.get(n))
-                            } else {
-                                Some(&fields)
-                            };
-                            let pack = if packed != 0 {
-                                packed
-                            } else {
-                                name.as_ref()
-                                    .and_then(|n| self.known_struct_packs.get(n).copied())
-                                    .unwrap_or(0)
-                            };
-                            resolved_fields
-                                .and_then(|fields| {
-                                    struct_field_layout_ctx(fields, &field, pack, &ctx)
-                                })
-                                .map(|(off, _, _)| off as i64)
-                                .unwrap_or(0)
-                        }
-                        _ => 0,
-                    };
-                    return Ok(Expr::IntLit(offset, crate::token::IntSuffix::None));
+                    return self.parse_offsetof();
                 }
                 // Function call?
                 if self.current == Token::LParen {
@@ -6266,6 +6324,16 @@ mod tests {
     fn a_star_bound_is_for_prototypes() {
         assert!(parse("int f(int n, int a[*]);\nint g(int n, int a[][*]);\nint h(int n, int (*p)(int m, int b[*])) { return n; }").is_ok());
         assert!(parse("int f(int n, int a[*]) { return n; }").is_err());
+    }
+
+    /// offsetof is a constant through typedefs and designators, and an
+    /// error for a missing member or a bit-field.
+    #[test]
+    fn offsetof_is_a_checked_constant() {
+        let unit = parse("typedef struct { char a; int b[3]; } T;\nenum { O = __builtin_offsetof(T, b[2]) };\nint x = O;\n").unwrap();
+        assert!(unit.enum_constants.iter().any(|(n, v)| n == "O" && *v == 12), "{:?}", unit.enum_constants);
+        assert!(parse("struct s { int a; };\nint x = __builtin_offsetof(struct s, z);\n").is_err());
+        assert!(parse("struct s { int a : 3; };\nint x = __builtin_offsetof(struct s, a);\n").is_err());
     }
 
     /// A storage class may come anywhere among the specifiers (C99

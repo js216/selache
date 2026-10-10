@@ -11,8 +11,7 @@ typedef int ptrdiff_t;
 /* selcc gives a wide string literal the type `int []`, so wchar_t is the
    same `int` (C99 7.17). */
 typedef int wchar_t;
-#define offsetof(type, member) \
-    ((size_t)((char *)&((type *)0)->member - (char *)0))
+#define offsetof(type, member) __builtin_offsetof(type, member)
 #elif defined(__ADSPSHARC__)
 /* the SHARC+ C compiler builtin expects size_t = unsigned long. Long and int are both
    32-bit under -char-size-8, so this matches any other uint32_t use. */
