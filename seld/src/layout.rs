@@ -97,12 +97,9 @@ impl SegmentCursor {
         }
     }
 
-    fn allocate(&mut self, size_bytes: u32, align: u32, section_name: &str) -> Result<u32> {
-        self.allocate_below(size_bytes, align, 0, section_name)
-    }
-
-    /// `allocate`, leaving the last `held` units of the segment free.
-    fn allocate_below(&mut self, size_bytes: u32, align: u32, held: u32, section_name: &str) -> Result<u32> {
+    /// Room for `size_bytes` at `align`, the last `held` units of the
+    /// segment left free.
+    fn allocate(&mut self, size_bytes: u32, align: u32, held: u32, section_name: &str) -> Result<u32> {
         let effective_align = if align == 0 { 1 } else { align };
         let aligned = (self.current + effective_align - 1) & !(effective_align - 1);
         // Convert the byte size into unit count (words for PM,
@@ -595,7 +592,7 @@ fn place_output_section(
                 // input is the LDF's way of saying where the rest may
                 // spill; with no such rule the overflow is an error.
                 let held_units = held.iter().filter(|(k, _)| *k != (obj_idx, sec_idx)).map(|(_, u)| u).sum();
-                let addr = match cursor.allocate_below(alloc_size, effective_align, held_units, &out_sec.name) {
+                let addr = match cursor.allocate(alloc_size, effective_align, held_units, &out_sec.name) {
                     Ok(addr) => addr,
                     Err(Error::LayoutOverflow { .. }) if named_later(later, &obj.path, sec_name, variables) => continue,
                     Err(e) => return Err(e),
@@ -803,9 +800,9 @@ mod tests {
             width: 8,
         };
         let mut cursor = SegmentCursor::new(&seg);
-        let addr = cursor.allocate(0x100, 1, "sec").unwrap();
+        let addr = cursor.allocate(0x100, 1, 0, "sec").unwrap();
         assert_eq!(addr, 0x1000);
-        let addr2 = cursor.allocate(0x100, 1, "sec2").unwrap();
+        let addr2 = cursor.allocate(0x100, 1, 0, "sec2").unwrap();
         assert_eq!(addr2, 0x1100);
     }
 
@@ -822,9 +819,9 @@ mod tests {
             width: 48,
         };
         let mut cursor = SegmentCursor::new(&seg);
-        let a = cursor.allocate(12, 1, "first").unwrap();
+        let a = cursor.allocate(12, 1, 0, "first").unwrap();
         assert_eq!(a, 0x0090_0000);
-        let b = cursor.allocate(6, 1, "second").unwrap();
+        let b = cursor.allocate(6, 1, 0, "second").unwrap();
         assert_eq!(b, 0x0090_0002);
     }
 
@@ -846,11 +843,11 @@ mod tests {
             width: 32,
         };
         let mut cursor = SegmentCursor::new(&seg);
-        cursor.allocate(3, 1, "sec").unwrap();
+        cursor.allocate(3, 1, 0, "sec").unwrap();
         // Next alloc with alignment 4. The DM segment has a 4-byte
         // stride, so 3 bytes round up to one unit (cursor=0x1001),
         // then align(4) lifts it to 0x1004.
-        let addr = cursor.allocate(4, 4, "sec2").unwrap();
+        let addr = cursor.allocate(4, 4, 0, "sec2").unwrap();
         assert_eq!(addr, 0x1004);
     }
 
@@ -968,7 +965,7 @@ mod tests {
             width: 8,
         };
         let mut cursor = SegmentCursor::new(&seg);
-        let err = cursor.allocate(0x20, 1, "big_sec").unwrap_err();
+        let err = cursor.allocate(0x20, 1, 0, "big_sec").unwrap_err();
         match err {
             Error::LayoutOverflow {
                 section,
@@ -1017,9 +1014,9 @@ mod tests {
             width: 32,
         };
         let mut cursor = SegmentCursor::new(&seg);
-        cursor.allocate(1, 1, "sec1").unwrap();
+        cursor.allocate(1, 1, 0, "sec1").unwrap();
         // sec_align=1, but input section has sh_addralign=8 -> effective=8
-        let addr = cursor.allocate(4, 8, "sec2").unwrap();
+        let addr = cursor.allocate(4, 8, 0, "sec2").unwrap();
         assert_eq!(addr & 7, 0, "address 0x{addr:x} should be 8-aligned");
         assert_eq!(addr, 0x1008);
     }
