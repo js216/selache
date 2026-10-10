@@ -56,4 +56,14 @@
 #define SCNx32 "x"
 #define SCNx64 "llx"
 
+typedef struct {
+    intmax_t quot;
+    intmax_t rem;
+} imaxdiv_t;
+
+intmax_t  imaxabs(intmax_t j);
+imaxdiv_t imaxdiv(intmax_t numer, intmax_t denom);
+intmax_t  strtoimax(const char *restrict nptr, char **restrict endptr, int base);
+uintmax_t strtoumax(const char *restrict nptr, char **restrict endptr, int base);
+
 #endif
