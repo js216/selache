@@ -389,7 +389,10 @@ impl<'a> Lexer<'a> {
             "_Bool" => Token::Bool,
             "_Complex" => Token::Complex,
             "_Imaginary" => Token::Imaginary,
-            "asm" | "__asm" | "__asm__" => Token::Asm,
+            // `asm` is no C99 keyword (J.5.10 has it as an extension): it
+            // stays an identifier, and the parser takes `asm (` and
+            // `asm volatile` for the statement.
+            "__asm" | "__asm__" => Token::Asm,
             _ => Token::Ident(word.to_string()),
         }
     }

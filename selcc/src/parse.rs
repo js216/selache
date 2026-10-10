@@ -403,7 +403,7 @@ impl<'a> Parser<'a> {
             } else if self.current == Token::Volatile {
                 has_volatile = true;
                 self.advance()?;
-            } else if matches!(self.current, Token::Register | Token::Auto | Token::Static) {
+            } else if matches!(self.current, Token::Register | Token::Auto | Token::Static | Token::Typedef) {
                 if storage.is_some() {
                     return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                 }
@@ -505,6 +505,15 @@ impl<'a> Parser<'a> {
                 }
                 Token::Volatile => {
                     has_volatile = true;
+                    self.advance()?;
+                }
+                // A storage class among the specifiers: `unsigned typedef
+                // int T;` (C99 6.7p1 lets them come in any order).
+                Token::Typedef | Token::Static | Token::Register | Token::Auto => {
+                    if storage.is_some() {
+                        return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+                    }
+                    *storage = Some(self.current.clone());
                     self.advance()?;
                 }
                 _ => break,
@@ -941,6 +950,74 @@ impl<'a> Parser<'a> {
     /// A bitfield width.  C requires a constant expression here, so one
     /// that will not evaluate is an error: folding it to zero would
     /// silently collapse the field and every later one in the struct.
+    /// The declarators of a typedef after its specifiers, `ty`, to the
+    /// semicolon: each name becomes a type.
+    fn parse_typedef_declarators(&mut self, ty: Type, typedefs: &mut Vec<(String, Type)>) -> Result<(), Error> {
+        let ty = self.parse_pointer_type(ty);
+        // Check for function pointer typedef: typedef int (*name)(params)
+        if self.current == Token::LParen && self.is_fnptr_declarator() {
+            self.advance()?; // (
+            let (stars, alias, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
+            let final_ty =
+                self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
+            self.expect(&Token::Semicolon)?;
+            self.typedef_names.insert(alias.clone());
+            self.typedef_types.insert(alias.clone(), final_ty.clone());
+            typedefs.push((alias, final_ty));
+            return Ok(());
+        }
+        // A parenthesized name declares the same as a bare one:
+        // `typedef int (F)(int);` (C99 6.7.5p6).
+        let mut alias = if self.current == Token::LParen && self.is_paren_declarator() {
+            self.advance()?;
+            let name = self.expect_ident()?;
+            self.expect(&Token::RParen)?;
+            name
+        } else {
+            self.expect_ident()?
+        };
+        self.skip_attributes()?;
+        // Check for function type typedef: typedef rettype name(params);
+        if self.current == Token::LParen {
+            let (params, fp_variadic) = self.parse_fnptr_params()?;
+            let fnptr_ty = Type::FunctionPtr {
+                return_type: Box::new(ty),
+                params,
+                variadic: fp_variadic,
+            };
+            self.expect(&Token::Semicolon)?;
+            self.typedef_names.insert(alias.clone());
+            self.typedef_types.insert(alias.clone(), fnptr_ty.clone());
+            typedefs.push((alias, fnptr_ty));
+            return Ok(());
+        }
+        // Check for array typedef: typedef type name[N];
+        if self.current == Token::LBracket {
+            let (arr_ty, _) = self.parse_array_dimensions(ty)?;
+            self.expect(&Token::Semicolon)?;
+            self.typedef_names.insert(alias.clone());
+            self.typedef_types.insert(alias.clone(), arr_ty.clone());
+            typedefs.push((alias, arr_ty));
+            return Ok(());
+        }
+        // Handle multiple typedef names: typedef struct { ... } A, *B;
+        let mut current_ty = ty.clone();
+        loop {
+            self.typedef_names.insert(alias.clone());
+            self.typedef_types.insert(alias.clone(), current_ty.clone());
+            typedefs.push((alias, current_ty.clone()));
+            if self.current != Token::Comma {
+                break;
+            }
+            self.advance()?; // skip comma
+            current_ty = self.parse_pointer_type(ty.clone());
+            alias = self.expect_ident()?;
+            self.skip_attributes()?;
+        }
+        self.expect(&Token::Semicolon)?;
+        Ok(())
+    }
+
     /// A `_Bool` bit-field has at most one bit (C99 6.7.2.1p3).
     fn check_bitfield_type(&self, ty: &Type, width: u8) -> Result<(), Error> {
         if matches!(ty.unqualified(), Type::Bool) && width > 1 {
@@ -1054,69 +1131,11 @@ impl<'a> Parser<'a> {
             if self.current == Token::Typedef {
                 self.advance()?;
                 let ty = self.parse_type()?;
+                if self.type_storage.take().is_some() {
+                    return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+                }
                 record_tag(&ty, &mut struct_defs, &mut struct_packs);
-                let ty = self.parse_pointer_type(ty);
-                // Check for function pointer typedef: typedef int (*name)(params)
-                if self.current == Token::LParen && self.is_fnptr_declarator() {
-                    self.advance()?; // (
-                    let (stars, alias, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
-                    let final_ty =
-                        self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
-                    self.expect(&Token::Semicolon)?;
-                    self.typedef_names.insert(alias.clone());
-                    self.typedef_types.insert(alias.clone(), final_ty.clone());
-                    typedefs.push((alias, final_ty));
-                    continue;
-                }
-                // A parenthesized name declares the same as a bare one:
-                // `typedef int (F)(int);` (C99 6.7.5p6).
-                let mut alias = if self.current == Token::LParen && self.is_paren_declarator() {
-                    self.advance()?;
-                    let name = self.expect_ident()?;
-                    self.expect(&Token::RParen)?;
-                    name
-                } else {
-                    self.expect_ident()?
-                };
-                self.skip_attributes()?;
-                // Check for function type typedef: typedef rettype name(params);
-                if self.current == Token::LParen {
-                    let (params, fp_variadic) = self.parse_fnptr_params()?;
-                    let fnptr_ty = Type::FunctionPtr {
-                        return_type: Box::new(ty),
-                        params,
-                        variadic: fp_variadic,
-                    };
-                    self.expect(&Token::Semicolon)?;
-                    self.typedef_names.insert(alias.clone());
-                    self.typedef_types.insert(alias.clone(), fnptr_ty.clone());
-                    typedefs.push((alias, fnptr_ty));
-                    continue;
-                }
-                // Check for array typedef: typedef type name[N];
-                if self.current == Token::LBracket {
-                    let (arr_ty, _) = self.parse_array_dimensions(ty)?;
-                    self.expect(&Token::Semicolon)?;
-                    self.typedef_names.insert(alias.clone());
-                    self.typedef_types.insert(alias.clone(), arr_ty.clone());
-                    typedefs.push((alias, arr_ty));
-                    continue;
-                }
-                // Handle multiple typedef names: typedef struct { ... } A, *B;
-                let mut current_ty = ty.clone();
-                loop {
-                    self.typedef_names.insert(alias.clone());
-                    self.typedef_types.insert(alias.clone(), current_ty.clone());
-                    typedefs.push((alias, current_ty.clone()));
-                    if self.current != Token::Comma {
-                        break;
-                    }
-                    self.advance()?; // skip comma
-                    current_ty = self.parse_pointer_type(ty.clone());
-                    alias = self.expect_ident()?;
-                    self.skip_attributes()?;
-                }
-                self.expect(&Token::Semicolon)?;
+                self.parse_typedef_declarators(ty, &mut typedefs)?;
                 continue;
             }
 
@@ -1159,6 +1178,14 @@ impl<'a> Parser<'a> {
                     Some(Token::Static) => {
                         is_static = true;
                         classes += 1;
+                    }
+                    Some(Token::Typedef) => {
+                        if classes > 0 {
+                            return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+                        }
+                        record_tag(&ty, &mut struct_defs, &mut struct_packs);
+                        self.parse_typedef_declarators(ty, &mut typedefs)?;
+                        continue;
                     }
                     Some(_) => {
                         return Err(self.err("register or auto at file scope (C99 6.9p2)".to_string()));
@@ -1542,6 +1569,25 @@ impl<'a> Parser<'a> {
     /// Becomes a call to `ASM_CALL_PREFIX` + index, whose arguments are the
     /// address of each output and then each input expression.  `volatile`
     /// is accepted and changes nothing: every asm is kept, in place.
+    /// Whether the `asm` at hand begins an asm statement: `asm volatile`,
+    /// `asm goto`, or `asm (` and a string, which no call of a function
+    /// named asm can be.
+    fn is_asm_stmt(&self) -> bool {
+        let rest = self.lexer.remaining_bytes();
+        let skip = |mut i: usize| {
+            while rest.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+                i += 1;
+            }
+            i
+        };
+        let i = skip(0);
+        if rest.get(i) == Some(&b'(') {
+            return rest.get(skip(i + 1)) == Some(&b'"');
+        }
+        let word: Vec<u8> = rest[i..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').copied().collect();
+        matches!(word.as_slice(), b"volatile" | b"__volatile__" | b"__volatile" | b"goto")
+    }
+
     fn parse_asm_stmt(&mut self) -> Result<Stmt, Error> {
         self.advance()?;
         if matches!(&self.current, Token::Volatile)
@@ -2671,6 +2717,7 @@ impl<'a> Parser<'a> {
                 Ok(Stmt::Goto(label))
             }
             Token::Asm => self.parse_asm_stmt(),
+            Token::Ident(name) if name == "asm" && self.is_asm_stmt() => self.parse_asm_stmt(),
             Token::Ident(_) if self.is_label_stmt() => {
                 let Token::Ident(label) = self.advance()? else {
                     unreachable!()
@@ -2828,6 +2875,9 @@ impl<'a> Parser<'a> {
         if let Some(class) = self.type_storage.take() {
             if classed {
                 return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+            }
+            if class == Token::Typedef {
+                return Err(self.err("a typedef after a type specifier in a block is not yet implemented".to_string()));
             }
             is_static = class == Token::Static;
         }
@@ -6139,11 +6189,32 @@ mod tests {
         assert!(names[0] != names[1] && names[1] != names[2]);
     }
 
+    /// A storage class may come anywhere among the specifiers (C99
+    /// 6.7p1): `unsigned typedef int UT;`, `int static x;`.
+    #[test]
+    fn a_storage_class_among_the_specifiers() {
+        let unit = parse("unsigned typedef int UT;\nUT u;\nint static x;\nlong typedef long LL, *PLL;\nPLL p;\n").unwrap();
+        assert!(unit.typedefs.iter().any(|(n, _)| n == "UT") && unit.typedefs.iter().any(|(n, _)| n == "PLL"));
+        assert!(unit.globals.iter().any(|g| g.name == "x" && g.is_static));
+        assert!(unit.globals.iter().any(|g| g.name == "u"));
+        assert!(parse("static typedef int T;").is_err());
+    }
+
+    /// `asm` is no C99 keyword: a name, and an asm statement only as
+    /// `asm (` and a string or `asm volatile`.
+    #[test]
+    fn asm_is_an_identifier_unless_it_starts_a_statement() {
+        assert!(parse("int f(void) { int asm = 2; return asm; }").is_ok());
+        let unit = parse("int asm(int);\nint f(void) { return asm(1); }").unwrap();
+        assert!(matches!(unit.functions[0].body[0], Stmt::Return(Some(Expr::Call { .. }))));
+        assert!(parse(r#"void f(void) { asm("NOP;"); asm volatile ("NOP;"); }"#).is_ok());
+    }
+
     #[test]
     fn parse_asm_rejects_malformed() {
         for src in [
-            r#"void f() { asm(); }"#,
-            r#"void f() { asm(x); }"#,
+            r#"void f() { __asm__(); }"#,
+            r#"void f() { __asm__(x); }"#,
             r#"void f(int a) { asm("" : : [1] "r"(a)); }"#,
             r#"void f(int a) { asm("" : : "r" a); }"#,
             r#"void f() { asm("NOP;") }"#,
