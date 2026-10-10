@@ -4389,10 +4389,107 @@ fn has_side_effects(op: &IrOp) -> bool {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Reads of a read-only object answered from its initializer: `words`
+/// holds the 32-bit words of each const, non-volatile object this unit
+/// defines with constant data.  A word load at a known offset into one,
+/// through a register written once with its address and a constant,
+/// becomes the word itself (C99 6.7.3p5: such an object is never
+/// written).
+pub fn fold_readonly_global_loads(ops: &[IrOp], words: &HashMap<String, Vec<u32>>) -> Vec<IrOp> {
+    if words.is_empty() {
+        return ops.to_vec();
+    }
+    let mut defs: HashMap<VReg, u32> = HashMap::new();
+    for op in ops {
+        for d in dest_vregs(op) {
+            *defs.entry(d).or_insert(0) += 1;
+        }
+    }
+    let once = |v: &VReg| defs.get(v) == Some(&1);
+    let mut imm: HashMap<VReg, i64> = HashMap::new();
+    // vreg -> (object, byte offset) it holds the address of.
+    let mut addr: HashMap<VReg, (&str, i64)> = HashMap::new();
+    let word_at = |name: &str, off: i64| -> Option<u32> {
+        if off % 4 != 0 {
+            return None;
+        }
+        words.get(name)?.get(usize::try_from(off / 4).ok()?).copied()
+    };
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            IrOp::LoadImm(d, v) if once(d) => {
+                imm.insert(*d, *v);
+            }
+            IrOp::LoadGlobal(d, name) if once(d) && words.contains_key(name) => {
+                addr.insert(*d, (name.as_str(), 0));
+            }
+            IrOp::Add(d, a, b) if once(d) => {
+                let sum = match (addr.get(a), addr.get(b), imm.get(a), imm.get(b)) {
+                    (Some(&(g, o)), _, _, Some(&c)) | (_, Some(&(g, o)), Some(&c), _) => Some((g, o + c)),
+                    _ => None,
+                };
+                if let Some(s) = sum {
+                    addr.insert(*d, s);
+                }
+            }
+            IrOp::Copy(d, s) if once(d) => {
+                if let Some(&a) = addr.get(s) {
+                    addr.insert(*d, a);
+                }
+            }
+            IrOp::Load(d, base, off) => {
+                if let Some(w) = addr.get(base).and_then(|&(g, o)| word_at(g, o + i64::from(*off))) {
+                    out.push(IrOp::LoadImm(*d, i64::from(w as i32)));
+                    continue;
+                }
+            }
+            IrOp::ReadGlobal(d, name) => {
+                if let Some(w) = word_at(name, 0) {
+                    out.push(IrOp::LoadImm(*d, i64::from(w as i32)));
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(op.clone());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ir::IrOp;
+
+    /// A word load at a known offset into a read-only object is its
+    /// initializer's word; past its end, at a part-word offset, or through
+    /// an address register written twice it stays a load.
+    #[test]
+    fn readonly_global_loads_fold_to_their_words() {
+        let words: HashMap<String, Vec<u32>> =
+            [("t".to_string(), vec![7, 0xFFFF_FFFE]), ("s".to_string(), vec![9])].into_iter().collect();
+        let ops = vec![
+            IrOp::LoadGlobal(1, "t".into()),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 2),
+            IrOp::Load(4, 3, 0),
+            IrOp::Load(5, 1, 0),
+            IrOp::Load(6, 3, 4),
+            IrOp::Load(7, 1, 2),
+            IrOp::ReadGlobal(8, "s".into()),
+            IrOp::LoadGlobal(9, "t".into()),
+            IrOp::Add(9, 9, 2),
+            IrOp::Load(10, 9, 0),
+        ];
+        let out = fold_readonly_global_loads(&ops, &words);
+        assert_eq!(out[3], IrOp::LoadImm(4, -2));
+        assert_eq!(out[4], IrOp::LoadImm(5, 7));
+        assert_eq!(out[5], IrOp::Load(6, 3, 4));
+        assert_eq!(out[6], IrOp::Load(7, 1, 2));
+        assert_eq!(out[7], IrOp::LoadImm(8, 9));
+        assert_eq!(out[10], IrOp::Load(10, 9, 0));
+    }
 
     // Reference application of the magicu parameters, mirroring the IR
     // sequence emit_const_udivmod produces. Validates magicu + the

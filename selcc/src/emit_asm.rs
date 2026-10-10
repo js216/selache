@@ -287,11 +287,6 @@ pub fn emit_module_sections(
     // program with a silently zeroed global.
     let mut failed_globals: Vec<String> = Vec::new();
 
-    let unit_ctx = UnitCtx {
-        variadic_callees: &unit.variadic_functions,
-        variadic_reg_slots: &variadic_reg_slots,
-        complex_arg_callees: &complex_arg_reg_slots,
-    };
     // Every function lowered first, so that calls between them can be
     // inlined before any is compiled.
     let lower_unit = lower::LowerUnitCtx {
@@ -400,6 +395,23 @@ pub fn emit_module_sections(
         named
     };
     let lowered: HashMap<String, lower::LowerResult> = lowered.into_iter().map(|f| (f.name, f.ir)).collect();
+    let readonly_words = readonly_words(
+        unit.globals
+            .iter()
+            .filter(|g| !g.is_extern)
+            .map(|g| (&g.name, &g.ty, &g.init))
+            .chain(lowered.values().flat_map(|r| &r.static_locals).map(|sl| (&sl.symbol, &sl.ty, &sl.init))),
+        unit,
+        &global_types,
+        &unit_tctx,
+        &init_functions,
+    );
+    let unit_ctx = UnitCtx {
+        variadic_callees: &unit.variadic_functions,
+        variadic_reg_slots: &variadic_reg_slots,
+        complex_arg_callees: &complex_arg_reg_slots,
+        readonly_words: &readonly_words,
+    };
     // libsel links printf's floating conversions only into a program
     // that names this symbol; a floating argument to `...` is the sign
     // that it prints one.
@@ -2023,6 +2035,65 @@ fn initialized_flexible_member(init: &Expr, ty: &crate::types::Type, tctx: &dyn 
 }
 
 /// Strip type wrappers (typedef/const/volatile) to a canonical form.
+/// The 32-bit words of each const, non-volatile object of whole-word
+/// arithmetic elements whose initializer is constant data, which no
+/// program may write (C99 6.7.3p5).
+fn readonly_words<'a>(
+    objects: impl Iterator<Item = (&'a String, &'a crate::types::Type, &'a Option<Expr>)>,
+    unit: &TranslationUnit,
+    global_types: &HashMap<String, crate::types::Type>,
+    tctx: &dyn crate::types::TypeCtx,
+    functions: &HashSet<String>,
+) -> HashMap<String, Vec<u32>> {
+    use crate::types::Type;
+    fn whole_word_const(ty: &Type, tctx: &dyn crate::types::TypeCtx) -> bool {
+        let mut t = ty;
+        let mut is_const = false;
+        loop {
+            t = match t {
+                Type::Const(inner) => {
+                    is_const = true;
+                    inner
+                }
+                Type::Volatile(_) => return false,
+                Type::Array(elem, Some(_)) => elem,
+                Type::Typedef(name) => match tctx.resolve_typedef(name) {
+                    Some(r) => r,
+                    None => return false,
+                },
+                _ => break,
+            };
+        }
+        is_const && matches!(t, Type::Int | Type::Long | Type::Float | Type::Enum { .. })
+            || is_const && matches!(t, Type::Unsigned(inner) if matches!(**inner, Type::Int | Type::Long))
+    }
+    let mut out = HashMap::new();
+    for (name, ty, init) in objects {
+        let Some(init) = init else { continue };
+        if !whole_word_const(ty, tctx) {
+            continue;
+        }
+        let size = crate::types::size_bytes_ctx(ty, tctx);
+        let init = subst_init_consts(init, &unit.enum_constants, global_types, tctx);
+        let (mut extra_data, mut interior_reqs, mut counter) = (Vec::new(), Vec::new(), 0);
+        let mut ictx = InitCtx {
+            extra_data: &mut extra_data,
+            subword_syms: Vec::new(),
+            complit_counter: &mut counter,
+            global_types,
+            interior_reqs: &mut interior_reqs,
+            functions,
+        };
+        let Ok(values) = build_init_words(&init, size, tctx, Some(ty), &mut ictx) else { continue };
+        let words: Option<Vec<u32>> =
+            values.iter().map(|w| if let InitWord::Num(n) = w { Some(*n) } else { None }).collect();
+        if let Some(words) = words.filter(|w| w.len() * 4 == size as usize) {
+            out.insert(name.clone(), words);
+        }
+    }
+    out
+}
+
 fn strip_type<'a>(
     ty: &'a crate::types::Type,
     tctx: &'a dyn crate::types::TypeCtx,
@@ -5125,6 +5196,8 @@ struct UnitCtx<'a> {
     variadic_callees: &'a HashSet<String>,
     variadic_reg_slots: &'a HashMap<String, usize>,
     complex_arg_callees: &'a HashMap<String, usize>,
+    /// The words of each read-only object; see `readonly_words`.
+    readonly_words: &'a HashMap<String, Vec<u32>>,
 }
 
 /// Run the per-function pipeline and return the final machine-instruction
@@ -5132,7 +5205,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 29] = [
+const IR_PASS_NAMES: [&str; 30] = [
     "branch_arith",
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
@@ -5144,6 +5217,7 @@ const IR_PASS_NAMES: [&str; 29] = [
     "dead_code_eliminate",
     "detect_hardware_loops",
     "elide_noop_hardware_loops",
+    "fold_readonly_global_loads",
     "flag_tests",
     "fold_bitfields",
     "forward_copies",
@@ -5304,6 +5378,9 @@ fn emit_function_with(
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
         if run("propagate_constants") {
             ir = crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain);
+            if run("fold_readonly_global_loads") {
+                ir = ir_opt::fold_readonly_global_loads(&ir, unit.readonly_words);
+            }
         }
         ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
@@ -5317,6 +5394,9 @@ fn emit_function_with(
     if !func.is_variadic {
         if run("propagate_constants") {
             ir = crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain);
+            if run("fold_readonly_global_loads") {
+                ir = ir_opt::fold_readonly_global_loads(&ir, unit.readonly_words);
+            }
         }
         ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
         ir = ir_pass!(ir, "remove_unreferenced_labels", ir_opt::remove_unreferenced_labels);

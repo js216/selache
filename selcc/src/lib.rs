@@ -23754,9 +23754,22 @@ mod tests {
             "void (*sig(int, void (*)(int)))(int); void h(int s) { (void)s; } int f(void) { void (*o)(int) = sig(1, h); return o == h || sig(2, h) == (void (*)(int))0; }",
             "static int g(void) { return 1; } int f(int (*p)(void)) { return p == g; }",
             "void e(int); void (*t)(int); void f(void) { t = e; }",
+            "extern int n; extern char a[4]; char *f(void) { return a + n; }",
+            "void f(int x) { x ? (void)0 : (x, __builtin_abort()); }",
+            "struct S { int a, b; } x; void f(void) { x = (struct S){b: 1, a: x.b ? 2 : 3}; }",
         ] {
             assert!(compile(good).is_ok(), "refused: {good}: {:?}", compile(good).err());
         }
+    }
+
+    /// A read of a const object at an index constant propagation finds is
+    /// the initializer's word; a const volatile one is still read.
+    #[test]
+    fn readonly_object_reads_use_the_initializer() {
+        let asm = asm_of("const int c[3] = {4, 0x1234, 6};\nint f(void) { int k = 2; k--; return c[k]; }\n");
+        assert!(asm.contains("R0 = 0x1234") && !asm.contains("DM (c.") && !asm.contains("R4 = c."), "{asm}");
+        let asm = asm_of("const volatile int v[2] = {1, 2};\nint g(void) { int k = 2; k--; return v[k]; }\n");
+        assert!(!asm.contains("R0 = 0x2;"), "{asm}");
     }
 
     /// A store to a local function pointer that is then called by name
