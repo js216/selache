@@ -8242,11 +8242,95 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
             );
         }
     }
-    if arrays.is_empty() {
-        return;
+    let mut file_names: std::collections::HashSet<String> = unit.globals.iter().map(|g| g.name.clone()).collect();
+    file_names.extend(unit.functions.iter().map(|f| f.name.clone()));
+    if !arrays.is_empty() {
+        for function in &mut unit.functions {
+            substitute_const_global_aggregate_reads_in_stmts(&mut function.body, &arrays);
+        }
     }
+    // A block-scope `static const` aggregate the same way, in its own
+    // function: declared once there, under no other name a parameter or
+    // a file-scope one has, so that every read of the name is of it.
     for function in &mut unit.functions {
-        substitute_const_global_aggregate_reads_in_stmts(&mut function.body, &arrays);
+        let mut decls = Vec::new();
+        collect_local_decls(&function.body, &mut decls);
+        // A declaration counts once among the assigned names; a name
+        // declared once and listed again is stored to.
+        let written = stmt_assigned_names_in_stmts(&function.body);
+        let mut once: Vec<(String, types::Type, ast::Expr)> = Vec::new();
+        for (name, ty, init, is_static) in &decls {
+            let (Some(init), true) = (init, *is_static) else { continue };
+            if decls.iter().filter(|(n, ..)| n == name).count() != 1
+                || function.params.iter().any(|(p, _)| p == name)
+                || file_names.contains(name)
+                || !type_has_const_qualifier(ty, &typedefs)
+                || !global_init_is_const_expr(init)
+                || written.iter().filter(|n| *n == name).count() > 1
+                || address_taken.contains(name)
+                || aggregate_reads_volatile(ty, &typedefs, &struct_defs, 0)
+                || global_init_has_address_leaf(init, &address_leaf_types, &typedefs)
+            {
+                continue;
+            }
+            once.push((name.clone(), ty.clone(), init.clone()));
+        }
+        let mut locals = HashMap::new();
+        for (name, ty, init) in &once {
+            if let Some((elem_ty, len)) = const_global_array_info(ty, &typedefs) {
+                locals.insert(
+                    name.clone(),
+                    ConstGlobalStructArray {
+                        elem_ty,
+                        len: Some(len),
+                        init,
+                        field_names: const_struct_field_names(elem_ty, &struct_defs),
+                        field_types: const_struct_field_types(elem_ty, &struct_defs),
+                    },
+                );
+            } else if let Some(elem_ty) = const_global_struct_info(ty, &typedefs) {
+                locals.insert(
+                    name.clone(),
+                    ConstGlobalStructArray {
+                        elem_ty,
+                        len: None,
+                        init,
+                        field_names: const_struct_field_names(elem_ty, &struct_defs),
+                        field_types: const_struct_field_types(elem_ty, &struct_defs),
+                    },
+                );
+            }
+        }
+        if !locals.is_empty() {
+            substitute_const_global_aggregate_reads_in_stmts(&mut function.body, &locals);
+        }
+    }
+}
+
+/// Every declaration in a function body, nested ones included: name,
+/// type, initializer and whether it is static.
+fn collect_local_decls(stmts: &[ast::Stmt], out: &mut Vec<(String, types::Type, Option<ast::Expr>, bool)>) {
+    use ast::Stmt;
+    for s in stmts {
+        match s {
+            Stmt::VarDecl { name, ty, init, is_static, .. } => out.push((name.clone(), ty.clone(), init.clone(), *is_static)),
+            Stmt::Label(_, inner) => collect_local_decls(std::slice::from_ref(inner.as_ref()), out),
+            Stmt::If { then_body, else_body, .. } => {
+                collect_local_decls(then_body, out);
+                if let Some(b) = else_body {
+                    collect_local_decls(b, out);
+                }
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(i) = init {
+                    collect_local_decls(std::slice::from_ref(i.as_ref()), out);
+                }
+                collect_local_decls(body, out);
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Block(body) | Stmt::DeclGroup(body)
+            | Stmt::Switch { body, .. } => collect_local_decls(body, out),
+            _ => {}
+        }
     }
 }
 
