@@ -145,6 +145,10 @@ struct Parser<'a> {
     /// The storage class the last `parse_type` met among the qualifiers
     /// before its specifiers (`const static int`), for its caller.
     type_storage: Option<Token>,
+    /// The parameters of a nested declarator's own name, `(void)` in
+    /// `int (*(*pg)(void))(int)`, with its stars: `parse_paren_ptr_decl`
+    /// leaves them for `finish_paren_ptr_type` to wrap the rest in.
+    inner_fn: Option<(Stars, Vec<Type>, bool)>,
     /// Constants collected by the most recent `enum { ... }` parsed
     /// while `block_depth > 0`. The enclosing block-scoped statement
     /// drains this into a [`Stmt::EnumDecl`] so that lowering can
@@ -235,6 +239,7 @@ impl<'a> Parser<'a> {
             loop_depth: 0,
             switch_depth: 0,
             type_storage: None,
+            inner_fn: None,
             pending_block_enum_consts: Vec::new(),
             pending_block_extern_decls: Vec::new(),
             pending_block_extern_variadic: std::collections::HashSet::new(),
@@ -2287,11 +2292,20 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 extra_parens += 1;
             }
-            stars.extend(self.parse_qualified_stars()?);
+            let inner_stars = self.parse_qualified_stars()?;
             self.skip_qualifiers_and_attrs()?;
             let name = self.expect_ident()?;
             self.skip_attributes()?;
-            for _ in 0..=extra_parens {
+            self.expect(&Token::RParen)?;
+            // `(*(*pg)(void))`: pg's own parameters; what the outer
+            // declarator makes is what pg's function returns.
+            if self.current == Token::LParen && !inner_stars.is_empty() {
+                let (params, variadic) = self.parse_fnptr_params()?;
+                self.inner_fn = Some((inner_stars, params, variadic));
+            } else {
+                stars.extend(inner_stars);
+            }
+            for _ in 0..extra_parens {
                 self.expect(&Token::RParen)?;
             }
             return Ok((stars, name, false, None));
@@ -2353,6 +2367,29 @@ impl<'a> Parser<'a> {
     /// we look at the next token to determine if this is a function pointer
     /// or a pointer to array.
     fn finish_paren_ptr_type(
+        &mut self,
+        base_ty: Type,
+        stars: Stars,
+        has_brackets: bool,
+        array_dim: Option<Expr>,
+    ) -> Result<Type, Error> {
+        let inner = self.inner_fn.take();
+        let ty = self.finish_paren_ptr_type_outer(base_ty, stars, has_brackets, array_dim)?;
+        let Some((inner_stars, params, variadic)) = inner else {
+            return Ok(ty);
+        };
+        let mut quals = inner_stars.iter().copied();
+        let mut ty = Self::qualify_pointer(
+            Type::FunctionPtr { return_type: Box::new(ty), params, variadic },
+            quals.next().unwrap_or_default(),
+        );
+        for q in quals {
+            ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), q);
+        }
+        Ok(ty)
+    }
+
+    fn finish_paren_ptr_type_outer(
         &mut self,
         base_ty: Type,
         stars: Stars,
@@ -6187,6 +6224,17 @@ mod tests {
             unit.functions[0].body.iter().map(|s| asm_call(s).0).collect();
         assert_eq!(names.len(), 3);
         assert!(names[0] != names[1] && names[1] != names[2]);
+    }
+
+    /// `int (*(*pg)(void))(int)`: a pointer to a function of no arguments
+    /// returning a pointer to a function from int to int.
+    #[test]
+    fn a_nested_declarator_takes_its_own_parameters() {
+        let unit = parse("int (*(*pg)(void))(int);\nint f(void) { int (*(*lp)(void))(int) = 0; return 0; }").unwrap();
+        let pg = &unit.globals.iter().find(|g| g.name == "pg").unwrap().ty;
+        let Type::FunctionPtr { return_type, params, .. } = pg else { panic!("{pg:?}") };
+        assert!(params.is_empty() || params == &vec![Type::Void], "{params:?}");
+        assert!(matches!(return_type.as_ref(), Type::FunctionPtr { params, .. } if params == &vec![Type::Int]), "{pg:?}");
     }
 
     /// A storage class may come anywhere among the specifiers (C99
