@@ -3196,9 +3196,11 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.local_types.insert(name.clone(), ty.clone());
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Static(mangled.clone()));
+                // The data is laid out away from this block, where a struct
+                // defined in it is unknown: the type goes spelled out.
                 ctx.static_locals.push(StaticLocal {
                     symbol: mangled,
-                    ty: ty.clone(),
+                    ty: materialize_static_type(ty, ctx),
                     init: init.as_ref().map(|e| name_static_locals(ctx, e)),
                 });
             } else if vla_dim.is_some() || typedef_vla_count(ctx, ty).is_some() || array_of_vla_typedef(ctx, ty) {
@@ -4040,12 +4042,9 @@ fn union_field_type(fields: &[(String, Type)], field_name: &str, ctx: &LowerCtx)
     None
 }
 
-fn is_union_type(ty: &Type) -> bool {
-    match ty {
-        Type::Union { .. } => true,
-        Type::Const(inner) | Type::Volatile(inner) => is_union_type(inner),
-        _ => false,
-    }
+/// Whether `ty`, through typedefs and qualifiers, is a union.
+fn is_union_type(ty: &Type, ctx: &LowerCtx) -> bool {
+    matches!(resolve_type_chain(ty, ctx).unqualified(), Type::Union { .. })
 }
 
 /// Recursively scan statements for struct/union definitions in VarDecl types
@@ -4340,7 +4339,7 @@ fn const_aggregate_template_type(
         return None;
     }
 
-    let template_ty = materialize_static_template_type(ty, ctx);
+    let template_ty = materialize_static_type(ty, ctx);
     if !type_has_template_worthy_struct(&template_ty, ctx)
         && num_words < CONST_AGGREGATE_TEMPLATE_PLAIN_MIN_WORDS
     {
@@ -4444,11 +4443,11 @@ fn expr_is_static_template_safe(expr: &Expr) -> bool {
     }
 }
 
-fn materialize_static_template_type(ty: &Type, ctx: &LowerCtx) -> Type {
+fn materialize_static_type(ty: &Type, ctx: &LowerCtx) -> Type {
     materialize_in(ty, ctx, &mut Vec::new())
 }
 
-/// `materialize_static_template_type` inside the tags in `open`, being
+/// `materialize_static_type` inside the tags in `open`, being
 /// spelled out around it: a reference to one of them stays a reference,
 /// as `struct block *sup` inside `struct block` does, or the expansion
 /// never ends (20020402-3).
@@ -5096,7 +5095,7 @@ fn lvalue_static_byte_offset(expr: &Expr, ctx: &LowerCtx) -> Option<u32> {
         Expr::Member(base, field) => {
             let base_ty = expr_type(base, ctx)?;
             let base_off = lvalue_static_byte_offset(base, ctx).unwrap_or(0);
-            if is_union_type(&base_ty) {
+            if is_union_type(&base_ty, ctx) {
                 return Some(base_off);
             }
             let fields = resolve_struct_fields(&base_ty, ctx)?;
@@ -5107,7 +5106,7 @@ fn lvalue_static_byte_offset(expr: &Expr, ctx: &LowerCtx) -> Option<u32> {
             let base_ty = expr_type(base, ctx)?;
             let base_ty = resolve_type_chain(&base_ty, ctx);
             let pointee = strip_to_pointer(&base_ty)?;
-            if is_union_type(pointee) {
+            if is_union_type(pointee, ctx) {
                 return Some(0);
             }
             let fields = resolve_struct_fields(pointee, ctx)?;
@@ -5193,7 +5192,7 @@ fn direct_local_member_frame_slot(ctx: &LowerCtx, expr: &Expr) -> Option<(u32, T
         return None;
     };
     let base_ty = expr_type(base, ctx)?;
-    if is_union_type(&base_ty) {
+    if is_union_type(&base_ty, ctx) {
         let fields = resolve_struct_fields(&base_ty, ctx)?;
         let field_ty = union_field_type(fields, field, ctx)?;
         if matches!(field_ty, Type::Bitfield(..)) {
@@ -5248,7 +5247,7 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
         _ => return None,
     };
     let fields = resolve_struct_fields(&struct_ty, ctx)?;
-    if is_union_type(&struct_ty) {
+    if is_union_type(&struct_ty, ctx) {
         let fty = union_field_type(fields, field, ctx)?;
         if let Type::Bitfield(base, width) = &fty {
             return Some(BitfieldInfo {
@@ -6054,7 +6053,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         Expr::Member(base, field) => {
             let base_ty = expr_type(base, ctx)?;
             let fields = resolve_struct_fields(&base_ty, ctx)?;
-            let fty = if is_union_type(&base_ty) {
+            let fty = if is_union_type(&base_ty, ctx) {
                 union_field_type(fields, field, ctx)?
             } else {
                 let (_, fty) =
@@ -6070,7 +6069,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             let base_ty = resolve_type_chain(&base_ty, ctx);
             if let Some(pointee) = strip_to_pointer(&base_ty) {
                 let fields = resolve_struct_fields(pointee, ctx)?;
-                let fty = if is_union_type(pointee) {
+                let fty = if is_union_type(pointee, ctx) {
                     union_field_type(fields, field, ctx)?
                 } else {
                     let (_, fty) =
@@ -6265,7 +6264,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let base_ty = expr_type(base, ctx).ok_or_else(|| {
                 Error::NotImplemented("cannot determine struct type for member access".into())
             })?;
-            let offset = if is_union_type(&base_ty) {
+            let offset = if is_union_type(&base_ty, ctx) {
                 let fields = resolve_struct_fields(&base_ty, ctx).ok_or_else(|| {
                     Error::NotImplemented(format!("member access on non-struct type: {base_ty:?}"))
                 })?;
@@ -6309,7 +6308,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     )));
                 }
             };
-            let offset = if is_union_type(&pointee) {
+            let offset = if is_union_type(&pointee, ctx) {
                 let fields = resolve_struct_fields(&pointee, ctx).ok_or_else(|| {
                     Error::NotImplemented(format!(
                         "arrow access on non-struct pointee: {pointee:?}"
@@ -10192,7 +10191,7 @@ fn place_type(place: &Expr, object_type: &dyn Fn(&str) -> Option<Type>, ctx: &Lo
         Expr::Member(base, field) => {
             let bt = place_type(base, object_type, ctx)?;
             let fields = resolve_struct_fields(&bt, ctx)?;
-            if is_union_type(&resolve_type_chain(&bt, ctx)) {
+            if is_union_type(&resolve_type_chain(&bt, ctx), ctx) {
                 union_field_type(fields, field, ctx)
             } else {
                 struct_field_offset(fields, field, aggregate_pack(&bt, ctx), ctx).map(|(_, t)| t)
@@ -12784,7 +12783,7 @@ fn lower_aggregate_init(
     // fields at sub-word offsets (`struct { char a; char b; int c; }`)
     // pack into shared words via byte-extract stores rather than
     // claiming one word per field index.
-    if struct_fields.is_some() && !is_union_type(&resolved_ty) {
+    if struct_fields.is_some() && !is_union_type(&resolved_ty, ctx) {
         lower_struct_init(
             ctx,
             items,
@@ -12854,7 +12853,7 @@ fn lower_aggregate_init(
                         // sum of preceding sizes — wrong for a union.
                         // Override with offset 0 so `.f = v` writes v at
                         // the union's base word.
-                        let word_off = if is_union_type(&resolved_ty) {
+                        let word_off = if is_union_type(&resolved_ty, ctx) {
                             0
                         } else {
                             byte_off / 4
@@ -12946,7 +12945,7 @@ fn lower_aggregate_init(
         // designated or as the first member.  It is not an init list,
         // so the branch below cannot see it, and the scalar store it
         // fell through to wrote the low byte of the literal's address.
-        if is_union_type(&resolved_ty) && matches!(inner_expr, Expr::StringLit(_)) {
+        if is_union_type(&resolved_ty, ctx) && matches!(inner_expr, Expr::StringLit(_)) {
             if let Some(union_fields) = resolve_struct_fields(&resolved_ty, ctx) {
                 let chosen = match item {
                     Expr::DesignatedInit { field, .. } => union_fields
@@ -13012,7 +13011,7 @@ fn lower_aggregate_init(
         // This matters when the member is wider than the expression, e.g.
         // `union U { long long x; } u = {-8L};`: `-8L` is a 32-bit long
         // but must be sign-extended into the 64-bit union member.
-        if is_union_type(&resolved_ty) {
+        if is_union_type(&resolved_ty, ctx) {
             let target_field_ty = match item {
                 Expr::DesignatedInit { field, .. } => struct_fields
                     .as_deref()
@@ -13073,7 +13072,7 @@ fn lower_aggregate_init(
             }
             // `.f.b = v` into a union: the designated member, at the
             // union's base, takes the rest of the designation.
-            if let (Expr::DesignatedInit { field, .. }, true) = (item, is_union_type(&resolved_ty)) {
+            if let (Expr::DesignatedInit { field, .. }, true) = (item, is_union_type(&resolved_ty, ctx)) {
                 let member = struct_fields
                     .as_deref()
                     .and_then(|fields| fields.iter().find(|(n, _)| n == field))
@@ -14121,7 +14120,7 @@ fn lower_designator_into(
                 if let Some((byte_off, fty)) =
                     struct_field_offset(&fields, field, resolved_pack, ctx)
                 {
-                    let word_off = if is_union_type(&resolved_ty) {
+                    let word_off = if is_union_type(&resolved_ty, ctx) {
                         0
                     } else {
                         byte_off / 4

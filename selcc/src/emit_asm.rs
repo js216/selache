@@ -371,10 +371,11 @@ pub fn emit_module_sections(
         let fn_names: HashSet<String> = lowered.iter().map(|f| f.name.clone()).collect();
         let mut named: HashSet<String> = lowered.iter().filter(|f| !f.is_static).map(|f| f.name.clone()).collect();
         let mut work: Vec<String> = named.iter().cloned().collect();
-        for global in &unit.globals {
-            if let Some(init) = &global.init {
-                collect_init_symbol_refs(init, &fn_names, &mut named, &mut work);
-            }
+        // Every block-scope static is defined, its function compiled or
+        // not, so what its initializer names is named too.
+        let static_inits = lowered.iter().flat_map(|f| &f.ir.static_locals).filter_map(|sl| sl.init.as_ref());
+        for init in unit.globals.iter().filter_map(|g| g.init.as_ref()).chain(static_inits) {
+            collect_init_symbol_refs(init, &fn_names, &mut named, &mut work);
         }
         let by_name: HashMap<&str, &crate::inline::Fn> = lowered.iter().map(|f| (f.name.as_str(), f)).collect();
         while let Some(n) = work.pop() {
@@ -4809,7 +4810,13 @@ fn eval_const_real(expr: &Expr) -> Option<(f64, RealKind)> {
                 BinaryOp::Add => l + r,
                 BinaryOp::Sub => l - r,
                 BinaryOp::Mul => l * r,
-                BinaryOp::Div if r != 0.0 => l / r,
+                // A zero divisor gives the infinity or NaN IEEE has for it
+                // (C99 F.8.4); a NaN is the default quiet one, not
+                // whichever the build machine's divide makes.
+                BinaryOp::Div => match l / r {
+                    q if q.is_nan() => f64::NAN,
+                    q => q,
+                },
                 _ => return None,
             };
             // A binary64 result rounded to `float` is the `float`

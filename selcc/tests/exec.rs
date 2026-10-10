@@ -379,6 +379,34 @@ fn pointer_walks() {
     }
 }
 
+/// A block-scope static of a struct defined in that block is laid out
+/// as the block defines it: doubles take two words, and every function
+/// pointer of a row is kept.
+#[test]
+fn block_scope_struct_statics_keep_their_layout() {
+    let src = "static int one(int x) { return x + 1; }
+               static int two(int x) { return x + 2; }
+               volatile int k = 1;
+               int main(void) {
+                 struct row { double x; int (*p)(int); int (*q)(int); };
+                 static const struct row t[] = { { 2.5, one, two }, { -1.0, two, one } };
+                 return (t[k].x == -1.0) + 2 * (t[k].p(0) == 2) + 4 * (t[k].q(0) == 1) + 8 * (t[0].x == 2.5); }";
+    let run = run(src);
+    assert_eq!(run.r0, 15, "{}", run.asm);
+}
+
+/// A union named through a typedef puts every member at offset 0, its
+/// 64-bit ones too.
+#[test]
+fn typedef_union_members_share_their_storage() {
+    let src = "typedef union { double d; unsigned long long u; } dbl;
+               volatile double x = -2.5;
+               int main(void) { dbl v; v.d = x; v.u &= 0x7fffffffffffffffULL;
+                 return v.d == 2.5 && (unsigned)(v.u >> 52) == 0x400; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
 /// An attribute after a function declarator applies to that function:
 /// `noinline` there keeps the calls, as before the name.
 #[test]
