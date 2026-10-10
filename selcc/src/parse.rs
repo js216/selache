@@ -135,6 +135,15 @@ struct Parser<'a> {
     /// Number of named parameters before the `...` for each entry of
     /// `pending_block_extern_variadic`. Used by va_start lowering.
     pending_block_extern_variadic_named: std::collections::HashMap<String, usize>,
+    /// The parameter types of each block-scope function prototype, merged
+    /// into the unit's like a file-scope one's, so that a call converts
+    /// its arguments to them (C99 6.5.2.2p7).
+    pending_block_param_types: std::collections::HashMap<String, Vec<Type>>,
+    /// Block-scope prototypes with a complex parameter.
+    pending_block_complex_callees: std::collections::HashSet<String>,
+    /// Names a block-scope declaration declared functions: used as a
+    /// value, such a name is the function's address.
+    pending_block_functions: std::collections::HashSet<String>,
     /// Current function name for __func__ (C99 6.4.2.2).
     current_function: String,
     /// The `asm` statements parsed so far; see `ast::ASM_CALL_PREFIX`.
@@ -194,6 +203,9 @@ impl<'a> Parser<'a> {
             pending_block_extern_decls: Vec::new(),
             pending_block_extern_variadic: std::collections::HashSet::new(),
             pending_block_extern_variadic_named: std::collections::HashMap::new(),
+            pending_block_param_types: std::collections::HashMap::new(),
+            pending_block_complex_callees: std::collections::HashSet::new(),
+            pending_block_functions: std::collections::HashSet::new(),
             current_function: String::new(),
             asm_specs: Vec::new(),
             known_struct_defs: std::collections::HashMap::new(),
@@ -1100,7 +1112,14 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                self.expect(&Token::Semicolon)?;
+                // `int (*b)(void), (*c)(void);`: the next declarator takes
+                // the specifiers alone.
+                if self.current == Token::Comma {
+                    self.advance()?;
+                    self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), is_weak, spec_ty.clone()));
+                } else {
+                    self.expect(&Token::Semicolon)?;
+                }
                 globals.push(crate::ast::GlobalDecl {
                     name,
                     ty: final_ty,
@@ -1355,6 +1374,14 @@ impl<'a> Parser<'a> {
         for (name, n) in self.pending_block_extern_variadic_named.drain() {
             variadic_named_counts.entry(name).or_insert(n);
         }
+        for (name, types) in self.pending_block_param_types.drain() {
+            let known = declared_param_types.entry(name).or_default();
+            if known.is_empty() {
+                *known = types;
+            }
+        }
+        complex_arg_callees.extend(self.pending_block_complex_callees.drain());
+        declared_functions.extend(self.pending_block_functions.drain());
         for f in &mut functions {
             f.is_noinline |= self.noinline_names.contains(&f.name);
         }
@@ -1888,6 +1915,31 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::RParen)?;
                 }
         Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry })
+    }
+
+    /// A block-scope function declarator from its `(`: `name` returning
+    /// `ret` has external linkage (C99 6.2.2p5), and its prototype applies
+    /// to calls as a file-scope one's does.
+    fn parse_block_fn_declarator(&mut self, name: String, ret: Type) -> Result<(), Error> {
+        self.expect(&Token::LParen)?;
+        let pl = self.parse_param_list()?;
+        if pl.is_variadic {
+            self.pending_block_extern_variadic.insert(name.clone());
+            self.pending_block_extern_variadic_named.insert(name.clone(), pl.params.len());
+        }
+        if pl.params.iter().any(|(_, t)| t.is_complex()) {
+            self.pending_block_complex_callees.insert(name.clone());
+        }
+        self.pending_block_param_types.insert(name.clone(), pl.params.into_iter().map(|(_, t)| t).collect());
+        self.pending_block_functions.insert(name.clone());
+        self.pending_block_extern_decls.push(GlobalDecl {
+            name,
+            ty: ret,
+            init: None,
+            is_static: false,
+            is_extern: true,
+        });
+        Ok(())
     }
 
     /// Whether the tokens from the current `(` form `(*name(` -- the
@@ -2564,55 +2616,7 @@ impl<'a> Parser<'a> {
                     let ret_ty = self.parse_pointer_type(base_ty.clone());
                     let name = self.expect_ident()?;
                     if self.current == Token::LParen {
-                        self.advance()?;
-                        let mut params: Vec<Type> = Vec::new();
-                        let mut is_variadic = false;
-                        if self.current != Token::RParen {
-                            loop {
-                                if self.current == Token::Ellipsis {
-                                    self.advance()?;
-                                    is_variadic = true;
-                                    break;
-                                }
-                                if matches!(self.current, Token::Register | Token::Auto) {
-                                    self.advance()?;
-                                }
-                                let pty = self.parse_type()?;
-                                let pty = self.parse_pointer_type(pty);
-                                self.skip_qualifiers_and_attrs()?;
-                                if let Token::Ident(n) = &self.current {
-                                    if !self.typedef_names.contains(n) {
-                                        self.advance()?;
-                                    }
-                                }
-                                if self.current == Token::LBracket {
-                                    self.advance()?;
-                                    if self.current != Token::RBracket {
-                                        self.parse_expr()?;
-                                    }
-                                    self.expect(&Token::RBracket)?;
-                                }
-                                params.push(pty);
-                                if self.current == Token::Comma {
-                                    self.advance()?;
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-                        self.expect(&Token::RParen)?;
-                        if is_variadic {
-                            self.pending_block_extern_variadic.insert(name.clone());
-                            self.pending_block_extern_variadic_named
-                                .insert(name.clone(), params.len());
-                        }
-                        self.pending_block_extern_decls.push(GlobalDecl {
-                            name,
-                            ty: ret_ty,
-                            init: None,
-                            is_static: false,
-                            is_extern: true,
-                        });
+                        self.parse_block_fn_declarator(name, ret_ty)?;
                     } else {
                         let (decl_ty, _) = self.parse_array_dimensions(ret_ty)?;
                         objects.push(Stmt::Expr(Expr::Call {
@@ -2741,41 +2745,56 @@ impl<'a> Parser<'a> {
             }
         }
 
-        // Parenthesized pointer declarator: type (*name)(params), type (*name[N])(params),
-        // type (**name)(params), type (*const name)(params), or type (*name)[N].
-        if self.current == Token::LParen && self.is_fnptr_declarator() {
-            self.advance()?; // (
-            let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
-            let final_ty = self.finish_paren_ptr_type(base_ty, stars, has_brackets, array_dim)?;
-            let init = if self.current == Token::Assign {
-                self.advance()?;
-                if self.current == Token::LBrace {
-                    Some(self.parse_init_list()?)
-                } else {
-                    Some(self.parse_assign()?)
-                }
-            } else {
-                None
-            };
-            self.expect(&Token::Semicolon)?;
-            let var_decl = Stmt::VarDecl {
-                name,
-                ty: final_ty,
-                init,
-                is_static,
-                vla_dim: None,
-            };
-            if let Some(enum_decl) = leading_enum_decl {
-                return Ok(Stmt::DeclGroup(vec![enum_decl, var_decl]));
-            }
-            return Ok(var_decl);
+        stmts.extend(self.parse_local_declarator(base_ty, is_static)?);
+        // Each further declarator applies its own pointer and array syntax
+        // to the specifiers (`decl_base_ty`, which carries the
+        // qualifiers), not to the first declarator's type.
+        while self.current == Token::Comma {
+            self.advance()?;
+            let ptr_ty = self.parse_pointer_type(decl_base_ty.clone());
+            stmts.extend(self.parse_local_declarator(ptr_ty, is_static)?);
         }
 
-        // Parse first declarator.
-        let name = self.expect_ident()?;
-        self.skip_attributes()?;
-        let (ty, vla_dim) = self.parse_array_dimensions(base_ty.clone())?;
-        self.skip_attributes()?;
+        self.expect(&Token::Semicolon)?;
+
+        if let Some(enum_decl) = leading_enum_decl {
+            let mut combined = Vec::with_capacity(stmts.len() + 1);
+            combined.push(enum_decl);
+            combined.extend(stmts);
+            return Ok(Stmt::DeclGroup(combined));
+        }
+
+        match stmts.len() {
+            0 => Ok(Stmt::Block(Vec::new())),
+            1 => Ok(stmts.into_iter().next().expect("checked len")),
+            _ => Ok(Stmt::DeclGroup(stmts)),
+        }
+    }
+
+    /// One declarator of a block-scope declaration, its pointers already
+    /// applied to `ty`: an object with its initializer, or a function
+    /// (C99 6.7.5.3), which declares an external name and no object.
+    fn parse_local_declarator(&mut self, ty: Type, is_static: bool) -> Result<Option<Stmt>, Error> {
+        // `type (*name)(params)`, `type (*name[N])(params)`, `type (**name)(params)`,
+        // `type (*const name)(params)` or `type (*name)[N]`.
+        let (name, ty, vla_dim) = if self.current == Token::LParen && self.is_fnptr_declarator() {
+            self.advance()?; // (
+            let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
+            (name, self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?, None)
+        } else {
+            let name = self.expect_ident()?;
+            self.skip_attributes()?;
+            if self.current == Token::LParen {
+                if is_static {
+                    return Err(self.err(format!("block-scope function `{name}` cannot be static (C99 6.7.1p5)")));
+                }
+                self.parse_block_fn_declarator(name, ty)?;
+                return Ok(None);
+            }
+            let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
+            self.skip_attributes()?;
+            (name, ty, vla_dim)
+        };
         let init = if self.current == Token::Assign {
             self.advance()?;
             if self.current == Token::LBrace {
@@ -2799,83 +2818,7 @@ impl<'a> Parser<'a> {
             }
             _ => (ty, vla_dim),
         };
-        stmts.push(Stmt::VarDecl {
-            name,
-            ty,
-            init,
-            is_static,
-            vla_dim,
-        });
-
-        // Parse additional comma-separated declarators.  Each declarator
-        // applies its own pointer/array syntax to the declaration specifier
-        // type (`decl_base_ty`), not the fully-decorated first-declarator type.
-        while self.current == Token::Comma {
-            self.advance()?;
-            // `decl_base_ty` already carries the declaration's
-            // qualifiers.
-            let ptr_ty = self.parse_pointer_type(decl_base_ty.clone());
-            let (decl_name, decl_ty, decl_vla_dim) =
-                if self.current == Token::LParen && self.is_fnptr_declarator() {
-                    self.advance()?;
-                    let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
-                    (
-                        name,
-                        self.finish_paren_ptr_type(ptr_ty, stars, has_brackets, array_dim)?,
-                        None,
-                    )
-                } else {
-                    let decl_name = self.expect_ident()?;
-                    self.skip_attributes()?;
-                    let (decl_ty, decl_vla_dim) = self.parse_array_dimensions(ptr_ty)?;
-                    self.skip_attributes()?;
-                    (decl_name, decl_ty, decl_vla_dim)
-                };
-            let decl_init = if self.current == Token::Assign {
-                self.advance()?;
-                if self.current == Token::LBrace {
-                    Some(self.parse_init_list()?)
-                } else {
-                    Some(self.parse_assign()?)
-                }
-            } else {
-                None
-            };
-            let (decl_ty, decl_vla_dim) = match (&decl_ty, &decl_init) {
-                (Type::Array(elem, None), Some(Expr::InitList(items))) => {
-                    (Type::Array(elem.clone(), Some(items.len())), None)
-                }
-                (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
-                    (Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1)), None)
-                }
-                (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
-                    (Type::Array(elem.clone(), Some(w.len() + 1)), None)
-                }
-                _ => (decl_ty, decl_vla_dim),
-            };
-            stmts.push(Stmt::VarDecl {
-                name: decl_name,
-                ty: decl_ty,
-                init: decl_init,
-                is_static,
-                vla_dim: decl_vla_dim,
-            });
-        }
-
-        self.expect(&Token::Semicolon)?;
-
-        if let Some(enum_decl) = leading_enum_decl {
-            let mut combined = Vec::with_capacity(stmts.len() + 1);
-            combined.push(enum_decl);
-            combined.extend(stmts);
-            return Ok(Stmt::DeclGroup(combined));
-        }
-
-        if stmts.len() == 1 {
-            Ok(stmts.into_iter().next().expect("checked len"))
-        } else {
-            Ok(Stmt::DeclGroup(stmts))
-        }
+        Ok(Some(Stmt::VarDecl { name, ty, init, is_static, vla_dim }))
     }
 
     fn parse_init_list(&mut self) -> Result<Expr, Error> {
@@ -5184,6 +5127,34 @@ mod tests {
         let a = parse("typedef int (F)(int);\nF *p;\n").unwrap();
         let b = parse("typedef int F(int);\nF *p;\n").unwrap();
         assert_eq!(format!("{:?}", a.typedefs), format!("{:?}", b.typedefs));
+    }
+
+    /// A function declared in a block has external linkage and its
+    /// prototype's parameter types, however many declarators share the
+    /// specifiers; a block-scope function cannot be static.
+    #[test]
+    fn a_block_scope_function_declaration_is_a_prototype() {
+        let unit = parse("int g(void) { double k(double), m(int), x = 2.0; extern float s(float f, int n); return 0; }").unwrap();
+        assert_eq!(unit.declared_param_types.get("k"), Some(&vec![Type::Double]));
+        assert_eq!(unit.declared_param_types.get("m"), Some(&vec![Type::Int]));
+        assert_eq!(unit.declared_param_types.get("s"), Some(&vec![Type::Float, Type::Int]));
+        assert!(unit.globals.iter().any(|g| g.name == "k" && g.is_extern));
+        assert!(unit.declared_functions.contains("k") && unit.declared_functions.contains("s"));
+        let Stmt::VarDecl { name, .. } = &unit.functions[0].body[0] else { panic!("{:?}", unit.functions[0].body) };
+        assert_eq!(name, "x");
+        assert!(parse("int g(void) { static int h(int); return 0; }").is_err());
+    }
+
+    /// File- and block-scope declarator lists of function pointers.
+    #[test]
+    fn function_pointer_declarators_share_the_specifiers() {
+        let unit = parse("int (*b)(void), (*c)(void), d;\nint g(void) { int (*p)(int), (*q)(int), z = 3; return z; }").unwrap();
+        for n in ["b", "c", "d"] {
+            assert!(unit.globals.iter().any(|g| g.name == n), "{n} missing");
+        }
+        assert!(matches!(unit.globals.iter().find(|g| g.name == "d").unwrap().ty, Type::Int));
+        let Stmt::DeclGroup(decls) = &unit.functions[0].body[0] else { panic!("{:?}", unit.functions[0].body) };
+        assert_eq!(decls.len(), 3);
     }
 
     /// A switch body need not be a compound statement: the labels and
