@@ -76,6 +76,10 @@ fn make_preprocessor(opts: &cli::Options) -> preproc::Preprocessor {
             ("__SIZEOF_SIZE_T__", "4"),
             ("__SIZEOF_PTRDIFF_T__", "4"),
             ("__SIZEOF_WCHAR_T__", "4"),
+            ("__ORDER_LITTLE_ENDIAN__", "1234"),
+            ("__ORDER_BIG_ENDIAN__", "4321"),
+            ("__ORDER_PDP_ENDIAN__", "3412"),
+            ("__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__"),
             ("__SCHAR_MAX__", "127"),
             ("__SHRT_MAX__", "32767"),
             ("__INT_MAX__", "2147483647"),
@@ -175,6 +179,26 @@ pub fn compile_to_asm_deps(
         .map_err(|e| e.in_file(filename))?;
 
     Ok((asm, pp.deps().to_vec()))
+}
+
+/// A C source file's text.  The lexer takes one source byte per
+/// character, so a byte that is not UTF-8 -- Latin-1 `"\xff"` written raw
+/// in a literal -- is spelled as its octal escape: the same byte in a
+/// literal, text in a comment, and as invalid as it was anywhere else.
+pub fn source_text(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for b in chunk.invalid() {
+            out.push_str(&format!("\\{b:03o}"));
+        }
+    }
+    out
+}
+
+/// Read a C source file as `source_text`.
+pub fn read_source(path: &str) -> std::io::Result<String> {
+    std::fs::read(path).map(|b| source_text(&b))
 }
 
 /// GCC's types for the builtins whose arguments or result are not plain
@@ -10343,6 +10367,9 @@ fn simplify_const_local_conditions_in_stmts(
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
+        if !matches!(stmt, Stmt::Label(..)) && stmt_has_label(stmt) {
+            env.clear();
+        }
     }
 }
 
@@ -10731,6 +10758,15 @@ fn replace_expr(expr: &mut ast::Expr, needle: &ast::Expr, replacement: &ast::Exp
     }
 }
 
+/// Whether a label is somewhere in `stmt`: a `goto` can then reach what
+/// follows it without passing what came before, so no fact recorded
+/// before it holds after it.
+fn stmt_has_label(stmt: &ast::Stmt) -> bool {
+    let mut labels = HashSet::new();
+    crate::lower::collect_labels_and_gotos(std::slice::from_ref(stmt), &mut labels, &mut HashMap::new());
+    !labels.is_empty()
+}
+
 fn substitute_bool_locals_in_stmts(
     stmts: &mut [ast::Stmt],
     env: &mut HashMap<String, ast::Expr>,
@@ -10860,6 +10896,9 @@ fn substitute_bool_locals_in_stmts(
             }
         }
         invalidate_bool_env(env, &changed);
+        if !matches!(stmt, Stmt::Label(..)) && stmt_has_label(stmt) {
+            env.clear();
+        }
     }
 }
 
@@ -23816,6 +23855,34 @@ mod tests {
         }
     }
 
+    /// `sizeof` of an expression in a file-scope initializer is its type's
+    /// size, operators included; an undeclared name in one is refused.
+    #[test]
+    fn file_scope_sizeof_of_expressions() {
+        let asm = asm_of("double d[4]; char c; int *p;\nint x[] = { sizeof(d[0] * 2), sizeof(c + c), sizeof(p - p), sizeof(1 ? c : 2.0f), sizeof(c, d), sizeof(1LL << 2), sizeof(c = 1) };\n");
+        let words: Vec<&str> = asm.lines().skip_while(|l| !l.starts_with(".VAR x.")).take(7).collect();
+        assert_eq!(
+            words.iter().map(|l| l.rsplit(' ').next().unwrap()).collect::<Vec<_>>(),
+            ["0x00000008;", "0x00000004;", "0x00000004;", "0x00000004;", "0x00000004;", "0x00000008;", "0x00000001;"],
+            "{asm}"
+        );
+        let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        assert!(compile("int x = sizeof tni;\n").is_err());
+        assert!(compile("int f(void) { return sizeof(tni + 1); }\n").is_err());
+    }
+
+    /// A source byte that is not UTF-8 keeps its value in a literal.
+    #[test]
+    fn a_raw_byte_in_a_literal_is_that_byte() {
+        let text = crate::source_text(b"const unsigned char g[] = \"\\0\xff\"; /* \xe9 */\n");
+        assert_eq!(text, "const unsigned char g[] = \"\\0\\377\"; /* \\351 */\n");
+        let asm = asm_of(&text);
+        assert!(asm.contains("0x0000FF00"), "{asm}");
+        // UTF-8 text in a literal is its bytes, once each.
+        let asm = asm_of("const char v[] = \"\u{e9}\";\n");
+        assert!(asm.contains("v. = 0x0000A9C3"), "{asm}");
+    }
+
     /// A constant division by zero is IEEE's infinity or default NaN
     /// (C99 F.8.4).
     #[test]
@@ -23834,6 +23901,9 @@ mod tests {
         assert!(!asm.contains("__builtin_isinfl.") && !asm.contains("__builtin_ffsl."), "{asm}");
         let asm = asm_of("double f(void) { __builtin_prefetch(0); return __builtin_inf() + __builtin_expect(2, 1) + __builtin_constant_p(4); }\n");
         assert!(!asm.contains("__builtin_"), "{asm}");
+        // A double argument to a float builtin computed inline converts.
+        let asm = asm_of("float f(float x) { return __builtin_copysignf(1.0, x) + __builtin_fminf(x, 2.0); }\n");
+        assert!(asm.contains("COPYSIGN") && asm.contains("MIN"), "{asm}");
     }
 
     /// A read of a const object at an index constant propagation finds is

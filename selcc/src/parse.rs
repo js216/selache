@@ -289,6 +289,9 @@ struct Parser<'a> {
     /// An attribute selcc refuses, seen where no error could be returned.
     unsupported_attr: Option<Error>,
     pending_packed_attr: bool,
+    /// The machine mode an `__attribute__((mode(M)))` of the declaration
+    /// being read names, applied to each of its declarators' types.
+    pending_mode: Option<String>,
     /// `aligned(N)` seen in an attribute of the declaration being parsed,
     /// in bytes; 0 for none.
     pending_aligned: u32,
@@ -347,6 +350,7 @@ impl<'a> Parser<'a> {
             param_outer_size: None,
             unsupported_attr: None,
             pending_packed_attr: false,
+            pending_mode: None,
             pending_aligned: 0,
             pending_declarator: None,
             pointer_restrict: false,
@@ -408,7 +412,14 @@ impl<'a> Parser<'a> {
             // `aligned` alone is the target's largest alignment, a double
             // word; `aligned(N)` N bytes.
             let mut aligned_at = None;
+            let mut mode_at = None;
             loop {
+                if let (Some(d), Token::Ident(m)) = (mode_at, &self.current) {
+                    if depth == d + 1 {
+                        self.pending_mode = Some(m.trim_matches('_').to_string());
+                        mode_at = None;
+                    }
+                }
                 if let (Some(d), Token::IntLit(n, _)) = (aligned_at, &self.current) {
                     if depth == d + 1 {
                         self.pending_aligned = u32::try_from(*n).unwrap_or(0);
@@ -419,15 +430,17 @@ impl<'a> Parser<'a> {
                     depth += 1;
                 } else if self.current == Token::RParen {
                     depth -= 1;
-                } else if matches!(&self.current, Token::Ident(name) if name == "weak") {
+                } else if matches!(&self.current, Token::Ident(name) if name == "weak" || name == "__weak__") {
                     self.pending_weak_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
                     self.pending_noinline_attr = true;
-                } else if matches!(&self.current, Token::Ident(name) if name == "packed") {
+                } else if matches!(&self.current, Token::Ident(name) if name == "packed" || name == "__packed__") {
                     self.pending_packed_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
                     self.pending_aligned = 8;
                     aligned_at = Some(depth);
+                } else if matches!(&self.current, Token::Ident(name) if name == "mode" || name == "__mode__") {
+                    mode_at = Some(depth);
                 } else if matches!(&self.current, Token::Ident(name) if name == "vector_size" || name == "__vector_size__") {
                     // Reported by the declaration around it: an attribute
                     // is also read where no error can be returned.
@@ -443,6 +456,49 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// `ty` in the machine mode `__attribute__((mode))` names: the integer
+    /// or floating type of that width, an integer keeping its signedness
+    /// (an enumeration's is int's).
+    fn mode_type(&self, ty: &Type, mode: &str) -> Result<Type, Error> {
+        match ty {
+            Type::Const(inner) => return Ok(Type::Const(Box::new(self.mode_type(inner, mode)?))),
+            Type::Volatile(inner) => return Ok(Type::Volatile(Box::new(self.mode_type(inner, mode)?))),
+            _ => {}
+        }
+        let base = self.resolve_typedefs(ty);
+        let floating = base.is_float();
+        let integer = base.is_integer() || matches!(base, Type::Enum { .. });
+        let unsigned = base.is_unsigned();
+        let int = |t: Type| if unsigned { Type::Unsigned(Box::new(t)) } else { t };
+        let out = match mode {
+            "QI" | "byte" if integer => int(Type::Char),
+            "HI" if integer => int(Type::Short),
+            "SI" | "word" | "pointer" if integer => int(Type::Int),
+            "DI" if integer => if unsigned { Type::ULongLong } else { Type::LongLong },
+            "SF" if integer || floating => Type::Float,
+            "DF" if integer || floating => Type::Double,
+            _ => return Err(self.err(format!("__attribute__((mode({mode}))) on {ty:?} is not supported"))),
+        };
+        Ok(out)
+    }
+
+    /// `ty` in the pending mode, if the declaration names one.
+    fn moded(&self, ty: Type) -> Result<Type, Error> {
+        match &self.pending_mode {
+            Some(m) => self.mode_type(&ty, m),
+            None => Ok(ty),
+        }
+    }
+
+    /// A mode nothing took: refused, not dropped -- read past, `int x
+    /// __attribute__((mode(DI)))` would be 32 bits.
+    fn check_mode_taken(&mut self) -> Result<(), Error> {
+        match self.pending_mode.take() {
+            Some(m) => Err(self.err(format!("__attribute__((mode({m}))) is supported on members and typedefs only"))),
+            None => Ok(()),
+        }
     }
 
     fn skip_attributes(&mut self) -> Result<(), Error> {
@@ -1052,69 +1108,61 @@ impl<'a> Parser<'a> {
     /// The declarators of a typedef after its specifiers, `ty`, to the
     /// semicolon: each name becomes a type.
     fn parse_typedef_declarators(&mut self, ty: Type, typedefs: &mut Vec<(String, Type)>) -> Result<(), Error> {
-        let ty = self.parse_pointer_type(ty);
-        // Check for function pointer typedef: typedef int (*name)(params)
-        if self.current == Token::LParen && self.is_fnptr_declarator() {
-            self.advance()?; // (
-            let (stars, alias, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
-            let final_ty =
-                self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
-            self.expect(&Token::Semicolon)?;
-            self.typedef_names.insert(alias.clone());
-            self.typedef_types.insert(alias.clone(), final_ty.clone());
-            typedefs.push((alias, final_ty));
-            return Ok(());
+        for (alias, alias_ty, _) in self.parse_typedef_list(ty)? {
+            typedefs.push((alias, alias_ty));
         }
-        // A parenthesized name declares the same as a bare one:
-        // `typedef int (F)(int);` (C99 6.7.5p6).
-        let mut alias = if self.current == Token::LParen && self.is_paren_declarator() {
-            self.advance()?;
-            let name = self.expect_ident()?;
-            self.expect(&Token::RParen)?;
-            name
-        } else {
-            self.expect_ident()?
-        };
-        self.skip_attributes()?;
-        // Check for function type typedef: typedef rettype name(params);
-        if self.current == Token::LParen {
-            let (params, fp_variadic) = self.parse_fnptr_params()?;
-            let fnptr_ty = Type::FunctionPtr {
-                return_type: Box::new(ty),
-                params,
-                variadic: fp_variadic,
-            };
-            self.expect(&Token::Semicolon)?;
-            self.typedef_names.insert(alias.clone());
-            self.typedef_types.insert(alias.clone(), fnptr_ty.clone());
-            typedefs.push((alias, fnptr_ty));
-            return Ok(());
-        }
-        // Check for array typedef: typedef type name[N];
-        if self.current == Token::LBracket {
-            let (arr_ty, _) = self.parse_array_dimensions(ty)?;
-            self.expect(&Token::Semicolon)?;
-            self.typedef_names.insert(alias.clone());
-            self.typedef_types.insert(alias.clone(), arr_ty.clone());
-            typedefs.push((alias, arr_ty));
-            return Ok(());
-        }
-        // Handle multiple typedef names: typedef struct { ... } A, *B;
-        let mut current_ty = ty.clone();
+        Ok(())
+    }
+
+    /// A typedef's declarators after its specifiers, through the `;`,
+    /// each registered as a type name: the name, its type, and the run-time
+    /// length of a variably modified one.  `typedef int A, *B, C[3];`,
+    /// `typedef int F(int);`, `typedef void (*G)(void);` and `typedef int
+    /// (H);` all declare (C99 6.7.5, 6.7.7).
+    fn parse_typedef_list(&mut self, ty: Type) -> Result<Vec<(String, Type, Option<VlaDims>)>, Error> {
+        let mut out = Vec::new();
         loop {
+            let base = self.parse_pointer_type(ty.clone());
+            let (alias, alias_ty, vla_dim) = if self.current == Token::LParen && self.is_fnptr_declarator() {
+                self.advance()?; // (
+                let (stars, alias, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
+                let final_ty = self.finish_paren_ptr_type(base, stars, has_brackets, array_dim)?;
+                (alias, final_ty, None)
+            } else {
+                // A parenthesized name declares the same as a bare one
+                // (C99 6.7.5p6).
+                let alias = if self.current == Token::LParen && self.is_paren_declarator() {
+                    self.advance()?;
+                    let name = self.expect_ident()?;
+                    self.expect(&Token::RParen)?;
+                    name
+                } else {
+                    self.expect_ident()?
+                };
+                self.skip_attributes()?;
+                if self.current == Token::LParen {
+                    let (params, variadic) = self.parse_fnptr_params()?;
+                    (alias, Type::FunctionPtr { return_type: Box::new(base), params, variadic }, None)
+                } else if self.current == Token::LBracket {
+                    let (arr_ty, vla_dim) = self.parse_array_dimensions(base)?;
+                    (alias, arr_ty, vla_dim)
+                } else {
+                    (alias, base, None)
+                }
+            };
+            self.skip_attributes()?;
+            let alias_ty = self.moded(alias_ty)?;
             self.typedef_names.insert(alias.clone());
-            self.typedef_types.insert(alias.clone(), current_ty.clone());
-            typedefs.push((alias, current_ty.clone()));
+            self.typedef_types.insert(alias.clone(), alias_ty.clone());
+            out.push((alias, alias_ty, vla_dim));
             if self.current != Token::Comma {
                 break;
             }
-            self.advance()?; // skip comma
-            current_ty = self.parse_pointer_type(ty.clone());
-            alias = self.expect_ident()?;
-            self.skip_attributes()?;
+            self.advance()?;
         }
+        self.pending_mode = None;
         self.expect(&Token::Semicolon)?;
-        Ok(())
+        Ok(out)
     }
 
     /// `__builtin_offsetof(type, member-designator)` after its name: the
@@ -1397,6 +1445,19 @@ impl<'a> Parser<'a> {
         while self.current != Token::Eof {
             if let Some(e) = self.unsupported_attr.take() {
                 return Err(e);
+            }
+            self.check_mode_taken()?;
+            // A `;` with no declaration before it, as after a function's
+            // body, is no external declaration (C99 6.9p1); GCC takes it
+            // with a diagnostic, and so does this.
+            if self.current == Token::Semicolon {
+                eprintln!(
+                    "{}:{}: warning: ';' outside a function declares nothing",
+                    self.lexer.file().unwrap_or("<input>"),
+                    self.lexer.line()
+                );
+                self.advance()?;
+                continue;
             }
             if self.pending_aligned != 0 {
                 return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
@@ -1863,6 +1924,7 @@ impl<'a> Parser<'a> {
         if let Some(e) = self.unsupported_attr.take() {
             return Err(e);
         }
+        self.check_mode_taken()?;
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
@@ -2026,6 +2088,7 @@ impl<'a> Parser<'a> {
     /// Parse struct or union type after the `struct`/`union` keyword.
     fn parse_struct_or_union(&mut self, is_struct: bool) -> Result<Type, Error> {
         let outer_aligned = std::mem::take(&mut self.pending_aligned);
+        let outer_mode = self.pending_mode.take();
         let leading_packed_attr = self.pending_packed_attr;
         self.pending_packed_attr = false;
         self.skip_attributes()?;
@@ -2047,6 +2110,7 @@ impl<'a> Parser<'a> {
             self.defining_tags.extend(name.clone());
             let mut fields = Vec::new();
             while self.current != Token::RBrace {
+                self.check_mode_taken()?;
                 self.skip_attributes()?;
                 self.pending_packed_attr = false;
                 let base_ty = self.parse_type()?;
@@ -2095,12 +2159,20 @@ impl<'a> Parser<'a> {
                     decl_ty = arr_ty;
                     self.skip_attributes()?;
                     self.pending_packed_attr = false;
+                    let decl_ty = self.moded(decl_ty)?;
                     // Named bitfield: `type name : width;`
                     let decl_ty = if self.current == Token::Colon {
                         self.advance()?;
                         let width_expr = self.parse_assign()?;
                         let width = self.bitfield_width(&width_expr)?;
                         self.check_bitfield_type(&decl_ty, width, true)?;
+                        self.skip_attributes()?;
+                        if std::mem::take(&mut self.pending_packed_attr) {
+                            return Err(self.err(format!(
+                                "field {field_name}: __attribute__((packed)) on a bit-field is not supported: \
+                                 it moves the field off its storage unit"
+                            )));
+                        }
                         Type::Bitfield(Box::new(decl_ty), width)
                     } else {
                         decl_ty
@@ -2113,8 +2185,10 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
+                self.pending_mode = None;
                 self.expect(&Token::Semicolon)?;
             }
+            self.check_mode_taken()?;
             self.expect(&Token::RBrace)?;
             self.check_members(is_struct, &fields)?;
             self.pending_aligned = 0;
@@ -2133,6 +2207,7 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
         self.pending_aligned = outer_aligned;
+        self.pending_mode = outer_mode;
         let after_body_packed_attr = self.pending_packed_attr;
         self.pending_packed_attr = false;
         let packed = if leading_packed_attr
@@ -3131,43 +3206,16 @@ impl<'a> Parser<'a> {
                 Ok(Stmt::Block(Vec::new()))
             }
             Token::Typedef => {
-                // Local typedef: register the alias in typedef_names
-                // and emit a no-op statement (the alias only affects
-                // subsequent parsing, not code generation).
+                // A local typedef: lowering resolves the names in its
+                // block, and computes a variably modified one's length
+                // here.
                 self.advance()?;
                 let ty = self.parse_type()?;
-                let _ty = self.parse_pointer_type(ty);
-                if self.current == Token::LParen && self.is_fnptr_declarator() {
-                    self.advance()?;
-                    let (stars, alias, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
-                    let final_ty =
-                        self.finish_paren_ptr_type(_ty, stars, has_brackets, array_dim)?;
-                    self.expect(&Token::Semicolon)?;
-                    self.typedef_names.insert(alias.clone());
-                    self.typedef_types.insert(alias.clone(), final_ty.clone());
-                    if !matches!(final_ty, Type::Array(_, None)) {
-                        return Ok(Stmt::Block(Vec::new()));
-                    }
-                    Ok(Stmt::Typedef {
-                        name: alias,
-                        ty: final_ty,
-                        vla_dim: None,
-                    })
-                } else {
-                    let alias = self.expect_ident()?;
-                    let (alias_ty, vla_dim) = self.parse_array_dimensions(_ty)?;
-                    self.typedef_names.insert(alias.clone());
-                    self.typedef_types.insert(alias.clone(), alias_ty.clone());
-                    self.expect(&Token::Semicolon)?;
-                    if vla_dim.is_none() {
-                        return Ok(Stmt::Block(Vec::new()));
-                    }
-                    Ok(Stmt::Typedef {
-                        name: alias,
-                        ty: alias_ty,
-                        vla_dim,
-                    })
-                }
+                let typedefs = self.parse_typedef_list(ty)?
+                    .into_iter()
+                    .map(|(name, ty, vla_dim)| Stmt::Typedef { name, ty, vla_dim })
+                    .collect();
+                Ok(Stmt::DeclGroup(typedefs))
             }
             Token::Extern => {
                 // Block-scope `extern` declaration. C99 6.2.2p4: such an
@@ -4867,6 +4915,19 @@ mod tests {
     #[test]
     fn complex_may_lead_the_specifiers() {
         parse("float f(void) { _Complex float a = 1.0f; return __real__ (_Complex float)a; }").unwrap();
+    }
+
+    /// A `;` after a function body is taken, with a warning; an attribute
+    /// after a bit-field's width is read, `packed` there refused, and
+    /// `mode` refused where it is not applied.
+    #[test]
+    fn stray_semicolons_and_member_attributes() {
+        parse("int f(void) { return 0; };\n;\nstruct S { unsigned a : 3 __attribute__((unused)); };").unwrap();
+        assert!(parse("struct S { unsigned a : 16; unsigned long b : 16 __attribute__((packed)); };").is_err());
+        parse("typedef int di __attribute__((mode(DI)));").unwrap();
+        assert!(parse("int x __attribute__((__mode__(__SI__)));").is_err());
+        assert!(parse("int f(int x __attribute__((mode(DI))));").is_err());
+        assert!(parse("typedef float q __attribute__((mode(QI)));").is_err());
     }
 
     /// GCC's alternate keyword spellings are those keywords.
@@ -7041,7 +7102,11 @@ mod tests {
         let src = "int f() { typedef char sa[(sizeof(int) == 4) ? 1 : -1]; return 0; }";
         let unit = parse(src).unwrap();
         assert_eq!(unit.functions[0].body.len(), 2);
-        assert!(matches!(unit.functions[0].body[0], Stmt::Block(_)));
+        assert!(
+            matches!(&unit.functions[0].body[0], Stmt::DeclGroup(t) if matches!(t.as_slice(), [Stmt::Typedef { name, vla_dim: None, .. }] if name == "sa")),
+            "{:?}",
+            unit.functions[0].body[0]
+        );
     }
 
     #[test]

@@ -70,6 +70,14 @@ struct LowerCtx {
     /// `deref_fact_key`: the loop depth each was seen at, and whether
     /// memory writes can change it.
     deref_facts: HashMap<String, (usize, bool)>,
+    /// Labels lowered so far; see `ScopeSnapshot::labels_lowered`.
+    labels_lowered: usize,
+    /// The stack pointer before each VLA of the open scopes was allocated,
+    /// in declaration order: a backward `goto` restores the first one
+    /// declared after its label (C99 6.2.4p6).
+    live_vlas: Vec<VReg>,
+    /// `live_vlas.len()` at each label.
+    label_live_vlas: HashMap<String, usize>,
     /// Local pointer aliases to a known element in one of those arrays.
     const_fn_ptr_aliases: HashMap<String, (String, usize)>,
     /// Local pointer variables initialized to a constant scalar compound literal.
@@ -250,6 +258,11 @@ struct ScopeSnapshot {
     /// out to the enclosing scope.
     enum_constants: HashMap<String, i64>,
     deref_facts: HashMap<String, (usize, bool)>,
+    /// `labels_lowered` at scope entry: a label lowered inside reaches
+    /// what follows the scope from any `goto`.
+    labels_lowered: usize,
+    /// `live_vlas.len()` at scope entry; the scope's VLAs end with it.
+    live_vlas_len: usize,
 }
 
 /// A static local variable collected during lowering.
@@ -282,6 +295,9 @@ impl LowerCtx {
             safe_ptr_locals: HashSet::new(),
             for_counters: Vec::new(),
             deref_facts: HashMap::new(),
+            labels_lowered: 0,
+            live_vlas: Vec::new(),
+            label_live_vlas: HashMap::new(),
             const_fn_ptr_aliases: HashMap::new(),
             const_scalar_ptr_values: HashMap::new(),
             const_array_literal_ptrs: HashMap::new(),
@@ -447,6 +463,8 @@ impl LowerCtx {
             typedefs_len: self.typedefs.len(),
             enum_constants: self.enum_constants.clone(),
             deref_facts: self.deref_facts.clone(),
+            labels_lowered: self.labels_lowered,
+            live_vlas_len: self.live_vlas.len(),
         }
     }
 
@@ -474,6 +492,12 @@ impl LowerCtx {
         self.typedefs.truncate(snap.typedefs_len);
         self.enum_constants = snap.enum_constants;
         self.deref_facts = snap.deref_facts;
+        // A label inside the scope makes everything after it reachable
+        // from a `goto`, past whatever the snapshot knew.
+        if self.labels_lowered != snap.labels_lowered {
+            clear_all_const_locals(self);
+        }
+        self.live_vlas.truncate(snap.live_vlas_len);
     }
 
     fn emit(&mut self, op: IrOp) {
@@ -545,7 +569,9 @@ impl TypeCtx for LowerCtx {
         None
     }
     fn resolve_typedef(&self, name: &str) -> Option<&Type> {
-        for (td_name, td_ty) in &self.typedefs {
+        // The innermost declaration of the name hides the others (C99
+        // 6.2.1p4): block-scope typedefs are pushed after the file's.
+        for (td_name, td_ty) in self.typedefs.iter().rev() {
             if td_name == name {
                 return Some(td_ty);
             }
@@ -994,7 +1020,7 @@ fn collect_assigned_expr(expr: &Expr, set: &mut HashSet<String>) {
 /// label name is the target of a `goto` there.  A fold that discards
 /// statements must keep any label something outside them still branches to
 /// (C99 6.8.6.1 allows a `goto` to jump into a block).
-fn collect_labels_and_gotos(
+pub(crate) fn collect_labels_and_gotos(
     stmts: &[Stmt],
     labels: &mut HashSet<String>,
     gotos: &mut HashMap<String, usize>,
@@ -1838,6 +1864,20 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         }
         Expr::Sizeof(arg) => match arg.as_ref() {
             crate::ast::SizeofArg::Expr(e) => {
+                // The operand is not evaluated, but its names must be
+                // declared (C99 6.5.1p2).
+                let mut names = HashSet::new();
+                collect_expr_idents(e, &mut names);
+                if let Some(n) = names.iter().find(|n| {
+                    !(ctx.locals.contains_key(n.as_str())
+                        || ctx.local_types.contains_key(n.as_str())
+                        || ctx.globals.contains_key(n.as_str())
+                        || ctx.enum_constants.contains_key(n.as_str())
+                        || ctx.known_functions.contains(n.as_str())
+                        || is_function(n))
+                }) {
+                    return Err(undeclared(n));
+                }
                 if matches!(ty(e).as_ref().map(Type::unqualified), Some(Type::Bitfield(..))) {
                     return bad("sizeof of a bit-field (C99 6.5.3.4p1)");
                 }
@@ -3346,6 +3386,12 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.emit(IrOp::LoadImm(guard, 2 * CALL_SCRATCH_WORD_BYTES));
                 let total_with_guard = ctx.alloc_vreg();
                 ctx.emit(IrOp::Add(total_with_guard, total_vreg, guard));
+                // Only a `goto` can jump back before this declaration.
+                if !ctx.func_goto_counts.is_empty() {
+                    let before = ctx.alloc_vreg();
+                    ctx.emit(IrOp::StackSave(before));
+                    ctx.live_vlas.push(before);
+                }
                 let ptr_vreg = ctx.alloc_vreg();
                 ctx.emit(IrOp::StackAlloc(ptr_vreg, total_with_guard));
                 ctx.emit(IrOp::Add(ptr_vreg, ptr_vreg, guard));
@@ -3766,6 +3812,12 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Forward goto: record for checking when label is defined.
                 ctx.pending_gotos.push((name.clone(), ctx.vla_depth));
             }
+            // Back to before a VLA's declaration ends its lifetime.
+            if let Some(&n) = ctx.label_live_vlas.get(name.as_str()) {
+                if let Some(&before) = ctx.live_vlas.get(n) {
+                    ctx.emit(IrOp::StackRestore(before));
+                }
+            }
             let lbl = ctx.goto_label(name);
             ctx.emit(IrOp::Branch(lbl));
         }
@@ -3790,6 +3842,8 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             // past the label and the assignment that ran on the first pass was
             // dropped, so the second pass read the initial value.
             clear_all_const_locals(ctx);
+            ctx.labels_lowered += 1;
+            ctx.label_live_vlas.insert(name.clone(), ctx.live_vlas.len());
             let lbl = ctx.goto_label(name);
             ctx.emit(IrOp::Label(lbl));
             lower_stmt(ctx, inner)?;
@@ -4166,10 +4220,8 @@ fn resolve_struct_fields<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a [(St
         Type::Volatile(inner) | Type::Const(inner) => resolve_struct_fields(inner, ctx),
         Type::Typedef(name) => {
             // Look up typedef — resolve to its target type, then recurse.
-            for (td_name, td_ty) in &ctx.typedefs {
-                if td_name == name {
-                    return resolve_struct_fields(td_ty, ctx);
-                }
+            if let Some(td_ty) = ctx.resolve_typedef(name) {
+                return resolve_struct_fields(td_ty, ctx);
             }
             // Also try struct_defs directly (typedef name might match struct name).
             for (def_name, def_fields) in &ctx.struct_defs {
@@ -4184,9 +4236,12 @@ fn resolve_struct_fields<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a [(St
 }
 
 /// If the (possibly qualified) type is a pointer, return the pointee.
+/// What `*e` or `e->m` reaches through `e` of type `ty`: a pointer's
+/// pointee, or an array's element, the array decaying to a pointer to
+/// it (C99 6.3.2.1p3).
 fn strip_to_pointer(ty: &Type) -> Option<&Type> {
     match ty.unqualified() {
-        Type::Pointer(inner) => Some(inner),
+        Type::Pointer(inner) | Type::Array(inner, _) => Some(inner),
         _ => None,
     }
 }
@@ -5834,7 +5889,7 @@ fn scale_index_for_base(ctx: &mut LowerCtx, index: VReg, base: &Expr, elem_ty: &
 /// Determine the C type of an integer literal based on its suffix and value
 /// per C99 6.4.4.1.  For unsuffixed decimals the sequence is int -> long ->
 /// long long.  For suffixed literals the suffix determines the minimum type.
-fn int_literal_type(val: i64, suffix: IntSuffix) -> Type {
+pub(crate) fn int_literal_type(val: i64, suffix: IntSuffix) -> Type {
     match suffix {
         IntSuffix::None => {
             // Unsuffixed decimal: int -> long (== int on SHARC) -> long long
@@ -14363,10 +14418,8 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
 fn resolve_type(ty: &Type, ctx: &LowerCtx) -> Type {
     match ty {
         Type::Typedef(name) => {
-            for (td_name, td_ty) in &ctx.typedefs {
-                if td_name == name {
-                    return resolve_type(td_ty, ctx);
-                }
+            if let Some(td_ty) = ctx.resolve_typedef(name) {
+                return resolve_type(td_ty, ctx);
             }
             ty.clone()
         }
@@ -14530,10 +14583,8 @@ fn is_aggregate_type(ty: &Type, ctx: &LowerCtx) -> bool {
         Type::Struct { .. } | Type::Union { .. } | Type::Array(_, _) => true,
         Type::Volatile(inner) | Type::Const(inner) => is_aggregate_type(inner, ctx),
         Type::Typedef(name) => {
-            for (td_name, td_ty) in &ctx.typedefs {
-                if td_name == name {
-                    return is_aggregate_type(td_ty, ctx);
-                }
+            if let Some(td_ty) = ctx.resolve_typedef(name) {
+                return is_aggregate_type(td_ty, ctx);
             }
             // Typedef may alias a struct tag directly.
             for (def_name, def_fields) in &ctx.struct_defs {
@@ -14553,10 +14604,8 @@ fn is_struct_type(ty: &Type, ctx: &LowerCtx) -> bool {
         Type::Struct { .. } | Type::Union { .. } => true,
         Type::Volatile(inner) | Type::Const(inner) => is_struct_type(inner, ctx),
         Type::Typedef(name) => {
-            for (td_name, td_ty) in &ctx.typedefs {
-                if td_name == name {
-                    return is_struct_type(td_ty, ctx);
-                }
+            if let Some(td_ty) = ctx.resolve_typedef(name) {
+                return is_struct_type(td_ty, ctx);
             }
             false
         }
@@ -14595,10 +14644,8 @@ fn is_function_ptr_type(ty: &Type, ctx: &LowerCtx) -> bool {
         Type::Pointer(inner) => is_function_ptr_type(inner, ctx),
         Type::Volatile(inner) | Type::Const(inner) => is_function_ptr_type(inner, ctx),
         Type::Typedef(name) => {
-            for (td_name, td_ty) in &ctx.typedefs {
-                if td_name == name {
-                    return is_function_ptr_type(td_ty, ctx);
-                }
+            if let Some(td_ty) = ctx.resolve_typedef(name) {
+                return is_function_ptr_type(td_ty, ctx);
             }
             false
         }
@@ -15889,6 +15936,9 @@ fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty:
 fn coerce_vreg_for(ctx: &mut LowerCtx, val: VReg, src: &Expr, dst_ty: &Type) -> VReg {
     if ty_is_double(dst_ty, ctx) {
         return emit_to_double_for(ctx, val, src);
+    }
+    if ctx.is_double_vreg(val) {
+        return emit_from_double(ctx, val, dst_ty);
     }
     if dst_ty.is_float() && !ctx.is_float_vreg(val) {
         return emit_int_to_float_for(ctx, val, src);

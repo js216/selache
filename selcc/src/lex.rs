@@ -304,6 +304,11 @@ impl<'a> Lexer<'a> {
     /// to binary64 otherwise.
     fn finish_float(&mut self, hex: bool) -> Token {
         let text = std::str::from_utf8(&self.src[self.num_start..self.pos]).unwrap_or("0");
+        // GCC's imaginary suffix `i` / `j` comes before or after f/F/l/L.
+        let imag_first = matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J'));
+        if imag_first {
+            self.advance();
+        }
         let single = matches!(self.peek(), Some(b'f' | b'F'));
         if single || matches!(self.peek(), Some(b'l' | b'L')) {
             self.advance();
@@ -315,7 +320,9 @@ impl<'a> Lexer<'a> {
         } else {
             text.parse::<f64>().unwrap_or(0.0)
         };
-        // GCC imaginary suffix `i` / `j` (optionally after f/F/l/L).
+        if imag_first {
+            return Token::ImagFloatLit(val);
+        }
         if matches!(self.peek(), Some(b'i' | b'I' | b'j' | b'J')) {
             self.advance();
             return Token::ImagFloatLit(val);
@@ -1671,6 +1678,13 @@ mod tests {
             tokens,
             vec![Token::Float, Token::Imaginary, Token::Ident("z".into())]
         );
+    }
+
+    /// GCC's imaginary suffix comes before or after `f`.
+    #[test]
+    fn lex_imaginary_suffix_either_side_of_f() {
+        let tokens = tokenize("2.5if 2.5fi 1.0i").unwrap();
+        assert_eq!(tokens, vec![Token::ImagFloatLit(2.5), Token::ImagFloatLit(2.5), Token::ImagFloatLit(1.0)]);
     }
 
     #[test]

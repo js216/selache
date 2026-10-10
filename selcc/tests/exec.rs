@@ -379,6 +379,82 @@ fn pointer_walks() {
     }
 }
 
+/// A VLA declared after a label a `goto` returns to is sized each time
+/// round, and freed by the jump: at the same size it lands at the same
+/// address (C99 6.2.4p6).  The label sits in a dead `if (0)`, which kept
+/// the first pass's count known to the size.
+#[test]
+fn a_backward_goto_frees_and_resizes_a_vla() {
+    let src = "int main(void) {
+                 int n = 0, ok = 1; void *first = 0;
+                 if (0) { lab:; }
+                 int x[n % 7 + 1];
+                 for (int i = 0; i <= n % 7; i++) x[i] = i;
+                 if (n % 7 == 6) { if (!first) first = x; else ok &= (void *)x == first; }
+                 int s = 0; for (int i = 0; i <= n % 7; i++) s += x[i];
+                 ok &= s == (n % 7) * (n % 7 + 1) / 2;
+                 n++; if (n < 50) goto lab;
+                 return ok && first != 0; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
+/// `__attribute__((mode))` on a typedef or a member gives the type of
+/// that width, an integer keeping its signedness.
+#[test]
+fn mode_attributes_set_the_width() {
+    let src = "typedef unsigned int u8 __attribute__((mode(QI)));
+               typedef int s16 __attribute__((__mode__(__HI__)));
+               typedef int di __attribute__((mode(DI))), si __attribute__((mode(SI)));
+               typedef enum { A, B, C } E;
+               struct S { E __attribute__((mode(byte))) a, b; u8 c; };
+               volatile int v = 300;
+               int main(void) {
+                 u8 x = v; s16 y = 70000; di z = 1; struct S s = { B, C, 7 };
+                 z <<= 40;
+                 return (sizeof(u8) == 1 && x == 44 && (u8)(x << 3) == 96)
+                   + 2 * (sizeof(s16) == 2 && y == 4464 && sizeof(si) == 4)
+                   + 4 * (sizeof(di) == 8 && (z >> 40) == 1)
+                   + 8 * (sizeof(struct S) == 3 && s.b == C && s.c == 7); }";
+    let run = run(src);
+    assert_eq!(run.r0, 15, "{}", run.asm);
+}
+
+/// A typedef in a block names its type there and hides an outer one of
+/// the same name until the block ends; several declarators, a function
+/// type and an attribute are all taken.
+#[test]
+fn block_scope_typedefs() {
+    let src = "typedef int T;
+               static int twice(int x) { return 2 * x; }
+               volatile int k = 1;
+               int main(void) {
+                 int r = 0;
+                 {
+                   typedef struct { double d; int a[3]; } T, *TP;
+                   typedef int F(int), U __attribute__((unused));
+                   T s[2]; TP p = &s[k]; F *f = twice;
+                   p->d = 2.5; p->a[2] = 7;
+                   r += (sizeof(T) == 20) + 2 * (s[1].a[2] == 7 && s[1].d == 2.5) + 4 * (f(3) == 6);
+                 }
+                 T t = 3;
+                 return r + 8 * (sizeof t == 4 && t == 3); }";
+    let run = run(src);
+    assert_eq!(run.r0, 15, "{}", run.asm);
+}
+
+/// An array before `->` or `*` is a pointer to its first element.
+#[test]
+fn arrow_and_star_on_an_array() {
+    let src = "typedef struct B { int *a; int b; } B;
+               B d[2]; int x = 7;
+               int main(void) { d->b = 3; d->a = &x; (*d).b += 1; d[1].b = 9;
+                 struct { int v; } e[1]; e->v = 5;
+                 return d[0].b == 4 && *d->a == 7 && (d + 1)->b == 9 && e[0].v == 5; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
 /// A block-scope static of a struct defined in that block is laid out
 /// as the block defines it: doubles take two words, and every function
 /// pointer of a row is kept.

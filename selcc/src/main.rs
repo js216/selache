@@ -93,7 +93,7 @@ fn run(args: &[String]) -> error::Result<()> {
 
 fn drive_preprocess(opts: &cli::Options) -> error::Result<()> {
     for input in &opts.inputs {
-        let src = std::fs::read_to_string(input)?;
+        let src = selcc::read_source(input)?;
         let text = selcc::preprocess_only(&src, input, opts)?;
         match opts.output.as_deref() {
             Some("-") | None if opts.inputs.len() == 1 => print!("{text}"),
@@ -112,10 +112,14 @@ fn drive_compile(opts: &cli::Options) -> error::Result<()> {
     for input in &opts.inputs {
         match classify(input) {
             Some(InputKind::C) => {
-                let src = std::fs::read_to_string(input)?;
+                let src = selcc::read_source(input)?;
                 let asm = selcc::compile_to_asm(&src, input, opts)?;
-                let out = pick_output(opts, input, "s", opts.inputs.len() == 1);
-                std::fs::write(&out, asm)?;
+                if opts.output.as_deref() == Some("-") && opts.inputs.len() == 1 {
+                    print!("{asm}");
+                } else {
+                    let out = pick_output(opts, input, "s", opts.inputs.len() == 1);
+                    std::fs::write(&out, asm)?;
+                }
             }
             Some(InputKind::Asm) => {
                 // -S on an asm input is a no-op copy when an output is given;
@@ -140,7 +144,7 @@ fn drive_assemble(opts: &cli::Options) -> error::Result<()> {
             .ok_or_else(|| Error::NotImplemented(format!("unknown input type: {input}")))?;
         match kind {
             InputKind::C => {
-                let src = std::fs::read_to_string(input)?;
+                let src = selcc::read_source(input)?;
                 let (asm, deps) = selcc::compile_to_asm_deps(&src, input, opts)?;
                 let bytes = assemble_text(&asm, opts)?;
                 let out = pick_output(opts, input, "doj", opts.inputs.len() == 1);
@@ -180,7 +184,7 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
             .ok_or_else(|| Error::NotImplemented(format!("unknown input type: {input}")))?;
         match kind {
             InputKind::C => {
-                let src = std::fs::read_to_string(input)?;
+                let src = selcc::read_source(input)?;
                 let asm = selcc::compile_to_asm(&src, input, opts)?;
                 let bytes = assemble_text(&asm, opts)?;
                 let p = tmp_dir.join(format!("selcc-{idx}.doj"));

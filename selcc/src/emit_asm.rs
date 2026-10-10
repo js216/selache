@@ -3998,6 +3998,7 @@ fn static_expr_type(
     tctx: &dyn crate::types::TypeCtx,
     globals: &HashMap<String, crate::types::Type>,
 ) -> Option<crate::types::Type> {
+    use crate::types::Type;
     match expr {
         Expr::Cast(ty, _) => Some(ty.clone()),
         // `sizeof(*p)` and `sizeof(p->f)`: the pointer is a global, so
@@ -4036,7 +4037,61 @@ fn static_expr_type(
                 Some(len),
             ))
         }
+        // The operators' result types (C99 6.5), for a `sizeof` that
+        // is not of a plain object.
+        Expr::IntLit(v, suffix) => Some(crate::lower::int_literal_type(*v, *suffix)),
+        Expr::CharLit(_) => Some(Type::Int),
+        Expr::FloatLit(_) => Some(Type::Float),
+        Expr::DoubleLit(_) => Some(Type::Double),
+        Expr::Unary { op: UnaryOp::LogNot, .. } => Some(Type::Int),
+        Expr::Unary { operand, .. } => {
+            let t = strip_type(&static_expr_type(operand, tctx, globals)?, tctx).clone();
+            arithmetic(&t).then(|| t.integer_promoted())
+        }
+        Expr::AddrOf(inner) => Some(Type::Pointer(Box::new(static_expr_type(inner, tctx, globals)?))),
+        Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => {
+            Some(strip_type(&static_expr_type(target, tctx, globals)?, tctx).clone())
+        }
+        Expr::PreInc(inner) | Expr::PreDec(inner) | Expr::PostInc(inner) | Expr::PostDec(inner) => {
+            Some(strip_type(&static_expr_type(inner, tctx, globals)?, tctx).clone())
+        }
+        Expr::Comma(_, rhs) => Some(decayed(strip_type(&static_expr_type(rhs, tctx, globals)?, tctx))),
+        Expr::Binary { op, lhs, rhs } => {
+            use BinaryOp::*;
+            let l = decayed(strip_type(&static_expr_type(lhs, tctx, globals)?, tctx));
+            let r = decayed(strip_type(&static_expr_type(rhs, tctx, globals)?, tctx));
+            match op {
+                Eq | Ne | Lt | Gt | Le | Ge | LogAnd | LogOr => Some(Type::Int),
+                Shl | Shr => arithmetic(&l).then(|| l.integer_promoted()),
+                Sub if l.is_pointer() && r.is_pointer() => Some(Type::Int),
+                Add | Sub if l.is_pointer() => Some(l),
+                Add if r.is_pointer() => Some(r),
+                _ => (arithmetic(&l) && arithmetic(&r)).then(|| Type::usual_arithmetic_conversion(&l, &r)),
+            }
+        }
+        Expr::Ternary { then_expr, else_expr, .. } => {
+            let a = decayed(strip_type(&static_expr_type(then_expr, tctx, globals)?, tctx));
+            let b = decayed(strip_type(&static_expr_type(else_expr, tctx, globals)?, tctx));
+            if arithmetic(&a) && arithmetic(&b) {
+                Some(Type::usual_arithmetic_conversion(&a, &b))
+            } else {
+                Some(a)
+            }
+        }
         _ => resolve_static_lvalue(expr, tctx, globals).map(|(_, _, ty)| ty),
+    }
+}
+
+/// An integer or floating type, of which C99 6.3.1.8 converts operands.
+fn arithmetic(t: &crate::types::Type) -> bool {
+    t.is_integer() || t.is_float()
+}
+
+/// An array's value is a pointer to its first element (C99 6.3.2.1p3).
+fn decayed(t: &crate::types::Type) -> crate::types::Type {
+    match t.unqualified() {
+        crate::types::Type::Array(elem, _) => crate::types::Type::Pointer(elem.clone()),
+        other => other.clone(),
     }
 }
 
@@ -4934,13 +4989,18 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
             }
         }
         Expr::Cast(_, inner) => eval_const_expr(inner, tctx),
-        Expr::Sizeof(arg) => {
-            let size = match arg.as_ref() {
-                crate::ast::SizeofArg::Type(ty) => crate::types::size_bytes_ctx(ty, tctx),
-                crate::ast::SizeofArg::Expr(_) => 4,
-            };
-            Ok(size as i32)
-        }
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            crate::ast::SizeofArg::Type(ty) => Ok(crate::types::size_bytes_ctx(ty, tctx) as i32),
+            // `subst_init_consts` folds every operand whose type it knows;
+            // what is left is undeclared or not typed here, and a guessed
+            // size would be a wrong constant.
+            crate::ast::SizeofArg::Expr(inner) => Err(Error::Compile {
+                msg: match inner {
+                    Expr::Ident(name) => format!("'{name}' undeclared"),
+                    _ => format!("sizeof: the type of {inner:?} is not known in an initializer"),
+                },
+            }),
+        },
         Expr::Ternary {
             cond,
             then_expr,

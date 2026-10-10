@@ -911,7 +911,7 @@ impl Preprocessor {
                     line,
                     msg: format!("cannot read {}: {e}", path.display()),
                 })?;
-                let content = String::from_utf8_lossy(&raw).into_owned();
+                let content = crate::source_text(&raw);
                 let path_str = path.to_string_lossy().into_owned();
 
                 if !self.deps.iter().any(|d| *d == path_str) {
@@ -1149,13 +1149,10 @@ impl Preprocessor {
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'"' {
                     if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        result.push(bytes[i] as char);
-                        i += 1;
-                        result.push(bytes[i] as char);
-                        i += 1;
+                        push_char_at(&mut result, bytes, &mut i);
+                        push_char_at(&mut result, bytes, &mut i);
                     } else {
-                        result.push(bytes[i] as char);
-                        i += 1;
+                        push_char_at(&mut result, bytes, &mut i);
                     }
                 }
                 if i < bytes.len() {
@@ -1171,13 +1168,10 @@ impl Preprocessor {
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'\'' {
                     if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        result.push(bytes[i] as char);
-                        i += 1;
-                        result.push(bytes[i] as char);
-                        i += 1;
+                        push_char_at(&mut result, bytes, &mut i);
+                        push_char_at(&mut result, bytes, &mut i);
                     } else {
-                        result.push(bytes[i] as char);
-                        i += 1;
+                        push_char_at(&mut result, bytes, &mut i);
                     }
                 }
                 if i < bytes.len() {
@@ -1394,8 +1388,7 @@ impl Preprocessor {
                 continue;
             }
 
-            result.push(bytes[i] as char);
-            i += 1;
+            push_char_at(&mut result, bytes, &mut i);
         }
 
         Ok(result)
@@ -1499,8 +1492,7 @@ impl Preprocessor {
                 continue;
             }
 
-            result.push(bytes[i] as char);
-            i += 1;
+            push_char_at(&mut result, bytes, &mut i);
         }
 
         result
@@ -1541,8 +1533,7 @@ fn replace_trigraphs(source: &str) -> String {
                 continue;
             }
         }
-        result.push(bytes[i] as char);
-        i += 1;
+        push_char_at(&mut result, bytes, &mut i);
     }
     result
 }
@@ -1563,8 +1554,7 @@ fn join_line_continuations(source: &str) -> String {
         {
             i += 3;
         } else {
-            result.push(bytes[i] as char);
-            i += 1;
+            push_char_at(&mut result, bytes, &mut i);
         }
     }
     result
@@ -1591,13 +1581,10 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
             i += 1;
             while i < bytes.len() && bytes[i] != b'"' {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    result.push(bytes[i] as char);
-                    i += 1;
-                    result.push(bytes[i] as char);
-                    i += 1;
+                    push_char_at(&mut result, bytes, &mut i);
+                    push_char_at(&mut result, bytes, &mut i);
                 } else {
-                    result.push(bytes[i] as char);
-                    i += 1;
+                    push_char_at(&mut result, bytes, &mut i);
                 }
             }
             if i < bytes.len() {
@@ -1609,13 +1596,10 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
             i += 1;
             while i < bytes.len() && bytes[i] != b'\'' {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    result.push(bytes[i] as char);
-                    i += 1;
-                    result.push(bytes[i] as char);
-                    i += 1;
+                    push_char_at(&mut result, bytes, &mut i);
+                    push_char_at(&mut result, bytes, &mut i);
                 } else {
-                    result.push(bytes[i] as char);
-                    i += 1;
+                    push_char_at(&mut result, bytes, &mut i);
                 }
             }
             if i < bytes.len() {
@@ -1642,8 +1626,7 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
             }
             result.push(' ');
         } else {
-            result.push(bytes[i] as char);
-            i += 1;
+            push_char_at(&mut result, bytes, &mut i);
         }
     }
 
@@ -1677,8 +1660,7 @@ fn without_attributes(line: &str) -> String {
 
     while i < b.len() {
         if !(b[i].is_ascii_alphabetic() || b[i] == b'_') || (i > 0 && ident(b[i - 1])) {
-            out.push(b[i] as char);
-            i += 1;
+            push_char_at(&mut out, b, &mut i);
             continue;
         }
         let start = i;
@@ -1943,13 +1925,10 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'"' {
                     if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        current.push(bytes[i] as char);
-                        i += 1;
-                        current.push(bytes[i] as char);
-                        i += 1;
+                        push_char_at(&mut current, bytes, &mut i);
+                        push_char_at(&mut current, bytes, &mut i);
                     } else {
-                        current.push(bytes[i] as char);
-                        i += 1;
+                        push_char_at(&mut current, bytes, &mut i);
                     }
                 }
                 if i < bytes.len() {
@@ -1958,8 +1937,7 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
                 }
             }
             _ => {
-                current.push(bytes[i] as char);
-                i += 1;
+                push_char_at(&mut current, bytes, &mut i);
             }
         }
     }
@@ -2285,33 +2263,38 @@ fn substitute_params(
             // not, the pre-expanded argument text must be used so
             // that later rescans see macro expansion of nested names.
             let adjacent_to_paste = is_adjacent_to_paste(bytes, start, i);
+            // An empty argument beside ## is a placemarker (C99
+            // 6.10.3.3p2): an operand the paste below joins as nothing.
+            let paste_operand = |result: &mut String, text: &str| {
+                if text.trim().is_empty() {
+                    result.push(PLACEMARKER);
+                } else {
+                    result.push_str(text);
+                }
+            };
             if has_va_args && ident == "__VA_ARGS__" {
                 if adjacent_to_paste {
-                    result.push_str(&va_args_text);
+                    paste_operand(&mut result, &va_args_text);
                 } else {
                     result.push_str(&va_args_expanded);
                 }
             } else if let Some(pos) = params.iter().position(|p| p == ident) {
-                let src = if adjacent_to_paste {
-                    args
-                } else {
-                    expanded_args
-                };
-                if pos < src.len() {
-                    result.push_str(&src[pos]);
+                if adjacent_to_paste {
+                    paste_operand(&mut result, args.get(pos).map_or("", |a| a.as_str()));
+                } else if pos < expanded_args.len() {
+                    result.push_str(&expanded_args[pos]);
                 }
             } else {
                 result.push_str(ident);
             }
         } else {
-            result.push(bytes[i] as char);
-            i += 1;
+            push_char_at(&mut result, bytes, &mut i);
         }
     }
 
     // Pass 2: handle ## token paste (and digraph %:%:).
     if !result.contains("##") && !result.contains("%:%:") {
-        return result;
+        return result.replace(PLACEMARKER, "");
     }
     let subst = result;
     let mut result = String::new();
@@ -2332,13 +2315,22 @@ fn substitute_params(
             0
         };
         if paste_len > 0 {
-            // Trim trailing whitespace from result (left operand).
+            // Trim trailing whitespace from result (left operand); an
+            // empty one leaves the right operand alone.
             while result.ends_with(' ') || result.ends_with('\t') {
                 result.pop();
             }
-            // Skip the ## (or %:%:) and any following whitespace.
+            if result.ends_with(PLACEMARKER) {
+                result.pop();
+            }
+            // Skip the ## (or %:%:) and any following whitespace; an
+            // empty right operand ends there, the space after it kept.
             i += paste_len;
             while i < sb.len() && (sb[i] == b' ' || sb[i] == b'\t') {
+                i += 1;
+            }
+            let empty_right = sb.get(i) == Some(&(PLACEMARKER as u8));
+            if empty_right {
                 i += 1;
             }
             // GNU extension: if left side ends with comma and right side is
@@ -2350,7 +2342,7 @@ fn substitute_params(
                     j += 1;
                 }
                 let right_token = &subst[rest_start..j];
-                if right_token.is_empty() {
+                if empty_right || right_token.is_empty() {
                     result.pop();
                     while result.ends_with(' ') || result.ends_with('\t') {
                         result.pop();
@@ -2358,12 +2350,11 @@ fn substitute_params(
                 }
             }
         } else {
-            result.push(sb[i] as char);
-            i += 1;
+            push_char_at(&mut result, sb, &mut i);
         }
     }
 
-    result
+    result.replace(PLACEMARKER, "")
 }
 
 /// Replace remaining identifiers with 0 (C preprocessor spec for #if expressions).
@@ -2379,13 +2370,10 @@ fn replace_remaining_idents(expr: &str) -> String {
             i += 1;
             while i < bytes.len() && bytes[i] != b'\'' {
                 if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    result.push(bytes[i] as char);
-                    i += 1;
-                    result.push(bytes[i] as char);
-                    i += 1;
+                    push_char_at(&mut result, bytes, &mut i);
+                    push_char_at(&mut result, bytes, &mut i);
                 } else {
-                    result.push(bytes[i] as char);
-                    i += 1;
+                    push_char_at(&mut result, bytes, &mut i);
                 }
             }
             if i < bytes.len() {
@@ -2404,8 +2392,7 @@ fn replace_remaining_idents(expr: &str) -> String {
             result.push('0');
             let _ = &expr[start..i]; // consume
         } else {
-            result.push(bytes[i] as char);
-            i += 1;
+            push_char_at(&mut result, bytes, &mut i);
         }
     }
 
@@ -3038,6 +3025,27 @@ fn is_leap(year: u64) -> bool {
 }
 
 /// `# LINE "FILE"` and its newline: the next line is `line` of `file`.
+/// An empty macro argument beside `##`, until the paste is done: U+0001,
+/// which is outside C's source character set (C99 5.2.1).
+const PLACEMARKER: char = '\u{1}';
+
+/// Copy the whole character at `bytes[*i]` -- a UTF-8 sequence, not one
+/// byte of it, which `byte as char` would re-encode as a character of
+/// its own -- and step past it.
+fn push_char_at(out: &mut String, bytes: &[u8], i: &mut usize) {
+    let len = match bytes[*i] {
+        0xF0.. => 4,
+        0xE0.. => 3,
+        0xC0.. => 2,
+        _ => 1,
+    }
+    .min(bytes.len() - *i);
+    // The text is a `str` and every step over it is a whole character,
+    // so `*i` always starts one.
+    out.push_str(std::str::from_utf8(&bytes[*i..*i + len]).expect("a character boundary"));
+    *i += len;
+}
+
 fn line_marker(line: u32, file: &str) -> String {
     format!("# {line} \"{file}\"\n")
 }
@@ -3614,6 +3622,26 @@ mod tests {
         let src = "#line 42\nint x = __LINE__;\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int x = 42;"), "got: {result}");
+    }
+
+    /// An empty argument beside `##` pastes as nothing, keeping the space
+    /// that separates what follows (C99 6.10.3.3p2).
+    #[test]
+    fn an_empty_paste_operand_is_a_placemarker() {
+        let mut pp = Preprocessor::new();
+        let src = "#define P(E) struct D##E T##E[]\nP();\n#define W(a,b) a##b##c\nW(,);\n#define V(f, ...) f(1, ## __VA_ARGS__)\nV(g);\n";
+        let result = pp.process(src, "test.c").unwrap();
+        assert!(result.contains("struct D T[];") && result.contains("c;") && result.contains("g(1);"), "got: {result}");
+    }
+
+    /// A character beyond ASCII passes through as itself, in a macro and
+    /// out of one.
+    #[test]
+    fn non_ascii_text_passes_unchanged() {
+        let mut pp = Preprocessor::new();
+        let src = "#define C(a,b) a##b \"\u{e9}\"\nconst char *s = C(x,y);\nconst char *t = \"\u{e9}\";\n";
+        let result = pp.process(src, "test.c").unwrap();
+        assert!(result.contains("xy \"\u{e9}\";") && result.contains("t = \"\u{e9}\";"), "got: {result:?}");
     }
 
     /// A directive's name ends where its identifier does: `#if(1)` is
