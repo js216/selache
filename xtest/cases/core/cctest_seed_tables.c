@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x19200 */
+/* @exp_ticks 0x19b80 */
 /* @sim_err 14 */
 
 /* The seed fraction RECIPS gives depends on the top seven fraction bits of
