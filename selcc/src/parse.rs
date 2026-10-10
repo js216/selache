@@ -28,6 +28,32 @@ struct ParamList {
     kr_entry: Vec<Stmt>,
 }
 
+/// Whether the type specifiers of one declaration, in any order, are one
+/// of the lists C99 6.7.2p2 allows.
+fn check_type_specifiers(seen: &[&str]) -> Result<(), String> {
+    const ALLOWED: &[&str] = &[
+        "void", "char", "signed char", "unsigned char", "short", "signed short", "short int",
+        "signed short int", "unsigned short", "unsigned short int", "int", "signed", "signed int",
+        "unsigned", "unsigned int", "long", "signed long", "long int", "signed long int",
+        "unsigned long", "unsigned long int", "long long", "signed long long", "long long int",
+        "signed long long int", "unsigned long long", "unsigned long long int", "float", "double",
+        "long double", "float _Complex", "double _Complex", "long double _Complex",
+        "float _Imaginary", "double _Imaginary", "long double _Imaginary",
+    ];
+    let mut got: Vec<&str> = seen.to_vec();
+    got.sort_unstable();
+    let ok = ALLOWED.iter().any(|a| {
+        let mut want: Vec<&str> = a.split(' ').collect();
+        want.sort_unstable();
+        want == got
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("`{}` is not a type (C99 6.7.2p2)", seen.join(" ")))
+    }
+}
+
 fn is_type_start(t: &Token) -> bool {
     if matches!(
         t,
@@ -112,6 +138,13 @@ struct Parser<'a> {
     /// [`Stmt::EnumDecl`] rather than leaking into the flat
     /// translation-unit [`Parser::enum_constants`] list.
     block_depth: u32,
+    /// Loops and switches around the statement at hand: where `break`
+    /// and `continue` may appear (C99 6.8.6.2p1, 6.8.6.3p1).
+    loop_depth: u32,
+    switch_depth: u32,
+    /// The storage class the last `parse_type` met among the qualifiers
+    /// before its specifiers (`const static int`), for its caller.
+    type_storage: Option<Token>,
     /// Constants collected by the most recent `enum { ... }` parsed
     /// while `block_depth > 0`. The enclosing block-scoped statement
     /// drains this into a [`Stmt::EnumDecl`] so that lowering can
@@ -199,6 +232,9 @@ impl<'a> Parser<'a> {
             typedef_types: std::collections::HashMap::new(),
             enum_constants: Vec::new(),
             block_depth: 0,
+            loop_depth: 0,
+            switch_depth: 0,
+            type_storage: None,
             pending_block_enum_consts: Vec::new(),
             pending_block_extern_decls: Vec::new(),
             pending_block_extern_variadic: std::collections::HashSet::new(),
@@ -347,7 +383,16 @@ impl<'a> Parser<'a> {
 
     // ---- Type parsing ----
 
+    /// A declaration's specifiers and qualifiers as a type; a storage class
+    /// among the leading qualifiers is left in `type_storage`.
     fn parse_type(&mut self) -> Result<Type, Error> {
+        let mut storage = None;
+        let ty = self.parse_type_with_storage(&mut storage);
+        self.type_storage = storage;
+        ty
+    }
+
+    fn parse_type_with_storage(&mut self, storage: &mut Option<Token>) -> Result<Type, Error> {
         // Consume optional const/volatile/__pm/__dm qualifiers (can appear multiple times).
         let mut has_const = false;
         let mut has_volatile = false;
@@ -358,8 +403,13 @@ impl<'a> Parser<'a> {
             } else if self.current == Token::Volatile {
                 has_volatile = true;
                 self.advance()?;
-            } else if matches!(self.current, Token::Register | Token::Auto | Token::Static)
-                || matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed" | "__section" | "__inline" | "__inline__" | "inline" | "__extension__" | "__restrict" | "restrict" | "__restrict__"))
+            } else if matches!(self.current, Token::Register | Token::Auto | Token::Static) {
+                if storage.is_some() {
+                    return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+                }
+                *storage = Some(self.current.clone());
+                self.advance()?;
+            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed" | "__section" | "__inline" | "__inline__" | "inline" | "__extension__" | "__restrict" | "restrict" | "__restrict__"))
             {
                 self.advance()?;
             } else if Self::is_attr_ident_token(&self.current) {
@@ -381,58 +431,70 @@ impl<'a> Parser<'a> {
         let mut has_complex = false;
         let mut has_imaginary = false;
         let mut consumed_specifier = false;
+        let mut seen: Vec<&'static str> = Vec::new();
 
         loop {
             match &self.current {
                 Token::Unsigned => {
+                    seen.push("unsigned");
                     has_unsigned = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Signed => {
+                    seen.push("signed");
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Long => {
+                    seen.push("long");
                     long_count += 1;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Short => {
+                    seen.push("short");
                     has_short = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Int => {
+                    seen.push("int");
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Char => {
+                    seen.push("char");
                     has_char = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Float => {
+                    seen.push("float");
                     has_float = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Double => {
+                    seen.push("double");
                     has_double = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Void => {
+                    seen.push("void");
                     has_void = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Complex => {
+                    seen.push("_Complex");
                     has_complex = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
                 Token::Imaginary => {
+                    seen.push("_Imaginary");
                     has_imaginary = true;
                     consumed_specifier = true;
                     self.advance()?;
@@ -447,6 +509,9 @@ impl<'a> Parser<'a> {
                 }
                 _ => break,
             }
+        }
+        if consumed_specifier {
+            check_type_specifiers(&seen).map_err(|m| self.err(m))?;
         }
 
         // If we consumed simple specifiers, resolve the type.
@@ -1053,12 +1118,27 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                 }
                 let ty = self.parse_type()?;
+                let mut classes = usize::from(is_static) + usize::from(is_extern);
+                match self.type_storage.take() {
+                    Some(Token::Static) => {
+                        is_static = true;
+                        classes += 1;
+                    }
+                    Some(_) => {
+                        return Err(self.err("register or auto at file scope (C99 6.9p2)".to_string()));
+                    }
+                    None => {}
+                }
                 // Specifiers come in any order (C99 6.7p1): `struct a {...}
                 // static g;` is static.
                 while matches!(self.current, Token::Static | Token::Extern) {
                     is_static |= self.current == Token::Static;
                     is_extern |= self.current == Token::Extern;
+                    classes += 1;
                     self.advance()?;
+                }
+                if classes > 1 {
+                    return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                 }
                 record_tag(&ty, &mut struct_defs, &mut struct_packs);
                 let is_weak = self.pending_weak_attr;
@@ -2514,11 +2594,17 @@ impl<'a> Parser<'a> {
                 Ok(Stmt::DefaultLabel)
             }
             Token::Break => {
+                if self.loop_depth == 0 && self.switch_depth == 0 {
+                    return Err(self.err("break outside a loop or switch (C99 6.8.6.3)".to_string()));
+                }
                 self.advance()?;
                 self.expect(&Token::Semicolon)?;
                 Ok(Stmt::Break)
             }
             Token::Continue => {
+                if self.loop_depth == 0 {
+                    return Err(self.err("continue outside a loop (C99 6.8.6.2)".to_string()));
+                }
                 self.advance()?;
                 self.expect(&Token::Semicolon)?;
                 Ok(Stmt::Continue)
@@ -2645,7 +2731,10 @@ impl<'a> Parser<'a> {
             }
             Token::Register | Token::Auto => {
                 self.advance()?;
-                self.parse_var_decl_static(false)
+                if matches!(self.current, Token::Static | Token::Register | Token::Auto | Token::Extern) {
+                    return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+                }
+                self.parse_var_decl_classed(false, true)
             }
             t if is_type_start(t) => self.parse_var_decl_static(false),
             Token::Ident(name) if self.typedef_names.contains(name) => {
@@ -2664,6 +2753,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_var_decl_static(&mut self, is_static: bool) -> Result<Stmt, Error> {
+        self.parse_var_decl_classed(is_static, is_static)
+    }
+
+    /// A block-scope declaration; `classed` if a storage class came before
+    /// it, `is_static` if that one was static.
+    fn parse_var_decl_classed(&mut self, is_static: bool, classed: bool) -> Result<Stmt, Error> {
         // Consume optional const/volatile qualifiers.
         let is_const = self.current == Token::Const;
         if is_const {
@@ -2674,6 +2769,13 @@ impl<'a> Parser<'a> {
             self.advance()?;
         }
         let decl_base_ty = self.parse_type()?;
+        let mut is_static = is_static;
+        if let Some(class) = self.type_storage.take() {
+            if classed {
+                return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+            }
+            is_static = class == Token::Static;
+        }
         // C99 6.2.1: an `enum { ... }` nested inside a struct member's
         // type-specifier still injects its enumerators into the
         // enclosing scope. `parse_type` accumulates those constants in
@@ -2923,19 +3025,11 @@ impl<'a> Parser<'a> {
         let cond = self.parse_expr()?;
         self.expect(&Token::RParen)?;
 
-        let then_body = if self.current == Token::LBrace {
-            self.parse_block_stmts()?
-        } else {
-            vec![self.parse_stmt()?]
-        };
+        let then_body = self.parse_body()?;
 
         let else_body = if self.current == Token::Else {
             self.advance()?;
-            if self.current == Token::LBrace {
-                Some(self.parse_block_stmts()?)
-            } else {
-                Some(vec![self.parse_stmt()?])
-            }
+            Some(self.parse_body()?)
         } else {
             None
         };
@@ -2953,11 +3047,10 @@ impl<'a> Parser<'a> {
         let cond = self.parse_expr()?;
         self.expect(&Token::RParen)?;
 
-        let body = if self.current == Token::LBrace {
-            self.parse_block_stmts()?
-        } else {
-            vec![self.parse_stmt()?]
-        };
+        self.loop_depth += 1;
+        let body = self.parse_body();
+        self.loop_depth -= 1;
+        let body = body?;
 
         Ok(Stmt::While { cond, body })
     }
@@ -2999,11 +3092,10 @@ impl<'a> Parser<'a> {
         };
         self.expect(&Token::RParen)?;
 
-        let body = if self.current == Token::LBrace {
-            self.parse_block_stmts()?
-        } else {
-            vec![self.parse_stmt()?]
-        };
+        self.loop_depth += 1;
+        let body = self.parse_body();
+        self.loop_depth -= 1;
+        let body = body?;
 
         Ok(Stmt::For {
             init,
@@ -3038,6 +3130,15 @@ impl<'a> Parser<'a> {
         // Parse the switch body as a flat list of statements.  Case and
         // default labels are represented as CaseLabel / DefaultLabel
         // statements and may appear at any nesting depth (Duff's device).
+        self.switch_depth += 1;
+        let body = self.parse_switch_body();
+        self.switch_depth -= 1;
+        Ok(Stmt::Switch { expr, body: body? })
+    }
+
+    /// A switch's body as a flat list of statements, its case and default
+    /// labels among them.
+    fn parse_switch_body(&mut self) -> Result<Vec<Stmt>, Error> {
         let mut body = Vec::new();
         if self.current != Token::LBrace {
             // Any statement may be the body (C99 6.8.4): `switch (c) case
@@ -3046,25 +3147,37 @@ impl<'a> Parser<'a> {
                 body.push(self.parse_stmt()?);
             }
             body.push(self.parse_stmt()?);
-            return Ok(Stmt::Switch { expr, body });
+            return Ok(body);
         }
         self.expect(&Token::LBrace)?;
         while self.current != Token::RBrace {
             body.push(self.parse_stmt()?);
         }
         self.expect(&Token::RBrace)?;
+        Ok(body)
+    }
 
-        Ok(Stmt::Switch { expr, body })
+    /// The statement an `if`, `else` or loop governs: a block, or one
+    /// statement, which a declaration is not (C99 6.8).
+    fn parse_body(&mut self) -> Result<Vec<Stmt>, Error> {
+        if self.current == Token::LBrace {
+            return self.parse_block_stmts();
+        }
+        let declares = (self.is_type_token() && !self.is_label_stmt())
+            || matches!(self.current, Token::Static | Token::Extern | Token::Register | Token::Auto | Token::Typedef);
+        if declares {
+            return Err(self.err("a declaration is not a statement (C99 6.8)".to_string()));
+        }
+        Ok(vec![self.parse_stmt()?])
     }
 
     fn parse_do_while(&mut self) -> Result<Stmt, Error> {
         self.expect(&Token::Do)?;
 
-        let body = if self.current == Token::LBrace {
-            self.parse_block_stmts()?
-        } else {
-            vec![self.parse_stmt()?]
-        };
+        self.loop_depth += 1;
+        let body = self.parse_body();
+        self.loop_depth -= 1;
+        let body = body?;
 
         self.expect(&Token::While)?;
         self.expect(&Token::LParen)?;
@@ -5127,6 +5240,36 @@ mod tests {
         let a = parse("typedef int (F)(int);\nF *p;\n").unwrap();
         let b = parse("typedef int F(int);\nF *p;\n").unwrap();
         assert_eq!(format!("{:?}", a.typedefs), format!("{:?}", b.typedefs));
+    }
+
+    /// break and continue need a loop (break a switch too), and the body
+    /// of an if, else or loop is a statement, not a declaration.
+    #[test]
+    fn jumps_and_bodies_are_where_c99_allows() {
+        assert!(parse("void f(void) { if (0) break; }").is_err());
+        assert!(parse("void f(int x) { switch (x) { case 1: continue; } }").is_err());
+        assert!(parse("void f(int x) { if (x) int r = 1; }").is_err());
+        assert!(parse("void f(int x) { while (x) static int s; }").is_err());
+        assert!(parse("void f(int x) { for (;;) { if (x) break; else continue; } switch (x) { case 1: break; } }").is_ok());
+        assert!(parse("void f(int x) { do x--; while (x); L: if (x) goto L; }").is_ok());
+    }
+
+    /// C99 6.7.2p2's specifier lists, in any order, and nothing else; one
+    /// storage class a declaration, wherever among the qualifiers it is.
+    #[test]
+    fn specifiers_and_storage_classes_are_checked() {
+        assert!(parse("int char x;").is_err());
+        assert!(parse("long short x;").is_err());
+        assert!(parse("unsigned float x;").is_err());
+        assert!(parse("long unsigned int long a; short signed b; long double c; char unsigned d;").is_ok());
+        assert!(parse("static extern int x;").is_err());
+        assert!(parse("register int r;").is_err());
+        assert!(parse("void f(void) { register const static int x = 1; }").is_err());
+        let unit = parse("const static int x = 1;").unwrap();
+        assert!(unit.globals.iter().any(|g| g.name == "x" && g.is_static), "{:?}", unit.globals);
+        let unit = parse("int f(void) { const static int s = 2; return s; }").unwrap();
+        let Stmt::VarDecl { is_static, .. } = &unit.functions[0].body[0] else { panic!() };
+        assert!(*is_static);
     }
 
     /// A function declared in a block has external linkage and its
