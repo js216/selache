@@ -20283,7 +20283,7 @@ mod tests {
     }
 
     #[test]
-    fn inlines__int8_mul_with_parameter_sign_extension() {
+    fn inlines_int8_mul_with_parameter_sign_extension() {
         let src = "static signed char safe_mul_func_int8_t_s_s(signed char a, signed char b) {
                        return a * b;
                    }
@@ -20302,7 +20302,7 @@ mod tests {
     }
 
     #[test]
-    fn folds__unsigned_lshift_with_constant_count() {
+    fn folds_unsigned_lshift_with_constant_count() {
         let src = "static unsigned char safe_lshift_func_uint8_t_u_u(unsigned char left, unsigned int right) {
                        return (((unsigned int)right) >= 32) ? left : (left << ((unsigned int)right));
                    }
@@ -20357,7 +20357,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps__signed_rshift_with_constant_count_guarded() {
+    fn keeps_signed_rshift_with_constant_count_guarded() {
         let src = "static signed char safe_rshift_func_int8_t_s_u(signed char left, unsigned int right) {
                        return ((left < 0) || (((unsigned int)right) >= 32)) ? left : (left >> ((unsigned int)right));
                    }
@@ -20375,7 +20375,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps__lshift_overflow_guard_with_nonzero_count() {
+    fn keeps_lshift_overflow_guard_with_nonzero_count() {
         let src = "static unsigned char safe_lshift_func_uint8_t_u_u(unsigned char left, unsigned int right) {
                        return ((((unsigned int)right) >= 32) || (left > ((255) >> ((unsigned int)right)))) ? left : (left << ((unsigned int)right));
                    }
@@ -20414,7 +20414,7 @@ mod tests {
     }
 
     #[test]
-    fn folds__div_mod_with_constant_nonzero_divisor() {
+    fn folds_div_mod_with_constant_nonzero_divisor() {
         let src = "static signed char safe_div_func_int8_t_s_s(signed char a, signed char b) {
                        return ((b == 0) || ((a == (-128)) && (b == (-1)))) ? a : (a / b);
                    }
@@ -20436,7 +20436,7 @@ mod tests {
     }
 
     #[test]
-    fn folds__signed_add_for_identifier_and_literal() {
+    fn folds_signed_add_for_identifier_and_literal() {
         let src = "static int safe_add_func_int32_t_s_s(int a, int b) {
                        return (((a > 0) && (b > 0) && (a > (2147483647 - b)))
                            || ((a < 0) && (b < 0) && (a < ((-2147483647 - 1) - b))))
