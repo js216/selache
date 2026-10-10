@@ -12554,6 +12554,16 @@ fn emit_string_into_byte_array(
     true
 }
 
+/// Whether an initializer item is a whole struct or union of type `ty`
+/// rather than the first scalar of one.
+fn is_whole_aggregate_item(ctx: &LowerCtx, item: &Expr, ty: &Type) -> bool {
+    let target = resolve_type(ty, ctx);
+    if !matches!(target.unqualified(), Type::Struct { .. } | Type::Union { .. }) {
+        return false;
+    }
+    expr_type(item, ctx).is_some_and(|t| resolve_type(&t, ctx).unqualified() == target.unqualified())
+}
+
 fn lower_aggregate_init(
     ctx: &mut LowerCtx,
     items: &[Expr],
@@ -12770,6 +12780,25 @@ fn lower_aggregate_init(
                 let inner_words = crate::types::size_words_ctx(&resolved_elem, ctx).max(1);
                 let inner_base = elem_slot + 1 - inner_words;
                 lower_aggregate_init(ctx, inner_items, elem_ty, inner_base, inner_words, true)?;
+                cursor = next_cursor;
+                i += consumed;
+                continue;
+            }
+        }
+
+        // An item of the element's own struct or union type initializes
+        // the whole element (C99 6.7.8p13): `{ mk(1), mk(5) }` is two
+        // elements, not mk(1)'s value spread by brace elision over the
+        // first element's fields, which dropped the call's result.
+        if let Type::Array(elem_ty, _) = resolved_ty.unqualified() {
+            if is_whole_aggregate_item(ctx, inner_expr, elem_ty) {
+                let words = crate::types::size_words_ctx(&resolve_type(elem_ty, ctx), ctx).max(1);
+                if !lower_struct_return_call_into_frame(ctx, inner_expr, elem_slot, words)? {
+                    let src_addr = lower_struct_expr_addr(ctx, inner_expr)?;
+                    let dst_addr = ctx.alloc_vreg_ptr();
+                    ctx.emit(IrOp::FrameAddr(dst_addr, elem_slot as i32));
+                    emit_struct_copy(ctx, dst_addr, src_addr, words);
+                }
                 cursor = next_cursor;
                 i += consumed;
                 continue;
