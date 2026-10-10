@@ -1,0 +1,6 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb rv_0 13
+tv rv_0 7 fffffff9 7 6 8 6 41800000 fffffff8 40400000 c0400000 40400000 c0000000 c d e f
+mb rv_1 12
+tv rv_1 3e800000 1 3eaa0000 3f130000 3 40e00000 3 3eaa0000 7 3 40400000 c0000000 c d e f
+got 55 ticks 20b59b

@@ -46,10 +46,22 @@ code in L2 timed instruction by instruction; set 41 a product's wait at each
 place of short loops; set 42 float waits and the wrap; set 43 an ALU
 result multiplied k later; set 44 late results made last in a loop; set 45
 conditional computes in tiny loops; set 46 what a short L2 loop leaves
-behind; set 47 stores to L2 in line.
+behind; set 47 stores to L2 in line; set 81 float computes conditional
+on the flags of the one before, as an IEEE divide has them; set 82 which
+setters and which followers make set 81's wait; set 83 a failed
+condition against a late operand, and the other one-operand operations;
+set 84 the values one-operand operations give, whatever their Ry field;
+set 85 set 82's wait against which registers the two write and read;
+set 86 the same wait after a product or a conditional result in R0;
+set 87 cctest_divmod_signs's sign fix-up, with its conditions each way.
+The logs of sets 81 to 83 and 85 to 87 come from builds by a selas that
+wrote a one-operand compute's Ry field as 0 (dbff615e); built by a later
+selas, which writes Rx there, those computes wait for nothing they do not
+read; set 88 the end of libsel's double divide refinement, piece by
+piece.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|87 <case.c>
 """
 
 import sys
@@ -1954,6 +1966,128 @@ def set80():
                                                 " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
 
 
+def set81():
+    # A conditional float compute right after the RECIPS, subtract or
+    # compare whose flags it tests, IF NE and IF EQ, against the
+    # same unconditional and a NOP; then the whole scaled divide, as is
+    # and with its conditionals made NOPs.
+    init = "R3 = 0x40400000; R5 = 0x3F800000; R4 = 0x3E800000; "
+    pairs = {"rc": "F1 = RECIPS F3;", "sub": "F0 = F5 - F4;", "cmp": "COMP(F4, F4);"}
+    for tag, setter in pairs.items():
+        v(f"cf_{tag}_nop", B0, "j", init + setter + " NOP;")
+        for name, use in (("mul", "F3 = F3 * F4;"), ("rcp", "F1 = RECIPS F3;"), ("pass", "R1 = PASS R4;")):
+            v(f"cf_{tag}_{name}_u", B0, "j", init + setter + " " + use)
+            v(f"cf_{tag}_{name}_ne", B0, "j", init + setter + " IF NE " + use)
+            v(f"cf_{tag}_{name}_eq", B0, "j", init + setter + " IF EQ " + use)
+    div = ("F1 = RECIPS F3; IF EQ F3 = F3 * F4; IF EQ F5 = F5 * F4; IF EQ F1 = RECIPS F3; R4 = 0x40000000; "
+           "F0 = F3 * F1; F0 = F4 - F0; F1 = F1 * F0; F0 = F3 * F1; F0 = F4 - F0; F1 = F1 * F0; F4 = F5 * F1; "
+           "F0 = F3 * F4; F3 = RECIPS F3; F0 = F5 - F0; IF EQ R1 = PASS R4; F3 = F5 * F3; F0 = F0 * F1; "
+           "F3 = F3 + F3; F4 = F4 + F0; COMP(F4, F4); IF NE R4 = PASS R3;")
+    v("cf_div", B0, "j", init + div)
+    plain = div
+    for c in ("IF EQ F3 = F3 * F4;", "IF EQ F5 = F5 * F4;", "IF EQ F1 = RECIPS F3;", "IF EQ R1 = PASS R4;",
+              "IF NE R4 = PASS R3;"):
+        plain = plain.replace(c, "NOP;")
+    v("cf_div_nops", B0, "j", init + plain)
+
+
+def set82():
+    # Set 81's wait taken apart: setters (float and fixed-point ALU,
+    # multiply), followers (float ALU, fixed-point ALU, conditional or
+    # not), a NOP between or not; 4 copies a pass.
+    init = "R3 = 0x40400000; R5 = 0x3F800000; R4 = 0x3E800000; "
+    setters = {"fsub": "F0 = F5 - F4;", "fadd": "F0 = F5 + F4;", "fsub1": "F1 = F5 - F4;", "isub": "R0 = R5 - R4;",
+               "fmul": "F0 = F5 * F4;", "frcp": "F0 = RECIPS F5;", "fpass": "F0 = PASS F5;", "fcmp": "COMP(F5, F4);",
+               "fabs": "F0 = ABS F5;", "imm": "R0 = 5;"}
+    followers = {"rcp": "F1 = RECIPS F3;", "fadd": "F1 = F3 + F4;", "fpass": "F1 = PASS F3;", "ipass": "R1 = PASS R4;",
+                 "iadd": "R1 = R3 + R4;", "cipass": "IF NE R1 = PASS R4;", "cfadd": "IF NE F1 = F3 + F4;",
+                 "cfpass": "IF NE F1 = PASS F3;", "rsq": "F1 = RSQRTS F3;", "fix": "R1 = FIX F3;"}
+    for st, s in setters.items():
+        for fo, f in followers.items():
+            v(f"cg_{st}_{fo}", B0, "jn", init + s + " " + f)
+        v(f"cg_{st}_nop_rcp", B0, "jn", init + s + " NOP; F1 = RECIPS F3;")
+        v(f"cg_{st}_nop_cipass", B0, "jn", init + s + " NOP; IF NE R1 = PASS R4;")
+    v("cg_none_rcp", B0, "jn", init + "NOP; F1 = RECIPS F3;")
+
+
+def set83():
+    # After a float result in R0 (or none): conditional computes reading
+    # it for real, true and false; one-operand operations not yet tried;
+    # COMP, whose Rn field is 0 too.  4 copies a pass.
+    init = "R3 = 0x40400000; R5 = 0x3F800000; R4 = 0x3E800000; "
+    setters = {"f0": "F0 = F5 - F4;", "f1": "F1 = F5 - F4;", "nop": "NOP;"}
+    followers = {"cadd_ne": "IF NE F1 = F0 + F4;", "cadd_eq": "IF EQ F1 = F0 + F4;", "add": "F1 = F0 + F4;",
+                 "cmul_ne": "IF NE F1 = F0 * F4;", "cmul_eq": "IF EQ F1 = F0 * F4;", "mul": "F1 = F0 * F4;",
+                 "crcp0_ne": "IF NE F1 = RECIPS F0;", "crcp0_eq": "IF EQ F1 = RECIPS F0;",
+                 "comp": "COMP(F3, F4);", "icomp": "COMP(R3, R4);", "fneg": "F1 = -F3;", "fabs": "F1 = ABS F3;",
+                 "float": "F1 = FLOAT R4;", "logb": "R1 = LOGB F3;", "mant": "R1 = MANT F3;", "rnd": "F1 = RND F3;",
+                 "trunc": "R1 = TRUNC F3;", "ineg": "R1 = -R4;", "iabs": "R1 = ABS R4;", "inot": "R1 = NOT R4;",
+                 "iinc": "R1 = R4 + 1;", "cineg_eq": "IF EQ R1 = -R4;", "cfneg_eq": "IF EQ F1 = -F3;",
+                 "crsq_eq": "IF EQ F1 = RSQRTS F3;"}
+    for st, s in setters.items():
+        for fo, f in followers.items():
+            v(f"ch_{st}_{fo}", B0, "jn", init + s + " " + f)
+
+
+def set84():
+    # Each one-operand ALU operation on fixed inputs, its result stored to
+    # buf1 and printed: built with Ry 0 and with Ry = Rx, the values must
+    # not differ.
+    def q(text):
+        return '"' + text + ' "'
+
+    pre = "R3 = 0x40400000; R4 = 0xBE800000; R5 = 7; "
+    ops = [["R1 = PASS R5;", "R1 = -R5;", "R1 = R5 + CI;", "R1 = R5 + CI - 1;", "R1 = R5 + 1;", "R1 = R5 - 1;",
+            "R1 = ABS R4;", "R1 = NOT R5;", "F1 = PASS F3;", "F1 = -F3;", "F1 = RND F3;", "R1 = MANT F3;"],
+           ["F1 = ABS F4;", "R1 = LOGB F3;", "F1 = RECIPS F3;", "F1 = RSQRTS F3;", "R1 = FIX F3;", "F1 = FLOAT R5;",
+            "R1 = TRUNC F3;", "COMP(R3, R4); IF NE F1 = RECIPS F3;", "COMP(R3, R4); IF NE R1 = PASS R5;",
+            "COMP(R3, R4); IF NE F1 = FIX F3;"]]
+    for k, group in enumerate(ops):
+        body = " ".join(f"R1 = 0; {o} DM({j}, I0) = R1;" for j, o in enumerate(group))
+        v(f"rv_{k}", B0, "vals", q(pre + body))
+
+
+def set85():
+    # A float subtract into each register, then RECIPS, PASS or an add
+    # into and from each: which pairing waits.  4 copies a pass.
+    init = "R3 = 0x40400000; R5 = 0x3F800000; R4 = 0x3E800000; "
+    regs = (0, 1, 3, 4, 5)
+    for d in regs:
+        v(f"ck_s{d}_nop", B0, "jn", init + f"F{d} = F5 - F4; NOP;")
+        for n in regs:
+            src = 5 if n == 3 else 3
+            v(f"ck_s{d}_rcp{n}", B0, "jn", init + f"F{d} = F5 - F4; F{n} = RECIPS F{src};")
+            v(f"ck_s{d}_pass{n}", B0, "jn", init + f"F{d} = F5 - F4; F{n} = PASS F{src};")
+            v(f"ck_s{d}_add{n}", B0, "jn", init + f"F{d} = F5 - F4; F{n} = F{src} + F{src};")
+
+
+def set86():
+    # Set 82's followers after a fixed-point product in R0, a conditional
+    # result in R0 whose condition the instruction before set (true and
+    # false), and a float product for reference.  4 copies a pass.
+    init = "R3 = 0x40400000; R5 = 0x3F800000; R4 = 0x3E800000; "
+    setters = {"imul": "R0 = R3 * R4 (SSI);", "fmul": "F0 = F5 * F4;", "cpass_t": "COMP(R3, R4); IF NE R0 = PASS R5;",
+               "cpass_f": "COMP(R3, R4); IF EQ R0 = PASS R5;", "cfadd_t": "COMP(R3, R4); IF NE F0 = F5 + F4;",
+               "pass": "COMP(R3, R4); R0 = PASS R5;"}
+    followers = {"nop": "NOP;", "ineg": "R1 = -R5;", "rcp": "F1 = RECIPS F3;", "cipass": "IF NE R1 = PASS R4;",
+                 "cipass_f": "IF EQ R1 = PASS R4;", "iadd": "R1 = R3 + R4;", "rd0": "R1 = R0 + R4;"}
+    for st, s in setters.items():
+        for fo, f in followers.items():
+            v(f"cm_{st}_{fo}", B0, "jn", init + s + " " + f)
+
+
+def set87():
+    # cctest_divmod_signs's `r1=pass r13; comp(r0,r13); if lt r1=pass r11;
+    # r1=pass r1; if ne r0=pass r3; r3=-r9` (r13, r11, r9 as R4, R5, R4),
+    # the last as a negate, an add or a NOP, LT and NE each true or false.
+    for lt, r0, r4 in (("lt", 1, 5), ("ge", 9, 5)):
+        for ne, r5 in (("ne", 7), ("eq", 0)):
+            pre = f"R0 = {r0}; R4 = {r4}; R5 = {r5}; R3 = 3; "
+            for tag, last in (("neg", "R3 = -R4;"), ("add", "R3 = R4 + R4;"), ("nop", "NOP;")):
+                v(f"dv_{lt}_{ne}_{tag}", B0, "jn", pre + "R1 = PASS R4; COMP(R0, R4); IF LT R1 = PASS R5; R1 = PASS R1; "
+                  "IF NE R0 = PASS R3; " + last)
+
+
 def write_set5(path):
     """C-level loops timed by TIMER0 reads in C."""
     B0, B1 = "seg_l1_block0_swco", "seg_l1_block1_swco"
@@ -2013,13 +2147,13 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80"):
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

@@ -509,6 +509,8 @@ pub struct Machine<'p> {
     /// the running instruction.
     flags_cycle: u64,
     flags_before: u64,
+    /// The running instruction's encoded Ry field (`load::ry_field`).
+    ry: Option<u32>,
     /// The instruction count of the last 64-bit compute that ran, and
     /// the stall the running instruction's 64-bit compute imposes.
     dp_ran: u64,
@@ -626,6 +628,7 @@ impl<'p> Machine<'p> {
             flags_instret: 0,
             flags_cycle: 0,
             flags_before: 0,
+            ry: None,
             dp_ran: 0,
             dp_imposed: 0,
             y_hist: [0; 3],
@@ -2286,9 +2289,35 @@ impl<'p> Machine<'p> {
         // without the rule simcal.py's median error over the corpus falls
         // from 2.7% to 2.4%.  A multiply whose operands both come from
         // computes forwarded from the instruction before costs two, from
-        // the one before that one.
+        // the one before that one.  A one-operand ALU operation waits for
+        // the register its unused Ry field names too (set 82: after a float
+        // result in R0, `F1 = RECIPS F3`, encoded with Ry 0, waits a cycle;
+        // after one in R1 it does not).
+        let stall = self.operand_wait(op);
+        self.cycles += stall;
+        self.compute_held += stall;
+        self.flags_instret = self.instret;
+        self.flags_cycle = self.cycles;
+        match op {
+            ComputeOp::Alu(a) => self.alu(a),
+            ComputeOp::Falu(f) => self.falu(f),
+            ComputeOp::Mul(m) => self.mul(m),
+            ComputeOp::Shift(s) => self.shift(s),
+            ComputeOp::Multi(m) => self.multi(m),
+            ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => unreachable!(),
+        }
+    }
+
+    /// The cycles a 32-bit compute waits for its operands (`compute`), its
+    /// condition true or not (set 81: `IF EQ F1 = RECIPS F3` after a float
+    /// result in R0 waits with EQ false too).
+    fn operand_wait(&self, op: &ComputeOp) -> u64 {
         let mut stall = 0u64;
-        for r in Self::compute_reads(op) {
+        let mut reads = Self::compute_reads(op);
+        if Self::one_operand_alu(op) {
+            reads.extend(self.ry);
+        }
+        for r in reads {
             let p = self.producers[(r & 15) as usize];
             if p.late_for_compute() && p.at + 1 == self.instret {
                 stall = 1;
@@ -2305,17 +2334,22 @@ impl<'p> Machine<'p> {
                 }
             }
         }
-        self.cycles += stall;
-        self.compute_held += stall;
-        self.flags_instret = self.instret;
-        self.flags_cycle = self.cycles;
-        match op {
-            ComputeOp::Alu(a) => self.alu(a),
-            ComputeOp::Falu(f) => self.falu(f),
-            ComputeOp::Mul(m) => self.mul(m),
-            ComputeOp::Shift(s) => self.shift(s),
-            ComputeOp::Multi(m) => self.multi(m),
-            ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) => unreachable!(),
+        stall
+    }
+
+    /// Whether a compute is an ALU operation of one operand, whose
+    /// encoding still has an Ry field.
+    fn one_operand_alu(op: &ComputeOp) -> bool {
+        match *op {
+            ComputeOp::Alu(a) => {
+                use AluOp::*;
+                matches!(a, Pass { .. } | Neg { .. } | PassCi { .. } | PassCiMinus1 { .. } | Inc { .. } | Dec { .. } | Abs { .. } | Not { .. })
+            }
+            ComputeOp::Falu(f) => {
+                use FaluOp::*;
+                matches!(f, Pass { .. } | Neg { .. } | Rnd { .. } | Mant { .. } | Abs { .. } | Logb { .. } | Recips { .. } | Rsqrts { .. } | Fix { .. } | Float { .. } | Trunc { .. })
+            }
+            _ => false,
         }
     }
 
@@ -2863,6 +2897,7 @@ impl<'p> Machine<'p> {
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         self.data_blocks = 0;
         self.flags_before = self.flags_cycle;
+        self.ry = dec.ry;
         self.flag_wait(&instr);
         // A PM-bus access five instructions back put off the fetch of the
         // unit this instruction came in (Programming Reference table 4-19):
@@ -3212,15 +3247,22 @@ impl<'p> Machine<'p> {
                     if late {
                         self.mark_cond_late();
                     }
-                } else if late {
-                    // On the board the next compute waits for it all the
-                    // same (xtest/simcal_mb.py set 16, gt_never).
-                    for r in Self::compute_writes(&compute) {
-                        self.producers[(r & 15) as usize] = Producer {
-                            at: self.instret,
-                            cond: true,
-                            ..Producer::default()
-                        };
+                } else {
+                    if !Self::is_dp(&compute) {
+                        let stall = self.operand_wait(&compute);
+                        self.cycles += stall;
+                        self.compute_held += stall;
+                    }
+                    if late {
+                        // On the board the next compute waits for it all
+                        // the same (xtest/simcal_mb.py set 16, gt_never).
+                        for r in Self::compute_writes(&compute) {
+                            self.producers[(r & 15) as usize] = Producer {
+                                at: self.instret,
+                                cond: true,
+                                ..Producer::default()
+                            };
+                        }
                     }
                 }
             }
@@ -3852,11 +3894,13 @@ mod tests {
         for (k, text) in lines.iter().chain(std::iter::once(&"IDLE")).enumerate() {
             let instr = selas::asmparse::parse_standalone(text).map_err(|_| text.to_string());
             assert!(instr.is_ok(), "cannot parse `{text}`");
+            let ry = instr.as_ref().ok().and_then(|i| selinstr::encode::encode(i).ok()).and_then(|b| crate::load::ry_field(&b));
             p.code.insert(
                 base + k as u32,
                 Decoded {
                     instr,
                     len: 1,
+                    ry,
                     text: text.to_string(),
                 },
             );
@@ -5123,6 +5167,34 @@ mod tests {
         let m = run_dp(&[(0, 1.0)], &["R2 = 1100", "F5:4 = SCALB F1:0 BY R2", "R3 = -3", "F7:6 = FLOAT R2 BY R3"]);
         assert_eq!(pair(&m, 4), f64::INFINITY.to_bits());
         assert_eq!(pair(&m, 6), 137.5f64.to_bits());
+    }
+
+    /// A one-operand ALU operation encoded with Ry 0, as selas did before
+    /// it wrote Ry = Rx, waits a cycle after a float result in R0 as if it
+    /// read it, its condition true or not; after one in R1, or after a
+    /// fixed-point result in R0, it does not (xtest/simcal_mb.py sets 81
+    /// and 82).  With Ry = Rx it waits for nothing it does not read.
+    #[test]
+    fn a_one_operand_alu_op_waits_for_its_ry_field() {
+        let after = |set: &str, op: &str, ry0: bool| {
+            let lines = ["R3 = 0x40400000", "R5 = 0x3F800000", "R4 = 0x3E800000", set, op];
+            let p = Box::leak(Box::new(program(&lines)));
+            if ry0 {
+                p.code.get_mut(&0x104).unwrap().ry = Some(0);
+            }
+            let mut m = Machine::new(p);
+            assert_eq!(m.run(10_000), Stop::Halted);
+            m.cycles
+        };
+        let nop = |set: &str| after(set, "NOP", false);
+        assert_eq!(after("F0 = F5 - F4", "F1 = RECIPS F3", true), nop("F0 = F5 - F4") + 1);
+        assert_eq!(after("F0 = F5 - F4", "F1 = FIX F3", true), nop("F0 = F5 - F4") + 1);
+        assert_eq!(after("F0 = F5 - F4", "IF NE R1 = PASS R4", true), nop("F0 = F5 - F4") + 1);
+        assert_eq!(after("F0 = F5 - F4", "IF EQ R1 = PASS R4", true), nop("F0 = F5 - F4") + 1);
+        assert_eq!(after("F1 = F5 - F4", "F1 = RECIPS F3", true), nop("F1 = F5 - F4"));
+        assert_eq!(after("R0 = R5 - R4", "F1 = RECIPS F3", true), nop("R0 = R5 - R4"));
+        assert_eq!(after("F0 = F5 - F4", "F1 = RECIPS F3", false), nop("F0 = F5 - F4"));
+        assert_eq!(after("F0 = F5 - F4", "IF EQ R1 = PASS R4", false), nop("F0 = F5 - F4"));
     }
 
     /// An add, subtract, compare or multiply stalls the next instruction

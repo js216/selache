@@ -533,6 +533,8 @@ fn compute_to_23bit(compute: &ComputeOp) -> Option<u32> {
 }
 
 fn alu_to_23bit(alu: &AluOp) -> Option<u32> {
+    // A one-operand operation names Rx in its unused Ry field: the core
+    // waits for the register Ry names (xtest/simcal_mb.py set 82).
     let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *alu {
         AluOp::Add { rn, rx, ry } => (0x01, rn, rx, ry),
         AluOp::Sub { rn, rx, ry } => (0x02, rn, rx, ry),
@@ -541,17 +543,17 @@ fn alu_to_23bit(alu: &AluOp) -> Option<u32> {
         AluOp::Avg { rn, rx, ry } => (0x09, rn, rx, ry),
         AluOp::Comp { rx, ry } => (0x0A, 0, rx, ry),
         AluOp::CompU { rx, ry } => (0x0B, 0, rx, ry),
-        AluOp::Pass { rn, rx } => (0x21, rn, rx, 0),
-        AluOp::Neg { rn, rx } => (0x22, rn, rx, 0),
-        AluOp::PassCi { rn, rx } => (0x25, rn, rx, 0),
-        AluOp::PassCiMinus1 { rn, rx } => (0x26, rn, rx, 0),
-        AluOp::Inc { rn, rx } => (0x29, rn, rx, 0),
-        AluOp::Dec { rn, rx } => (0x2A, rn, rx, 0),
-        AluOp::Abs { rn, rx } => (0x30, rn, rx, 0),
+        AluOp::Pass { rn, rx } => (0x21, rn, rx, rx),
+        AluOp::Neg { rn, rx } => (0x22, rn, rx, rx),
+        AluOp::PassCi { rn, rx } => (0x25, rn, rx, rx),
+        AluOp::PassCiMinus1 { rn, rx } => (0x26, rn, rx, rx),
+        AluOp::Inc { rn, rx } => (0x29, rn, rx, rx),
+        AluOp::Dec { rn, rx } => (0x2A, rn, rx, rx),
+        AluOp::Abs { rn, rx } => (0x30, rn, rx, rx),
         AluOp::And { rn, rx, ry } => (0x40, rn, rx, ry),
         AluOp::Or { rn, rx, ry } => (0x41, rn, rx, ry),
         AluOp::Xor { rn, rx, ry } => (0x42, rn, rx, ry),
-        AluOp::Not { rn, rx } => (0x43, rn, rx, 0),
+        AluOp::Not { rn, rx } => (0x43, rn, rx, rx),
         AluOp::Min { rn, rx, ry } => (0x61, rn, rx, ry),
         AluOp::Max { rn, rx, ry } => (0x62, rn, rx, ry),
         AluOp::Clip { rn, rx, ry } => (0x63, rn, rx, ry),
@@ -564,6 +566,8 @@ fn alu_to_23bit(alu: &AluOp) -> Option<u32> {
 }
 
 fn falu_to_23bit(falu: &FaluOp) -> Option<u32> {
+    // A one-operand operation names Rx in its unused Ry field: the core
+    // waits for the register Ry names (xtest/simcal_mb.py set 82).
     let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *falu {
         FaluOp::Add { rn, rx, ry } => (0x81, rn, rx, ry),
         FaluOp::Sub { rn, rx, ry } => (0x82, rn, rx, ry),
@@ -571,18 +575,18 @@ fn falu_to_23bit(falu: &FaluOp) -> Option<u32> {
         FaluOp::Comp { rx, ry } => (0x8A, 0, rx, ry),
         FaluOp::AbsAdd { rn, rx, ry } => (0x91, rn, rx, ry),
         FaluOp::AbsSub { rn, rx, ry } => (0x92, rn, rx, ry),
-        FaluOp::Pass { rn, rx } => (0xA1, rn, rx, 0),
-        FaluOp::Neg { rn, rx } => (0xA2, rn, rx, 0),
-        FaluOp::Rnd { rn, rx } => (0xA5, rn, rx, 0),
-        FaluOp::Mant { rn, rx } => (0xAD, rn, rx, 0),
-        FaluOp::Abs { rn, rx } => (0xB0, rn, rx, 0),
+        FaluOp::Pass { rn, rx } => (0xA1, rn, rx, rx),
+        FaluOp::Neg { rn, rx } => (0xA2, rn, rx, rx),
+        FaluOp::Rnd { rn, rx } => (0xA5, rn, rx, rx),
+        FaluOp::Mant { rn, rx } => (0xAD, rn, rx, rx),
+        FaluOp::Abs { rn, rx } => (0xB0, rn, rx, rx),
         FaluOp::Scalb { rn, rx, ry } => (0xBD, rn, rx, ry),
-        FaluOp::Logb { rn, rx } => (0xC1, rn, rx, 0),
-        FaluOp::Recips { rn, rx } => (0xC4, rn, rx, 0),
-        FaluOp::Rsqrts { rn, rx } => (0xC5, rn, rx, 0),
-        FaluOp::Fix { rn, rx } => (0xC9, rn, rx, 0),
-        FaluOp::Float { rn, rx } => (0xCA, rn, rx, 0),
-        FaluOp::Trunc { rn, rx } => (0xCD, rn, rx, 0),
+        FaluOp::Logb { rn, rx } => (0xC1, rn, rx, rx),
+        FaluOp::Recips { rn, rx } => (0xC4, rn, rx, rx),
+        FaluOp::Rsqrts { rn, rx } => (0xC5, rn, rx, rx),
+        FaluOp::Fix { rn, rx } => (0xC9, rn, rx, rx),
+        FaluOp::Float { rn, rx } => (0xCA, rn, rx, rx),
+        FaluOp::Trunc { rn, rx } => (0xCD, rn, rx, rx),
         FaluOp::FixBy { rn, rx, ry } => (0xD9, rn, rx, ry),
         FaluOp::FloatBy { rn, rx, ry } => (0xDA, rn, rx, ry),
         FaluOp::TruncBy { rn, rx, ry } => (0xDD, rn, rx, ry),

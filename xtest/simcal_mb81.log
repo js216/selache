@@ -1,0 +1,34 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb cf_rc_nop 673
+mb cf_rc_mul_u 673
+mb cf_rc_mul_ne 673
+mb cf_rc_mul_eq 673
+mb cf_rc_rcp_u 673
+mb cf_rc_rcp_ne 673
+mb cf_rc_rcp_eq 673
+mb cf_rc_pass_u 673
+mb cf_rc_pass_ne 673
+mb cf_rc_pass_eq 673
+mb cf_sub_nop 673
+mb cf_sub_mul_u 673
+mb cf_sub_mul_ne 673
+mb cf_sub_mul_eq 673
+mb cf_sub_rcp_u 801
+mb cf_sub_rcp_ne 801
+mb cf_sub_rcp_eq 801
+mb cf_sub_pass_u 673
+mb cf_sub_pass_ne 801
+mb cf_sub_pass_eq 801
+mb cf_cmp_nop 673
+mb cf_cmp_mul_u 673
+mb cf_cmp_mul_ne 673
+mb cf_cmp_mul_eq 673
+mb cf_cmp_rcp_u 673
+mb cf_cmp_rcp_ne 673
+mb cf_cmp_rcp_eq 673
+mb cf_cmp_pass_u 673
+mb cf_cmp_pass_ne 673
+mb cf_cmp_pass_eq 673
+mb cf_div 4513
+mb cf_div_nops 4385
+got 55 ticks 63d41d

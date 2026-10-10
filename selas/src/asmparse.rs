@@ -7326,9 +7326,22 @@ mod tests {
         ("ustat1=dm(i1,m5)", 0x537e38000000, 0x537e383f),
         ("dm(i2,-0x3)=r4", 0x64ffea000000, 0x64ffea3f),
         ("r3=pm(i9,0x3)", 0x637e19800000, 0x637e19bf),
-        ("r3=r3+1, dm(0x3,i2)=r4", 0x64be1a029330, 0),
-        ("r3=r3+1, r5=dm(i2,0x3)", 0x647e1a829330, 0),
     ];
+
+    /// easm21k writes a one-operand compute's unused Ry field as 0; selas
+    /// writes Rx there, as the core waits for the register Ry names
+    /// (xtest/simcal_mb.py sets 82 and 84).  Otherwise the same bytes.
+    #[test]
+    fn a_one_operand_compute_names_rx_in_ry() {
+        for (text, easm21k, ours) in [
+            ("r3=r3+1, dm(0x3,i2)=r4", 0x64be1a029330u64, 0x64be1a029333u64),
+            ("r3=r3+1, r5=dm(i2,0x3)", 0x647e1a829330, 0x647e1a829333),
+        ] {
+            let instr = parse_standalone(text).unwrap();
+            assert_eq!(encode::encode(&instr).unwrap(), ours.to_be_bytes()[2..], "{text}");
+            assert_eq!(parse_standalone(&disasm::decode_instruction(easm21k)).unwrap(), instr, "{text}");
+        }
+    }
 
     #[test]
     fn byte_short_and_post_modify_accesses_match_easm21k() {

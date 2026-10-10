@@ -1,0 +1,14 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb dv_lt_ne_neg 129
+mb dv_lt_ne_add 121
+mb dv_lt_ne_nop 121
+mb dv_lt_eq_neg 129
+mb dv_lt_eq_add 121
+mb dv_lt_eq_nop 121
+mb dv_ge_ne_neg 129
+mb dv_ge_ne_add 121
+mb dv_ge_ne_nop 121
+mb dv_ge_eq_neg 129
+mb dv_ge_eq_add 121
+mb dv_ge_eq_nop 121
+got 55 ticks 27819b
