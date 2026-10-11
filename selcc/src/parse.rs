@@ -240,6 +240,12 @@ struct Parser<'a> {
     /// The enumerators declared in each block being parsed, innermost
     /// last, for constant expressions after their declaration.
     block_enums: Vec<Vec<(String, i64)>>,
+    /// The struct and union tags each open block defines, by the name the
+    /// source gives them, to the name they go by: a tag defined in a
+    /// block is its own type, hiding an outer one of the same name only
+    /// until the block ends (C99 6.2.1p4, 6.7.2.3p4).
+    block_tags: Vec<std::collections::HashMap<String, String>>,
+    block_tag_count: usize,
     /// Block-scope `extern` declarations collected during statement
     /// parsing. C99 6.2.2p4 says these have the same linkage as a
     /// prior file-scope declaration if any, otherwise external
@@ -301,6 +307,8 @@ struct Parser<'a> {
     /// declaration for the next declarator: whether static, extern, the
     /// type, whether weak, and the type again.
     pending_declarator: Option<(bool, bool, Type, bool, Type)>,
+    /// The specifiers' `aligned`, for the declarators after the first.
+    pending_declarator_aligned: u32,
     /// File-scope objects declared `aligned(N)`, with N.
     aligned_names: std::collections::HashMap<String, u32>,
     /// Effective `#pragma pack(N)` for the next struct/union declared
@@ -332,6 +340,8 @@ impl<'a> Parser<'a> {
             vla_stars: 0,
             pending_block_enum_consts: Vec::new(),
             block_enums: Vec::new(),
+            block_tags: Vec::new(),
+            block_tag_count: 0,
             pending_block_extern_decls: Vec::new(),
             pending_block_extern_variadic: std::collections::HashSet::new(),
             pending_block_extern_variadic_named: std::collections::HashMap::new(),
@@ -353,6 +363,7 @@ impl<'a> Parser<'a> {
             pending_mode: None,
             pending_aligned: 0,
             pending_declarator: None,
+            pending_declarator_aligned: 0,
             pointer_restrict: false,
             aligned_names: std::collections::HashMap::new(),
             current_pack: 0,
@@ -1191,10 +1202,38 @@ impl<'a> Parser<'a> {
             }
             "nan" | "nanf" | "nanl" => {
                 count(1)?;
-                if !matches!(&args[0], Expr::StringLit(t) if t.is_empty()) {
-                    return Err(self.err(format!("{name}: only \"\" is supported, a quiet NaN with no payload")));
+                // A quiet NaN whose significand holds the number the
+                // string spells, in C's bases, as GCC gives it.
+                let Expr::StringLit(text) = &args[0] else {
+                    return Err(self.err(format!("{name} takes a string literal")));
+                };
+                let payload = if text.is_empty() {
+                    Some(0)
+                } else if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+                    u64::from_str_radix(hex, 16).ok()
+                } else if text.len() > 1 && text.starts_with('0') {
+                    u64::from_str_radix(&text[1..], 8).ok()
+                } else {
+                    text.parse::<u64>().ok()
+                };
+                let Some(payload) = payload else {
+                    return Err(self.err(format!("{name}: \"{text}\" is not a number")));
+                };
+                if base == "nanf" {
+                    let bits = 0x7FC0_0000 | (payload as u32 & 0x003F_FFFF);
+                    Expr::FloatLit(f64::from(f32::from_bits(bits)))
+                } else {
+                    Expr::DoubleLit(f64::from_bits(0x7FF8_0000_0000_0000 | (payload & 0x0007_FFFF_FFFF_FFFF)))
                 }
-                if base == "nanf" { Expr::FloatLit(f64::NAN) } else { Expr::DoubleLit(f64::NAN) }
+            }
+            "choose_expr" => {
+                count(3)?;
+                let Some(c) = self.try_const_eval_with_enums(&args[0]) else {
+                    return Err(self.err(format!("{name}: the condition is not an integer constant")));
+                };
+                let e2 = args.pop().unwrap();
+                let e1 = args.pop().unwrap();
+                if c != 0 { e1 } else { e2 }
             }
             "expect" => {
                 count(2)?;
@@ -1466,6 +1505,9 @@ impl<'a> Parser<'a> {
             self.pending_noinline_attr = false;
             self.pending_packed_attr = false;
             self.pending_aligned = 0;
+            if self.pending_declarator.is_some() {
+                self.pending_aligned = std::mem::take(&mut self.pending_declarator_aligned);
+            }
             self.skip_attributes()?;
             // Consume synthetic `#pragma pack(...)` markers emitted by
             // the preprocessor.  Each marker is `IDENT ;` so it shows
@@ -1805,48 +1847,15 @@ impl<'a> Parser<'a> {
                     is_static,
                     is_extern,
                 });
-                // Additional comma-separated declarators.
-                while self.current == Token::Comma {
+                // The declarator after a comma takes the specifiers alone,
+                // and may declare a function: `union u *s, g();`.
+                if self.current == Token::Comma {
                     self.advance()?;
-                    let ptr_ty = self.parse_pointer_type(spec_ty.clone());
-                    let extra_name = self.expect_ident()?;
-                    self.skip_attributes()?;
-                    let (extra_ty, _) = self.parse_array_dimensions(ptr_ty)?;
-                    self.skip_attributes()?;
-                    let extra_init = if self.current == Token::Assign {
-                        self.advance()?;
-                        if self.current == Token::LBrace {
-                            Some(self.parse_init_list()?)
-                        } else {
-                            Some(self.parse_assign()?)
-                        }
-                    } else {
-                        None
-                    };
-                    let extra_ty = match (&extra_ty, &extra_init) {
-                        (Type::Array(elem, None), Some(Expr::InitList(items))) => {
-                            Type::Array(elem.clone(), Some(items.len()))
-                        }
-                        (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
-                            Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
-                        }
-                        (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
-                            Type::Array(elem.clone(), Some(w.len() + 1))
-                        }
-                        _ => extra_ty,
-                    };
-                    if self.pending_aligned > 0 {
-                        self.aligned_names.insert(extra_name.clone(), self.pending_aligned);
-                    }
-                    globals.push(GlobalDecl {
-                        name: extra_name,
-                        ty: extra_ty,
-                        init: extra_init,
-                        is_static,
-                        is_extern,
-                    });
+                    self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), is_weak, spec_ty.clone()));
+                    self.pending_declarator_aligned = self.pending_aligned;
+                } else {
+                    self.expect(&Token::Semicolon)?;
                 }
-                self.expect(&Token::Semicolon)?;
                 self.pending_aligned = 0;
             }
         }
@@ -2100,6 +2109,20 @@ impl<'a> Parser<'a> {
             None
         };
         self.skip_attributes()?;
+        // A definition in a block is a new tag there, named apart from
+        // every other (a backtick is in no identifier); a reference is to
+        // the innermost tag of its name.
+        let name = name.map(|n| {
+            if self.current == Token::LBrace {
+                if let Some(scope) = self.block_tags.last_mut() {
+                    self.block_tag_count += 1;
+                    let unique = format!("{n}`{}", self.block_tag_count);
+                    scope.insert(n, unique.clone());
+                    return unique;
+                }
+            }
+            self.block_tags.iter().rev().find_map(|scope| scope.get(&n).cloned()).unwrap_or(n)
+        });
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
@@ -2368,7 +2391,23 @@ impl<'a> Parser<'a> {
                         // its own pointers.
                         loop {
                             let kr_ty = self.parse_pointer_type(kr_base.clone());
-                            let kr_name = self.expect_ident()?;
+                            // `void *(*f)();` and `char s[];` as in a
+                            // prototype, the array decaying (C99 6.9.1p10).
+                            let (kr_name, kr_ty) = if self.current == Token::LParen && self.is_fnptr_declarator() {
+                                self.advance()?;
+                                let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
+                                let ty = self.finish_paren_ptr_type(kr_ty, stars, has_brackets, array_dim)?;
+                                (name, Self::decay_parameter_type(ty))
+                            } else {
+                                let name = self.expect_ident()?;
+                                if self.current == Token::LBracket {
+                                    let (ty, _) = self.parse_param_array_decay(kr_ty)?;
+                                    self.param_outer_size = None;
+                                    (name, ty)
+                                } else {
+                                    (name, kr_ty)
+                                }
+                            };
                             if !params.iter().any(|(pn, _)| *pn == kr_name) {
                                 return Err(self.err(format!("`{kr_name}` is not a parameter (C99 6.9.1p6)")));
                             }
@@ -3068,6 +3107,7 @@ impl<'a> Parser<'a> {
         // enum table (C99 6.2.1).
         self.block_depth += 1;
         self.block_enums.push(Vec::new());
+        self.block_tags.push(std::collections::HashMap::new());
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
             stmts.push(self.parse_stmt()?);
@@ -3075,6 +3115,7 @@ impl<'a> Parser<'a> {
         self.expect(&Token::RBrace)?;
         self.block_depth -= 1;
         self.block_enums.pop();
+        self.block_tags.pop();
         Ok(stmts)
     }
 
@@ -4928,6 +4969,17 @@ mod tests {
         assert!(parse("int x __attribute__((__mode__(__SI__)));").is_err());
         assert!(parse("int f(int x __attribute__((mode(DI))));").is_err());
         assert!(parse("typedef float q __attribute__((mode(QI)));").is_err());
+    }
+
+    /// A declarator after an object's may declare a function, and a K&R
+    /// parameter may be a function pointer or an array (C99 6.7, 6.9.1).
+    #[test]
+    fn mixed_declarators_and_kr_declarators() {
+        let unit = parse("union u { int d; } *s, g(void), t;\nint f(a, b, c) void *(*a)(); char b[]; int c; { return c; }").unwrap();
+        assert!(unit.declared_functions.contains("g"));
+        assert!(unit.globals.iter().any(|g| g.name == "t") && unit.globals.iter().any(|g| g.name == "s"));
+        let f = &unit.functions[0];
+        assert!(matches!(&f.params[0].1, Type::FunctionPtr { .. }) && matches!(&f.params[1].1, Type::Pointer(_)), "{:?}", f.params);
     }
 
     /// GCC's alternate keyword spellings are those keywords.

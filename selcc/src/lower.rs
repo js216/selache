@@ -70,8 +70,10 @@ struct LowerCtx {
     /// `deref_fact_key`: the loop depth each was seen at, and whether
     /// memory writes can change it.
     deref_facts: HashMap<String, (usize, bool)>,
-    /// Labels lowered so far; see `ScopeSnapshot::labels_lowered`.
-    labels_lowered: usize,
+    /// The labels and the gotos lowered so far, in order; see
+    /// `ScopeSnapshot::labels_lowered`.
+    labels_lowered: Vec<String>,
+    gotos_lowered: Vec<String>,
     /// The stack pointer before each VLA of the open scopes was allocated,
     /// in declaration order: a backward `goto` restores the first one
     /// declared after its label (C99 6.2.4p6).
@@ -258,9 +260,11 @@ struct ScopeSnapshot {
     /// out to the enclosing scope.
     enum_constants: HashMap<String, i64>,
     deref_facts: HashMap<String, (usize, bool)>,
-    /// `labels_lowered` at scope entry: a label lowered inside reaches
-    /// what follows the scope from any `goto`.
+    /// `labels_lowered` and `gotos_lowered` at scope entry: a label
+    /// lowered inside that a `goto` outside the scope targets reaches
+    /// what follows the scope by a path the scope's facts never saw.
     labels_lowered: usize,
+    gotos_lowered: usize,
     /// `live_vlas.len()` at scope entry; the scope's VLAs end with it.
     live_vlas_len: usize,
 }
@@ -295,7 +299,8 @@ impl LowerCtx {
             safe_ptr_locals: HashSet::new(),
             for_counters: Vec::new(),
             deref_facts: HashMap::new(),
-            labels_lowered: 0,
+            labels_lowered: Vec::new(),
+            gotos_lowered: Vec::new(),
             live_vlas: Vec::new(),
             label_live_vlas: HashMap::new(),
             const_fn_ptr_aliases: HashMap::new(),
@@ -463,7 +468,8 @@ impl LowerCtx {
             typedefs_len: self.typedefs.len(),
             enum_constants: self.enum_constants.clone(),
             deref_facts: self.deref_facts.clone(),
-            labels_lowered: self.labels_lowered,
+            labels_lowered: self.labels_lowered.len(),
+            gotos_lowered: self.gotos_lowered.len(),
             live_vlas_len: self.live_vlas.len(),
         }
     }
@@ -492,9 +498,15 @@ impl LowerCtx {
         self.typedefs.truncate(snap.typedefs_len);
         self.enum_constants = snap.enum_constants;
         self.deref_facts = snap.deref_facts;
-        // A label inside the scope makes everything after it reachable
-        // from a `goto`, past whatever the snapshot knew.
-        if self.labels_lowered != snap.labels_lowered {
+        // A label inside the scope that a `goto` outside it targets makes
+        // what follows reachable past whatever the snapshot knew; one only
+        // the scope's own gotos target follows paths the facts saw.
+        let inside = &self.gotos_lowered[snap.gotos_lowered..];
+        let entered = self.labels_lowered[snap.labels_lowered..].iter().any(|l| {
+            let total = self.func_goto_counts.get(l).copied().unwrap_or(0);
+            total > inside.iter().filter(|g| *g == l).count()
+        });
+        if entered {
             clear_all_const_locals(self);
         }
         self.live_vlas.truncate(snap.live_vlas_len);
@@ -607,6 +619,179 @@ pub const FABSF: &str = "fabsf";
 /// They are the instructions (Programming Reference, 32-bit and 40-bit
 /// Operations): a NaN operand gives all ones, where the C library's
 /// `copysignf`, `fminf` and `fmaxf` would answer otherwise.
+/// Whether a call to `name` stands for code the math.h macros wrote in
+/// line, so that it is no call to place by: the float classification
+/// builtins (a double's still calls libsel; it goes uncounted all the
+/// same) and alloca.  The other builtins lowering computes itself keep
+/// their call records, the placements the corpus was measured with.
+pub fn is_inline_builtin(name: &str) -> bool {
+    let float_class = name.strip_prefix("__builtin_").is_some_and(|b| {
+        let b = b.strip_suffix('l').filter(|b| FLOAT_GENERIC_BUILTINS.contains(b)).unwrap_or(b);
+        let b = b.strip_suffix('f').filter(|b| FLOAT_GENERIC_BUILTINS.contains(b)).unwrap_or(b);
+        matches!(b, "isnan" | "isinf" | "isfinite" | "isnormal" | "signbit" | "fpclassify")
+    });
+    float_class || name == "__builtin_alloca"
+}
+
+/// What a float classification builtin tests, as the C the math.h
+/// macros it replaces wrote, so that it compiles as they did and a branch
+/// on it is one compare.  The argument appears once.
+/// SELCC_NO=inline_float_class: libsel's helpers, called.
+fn float_class_expr(ctx: &LowerCtx, name: &str, args: &[Expr]) -> Option<Expr> {
+    if crate::switches::off("inline_float_class") {
+        return None;
+    }
+    let variant = builtin_variant(ctx, name, args);
+    let which = variant.as_deref().unwrap_or(name).strip_prefix("__builtin_")?.strip_suffix('f')?;
+    let [x] = args else { return None };
+    float_class_c(which, x)
+}
+
+/// `which` (isnan, isinf, isfinite, isnormal, signbit) of the float `x`
+/// as C on its bits: `((union { float f; unsigned u; }){ .f = (float)x }).u`
+/// compared, as the math.h macros read it.
+pub(crate) fn float_class_c(which: &str, x: &Expr) -> Option<Expr> {
+    let u = |v: i64| Expr::IntLit(v, IntSuffix::U);
+    let bin = |op, l: Expr, r: Expr| Expr::Binary { op, lhs: Box::new(l), rhs: Box::new(r) };
+    let pun = Type::Union {
+        name: None,
+        fields: vec![("f".into(), Type::Float), ("u".into(), Type::Unsigned(Box::new(Type::Int)))],
+        packed: 0,
+    };
+    let x = Expr::Cast(Type::Float, Box::new(x.clone()));
+    let literal = Expr::InitList(vec![Expr::DesignatedInit { field: "f".into(), value: Box::new(x) }]);
+    let bits = Expr::Member(Box::new(Expr::Cast(pun, Box::new(literal))), "u".into());
+    Some(match which {
+        "isnan" => bin(BinaryOp::Gt, bin(BinaryOp::BitAnd, bits, u(0x7FFF_FFFF)), u(0x7F80_0000)),
+        "isinf" => bin(BinaryOp::Eq, bin(BinaryOp::BitAnd, bits, u(0x7FFF_FFFF)), u(0x7F80_0000)),
+        "isfinite" => bin(BinaryOp::Ne, bin(BinaryOp::BitAnd, bits, u(0x7F80_0000)), u(0x7F80_0000)),
+        // The exponent field neither 0 nor all ones.
+        "isnormal" => bin(
+            BinaryOp::Lt,
+            bin(BinaryOp::Sub, bin(BinaryOp::BitAnd, bits, u(0x7F80_0000)), u(0x0080_0000)),
+            u(0x7F00_0000),
+        ),
+        "signbit" => Expr::Cast(Type::Int, Box::new(bin(BinaryOp::Shr, bits, u(31)))),
+        _ => return None,
+    })
+}
+
+/// `__builtin_fpclassifyf` as tests of the bits: IEEE single's exponent
+/// field is 0x7f800000.  SELCC_NO=inline_float_class: libsel's, called.
+fn lower_float_class(ctx: &mut LowerCtx, name: &str, args: &[Expr]) -> Result<Option<VReg>> {
+    let Some(which) = name.strip_prefix("__builtin_").and_then(|b| b.strip_suffix('f')) else {
+        return Ok(None);
+    };
+    let arity = match which {
+        "fpclassify" => 6,
+        _ => return Ok(None),
+    };
+    if args.len() != arity || crate::switches::off("inline_float_class") {
+        return Ok(None);
+    }
+    let classes = args[..arity - 1].iter().map(|a| lower_expr(ctx, a)).collect::<Result<Vec<_>>>()?;
+    let x = lower_expr(ctx, &args[arity - 1])?;
+    let x = coerce_vreg_for(ctx, x, &args[arity - 1], &Type::Float);
+    let imm = |ctx: &mut LowerCtx, v: i64| {
+        let r = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(r, v));
+        r
+    };
+    let and = |ctx: &mut LowerCtx, mask: i64| {
+        let m = imm(ctx, mask);
+        let r = ctx.alloc_vreg();
+        ctx.emit(IrOp::BitAnd(r, x, m));
+        r
+    };
+    let v = match which {
+        _ => {
+            // fpclassify: the later tests are the narrower classes.
+            let [nan, inf, normal, subnormal, zero] = classes[..] else { unreachable!() };
+            let t = and(ctx, 0x7FFF_FFFF);
+            let r = ctx.alloc_vreg();
+            ctx.emit(IrOp::Copy(r, normal));
+            for (k, class, cond) in [
+                (0x0080_0000, subnormal, Cond::Ult),
+                (0, zero, Cond::Eq),
+                (0x7F80_0000, inf, Cond::Eq),
+                (0x7F80_0001, nan, Cond::Uge),
+            ] {
+                let k = imm(ctx, k);
+                let unsigned = matches!(cond, Cond::Ult | Cond::Uge);
+                ctx.emit(if unsigned { IrOp::UCmp(t, k) } else { IrOp::Cmp(t, k) });
+                ctx.emit(IrOp::CondMove(r, class, cond));
+            }
+            r
+        }
+    };
+    Ok(Some(v))
+}
+
+/// `__builtin_add_overflow(a, b, &r)` and its `sub` and `mul` kin as the
+/// libsel helper that computes them: each operand's value in 64 bits
+/// with its type's signedness, the result object's size and signedness.
+/// The typed variants (`__builtin_saddl_overflow`) convert their operands
+/// to their type first.
+fn overflow_builtin_call(ctx: &LowerCtx, name: &str, args: &[Expr]) -> Result<Option<Expr>> {
+    let Some(stem) = name.strip_prefix("__builtin_").and_then(|n| n.strip_suffix("_overflow")) else {
+        return Ok(None);
+    };
+    let (typed, rest) = match stem.as_bytes().first() {
+        Some(b's') if stem.len() > 3 && !stem.starts_with("sub") => (Some(true), &stem[1..]),
+        Some(b'u') => (Some(false), &stem[1..]),
+        _ => (None, stem),
+    };
+    let (op, width) = match rest {
+        r if r.starts_with("add") => (0, &r[3..]),
+        r if r.starts_with("sub") => (1, &r[3..]),
+        r if r.starts_with("mul") => (2, &r[3..]),
+        _ => return Ok(None),
+    };
+    let fixed = match (typed, width) {
+        (None, "") => None,
+        (Some(signed), "" | "l" | "ll") => {
+            let base = if width == "ll" { Type::LongLong } else { Type::Int };
+            Some(match (signed, base) {
+                (true, b) => b,
+                (false, Type::LongLong) => Type::ULongLong,
+                (false, b) => Type::Unsigned(Box::new(b)),
+            })
+        }
+        _ => return Ok(None),
+    };
+    let [a, b, res] = args else {
+        return Err(Error::Compile { msg: format!("{name} takes two operands and a pointer") });
+    };
+    let integer = |t: &Type| t.is_integer() || matches!(t, Type::Enum { .. });
+    let signed = |t: &Type| !matches!(t, Type::Bool) && !ty_is_unsigned(t, ctx);
+    let operand = |e: &Expr| -> Result<(Expr, i64)> {
+        let (e, t) = match &fixed {
+            Some(t) => (Expr::Cast(t.clone(), Box::new(e.clone())), t.clone()),
+            None => (e.clone(), expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).unwrap_or(Type::Int)),
+        };
+        if !integer(t.unqualified()) {
+            return Err(Error::Compile { msg: format!("{name}: an operand is not an integer") });
+        }
+        Ok((Expr::Cast(Type::ULongLong, Box::new(e)), i64::from(signed(t.unqualified()))))
+    };
+    let (a, a_signed) = operand(a)?;
+    let (b, b_signed) = operand(b)?;
+    let r_ty = expr_type(res, ctx).map(|t| resolve_type(&t, ctx));
+    let Some(Type::Pointer(r_ty)) = r_ty.as_ref().map(Type::unqualified) else {
+        return Err(Error::Compile { msg: format!("{name}: the third argument is not a pointer") });
+    };
+    let r_ty = resolve_type(r_ty, ctx);
+    if !integer(r_ty.unqualified()) || matches!(r_ty.unqualified(), Type::Bool) {
+        return Err(Error::Compile { msg: format!("{name}: the result is not an integer object") });
+    }
+    let int = |v: i64| Expr::IntLit(v, IntSuffix::None);
+    let bytes = i64::from(crate::types::size_bytes_ctx(&r_ty, ctx));
+    Ok(Some(Expr::Call {
+        name: "___arith_overflow".into(),
+        args: vec![int(op), a, int(a_signed), b, int(b_signed), res.clone(), int(bytes), int(i64::from(signed(r_ty.unqualified())))],
+    }))
+}
+
 /// GCC's floating classification and comparison builtins, each with a
 /// float variant ending in `f` and a `long double` one ending in `l`.
 const FLOAT_GENERIC_BUILTINS: [&str; 13] = [
@@ -2883,9 +3068,11 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
                 )))
             }
         };
-        if !matches!(kind.strip_prefix('&').unwrap_or(kind), "r" | "d") {
+        // `g` lets the compiler choose a register, memory or a constant;
+        // a register always serves.
+        if !matches!(kind.strip_prefix('&').unwrap_or(kind), "r" | "d" | "g") {
             return Err(asm_error(format!(
-                "{which}: constraint \"{c}\" is not a data register (r or d)"
+                "{which}: constraint \"{c}\" is not a data register (r, d or g)"
             )));
         }
         let Expr::AddrOf(target) = &args[i] else {
@@ -2922,7 +3109,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
         let expr = &args[n_out + j];
         let c = op.constraint.as_str();
         let (reg, ty) = match c {
-            "r" | "d" => {
+            "r" | "d" | "g" => {
                 let ty = check_asm_operand_type(ctx, expr, &which, true)?;
                 (take_reg(&which)?, ty)
             }
@@ -2942,7 +3129,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
             }
             _ => {
                 return Err(asm_error(format!(
-                    "{which}: constraint \"{c}\" is not r, d, i, n or an output number"
+                    "{which}: constraint \"{c}\" is not r, d, g, i, n or an output number"
                 )))
             }
         };
@@ -3812,6 +3999,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Forward goto: record for checking when label is defined.
                 ctx.pending_gotos.push((name.clone(), ctx.vla_depth));
             }
+            ctx.gotos_lowered.push(name.clone());
             // Back to before a VLA's declaration ends its lifetime.
             if let Some(&n) = ctx.label_live_vlas.get(name.as_str()) {
                 if let Some(&before) = ctx.live_vlas.get(n) {
@@ -3842,7 +4030,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             // past the label and the assignment that ran on the first pass was
             // dropped, so the second pass read the initial value.
             clear_all_const_locals(ctx);
-            ctx.labels_lowered += 1;
+            ctx.labels_lowered.push(name.clone());
             ctx.label_live_vlas.insert(name.clone(), ctx.live_vlas.len());
             let lbl = ctx.goto_label(name);
             ctx.emit(IrOp::Label(lbl));
@@ -6892,6 +7080,30 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if let Some(variant) = builtin_variant(ctx, name, args) {
                 return lower_expr(ctx, &Expr::Call { name: variant, args: args.clone() });
             }
+            if let Some(e) = float_class_expr(ctx, name, args) {
+                return lower_expr(ctx, &e);
+            }
+            if let Some(v) = lower_float_class(ctx, name, args)? {
+                return Ok(v);
+            }
+            if let Some(call) = overflow_builtin_call(ctx, name, args)? {
+                return lower_expr(ctx, &call);
+            }
+            // Stack space until the function returns, where RFRAME takes
+            // I7 back, laid out as a VLA's is: two guard words below it
+            // for the calls made while it lives.
+            if name == "__builtin_alloca" && args.len() == 1 {
+                let size = lower_expr(ctx, &args[0])?;
+                let size = coerce_vreg_for(ctx, size, &args[0], &Type::Unsigned(Box::new(Type::Int)));
+                let guard = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadImm(guard, 2 * CALL_SCRATCH_WORD_BYTES));
+                let total = ctx.alloc_vreg();
+                ctx.emit(IrOp::Add(total, size, guard));
+                let ptr = ctx.alloc_vreg_ptr();
+                ctx.emit(IrOp::StackAlloc(ptr, total));
+                ctx.emit(IrOp::Add(ptr, ptr, guard));
+                return Ok(ptr);
+            }
             // Recognised compiler builtins: lowered inline rather than
             // emitted as real call instructions.
             if let Some(component) = lower_complex_accessor_call(ctx, name, args)? {
@@ -8325,6 +8537,17 @@ fn lower_complex_binary(
     lhs: &Expr,
     rhs: &Expr,
 ) -> Result<ComplexPair> {
+    // A double operand makes the result `double _Complex` (C99 6.3.1.8),
+    // which this does not compute in float.
+    for e in [lhs, rhs] {
+        if expr_type(e, ctx).is_some_and(|t| ty_is_double(&t, ctx)) {
+            return Err(Error::Compile {
+                msg: "a double operand with a complex one makes `double _Complex`, which is not implemented: \
+                      selcc's complex types are `float _Complex`"
+                    .into(),
+            });
+        }
+    }
     let l = get_complex_operand(ctx, lhs)?;
     let r = get_complex_operand(ctx, rhs)?;
 
@@ -9065,6 +9288,10 @@ fn invalidate_const_locals_assigned_in(ctx: &mut LowerCtx, expr: &Expr) {
 
 fn lower_branch_if_false(ctx: &mut LowerCtx, expr: &Expr, false_label: Label) -> Result<()> {
     match expr {
+        Expr::Call { name, args } if float_class_expr(ctx, name, args).is_some() => {
+            let test = float_class_expr(ctx, name, args).unwrap();
+            lower_branch_if_false(ctx, &test, false_label)
+        }
         Expr::IntLit(v, _) | Expr::CharLit(v) => {
             if *v == 0 {
                 ctx.emit(IrOp::Branch(false_label));
@@ -9121,6 +9348,10 @@ fn lower_branch_if_false(ctx: &mut LowerCtx, expr: &Expr, false_label: Label) ->
 
 fn lower_branch_if_true(ctx: &mut LowerCtx, expr: &Expr, true_label: Label) -> Result<()> {
     match expr {
+        Expr::Call { name, args } if float_class_expr(ctx, name, args).is_some() => {
+            let test = float_class_expr(ctx, name, args).unwrap();
+            lower_branch_if_true(ctx, &test, true_label)
+        }
         Expr::IntLit(v, _) | Expr::CharLit(v) => {
             if *v != 0 {
                 ctx.emit(IrOp::Branch(true_label));
@@ -20353,6 +20584,21 @@ mod tests {
             .collect()
     }
 
+    /// `g` takes a register, as `r` does.
+    #[test]
+    fn asm_g_operands_take_registers() {
+        let r = lower_with_asm(
+            r#"int f(int a) {
+                   int r;
+                   asm("%0 = %1 + %1" : "=g"(r) : "g"(a));
+                   return r;
+               }"#,
+        )
+        .unwrap();
+        let [block] = &r.asm_blocks[..] else { panic!("one block") };
+        assert_eq!(asm_body_text(block), ["R3 = R4 + R4"]);
+    }
+
     #[test]
     fn asm_operands_take_registers_in_order() {
         let r = lower_with_asm(
@@ -20490,7 +20736,7 @@ mod tests {
         let cases: &[(&str, &str)] = &[
             (r#"void f(void) { int r; asm("" : "=m"(r)); }"#, "not a data register"),
             (r#"void f(void) { int r; asm("" : "r"(r)); }"#, "must start with '=' or '+'"),
-            (r#"void f(int a) { asm("" : : "m"(a)); }"#, "is not r, d, i, n"),
+            (r#"void f(int a) { asm("" : : "m"(a)); }"#, "is not r, d, g, i, n"),
             (r#"void f(void) { asm("NOP" : : : "i4"); }"#, "is not a data register"),
             (r#"void f(void) { asm("NOP" : : : "r16"); }"#, "is not a data register"),
             (r#"void f(int a) { asm("R3 = %1" : : "r"(a)); }"#, "%1 names no operand"),

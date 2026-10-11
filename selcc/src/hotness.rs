@@ -477,7 +477,10 @@ impl Tally<'_> {
             Expr::Sizeof(_) => {}
             Expr::Call { name, args } => {
                 let f = self.freq;
-                add(&mut self.calls, name, f);
+                // A builtin computed in line is no call to place by.
+                if !crate::lower::is_inline_builtin(name) {
+                    add(&mut self.calls, name, f);
+                }
                 for a in args {
                     self.expr(a);
                 }

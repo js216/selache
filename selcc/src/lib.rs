@@ -252,6 +252,8 @@ char *__builtin_strchr(const char *, int); char *__builtin_strrchr(const char *,
 char *__builtin_strstr(const char *, const char *); char *__builtin_strpbrk(const char *, const char *);
 unsigned int __builtin_strlen(const char *);
 void *__builtin_malloc(unsigned int); void *__builtin_calloc(unsigned int, unsigned int);
+void *__builtin_alloca(unsigned int);
+int ___arith_overflow(int, unsigned long long, int, unsigned long long, int, void *, int, int);
 void *__builtin_realloc(void *, unsigned int);
 ";
 
@@ -273,6 +275,9 @@ fn compile_to_asm_in(
     // would make selcc reject valid C.  It runs before the table and is not
     // in it, so no triage run can turn it off.
     normalize_elided_initializers(&mut unit);
+    if !switches::off("inline_float_class") {
+        float_classification_as_macros(&mut unit);
+    }
     check_call_arity(&unit)?;
     emit_asm::check_scopes(&unit)?;
 
@@ -2137,6 +2142,205 @@ impl InitTypeEnv {
 /// data emitter keeps the AST the one thing every later pass agrees on:
 /// the folders that answer `g.c` from its initializer index the list
 /// positionally, and would otherwise read the member one slot off.
+/// A float classification builtin of an argument certainly a float, in
+/// the C of the math.h macro it replaces, before the AST passes see a
+/// call there: they weigh a call, and the macros made none.  An argument
+/// whose type is not plain here stays a call for lowering to answer.
+fn float_classification_as_macros(unit: &mut ast::TranslationUnit) {
+    let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
+    let file: HashMap<String, types::Type> =
+        unit.globals.iter().filter(|g| !unit.declared_functions.contains(&g.name)).map(|g| (g.name.clone(), g.ty.clone())).collect();
+    for f in &mut unit.functions {
+        let mut scopes = vec![file.clone(), f.params.iter().cloned().collect::<HashMap<_, _>>()];
+        float_class_stmts(&mut f.body, &mut scopes, &typedefs);
+    }
+}
+
+type FloatScopes = Vec<HashMap<String, types::Type>>;
+
+fn float_class_stmts(stmts: &mut [ast::Stmt], scopes: &mut FloatScopes, typedefs: &HashMap<String, types::Type>) {
+    for s in stmts {
+        float_class_stmt(s, scopes, typedefs);
+    }
+}
+
+fn float_class_scoped(stmts: &mut [ast::Stmt], scopes: &mut FloatScopes, typedefs: &HashMap<String, types::Type>) {
+    scopes.push(HashMap::new());
+    float_class_stmts(stmts, scopes, typedefs);
+    scopes.pop();
+}
+
+fn float_class_stmt(stmt: &mut ast::Stmt, scopes: &mut FloatScopes, typedefs: &HashMap<String, types::Type>) {
+    use ast::Stmt;
+    let e = |x: &mut ast::Expr, scopes: &FloatScopes| float_class_expr_rewrite(x, scopes, typedefs);
+    match stmt {
+        Stmt::Return(Some(x)) | Stmt::Expr(x) | Stmt::CaseLabel(x) => e(x, scopes),
+        Stmt::VarDecl { name, ty, init, vla_dim, .. } => {
+            if let Some(v) = vla_dim {
+                for x in v.exprs_mut() {
+                    e(x, scopes);
+                }
+            }
+            if let Some(x) = init {
+                e(x, scopes);
+            }
+            if let Some(scope) = scopes.last_mut() {
+                scope.insert(name.clone(), ty.clone());
+            }
+        }
+        Stmt::If { cond, then_body, else_body } => {
+            e(cond, scopes);
+            float_class_scoped(then_body, scopes, typedefs);
+            if let Some(b) = else_body {
+                float_class_scoped(b, scopes, typedefs);
+            }
+        }
+        Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
+            e(cond, scopes);
+            float_class_scoped(body, scopes, typedefs);
+        }
+        Stmt::For { init, cond, step, body } => {
+            scopes.push(HashMap::new());
+            if let Some(i) = init {
+                float_class_stmt(i, scopes, typedefs);
+            }
+            if let Some(c) = cond {
+                float_class_expr_rewrite(c, scopes, typedefs);
+            }
+            if let Some(st) = step {
+                float_class_expr_rewrite(st, scopes, typedefs);
+            }
+            float_class_scoped(body, scopes, typedefs);
+            scopes.pop();
+        }
+        Stmt::Block(b) => float_class_scoped(b, scopes, typedefs),
+        Stmt::DeclGroup(b) => float_class_stmts(b, scopes, typedefs),
+        Stmt::Switch { expr, body } => {
+            e(expr, scopes);
+            float_class_scoped(body, scopes, typedefs);
+        }
+        Stmt::Label(_, inner) => float_class_stmt(inner, scopes, typedefs),
+        Stmt::Typedef { vla_dim: Some(v), .. } => {
+            for x in v.exprs_mut() {
+                e(x, scopes);
+            }
+        }
+        Stmt::Return(None)
+        | Stmt::EnumDecl(_)
+        | Stmt::Typedef { .. }
+        | Stmt::DefaultLabel
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Goto(_) => {}
+    }
+}
+
+/// Whether `x` has type float for certain: a float object, a float
+/// constant or cast, or float arithmetic of those.
+fn certainly_float(x: &ast::Expr, scopes: &FloatScopes, typedefs: &HashMap<String, types::Type>) -> bool {
+    use ast::Expr;
+    let is_float = |t: &types::Type| {
+        let mut t = t.unqualified().clone();
+        while let types::Type::Typedef(n) = &t {
+            match typedefs.get(n) {
+                Some(r) => t = r.unqualified().clone(),
+                None => return false,
+            }
+        }
+        matches!(t, types::Type::Float)
+    };
+    match x {
+        Expr::FloatLit(_) => true,
+        Expr::Cast(t, _) => is_float(t),
+        Expr::Ident(n) => scopes.iter().rev().find_map(|s| s.get(n)).is_some_and(is_float),
+        Expr::Unary { op: ast::UnaryOp::Neg, operand } => certainly_float(operand, scopes, typedefs),
+        Expr::Binary { op: ast::BinaryOp::Add | ast::BinaryOp::Sub | ast::BinaryOp::Mul | ast::BinaryOp::Div, lhs, rhs } => {
+            certainly_float(lhs, scopes, typedefs) && certainly_float(rhs, scopes, typedefs)
+        }
+        _ => false,
+    }
+}
+
+fn float_class_expr_rewrite(x: &mut ast::Expr, scopes: &FloatScopes, typedefs: &HashMap<String, types::Type>) {
+    use ast::Expr;
+    let r = |x: &mut Expr| float_class_expr_rewrite(x, scopes, typedefs);
+    match x {
+        Expr::Call { name, args } => {
+            for a in args.iter_mut() {
+                r(a);
+            }
+            let Some(base) = name.strip_prefix("__builtin_") else { return };
+            // `isnanf` converts its argument to float; plain `isnan`
+            // tests it in its own type.
+            let which = match base.strip_suffix('f') {
+                Some(w) if matches!(w, "isnan" | "isinf" | "isfinite" | "isnormal" | "signbit") => Some(w),
+                _ if matches!(base, "isnan" | "isinf" | "isfinite" | "isnormal" | "signbit")
+                    && args.len() == 1
+                    && certainly_float(&args[0], scopes, typedefs) =>
+                {
+                    Some(base)
+                }
+                _ => None,
+            };
+            if let (Some(which), [arg]) = (which, args.as_slice()) {
+                if let Some(c) = crate::lower::float_class_c(which, arg) {
+                    *x = c;
+                }
+            }
+        }
+        Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::Cast(_, a)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::RealPart(a)
+        | Expr::ImagPart(a) => r(a),
+        Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
+            r(lhs);
+            r(rhs);
+        }
+        Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
+            r(target);
+            r(value);
+        }
+        Expr::CallIndirect { func_expr, args } => {
+            r(func_expr);
+            for a in args {
+                r(a);
+            }
+        }
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            r(cond);
+            r(then_expr);
+            r(else_expr);
+        }
+        Expr::InitList(items) => {
+            for i in items {
+                r(i);
+            }
+        }
+        Expr::DesignatedInit { value, .. } => r(value),
+        Expr::ArrayDesignator { index, value } => {
+            r(index);
+            r(value);
+        }
+        Expr::Sizeof(_)
+        | Expr::IntLit(..)
+        | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+        | Expr::ImagLit(_)
+        | Expr::StringLit(_)
+        | Expr::WideStringLit(_)
+        | Expr::CharLit(_)
+        | Expr::Ident(_) => {}
+    }
+}
+
 fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) {
     let mut env = InitTypeEnv {
         typedefs: unit.typedefs.iter().cloned().collect(),
@@ -2299,7 +2503,8 @@ fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
                 })
         };
         let mut env = HashMap::new();
-        substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &address_taken, &typedefs);
+        let gotos = function_goto_counts(&f.body);
+        substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &address_taken, &typedefs, &gotos);
     }
 }
 
@@ -2397,7 +2602,8 @@ fn simplify_const_local_conditions(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     for f in &mut unit.functions {
         let mut env = HashMap::new();
-        simplify_const_local_conditions_in_stmts(&mut f.body, &mut env, &typedefs);
+        let gotos = function_goto_counts(&f.body);
+        simplify_const_local_conditions_in_stmts(&mut f.body, &mut env, &typedefs, &gotos);
     }
 }
 
@@ -10221,6 +10427,7 @@ fn simplify_const_local_conditions_in_stmts(
     stmts: &mut [ast::Stmt],
     env: &mut HashMap<String, ast::Expr>,
     typedefs: &HashMap<String, types::Type>,
+    gotos: &HashMap<String, usize>,
 ) {
     use ast::Stmt;
     for stmt in stmts {
@@ -10275,10 +10482,10 @@ fn simplify_const_local_conditions_in_stmts(
                 // holds its recorded constant inside the branch bodies.
                 clear_changed_const_env(env, expr_assigned_names(cond));
                 let mut then_env = env.clone();
-                simplify_const_local_conditions_in_stmts(then_body, &mut then_env, typedefs);
+                simplify_const_local_conditions_in_stmts(then_body, &mut then_env, typedefs, gotos);
                 if let Some(body) = else_body {
                     let mut else_env = env.clone();
-                    simplify_const_local_conditions_in_stmts(body, &mut else_env, typedefs);
+                    simplify_const_local_conditions_in_stmts(body, &mut else_env, typedefs, gotos);
                 }
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
@@ -10295,7 +10502,7 @@ fn simplify_const_local_conditions_in_stmts(
                 for name in expr_assigned_names(cond) {
                     body_env.remove(&name);
                 }
-                simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs);
+                simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs, gotos);
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::For {
@@ -10325,22 +10532,22 @@ fn simplify_const_local_conditions_in_stmts(
                 for name in &loop_changed {
                     body_env.remove(name);
                 }
-                simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs);
+                simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs, gotos);
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::Block(body) => {
                 let mut block_env = env.clone();
-                simplify_const_local_conditions_in_stmts(body, &mut block_env, typedefs);
+                simplify_const_local_conditions_in_stmts(body, &mut block_env, typedefs, gotos);
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::DeclGroup(body) => {
-                simplify_const_local_conditions_in_stmts(body, env, typedefs);
+                simplify_const_local_conditions_in_stmts(body, env, typedefs, gotos);
             }
             Stmt::Switch { expr, body } => {
                 replace_ident_condition_with_const(expr, env);
                 clear_changed_const_env(env, expr_assigned_names(expr));
                 let mut body_env = env.clone();
-                simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs);
+                simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs, gotos);
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::Label(_, inner) => {
@@ -10353,6 +10560,7 @@ fn simplify_const_local_conditions_in_stmts(
                     std::slice::from_mut(inner.as_mut()),
                     env,
                     typedefs,
+                    gotos,
                 );
             }
             Stmt::Return(Some(expr)) | Stmt::Expr(expr) | Stmt::CaseLabel(expr) => {
@@ -10367,7 +10575,7 @@ fn simplify_const_local_conditions_in_stmts(
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
-        if !matches!(stmt, Stmt::Label(..)) && stmt_has_label(stmt) {
+        if !matches!(stmt, Stmt::Label(..)) && label_entered_from_outside(stmt, gotos) {
             env.clear();
         }
     }
@@ -10758,13 +10966,20 @@ fn replace_expr(expr: &mut ast::Expr, needle: &ast::Expr, replacement: &ast::Exp
     }
 }
 
-/// Whether a label is somewhere in `stmt`: a `goto` can then reach what
-/// follows it without passing what came before, so no fact recorded
-/// before it holds after it.
-fn stmt_has_label(stmt: &ast::Stmt) -> bool {
-    let mut labels = HashSet::new();
-    crate::lower::collect_labels_and_gotos(std::slice::from_ref(stmt), &mut labels, &mut HashMap::new());
-    !labels.is_empty()
+/// The gotos of a function body, counted by label.
+fn function_goto_counts(body: &[ast::Stmt]) -> HashMap<String, usize> {
+    let mut gotos = HashMap::new();
+    crate::lower::collect_labels_and_gotos(body, &mut HashSet::new(), &mut gotos);
+    gotos
+}
+
+/// Whether a label in `stmt` is the target of a `goto` outside it, of the
+/// function's `gotos`: control then reaches what follows `stmt` without
+/// passing what came before, so no fact recorded before it holds after.
+fn label_entered_from_outside(stmt: &ast::Stmt, gotos: &HashMap<String, usize>) -> bool {
+    let (mut labels, mut inside) = (HashSet::new(), HashMap::new());
+    crate::lower::collect_labels_and_gotos(std::slice::from_ref(stmt), &mut labels, &mut inside);
+    labels.iter().any(|l| gotos.get(l).copied().unwrap_or(0) > inside.get(l).copied().unwrap_or(0))
 }
 
 fn substitute_bool_locals_in_stmts(
@@ -10773,6 +10988,7 @@ fn substitute_bool_locals_in_stmts(
     trackable: &dyn Fn(&ast::Expr) -> bool,
     address_taken: &HashSet<String>,
     typedefs: &HashMap<String, types::Type>,
+    gotos: &HashMap<String, usize>,
 ) {
     use ast::Stmt;
     for stmt in stmts {
@@ -10842,10 +11058,10 @@ fn substitute_bool_locals_in_stmts(
             } => {
                 substitute_bool_locals_in_expr(cond, env);
                 let mut then_env = env.clone();
-                substitute_bool_locals_in_stmts(then_body, &mut then_env, trackable, address_taken, typedefs);
+                substitute_bool_locals_in_stmts(then_body, &mut then_env, trackable, address_taken, typedefs, gotos);
                 if let Some(body) = else_body {
                     let mut else_env = env.clone();
-                    substitute_bool_locals_in_stmts(body, &mut else_env, trackable, address_taken, typedefs);
+                    substitute_bool_locals_in_stmts(body, &mut else_env, trackable, address_taken, typedefs, gotos);
                 }
             }
             // A loop reads its values again after its body ran: what the
@@ -10854,7 +11070,7 @@ fn substitute_bool_locals_in_stmts(
                 invalidate_bool_env(env, &changed);
                 substitute_bool_locals_in_expr(cond, env);
                 let mut body_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs);
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs, gotos);
             }
             Stmt::For {
                 init,
@@ -10871,32 +11087,33 @@ fn substitute_bool_locals_in_stmts(
                         trackable,
                         address_taken,
                         typedefs,
+                        gotos,
                     );
                 }
                 if let Some(cond) = cond {
                     substitute_bool_locals_in_expr(cond, &loop_env);
                 }
                 let mut body_env = loop_env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs);
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs, gotos);
                 if let Some(step) = step {
                     substitute_bool_locals_in_expr(step, &body_env);
                 }
             }
             Stmt::Block(body) | Stmt::DeclGroup(body) => {
                 let mut block_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut block_env, trackable, address_taken, typedefs);
+                substitute_bool_locals_in_stmts(body, &mut block_env, trackable, address_taken, typedefs, gotos);
             }
             Stmt::Switch { expr, body } => {
                 substitute_bool_locals_in_expr(expr, env);
                 let mut body_env = env.clone();
-                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs);
+                substitute_bool_locals_in_stmts(body, &mut body_env, trackable, address_taken, typedefs, gotos);
             }
             Stmt::Label(_, inner) => {
-                substitute_bool_locals_in_stmts(std::slice::from_mut(inner.as_mut()), env, trackable, address_taken, typedefs);
+                substitute_bool_locals_in_stmts(std::slice::from_mut(inner.as_mut()), env, trackable, address_taken, typedefs, gotos);
             }
         }
         invalidate_bool_env(env, &changed);
-        if !matches!(stmt, Stmt::Label(..)) && stmt_has_label(stmt) {
+        if !matches!(stmt, Stmt::Label(..)) && label_entered_from_outside(stmt, gotos) {
             env.clear();
         }
     }
@@ -23883,6 +24100,14 @@ mod tests {
         assert!(asm.contains("v. = 0x0000A9C3"), "{asm}");
     }
 
+    /// `__builtin_nan` puts the number its string spells in a quiet NaN's
+    /// significand; `__builtin_choose_expr` is one operand or the other.
+    #[test]
+    fn nan_payloads_and_choose_expr() {
+        let asm = asm_of("float f = __builtin_nanf(\"0x123\");\ndouble d = __builtin_nan(\"5\");\nint c = __builtin_choose_expr(1, 7, 1.5) + __builtin_choose_expr(0, 2.5, 3);\n");
+        assert!(asm.contains("f. = 0x7FC00123") && asm.contains("0x00000005") && asm.contains("0x7FF80000") && asm.contains("c. = 0x0000000A"), "{asm}");
+    }
+
     /// A constant division by zero is IEEE's infinity or default NaN
     /// (C99 F.8.4).
     #[test]
@@ -23891,14 +24116,16 @@ mod tests {
         assert!(asm.contains("0x7FF80000") && asm.contains("0xFFF00000") && asm.contains("0x7F800000"), "{asm}");
     }
 
-    /// A classification builtin calls its float variant for a float and
-    /// the double one for a `long double` variant; the code-free ones
-    /// call nothing.
+    /// A classification builtin of a float is tested in line, and of a
+    /// `long double` calls the double one; the code-free ones call
+    /// nothing.
     #[test]
     fn gnu_builtins_pick_their_variant() {
         let asm = asm_of("int f(float x, long double y) { return __builtin_isnan(x) + __builtin_isinfl(y) + __builtin_ffsl(3); }\n");
-        assert!(asm.contains("__builtin_isnanf.") && asm.contains("__builtin_isinf.") && asm.contains("__builtin_ffs."), "{asm}");
+        assert!(asm.contains("__builtin_isinf.") && asm.contains("__builtin_ffs."), "{asm}");
         assert!(!asm.contains("__builtin_isinfl.") && !asm.contains("__builtin_ffsl."), "{asm}");
+        // A float's is tested in line, as the math.h macro did.
+        assert!(!asm.contains("__builtin_isnan") && asm.contains("0x7F800000"), "{asm}");
         let asm = asm_of("double f(void) { __builtin_prefetch(0); return __builtin_inf() + __builtin_expect(2, 1) + __builtin_constant_p(4); }\n");
         assert!(!asm.contains("__builtin_"), "{asm}");
         // A double argument to a float builtin computed inline converts.
