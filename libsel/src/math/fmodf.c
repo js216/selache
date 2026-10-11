@@ -3,14 +3,20 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 
 __attribute__((weak)) float fmodf(float x, float y)
 {
 	float r, ay, yn;
 	int ex, ey, n;
 
-	if (isnan(x) || isnan(y) || isinf(x) || y == 0.0f)
+	if (isnan(x) || isnan(y))
 		return NAN;
+	/* C99 7.12.10.1: fmod by zero is a domain error here. */
+	if (isinf(x) || y == 0.0f) {
+		errno = EDOM;
+		return NAN;
+	}
 	if (isinf(y) || x == 0.0f)
 		return x;
 

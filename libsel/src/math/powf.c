@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 
 #include "log_internal.h"
 
@@ -90,6 +91,8 @@ __attribute__((weak)) float powf(float x, float y)
 
 		if (y > 0.0f)
 			return neg ? -0.0f : 0.0f;
+		/* C99 7.12.7.4: zero to a negative power is a domain error. */
+		errno = EDOM;
 		return neg ? -INFINITY : INFINITY;
 	}
 	if (isinf(y)) {
@@ -108,8 +111,10 @@ __attribute__((weak)) float powf(float x, float y)
 		return is_odd_int(y) ? -0.0f : 0.0f;
 	}
 	if (x < 0.0f) {
-		if (!is_int(y))
+		if (!is_int(y)) {
+			errno = EDOM;
 			return NAN;
+		}
 		if (is_odd_int(y))
 			return -pow_pos(-x, y);
 		return pow_pos(-x, y);

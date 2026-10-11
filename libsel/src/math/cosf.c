@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 #include "trig_internal.h"
 
 __attribute__((weak)) float cosf(float x)
@@ -12,8 +13,10 @@ __attribute__((weak)) float cosf(float x)
 
 	if (isnan(x))
 		return x;
-	if (isinf(x))
+	if (isinf(x)) {
+		errno = EDOM;
 		return NAN;
+	}
 
 	/* Not sinf(pi/2 - x): that subtraction rounds, and above |x| of a
 	   thousand or so the rounding is a sizeable part of a radian.  It
@@ -23,8 +26,6 @@ __attribute__((weak)) float cosf(float x)
 	   taking the next quadrant costs nothing and keeps the two in
 	   step. */
 	q = trig_reduce(x, &r);
-	if (q < 0)
-		return NAN;
 
 	return trig_select((q + 1) & 3, r);
 }

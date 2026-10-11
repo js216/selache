@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 #include <stdint.h>
 
 /* Three Newton steps for 1/sqrt, multiplies only, from the bit-pattern
@@ -72,6 +73,7 @@ __attribute__((weak)) float sqrtf(float x)
 		}
 		/* Below zero, a NaN. */
 		if (u - 0x80000001u < 0x7F800000u) {
+			errno = EDOM;
 			c.u = 0x7FC00000u;
 			return c.f;
 		}

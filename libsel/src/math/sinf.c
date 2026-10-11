@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 #include "trig_internal.h"
 
 __attribute__((weak)) float sinf(float x)
@@ -12,14 +13,14 @@ __attribute__((weak)) float sinf(float x)
 
 	if (isnan(x))
 		return x;
-	if (isinf(x))
+	if (isinf(x)) {
+		errno = EDOM;
 		return NAN;
+	}
 	if (x == 0.0f)
 		return x;
 
 	q = trig_reduce(x, &r);
-	if (q < 0)
-		return NAN;
 
 	return trig_select(q, r);
 }

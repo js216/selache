@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 
 __attribute__((weak)) float ldexpf(float x, int exp)
 {
@@ -15,8 +16,10 @@ __attribute__((weak)) float ldexpf(float x, int exp)
 	conv.f = x;
 	e = (int)((conv.u >> 23) & 0xFF) + exp;
 
-	if (e >= 255)
+	if (e >= 255) {
+		errno = ERANGE;
 		return x > 0.0f ? INFINITY : -INFINITY;
+	}
 	if (e <= 0)
 		return x > 0.0f ? 0.0f : -0.0f;
 

@@ -6,6 +6,7 @@
 #define LIBSEL_TRIG_INTERNAL_H
 
 #include "math.h"
+#include <stdint.h>
 
 static const float trig_two_over_pi = 0.63661977236758134308f;
 
@@ -32,10 +33,60 @@ static const float trig_c5 = 2.5633440683e-12f;
    itself is uncertain by a whole count and the reduced argument leaves
    the interval the kernels are fitted on.  The measured worst case
    jumps from 3.9 ulp in [2^22, 2^23] to 6637 in [2^23, 2^24] and keeps
-   climbing.  Answering NaN says that rather than returning a number
-   that means nothing; a full Payne-Hanek reduction is what it would
-   take to do better. */
+   climbing.  From there trig_reduce_large takes over. */
 static const float trig_max = 8388608.0f;
+
+/* The bits of 2/pi after the binary point, after a zero word that stands
+   for its integer part. */
+static const uint32_t trig_two_over_pi_bits[9] = {
+	0u, 0xA2F9836Eu, 0x4E441529u, 0xFC2757D1u, 0xF534DDC0u,
+	0xDB629599u, 0x3C439041u, 0xFE5163ABu, 0xDEBBC561u
+};
+
+/* The 32 bits of trig_two_over_pi_bits from bit `pos` on. */
+static uint32_t trig_bits_at(int pos)
+{
+	int w = pos >> 5, b = pos & 31;
+	uint32_t first = trig_two_over_pi_bits[w];
+	return b ? (first << b) | (trig_two_over_pi_bits[w + 1] >> (32 - b)) : first;
+}
+
+/* Payne-Hanek reduction of a finite |x| >= 2^23.  |x| is m * 2^s, m its
+   24-bit significand and s >= 0; x * 2/pi modulo 4 needs only the bits
+   of 2/pi that 2^s moves to weight 2^1 and below.  Ninety-six of them
+   times m give the quadrant in the top two bits of the product and the
+   fraction in the 64 after them, short by less than 2^-68 of a quadrant
+   for the bits left out.  The fraction, taken in [-1/2, 1/2), times pi/2
+   is r. */
+static int trig_reduce_large(float x, float *r)
+{
+	union { float f; uint32_t u; } c;
+	c.f = x;
+	uint64_t m = (c.u & 0x7FFFFFu) | 0x800000u;
+	int pos = 32 + (int)((c.u >> 23) & 0xFFu) - 150 - 2;
+	uint64_t p0 = m * trig_bits_at(pos);
+	uint64_t p1 = m * trig_bits_at(pos + 32);
+	uint64_t p2 = m * trig_bits_at(pos + 64);
+
+	/* The product's bits 0..95, in three words. */
+	uint32_t lo = (uint32_t)p2;
+	uint64_t t = (p2 >> 32) + (uint32_t)p1;
+	uint32_t mid = (uint32_t)t;
+	uint32_t hi = (uint32_t)((t >> 32) + (p1 >> 32) + (uint32_t)p0);
+
+	int q = (int)(hi >> 30);
+	uint64_t frac = ((uint64_t)(hi & 0x3FFFFFFFu) << 34) | ((uint64_t)mid << 2) | (lo >> 30);
+	/* A fraction of a half or more is the next quadrant less the rest. */
+	q = (q + (int)(frac >> 63)) & 3;
+	float t_r = (float)((double)(int64_t)frac * 8.51530395021638647334e-20); /* pi/2 / 2^64 */
+
+	if (c.u >> 31) {
+		q = (4 - q) & 3;
+		t_r = -t_r;
+	}
+	*r = t_r;
+	return q;
+}
 
 static float trig_kernel_sin(float x)
 {
@@ -60,15 +111,14 @@ static float trig_kernel_cos(float x)
 	return r;
 }
 
-/* Reduce x to r in [-pi/4, pi/4] and return the quadrant, or -1 when the
-   argument is beyond what this reduction can say anything about. */
+/* Reduce a finite x to r in [-pi/4, pi/4] and return the quadrant. */
 static int trig_reduce(float x, float *r)
 {
 	float t;
 	int q;
 
 	if (!(fabsf(x) < trig_max))
-		return -1;
+		return trig_reduce_large(x, r);
 
 	q = (int)(x * trig_two_over_pi + (x >= 0.0f ? 0.5f : -0.5f));
 

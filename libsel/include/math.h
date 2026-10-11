@@ -65,6 +65,9 @@ typedef double double_t;
 
 #define MATH_ERRNO     1
 #define MATH_ERREXCEPT 2
+/* Domain and range errors set errno; libsel has no <fenv.h> to report
+   exceptions through. */
+#define math_errhandling MATH_ERRNO
 
 #define FP_NAN       0
 #define FP_INFINITE  1

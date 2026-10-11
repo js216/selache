@@ -3,13 +3,16 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 
 __attribute__((weak)) float asinf(float x)
 {
 	if (isnan(x))
 		return x;
-	if (x < -1.0f || x > 1.0f)
+	if (x < -1.0f || x > 1.0f) {
+		errno = EDOM;
 		return NAN;
+	}
 	if (x == 0.0f)
 		return x;
 

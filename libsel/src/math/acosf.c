@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 
 __attribute__((weak)) float acosf(float x)
 {
@@ -10,8 +11,10 @@ __attribute__((weak)) float acosf(float x)
 
 	if (isnan(x))
 		return x;
-	if (x < -1.0f || x > 1.0f)
+	if (x < -1.0f || x > 1.0f) {
+		errno = EDOM;
 		return NAN;
+	}
 
 	/* `pi/2 - asinf(x)` cancels as x approaches one, where asin is
 	   itself near pi/2 and the answer is near zero: acos(1-e) is about

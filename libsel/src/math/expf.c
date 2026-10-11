@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
+#include <errno.h>
 
 /* ln2 split so that `n * ln2_hi` is exact.  ln2_hi keeps nine
    significant bits, which leaves fifteen for n before the product needs
@@ -29,8 +30,10 @@ __attribute__((weak)) float expf(float x)
 	if (x == 0.0f)
 		return 1.0f;
 
-	if (x > 88.72f)
+	if (x > 88.72f) {
+		errno = ERANGE;
 		return INFINITY;
+	}
 	if (x < -87.33f)
 		return 0.0f;
 
