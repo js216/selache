@@ -58,6 +58,10 @@ struct LowerCtx {
     /// `for` counters bounded in the body being lowered: name, storage
     /// and largest value (`for_counter_bound`).
     counter_bounds: Vec<(String, String, u64)>,
+    /// The arguments of the copysignf call in the binary operation being
+    /// lowered whose other operand is a NaN whenever its sign source is
+    /// (`copysign_meets_its_nan`).
+    copysign_nan_absorbed: Option<*const Expr>,
     /// Every name whose address the function takes anywhere.
     func_address_taken: HashSet<String>,
     /// Pointer locals that only ever hold the address of a named object
@@ -295,6 +299,7 @@ impl LowerCtx {
             const_bitfield_locals: HashMap::new(),
             const_fn_ptr_arrays: HashMap::new(),
             counter_bounds: Vec::new(),
+            copysign_nan_absorbed: None,
             func_address_taken: HashSet::new(),
             safe_ptr_locals: HashSet::new(),
             for_counters: Vec::new(),
@@ -528,6 +533,10 @@ impl LowerCtx {
                 .collect();
             let added: Vec<String> = statics.into_iter().filter(|n| names.insert(n.clone())).collect();
             invalidate_const_locals(self, &names);
+            // A member of a global may have been written by the call too.
+            let locals = &self.locals;
+            self.const_bitfield_locals
+                .retain(|(base, _), _| matches!(locals.get(base), Some(LocalStorage::Reg(_) | LocalStorage::Stack(_))));
             for n in added {
                 names.remove(&n);
             }
@@ -829,9 +838,12 @@ pub const FALU_BUILTINS: [(&str, crate::ir::Falu2); 4] = [
     ("__builtin_fmaxf", crate::ir::Falu2::Max),
 ];
 
-/// `dst = f(x, y)` in compares, moves and bit operations, as C would
-/// write it for numbers (a NaN answers differently).
-fn lower_falu2_plainly(ctx: &mut LowerCtx, f: crate::ir::Falu2, dst: VReg, x: VReg, y: VReg) {
+/// `dst = f(x, y)` as C has it: the float ALU's MIN, MAX and COPYSIGN
+/// answer all ones for any NaN operand, where fminf and fmaxf take the
+/// other operand and copysignf keeps x's bits.  A `nan_free` operand is a
+/// literal, so its NaN test is left out.  Clip, which C does not define,
+/// is the instruction unless SELCC_NO=falu_builtins, then compares.
+fn lower_falu2(ctx: &mut LowerCtx, f: crate::ir::Falu2, dst: VReg, x: VReg, y: VReg, nan_free: [bool; 2]) {
     use crate::ir::{Cond, Falu2};
     let mask = |ctx: &mut LowerCtx, value: i64| {
         let m = ctx.alloc_vreg();
@@ -840,9 +852,15 @@ fn lower_falu2_plainly(ctx: &mut LowerCtx, f: crate::ir::Falu2, dst: VReg, x: VR
     };
     match f {
         Falu2::Min | Falu2::Max => {
+            let (x, y) = if nan_free[1] || !nan_free[0] { (x, y) } else { (y, x) };
+            // LT: GT is NOT LE, true when unordered.
             ctx.emit(IrOp::Copy(dst, y));
-            ctx.emit(IrOp::FCmp(x, y));
-            ctx.emit(IrOp::CondMove(dst, x, if f == Falu2::Min { Cond::Lt } else { Cond::Gt }));
+            ctx.emit(if f == Falu2::Min { IrOp::FCmp(x, y) } else { IrOp::FCmp(y, x) });
+            ctx.emit(IrOp::CondMove(dst, x, Cond::Lt));
+            if !nan_free[0] && !nan_free[1] {
+                ctx.emit(IrOp::FCmp(y, y));
+                ctx.emit(IrOp::CondMove(dst, x, Cond::Ne));
+            }
         }
         Falu2::Copysign => {
             let (m, s) = (mask(ctx, 0x7FFF_FFFF), mask(ctx, 0x8000_0000));
@@ -850,6 +868,9 @@ fn lower_falu2_plainly(ctx: &mut LowerCtx, f: crate::ir::Falu2, dst: VReg, x: VR
             ctx.emit(IrOp::BitAnd(a, x, m));
             ctx.emit(IrOp::BitAnd(b, y, s));
             ctx.emit(IrOp::BitOr(dst, a, b));
+        }
+        Falu2::Clip if !crate::switches::off("falu_builtins") => {
+            ctx.emit(IrOp::Falu2(f, dst, x, y));
         }
         Falu2::Clip => {
             let m = mask(ctx, 0x7FFF_FFFF);
@@ -863,6 +884,55 @@ fn lower_falu2_plainly(ctx: &mut LowerCtx, f: crate::ir::Falu2, dst: VReg, x: VR
             ctx.emit(IrOp::CondMove(dst, lo, Cond::Lt));
         }
     }
+}
+
+/// `call`'s arguments if it is `__builtin_copysignf(x, y)` of a float `y`
+/// read from non-volatile objects, and `other`, the operand it is added
+/// to, subtracted from or multiplied by, is a NaN whenever `y` is: SHARC
+/// arithmetic, CLIP and fabsf's AND carry a NaN through.
+/// Neither operand has a side effect, so both read the same `y`.
+fn copysign_meets_its_nan(ctx: &LowerCtx, other: &Expr, call: &Expr) -> Option<*const Expr> {
+    fn nan_follows(e: &Expr, y: &Expr) -> bool {
+        match e {
+            _ if e == y => true,
+            Expr::Call { name, args } if name == "__builtin_clipf" || name == FABSF => {
+                args.first().is_some_and(|a| nan_follows(a, y))
+            }
+            Expr::Unary { op: UnaryOp::Neg, operand } => nan_follows(operand, y),
+            Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul, lhs, rhs } => {
+                nan_follows(lhs, y) || nan_follows(rhs, y)
+            }
+            _ => false,
+        }
+    }
+    fn pure(e: &Expr) -> bool {
+        match e {
+            Expr::Ident(_) | Expr::FloatLit(_) | Expr::IntLit(..) => true,
+            Expr::Call { name, args } if name == "__builtin_clipf" || name == FABSF => {
+                args.iter().all(pure)
+            }
+            Expr::Unary { operand, .. } | Expr::Cast(_, operand) => pure(operand),
+            Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul, lhs, rhs } => {
+                pure(lhs) && pure(rhs)
+            }
+            _ => false,
+        }
+    }
+    let Expr::Call { name, args } = call else { return None };
+    let [x, y] = args.as_slice() else { return None };
+    let float = |e: &Expr| {
+        matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)), Some(t) if matches!(t.unqualified(), Type::Float))
+    };
+    (name == "__builtin_copysignf"
+        && float(&args[1])
+        && float(other)
+        && pure(x)
+        && pure(y)
+        && pure(other)
+        && nan_follows(other, y)
+        && !reads_volatile(ctx, other)
+        && !reads_volatile(ctx, call))
+        .then(|| args.as_ptr())
 }
 
 /// Collect all variable names that appear on the left side of an assignment.
@@ -912,7 +982,7 @@ fn stmt_contains_call(stmt: &Stmt) -> bool {
         Stmt::Switch { expr, body } => expr_contains_call(expr) || contains_call(body),
         Stmt::CaseLabel(expr) => expr_contains_call(expr),
         Stmt::Label(_, inner) => stmt_contains_call(inner),
-        Stmt::DefaultLabel
+        Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -1056,7 +1126,7 @@ fn collect_assigned(stmt: &Stmt, set: &mut HashSet<String>) {
             }
         }
         Stmt::CaseLabel(_)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -1247,6 +1317,24 @@ pub(crate) fn collect_labels_and_gotos(
 }
 
 /// True when any statement in `stmts` defines a named label.
+/// Whether a `case lo ... hi:` is anywhere in `stmts`: the passes that
+/// fold a switch by its case values read single values only.
+pub(crate) fn stmts_have_case_range(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::CaseRange(..) => true,
+        Stmt::If { then_body, else_body, .. } => {
+            stmts_have_case_range(then_body) || else_body.as_deref().is_some_and(stmts_have_case_range)
+        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => stmts_have_case_range(body),
+        Stmt::For { init, body, .. } => {
+            init.as_deref().is_some_and(|i| stmts_have_case_range(std::slice::from_ref(i))) || stmts_have_case_range(body)
+        }
+        Stmt::Block(b) | Stmt::DeclGroup(b) => stmts_have_case_range(b),
+        Stmt::Label(_, inner) => stmts_have_case_range(std::slice::from_ref(inner)),
+        _ => false,
+    })
+}
+
 pub(crate) fn stmts_define_label(stmts: &[Stmt]) -> bool {
     let mut labels = HashSet::new();
     let mut gotos = HashMap::new();
@@ -1320,7 +1408,7 @@ fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
         }
         Stmt::Label(_, inner) => add_address_taken_roots_in_stmt(inner, set),
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -2017,29 +2105,58 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             expr_type(e, ctx).map(|t| resolve_type(&t, ctx))
         }
     };
+    // resolve_type drops the qualifiers.
+    let is_const = |e: &Expr| expr_type(e, ctx).is_some_and(|t| resolve_type_chain(&t, ctx).is_const());
     let bad = |msg: &str| Err(Error::Compile { msg: msg.to_string() });
     let is_void = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::Void));
     let is_ptr = |t: &Option<Type>| t.as_ref().is_some_and(|t| t.is_pointer() || matches!(t.unqualified(), Type::Array(..)));
     let is_flt = |t: &Option<Type>| t.as_ref().is_some_and(Type::is_float);
+    let void_pointer = |t: &Option<Type>| {
+        matches!(t.as_ref().map(Type::unqualified), Some(Type::Pointer(p)) if matches!(resolve_type(p, ctx).unqualified(), Type::Void))
+    };
     match expr {
         Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
             if function_name(target) {
                 return bad("assignment to a function (C99 6.5.16p2)");
             }
             let tt = ty(target);
-            if tt.as_ref().is_some_and(Type::is_const) {
+            if is_const(target) {
                 return bad("assignment to a const object (C99 6.5.16p2)");
             }
             if matches!(tt.as_ref().map(Type::unqualified), Some(Type::Array(..))) {
                 return bad("assignment to an array (C99 6.5.16p2)");
             }
-            if is_void(&ty(value)) {
+            let vt = ty(value);
+            if is_void(&vt) {
                 return bad("a void value assigned (C99 6.5.16.1p1)");
+            }
+            if let (Expr::Assign { .. }, Some(to)) = (expr, expr_type(target, ctx)) {
+                if let Some(why) = assignment_violation(ctx, &to, value) {
+                    return bad(why);
+                }
+            }
+            let tag = |t: &Option<Type>| match t.as_ref().map(Type::unqualified) {
+                Some(Type::Struct { name, .. }) => Some((true, name.clone())),
+                Some(Type::Union { name, .. }) => Some((false, name.clone())),
+                _ => None,
+            };
+            if let (Expr::Assign { .. }, Some(t), Some(v)) = (expr, tag(&tt), tag(&vt)) {
+                if t.0 != v.0 || (t.1.is_some() && v.1.is_some() && t.1 != v.1) {
+                    return bad("assignment between different structure or union types (C99 6.5.16.1p1)");
+                }
+            }
+            if let Expr::CompoundAssign { op: BinaryOp::Add | BinaryOp::Sub, .. } = expr {
+                if void_pointer(&tt) {
+                    return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
+                }
             }
         }
         Expr::PreInc(target) | Expr::PostInc(target) | Expr::PreDec(target) | Expr::PostDec(target) => {
-            if ty(target).as_ref().is_some_and(Type::is_const) {
+            if is_const(target) {
                 return bad("increment or decrement of a const object (C99 6.5.2.4p1)");
+            }
+            if void_pointer(&ty(target)) {
+                return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
             }
         }
         Expr::AddrOf(inner) => {
@@ -2067,8 +2184,8 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad("sizeof of a bit-field (C99 6.5.3.4p1)");
                 }
                 if let Expr::Ident(name) = e {
-                    let object = ctx.local_types.contains_key(name) || ctx.globals.contains_key(name);
-                    if !object && ctx.function_return_types.contains_key(name) {
+                    // A prototype is among `globals` too.
+                    if !ctx.local_types.contains_key(name) && is_function(name) {
                         return bad("sizeof of a function (C99 6.5.3.4p1)");
                     }
                 }
@@ -2101,6 +2218,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             match op {
                 BinaryOp::Mod if is_flt(&lt) || is_flt(&rt) => return bad("% with a floating operand (C99 6.5.5p2)"),
                 BinaryOp::Add if is_ptr(&lt) && is_ptr(&rt) => return bad("pointer + pointer (C99 6.5.6p2)"),
+                BinaryOp::Add | BinaryOp::Sub if void_pointer(&lt) || (*op == BinaryOp::Add && void_pointer(&rt)) => {
+                    return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
+                }
                 BinaryOp::Eq | BinaryOp::Ne => {
                     let null = |e: &Expr| const_i64_expr(e) == Some(0);
                     let int_vs_ptr = (is_ptr(&lt) && rt.as_ref().is_some_and(Type::is_integer) && !null(rhs))
@@ -2112,12 +2232,27 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 _ => {}
             }
         }
+        Expr::Cast(to, operand) => {
+            let aggregate = |t: &Type| matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. });
+            if !matches!(resolve_type(to, ctx).unqualified(), Type::Void) && ty(operand).as_ref().is_some_and(aggregate) {
+                return bad("a cast of a structure or union value (C99 6.5.4p2)");
+            }
+        }
         Expr::Ternary { then_expr, else_expr, .. } => {
             // An operand whose type is not known here (an undeclared
             // `__builtin_abort()`) is neither.
             let (tt, et) = (ty(then_expr), ty(else_expr));
             if tt.is_some() && et.is_some() && is_void(&tt) != is_void(&et) {
                 return bad("?: with one void operand and one not (C99 6.5.15p3)");
+            }
+            if let (Some(Type::Pointer(a)), Some(Type::Pointer(b))) =
+                (operand_type(ctx, then_expr).map(|t| t.unqualified().clone()), operand_type(ctx, else_expr).map(|t| t.unqualified().clone()))
+            {
+                // Qualifiers aside, as the result takes both operands'.
+                let bare = |t: &Type| resolve_type_chain(t, ctx).unqualified().clone();
+                if pointees_mismatch(ctx, &bare(&a), &bare(&b)) {
+                    return bad("?: of pointers to incompatible types (C99 6.5.15p3)");
+                }
             }
         }
         // A local object called (a global's entry does not tell an object
@@ -2135,6 +2270,161 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// The type `value` has as an operand: an array is a pointer to its
+/// element and a function's name a pointer to it (C99 6.3.2.1p3-4).
+fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
+    // A prototype's entry among `globals` is its return type.  A function
+    // known no other way has no type here.
+    if let Expr::Ident(n) = value {
+        if !ctx.local_types.contains_key(n) {
+            let declared = ctx.declared_functions.contains(n).then(|| ctx.globals.get(n)).flatten();
+            if let Some(ret) = ctx.function_return_types.get(n).or(declared) {
+                let params = ctx.function_param_types.get(n).cloned().unwrap_or_default();
+                return Some(Type::FunctionPtr { return_type: Box::new(ret.clone()), params, variadic: false });
+            }
+            if ctx.declared_functions.contains(n) || (ctx.known_functions.contains(n) && !ctx.globals.contains_key(n)) {
+                return None;
+            }
+        }
+    }
+    let t = resolve_type_chain(&expr_type(value, ctx)?, ctx);
+    Some(match t.unqualified() {
+        Type::Array(elem, _) => Type::Pointer(elem.clone()),
+        Type::Bitfield(base, _) => base.as_ref().clone(),
+        _ => t,
+    })
+}
+
+/// Whether `a` and `b` are compatible (C99 6.2.7), qualifiers included.
+/// `long` is `int` and an enumeration `int` here, as their objects are;
+/// a function type without a parameter list takes any.
+fn compatible_types(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
+    let (a, b) = (resolve_type_chain(a, ctx), resolve_type_chain(b, ctx));
+    if a.is_const() != b.is_const() || a.is_volatile() != b.is_volatile() || a.is_restrict() != b.is_restrict() {
+        return false;
+    }
+    fn word(t: &Type) -> &Type {
+        match t {
+            Type::Long | Type::Enum { .. } => &Type::Int,
+            _ => t,
+        }
+    }
+    match (a.unqualified(), b.unqualified()) {
+        (Type::Pointer(x), Type::Pointer(y)) => compatible_types(ctx, x, y),
+        (Type::Array(x, n), Type::Array(y, m)) => compatible_types(ctx, x, y) && (n.is_none() || m.is_none() || n == m),
+        (Type::Struct { name: n, .. }, Type::Struct { name: m, .. }) | (Type::Union { name: n, .. }, Type::Union { name: m, .. }) => {
+            n.is_none() || m.is_none() || n == m
+        }
+        (Type::FunctionPtr { return_type: r, params: p, .. }, Type::FunctionPtr { return_type: q, params: o, .. }) => {
+            compatible_types(ctx, r, q)
+                && (p.is_empty() || o.is_empty() || (p.len() == o.len() && p.iter().zip(o).all(|(x, y)| compatible_types(ctx, x.unqualified(), y.unqualified()))))
+        }
+        (Type::Unsigned(x), Type::Unsigned(y)) => word(x) == word(y),
+        (x, y) => word(x) == word(y),
+    }
+}
+
+/// Why `value` may not be assigned to an object of type `to` (C99
+/// 6.5.16.1p1), the constraint an initializer and a `return` share too.
+fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'static str> {
+    let to = resolve_type_chain(to, ctx);
+    let from = operand_type(ctx, value)?;
+    let pointer = |t: &Type| matches!(t, Type::Pointer(_) | Type::FunctionPtr { .. });
+    let integer = |t: &Type| t.is_integer() && !matches!(t, Type::Bool);
+    let (to_u, from_u) = (to.unqualified(), from.unqualified());
+    if pointer(to_u) && integer(from_u) {
+        return (const_i64_expr(value) != Some(0)).then_some("an integer converted to a pointer without a cast (C99 6.5.16.1p1)");
+    }
+    if integer(to_u) && pointer(from_u) {
+        return Some("a pointer converted to an integer without a cast (C99 6.5.16.1p1)");
+    }
+    let (Type::Pointer(a), Type::Pointer(b)) = (to_u, from_u) else {
+        return match (to_u, from_u) {
+            (Type::FunctionPtr { .. }, Type::FunctionPtr { .. }) if !compatible_types(ctx, to_u, from_u) => {
+                Some("pointers to incompatible types (C99 6.5.16.1p1)")
+            }
+            _ => None,
+        };
+    };
+    let (a, b) = (resolve_type_chain(a, ctx), resolve_type_chain(b, ctx));
+    if (b.is_const() && !a.is_const()) || (b.is_volatile() && !a.is_volatile()) || (b.is_restrict() && !a.is_restrict()) {
+        return Some("a pointer conversion that discards a qualifier (C99 6.5.16.1p1)");
+    }
+    pointees_mismatch(ctx, &a, &b).then_some("pointers to incompatible types (C99 6.5.16.1p1)")
+}
+
+/// Whether pointers to `a` and to `b` point to incompatible types: neither
+/// is void, and they differ in more than an integer's signedness.
+fn pointees_mismatch(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
+    let void = |t: &Type| matches!(t.unqualified(), Type::Void);
+    // A variable-length array's object is a pointer to lowering, so
+    // `expr_type` cannot give `&vla` its type.
+    if [a, b].iter().any(|t| matches!(t.unqualified(), Type::Array(_, None))) {
+        return false;
+    }
+    // Integers that differ in signedness alone, which GCC and Clang take
+    // without a diagnostic unless asked for one (-Wpointer-sign).
+    let signless = |t: &Type| match t.unqualified() {
+        Type::Unsigned(inner) => inner.as_ref().clone(),
+        Type::ULongLong => Type::LongLong,
+        t => t.clone(),
+    };
+    let sign_only = a.unqualified().is_integer()
+        && b.unqualified().is_integer()
+        && compatible_types(ctx, &signless(a), &signless(b));
+    !void(a) && !void(b) && !sign_only && !compatible_types(ctx, a.unqualified(), b.unqualified())
+}
+
+/// An integer constant expression 0, or one cast to `void *` (C99 6.3.2.3p3).
+fn null_pointer_constant(e: &Expr) -> bool {
+    match e {
+        Expr::Cast(Type::Pointer(p), inner) if matches!(p.unqualified(), Type::Void) => null_pointer_constant(inner),
+        _ => const_i64_expr(e) == Some(0),
+    }
+}
+
+/// `check_constraints` of `expr` and every expression in it: a statement's
+/// lowering may take an assignment or a call apart without passing the
+/// whole through `lower_expr`.
+fn check_constraints_within(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
+    check_constraints(ctx, expr)?;
+    let mut inner: Vec<&Expr> = Vec::new();
+    match expr {
+        Expr::Unary { operand: a, .. }
+        | Expr::AddrOf(a)
+        | Expr::Deref(a)
+        | Expr::Cast(_, a)
+        | Expr::RealPart(a)
+        | Expr::ImagPart(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => inner.push(a),
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Comma(a, b)
+        | Expr::Index(a, b)
+        | Expr::Assign { target: a, value: b }
+        | Expr::CompoundAssign { target: a, value: b, .. }
+        | Expr::ArrayDesignator { index: a, value: b } => inner.extend([a.as_ref(), b.as_ref()]),
+        Expr::Ternary { cond, then_expr, else_expr } => inner.extend([cond.as_ref(), then_expr.as_ref(), else_expr.as_ref()]),
+        Expr::Call { args, .. } | Expr::InitList(args) => inner.extend(args),
+        Expr::CallIndirect { func_expr, args } => {
+            inner.push(func_expr);
+            inner.extend(args);
+        }
+        Expr::Sizeof(arg) => {
+            if let SizeofArg::Expr(e) = arg.as_ref() {
+                inner.push(e);
+            }
+        }
+        _ => {}
+    }
+    inner.into_iter().try_for_each(|e| check_constraints_within(ctx, e))
 }
 
 fn undeclared(name: &str) -> Error {
@@ -3274,6 +3564,34 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
 }
 
 fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
+    // A declared name is in scope in its own initializer (C99 6.2.1p7):
+    // `struct b *b = malloc(sizeof *b)`.
+    if let Stmt::VarDecl { name, ty, init: Some(e), .. } = stmt {
+        let shadowed = ctx.local_types.insert(name.clone(), ty.clone());
+        let checked = check_constraints_within(ctx, e).and_then(|()| match e {
+            Expr::InitList(_) => Ok(()),
+            _ => assignment_violation(ctx, ty, e).map_or(Ok(()), |why| Err(Error::Compile { msg: why.to_string() })),
+        });
+        match shadowed {
+            Some(t) => ctx.local_types.insert(name.clone(), t),
+            None => ctx.local_types.remove(name),
+        };
+        checked?;
+    }
+    if let Stmt::Return(Some(e)) = stmt {
+        if let Some(why) = assignment_violation(ctx, &ctx.return_type.clone(), e) {
+            return Err(Error::Compile { msg: why.to_string() });
+        }
+    }
+    match stmt {
+        Stmt::Expr(e)
+        | Stmt::Return(Some(e))
+        | Stmt::If { cond: e, .. }
+        | Stmt::While { cond: e, .. }
+        | Stmt::DoWhile { cond: e, .. }
+        | Stmt::Switch { expr: e, .. } => check_constraints_within(ctx, e)?,
+        _ => {}
+    }
     match ctx.escape_at.get(&(stmt as *const Stmt)) {
         Some(set) => {
             let set = set.clone();
@@ -3952,7 +4270,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         Stmt::Switch { expr, body } => {
             lower_switch(ctx, expr, body)?;
         }
-        Stmt::CaseLabel(_) | Stmt::DefaultLabel => {
+        Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel => {
             // Emit the next IR label allocated by the enclosing lower_switch.
             if let Some(labels) = ctx.switch_labels.last() {
                 let idx = ctx.switch_label_idx;
@@ -4381,7 +4699,8 @@ fn collect_type_defs(ty: &Type, defs: &mut Vec<(String, Vec<(String, Type)>)>) {
         Type::Pointer(inner)
         | Type::Array(inner, _)
         | Type::Const(inner)
-        | Type::Volatile(inner) => collect_type_defs(inner, defs),
+        | Type::Volatile(inner)
+        | Type::Restrict(inner) => collect_type_defs(inner, defs),
         _ => {}
     }
 }
@@ -4405,7 +4724,7 @@ fn resolve_struct_fields<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a [(St
                 Some(fields.as_slice())
             }
         }
-        Type::Volatile(inner) | Type::Const(inner) => resolve_struct_fields(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => resolve_struct_fields(inner, ctx),
         Type::Typedef(name) => {
             // Look up typedef — resolve to its target type, then recurse.
             if let Some(td_ty) = ctx.resolve_typedef(name) {
@@ -4491,6 +4810,7 @@ fn resolve_type_chain(ty: &Type, ctx: &LowerCtx) -> Type {
         // chain is resolved.
         let was_volatile = cur.is_volatile();
         let was_const = cur.is_const();
+        let was_restrict = cur.is_restrict();
         let next = match cur.unqualified() {
             Type::Typedef(name) => match ctx.resolve_typedef(name) {
                 Some(target) => target.clone(),
@@ -4499,6 +4819,9 @@ fn resolve_type_chain(ty: &Type, ctx: &LowerCtx) -> Type {
             _ => return cur,
         };
         let mut next = next;
+        if was_restrict && !next.is_restrict() {
+            next = Type::Restrict(Box::new(next));
+        }
         if was_volatile && !next.is_volatile() {
             next = Type::Volatile(Box::new(next));
         }
@@ -4556,7 +4879,7 @@ fn aggregate_pack(ty: &Type, ctx: &LowerCtx) -> u8 {
             .resolve_typedef(name)
             .map(|target| aggregate_pack(target, ctx))
             .unwrap_or(0),
-        Type::Const(inner) | Type::Volatile(inner) => aggregate_pack(inner, ctx),
+        Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => aggregate_pack(inner, ctx),
         _ => 0,
     }
 }
@@ -4817,6 +5140,7 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             Type::Volatile(Box::new(materialize_in(inner, ctx, open)))
         }
         Type::Const(inner) => Type::Const(Box::new(materialize_in(inner, ctx, open))),
+        Type::Restrict(inner) => Type::Restrict(Box::new(materialize_in(inner, ctx, open))),
         Type::Bitfield(inner, width) => Type::Bitfield(
             Box::new(materialize_in(inner, ctx, open)),
             *width,
@@ -5578,7 +5902,65 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
 /// underlying type is signed (C99 6.7.2.1 p9). Uses the same
 /// Shr/Lshr/Shl idiom as `emit_byte_load` (SHARC ASHIFT takes a negated
 /// count for right shifts; see the Neg emits below).
+/// A field of up to 32 bits that runs from its word into the next, as a
+/// `long long` one may (`unsigned long long a:8, b:32;` puts b at bits 8
+/// to 39): both words, the low part of the field from the first.
+fn crosses_word(info: &BitfieldInfo) -> bool {
+    info.bit_offset < 32 && info.bit_offset + u32::from(info.bit_width) > 32 && info.bit_width <= 32
+}
+
+fn emit_cross_word_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldInfo) -> VReg {
+    let off = i64::from(info.bit_offset);
+    let width = i64::from(info.bit_width);
+    let lo = ctx.alloc_vreg();
+    ctx.emit(IrOp::Load(lo, container_addr, 0));
+    let hi = ctx.alloc_vreg();
+    ctx.emit(IrOp::Load(hi, container_addr, 4));
+    let down = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(down, -off));
+    let lo_part = ctx.alloc_vreg();
+    ctx.emit(IrOp::Lshr(lo_part, lo, down));
+    let up = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(up, 32 - off));
+    let hi_part = ctx.alloc_vreg();
+    ctx.emit(IrOp::Shl(hi_part, hi, up));
+    let joined = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitOr(joined, lo_part, hi_part));
+    if width == 32 {
+        return joined;
+    }
+    let dst = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitFieldExtract { dst, src: joined, pos: 0, len: width as u8, signed: info.signed });
+    dst
+}
+
+fn emit_cross_word_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val: VReg, info: &BitfieldInfo) {
+    let off = i64::from(info.bit_offset);
+    let width = i64::from(info.bit_width);
+    let lo_bits = 32 - off;
+    // The low word takes the field's low `lo_bits` bits at `off`.
+    let lo = ctx.alloc_vreg();
+    ctx.emit(IrOp::Load(lo, container_addr, 0));
+    let lo_new = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitFieldDeposit { dst: lo_new, base: lo, src: val, pos: off as u8, len: lo_bits as u8 });
+    ctx.emit(IrOp::Store(lo_new, container_addr, 0));
+    // The high word takes the rest at bit 0.
+    let hi = ctx.alloc_vreg();
+    ctx.emit(IrOp::Load(hi, container_addr, 4));
+    let down = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(down, -lo_bits));
+    let rest = ctx.alloc_vreg();
+    ctx.emit(IrOp::Lshr(rest, val, down));
+    let hi_new = ctx.alloc_vreg();
+    let hi_len = (width - lo_bits) as u8;
+    ctx.emit(IrOp::BitFieldDeposit { dst: hi_new, base: hi, src: rest, pos: 0, len: hi_len });
+    ctx.emit(IrOp::Store(hi_new, container_addr, 4));
+}
+
 fn emit_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldInfo) -> VReg {
+    if crosses_word(info) {
+        return emit_cross_word_bitfield_load(ctx, container_addr, info);
+    }
     let word = ctx.alloc_vreg();
     ctx.emit(IrOp::Load(word, container_addr, 0));
     let width = info.bit_width as i64;
@@ -5742,6 +6124,9 @@ fn bitfield_value(ctx: &mut LowerCtx, val: VReg, info: &BitfieldInfo) -> VReg {
 /// matches the pattern in `emit_byte_store` and preserves bits outside
 /// the field per C99 6.7.2.1.
 fn emit_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val: VReg, info: &BitfieldInfo) {
+    if crosses_word(info) {
+        return emit_cross_word_bitfield_store(ctx, container_addr, val, info);
+    }
     let width = info.bit_width as i64;
     let bit_off = info.bit_offset as i64;
     let field_mask_val = if width >= 32 {
@@ -6383,8 +6768,16 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             else_expr,
             ..
         } => {
-            let tt = expr_type(then_expr, ctx);
-            let et = expr_type(else_expr, ctx);
+            // An array operand is a pointer to its first element (C99
+            // 6.3.2.1p3): `c ? "1" : row` is a `char *`, not a `char[2]`.
+            let decay = |t: Option<Type>| {
+                t.map(|t| match resolve_type(&t, ctx).unqualified() {
+                    Type::Array(elem, _) => Type::Pointer(elem.clone()),
+                    _ => t,
+                })
+            };
+            let tt = decay(expr_type(then_expr, ctx));
+            let et = decay(expr_type(else_expr, ctx));
             match (&tt, &et) {
                 // Both arithmetic: integer promotion then usual arithmetic
                 // conversions (C99 6.5.15p5, 6.3.1.1, 6.3.1.8).
@@ -6406,6 +6799,9 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                         _ => Some(pt),
                     }
                 }
+                // A null pointer constant takes the other operand's type
+                // (C99 6.5.15p6), whichever side it is on.
+                (Some(t), Some(e)) if t.is_pointer() && e.is_pointer() && null_pointer_constant(then_expr) => et,
                 // Pointer vs null/void/integer-zero: prefer the pointer type.
                 (Some(t), _) if t.is_pointer() => tt,
                 (_, Some(e)) if e.is_pointer() => et,
@@ -6437,10 +6833,15 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                 // `void (*signal(int, void (*)(int)))(int)` is a function
                 // pointer, not one `signal` is a variable of (see the
                 // matching note in the `Expr::Call` lowering arm).
-                if ctx.known_functions.contains(name) {
-                    ctx.globals.get(name).cloned()
+                // `known_functions` holds extern objects too: one that
+                // is a function pointer gives what it points to returns.
+                let t = ctx.globals.get(name)?;
+                if ctx.declared_functions.contains(name) {
+                    Some(t.clone())
+                } else if ctx.known_functions.contains(name) {
+                    callee_pointer_signature(t, ctx).map(|(ret, _)| ret).or_else(|| Some(t.clone()))
                 } else {
-                    ctx.globals.get(name).and_then(function_ptr_ret_type)
+                    function_ptr_ret_type(t)
                 }
             }),
         Expr::CallIndirect { func_expr, .. } => expr_function_ptr_ret_type(func_expr, ctx),
@@ -7121,12 +7522,18 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     vs.push(coerce_vreg_for(ctx, v, a, &Type::Float));
                 }
                 let dst = ctx.alloc_vreg_float();
-                // SELCC_NO=falu_builtins: what C would write instead.
-                if crate::switches::off("falu_builtins") {
-                    lower_falu2_plainly(ctx, f, dst, vs[0], vs[1]);
-                } else {
+                // COPYSIGN's all ones differs from copysignf only for a
+                // NaN y, which makes the sum or product a NaN anyway.
+                // SELCC_NO=falu_builtins: the bit operations.
+                if f == crate::ir::Falu2::Copysign
+                    && ctx.copysign_nan_absorbed == Some(args.as_ptr())
+                    && !crate::switches::off("falu_builtins")
+                {
                     ctx.emit(IrOp::Falu2(f, dst, vs[0], vs[1]));
+                    return Ok(dst);
                 }
+                let literal = |a: &Expr| matches!(a, Expr::FloatLit(v) if !v.is_nan());
+                lower_falu2(ctx, f, dst, vs[0], vs[1], [literal(&args[0]), literal(&args[1])]);
                 return Ok(dst);
             }
             // fabsf is the float with its sign bit cleared, NaN and -0
@@ -8659,8 +9066,15 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
         binary_common_is_unsigned(ctx, lhs, rhs)
     };
 
-    let l = lower_expr(ctx, lhs)?;
-    let r = lower_expr(ctx, rhs)?;
+    let outer = ctx.copysign_nan_absorbed;
+    if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul) {
+        ctx.copysign_nan_absorbed =
+            copysign_meets_its_nan(ctx, lhs, rhs).or_else(|| copysign_meets_its_nan(ctx, rhs, lhs));
+    }
+    let l = lower_expr(ctx, lhs);
+    let r = l.is_ok().then(|| lower_expr(ctx, rhs));
+    ctx.copysign_nan_absorbed = outer;
+    let (l, r) = (l?, r.expect("lhs lowered")?);
     // C99 6.3.1.8: with a `double` operand the other converts to double.
     if ctx.is_double_vreg(l) || ctx.is_double_vreg(r) {
         let l = emit_to_double_for(ctx, l, lhs);
@@ -9571,7 +9985,7 @@ fn constant_same_scalar_lvalue_comparison(
 fn type_contains_volatile(ty: &Type) -> bool {
     match ty {
         Type::Volatile(_) => true,
-        Type::Const(inner)
+        Type::Const(inner) | Type::Restrict(inner)
         | Type::Unsigned(inner)
         | Type::Pointer(inner)
         | Type::Array(inner, _)
@@ -9754,7 +10168,7 @@ fn const_int_to_type(ctx: &LowerCtx, val: i64, dst_ty: &Type) -> i64 {
 fn object_is_volatile(ty: &Type, ctx: &LowerCtx) -> bool {
     match ty {
         Type::Volatile(_) => true,
-        Type::Const(inner) | Type::Array(inner, _) => object_is_volatile(inner, ctx),
+        Type::Const(inner) | Type::Restrict(inner) | Type::Array(inner, _) => object_is_volatile(inner, ctx),
         Type::Typedef(name) => ctx.resolve_typedef(name).is_some_and(|t| object_is_volatile(t, ctx)),
         _ => false,
     }
@@ -10968,7 +11382,7 @@ fn stmt_uses_alias_only_as_const_index(name: &str, stmt: &Stmt) -> bool {
         }
         Stmt::Label(_, inner) => stmt_uses_alias_only_as_const_index(name, inner),
         Stmt::CaseLabel(expr) => expr_uses_alias_only_as_const_index(name, expr),
-        Stmt::DefaultLabel
+        Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -11577,6 +11991,9 @@ fn lower_for(
     if let Some(init_stmt) = init {
         lower_stmt(ctx, init_stmt)?;
     }
+    for e in cond.into_iter().chain(step) {
+        check_constraints_within(ctx, e)?;
+    }
     let mut assigned = assigned_in_stmts(body);
     if let Some(step_expr) = step {
         collect_assigned_expr(step_expr, &mut assigned);
@@ -11646,7 +12063,7 @@ fn lower_for(
 fn enterable_past_the_test(stmts: &[Stmt], in_switch: bool) -> bool {
     stmts.iter().any(|stmt| match stmt {
         Stmt::Label(..) => true,
-        Stmt::CaseLabel(_) | Stmt::DefaultLabel => !in_switch,
+        Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel => !in_switch,
         Stmt::Switch { body, .. } => enterable_past_the_test(body, true),
         Stmt::If { then_body, else_body, .. } => {
             enterable_past_the_test(then_body, in_switch)
@@ -11830,13 +12247,21 @@ fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> 
     Ok(())
 }
 
-/// Collect all CaseLabel / DefaultLabel positions from a switch body,
+/// One label of a switch: a value, a GNU range of them, or default.
+enum CaseKind {
+    Value(Expr),
+    Range(Expr, Expr),
+    Default,
+}
+
+/// Collect all case / default label positions from a switch body,
 /// recursing into nested blocks, loops, etc. (Duff's device).
-fn collect_case_labels(stmts: &[Stmt], out: &mut Vec<Option<Expr>>) {
+fn collect_case_labels(stmts: &[Stmt], out: &mut Vec<CaseKind>) {
     for s in stmts {
         match s {
-            Stmt::CaseLabel(e) => out.push(Some(e.clone())),
-            Stmt::DefaultLabel => out.push(None),
+            Stmt::CaseLabel(e) => out.push(CaseKind::Value(e.clone())),
+            Stmt::CaseRange(lo, hi) => out.push(CaseKind::Range(lo.clone(), hi.clone())),
+            Stmt::DefaultLabel => out.push(CaseKind::Default),
             Stmt::Block(inner) | Stmt::DeclGroup(inner) => collect_case_labels(inner, out),
             Stmt::If {
                 then_body,
@@ -11874,30 +12299,61 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     let assigned = assigned_in_stmts(body);
 
     // Collect all case/default labels from the body (may be nested).
-    let mut labels_info: Vec<Option<Expr>> = Vec::new();
+    let mut labels_info: Vec<CaseKind> = Vec::new();
     collect_case_labels(body, &mut labels_info);
 
     // Allocate an IR label for each case arm.
     let ir_labels: Vec<Label> = labels_info.iter().map(|_| ctx.alloc_label()).collect();
 
     // Find the default case index, if any.
-    let default_idx = labels_info.iter().position(|v| v.is_none());
+    let default_idx = labels_info.iter().position(|v| matches!(v, CaseKind::Default));
+
+    let wide = ctx.is_64bit_vreg(switch_val);
+    let unsigned = expr_type(expr, ctx).is_some_and(|t| ty_is_unsigned(&t.integer_promoted(), ctx));
+    // A case constant in the controlling expression's width (C99 6.8.4.2p5).
+    let case_value = |ctx: &mut LowerCtx, e: &Expr| -> Result<VReg> {
+        let v = lower_expr(ctx, e)?;
+        Ok(if wide && !ctx.is_64bit_vreg(v) { widen_to_64(ctx, v, e) } else { v })
+    };
 
     // Emit the comparison chain.
-    for (i, val) in labels_info.iter().enumerate() {
-        if let Some(val_expr) = val {
-            let case_vreg = lower_expr(ctx, val_expr)?;
-            if ctx.is_64bit_vreg(switch_val) {
-                let case_pair = if ctx.is_64bit_vreg(case_vreg) {
-                    case_vreg
-                } else {
-                    widen_to_64(ctx, case_vreg, val_expr)
-                };
-                ctx.emit(IrOp::Cmp64(switch_val, case_pair));
-            } else {
-                ctx.emit(IrOp::Cmp(switch_val, case_vreg));
+    for (i, kind) in labels_info.iter().enumerate() {
+        match kind {
+            CaseKind::Value(val_expr) => {
+                let case_vreg = case_value(ctx, val_expr)?;
+                ctx.emit(if wide { IrOp::Cmp64(switch_val, case_vreg) } else { IrOp::Cmp(switch_val, case_vreg) });
+                ctx.emit(IrOp::BranchCond(Cond::Eq, ir_labels[i]));
             }
-            ctx.emit(IrOp::BranchCond(Cond::Eq, ir_labels[i]));
+            CaseKind::Range(lo, hi) => {
+                // An empty range, lo above hi in the controlling type,
+                // matches nothing.
+                if let (Some(l), Some(h)) = (const_local_i64_expr(ctx, lo), const_local_i64_expr(ctx, hi)) {
+                    let (l, h) = if wide { (l, h) } else { (i64::from(l as i32), i64::from(h as i32)) };
+                    let empty = if unsigned { (l as u64) > (h as u64) } else { l > h };
+                    if empty {
+                        continue;
+                    }
+                }
+                // lo <= v <= hi as one unsigned compare of v - lo with
+                // hi - lo, which wraps the same way for either signedness.
+                let lo_v = case_value(ctx, lo)?;
+                let hi_v = case_value(ctx, hi)?;
+                if wide {
+                    let off = ctx.alloc_vreg_pair();
+                    ctx.emit(IrOp::Sub64(off, switch_val, lo_v));
+                    let span = ctx.alloc_vreg_pair();
+                    ctx.emit(IrOp::Sub64(span, hi_v, lo_v));
+                    ctx.emit(IrOp::UCmp64(off, span));
+                } else {
+                    let off = ctx.alloc_vreg();
+                    ctx.emit(IrOp::Sub(off, switch_val, lo_v));
+                    let span = ctx.alloc_vreg();
+                    ctx.emit(IrOp::Sub(span, hi_v, lo_v));
+                    ctx.emit(IrOp::UCmp(off, span));
+                }
+                ctx.emit(IrOp::BranchCond(Cond::Le, ir_labels[i]));
+            }
+            CaseKind::Default => {}
         }
     }
 
@@ -13646,8 +14102,29 @@ fn flatten_narrow_array_local(
 ) -> Result<()> {
     let resolved = resolve_type(ty, ctx);
     match resolved.unqualified() {
-        Type::Array(elem, Some(_)) => {
+        Type::Array(elem, Some(n)) => {
             let elem_bytes = crate::types::size_bytes_ctx(elem, ctx);
+            // A string initializing a row of bytes (C99 6.7.8p14), with
+            // or without braces: its bytes, then zeros to the row's end.
+            // Taken leaf by leaf it stored the low byte of the literal's
+            // address in the row's first element.
+            let string = match init {
+                Expr::StringLit(lit) => Some(lit),
+                Expr::InitList(items) if items.len() == 1 => match &items[0] {
+                    Expr::StringLit(lit) => Some(lit),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let (Some(lit), 1) = (string, elem_bytes) {
+                let bytes = crate::lex::literal_bytes(lit);
+                for i in 0..*n {
+                    let v = ctx.alloc_vreg();
+                    ctx.emit(IrOp::LoadImm(v, i64::from(bytes.get(i).copied().unwrap_or(0))));
+                    out.push((byte_offset + i as u32, v));
+                }
+                return Ok(());
+            }
             let items: &[Expr] = match init {
                 Expr::InitList(items) => items.as_slice(),
                 _ => {
@@ -14654,7 +15131,7 @@ fn resolve_type(ty: &Type, ctx: &LowerCtx) -> Type {
             }
             ty.clone()
         }
-        Type::Volatile(inner) | Type::Const(inner) => resolve_type(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => resolve_type(inner, ctx),
         _ => ty.clone(),
     }
 }
@@ -14802,7 +15279,12 @@ fn ternary_scalar_result_type(ctx: &LowerCtx, then_expr: &Expr, else_expr: &Expr
             return Some(Type::usual_arithmetic_conversion(&pt, &pe));
         }
     }
-    Some(tt)
+    // An array arm is a pointer to its first element (C99 6.3.2.1p3); kept
+    // an array, `c ? "1" : row` was narrowed to the two bytes of `char[2]`.
+    match tt.unqualified() {
+        Type::Array(elem, _) => Some(Type::Pointer(elem.clone())),
+        _ => Some(tt),
+    }
 }
 
 /// Check whether a type is an aggregate in the C99 sense (struct, union,
@@ -14812,7 +15294,7 @@ fn ternary_scalar_result_type(ctx: &LowerCtx, then_expr: &Expr, else_expr: &Expr
 fn is_aggregate_type(ty: &Type, ctx: &LowerCtx) -> bool {
     match ty {
         Type::Struct { .. } | Type::Union { .. } | Type::Array(_, _) => true,
-        Type::Volatile(inner) | Type::Const(inner) => is_aggregate_type(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => is_aggregate_type(inner, ctx),
         Type::Typedef(name) => {
             if let Some(td_ty) = ctx.resolve_typedef(name) {
                 return is_aggregate_type(td_ty, ctx);
@@ -14833,7 +15315,7 @@ fn is_aggregate_type(ty: &Type, ctx: &LowerCtx) -> bool {
 fn is_struct_type(ty: &Type, ctx: &LowerCtx) -> bool {
     match ty {
         Type::Struct { .. } | Type::Union { .. } => true,
-        Type::Volatile(inner) | Type::Const(inner) => is_struct_type(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => is_struct_type(inner, ctx),
         Type::Typedef(name) => {
             if let Some(td_ty) = ctx.resolve_typedef(name) {
                 return is_struct_type(td_ty, ctx);
@@ -14861,7 +15343,7 @@ fn type_size_words(ty: &Type, ctx: &LowerCtx) -> u32 {
 fn is_direct_function_ptr_type(ty: &Type, ctx: &LowerCtx) -> bool {
     match ty {
         Type::FunctionPtr { .. } => true,
-        Type::Volatile(inner) | Type::Const(inner) => is_direct_function_ptr_type(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => is_direct_function_ptr_type(inner, ctx),
         Type::Typedef(name) => ctx
             .resolve_typedef(name)
             .is_some_and(|t| is_direct_function_ptr_type(t, ctx)),
@@ -14873,7 +15355,7 @@ fn is_function_ptr_type(ty: &Type, ctx: &LowerCtx) -> bool {
     match ty {
         Type::FunctionPtr { .. } => true,
         Type::Pointer(inner) => is_function_ptr_type(inner, ctx),
-        Type::Volatile(inner) | Type::Const(inner) => is_function_ptr_type(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => is_function_ptr_type(inner, ctx),
         Type::Typedef(name) => {
             if let Some(td_ty) = ctx.resolve_typedef(name) {
                 return is_function_ptr_type(td_ty, ctx);
@@ -15366,7 +15848,7 @@ fn function_ptr_variadic_named(ty: &Type, ctx: &LowerCtx) -> Option<usize> {
         Type::FunctionPtr {
             params, variadic, ..
         } => variadic.then(|| params.len()),
-        Type::Pointer(inner) | Type::Volatile(inner) | Type::Const(inner) => {
+        Type::Pointer(inner) | Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => {
             function_ptr_variadic_named(inner, ctx)
         }
         Type::Typedef(name) => ctx
@@ -15575,7 +16057,7 @@ fn function_ptr_ret_type(ty: &Type) -> Option<Type> {
     match ty {
         Type::FunctionPtr { return_type, .. } => Some((**return_type).clone()),
         Type::Pointer(inner) => function_ptr_ret_type(inner),
-        Type::Volatile(inner) | Type::Const(inner) => function_ptr_ret_type(inner),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => function_ptr_ret_type(inner),
         _ => None,
     }
 }

@@ -45,6 +45,9 @@ pub enum Type {
     Typedef(String),
     Volatile(Box<Type>),
     Const(Box<Type>),
+    /// A `restrict`-qualified pointer (C99 6.7.3p7), which only the
+    /// conversion constraints read; everything else looks through it.
+    Restrict(Box<Type>),
     /// Bitfield: base integer type with a specific bit width (C99 6.7.2.1).
     Bitfield(Box<Type>, u8),
     FunctionPtr {
@@ -192,7 +195,7 @@ pub fn size_bytes_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
             }
             4
         }
-        Type::Volatile(inner) | Type::Const(inner) => size_bytes_ctx(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => size_bytes_ctx(inner, ctx),
         Type::Bitfield(inner, _) => size_bytes_ctx(inner, ctx),
         Type::FunctionPtr { .. } => 4,
         Type::Complex(inner) => 2 * size_bytes_ctx(inner, ctx),
@@ -271,7 +274,7 @@ pub fn size_words_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
             }
             1
         }
-        Type::Volatile(inner) | Type::Const(inner) => size_words_ctx(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => size_words_ctx(inner, ctx),
         Type::Bitfield(inner, _) => size_words_ctx(inner, ctx),
         Type::Complex(inner) => 2 * size_words_ctx(inner, ctx),
         Type::Imaginary(inner) => size_words_ctx(inner, ctx),
@@ -384,7 +387,7 @@ pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
             }
             4
         }
-        Type::Volatile(inner) | Type::Const(inner) => alignment_ctx(inner, ctx),
+        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => alignment_ctx(inner, ctx),
         Type::Bitfield(inner, _) => alignment_ctx(inner, ctx),
         Type::Bool => 1,
         Type::Complex(inner) => alignment_ctx(inner, ctx),
@@ -546,7 +549,11 @@ pub fn struct_field_layout_ctx(
                 }
 
                 if name == target {
-                    let within = bitpos % storage_bits;
+                    // A unit wider than a word (`long long`) is reached a
+                    // word at a time: the word its first bit is in, and the
+                    // bit within that word.
+                    let unit_bits = storage_bits.min(32);
+                    let within = bitpos % unit_bits;
 
                     return Some(((bitpos - within) / 8, Some(within), Some(*width)));
                 }
@@ -658,7 +665,7 @@ impl Type {
             Type::Enum { .. } => 1,
             Type::Typedef(_) => 1, // resolved during sema
             Type::Volatile(inner) => inner.size_words(),
-            Type::Const(inner) => inner.size_words(),
+            Type::Const(inner) | Type::Restrict(inner) => inner.size_words(),
             Type::Bitfield(inner, _) => inner.size_words(),
             Type::FunctionPtr { .. } => 1, // pointer-sized
             Type::Complex(inner) => 2 * inner.size_words(),
@@ -694,7 +701,7 @@ impl Type {
             Type::Enum { .. } => 4,
             Type::Typedef(_) => 4,
             Type::Volatile(inner) => inner.size_bytes(),
-            Type::Const(inner) => inner.size_bytes(),
+            Type::Const(inner) | Type::Restrict(inner) => inner.size_bytes(),
             Type::Bitfield(inner, _) => inner.size_bytes(),
             Type::FunctionPtr { .. } => 4, // pointer-sized
             Type::Complex(inner) => 2 * inner.size_bytes(),
@@ -717,6 +724,7 @@ impl Type {
         ) || matches!(self, Type::Unsigned(inner) if inner.is_integer())
             || matches!(self, Type::Volatile(inner) if inner.is_integer())
             || matches!(self, Type::Const(inner) if inner.is_integer())
+            || matches!(self, Type::Restrict(inner) if inner.is_integer())
             || matches!(self, Type::Bitfield(inner, _) if inner.is_integer())
     }
 
@@ -725,6 +733,7 @@ impl Type {
         matches!(self, Type::Pointer(_) | Type::FunctionPtr { .. })
             || matches!(self, Type::Volatile(inner) if inner.is_pointer())
             || matches!(self, Type::Const(inner) if inner.is_pointer())
+            || matches!(self, Type::Restrict(inner) if inner.is_pointer())
     }
 
     /// Whether this is a floating-point type.
@@ -732,13 +741,14 @@ impl Type {
         matches!(self, Type::Float | Type::Double)
             || matches!(self, Type::Volatile(inner) if inner.is_float())
             || matches!(self, Type::Const(inner) if inner.is_float())
+            || matches!(self, Type::Restrict(inner) if inner.is_float())
     }
 
     /// Whether this is `double` (or `long double`, the same binary64),
     /// possibly qualified.
     pub fn is_double(&self) -> bool {
         matches!(self, Type::Double)
-            || matches!(self, Type::Volatile(inner) | Type::Const(inner) if inner.is_double())
+            || matches!(self, Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) if inner.is_double())
     }
 
     /// Whether this is a scalar type (arithmetic or pointer).
@@ -760,6 +770,7 @@ impl Type {
             // complex one and `crealf(p[0])` came back through the
             // integer path as `Fn = FLOAT Rn`.
             || matches!(self, Type::Const(inner) if inner.is_complex())
+            || matches!(self, Type::Restrict(inner) if inner.is_complex())
     }
 
     /// Whether this is an imaginary type.
@@ -767,6 +778,7 @@ impl Type {
         matches!(self, Type::Imaginary(_))
             || matches!(self, Type::Volatile(inner) if inner.is_imaginary())
             || matches!(self, Type::Const(inner) if inner.is_imaginary())
+            || matches!(self, Type::Restrict(inner) if inner.is_imaginary())
     }
 
     /// Whether this type has the volatile qualifier.
@@ -778,6 +790,7 @@ impl Type {
             // constructor said it was not volatile.  Every other
             // predicate here looks through both qualifiers.
             || matches!(self, Type::Const(inner) if inner.is_volatile())
+            || matches!(self, Type::Restrict(inner) if inner.is_volatile())
             // A `volatile unsigned f : 3;` member keeps its qualifier
             // inside the bitfield, the way `is_integer` finds its
             // underlying type there.
@@ -794,16 +807,22 @@ impl Type {
     pub fn has_volatile_object(&self) -> bool {
         match self {
             Type::Volatile(_) => true,
-            Type::Const(inner) => inner.has_volatile_object(),
+            Type::Const(inner) | Type::Restrict(inner) => inner.has_volatile_object(),
             Type::Array(elem, _) => elem.has_volatile_object(),
             _ => false,
         }
     }
 
+    /// Whether this type has the restrict qualifier.
+    pub fn is_restrict(&self) -> bool {
+        matches!(self, Type::Restrict(_))
+            || matches!(self, Type::Const(inner) | Type::Volatile(inner) if inner.is_restrict())
+    }
+
     /// Whether this type has the const qualifier.
     pub fn is_const(&self) -> bool {
         matches!(self, Type::Const(_))
-            || matches!(self, Type::Volatile(inner) if inner.is_const())
+            || matches!(self, Type::Volatile(inner) | Type::Restrict(inner) if inner.is_const())
     }
 
     /// Natural alignment in bytes (C99 6.7.2.1).
@@ -837,7 +856,7 @@ impl Type {
                 .unwrap_or(1),
             Type::Enum { .. } => 4,
             Type::Typedef(_) => 4,
-            Type::Volatile(inner) | Type::Const(inner) => inner.alignment(),
+            Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => inner.alignment(),
             Type::Bitfield(inner, _) => inner.alignment(),
             Type::Bool => 1,
             Type::Complex(inner) => inner.alignment(),
@@ -961,7 +980,7 @@ impl Type {
     /// Strip all qualifiers (const, volatile) from the outermost level.
     pub fn unqualified(&self) -> &Type {
         match self {
-            Type::Const(inner) | Type::Volatile(inner) => inner.unqualified(),
+            Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => inner.unqualified(),
             _ => self,
         }
     }

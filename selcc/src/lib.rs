@@ -453,7 +453,7 @@ fn fold_const_div_family_inits_in_stmt(stmt: &mut ast::Stmt, tu_functions: &Hash
             }
         }
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -642,6 +642,7 @@ fn eval_integer_cast_resolving_typedefs(
             .unwrap_or(value),
         types::Type::Const(inner)
         | types::Type::Volatile(inner)
+        | types::Type::Restrict(inner)
         | types::Type::Bitfield(inner, _) => {
             eval_integer_cast_resolving_typedefs(inner, ctx, value)
         }
@@ -1008,6 +1009,7 @@ fn type_contains_volatile_for_demote(ty: &types::Type, ctx: &LocalObjectCtx<'_>)
             .get(name)
             .is_some_and(|target| type_contains_volatile_for_demote(target, ctx)),
         types::Type::Const(inner)
+        | types::Type::Restrict(inner)
         | types::Type::Unsigned(inner)
         | types::Type::Pointer(inner)
         | types::Type::Array(inner, _)
@@ -1081,7 +1083,7 @@ fn strip_pointer_type(ty: &types::Type, ctx: &LocalObjectCtx<'_>) -> Option<type
             .typedefs
             .get(name)
             .and_then(|target| strip_pointer_type(target, ctx)),
-        types::Type::Const(inner) | types::Type::Volatile(inner) => strip_pointer_type(inner, ctx),
+        types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => strip_pointer_type(inner, ctx),
         _ => None,
     }
 }
@@ -1096,7 +1098,7 @@ fn aggregate_field_type(
             .typedefs
             .get(name)
             .and_then(|target| aggregate_field_type(target, field, ctx)),
-        types::Type::Const(inner) | types::Type::Volatile(inner) => {
+        types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => {
             aggregate_field_type(inner, field, ctx)
         }
         types::Type::Struct { name, fields, .. } | types::Type::Union { name, fields, .. } => {
@@ -1749,7 +1751,7 @@ fn fold_stmt_constants(stmt: &mut ast::Stmt, tu_functions: &HashSet<String>) {
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => fold_expr_constants(e, tu_functions),
         Return(None)
-        | DefaultLabel
+        | DefaultLabel | CaseRange(..)
         | Break
         | Continue
         | Goto(_)
@@ -2022,7 +2024,7 @@ struct InitTypeEnv {
 impl InitTypeEnv {
     fn resolve<'a>(&'a self, ty: &'a types::Type) -> &'a types::Type {
         match ty {
-            types::Type::Const(inner) | types::Type::Volatile(inner) => self.resolve(inner),
+            types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => self.resolve(inner),
             types::Type::Typedef(name) => match self.typedefs.get(name) {
                 Some(target) => self.resolve(target),
                 None => ty,
@@ -2228,7 +2230,7 @@ fn float_class_stmt(stmt: &mut ast::Stmt, scopes: &mut FloatScopes, typedefs: &H
         Stmt::Return(None)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. }
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_) => {}
@@ -2961,7 +2963,7 @@ fn fold_simple_inc_dec_counted_loops_in_stmts(
             Stmt::Return(_)
             | Stmt::Expr(_)
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -3345,7 +3347,7 @@ fn fold_const_switch_returns_in_stmts(stmts: &mut [ast::Stmt], enum_env: &HashMa
             | Stmt::Expr(_)
             | Stmt::VarDecl { .. }
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -3361,6 +3363,9 @@ fn const_switch_return_stmt(
     enum_env: &HashMap<&str, i64>,
 ) -> Option<ast::Stmt> {
     let value = eval_const_int_expr_with_env(expr, enum_env)?;
+    if lower::stmts_have_case_range(body) {
+        return None;
+    }
     // Replacing the switch with one case's return drops every other case,
     // and a `goto` elsewhere in the function may target a label defined in
     // one of them (C99 6.8.6.1).
@@ -3487,7 +3492,7 @@ fn collect_const_scalar_local_struct_defs(
             ast::Stmt::Return(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel
+            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -3523,6 +3528,7 @@ fn collect_const_scalar_type_defs(
         | types::Type::Array(inner, _)
         | types::Type::Const(inner)
         | types::Type::Volatile(inner)
+        | types::Type::Restrict(inner)
         | types::Type::Unsigned(inner)
         | types::Type::Bitfield(inner, _)
         | types::Type::Complex(inner)
@@ -3609,7 +3615,7 @@ fn collect_local_decl_counts_stmt(stmt: &ast::Stmt, counts: &mut HashMap<String,
         | ast::Stmt::Return(_)
         | ast::Stmt::Expr(_)
         | ast::Stmt::CaseLabel(_)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -3748,6 +3754,7 @@ fn resolve_const_scalar_typedefs(ty: &types::Type, ctx: &ConstScalarCtx<'_>) -> 
         types::Type::Const(inner) => {
             types::Type::Const(Box::new(resolve_const_scalar_typedefs(inner, ctx)))
         }
+        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(resolve_const_scalar_typedefs(inner, ctx))),
         types::Type::Volatile(inner) => {
             types::Type::Volatile(Box::new(resolve_const_scalar_typedefs(inner, ctx)))
         }
@@ -3793,6 +3800,7 @@ fn resolve_scoped_const_type(
         types::Type::Const(inner) => {
             types::Type::Const(Box::new(resolve_scoped_const_type(inner, scopes, ctx)))
         }
+        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(resolve_scoped_const_type(inner, scopes, ctx))),
         types::Type::Volatile(inner) => {
             types::Type::Volatile(Box::new(resolve_scoped_const_type(inner, scopes, ctx)))
         }
@@ -3818,6 +3826,7 @@ fn materialize_first_unsized_array(ty: &types::Type, len: usize) -> types::Type 
         types::Type::Const(inner) => {
             types::Type::Const(Box::new(materialize_first_unsized_array(inner, len)))
         }
+        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(materialize_first_unsized_array(inner, len))),
         types::Type::Volatile(inner) => {
             types::Type::Volatile(Box::new(materialize_first_unsized_array(inner, len)))
         }
@@ -3835,6 +3844,7 @@ fn count_unsized_arrays(ty: &types::Type) -> usize {
         types::Type::Pointer(inner)
         | types::Type::Const(inner)
         | types::Type::Volatile(inner)
+        | types::Type::Restrict(inner)
         | types::Type::Unsigned(inner) => count_unsized_arrays(inner),
         _ => 0,
     }
@@ -3876,6 +3886,7 @@ fn materialize_unsized_arrays_from_lens(
         types::Type::Const(inner) => {
             types::Type::Const(Box::new(materialize_unsized_arrays_from_lens(inner, lens)))
         }
+        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(materialize_unsized_arrays_from_lens(inner, lens))),
         types::Type::Volatile(inner) => {
             types::Type::Volatile(Box::new(materialize_unsized_arrays_from_lens(inner, lens)))
         }
@@ -4715,6 +4726,9 @@ fn eval_const_scalar_switch_control_body(
     scopes: &mut Vec<HashMap<String, ConstScalarValue>>,
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<ConstScalarControl> {
+    if crate::lower::stmts_have_case_range(body) {
+        return None;
+    }
     let mut default_index = None;
     let mut start_index = None;
     for (idx, stmt) in body.iter().enumerate() {
@@ -4758,7 +4772,7 @@ fn eval_const_scalar_switch_control_body(
     while idx < body.len() {
         match &body[idx] {
             ast::Stmt::Break => return Some(ConstScalarControl::Next),
-            ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => {}
+            ast::Stmt::CaseLabel(_) | ast::Stmt::CaseRange(..) | ast::Stmt::DefaultLabel => {}
             stmt => match eval_const_scalar_goto_stmt(stmt, scopes, ctx)? {
                 ConstScalarControl::Next => {}
                 control => return Some(control),
@@ -4776,7 +4790,7 @@ fn eval_const_scalar_switch_control_body(
 /// anything else -- a loop, an `if`, a plain block -- is out of its view.
 fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
-        ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => false,
+        ast::Stmt::CaseLabel(_) | ast::Stmt::CaseRange(..) | ast::Stmt::DefaultLabel => false,
         ast::Stmt::DeclGroup(inner) => switch_body_hides_a_label(inner),
         other => stmt_holds_switch_label(other),
     })
@@ -4787,7 +4801,7 @@ fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
 /// it ends the walk.
 fn stmt_holds_switch_label(stmt: &ast::Stmt) -> bool {
     match stmt {
-        ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => true,
+        ast::Stmt::CaseLabel(_) | ast::Stmt::CaseRange(..) | ast::Stmt::DefaultLabel => true,
         ast::Stmt::Block(inner) | ast::Stmt::DeclGroup(inner) => {
             inner.iter().any(stmt_holds_switch_label)
         }
@@ -5676,7 +5690,7 @@ fn const_struct_fields<'a>(
             }
         }
         types::Type::Typedef(name) => const_struct_fields(ctx.typedefs.get(name)?, ctx),
-        types::Type::Const(inner) | types::Type::Volatile(inner) => const_struct_fields(inner, ctx),
+        types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => const_struct_fields(inner, ctx),
         _ => None,
     }
 }
@@ -5688,7 +5702,7 @@ fn const_scalar_is_union_type(ty: &types::Type, ctx: &ConstScalarCtx<'_>) -> boo
             .typedefs
             .get(name)
             .is_some_and(|ty| const_scalar_is_union_type(ty, ctx)),
-        types::Type::Const(inner) | types::Type::Volatile(inner) => {
+        types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => {
             const_scalar_is_union_type(inner, ctx)
         }
         _ => false,
@@ -5710,7 +5724,7 @@ fn aggregate_pack_for_type(ty: &types::Type, ctx: &ConstScalarCtx<'_>) -> u8 {
             .get(name)
             .map(|ty| aggregate_pack_for_type(ty, ctx))
             .unwrap_or(0),
-        types::Type::Const(inner) | types::Type::Volatile(inner) => {
+        types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => {
             aggregate_pack_for_type(inner, ctx)
         }
         _ => 0,
@@ -6553,7 +6567,7 @@ fn eval_const_float_comparison(op: ast::BinaryOp, a: f64, b: f64) -> i64 {
 fn const_scalar_is_function_ptr_type(ty: &types::Type) -> bool {
     match ty {
         types::Type::FunctionPtr { .. } => true,
-        types::Type::Pointer(inner) | types::Type::Const(inner) | types::Type::Volatile(inner) => {
+        types::Type::Pointer(inner) | types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => {
             const_scalar_is_function_ptr_type(inner)
         }
         _ => false,
@@ -7231,6 +7245,7 @@ fn eval_const_struct_block_stmt(
         | ast::Stmt::DoWhile { .. }
         | ast::Stmt::Switch { .. }
         | ast::Stmt::CaseLabel(_)
+        | ast::Stmt::CaseRange(..)
         | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
@@ -8457,7 +8472,7 @@ fn aggregate_reads_volatile(
     }
     match ty {
         Type::Volatile(_) => true,
-        Type::Const(inner) | Type::Array(inner, _) => {
+        Type::Const(inner) | Type::Restrict(inner) | Type::Array(inner, _) => {
             aggregate_reads_volatile(inner, typedefs, struct_defs, depth + 1)
         }
         Type::Typedef(name) => typedefs.get(name).is_some_and(|target| {
@@ -8750,7 +8765,7 @@ fn global_assigned_names(unit: &ast::TranslationUnit) -> std::collections::HashS
 fn is_array_type(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -> bool {
     match ty {
         types::Type::Array(..) => true,
-        types::Type::Const(inner) | types::Type::Volatile(inner) => is_array_type(inner, typedefs),
+        types::Type::Const(inner) | types::Type::Volatile(inner) | types::Type::Restrict(inner) => is_array_type(inner, typedefs),
         types::Type::Typedef(name) => typedefs
             .get(name)
             .is_some_and(|t| is_array_type(t, typedefs)),
@@ -8924,7 +8939,7 @@ fn collect_decayed_array_idents_in_stmt(
         }
         Stmt::Label(_, inner) => collect_decayed_array_idents_in_stmt(inner, decayable, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -9145,7 +9160,7 @@ fn substitute_const_global_aggregate_reads_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -9504,7 +9519,7 @@ fn substitute_const_global_fnptr_array_calls_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -9851,7 +9866,7 @@ fn substitute_const_string_array_indices_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10026,7 +10041,7 @@ fn stmt_contains_call_expr(stmt: &ast::Stmt) -> bool {
         }
         Stmt::Label(_, inner) => stmt_contains_call_expr(inner),
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -10242,7 +10257,7 @@ fn substitute_const_char_pointer_aliases_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10568,7 +10583,7 @@ fn simplify_const_local_conditions_in_stmts(
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10767,7 +10782,7 @@ fn simplify_loop_body_known_conditions_in_stmts(stmts: &mut [ast::Stmt]) {
             | Stmt::Expr(_)
             | Stmt::VarDecl { .. }
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10881,7 +10896,7 @@ fn replace_expr_in_stmts(stmts: &mut [ast::Stmt], needle: &ast::Expr, replacemen
                 replace_expr_in_stmts(std::slice::from_mut(inner.as_mut()), needle, replacement);
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10995,7 +11010,7 @@ fn substitute_bool_locals_in_stmts(
         let changed = stmt_assigned_names(stmt);
         match stmt {
             // Somewhere control can arrive from elsewhere, with other values.
-            Stmt::Label(..) | Stmt::CaseLabel(_) | Stmt::DefaultLabel => env.clear(),
+            Stmt::Label(..) | Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel => env.clear(),
             _ => {}
         }
         match stmt {
@@ -11019,7 +11034,7 @@ fn substitute_bool_locals_in_stmts(
             }
             Stmt::Return(None)
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -11268,7 +11283,7 @@ fn substitute_single_use_pure_locals_in_stmts(
             | ast::Stmt::Expr(_)
             | ast::Stmt::VarDecl { .. }
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel
+            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -11931,7 +11946,7 @@ fn collect_local_decl_names(
             ast::Stmt::Return(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel
+            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -11948,6 +11963,7 @@ fn type_is_volatile(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -
             .get(name)
             .is_some_and(|target| type_is_volatile(target, typedefs)),
         types::Type::Const(inner)
+        | types::Type::Restrict(inner)
         | types::Type::Unsigned(inner)
         | types::Type::Pointer(inner)
         | types::Type::Array(inner, _)
@@ -12040,7 +12056,7 @@ fn collect_stmt_address_taken_idents(
         }
         ast::Stmt::Label(_, inner) => collect_stmt_address_taken_idents(inner, address_taken),
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12164,7 +12180,7 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet
         ast::Stmt::Expr(_)
         | ast::Stmt::VarDecl { .. }
         | ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12409,7 +12425,7 @@ fn collect_nested_local_decl_names(stmt: &ast::Stmt, out: &mut std::collections:
         | ast::Stmt::Expr(_)
         | ast::Stmt::VarDecl { .. }
         | ast::Stmt::CaseLabel(_)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12461,7 +12477,7 @@ fn collect_shadowing_local_decl_names(
         ast::Stmt::Return(_)
         | ast::Stmt::Expr(_)
         | ast::Stmt::CaseLabel(_)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12683,7 +12699,7 @@ fn stmt_contains_pointer_store(stmt: &ast::Stmt) -> bool {
         }
         Stmt::Label(_, inner) => stmt_contains_pointer_store(inner),
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -12806,6 +12822,7 @@ fn resolve_optimizer_typedefs(
             Type::Array(Box::new(resolve_optimizer_typedefs(inner, typedefs)), *len)
         }
         Type::Const(inner) => Type::Const(Box::new(resolve_optimizer_typedefs(inner, typedefs))),
+        Type::Restrict(inner) => Type::Restrict(Box::new(resolve_optimizer_typedefs(inner, typedefs))),
         Type::Volatile(inner) => {
             Type::Volatile(Box::new(resolve_optimizer_typedefs(inner, typedefs)))
         }
@@ -12938,7 +12955,7 @@ fn collect_same_level_local_facts(
             collect_same_level_local_facts(inner, uses, assigned, address_taken);
         }
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -13096,7 +13113,7 @@ fn collect_stmt_all_ident_mentions(stmt: &ast::Stmt, out: &mut std::collections:
             collect_stmt_all_ident_mentions(inner, out);
         }
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -13162,7 +13179,7 @@ fn substitute_single_use_pure_locals_in_stmt_header(
         ast::Stmt::Return(None)
         | ast::Stmt::Block(_)
         | ast::Stmt::DeclGroup(_)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -13528,7 +13545,7 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 );
             }
             ast::Stmt::Return(None)
-            | ast::Stmt::DefaultLabel
+            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -14065,7 +14082,7 @@ fn collect_stmt_address_taken_names(stmt: &ast::Stmt, out: &mut std::collections
         }
         Stmt::Label(_, inner) => collect_stmt_address_taken_names(inner, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -14133,7 +14150,7 @@ fn collect_stmt_assigned_names(stmt: &ast::Stmt, out: &mut Vec<String>) {
         }
         Stmt::Label(_, inner) => collect_stmt_assigned_names(inner, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -14324,7 +14341,7 @@ fn prune_unused_side_effect_free_local_inits_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel
+            | Stmt::DefaultLabel | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -14482,7 +14499,7 @@ fn collect_stmt_ident_uses(stmt: &ast::Stmt, out: &mut HashMap<String, ()>) {
         }
         Stmt::Label(_, inner) => collect_stmt_ident_uses(inner, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel
+        | Stmt::DefaultLabel | Stmt::CaseRange(..)
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -15066,7 +15083,7 @@ fn eval_integer_cast(ty: &types::Type, value: i64) -> i64 {
             sign_extend(value, integer_cast_bits(ty.unqualified()))
         }
         Type::LongLong => value,
-        Type::Const(inner) | Type::Volatile(inner) | Type::Bitfield(inner, _) => {
+        Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) | Type::Bitfield(inner, _) => {
             eval_integer_cast(inner, value)
         }
         _ => value,
@@ -15104,7 +15121,7 @@ fn integer_cast_bits(ty: &types::Type) -> u32 {
         Type::Short => 16,
         Type::LongLong | Type::ULongLong => 64,
         Type::Unsigned(inner) => integer_cast_bits(inner),
-        Type::Const(inner) | Type::Volatile(inner) | Type::Bitfield(inner, _) => {
+        Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) | Type::Bitfield(inner, _) => {
             integer_cast_bits(inner)
         }
         _ => 32,
@@ -15418,6 +15435,9 @@ struct ConstSwitchArms {
 }
 
 fn parse_const_switch_return_arms(body: &[ast::Stmt]) -> Option<ConstSwitchArms> {
+    if crate::lower::stmts_have_case_range(body) {
+        return None;
+    }
     let mut cases = Vec::new();
     let mut default = None;
     let mut pending_labels: Vec<Option<i64>> = Vec::new();
@@ -15462,7 +15482,7 @@ fn fold_const_switch_calls_in_stmt(
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => fold_const_switch_calls_in_expr(e, helpers),
         Return(None)
-        | DefaultLabel
+        | DefaultLabel | CaseRange(..)
         | Break
         | Continue
         | Goto(_)
@@ -15698,7 +15718,7 @@ fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections:
         }
         ast::Stmt::Label(_, inner) => collect_real_ident_uses_in_stmt(inner, uses),
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel
+        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -15946,7 +15966,17 @@ fn build_guarded_inline(h: &GuardedHelper, args: &[ast::Expr], gen: &mut Guarded
         if (uses >= 2 && !is_trivially_duplicable(arg)) || (!pure && uses >= 1) {
             let tname = format!("__sg_tmp{}", gen.counter);
             gen.counter += 1;
-            gen.decls.push((tname.clone(), ty.clone()));
+            // Assigned, not initialized: a `const` parameter's temp is
+            // not const.
+            let tty = match ty {
+                crate::types::Type::Const(inner) => inner.as_ref().clone(),
+                crate::types::Type::Volatile(inner) => match inner.as_ref() {
+                    crate::types::Type::Const(t) => crate::types::Type::Volatile(t.clone()),
+                    _ => ty.clone(),
+                },
+                _ => ty.clone(),
+            };
+            gen.decls.push((tname.clone(), tty));
             prelude.push(ast::Expr::Assign {
                 target: Box::new(ast::Expr::Ident(tname.clone())),
                 value: Box::new(inline_arg_expr(ty, arg)),
@@ -16057,7 +16087,7 @@ fn transform_guarded_stmt(
         | Break
         | Continue
         | Goto(_)
-        | DefaultLabel
+        | DefaultLabel | CaseRange(..)
         | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
@@ -16512,7 +16542,7 @@ fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut dyn FnMut(&str, usize)) {
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => count_expr_calls(e, counts),
         Return(None)
-        | DefaultLabel
+        | DefaultLabel | CaseRange(..)
         | Break
         | Continue
         | Goto(_)
@@ -16783,7 +16813,7 @@ fn inline_stmt(
             inline_void_fns,
             function_names,
         ),
-        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | CaseRange(..) | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 
@@ -17269,7 +17299,7 @@ fn inlineable_no_call_void_stmt(stmt: &ast::Stmt) -> bool {
         ast::Stmt::Block(body) | ast::Stmt::DeclGroup(body) | ast::Stmt::Switch { body, .. } => {
             body.iter().all(inlineable_no_call_void_stmt)
         }
-        ast::Stmt::DefaultLabel | ast::Stmt::Break | ast::Stmt::Continue => true,
+        ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..) | ast::Stmt::Break | ast::Stmt::Continue => true,
     }
 }
 
@@ -17459,7 +17489,7 @@ fn prune_unused_byte_pointer_alias_inits_in_stmts(
             ast::Stmt::Return(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel
+            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -17705,6 +17735,7 @@ fn substitute_inline_stmt(
             }),
         },
         DefaultLabel => DefaultLabel,
+        CaseRange(lo, hi) => CaseRange(lo.clone(), hi.clone()),
         Break => Break,
         Continue => Continue,
         Goto(label) => Goto(label.clone()),
@@ -17915,7 +17946,7 @@ fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => expr_mentions_name(e, name),
         Return(None)
-        | DefaultLabel
+        | DefaultLabel | CaseRange(..)
         | Break
         | Continue
         | Goto(_)
@@ -18561,7 +18592,7 @@ fn collect_stmt_refs(
         }
         CaseLabel(e) => collect_expr_refs(e, fns, out),
         Label(_, inner) => collect_stmt_refs(inner, fns, out),
-        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | CaseRange(..) | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 
@@ -24057,6 +24088,29 @@ mod tests {
             "void f(void) { return 1; }",
             "void f(void) { int i(); i += 0; }",
             "int g(void); void f(void) { g = 0; }",
+            // Code the AST passes would delete is checked all the same.
+            "int f(void) { int x; int *p = &x; p = p + p; return 0; }",
+            "int f(void) { const int c = 1; c = 2; return 0; }",
+            "int f(const int *p) { *p = 2; return 0; }",
+            "int f(void) { const int a[2] = {1, 2}; a[0] = 3; return 0; }",
+            "int g(void); int f(void) { return sizeof g; }",
+            "int f(void) { char b[4]; void *p = b; p = p + 1; return 0; }",
+            "int f(void) { char b[4]; void *p = b; p++; return 0; }",
+            "struct A { int a; }; struct B { int a; }; int f(void) { struct A a = {1}; struct B b; b = a; return 0; }",
+            "struct S { int a; }; int f(void) { struct S s = {1}; return (int)s; }",
+            // C99 6.5.16.1p1, for assignment, initialization and return.
+            "int f(void) { char *p; int i = 0; p = i; return p != 0; }",
+            "int f(void) { int *p = 5; return p != 0; }",
+            "int f(void) { int x = \"abc\"; return x; }",
+            "int f(void) { static int x; return &x; }",
+            "int f(void) { int i; int *p = &i; char *q = p; return q != 0; }",
+            "int f(void) { const int c = 1; const int *cp = &c; int *p = cp; return *p; }",
+            "int f(void) { int a[3]; int (*p)[4] = &a; return p != 0; }",
+            "int g(int); int f(void) { float (*p)(int) = g; return p != 0; }",
+            "int f(void) { long long a; unsigned long long **p; long long **q = &p[0]; (void)a; return q != 0; }",
+            "int f(int c) { int i = 0; float g; return *(int *)(c ? &i : &g); }",
+            "void f(int a[restrict]) { int **b = &a; (void)b; }",
+            "void f(int *restrict p) { int **b = &p; (void)b; }",
         ] {
             assert!(compile(bad).is_err(), "accepted: {bad}");
         }
@@ -24067,6 +24121,17 @@ mod tests {
             "extern int n; extern char a[4]; char *f(void) { return a + n; }",
             "void f(int x) { x ? (void)0 : (x, __builtin_abort()); }",
             "struct S { int a, b; } x; void f(void) { x = (struct S){b: 1, a: x.b ? 2 : 3}; }",
+            // Signedness alone, as GCC and Clang take it unasked.
+            "int f(void) { unsigned u = 1; int *p = &u; unsigned long long w = 2; long long *q = &w; return *p + (int)*q; }",
+            "int f(void) { int i = 0; const int *cp = &i; void *v = &i; int *p = v; return *cp + *p; }",
+            "int f(int c) { int i = 0; const int j = 1; return *(c ? &i : &j) + *(c ? (void *)0 : &i); }",
+            "typedef int T; struct S { T *p; } s; int f(void) { int x; s.p = &x; return s.p != 0; }",
+            "int *f(void) { int *p = 0; return p ? p : 0; }",
+            "int f(int n) { int a[n]; int (*p)[n] = &a; return p != 0; }",
+            "void f(int a[restrict]) { int *restrict *c = &a; int *q = a; (void)c; (void)q; }",
+            "void f(int *restrict p) { int *q = p; int *restrict r = q; (void)r; }",
+            "struct b { int x; }; int f(void) { struct b *b = __builtin_malloc(sizeof *b + sizeof(b)); return b != 0; }",
+            "static unsigned sw(const unsigned v) { return (v >> 8) | (v << 8); } unsigned f(int c, unsigned w) { return c ? sw(w + 1) : w; }",
         ] {
             assert!(compile(good).is_ok(), "refused: {good}: {:?}", compile(good).err());
         }
@@ -24130,7 +24195,31 @@ mod tests {
         assert!(!asm.contains("__builtin_"), "{asm}");
         // A double argument to a float builtin computed inline converts.
         let asm = asm_of("float f(float x) { return __builtin_copysignf(1.0, x) + __builtin_fminf(x, 2.0); }\n");
-        assert!(asm.contains("COPYSIGN") && asm.contains("MIN"), "{asm}");
+        assert!(!asm.contains("COPYSIGN") && !asm.contains("MIN(") && !asm.contains("CALL"), "{asm}");
+    }
+
+    /// A guarded helper's `const` parameter becomes a temp that is
+    /// assigned, so the temp is not const.
+    #[test]
+    fn guarded_inline_temp_of_a_const_parameter_is_assignable() {
+        let asm = asm_of("static unsigned sw(const unsigned v) { return (v >> 8) | (v << 8); }\nunsigned f(int c, unsigned w) { return c ? sw(w + 1) : w; }\n");
+        assert!(asm.contains("f.:"), "{asm}");
+    }
+
+    /// COPYSIGN, all ones for a NaN sign source, is copysignf where the
+    /// other operand is a NaN then too; elsewhere the bit operations are.
+    #[test]
+    fn copysign_meets_its_nan_in_the_other_operand() {
+        for (src, instr) in [
+            ("float f(float v) { return __builtin_clipf(v, 9.0F) + __builtin_copysignf(0.5F, v); }", true),
+            ("float f(float a, float b) { return (a * b - 1.0F) * __builtin_copysignf(2.0F, a * b); }", true),
+            ("float f(float v, float w) { return w + __builtin_copysignf(0.5F, v); }", false),
+            ("volatile float v; float f(void) { return v + __builtin_copysignf(0.5F, v); }", false),
+            ("float f(float v) { return (float)(int)v + __builtin_copysignf(0.5F, v); }", false),
+        ] {
+            let asm = asm_of(&format!("{src}\n"));
+            assert_eq!(asm.contains("COPYSIGN"), instr, "{src}\n{asm}");
+        }
     }
 
     /// A read of a const object at an index constant propagation finds is

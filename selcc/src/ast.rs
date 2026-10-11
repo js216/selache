@@ -190,6 +190,8 @@ pub enum Stmt {
         body: Vec<Stmt>,
     },
     CaseLabel(Expr),
+    /// GCC's `case lo ... hi:`, both bounds integer constant expressions.
+    CaseRange(Expr, Expr),
     DefaultLabel,
     Break,
     Continue,

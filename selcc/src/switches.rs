@@ -28,7 +28,7 @@ pub const SWITCHES: [(&str, &str); 56] = [
     ("derived_walks", "an index scaled by a stride the loop does not change is not walked"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
-    ("falu_builtins", "clipf, copysignf, fminf, fmaxf builtins are compares and moves"),
+    ("falu_builtins", "clipf is compares and moves; copysignf is always bit operations"),
     ("far_exits", "a loop that exits past what follows its back edge, as one in the first arm of an if, stays a compare-and-branch loop"),
     ("field_offsets", "a pointer plus a constant offset is added up before each access"),
     ("fixed_bases", "an offset added to an argument outside a loop is not folded into the loop's accesses, each offset holding a register"),

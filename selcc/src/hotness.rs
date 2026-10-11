@@ -374,6 +374,7 @@ impl Tally<'_> {
             Stmt::EnumDecl(_)
             | Stmt::Typedef { .. }
             | Stmt::DefaultLabel
+            | Stmt::CaseRange(..)
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_) => {}

@@ -13,7 +13,8 @@ pub const NO_COMPLEX_DOUBLE: &str = "`double _Complex` is not implemented: selcc
 
 /// The `*`s of a declarator, first first, each with its `(const,
 /// volatile)`.
-type Stars = Vec<(bool, bool)>;
+/// Each `*` of a declarator with its const, volatile and restrict.
+type Stars = Vec<(bool, bool, bool)>;
 
 /// Check if a token starts a type specifier.
 /// A function declarator's parameters.
@@ -49,16 +50,11 @@ fn check_type_specifiers(seen: &[&str]) -> Result<(), String> {
     };
     let mut got: Vec<&str> = seen.to_vec();
     got.sort_unstable();
-    // `_Complex int` and the like: GCC's complex integer types, which its
-    // tests use; not `_Complex` alone, GCC's complex double.
     let integer: Vec<&str> = got.iter().copied().filter(|s| *s != "_Complex").collect();
-    let complex_integer = integer.len() + 1 == got.len()
-        && !integer.is_empty()
-        && !integer.iter().any(|s| matches!(*s, "float" | "double" | "void" | "_Imaginary"))
-        && listed(&integer);
-    let ok = listed(&got) || complex_integer;
-    if ok {
+    if listed(&got) {
         Ok(())
+    } else if integer.len() + 1 == got.len() && listed(&integer) && !integer.contains(&"void") {
+        Err(format!("`{}`, a GNU complex integer type, is not implemented", seen.join(" ")))
     } else {
         Err(format!("`{}` is not a type (C99 6.7.2p2)", seen.join(" ")))
     }
@@ -113,6 +109,98 @@ fn var_decls<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Type, &'a Expr)>
 }
 
 /// The label names of a function body, nested statements included.
+/// How an object is stored, as its declaration says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Storage {
+    Auto,
+    Register,
+    Static,
+    Extern,
+}
+
+/// The operands of `e`, in order.
+fn expr_children(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::Unary { operand: a, .. }
+        | Expr::AddrOf(a)
+        | Expr::Deref(a)
+        | Expr::Cast(_, a)
+        | Expr::RealPart(a)
+        | Expr::ImagPart(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => vec![a],
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Comma(a, b)
+        | Expr::Index(a, b)
+        | Expr::Assign { target: a, value: b }
+        | Expr::CompoundAssign { target: a, value: b, .. }
+        | Expr::ArrayDesignator { index: a, value: b } => vec![a, b],
+        Expr::Ternary { cond, then_expr, else_expr } => vec![cond, then_expr, else_expr],
+        Expr::Call { args, .. } | Expr::InitList(args) => args.iter().collect(),
+        Expr::CallIndirect { func_expr, args } => std::iter::once(func_expr.as_ref()).chain(args).collect(),
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            crate::ast::SizeofArg::Expr(a) => vec![a],
+            crate::ast::SizeofArg::Type(_) => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The identifiers `stmts` read or write into `used`, and the names they
+/// declare into `locals`.
+fn stmt_idents(stmts: &[Stmt], used: &mut std::collections::HashSet<String>, locals: &mut std::collections::HashSet<String>) {
+    fn expr(e: &Expr, used: &mut std::collections::HashSet<String>) {
+        match e {
+            Expr::Ident(n) | Expr::Call { name: n, .. } => {
+                used.insert(n.clone());
+            }
+            _ => {}
+        }
+        expr_children(e).into_iter().for_each(|c| expr(c, used));
+    }
+    for s in stmts {
+        match s {
+            Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::CaseLabel(e) => expr(e, used),
+            Stmt::VarDecl { name, init, .. } => {
+                locals.insert(name.clone());
+                if let Some(e) = init {
+                    expr(e, used);
+                }
+            }
+            Stmt::If { cond, then_body, else_body } => {
+                expr(cond, used);
+                stmt_idents(then_body, used, locals);
+                if let Some(b) = else_body {
+                    stmt_idents(b, used, locals);
+                }
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                expr(cond, used);
+                stmt_idents(body, used, locals);
+            }
+            Stmt::For { init, cond, step, body } => {
+                if let Some(i) = init {
+                    stmt_idents(std::slice::from_ref(i.as_ref()), used, locals);
+                }
+                cond.iter().chain(step).for_each(|e| expr(e, used));
+                stmt_idents(body, used, locals);
+            }
+            Stmt::Switch { expr: e, body } => {
+                expr(e, used);
+                stmt_idents(body, used, locals);
+            }
+            Stmt::Block(b) | Stmt::DeclGroup(b) => stmt_idents(b, used, locals),
+            Stmt::Label(_, inner) => stmt_idents(std::slice::from_ref(inner.as_ref()), used, locals),
+            _ => {}
+        }
+    }
+}
+
 fn body_labels<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
     for s in stmts {
         match s {
@@ -245,6 +333,25 @@ struct Parser<'a> {
     /// block is its own type, hiding an outer one of the same name only
     /// until the block ends (C99 6.2.1p4, 6.7.2.3p4).
     block_tags: Vec<std::collections::HashMap<String, String>>,
+    /// The objects declared so far, file scope first, then each enclosing
+    /// function's parameters and blocks, with their storage: what
+    /// `__typeof__(name)` reads and a redeclaration is checked against.
+    object_types: Vec<std::collections::HashMap<String, (Type, Storage)>>,
+    /// The block-scope declaration being parsed is `register`.
+    decl_register: bool,
+    /// The index in `object_types` of the function body's outermost block,
+    /// the scope its parameters share (C99 6.2.1p4).
+    body_scope: usize,
+    /// File-scope objects defined with an initializer.
+    initialized_globals: std::collections::HashSet<String>,
+    /// Typedef names of function types, `typedef int F(void)`.
+    function_typedefs: std::collections::HashSet<String>,
+    /// File-scope names with internal linkage: static objects and functions.
+    static_names: std::collections::HashSet<String>,
+    /// `inline` among the current declaration's specifiers.
+    spec_inline: bool,
+    /// `restrict` among the specifiers of the type being parsed.
+    spec_restrict: bool,
     block_tag_count: usize,
     /// Block-scope `extern` declarations collected during statement
     /// parsing. C99 6.2.2p4 says these have the same linkage as a
@@ -341,6 +448,14 @@ impl<'a> Parser<'a> {
             pending_block_enum_consts: Vec::new(),
             block_enums: Vec::new(),
             block_tags: Vec::new(),
+            object_types: vec![std::collections::HashMap::new()],
+            body_scope: 0,
+            decl_register: false,
+            initialized_globals: std::collections::HashSet::new(),
+            function_typedefs: std::collections::HashSet::new(),
+            static_names: std::collections::HashSet::new(),
+            spec_inline: false,
+            spec_restrict: false,
             block_tag_count: 0,
             pending_block_extern_decls: Vec::new(),
             pending_block_extern_variadic: std::collections::HashSet::new(),
@@ -552,7 +667,20 @@ impl<'a> Parser<'a> {
         ty
     }
 
+    /// The specifiers' type; `restrict` among them must qualify a pointer
+    /// (C99 6.7.3p2).
     fn parse_type_with_storage(&mut self, storage: &mut Option<Token>) -> Result<Type, Error> {
+        let outer = std::mem::take(&mut self.spec_restrict);
+        let ty = self.parse_specifier_type(storage);
+        let restrict = std::mem::replace(&mut self.spec_restrict, outer);
+        let ty = ty?;
+        if restrict && !matches!(self.resolve_typedefs(&ty).unqualified(), Type::Pointer(_) | Type::FunctionPtr { .. }) {
+            return Err(self.err("restrict on a type that is no pointer (C99 6.7.3p2)".to_string()));
+        }
+        Ok(ty)
+    }
+
+    fn parse_specifier_type(&mut self, storage: &mut Option<Token>) -> Result<Type, Error> {
         // Consume optional const/volatile/__pm/__dm qualifiers (can appear multiple times).
         let mut has_const = false;
         let mut has_volatile = false;
@@ -571,6 +699,10 @@ impl<'a> Parser<'a> {
                 self.advance()?;
             } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed" | "__section" | "__inline" | "__inline__" | "inline" | "__extension__" | "__restrict" | "restrict" | "__restrict__"))
             {
+                if let Token::Ident(name) = &self.current {
+                    self.spec_inline |= name.contains("inline");
+                    self.spec_restrict |= name.contains("restrict");
+                }
                 self.advance()?;
             } else if Self::is_attr_ident_token(&self.current) {
                 self.skip_attribute()?;
@@ -772,6 +904,14 @@ impl<'a> Parser<'a> {
                         if i32::try_from(next_val).is_err() {
                             return Err(self.err(format!("enumerator {const_name} = {next_val} is outside int (C99 6.7.2.2p2)")));
                         }
+                        let twice = if self.block_depth > 0 {
+                            self.pending_block_enum_consts.iter().chain(self.block_enums.last().into_iter().flatten()).any(|(n, _)| *n == const_name)
+                        } else {
+                            self.enum_constants.iter().any(|(n, _)| *n == const_name)
+                        };
+                        if twice {
+                            return Err(self.err(format!("enumerator `{const_name}` declared twice in one scope (C99 6.7p3)")));
+                        }
                         if self.block_depth > 0 {
                             // Inside a function body: collect for a
                             // block-scoped `Stmt::EnumDecl`.
@@ -801,8 +941,12 @@ impl<'a> Parser<'a> {
                     let ty = self.parse_type()?;
                     self.parse_pointer_type(ty)
                 } else {
-                    self.parse_expr()?;
-                    Type::Int
+                    let e = self.parse_expr()?;
+                    match &e {
+                        Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n).map(|(t, _)| t.clone())),
+                        _ => None,
+                    }
+                    .ok_or_else(|| self.err("`__typeof__` of an expression other than a declared object is not implemented".to_string()))?
                 };
                 self.expect(&Token::RParen)?;
                 ty
@@ -930,7 +1074,7 @@ impl<'a> Parser<'a> {
                     Some(inner) => t = inner,
                     None => return None,
                 },
-                Type::Const(inner) | Type::Volatile(inner) => t = inner,
+                Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => t = inner,
                 _ => break,
             }
         }
@@ -1153,6 +1297,7 @@ impl<'a> Parser<'a> {
                 self.skip_attributes()?;
                 if self.current == Token::LParen {
                     let (params, variadic) = self.parse_fnptr_params()?;
+                    self.function_typedefs.insert(alias.clone());
                     (alias, Type::FunctionPtr { return_type: Box::new(base), params, variadic }, None)
                 } else if self.current == Token::LBracket {
                     let (arr_ty, vla_dim) = self.parse_array_dimensions(base)?;
@@ -1163,6 +1308,13 @@ impl<'a> Parser<'a> {
             };
             self.skip_attributes()?;
             let alias_ty = self.moded(alias_ty)?;
+            if self.block_depth == 0 {
+                if let Some(old) = self.typedef_types.get(&alias) {
+                    if !self.same_type(old, &alias_ty) {
+                        return Err(self.err(format!("typedef `{alias}` redefined as another type (C99 6.7p3)")));
+                    }
+                }
+            }
             self.typedef_names.insert(alias.clone());
             self.typedef_types.insert(alias.clone(), alias_ty.clone());
             out.push((alias, alias_ty, vla_dim));
@@ -1422,6 +1574,11 @@ impl<'a> Parser<'a> {
         if bits > 0 && u32::from(width) > bits {
             return Err(self.err(format!("a bit-field of {width} bits in a {bits}-bit type (C99 6.7.2.1p3)")));
         }
+        if width > 32 {
+            return Err(self.err(format!(
+                "a bit-field of {width} bits is not supported: selcc reads and writes fields of up to 32"
+            )));
+        }
         Ok(())
     }
 
@@ -1559,8 +1716,10 @@ impl<'a> Parser<'a> {
             let (is_static, is_extern, ty, is_weak, spec_ty) = if let Some(p) = self.pending_declarator.take() {
                 p
             } else {
+                self.spec_inline = false;
                 while matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__inline" | "__inline__" | "inline" | "__extension__"))
                 {
+                    self.spec_inline |= matches!(&self.current, Token::Ident(name) if name.contains("inline"));
                     self.advance()?;
                     self.skip_attributes()?;
                 }
@@ -1678,6 +1837,10 @@ impl<'a> Parser<'a> {
                 } else {
                     self.expect(&Token::Semicolon)?;
                 }
+                if let Some(e) = &init {
+                    self.check_file_scope_initializer(e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
+                }
+                self.declare_global(&name, &final_ty, is_static, init.is_some())?;
                 globals.push(crate::ast::GlobalDecl {
                     name,
                     ty: final_ty,
@@ -1716,6 +1879,10 @@ impl<'a> Parser<'a> {
 
             if preparsed.is_some() || self.current == Token::LParen {
                 // Function definition.
+                if self.is_function_type(&ty) || matches!(self.resolve_typedefs(&ty).unqualified(), Type::Array(..)) {
+                    return Err(self.err(format!("`{name}` returns a function or an array (C99 6.7.5.3p1)")));
+                }
+                let is_inline = self.spec_inline;
                 let stars_before = self.vla_stars;
                 let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry } =
                     match preparsed.take() {
@@ -1748,8 +1915,14 @@ impl<'a> Parser<'a> {
                     // which reads the same as no record at all: every
                     // argument keeps its own type, as C99 6.5.2.2p6
                     // wants.
-                    declared_param_types
-                        .insert(name.clone(), params.iter().map(|(_, t)| t.clone()).collect());
+                    let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
+                    if let Some(old) = declared_param_types.get(&name) {
+                        let differ = old.len() != types.len() || old.iter().zip(&types).any(|(a, b)| !self.same_type(a, b));
+                        if !old.is_empty() && !types.is_empty() && differ {
+                            return Err(self.err(format!("`{name}` redeclared with other parameter types (C99 6.7p4)")));
+                        }
+                    }
+                    declared_param_types.insert(name.clone(), types);
                     self.advance()?;
                     declared_functions.insert(name.clone());
                     if self.pending_noinline_attr {
@@ -1771,7 +1944,11 @@ impl<'a> Parser<'a> {
                     }
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
-                    let mut body = self.parse_block_stmts()?;
+                    self.object_types.push(params.iter().map(|(n, t)| (n.clone(), (t.clone(), Storage::Auto))).collect());
+                    self.body_scope = self.object_types.len();
+                    let body = self.parse_block_stmts();
+                    self.object_types.pop();
+                    let mut body = body?;
                     let mut labels = Vec::new();
                     body_labels(&body, &mut labels);
                     let mut seen = std::collections::HashSet::new();
@@ -1789,6 +1966,22 @@ impl<'a> Parser<'a> {
                     let block_externs = self.block_externs_since(externs_at);
                     body.splice(kr_len..kr_len, size_exprs.into_iter().map(Stmt::Expr));
                     bind_block_externs(&mut params, &mut body);
+                    if functions.iter().any(|f: &Function| f.name == name) {
+                        return Err(self.err(format!("function `{name}` defined twice (C99 6.9p3)")));
+                    }
+                    if is_inline && !is_static && !declared_functions.contains(&name) {
+                        let mut used = std::collections::HashSet::new();
+                        let mut locals: std::collections::HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+                        stmt_idents(&body, &mut used, &mut locals);
+                        if let Some(n) = used.iter().find(|n| self.static_names.contains(*n) && !locals.contains(*n)) {
+                            return Err(self.err(format!(
+                                "inline definition of `{name}` names `{n}`, which has internal linkage (C99 6.7.4p3)"
+                            )));
+                        }
+                    }
+                    if is_static {
+                        self.static_names.insert(name.clone());
+                    }
                     functions.push(Function {
                         name,
                         return_type: ty,
@@ -1807,7 +2000,13 @@ impl<'a> Parser<'a> {
             } else {
                 // Global variable declaration (possibly comma-separated).
                 let base_ty = ty;
-                let (decl_ty, _) = self.parse_array_dimensions(base_ty.clone())?;
+                if self.spec_inline {
+                    return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
+                }
+                let (decl_ty, vla) = self.parse_array_dimensions(base_ty.clone())?;
+                if self.variable_length(vla.as_ref()) {
+                    return Err(self.err(format!("`{name}`, a variable-length array, has static storage or linkage (C99 6.7.5.2p2)")));
+                }
                 self.skip_attributes()?;
                 let init = if self.current == Token::Assign {
                     self.advance()?;
@@ -1840,6 +2039,10 @@ impl<'a> Parser<'a> {
                 if self.pending_aligned > 0 {
                     self.aligned_names.insert(name.clone(), self.pending_aligned);
                 }
+                if let Some(e) = &init {
+                    self.check_file_scope_initializer(e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
+                }
+                self.declare_global(&name, &decl_ty, is_static, init.is_some())?;
                 globals.push(GlobalDecl {
                     name,
                     ty: decl_ty,
@@ -2112,17 +2315,26 @@ impl<'a> Parser<'a> {
         // A definition in a block is a new tag there, named apart from
         // every other (a backtick is in no identifier); a reference is to
         // the innermost tag of its name.
-        let name = name.map(|n| {
-            if self.current == Token::LBrace {
-                if let Some(scope) = self.block_tags.last_mut() {
-                    self.block_tag_count += 1;
-                    let unique = format!("{n}`{}", self.block_tag_count);
-                    scope.insert(n, unique.clone());
-                    return unique;
+        let defining = self.current == Token::LBrace;
+        let name = match name {
+            Some(n) if defining && !self.block_tags.is_empty() => {
+                let scope = self.block_tags.last_mut().expect("a block");
+                if scope.contains_key(&n) {
+                    return Err(self.err(format!("tag `{n}` defined twice in one scope (C99 6.7.2.3p1)")));
                 }
+                self.block_tag_count += 1;
+                let unique = format!("{n}`{}", self.block_tag_count);
+                scope.insert(n, unique.clone());
+                Some(unique)
             }
-            self.block_tags.iter().rev().find_map(|scope| scope.get(&n).cloned()).unwrap_or(n)
-        });
+            Some(n) => {
+                if defining && self.known_struct_defs.contains_key(&n) {
+                    return Err(self.err(format!("tag `{n}` defined twice in one scope (C99 6.7.2.3p1)")));
+                }
+                Some(self.block_tags.iter().rev().find_map(|scope| scope.get(&n).cloned()).unwrap_or(n))
+            }
+            None => None,
+        };
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
@@ -2337,6 +2549,9 @@ impl<'a> Parser<'a> {
                 }
             }
             ty = Type::Pointer(Box::new(ty));
+            if self.pointer_restrict {
+                ty = Type::Restrict(Box::new(ty));
+            }
             if ptr_volatile {
                 ty = Type::Volatile(Box::new(ty));
             }
@@ -2707,12 +2922,14 @@ impl<'a> Parser<'a> {
         let mut stars = Vec::new();
         while self.current == Token::Star {
             self.advance()?;
-            let (mut is_const, mut is_volatile) = (false, false);
+            let (mut is_const, mut is_volatile, mut is_restrict) = (false, false, false);
             loop {
                 if self.current == Token::Const {
                     is_const = true;
                 } else if self.current == Token::Volatile {
                     is_volatile = true;
+                } else if Self::is_restrict_ident_token(&self.current) {
+                    is_restrict = true;
                 } else if !(Self::is_restrict_ident_token(&self.current)
                     || matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed")))
                 {
@@ -2723,13 +2940,14 @@ impl<'a> Parser<'a> {
                 }
                 self.advance()?;
             }
-            stars.push((is_const, is_volatile));
+            stars.push((is_const, is_volatile, is_restrict));
         }
         Ok(stars)
     }
 
     /// `ty` qualified as one star of `parse_qualified_stars` says.
-    fn qualify_pointer(ty: Type, (is_const, is_volatile): (bool, bool)) -> Type {
+    fn qualify_pointer(ty: Type, (is_const, is_volatile, is_restrict): (bool, bool, bool)) -> Type {
+        let ty = if is_restrict { Type::Restrict(Box::new(ty)) } else { ty };
         let ty = if is_volatile { Type::Volatile(Box::new(ty)) } else { ty };
         if is_const { Type::Const(Box::new(ty)) } else { ty }
     }
@@ -2858,7 +3076,7 @@ impl<'a> Parser<'a> {
         has_brackets: bool,
         array_dim: Option<Expr>,
     ) -> Result<Type, Error> {
-        let mut quals = stars.iter().copied().chain(std::iter::repeat((false, false)));
+        let mut quals = stars.iter().copied().chain(std::iter::repeat((false, false, false)));
         let extra = stars.len().saturating_sub(1);
         if self.current == Token::LParen {
             // Function pointer: type (*[*...]name[array])(params)
@@ -2981,6 +3199,9 @@ impl<'a> Parser<'a> {
         if self.current == Token::LBracket && matches!(self.resolve_typedefs(&base), Type::Void) {
             return Err(self.err("an array of void (C99 6.7.5.2p1)".to_string()));
         }
+        if self.current == Token::LBracket && self.is_function_type(&base) {
+            return Err(self.err("an array of functions (C99 6.7.5.2p1)".to_string()));
+        }
         if self.current == Token::LBracket {
             if let Type::Struct { fields, name, .. } = self.resolve_typedefs(&base) {
                 let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
@@ -3039,11 +3260,19 @@ impl<'a> Parser<'a> {
     fn parse_param_array_decay(&mut self, base: Type) -> Result<(Type, Option<Expr>), Error> {
         self.param_outer_size = None;
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
+        // The qualifiers in the first brackets are the pointer's (C99
+        // 6.7.5.3p7).
+        let mut quals = (false, false, false);
         while self.current == Token::LBracket {
             self.advance()?;
             while matches!(self.current, Token::Static | Token::Const | Token::Volatile)
                 || Self::is_restrict_ident_token(&self.current)
             {
+                if dims.is_empty() {
+                    quals.0 |= self.current == Token::Const;
+                    quals.1 |= self.current == Token::Volatile;
+                    quals.2 |= Self::is_restrict_ident_token(&self.current);
+                }
                 self.advance()?;
             }
             let star = self.current == Token::Star
@@ -3082,7 +3311,7 @@ impl<'a> Parser<'a> {
         for (size, _) in dims.into_iter().skip(1).rev() {
             elem_ty = self.array_of(elem_ty, size)?;
         }
-        Ok((Type::Pointer(Box::new(elem_ty)), vla_dim))
+        Ok((Self::qualify_pointer(Type::Pointer(Box::new(elem_ty)), quals), vla_dim))
     }
 
     fn decay_parameter_type(ty: Type) -> Type {
@@ -3100,6 +3329,137 @@ impl<'a> Parser<'a> {
         self.pending_block_extern_decls[at..].iter().map(|d| d.name.clone()).collect()
     }
 
+    /// Record an object in the innermost scope.  At file scope a
+    /// redeclaration must agree in type (C99 6.7p4); in a block an object
+    /// without linkage is declared once (C99 6.7p3), the parameters
+    /// counting as the body's own.
+    fn declare_object(&mut self, name: &str, ty: &Type, storage: Storage) -> Result<(), Error> {
+        let depth = self.object_types.len() - 1;
+        let earlier = self.object_types[depth].get(name).cloned().or_else(|| {
+            (depth > 0 && depth == self.body_scope).then(|| self.object_types[depth - 1].get(name).cloned()).flatten()
+        });
+        if let Some((old, old_storage)) = earlier {
+            if depth == 0 {
+                if !self.same_type(&old, ty) {
+                    return Err(self.err(format!("`{name}` redeclared with another type (C99 6.7p4)")));
+                }
+            } else if !(old_storage == Storage::Extern && storage == Storage::Extern) {
+                return Err(self.err(format!("`{name}` declared twice in one scope (C99 6.7p3)")));
+            }
+        }
+        self.object_types[depth].insert(name.to_string(), (ty.clone(), storage));
+        Ok(())
+    }
+
+    /// The storage of the object `name` names where it is read.
+    fn storage_of(&self, name: &str) -> Option<(usize, Storage)> {
+        self.object_types.iter().enumerate().rev().find_map(|(d, s)| s.get(name).map(|(_, st)| (d, *st)))
+    }
+
+    /// Whether dimensions the parser could not fold read an object, which
+    /// makes the array variable-length; `sizeof tv / sizeof tv[0]` is a
+    /// constant all the same.
+    fn variable_length(&self, vla: Option<&VlaDims>) -> bool {
+        fn reads(p: &Parser, e: &Expr) -> bool {
+            match e {
+                Expr::Ident(n) => p.storage_of(n).is_some(),
+                Expr::Sizeof(_) => false,
+                _ => expr_children(e).into_iter().any(|c| reads(p, c)),
+            }
+        }
+        vla.is_some_and(|v| reads(self, &v.total))
+    }
+
+    /// Whether evaluating `e` reads or takes the address of an object with
+    /// automatic storage, which a static object's initializer may not
+    /// (C99 6.7.8p4); `sizeof` evaluates nothing.
+    fn reads_automatic(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(n) => matches!(self.storage_of(n), Some((d, Storage::Auto | Storage::Register)) if d > 0),
+            Expr::Sizeof(_) => false,
+            _ => expr_children(e).into_iter().any(|c| self.reads_automatic(c)),
+        }
+    }
+
+    /// An integer division by a constant zero in what must be a constant
+    /// expression (C99 6.6p4); a floating one is how INFINITY is spelled.
+    fn check_constant_division(&self, e: &Expr) -> Result<(), Error> {
+        if let Expr::Binary { op: crate::ast::BinaryOp::Div | crate::ast::BinaryOp::Mod, rhs, .. } = e {
+            if self.try_const_eval_with_enums(rhs) == Some(0) {
+                return Err(self.err("an integer division by zero in a constant expression (C99 6.6p4)".to_string()));
+            }
+        }
+        expr_children(e).into_iter().try_for_each(|c| self.check_constant_division(c))
+    }
+
+    /// A file-scope initializer names only what is declared above it
+    /// (C99 6.5.1p2) and divides no integer by zero (C99 6.6p4).
+    fn check_file_scope_initializer(&self, e: &Expr, is_function: impl Fn(&str) -> bool) -> Result<(), Error> {
+        self.check_constant_division(e)?;
+        let mut names = std::collections::HashSet::new();
+        stmt_idents(&[Stmt::Expr(e.clone())], &mut names, &mut std::collections::HashSet::new());
+        let declared = |n: &str| {
+            self.object_types[0].contains_key(n) || self.enum_constants.iter().any(|(c, _)| c == n) || is_function(n)
+        };
+        match names.iter().find(|n| !declared(n.as_str())) {
+            Some(n) => Err(self.err(format!("'{n}' undeclared"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `t` names a function type through a typedef.
+    fn is_function_type(&self, t: &Type) -> bool {
+        match t.unqualified() {
+            Type::Typedef(n) => {
+                self.function_typedefs.contains(n) || self.typedef_types.get(n).is_some_and(|u| u != t && self.is_function_type(u))
+            }
+            _ => false,
+        }
+    }
+
+    /// A file-scope object, defined at most once (C99 6.9p3).
+    fn declare_global(&mut self, name: &str, ty: &Type, is_static: bool, initialized: bool) -> Result<(), Error> {
+        if is_static {
+            self.static_names.insert(name.to_string());
+        }
+        if initialized && !self.initialized_globals.insert(name.to_string()) {
+            return Err(self.err(format!("`{name}` defined twice (C99 6.9p3)")));
+        }
+        self.declare_object(name, ty, if is_static { Storage::Static } else { Storage::Extern })
+    }
+
+    /// `t` with every typedef name replaced by what it names.
+    fn untypedef(&self, t: &Type) -> Type {
+        let b = |t: &Type| Box::new(self.untypedef(t));
+        match t {
+            Type::Typedef(n) => match self.typedef_types.get(n) {
+                Some(target) if !matches!(target, Type::Typedef(m) if m == n) => self.untypedef(target),
+                _ => t.clone(),
+            },
+            Type::Pointer(x) => Type::Pointer(b(x)),
+            Type::Const(x) => Type::Const(b(x)),
+            Type::Restrict(x) => Type::Restrict(b(x)),
+            Type::Volatile(x) => Type::Volatile(b(x)),
+            Type::Unsigned(x) => Type::Unsigned(b(x)),
+            Type::Array(x, n) => Type::Array(b(x), *n),
+            Type::FunctionPtr { return_type, params, variadic } => Type::FunctionPtr {
+                return_type: b(return_type),
+                params: params.iter().map(|p| self.untypedef(p)).collect(),
+                variadic: *variadic,
+            },
+            _ => t.clone(),
+        }
+    }
+
+    /// Whether two declarations of one name agree: the same type once
+    /// typedefs are seen through, an array's unknown size completed.
+    fn same_type(&self, a: &Type, b: &Type) -> bool {
+        match (self.untypedef(a), self.untypedef(b)) {
+            (Type::Array(x, n), Type::Array(y, m)) => x == y && (n.is_none() || m.is_none() || n == m),
+            (x, y) => x == y,
+        }
+    }
+
     fn parse_block_stmts(&mut self) -> Result<Vec<Stmt>, Error> {
         self.expect(&Token::LBrace)?;
         // Entering a block scope: any `enum { ... }` inside should
@@ -3108,6 +3468,7 @@ impl<'a> Parser<'a> {
         self.block_depth += 1;
         self.block_enums.push(Vec::new());
         self.block_tags.push(std::collections::HashMap::new());
+        self.object_types.push(std::collections::HashMap::new());
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
             stmts.push(self.parse_stmt()?);
@@ -3116,6 +3477,7 @@ impl<'a> Parser<'a> {
         self.block_depth -= 1;
         self.block_enums.pop();
         self.block_tags.pop();
+        self.object_types.pop();
         Ok(stmts)
     }
 
@@ -3190,7 +3552,13 @@ impl<'a> Parser<'a> {
             }
             Token::If => self.parse_if(),
             Token::While => self.parse_while(),
-            Token::For => self.parse_for(),
+            // The whole `for` is a block (C99 6.8.5p5).
+            Token::For => {
+                self.object_types.push(std::collections::HashMap::new());
+                let stmt = self.parse_for();
+                self.object_types.pop();
+                stmt
+            }
             Token::Do => self.parse_do_while(),
             Token::Switch => self.parse_switch(),
             // In a block a label is a statement of its own, the ones after
@@ -3286,7 +3654,11 @@ impl<'a> Parser<'a> {
                     if self.current == Token::LParen {
                         self.parse_block_fn_declarator(name, ret_ty)?;
                     } else {
-                        let (decl_ty, _) = self.parse_array_dimensions(ret_ty)?;
+                        let (decl_ty, vla) = self.parse_array_dimensions(ret_ty)?;
+                        if self.variable_length(vla.as_ref()) {
+                            return Err(self.err(format!("`{name}`, a variable-length array, has static storage or linkage (C99 6.7.5.2p2)")));
+                        }
+                        self.declare_object(&name, &decl_ty, Storage::Extern)?;
                         objects.push(Stmt::Expr(Expr::Call {
                             name: EXTERN_MARK.to_string(),
                             args: vec![Expr::Ident(name.clone())],
@@ -3312,11 +3684,15 @@ impl<'a> Parser<'a> {
                 self.parse_var_decl_static(true)
             }
             Token::Register | Token::Auto => {
+                let register = self.current == Token::Register;
                 self.advance()?;
                 if matches!(self.current, Token::Static | Token::Register | Token::Auto | Token::Extern) {
                     return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                 }
-                self.parse_var_decl_classed(false, true)
+                self.decl_register = register;
+                let decl = self.parse_var_decl_classed(false, true);
+                self.decl_register = false;
+                decl
             }
             t if is_type_start(t) => self.parse_var_decl_static(false),
             Token::Ident(name) if self.typedef_names.contains(name) => {
@@ -3360,6 +3736,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err("a typedef after a type specifier in a block is not yet implemented".to_string()));
             }
             is_static = class == Token::Static;
+            self.decl_register = class == Token::Register;
         }
         // C99 6.2.1: an `enum { ... }` nested inside a struct member's
         // type-specifier still injects its enumerators into the
@@ -3482,6 +3859,9 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
             let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
+            if is_static && self.variable_length(vla_dim.as_ref()) {
+                return Err(self.err(format!("`{name}`, a variable-length array, has static storage or linkage (C99 6.7.5.2p2)")));
+            }
             self.skip_attributes()?;
             (name, ty, vla_dim)
         };
@@ -3508,6 +3888,20 @@ impl<'a> Parser<'a> {
             }
             _ => (ty, vla_dim),
         };
+        if is_static && init.as_ref().is_some_and(|e| self.reads_automatic(e)) {
+            return Err(self.err(format!("`{name}`, a static object, initialized from an automatic one (C99 6.7.8p4)")));
+        }
+        if let Some(e) = init.as_ref().filter(|_| is_static) {
+            self.check_constant_division(e)?;
+        }
+        let storage = if is_static {
+            Storage::Static
+        } else if self.decl_register {
+            Storage::Register
+        } else {
+            Storage::Auto
+        };
+        self.declare_object(&name, &ty, storage)?;
         Ok(Some(Stmt::VarDecl { name, ty, init, is_static, vla_dim }))
     }
 
@@ -3758,6 +4152,21 @@ impl<'a> Parser<'a> {
             body.push(self.parse_stmt()?);
         }
         self.expect(&Token::RBrace)?;
+        // A label after a variable-length array's declaration jumps into
+        // its scope (C99 6.8.4.2p2).
+        let mut vla = false;
+        for s in body.iter().flat_map(|s| match s {
+            Stmt::DeclGroup(group) => group.iter().collect::<Vec<_>>(),
+            s => vec![s],
+        }) {
+            match s {
+                Stmt::VarDecl { vla_dim: Some(_), .. } => vla = true,
+                Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel if vla => {
+                    return Err(self.err("a case label in the scope of a variable-length array (C99 6.8.4.2p2)".to_string()));
+                }
+                _ => {}
+            }
+        }
         Ok(body)
     }
 
@@ -3778,15 +4187,15 @@ impl<'a> Parser<'a> {
             self.advance()?;
             let end = self.parse_expr()?;
             self.expect(&Token::Colon)?;
-            let (Some(start_v), Some(end_v)) = (
-                self.try_const_eval_with_enums(&val),
-                self.try_const_eval_with_enums(&end),
-            ) else {
+            if self.try_const_eval_with_enums(&val).is_none() || self.try_const_eval_with_enums(&end).is_none() {
                 return Err(self.err("case range bound is not a constant expression".to_string()));
-            };
-            for v in start_v..=end_v {
-                group.push(Stmt::CaseLabel(Expr::IntLit(v, crate::token::IntSuffix::None)));
             }
+            if self.switch_depth == 0 {
+                return Err(self.err("case outside a switch (C99 6.8.1p2)".to_string()));
+            }
+            // One label for the range, compared against both bounds: one
+            // per value took a label for each of up to 2^64 of them.
+            group.push(Stmt::CaseRange(val, end));
             return Ok(());
         }
         self.expect(&Token::Colon)?;
@@ -4007,6 +4416,11 @@ impl<'a> Parser<'a> {
             Token::Amp => {
                 self.advance()?;
                 let operand = self.parse_unary()?;
+                if let Expr::Ident(n) = &operand {
+                    if matches!(self.storage_of(n), Some((_, Storage::Register))) {
+                        return Err(self.err(format!("& of `{n}`, a register object (C99 6.5.3.2p1)")));
+                    }
+                }
                 Ok(Expr::AddrOf(Box::new(operand)))
             }
             Token::PlusPlus => {
@@ -4301,6 +4715,14 @@ impl<'a> Parser<'a> {
                         Ok(Expr::Cast(ty, Box::new(init)))
                     } else {
                         let operand = self.parse_unary()?;
+                        // A cast names a scalar type or void (C99 6.5.4p2);
+                        // GCC's cast to a union is not taken.
+                        if matches!(
+                            self.resolve_typedefs(&ty),
+                            Type::Struct { .. } | Type::Union { .. } | Type::Array(..)
+                        ) {
+                            return Err(self.err("a cast to a struct, union or array type (C99 6.5.4p2)".to_string()));
+                        }
                         Ok(Expr::Cast(ty, Box::new(operand)))
                     }
                 } else {
@@ -4686,7 +5108,7 @@ fn record_tag(
                 record_tag(fty, struct_defs, struct_packs);
             }
         }
-        Type::Array(inner, _) | Type::Pointer(inner) | Type::Const(inner) | Type::Volatile(inner) => {
+        Type::Array(inner, _) | Type::Pointer(inner) | Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => {
             record_tag(inner, struct_defs, struct_packs)
         }
         _ => {}
@@ -6379,9 +6801,7 @@ mod tests {
                    int f(int x) { switch (x) { case LO ... HI: return 7; } return 0; }";
         let unit = parse(src).unwrap();
         let dump = format!("{unit:?}");
-        for v in ["IntLit(2", "IntLit(3", "IntLit(4"] {
-            assert!(dump.contains(v), "expected a case label {v}");
-        }
+        assert!(dump.contains(r#"CaseRange(Ident("LO"), Ident("HI"))"#), "{dump}");
     }
 
     #[test]
@@ -6831,11 +7251,12 @@ mod tests {
             "int f(void) { int x = { 1, 2 }; return x; }",
             "char s[3] = \"abcd\";",
             "char s[3] = { \"abcd\" };",
+            "struct S { long long w : 40; };",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }
         for good in [
-            "struct S { int : 0; unsigned u : 32; long long w : 40; _Bool b : 1; };",
+            "struct S { int : 0; unsigned u : 32; long long w : 32; _Bool b : 1; };",
             "enum E { A = -2147483647 - 1, B = 2147483647 };",
             "char s[4] = \"abcd\"; char t[] = \"xy\"; int a[2][2] = { 1, 2, 3, 4 };",
             "int a[3] = { [2] = 1, [0] = 2, 3 }; char *p[2] = { \"a\", \"b\" };",
@@ -6981,6 +7402,84 @@ mod tests {
         for src in ["double _Complex z;", "_Complex double z;", "long double _Complex z;"] {
             let err = parse(src).unwrap_err().to_string();
             assert!(err.contains("double _Complex"), "{src}: {err}");
+        }
+    }
+
+    /// `__typeof__(name)` is the type the object was declared with, in
+    /// the scope it is read in; another expression is refused.
+    #[test]
+    fn typeof_takes_the_declared_type() {
+        let src = "double g; int f(long long p) { float x; { short x; __typeof__(x) a; } __typeof__(x) b; __typeof__(p) c; __typeof__(g) d; return 0; }";
+        let unit = parse(src).unwrap();
+        let dump = format!("{:?}", unit.functions[0].body);
+        for want in [r#"name: "a", ty: Short"#, r#"name: "b", ty: Float"#, r#"name: "c", ty: LongLong"#, r#"name: "d", ty: Double"#] {
+            assert!(dump.contains(want), "{want}: {dump}");
+        }
+        let err = parse("int f(int x) { __typeof__(x + 1) y = 0; return y; }").unwrap_err().to_string();
+        assert!(err.contains("__typeof__"), "{err}");
+    }
+
+    /// The declaration constraints of C99 6.7 and 6.9: one declaration of
+    /// a name without linkage per scope, agreeing redeclarations, one
+    /// definition, and what specifiers and VLAs may go with.
+    #[test]
+    fn declaration_constraints_are_checked() {
+        for bad in [
+            "int f(void) { int x; float x; return 0; }",
+            "int f(int a) { int a; return a; }",
+            "int f(void) { extern int q; static int q; return 0; }",
+            "int x; float x;",
+            "static int x = 1; static int x = 2;",
+            "int f(int); int f(float);",
+            "static int f(void) { return 1; } static int f(void) { return 2; }",
+            "struct S { int a; }; struct S { int b; };",
+            "int f(void) { struct S { int a; }; struct S { int b; }; return 0; }",
+            "enum E { A, B }; enum E2 { A };",
+            "typedef int T; typedef float T;",
+            "typedef int F(void); F a[3];",
+            "typedef int F(void); F g(void);",
+            "typedef int A[2]; A f(void);",
+            "inline int x;",
+            "restrict int x;",
+            "int n = 3; int a[n];",
+            "int f(void) { int n = 3; static int a[n]; return 0; }",
+            "int f(void) { int n = 3; switch (n) { int a[n]; case 3: a[0] = 1; } return 0; }",
+            "static int s; inline int f(void) { return s; }",
+            "int x = 1 / 0;",
+            "int *p = &nowhere;",
+            "int f(void) { int y = 1; static int z = y; return z; }",
+            "int f(void) { register int r = 1; int *p = &r; return *p; }",
+        ] {
+            assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+        for good in [
+            "int f(void) { for (int i = 0; i < 2; i++) {} for (int i = 0; i < 2; i++) {} return 0; }",
+            "int f(void) { extern int q; extern int q; return 0; }",
+            "int f(int a) { { int a = 2; return a; } }",
+            "int x; int x; int x = 1;",
+            "extern int a[]; int a[3];",
+            "int f(int); int f(int x) { return x; }",
+            "typedef unsigned T; typedef unsigned T;",
+            "typedef int (*P)(void); P a[3];",
+            "int *restrict p;",
+            "static int s; static inline int f(void) { return s; }",
+            "static int s; int f(void); inline int f(void) { return s; }",
+            "int f(int n) { int a[n]; a[0] = n; return a[0]; }",
+            "double inf = 1.0 / 0.0; int g; int *p = &g; enum { K = 2 }; int k = K * sizeof g;",
+            "int h(void); int (*hp)(void) = h;",
+            "int f(void) { static int s; static int *p = &s; int n = 0; static int k = sizeof n; return *p + k + n; }",
+            "int f(void) { register int r = 1; return r; }",
+            "int t[] = {1, 2, 3}; static const long w[(int)(sizeof t / sizeof t[0])] = {4, 5, 6};",
+        ] {
+            assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
+        }
+    }
+
+    #[test]
+    fn complex_integer_types_are_refused() {
+        for src in ["_Complex int z;", "unsigned _Complex char z;", "long long _Complex z;"] {
+            let err = parse(src).unwrap_err().to_string();
+            assert!(err.contains("GNU complex integer type"), "{src}: {err}");
         }
     }
 

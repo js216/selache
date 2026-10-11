@@ -120,7 +120,9 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
                 Error::Compile { msg } => msg,
                 other => other.to_string(),
             };
-            if msg.contains("undeclared") || msg.contains("implicit declaration of function") {
+            // A constraint broken in code the AST passes then delete is
+            // still broken (C99 5.1.1.3).
+            if msg.contains("undeclared") || msg.contains("implicit declaration of function") || msg.contains("(C99 6.") {
                 return Err(Error::Compile { msg: format!("{}: {msg}", func.name) });
             }
         }
@@ -1985,7 +1987,7 @@ fn resolve_struct_fields<'a>(
 ) -> Option<&'a [(String, crate::types::Type)]> {
     use crate::types::Type;
     match ty {
-        Type::Const(inner) | Type::Volatile(inner) => resolve_struct_fields(inner, tctx),
+        Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => resolve_struct_fields(inner, tctx),
         Type::Typedef(name) => tctx
             .resolve_typedef(name)
             .and_then(|t| resolve_struct_fields(t, tctx)),
@@ -2101,7 +2103,7 @@ fn strip_type<'a>(
 ) -> &'a crate::types::Type {
     use crate::types::Type;
     match ty {
-        Type::Const(inner) | Type::Volatile(inner) => strip_type(inner, tctx),
+        Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => strip_type(inner, tctx),
         Type::Typedef(name) => match tctx.resolve_typedef(name) {
             Some(t) => strip_type(t, tctx),
             None => ty,
@@ -2126,7 +2128,7 @@ fn aggregate_pack(ty: &crate::types::Type, tctx: &dyn crate::types::TypeCtx) -> 
             .resolve_typedef(name)
             .map(|target| aggregate_pack(target, tctx))
             .unwrap_or(0),
-        Type::Const(inner) | Type::Volatile(inner) => aggregate_pack(inner, tctx),
+        Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => aggregate_pack(inner, tctx),
         _ => 0,
     }
 }
@@ -5423,7 +5425,7 @@ fn emit_function_with(
         fn volatile(t: &crate::types::Type) -> bool {
             match t {
                 crate::types::Type::Volatile(_) => true,
-                crate::types::Type::Const(inner) => volatile(inner),
+                crate::types::Type::Const(inner) | crate::types::Type::Restrict(inner) => volatile(inner),
                 _ => false,
             }
         }

@@ -4723,8 +4723,10 @@ fn ir_cond_to_sharc(cond: Cond) -> u8 {
         Cond::Ge => target::COND_GE,
         Cond::Le => target::COND_LE,
         Cond::Gt => target::COND_GT,
-        Cond::Ult => target::COND_NOT_AC,
-        Cond::Uge => target::COND_AC,
+        // After UCmp's COMPU, AN is the unsigned less-than; AC is not
+        // (it read clear after one on the board, which made Ult always true).
+        Cond::Ult => target::COND_LT,
+        Cond::Uge => target::COND_GE,
         Cond::NonZero => target::COND_NE,
     }
 }

@@ -379,6 +379,88 @@ fn pointer_walks() {
     }
 }
 
+/// A global's bit-field written before a call is read again after it:
+/// the call may have written it.
+#[test]
+fn global_bit_field_after_a_call() {
+    let src = "struct S { int s : 30; } s;
+               static __attribute__((noinline)) void foo(void) { s.s *= 2; }
+               int main(void) { s.s = 24; foo(); return s.s == 48; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
+/// `long long` bit-fields are laid out in one 64-bit unit as GCC lays
+/// them, and one that runs from a word into the next is read and written
+/// in both.
+#[test]
+fn long_long_bit_fields_across_words() {
+    let src = "struct s { unsigned long long a:8, b:32, c:20; signed long long d:12, e:30; };
+               volatile unsigned long long src = 0xcdef1234;
+               int main(void) {
+                 struct s x = {0};
+                 x.a = 12; x.b = src; x.c = 0xABCDE; x.d = -5; x.e = -123456789;
+                 union { struct s s; unsigned w[4]; } p; p.s = x;
+                 return x.a == 12 && x.b == 0xcdef1234 && x.c == 0xABCDE && x.d == -5 && x.e == -123456789
+                     && p.w[0] == 0xEF12340Cu && p.w[1] == 0x0ABCDECDu && p.w[2] == 0x432EBFFBu && p.w[3] == 0x38Au && sizeof x == 16; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
+/// A GCC case range is one label compared against both bounds in the
+/// controlling expression's type: a range of 2^63 values compiles, a
+/// negative one works signed, an empty one matches nothing.
+#[test]
+fn case_ranges() {
+    let src = "static int f(unsigned long long v) {
+                 switch (v) { case 1ULL: return 1; case 1000000000000000000ULL ... 9999999999999999999ULL: return 4;
+                              case 0xFFFFFFFFFFFFFFFFULL: return 3; default: return 5; } }
+               static int g(int i) {
+                 switch (i) { case -10 ... -2: return 1; case 5 ... 3: return 9; case 0 ... 7: return 2; default: return 4; } }
+               static int h(unsigned u) {
+                 int r = 0;
+                 switch (u) { case 0xFFFFFFF0u ... 0xFFFFFFFFu: r += 10; case 2 ... 3: r += 1; break; default: r = 7; }
+                 return r; }
+               volatile unsigned long long a = 9999999999999999999ULL, b = 999999999999999999ULL;
+               volatile int m = -2, n = 4, z = -11;
+               volatile unsigned x = 0xFFFFFFF5u, y = 3, w = 0x7FFFFFFFu;
+               int main(void) {
+                 return (f(a) == 4) + 2 * (f(b) == 5) + 4 * (g(m) == 1 && g(n) == 2 && g(z) == 4)
+                      + 8 * (h(x) == 11 && h(y) == 1 && h(w) == 7); }";
+    let run = run(src);
+    assert_eq!(run.r0, 15, "{}", run.asm);
+}
+
+/// A string literal initializes a row of a local byte array, braced or
+/// not; and an array arm of `?:` is a pointer to its first element.
+#[test]
+fn string_rows_and_array_arms() {
+    let src = "volatile int i0 = 0;
+               int main(void) {
+                 char a[2][3] = { \"12\", \"ab\" };
+                 const char b[2][3] = { { \"x\" }, \"yz\" };
+                 const char *p = i0 ? \"1\" : a[1];
+                 return (a[0][1] == '2' && a[0][2] == 0 && a[1][1] == 'b' && b[0][0] == 'x' && b[0][1] == 0
+                         && b[1][1] == 'z' && p == &a[1][0] && p[1] == 'b'); }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
+/// A float's fpclassify is computed in line by unsigned compares of its
+/// bits: each class comes out, the unsigned ones included.
+#[test]
+fn float_fpclassify_in_line() {
+    let src = "volatile float fz = 0.0f, fone = 1.5f, fsub = 1e-40f;
+               int main(void) {
+                 float inf = 1.0f / fz, nan = fz / fz;
+                 int c[5] = { __builtin_fpclassify(10, 11, 12, 13, 14, nan), __builtin_fpclassify(10, 11, 12, 13, 14, -inf),
+                              __builtin_fpclassify(10, 11, 12, 13, 14, fone), __builtin_fpclassify(10, 11, 12, 13, 14, fsub),
+                              __builtin_fpclassify(10, 11, 12, 13, 14, fz) };
+                 return c[0] == 10 && c[1] == 11 && c[2] == 12 && c[3] == 13 && c[4] == 14; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
+
 /// A struct defined in a block is its own type, hiding an outer one of
 /// its tag only until the block ends; it may point at itself.
 #[test]
@@ -609,13 +691,34 @@ fn indexed_walks() {
     }
 }
 
-/// The float ALU builtins are the instructions: CLIP limits the magnitude
-/// keeping the sign, COPYSIGN takes the second operand's sign, MIN and MAX
-/// order the two.
+/// `__typeof__(x)` declares what x was declared as, not an int.
+#[test]
+fn typeof_keeps_the_declared_width() {
+    let src = "volatile long long v = 0x123456789LL; volatile float w = 2.5F;
+               int main(void) { long long x = v; float f = w; __typeof__(x) y = x; __typeof__(f) g = f;
+                 return (int)(y >> 32) * 16 + (g == 2.5F); }";
+    assert_eq!(exec(src), 0x11);
+}
+
+/// clipf limits the magnitude keeping the sign, copysignf takes the
+/// second operand's sign, fminf and fmaxf order the two; for a NaN they do
+/// as C has it, not as the float ALU's MIN, MAX and COPYSIGN (all ones).
 #[test]
 fn float_alu_builtins() {
     let src = "volatile float a = 40000.0F, b = -2.5F, c = 3.0F;
+               volatile unsigned qn = 0x7FC00000u, nqn = 0xFFC00000u;
+               static unsigned bits(float f) { union { float f; unsigned u; } v; v.f = f; return v.u; }
                int main(void) {
+                 union { unsigned u; float f; } p, n; p.u = qn; n.u = nqn;
+                 int z = __builtin_fminf(p.f, c) == 3.0F && __builtin_fminf(c, p.f) == 3.0F;
+                 z = z && __builtin_fmaxf(n.f, b) == -2.5F && __builtin_fmaxf(b, n.f) == -2.5F;
+                 z = z && __builtin_fminf(p.f, 2.0F) == 2.0F && __builtin_fmaxf(2.0F, n.f) == 2.0F;
+                 z = z && bits(__builtin_fminf(p.f, n.f)) << 1 == 0xFF800000u;
+                 z = z && bits(__builtin_copysignf(n.f, c)) == 0x7FC00000u && bits(__builtin_copysignf(p.f, b)) == 0xFFC00000u;
+                 z = z && __builtin_copysignf(0.5F, n.f) == -0.5F && __builtin_copysignf(c, p.f) == 3.0F;
+                 z = z && c + __builtin_copysignf(0.5F, n.f) == 2.5F;
+                 z = z && __builtin_clipf(p.f, 9.0F) + __builtin_copysignf(0.5F, p.f) != 0.0F;
+                 if (!z) return 0;
                  int r = __builtin_clipf(a, 32767.0F) == 32767.0F;
                  r = r * 2 + (__builtin_clipf(-a, -32767.0F) == -32767.0F);
                  r = r * 2 + (__builtin_clipf(b, 4.0F) == -2.5F);
