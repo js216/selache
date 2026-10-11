@@ -57,8 +57,8 @@ static uint32_t trig_bits_at(int pos)
    times m give the quadrant in the top two bits of the product and the
    fraction in the 64 after them, short by less than 2^-68 of a quadrant
    for the bits left out.  The fraction, taken in [-1/2, 1/2), times pi/2
-   is r. */
-static int trig_reduce_large(float x, float *r)
+   is r.  Out of line: inlined, it cost every sinf call cycles. */
+__attribute__((noinline)) static int trig_reduce_large(float x, float *r)
 {
 	union { float f; uint32_t u; } c;
 	c.f = x;
