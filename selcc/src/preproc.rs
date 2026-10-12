@@ -1620,7 +1620,7 @@ fn without_attributes(line: &str) -> String {
             i += 1;
         }
         let word = &line[start..i];
-        if word != "__attribute__" && word != "__attribute" {
+        if word != "__attribute__" {
             out.push_str(word);
             continue;
         }

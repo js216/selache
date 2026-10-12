@@ -516,7 +516,7 @@ impl<'a> Parser<'a> {
     }
 
     fn is_attr_ident_token(tok: &Token) -> bool {
-        matches!(tok, Token::Ident(name) if name == "__attribute__" || name == "__attribute")
+        matches!(tok, Token::Ident(name) if name == "__attribute__")
     }
 
     fn is_restrict_ident_token(tok: &Token) -> bool {
@@ -5361,6 +5361,12 @@ mod tests {
         assert!(unit.globals.iter().any(|g| g.name == "t") && unit.globals.iter().any(|g| g.name == "s"));
         let f = &unit.functions[0];
         assert!(matches!(&f.params[0].1, Type::FunctionPtr { .. }) && matches!(&f.params[1].1, Type::Pointer(_)), "{:?}", f.params);
+    }
+
+    /// `__attribute__` has one spelling.
+    #[test]
+    fn single_underscore_attribute_is_refused() {
+        assert!(parse("int f(void) __attribute((noinline));").is_err());
     }
 
     /// GCC's obsolete `field: value` is no C99 designator.
