@@ -2856,13 +2856,6 @@ impl<'a> Parser<'a> {
     /// current == LParen and is_fnptr_declarator() returned false.  Peeks
     /// at raw bytes: skip whitespace, extract the identifier word, reject
     /// if the word is a C type keyword.
-    /// Whether the next token is `:`.
-    fn colon_follows(&self) -> bool {
-        let rest = self.lexer.remaining_bytes();
-        let i = rest.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(rest.len());
-        rest.get(i) == Some(&b':')
-    }
-
     fn is_paren_declarator(&self) -> bool {
         let remaining = self.lexer.remaining_bytes();
         let mut i = 0;
@@ -3891,12 +3884,6 @@ impl<'a> Parser<'a> {
                     // Designated initializer: parse chain of designators
                     // e.g. .x, [1], [0].x.y, .a[3].b
                     items.push(self.parse_designator_chain()?);
-                } else if matches!(self.current, Token::Ident(_)) && self.colon_follows() {
-                    // GCC's obsolete `field: value`, the same as `.field = value`.
-                    let field = self.expect_ident()?;
-                    self.advance()?;
-                    let value = if self.current == Token::LBrace { self.parse_init_list()? } else { self.parse_assign()? };
-                    items.push(Expr::DesignatedInit { field, value: Box::new(value) });
                 } else if self.current == Token::LBrace {
                     // Nested initializer list: {{1,2},{3,4}}
                     items.push(self.parse_init_list()?);
@@ -5376,12 +5363,10 @@ mod tests {
         assert!(matches!(&f.params[0].1, Type::FunctionPtr { .. }) && matches!(&f.params[1].1, Type::Pointer(_)), "{:?}", f.params);
     }
 
-    /// GCC's obsolete `field: value` designates as `.field = value` does.
+    /// GCC's obsolete `field: value` is no C99 designator.
     #[test]
-    fn a_colon_designator_names_a_field() {
-        let unit = parse("struct S { int a, b; } x = {b: 1, a: 2};").unwrap();
-        let init = format!("{:?}", unit.globals[0].init);
-        assert!(init.contains("field: \"b\"") && init.contains("field: \"a\""), "{init}");
+    fn a_colon_designator_is_refused() {
+        assert!(parse("struct S { int a, b; } x = {b: 1, a: 2};").is_err());
     }
 
     /// An undeclared `__builtin_printf` is variadic as printf is

@@ -24141,7 +24141,7 @@ mod tests {
             "void e(int); void (*t)(int); void f(void) { t = e; }",
             "extern int n; extern char a[4]; char *f(void) { return a + n; }",
             "void f(int x) { x ? (void)0 : (x, __builtin_abort()); }",
-            "struct S { int a, b; } x; void f(void) { x = (struct S){b: 1, a: x.b ? 2 : 3}; }",
+            "struct S { int a, b; } x; void f(void) { x = (struct S){.b = 1, .a = x.b ? 2 : 3}; }",
             "int f(void) { int i = 0; const int *cp = &i; void *v = &i; int *p = v; return *cp + *p; }",
             "int f(int c) { int i = 0; const int j = 1; return *(c ? &i : &j) + *(c ? (void *)0 : &i); }",
             "typedef int T; struct S { T *p; } s; int f(void) { int x; s.p = &x; return s.p != 0; }",

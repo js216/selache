@@ -56,7 +56,6 @@ Example workflow:
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
 - `__builtin_*`: GCC's builtins, declared in `BUILTIN_PROTOTYPES` (selcc)
 - anonymous struct and union members, as in C11
-- `field: value` in an initializer: GCC's old spelling of `.field = value`
 - `__attribute((...))`: as `__attribute__((...))`
 - `1.0fi`: imaginary constants; `__complex__`, `__real__`, `__imag__`
 
