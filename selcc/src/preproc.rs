@@ -106,11 +106,6 @@ impl Preprocessor {
         // Selache compiler identity.
         pp.defines
             .insert("__SELACHE__".to_string(), MacroDef::Object("1".to_string()));
-        // The type macros GCC and clang predefine, which their test suites
-        // use; the types stddef.h gives size_t, ptrdiff_t and wchar_t.
-        for (name, ty) in [("__SIZE_TYPE__", "unsigned int"), ("__PTRDIFF_TYPE__", "int"), ("__WCHAR_TYPE__", "int")] {
-            pp.defines.insert(name.to_string(), MacroDef::Object(ty.to_string()));
-        }
         // SHARC backend identifier (used by adi_types.h and other platform headers).
         pp.defines.insert(
             "__BA_SHARC__".to_string(),
@@ -3623,6 +3618,14 @@ mod tests {
 
     /// `#pragma function_name` is no pragma selcc knows, so it is ignored
     /// (C99 6.10.6p1) and the function keeps its name.
+    /// GCC's type macros are not predefined; `<stddef.h>` has the types.
+    #[test]
+    fn gcc_type_macros_are_not_predefined() {
+        let mut pp = Preprocessor::new();
+        let result = pp.process("__SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__\n", "t.c").unwrap();
+        assert!(result.contains("__SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__"), "got: {result}");
+    }
+
     #[test]
     fn pragma_function_name_is_ignored() {
         let mut pp = Preprocessor::new();
