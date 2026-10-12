@@ -36,6 +36,12 @@ Tests (xtest/):
 - **board.py**, **fuzz_board.sh**: the board's shared job queue, client
   and server
 - **budgets.py**: record and check the corpus's cycle budgets
+- **fuzz_history.py**: per-run history of fuzz_host's `fuzz.log`
+- **cases/**: `core` and `core-reject` are selache's own; `gcc*` and
+  `llvm*` come from GCC's and LLVM's test suites (gcc_import.py,
+  llvm_import.py), `testfloat` and `paranoia` test float arithmetic;
+  a folder's LICENSE covers the cases imported into it
+- **known_bugs/**: reproducers for open bugs, with what is known of them
 
 ### Getting Started
 
@@ -67,6 +73,13 @@ and `-Map` adds the same table to the map file.
 - `<signal.h>`: `raise` resets a handler to `SIG_DFL` before it runs;
   nothing but `raise` and `abort` raises a signal, with no OS to deliver
   one, and the default action ends the program with status 128 + the signal
+- Enumerated types are `int`, so an enum bit-field is signed
+- A `long long` bit-field may have up to 32 bits and may cross a word;
+  a wider one is refused
+- `math_errhandling` is `MATH_ERRNO`: the float functions set `errno`
+  on a domain or range error
+- Pointers to integer types that differ only in signedness convert
+  without a diagnostic, as in GCC and Clang
 - The part flushes subnormal floats: arithmetic, comparisons and `sqrtf`
   take a subnormal operand as a zero of its sign, and a result IEEE 754
   rounds to a subnormal is a zero of its sign (a product that rounds up to
@@ -91,11 +104,17 @@ Parts of C99 with no use on a booted DSP that has no operating system:
   a file-scope object, is refused on a type and not applied to a local or
   a member (xtest/known_bugs); `vector_size` refused; others ignored
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
-- `typeof`, `__alignof__`, `__builtin_offsetof`: as in GNU C
+- `typeof` of a type or of a declared object's name, `__alignof__`,
+  `__builtin_offsetof`: as in GNU C; `typeof` of another expression is
+  refused
 - `__builtin_types_compatible_p(T1, T2)`: 1 when the two types match
 - `case LO ... HI:` labels every value from `LO` to `HI` inclusive
+- Refused: complex integer types, `double _Complex`, arithmetic on
+  `void *`, casts to a union
 - `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer
-- `__builtin_clipf`/`copysignf`/`fminf`/`fmaxf`: the ALU instructions
+- `__builtin_clipf`: the ALU's CLIP; `__builtin_copysignf`, `fminf`,
+  `fmaxf`: as C has them for a NaN, which the ALU's COPYSIGN, MIN and MAX
+  are not
 - `__pm`, `__dm`, `__byte_addressed`, `__word_addressed`: ignored
 - `__builtin_quad`: accepted as a type name, meaning `long`
 - `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
