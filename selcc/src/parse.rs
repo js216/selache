@@ -520,7 +520,7 @@ impl<'a> Parser<'a> {
     }
 
     fn is_restrict_ident_token(tok: &Token) -> bool {
-        matches!(tok, Token::Ident(name) if matches!(name.as_str(), "restrict" | "__restrict" | "__restrict__"))
+        matches!(tok, Token::Ident(name) if name == "restrict")
     }
 
     fn skip_attribute(&mut self) -> Result<bool, Error> {
@@ -689,7 +689,7 @@ impl<'a> Parser<'a> {
                 }
                 *storage = Some(self.current.clone());
                 self.advance()?;
-            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__inline" | "__inline__" | "inline" | "__extension__" | "__restrict" | "restrict" | "__restrict__"))
+            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "inline" | "__extension__" | "restrict"))
             {
                 if let Token::Ident(name) = &self.current {
                     self.spec_inline |= name.contains("inline");
@@ -1705,7 +1705,7 @@ impl<'a> Parser<'a> {
                 p
             } else {
                 self.spec_inline = false;
-                while matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__inline" | "__inline__" | "inline" | "__extension__"))
+                while matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "inline" | "__extension__"))
                 {
                     self.spec_inline |= matches!(&self.current, Token::Ident(name) if name.contains("inline"));
                     self.advance()?;
@@ -2182,7 +2182,7 @@ impl<'a> Parser<'a> {
             return rest.get(skip(i + 1)) == Some(&b'"');
         }
         let word: Vec<u8> = rest[i..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').copied().collect();
-        matches!(word.as_slice(), b"volatile" | b"__volatile__" | b"__volatile" | b"goto")
+        matches!(word.as_slice(), b"volatile" | b"goto")
     }
 
     fn parse_asm_stmt(&mut self) -> Result<Stmt, Error> {
@@ -3201,7 +3201,7 @@ impl<'a> Parser<'a> {
             // Only a parameter's bound may hold static or a qualifier
             // (C99 6.7.5.2p1); `parse_param_array_decay` reads those.
             if matches!(self.current, Token::Static | Token::Const | Token::Volatile)
-                || matches!(&self.current, Token::Ident(n) if matches!(n.as_str(), "restrict" | "__restrict" | "__restrict__"))
+                || matches!(&self.current, Token::Ident(n) if n == "restrict")
             {
                 return Err(self.err("static or a qualifier in an array bound outside a parameter (C99 6.7.5.2p1)".to_string()));
             }
@@ -3576,7 +3576,6 @@ impl<'a> Parser<'a> {
                 self.expect(&Token::Semicolon)?;
                 Ok(Stmt::Goto(label))
             }
-            Token::Asm => self.parse_asm_stmt(),
             Token::Ident(name) if name == "asm" && self.is_asm_stmt() => self.parse_asm_stmt(),
             Token::Ident(_) if self.is_label_stmt() => {
                 let Token::Ident(label) = self.advance()? else {
@@ -5389,15 +5388,6 @@ mod tests {
         assert!(matches!(&f.params[0].1, Type::FunctionPtr { .. }) && matches!(&f.params[1].1, Type::Pointer(_)), "{:?}", f.params);
     }
 
-    /// GCC's alternate keyword spellings are those keywords.
-    #[test]
-    fn gnu_keyword_spellings() {
-        let unit = parse("__const int a = 1; __signed__ char b; __volatile int c; __complex__ float d;
-                          int f(void) __attribute((noinline));").unwrap();
-        let tys: Vec<String> = unit.globals.iter().map(|g| format!("{:?}", g.ty)).collect();
-        assert!(tys[0].contains("Const") && tys[2].contains("Volatile") && tys[3].contains("Complex"), "{tys:?}");
-    }
-
     /// GCC's obsolete `field: value` designates as `.field = value` does.
     #[test]
     fn a_colon_designator_names_a_field() {
@@ -5517,7 +5507,7 @@ mod tests {
     #[test]
     fn restrict_parameters_are_recorded() {
         let unit = parse(
-            "void f(float *restrict a, const int *__restrict b, int *c, int *restrict *d, int *const restrict e) { }",
+            "void f(float *restrict a, const int *restrict b, int *c, int *restrict *d, int *const restrict e) { }",
         )
         .unwrap();
         assert_eq!(unit.functions[0].restrict_params, vec!["a".to_owned(), "b".to_owned(), "e".to_owned()]);
@@ -7096,11 +7086,8 @@ mod tests {
     #[test]
     fn parse_asm_variants() {
         for src in [
-            r#"void f() { __asm("NOP;"); }"#,
-            r#"void f() { __asm__("NOP;"); }"#,
+            r#"void f() { asm("NOP;"); }"#,
             r#"void f() { asm volatile("NOP;"); }"#,
-            r#"void f() { __asm__ __volatile__("NOP;"); }"#,
-            r#"void f() { asm __volatile("NOP;"); }"#,
             r#"void f() { asm("NO" "P;"); }"#,
         ] {
             let unit = parse(src).unwrap();
@@ -7275,8 +7262,6 @@ mod tests {
     #[test]
     fn parse_asm_rejects_malformed() {
         for src in [
-            r#"void f() { __asm__(); }"#,
-            r#"void f() { __asm__(x); }"#,
             r#"void f(int a) { asm("" : : [1] "r"(a)); }"#,
             r#"void f(int a) { asm("" : : "r" a); }"#,
             r#"void f() { asm("NOP;") }"#,
@@ -7457,6 +7442,15 @@ mod tests {
             "int t[] = {1, 2, 3}; static const long w[(int)(sizeof t / sizeof t[0])] = {4, 5, 6};",
         ] {
             assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
+        }
+    }
+
+    /// GNU's double-underscore spellings of C99 keywords are identifiers.
+    #[test]
+    fn gnu_keyword_spellings_are_refused() {
+        for src in ["__signed__ int a;", "__const int b;", "__volatile__ int c;", "int *__restrict d;",
+                    "static __inline__ int f(void) { return 0; }"] {
+            assert!(parse(src).is_err(), "accepted: {src}");
         }
     }
 

@@ -46,7 +46,7 @@ Example workflow:
 - `aligned` places a file-scope object
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
 - `__alignof__`, `__builtin_offsetof`: as in GNU C
-- `typeof`: of a type or of a declared object's name
+- `typeof`, `__typeof__`: of a type or of a declared object's name
 - `__builtin_types_compatible_p(T1, T2)`: 1 when the two types match
 - `case LO ... HI:` labels every value from `LO` to `HI` inclusive
 - `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer
@@ -55,8 +55,6 @@ Example workflow:
 - `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
 - `__builtin_*`: GCC's builtins, declared in `BUILTIN_PROTOTYPES` (selcc)
-- `__inline__`, `__signed__`, `__const__`, `__volatile__`: plain spellings
-- `__restrict__`, `__asm__`, `__typeof__`: plain spellings
 - `__extension__`: ignored; `__label__`: declares local labels
 - `__FUNCTION__`: as `__func__`
 - `0b101`: binary integer constants
