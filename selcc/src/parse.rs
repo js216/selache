@@ -4506,9 +4506,8 @@ impl<'a> Parser<'a> {
                 let Token::Ident(name) = self.advance()? else {
                     unreachable!()
                 };
-                // C99 6.4.2.2: __func__ is implicitly declared as a string literal;
-                // GCC spells it __FUNCTION__ too.
-                if name == "__func__" || name == "__FUNCTION__" {
+                // C99 6.4.2.2: __func__ is implicitly declared as a string literal.
+                if name == "__func__" {
                     return Ok(Expr::StringLit(self.current_function.clone()));
                 }
                 if name == "__builtin_types_compatible_p" {
@@ -7430,6 +7429,13 @@ mod tests {
         ] {
             assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
         }
+    }
+
+    /// `__FUNCTION__` is GCC's; C99 names the function `__func__`.
+    #[test]
+    fn function_is_no_predefined_identifier() {
+        let unit = parse("const char *f(void) { return __FUNCTION__; }").unwrap();
+        assert!(format!("{:?}", unit.functions[0].body).contains("Ident(\"__FUNCTION__\")"));
     }
 
     /// `__extension__` and `__label__` are no C99 tokens.
