@@ -247,8 +247,7 @@ fn is_type_start(t: &Token) -> bool {
     if let Token::Ident(name) = t {
         return matches!(
             name.as_str(),
-            "__builtin_quad"
-                | "__typeof__"
+            "__typeof__"
                 | "typeof"
                 | "__pm"
                 | "__dm"
@@ -929,10 +928,6 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::RBrace)?;
                 }
                 Type::Enum { name }
-            }
-            Token::Ident(ref name) if name == "__builtin_quad" => {
-                self.advance()?;
-                Type::Long
             }
             Token::Ident(ref name) if matches!(name.as_str(), "__typeof__" | "typeof") => {
                 self.advance()?;
@@ -7473,6 +7468,12 @@ mod tests {
         ] {
             assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
         }
+    }
+
+    /// `__builtin_quad` was an ADI spelling of `long`; it names nothing now.
+    #[test]
+    fn builtin_quad_is_no_type() {
+        assert!(parse("__builtin_quad x;").is_err());
     }
 
     #[test]
