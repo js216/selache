@@ -242,7 +242,9 @@ not correctness.
 
 cctest_csmith_7534ebcc.c (csmith seed 1966402508, profile aggregate) is
 strict C99; gcc and clang return 0x6c5bce0a, the board 0xd648919e after
-65 million cycles.  Not triaged.  csmith f5acd731 (seed 4121745201)
+65 million cycles.  selcc c44fd8f6 gives 0xbe615eda in selsim, and the
+right answer with SELCC_SKIP_PASSES=all: an AST pass is at fault, which
+one is not established.  csmith f5acd731 (seed 4121745201)
 gave 0xa67a7c8b for 0x2b9da5b6, but is not strict C99 (it converts
 between pointers to signed and unsigned integers), which selcc now
 refuses and the fuzzer no longer generates; whether the wrong answer
