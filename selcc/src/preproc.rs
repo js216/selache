@@ -123,6 +123,11 @@ impl Preprocessor {
             "__STDC_VERSION__".to_string(),
             MacroDef::Object("199901L".to_string()),
         );
+        // A freestanding implementation (C99 6.10.8p1, 4p6).
+        pp.defines.insert(
+            "__STDC_HOSTED__".to_string(),
+            MacroDef::Object("0".to_string()),
+        );
         pp
     }
 
@@ -3795,7 +3800,7 @@ mod tests {
     #[test]
     fn preprocess_stdc_macros() {
         let mut pp = Preprocessor::new();
-        let src = "int stdc = __STDC__;\nlong ver = __STDC_VERSION__;\n";
+        let src = "int stdc = __STDC__;\nlong ver = __STDC_VERSION__;\nint hosted = __STDC_HOSTED__;\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(
             result.contains("int stdc = 1;"),
@@ -3804,6 +3809,10 @@ mod tests {
         assert!(
             result.contains("long ver = 199901L;"),
             "expected __STDC_VERSION__ = 199901L, got: {result}"
+        );
+        assert!(
+            result.contains("int hosted = 0;"),
+            "expected __STDC_HOSTED__ = 0, got: {result}"
         );
     }
 
