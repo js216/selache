@@ -691,6 +691,20 @@ fn indexed_walks() {
     }
 }
 
+/// A local's range known from its declaration is gone after a block that
+/// assigns it, at a label a goto reaches, and within an expression that
+/// assigns it first: `c == 7U` is not folded from the `5U` there.
+#[test]
+fn ranges_from_declarations_end_where_they_may_change() {
+    let src = "volatile unsigned k = 1;
+               static int block(void) { unsigned c = 5U; { c = 200U * k; } return c == 5U; }
+               static int label(void) { unsigned c = 5U; int n = 0;
+                 again: if (c == 7U) return 9; c = 7U * k; if (n++ == 0) goto again; return 3; }
+               static int expr(void) { unsigned c = 5U; return (c = 7U * k, c == 7U); }
+               int main(void) { return block() * 100 + label() * 10 + expr(); }";
+    assert_eq!(exec(src), 91);
+}
+
 /// `__typeof__(x)` declares what x was declared as, not an int.
 #[test]
 fn typeof_keeps_the_declared_width() {

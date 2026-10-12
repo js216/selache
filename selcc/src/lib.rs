@@ -2585,11 +2585,13 @@ fn simplify_signed_char_unsigned_range_compares(unit: &mut ast::TranslationUnit)
         // whose address is taken anywhere in the function is not tracked
         // at all.
         let address_taken = address_taken_local_object_names(f);
+        let function_assigned = stmt_assigned_names_in_stmts(&f.body);
         let mut env = UnsignedRangeEnv::new();
         simplify_signed_char_unsigned_range_compares_in_stmts(
             &mut f.body,
             &mut env,
             &address_taken,
+            &function_assigned,
         );
     }
 }
@@ -13456,21 +13458,22 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
     stmts: &mut [ast::Stmt],
     env: &mut UnsignedRangeEnv,
     address_taken: &HashSet<String>,
+    function_assigned: &[String],
 ) {
     for stmt in stmts {
         let stmt_changed = stmt_assigned_names(stmt);
         match stmt {
             ast::Stmt::Return(Some(expr)) | ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => {
-                simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
+                simplify_signed_char_unsigned_range_compares_in_full_expr(expr, env);
                 clear_changed_unsigned_range_env(env, expr_assigned_names(expr));
             }
             ast::Stmt::VarDecl { init, vla_dim, .. } => {
                 if let Some(expr) = init {
-                    simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
+                    simplify_signed_char_unsigned_range_compares_in_full_expr(expr, env);
                 }
                 if let Some(vd) = vla_dim {
                     for e in vd.exprs_mut() {
-                        simplify_signed_char_unsigned_range_compares_in_expr(e, env);
+                        simplify_signed_char_unsigned_range_compares_in_full_expr(e, env);
                     }
                 }
                 track_var_decl_unsigned_range(stmt, env, address_taken);
@@ -13480,13 +13483,13 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 then_body,
                 else_body,
             } => {
-                simplify_signed_char_unsigned_range_compares_in_expr(cond, env);
+                simplify_signed_char_unsigned_range_compares_in_full_expr(cond, env);
                 clear_changed_unsigned_range_env(env, expr_assigned_names(cond));
                 let mut then_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(then_body, &mut then_env, address_taken);
+                simplify_signed_char_unsigned_range_compares_in_stmts(then_body, &mut then_env, address_taken, function_assigned);
                 if let Some(body) = else_body {
                     let mut else_env = env.clone();
-                    simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut else_env, address_taken);
+                    simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut else_env, address_taken, function_assigned);
                 }
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
@@ -13495,10 +13498,10 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 // body, so what the loop assigns is unknown there too, as
                 // the `for` arm below already has it.
                 clear_changed_unsigned_range_env(env, stmt_changed.clone());
-                simplify_signed_char_unsigned_range_compares_in_expr(cond, env);
+                simplify_signed_char_unsigned_range_compares_in_full_expr(cond, env);
                 clear_changed_unsigned_range_env(env, expr_assigned_names(cond));
                 let mut body_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken);
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken, function_assigned);
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
             ast::Stmt::For {
@@ -13512,36 +13515,42 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                         std::slice::from_mut(init.as_mut()),
                         env,
                         address_taken,
+                        function_assigned,
                     );
                 }
                 clear_changed_unsigned_range_env(env, stmt_changed.clone());
                 if let Some(expr) = cond {
-                    simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
+                    simplify_signed_char_unsigned_range_compares_in_full_expr(expr, env);
                     clear_changed_unsigned_range_env(env, expr_assigned_names(expr));
                 }
                 let mut body_env = env.clone();
                 if let Some(expr) = step {
-                    simplify_signed_char_unsigned_range_compares_in_expr(expr, &body_env);
+                    simplify_signed_char_unsigned_range_compares_in_full_expr(expr, &body_env);
                 }
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken);
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken, function_assigned);
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
+            // What the block assigns is not what was known before it.
             ast::Stmt::Block(body) | ast::Stmt::DeclGroup(body) => {
                 let mut block_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut block_env, address_taken);
-            }
-            ast::Stmt::Switch { expr, body } => {
-                simplify_signed_char_unsigned_range_compares_in_expr(expr, env);
-                clear_changed_unsigned_range_env(env, expr_assigned_names(expr));
-                let mut body_env = env.clone();
-                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken);
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut block_env, address_taken, function_assigned);
                 clear_changed_unsigned_range_env(env, stmt_changed);
             }
+            ast::Stmt::Switch { expr, body } => {
+                simplify_signed_char_unsigned_range_compares_in_full_expr(expr, env);
+                clear_changed_unsigned_range_env(env, expr_assigned_names(expr));
+                let mut body_env = env.clone();
+                simplify_signed_char_unsigned_range_compares_in_stmts(body, &mut body_env, address_taken, function_assigned);
+                clear_changed_unsigned_range_env(env, stmt_changed);
+            }
+            // A goto may reach the label from after any assignment.
             ast::Stmt::Label(_, inner) => {
+                clear_changed_unsigned_range_env(env, function_assigned.to_vec());
                 simplify_signed_char_unsigned_range_compares_in_stmts(
                     std::slice::from_mut(inner.as_mut()),
                     env,
                     address_taken,
+                    function_assigned,
                 );
             }
             ast::Stmt::Return(None)
@@ -13553,6 +13562,15 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
             | ast::Stmt::Typedef { .. } => {}
         }
     }
+}
+
+/// The pass over one full expression, knowing nothing of what it
+/// assigns: `(c = 7, c == 7)` compares the 7, not what `c` was declared
+/// with.
+fn simplify_signed_char_unsigned_range_compares_in_full_expr(expr: &mut ast::Expr, env: &UnsignedRangeEnv) {
+    let mut env = env.clone();
+    clear_changed_unsigned_range_env(&mut env, expr_assigned_names(expr));
+    simplify_signed_char_unsigned_range_compares_in_expr(expr, &env);
 }
 
 fn simplify_signed_char_unsigned_range_compares_in_expr(
