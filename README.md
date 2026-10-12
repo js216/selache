@@ -52,7 +52,6 @@ Example workflow:
 - `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer
 - `__builtin_clipf`: the ALU's CLIP instruction
 - `__builtin_copysignf`/`fminf`/`fmaxf`: as C has them, NaN included
-- `__pm`, `__dm`, `__byte_addressed`, `__word_addressed`: ignored
 - `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
 - `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`, `__WCHAR_TYPE__`: predefined

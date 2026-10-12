@@ -249,10 +249,6 @@ fn is_type_start(t: &Token) -> bool {
             name.as_str(),
             "__typeof__"
                 | "typeof"
-                | "__pm"
-                | "__dm"
-                | "__byte_addressed"
-                | "__word_addressed"
                 | "size_t"
                 | "ptrdiff_t"
                 | "intptr_t"
@@ -633,10 +629,7 @@ impl<'a> Parser<'a> {
 
     fn skip_qualifiers_and_attrs(&mut self) -> Result<(), Error> {
         loop {
-            if matches!(self.current, Token::Const | Token::Volatile)
-                || Self::is_restrict_ident_token(&self.current)
-                || matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed"))
-            {
+            if matches!(self.current, Token::Const | Token::Volatile) || Self::is_restrict_ident_token(&self.current) {
                 self.advance()?;
             } else if self.skip_attribute()? {
             } else {
@@ -680,7 +673,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_specifier_type(&mut self, storage: &mut Option<Token>) -> Result<Type, Error> {
-        // Consume optional const/volatile/__pm/__dm qualifiers (can appear multiple times).
+        // Consume optional const/volatile qualifiers (can appear multiple times).
         let mut has_const = false;
         let mut has_volatile = false;
         loop {
@@ -696,7 +689,7 @@ impl<'a> Parser<'a> {
                 }
                 *storage = Some(self.current.clone());
                 self.advance()?;
-            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed" | "__section" | "__inline" | "__inline__" | "inline" | "__extension__" | "__restrict" | "restrict" | "__restrict__"))
+            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__inline" | "__inline__" | "inline" | "__extension__" | "__restrict" | "restrict" | "__restrict__"))
             {
                 if let Token::Ident(name) = &self.current {
                     self.spec_inline |= name.contains("inline");
@@ -2526,7 +2519,6 @@ impl<'a> Parser<'a> {
             self.pointer_restrict = false;
             while matches!(self.current, Token::Const | Token::Volatile)
                 || Self::is_restrict_ident_token(&self.current)
-                || matches!(&self.current, Token::Ident(n) if matches!(n.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed"))
                 || Self::is_attr_ident_token(&self.current)
             {
                 if self.current == Token::Const {
@@ -2925,9 +2917,7 @@ impl<'a> Parser<'a> {
                     is_volatile = true;
                 } else if Self::is_restrict_ident_token(&self.current) {
                     is_restrict = true;
-                } else if !(Self::is_restrict_ident_token(&self.current)
-                    || matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "__pm" | "__dm" | "__byte_addressed" | "__word_addressed")))
-                {
+                } else if !Self::is_restrict_ident_token(&self.current) {
                     if self.skip_attribute()? {
                         continue;
                     }
@@ -7467,6 +7457,14 @@ mod tests {
             "int t[] = {1, 2, 3}; static const long w[(int)(sizeof t / sizeof t[0])] = {4, 5, 6};",
         ] {
             assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
+        }
+    }
+
+    /// ADI's memory-space and addressing qualifiers are no C99 qualifiers.
+    #[test]
+    fn adi_space_qualifiers_are_refused() {
+        for src in ["__pm int x;", "int __dm y;", "int *__byte_addressed p;", "__word_addressed int z;", "__section int s;"] {
+            assert!(parse(src).is_err(), "accepted: {src}");
         }
     }
 
