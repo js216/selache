@@ -147,23 +147,6 @@ impl<'a> Lexer<'a> {
 
         // Hex: 0x...
         if first == b'0' {
-            if let Some(b'b' | b'B') = self.peek() {
-                self.advance();
-                let mut val: i64 = 0;
-                let mut mag: u128 = 0;
-                while let Some(ch) = self.peek() {
-                    if matches!(ch, b'0' | b'1') {
-                        val = val.wrapping_mul(2).wrapping_add((ch - b'0') as i64);
-                        mag = mag.saturating_mul(2).saturating_add((ch - b'0') as u128);
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-                let suffix = parse_int_suffix(self);
-                self.int_too_big = mag > u128::from(u64::MAX);
-                return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
-            }
             if let Some(b'x' | b'X') = self.peek() {
                 self.advance();
                 let mut val: i64 = 0;

@@ -7431,6 +7431,12 @@ mod tests {
         }
     }
 
+    /// C99 has no binary constants: `0b101` is `0` and then `b101`.
+    #[test]
+    fn binary_constants_are_refused() {
+        assert!(parse("int x = 0b101;").is_err());
+    }
+
     /// `__FUNCTION__` is GCC's; C99 names the function `__func__`.
     #[test]
     fn function_is_no_predefined_identifier() {
