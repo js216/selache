@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// cctest_llvm_bi_floatundisfnew.c --- compiler-rt/test/builtins/Unit/floatundisfnew_test.c
+// Copyright (c) LLVM Project contributors
+// Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-project ca7570a)
+
+/* @expect 0x0 */
+/* @exp_ticks 0x2b3 */
+/* @sim_err 30 */
+
+#include "int_lib.h"
+#include <inttypes.h>
+#include <stdio.h>
+
+#include "fp_test.h"
+
+// Returns: a converted from uint64_t to float
+
+int test__floatundisf(uint64_t a, uint32_t expected_rep, int line) {
+  float x = ((float)(volatile uint64_t){a});
+  int ret = compareResultF(x, expected_rep);
+
+  if (ret) {
+    printf("error at line %d: __floatundisf(%016" PRIx64 ") = %08" PRIx32
+           ", expected %08" PRIx32 "\n",
+           line, a, toRep32(x), expected_rep);
+  }
+  return ret;
+}
+
+#define test__floatundisf(a, x) test__floatundisf(a, x, __LINE__)
+
+int test_main (void) {
+  int status = 0;
+
+  status |= test__floatundisf(0x0000000000000000, 0x00000000);
+  status |= test__floatundisf(0x0000000000000001, 0x3f800000);
+  status |= test__floatundisf(0x0000000008000000, 0x4d000000);
+  status |= test__floatundisf(0x0000000008000004, 0x4d000000);
+  status |= test__floatundisf(0x0000000008000008, 0x4d000000);
+  status |= test__floatundisf(0x000000000800000c, 0x4d000001);
+  status |= test__floatundisf(0x0000000008000010, 0x4d000001);
+  status |= test__floatundisf(0x0000000008000014, 0x4d000001);
+  status |= test__floatundisf(0x0000000008000018, 0x4d000002);
+  status |= test__floatundisf(0x000000000800001c, 0x4d000002);
+  status |= test__floatundisf(0x0000082345000000, 0x55023450);
+  status |= test__floatundisf(0x4000004000000001, 0x5e800001);
+  status |= test__floatundisf(0x8000000000000000, 0x5f000000);
+  status |= test__floatundisf(0x8000008000000000, 0x5f000000);
+  status |= test__floatundisf(0xffffffffffffffff, 0x5f800000);
+
+  return status;
+  return 0;
+}

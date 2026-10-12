@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// cctest_gcc_pr112758.c --- gcc.c-torture/execute/pr112758.c
+// Copyright (C) Free Software Foundation, Inc.
+// Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
+
+/* @expect 0x0 */
+
+/* PR rtl-optimization/112758 */
+
+int a = -__INT_MAX__ - 1;
+
+int test_main (void)
+{
+  if (-__INT_MAX__ - 1U == 0x80000000ULL)
+    {
+      unsigned long long b = 0xffff00ffffffffffULL;
+      if ((b & a) != 0xffff00ff80000000ULL)
+	__builtin_abort ();
+    }
+  return 0;
+  return 0;
+}

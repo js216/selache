@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// cctest_llvm_2007_03_02_VaCopy.c --- SingleSource/UnitTests/2007-03-02-VaCopy.c
+// Copyright (c) LLVM Project contributors
+// Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
+
+/* @expect 0x0 */
+/* @exp_ticks 0x18e9f */
+/* @sim_err 130 */
+/* @expect_out */
+
+#include <stdio.h>
+#include <stdarg.h>
+
+void testVaCopyArg(char *fmt, ...) {
+  va_list ap, aq;
+  char *s;
+  va_start(ap, fmt);
+  va_copy(aq, ap);    /* test va_copy */
+
+  s = va_arg(aq, char *);
+  printf("string %s\n", s);
+}
+
+int test_main (void) {
+  testVaCopyArg("s", "abc");
+  return 0;
+  return 0;
+}

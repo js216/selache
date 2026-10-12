@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// cctest_gcc_991202_1.c --- gcc.c-torture/execute/991202-1.c
+// Copyright (C) Free Software Foundation, Inc.
+// Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
+
+/* @expect 0x0 */
+/* @exp_ticks 0x2e */
+/* @sim_err 14 */
+
+#include <stdlib.h>
+
+void exit (int);
+
+int x, y;
+
+int test_main (void)
+{
+  x = 2;
+  y = x;
+  do
+    {
+      x = y;
+      y = 2 * y;
+    }
+  while ( ! ((y - x) >= 20));
+  exit (0);
+  return 0;
+}
+

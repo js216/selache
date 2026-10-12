@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// cctest_gcc_compile_pr102645.c --- gcc.c-torture/compile/pr102645.c
+// Copyright (C) Free Software Foundation, Inc.
+// Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
+
+/* @compile_only */
+
+/* PR tree-optimization/102645 */
+
+volatile int a[1], d;
+int b, c;
+
+int
+main ()
+{
+  if (b && c)
+    for (c = 0; c < 3; c++)
+      {
+	for (int e = 0; e < 6; e++)
+	  for (int f = 0; f < 12; f++)
+	    d && a[0];
+	continue;
+      }
+  return 0;
+}
