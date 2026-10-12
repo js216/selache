@@ -14,10 +14,9 @@ time and take the board lock.
 
 `struct S { int x __attribute__((aligned(8))); }` lays x out at its own
 alignment: sizeof is 4, gcc's is 8.  `struct S v __attribute__((aligned));`
-in a function gets an ordinary word-aligned frame slot.  `aligned` on a
-type (a struct specifier, a typedef) and `vector_size` anywhere are
-refused, and on a file-scope object it is implemented.  A member's and a
-local's are still taken and dropped: cases/core/
+in a function gets an ordinary word-aligned frame slot; on a file-scope
+object it is applied.  A member's and a local's are taken and dropped:
+cases/core/
 cctest_probe_attribute_struct_member.c and gcc execute pr22141-2, whose
 answers do not depend on the placement, expect them to build.  Applying
 them needs a member alignment in the struct layout (types.rs) and an
