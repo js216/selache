@@ -9,39 +9,31 @@ Core toolchain:
 
 Libraries:
 
-- **libsel**: C standard library (string, math, stdlib, ctype, stdio,
-  setjmp, signal)
+- **libsel**: C library: string, math, stdlib, ctype, stdio, signal
 - **selelf**: ELF/archive parsing and writing
-- **selinstr**: SHARC+ instruction encoder, disassembler, and VISA
-  compression
+- **selinstr**: SHARC+ instruction encoder, disassembler, VISA packing
 
 Utilities:
 
 - **selar**: ELF archive tool for static libraries (.dlb)
-- **seldump**: inspect ELF headers, symbols, relocations, hex dump,
-  disassembly, archive browsing
+- **seldump**: dump ELF headers, symbols, relocations, code, archives
 - **selhex**: convert Intel HEX32 to Motorola S-record
 - **selinit**: generate runtime memory initializer tables
-- **selmem**: build the boot-time memory initializer stream into seg_init
+- **selmem**: build the boot-time initializer stream into seg_init
 - **selpatch**: extract or replace raw section content in ELF
 - **selsyms**: print global/weak symbols as LDF RESOLVE() lines
 - **selsim**: run a linked executable on the host, UART0 to stdout
 
 Tests (xtest/):
 
-- **run.py**: run the case corpus (or csmith fuzzing) on the board:
-  host compilers, selsim and the board must agree, within the cases'
-  `@exp_ticks` and `@sim_err` budgets; builds run in parallel ahead of
-  the board
-- **board.py**, **fuzz_board.sh**: the board's shared job queue, client
-  and server
+- **run.py**: run the corpus, or csmith fuzzing, on host, selsim, board
+- the three must agree, within `@exp_ticks` and `@sim_err` budgets
+- **board.py**, **fuzz_board.sh**: the board's job queue, both ends
 - **budgets.py**: record and check the corpus's cycle budgets
 - **fuzz_history.py**: per-run history of fuzz_host's `fuzz.log`
-- **cases/**: `core` and `core-reject` are selache's own; `gcc*` and
-  `llvm*` come from GCC's and LLVM's test suites (gcc_import.py,
-  llvm_import.py), `testfloat` and `paranoia` test float arithmetic;
-  a folder's LICENSE covers the cases imported into it
-- **known_bugs/**: reproducers for open bugs, with what is known of them
+- **cases/**: `core*` selache's own, `gcc*`/`llvm*` from their suites
+- **gcc_import.py**, **llvm_import.py**: import the GCC and LLVM lanes
+- **known_bugs/**: reproducers of open bugs and what is known of them
 
 ### Getting Started
 
@@ -69,21 +61,18 @@ and `-Map` adds the same table to the map file.
 - Arithmetic rounds to nearest: `FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0
 - An integer past 24 bits converts to `float` rounding to nearest
 - Run-time float `/` is within an ulp; a constant quotient folds exactly
-- An integer converted to a signed type too narrow for it wraps modulo 2^N
-- `<signal.h>`: `raise` resets a handler to `SIG_DFL` before it runs;
-  nothing but `raise` and `abort` raises a signal, with no OS to deliver
-  one, and the default action ends the program with status 128 + the signal
+- An integer converted to a too narrow signed type wraps modulo 2^N
+- `raise` resets a handler to `SIG_DFL` before calling it
+- Only `raise` and `abort` raise a signal; there is no OS to send one
+- A signal's default action ends the program with status 128 + signal
 - Enumerated types are `int`, so an enum bit-field is signed
-- A `long long` bit-field may have up to 32 bits and may cross a word;
-  a wider one is refused
-- `math_errhandling` is `MATH_ERRNO`: the float functions set `errno`
-  on a domain or range error
-- Pointers to integer types that differ only in signedness convert
-  without a diagnostic, as in GCC and Clang
-- The part flushes subnormal floats: arithmetic, comparisons and `sqrtf`
-  take a subnormal operand as a zero of its sign, and a result IEEE 754
-  rounds to a subnormal is a zero of its sign (a product that rounds up to
-  the smallest normal stays); copies and `fabsf` keep the bits
+- A `long long` bit-field has at most 32 bits; it may cross a word
+- `math_errhandling` is `MATH_ERRNO`
+- `int *` and `unsigned *` convert silently, as in GCC and Clang
+- Float arithmetic, compares, `sqrtf` read a subnormal as signed zero
+- A float result that would be subnormal is a zero of its sign
+- A product that rounds up to the smallest normal stays normal
+- Copies and `fabsf` keep a subnormal's bits
 
 ### Won't implement
 
@@ -95,26 +84,26 @@ Parts of C99 with no use on a booted DSP that has no operating system:
 - `<locale.h>`, `<wchar.h>`, `<wctype.h>`: plain `char`, C locale only
 - `main`'s `argc` and `argv`: no command line to pass
 
+### Not yet implemented
+
+- `double _Complex` and `long double _Complex` (xtest/known_bugs)
+
 ### Additions to C99
 
 - `#pragma section("seg")`: place the next object or function in `seg`
 - `#pragma function_name NAME`: link the next function as `NAME`
 - `#pragma pack(N)`, `()`, `(push, N)`, `(pop)`: cap member alignment
-- `__attribute__((weak, packed, aligned(N), noinline))`; `aligned` places
-  a file-scope object, is refused on a type and not applied to a local or
-  a member (xtest/known_bugs); `vector_size` refused; others ignored
+- `__attribute__((weak, packed, aligned(N), noinline))`; others ignored
+- `aligned` places a file-scope object
+- `aligned` on a local or member is not applied (xtest/known_bugs)
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
-- `typeof` of a type or of a declared object's name, `__alignof__`,
-  `__builtin_offsetof`: as in GNU C; `typeof` of another expression is
-  refused
+- `__alignof__`, `__builtin_offsetof`: as in GNU C
+- `typeof`: of a type or of a declared object's name
 - `__builtin_types_compatible_p(T1, T2)`: 1 when the two types match
 - `case LO ... HI:` labels every value from `LO` to `HI` inclusive
-- Refused: complex integer types, `double _Complex`, arithmetic on
-  `void *`, casts to a union
 - `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer
-- `__builtin_clipf`: the ALU's CLIP; `__builtin_copysignf`, `fminf`,
-  `fmaxf`: as C has them for a NaN, which the ALU's COPYSIGN, MIN and MAX
-  are not
+- `__builtin_clipf`: the ALU's CLIP instruction
+- `__builtin_copysignf`/`fminf`/`fmaxf`: as C has them, NaN included
 - `__pm`, `__dm`, `__byte_addressed`, `__word_addressed`: ignored
 - `__builtin_quad`: accepted as a type name, meaning `long`
 - `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
