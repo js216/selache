@@ -56,7 +56,9 @@ Example workflow:
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
 - `__builtin_*`: GCC's builtins, declared in `BUILTIN_PROTOTYPES` (selcc)
 - anonymous struct and union members, as in C11
-- `x ?: y`: `x ? x : y`, evaluating `x` once
+- `field: value` in an initializer: GCC's old spelling of `.field = value`
+- `__attribute((...))`: as `__attribute__((...))`
+- `x ?: y`: `x ? x : y`, evaluating `x` twice
 - `1.0fi`: imaginary constants; `__complex__`, `__real__`, `__imag__`
 
 ### Implementation-defined
@@ -123,7 +125,7 @@ Example workflow:
 - `aligned` on a local or a struct member is not applied
 - Wrong answers, not yet triaged: gcc `ieee_copysign2`, `strlen_2`/`_3`
 - Wrong answers, not yet triaged: 6 LLVM compiler-rt float builtins
-- Wrong answer, not yet triaged: csmith `7534ebcc` (fuzzing, 2026-10-12)
+- Wrong answers, not yet triaged: csmith `7534ebcc`, `bce5f5fa` (fuzzing)
 - 100000 case labels take selcc about 50 minutes to compile
 - selsim's cycle count can be a few percent off the board's
 - libsel's host test build does not compile

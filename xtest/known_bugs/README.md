@@ -238,7 +238,11 @@ its anonymous member was named (16 to 17).  Separately, `z += 1` for a
 FLOAT R0`) where `z += 1.0f` loads the constant.  Both are code quality,
 not correctness.
 
-## selcc: two wrong answers from fuzzing, 2026-10-12
+## selcc: three wrong answers from fuzzing, 2026-10-12
+
+cctest_csmith_bce5f5fa.c, generated under the strict C99 check and
+built by selcc c44fd8f6, answered 0x2cb8e66b on the board for gcc's
+and clang's 0xae2168c0.  Not triaged.
 
 cctest_csmith_7534ebcc.c (csmith seed 1966402508, profile aggregate) is
 strict C99; gcc and clang return 0x6c5bce0a, the board 0xd648919e after
