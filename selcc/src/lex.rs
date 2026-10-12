@@ -773,14 +773,7 @@ impl<'a> Lexer<'a> {
             || ch == b'_'
             || (ch == b'\\' && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')))
         {
-            let tok = self.read_ident_or_keyword();
-            // GCC marker `__extension__`: silences pedantic warnings on
-            // the following expression, no semantic effect. Skip it and
-            // recurse so callers never see the token.
-            if matches!(&tok, Token::Ident(s) if s == "__extension__") {
-                return self.next_token();
-            }
-            return Ok(tok);
+            return Ok(self.read_ident_or_keyword());
         }
 
         // String literal

@@ -689,7 +689,7 @@ impl<'a> Parser<'a> {
                 }
                 *storage = Some(self.current.clone());
                 self.advance()?;
-            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "inline" | "__extension__" | "restrict"))
+            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "inline" | "restrict"))
             {
                 if let Token::Ident(name) = &self.current {
                     self.spec_inline |= name.contains("inline");
@@ -1705,7 +1705,7 @@ impl<'a> Parser<'a> {
                 p
             } else {
                 self.spec_inline = false;
-                while matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "inline" | "__extension__"))
+                while matches!(&self.current, Token::Ident(name) if name == "inline")
                 {
                     self.spec_inline |= matches!(&self.current, Token::Ident(name) if name.contains("inline"));
                     self.advance()?;
@@ -3584,19 +3584,6 @@ impl<'a> Parser<'a> {
                 self.expect(&Token::Colon)?;
                 let inner = self.parse_stmt()?;
                 Ok(Stmt::Label(label, Box::new(inner)))
-            }
-            Token::Ident(name) if name == "__label__" => {
-                self.advance()?;
-                loop {
-                    self.expect_ident()?;
-                    if self.current == Token::Comma {
-                        self.advance()?;
-                    } else {
-                        break;
-                    }
-                }
-                self.expect(&Token::Semicolon)?;
-                Ok(Stmt::Block(Vec::new()))
             }
             Token::Typedef => {
                 // A local typedef: lowering resolves the names in its
@@ -7442,6 +7429,14 @@ mod tests {
             "int t[] = {1, 2, 3}; static const long w[(int)(sizeof t / sizeof t[0])] = {4, 5, 6};",
         ] {
             assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
+        }
+    }
+
+    /// `__extension__` and `__label__` are no C99 tokens.
+    #[test]
+    fn extension_and_local_labels_are_refused() {
+        for src in ["__extension__ int a;", "int f(void) { __label__ l; l: return 0; }"] {
+            assert!(parse(src).is_err(), "accepted: {src}");
         }
     }
 
