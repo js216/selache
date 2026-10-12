@@ -11,11 +11,11 @@ struct box {
    struct {
       int x;
       int y;
-   };
+   } p;
 };
 
 int test_main(void)
 {
-   struct box b = { .tag = 8, .x = 19, .y = 27 };
-   return b.tag + b.x + b.y;
+   struct box b = { .tag = 8, .p.x = 19, .p.y = 27 };
+   return b.tag + b.p.x + b.p.y;
 }

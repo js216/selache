@@ -13,14 +13,14 @@
 #include <stdint.h>
 
 #ifndef __SELACHE__
-static void *circ(const void *p, long incr, const void *base, unsigned long len)
+static void *circ(const volatile void *p, long incr, const volatile void *base, unsigned long len)
 {
-   long o = ((const char *)p - (const char *)base) + incr;
+   long o = ((const volatile char *)p - (const volatile char *)base) + incr;
    if (o >= (long)len)
       o -= (long)len;
    if (o < 0)
       o += (long)len;
-   return (void *)((const char *)base + o);
+   return (void *)((const volatile char *)base + o);
 }
 #define __builtin_circptr(p, i, b, l) circ((p), (i), (b), (l))
 #endif

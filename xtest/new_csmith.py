@@ -358,7 +358,8 @@ def host_eval(case_text, stats=None):
         "extern int test_main(void);\n"
         "int main(void) { printf(\"got %x\\n\", test_main()); return 0; }\n"
     )
-    flags = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-O0",
+    flags = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
+             "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0",
              "-fsanitize=undefined"]
     with tempfile.TemporaryDirectory(prefix="csmith_eval_") as tmp:
         tmpd = pathlib.Path(tmp)

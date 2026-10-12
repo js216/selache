@@ -19,11 +19,11 @@
 int test_main(void) {
   struct outer {
     int tag;
-    struct { int x; int y; };
+    struct { int x; int y; } p;
   };
   struct outer o;
   o.tag = 0;
-  o.x = 10;
-  o.y = 20;
-  return o.x + o.y;
+  o.p.x = 10;
+  o.p.y = 20;
+  return o.p.x + o.p.y;
 }

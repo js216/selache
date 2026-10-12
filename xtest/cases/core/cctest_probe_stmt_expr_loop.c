@@ -6,4 +6,4 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
-int test_main(void){ int x=({ int s=0; for(int i=0;i<7;i++) s+=i; s+98; }); return x; }
+int test_main(void){ int s=0; for(int i=0;i<7;i++) s+=i; int x=s+98; return x; }

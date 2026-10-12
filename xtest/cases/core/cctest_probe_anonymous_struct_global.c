@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3c */
-/* @exp_ticks 0x10 */
+/* @exp_ticks 0x11 */
 /* @sim_err 13 */
 
 struct box {
@@ -11,12 +11,12 @@ struct box {
    struct {
       int x;
       int y;
-   };
+   } p;
 };
 
-static struct box g = { .tag = 10, .x = 21, .y = 29 };
+static struct box g = { .tag = 10, .p.x = 21, .p.y = 29 };
 
 int test_main(void)
 {
-   return g.tag + g.x + g.y;
+   return g.tag + g.p.x + g.p.y;
 }

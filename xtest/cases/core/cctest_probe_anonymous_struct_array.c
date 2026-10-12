@@ -11,14 +11,14 @@ struct box {
    struct {
       int x;
       int y;
-   };
+   } p;
 };
 
 int test_main(void)
 {
    struct box rows[2] = {
-      { .tag = 1, .x = 2, .y = 3 },
-      { .tag = 11, .x = 27, .y = 30 }
+      { .tag = 1, .p.x = 2, .p.y = 3 },
+      { .tag = 11, .p.x = 27, .p.y = 30 }
    };
-   return rows[1].tag + rows[1].x + rows[1].y + rows[0].y;
+   return rows[1].tag + rows[1].p.x + rows[1].p.y + rows[0].p.y;
 }

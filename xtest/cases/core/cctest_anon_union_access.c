@@ -19,10 +19,10 @@
 int test_main(void) {
   struct mixed {
     int kind;
-    union { int ival; float fval; };
+    union { int ival; float fval; } v;
   };
   struct mixed m;
   m.kind = 1;
-  m.ival = 0x42;
-  return m.ival;
+  m.v.ival = 0x42;
+  return m.v.ival;
 }

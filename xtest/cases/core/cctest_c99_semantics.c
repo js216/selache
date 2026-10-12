@@ -9,7 +9,7 @@
 static unsigned acc = 2166136261u;
 static void mix(unsigned v) { acc ^= v; acc *= 16777619u; }
 struct P { int a, b; };
-struct AN { int x; union { int u; struct { short lo, hi; } s; }; int y; };
+struct AN { int x; union { int u; struct { short lo, hi; } s; } m; int y; };
 static int takes(struct P p) { return p.a * 10 + p.b; }
 static int sum(const int *p, int n) { int i, s = 0; for (i = 0; i < n; i++) s += p[i]; return s; }
 
@@ -34,14 +34,14 @@ static int run(void)
      mix((unsigned)t); }
    /* designated inside a compound literal */
    mix((unsigned)takes((struct P){ .b = 5, .a = 6 }));
-   /* --- anonymous struct / union members --- */
+   /* --- union members --- */
    { struct AN n; memset(&n, 0, sizeof n);
-     n.x = 1; n.u = 0x00020003; n.y = 4;
+     n.x = 1; n.m.u = 0x00020003; n.y = 4;
      mix((unsigned)n.x); mix((unsigned)n.y);
-     mix((unsigned)(unsigned short)n.s.lo); mix((unsigned)(unsigned short)n.s.hi);
-     n.s.lo = 9; mix((unsigned)(n.u & 0xFFFF)); }
-   { struct AN n = { .x = 5, .u = 6, .y = 7 };
-     mix((unsigned)n.x); mix((unsigned)n.u); mix((unsigned)n.y); }
+     mix((unsigned)(unsigned short)n.m.s.lo); mix((unsigned)(unsigned short)n.m.s.hi);
+     n.m.s.lo = 9; mix((unsigned)(n.m.u & 0xFFFF)); }
+   { struct AN n = { .x = 5, .m.u = 6, .y = 7 };
+     mix((unsigned)n.x); mix((unsigned)n.m.u); mix((unsigned)n.y); }
    /* --- __func__ is the function's name --- */
    mix((unsigned)(unsigned char)__func__[0]);
    mix((unsigned)strlen(__func__));

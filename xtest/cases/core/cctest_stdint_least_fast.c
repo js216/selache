@@ -8,7 +8,7 @@
 
 /* C99 7.18's least and fast types with their limits and INTn_C macros,
  * 7.8.1's format macros for them, GCC's predefined type and limit macros,
- * __FUNCTION__, and attributes after a function declarator.  Each bit of
+ * __func__, and attributes after a function declarator.  Each bit of
  * the answer is one check passing. */
 
 #include <inttypes.h>
@@ -46,7 +46,7 @@ int test_main(void)
     r |= (UINTMAX_C(1) << 63 != 0 && INTMAX_C(-1) < 0) << 7;
     sprintf(buf, "%" PRIdLEAST8 " %" PRIuFAST32 " %" PRIxLEAST64, l8, (uint_fast32_t)7, l64);
     r |= (strcmp(buf, "-128 7 123456789") == 0) << 8;
-    r |= (strcmp(__FUNCTION__, "test_main") == 0) << 9;
+    r |= (strcmp(__func__, "test_main") == 0) << 9;
     r |= (twice(&one) + thrice(one) + once(one) == 6) << 10;
     return r;
 }

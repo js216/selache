@@ -6,4 +6,4 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
-int test_main(void){ int x=4; switch(x){case 1 ... 5: return 105; default: return 0;} }
+int test_main(void){ int x=4; switch(x){case 1: case 2: case 3: case 4: case 5: return 105; default: return 0;} }

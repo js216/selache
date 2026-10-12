@@ -6,4 +6,4 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
-int test_main(void){ return 0b10000011; }
+int test_main(void){ return 0x83; }

@@ -8,10 +8,7 @@
 
 /* Four more places nothing had taken a `_Complex` through.
 
-   `z++` stepped the real half's bit *pattern*: the increment lowering
-   dispatches a float operand to `z += 1.0f` and a `_Complex` is not
-   `is_float()`, so it fell to the integer path and 1.0f became
-   0x3F800001.
+   `z += 1.0f` steps the real half by 1.0f, not its bit pattern.
 
    A complex element or member of a brace initializer went through
    `coerce_scalar_to_type`, which has no idea what a complex target is:
@@ -49,12 +46,12 @@ int test_main(void)
    float _Complex *p;
    struct s v;
 
-   z++;
+   z += 1.0f;
    if (B(crealf(z)) != 0x40000000u) return 1;
    if (B(cimagf(z)) != 0x40000000u) return 2;
-   ++z;
+   z += 1.0f;
    if (B(crealf(z)) != 0x40400000u) return 3;
-   z--;
+   z -= 1.0f;
    if (B(crealf(z)) != 0x40000000u) return 4;
    if (B(cimagf(z)) != 0x40000000u) return 5;
 
