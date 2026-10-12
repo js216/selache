@@ -58,7 +58,6 @@ Example workflow:
 - anonymous struct and union members, as in C11
 - `field: value` in an initializer: GCC's old spelling of `.field = value`
 - `__attribute((...))`: as `__attribute__((...))`
-- `x ?: y`: `x ? x : y`, evaluating `x` twice
 - `1.0fi`: imaginary constants; `__complex__`, `__real__`, `__imag__`
 
 ### Implementation-defined

@@ -4285,11 +4285,7 @@ impl<'a> Parser<'a> {
 
         if self.current == Token::Question {
             self.advance()?;
-            let then_expr = if self.current == Token::Colon {
-                cond.clone()
-            } else {
-                self.parse_expr()?
-            };
+            let then_expr = self.parse_expr()?;
             self.expect(&Token::Colon)?;
             let else_expr = self.parse_ternary()?;
             Ok(Expr::Ternary {
@@ -7435,6 +7431,12 @@ mod tests {
         ] {
             assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
         }
+    }
+
+    /// C99's conditional operator has all three operands: no `x ?: y`.
+    #[test]
+    fn conditional_without_middle_operand_is_refused() {
+        assert!(parse("int f(int x) { return x ?: 2; }").is_err());
     }
 
     /// C99's grammar wants a member in a struct and an initializer in braces.
