@@ -41,7 +41,6 @@ Example workflow:
 ### Additions to C99
 
 - `#pragma section("seg")`: place the next object or function in `seg`
-- `#pragma function_name NAME`: link the next function as `NAME`
 - `#pragma pack(N)`, `()`, `(push, N)`, `(pop)`: cap member alignment
 - `__attribute__((weak, packed, aligned(N), noinline, mode(M)))`; others ignored
 - `aligned` places a file-scope object
@@ -109,7 +108,7 @@ Example workflow:
 - 6.4.7, 6.10.2: macro tokens join as spelt; nesting stops at 200
 - 6.10.1: `#if` character constants are as at run time, never negative
 - 6.10.3.2: `#` inserts no `\` before a UCN
-- 6.10.6: `#pragma` `section`, `function_name`, `pack`; others ignored
+- 6.10.6: `#pragma` `section`, `pack`; others ignored
 - 6.10.8: `__DATE__` and `__TIME__` are always available
 - 7.17: `NULL` is `((void *)0)`
 - 5.2.4.2, 7.18.2, 7.18.3: in `libsel/include`

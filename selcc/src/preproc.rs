@@ -231,12 +231,6 @@ impl Preprocessor {
         let mut line_num: u32 = 1;
         let mut in_block_comment = false;
         let mut current_filename = filename.to_string();
-        // Pending link-name rewrite for the next function declaration,
-        // as set by `#pragma function_name NAME`. The pragma applies
-        // to the next function declaration in scope -- we scan the
-        // next non-blank text line for an identifier immediately
-        // followed by `(` and replace it with NAME.
-        let mut pending_function_name: Option<String> = None;
         // Set by `#pragma section`, consumed by the next object definition.
         let mut pending_section: Option<String> = None;
 
@@ -490,7 +484,7 @@ impl Preprocessor {
                     });
                 }
                 if let Some(rest) = strip_directive(directive, "pragma") {
-                    output.push_str(&self.pragma(rest, &mut pending_section, &mut pending_function_name));
+                    output.push_str(&self.pragma(rest, &mut pending_section));
                     output.push('\n');
                     continue;
                 }
@@ -523,15 +517,6 @@ impl Preprocessor {
                 continue;
             }
 
-            // A pending `#pragma function_name NAME` rewrite applies
-            // to the next function declaration. Scan the raw line for
-            // an identifier immediately followed by `(` (the classic
-            // `TYPE ident(params)` form) and, on a match, install an
-            // object macro `ident -> NAME` so every textual use of
-            // `ident` in the source -- including later calls -- maps
-            // to the chosen link-time name. Blank lines and lines
-            // without a candidate skip the scan so the pragma rides
-            // forward to the next candidate line.
             // A function takes the section too: its body goes there, which
             // is how cold code is kept out of L1.
             if pending_section.is_some() && !line.trim().is_empty() {
@@ -543,19 +528,6 @@ impl Preprocessor {
                     let section = pending_section.take().unwrap();
 
                     self.sections.insert(name, section);
-                }
-            }
-
-            if pending_function_name.is_some() && !line.trim().is_empty() {
-                if let Some(old_ident) = scan_function_decl_ident(&without_attributes(&line)) {
-                    let new_name = pending_function_name.take().unwrap();
-                    // Install as an object-like macro. Self-reference
-                    // is impossible because `old_ident != new_name`
-                    // for every real pragma: `#pragma function_name X`
-                    // followed by `int X(...)` would be a no-op rename.
-                    if old_ident != new_name {
-                        self.defines.insert(old_ident, MacroDef::Object(new_name));
-                    }
                 }
             }
 
@@ -572,10 +544,10 @@ impl Preprocessor {
                             .filter_map(|n| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).ok())
                             .collect();
                         let rest = String::from_utf8_lossy(&rest);
-                        output.push_str(&self.pragma(&rest, &mut pending_section, &mut pending_function_name));
+                        output.push_str(&self.pragma(&rest, &mut pending_section));
                         output.push(' ');
                     }
-                    output.push_str(&self.apply_pending(text, &mut pending_section, &mut pending_function_name));
+                    output.push_str(&self.apply_pending(text, &mut pending_section));
                 }
             } else {
                 output.push_str(&expanded);
@@ -613,15 +585,13 @@ impl Preprocessor {
     /// in that section; the extra words ADI's compiler takes, NO_INIT among
     /// them, are accepted and ignored, since whether an object needs
     /// initialising is known from whether it has an initialiser.
-    /// `function_name NAME` renames the next function declaration at the
-    /// linker-symbol level.  `pack(...)` leaves a marker statement that the
+    /// `pack(...)` leaves a marker statement that the
     /// parser's translation-unit loop consumes.  Every other pragma is
     /// ignored.
     fn pragma(
         &self,
         rest: &str,
         pending_section: &mut Option<String>,
-        pending_function_name: &mut Option<String>,
     ) -> String {
         let rest = rest.trim();
         if let Some(args) = rest
@@ -640,14 +610,6 @@ impl Preprocessor {
                 .to_string();
             if !name.is_empty() {
                 *pending_section = Some(name);
-            }
-            return String::new();
-        }
-        if let Some(after) = rest.strip_prefix("function_name") {
-            let name = after.trim();
-            if !name.is_empty() {
-                // The most recent of several stacked up wins.
-                *pending_function_name = Some(name.to_string());
             }
             return String::new();
         }
@@ -682,13 +644,12 @@ impl Preprocessor {
     }
 
     /// Text that follows a `_Pragma` on its own line, with the pragma's
-    /// section or link name applied to a declaration in it.  (A `#pragma`
+    /// section applied to a declaration in it.  (A `#pragma`
     /// applies to the lines after it, before they are expanded.)
     fn apply_pending(
         &mut self,
         text: &str,
         pending_section: &mut Option<String>,
-        pending_function_name: &mut Option<String>,
     ) -> String {
         if text.trim().is_empty() {
             return text.to_string();
@@ -699,15 +660,6 @@ impl Preprocessor {
                 scan_object_decl_ident(&bare).or_else(|| scan_function_decl_ident(&bare))
             {
                 self.sections.insert(name, pending_section.take().unwrap());
-            }
-        }
-        if pending_function_name.is_some() {
-            if let Some(old) = scan_function_decl_ident(&bare) {
-                let new = pending_function_name.take().unwrap();
-                if old != new {
-                    self.defines.insert(old.clone(), MacroDef::Object(new.clone()));
-                    return replace_ident(text, &old, &new);
-                }
             }
         }
         text.to_string()
@@ -1640,8 +1592,8 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
 
 /// Strip a directive keyword from the start of a directive line.
 /// Returns the remainder after the keyword if it matches.
-/// Scan `line` for the function-declaration identifier targeted by a
-/// `#pragma function_name NAME` rewrite. Returns the declarator
+/// Scan `line` for the identifier a function declaration declares,
+/// which `#pragma section` places. Returns the declarator
 /// identifier (e.g. `"printf"` for `int printf(const char*, ...)`) or
 /// `None` when the line holds no candidate.
 ///
@@ -1779,9 +1731,9 @@ fn scan_function_decl_ident(line: &str) -> Option<String> {
     None
 }
 
-/// Identifiers that are never the target of a function_name rewrite:
+/// Identifiers that are never a declarator:
 /// C reserved words, primitive types, and common type qualifiers.
-/// Any token in this set that appears before `(` on the rewrite line
+/// Any token in this set that appears before `(` on the scanned line
 /// is a type or keyword (e.g. `int printf(...)`, `void f(void)`), not
 /// a declarator; the scanner must skip past it.
 fn is_c_keyword_or_type(ident: &str) -> bool {
@@ -1875,25 +1827,6 @@ fn destringize(lit: &str) -> Option<String> {
     Some(out)
 }
 
-/// `text` with every whole-word `old` made `new`.
-fn replace_ident(text: &str, old: &str, new: &str) -> String {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(pos) = rest.find(old) {
-        let before = rest[..pos].chars().next_back();
-        let after = rest[pos + old.len()..].chars().next();
-        out.push_str(&rest[..pos]);
-        if before.is_some_and(word) || after.is_some_and(word) {
-            out.push_str(old);
-        } else {
-            out.push_str(new);
-        }
-        rest = &rest[pos + old.len()..];
-    }
-    out.push_str(rest);
-    out
-}
 
 fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
     let bytes = text.as_bytes();
@@ -3395,60 +3328,6 @@ mod tests {
     }
 
     #[test]
-    fn test_pragma_function_name_rewrites_decl_and_calls() {
-        // `#pragma function_name NAME` applied to `int printf(...)`
-        // must rewrite both the declaration and every subsequent call
-        // in the translation unit to NAME so the linker sees NAME as
-        // the C-level symbol.
-        let mut pp = Preprocessor::new();
-        let src = "#pragma function_name _printf32\n\
-                   int printf(const char *f, ...);\n\
-                   int main(void) { return printf(\"hi\"); }\n";
-        let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("int _printf32(const char *f, ...);"));
-        assert!(result.contains("return _printf32(\"hi\");"));
-        assert!(!result.contains("printf("));
-    }
-
-    #[test]
-    fn test_pragma_function_name_skips_blank_lines() {
-        // The pragma must ride forward across comments and blank
-        // lines to the next actual declaration.
-        let mut pp = Preprocessor::new();
-        let src = "#pragma function_name _fprintf32\n\
-                   \n\
-                   int fprintf(int stream, const char *f, ...);\n";
-        let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("int _fprintf32(int stream, const char *f, ...);"));
-    }
-
-    #[test]
-    fn test_pragma_function_name_skips_misra_prefix() {
-        // Multiple pragmas can stack before a declaration; only the
-        // function_name pragma carries a rewrite, other pragmas
-        // (like misra_func) are silently consumed.
-        let mut pp = Preprocessor::new();
-        let src = "#pragma misra_func(io)\n\
-                   #pragma function_name _printf32\n\
-                   int printf(const char *f, ...);\n";
-        let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("int _printf32(const char *f, ...);"));
-    }
-
-    #[test]
-    fn test_pragma_function_name_ignores_nondecl_line() {
-        // A pragma followed by a comment or a block-brace line
-        // should ride forward, not attach to the brace line.
-        let mut pp = Preprocessor::new();
-        let src = "#pragma function_name _foo\n\
-                   {\n\
-                   int foo(int x);\n\
-                   }\n";
-        let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("int _foo(int x);"));
-    }
-
-    #[test]
     fn test_file_macro() {
         let mut pp = Preprocessor::new();
         let src = "const char *f = __FILE__;\n";
@@ -3742,13 +3621,13 @@ mod tests {
         assert_eq!(pp.sections().get("t").map(String::as_str), Some("seg_x"));
     }
 
+    /// `#pragma function_name` is no pragma selcc knows, so it is ignored
+    /// (C99 6.10.6p1) and the function keeps its name.
     #[test]
-    fn pragma_operator_renames_a_function_on_its_line() {
+    fn pragma_function_name_is_ignored() {
         let mut pp = Preprocessor::new();
-        let src = "_Pragma(\"function_name f_impl\") int f(void);\nint g(void) { return f(); }\n";
-        let result = pp.process(src, "t.c").unwrap();
-        assert!(result.contains("int f_impl(void);"), "got: {result}");
-        assert!(result.contains("return f_impl();"), "got: {result}");
+        let result = pp.process("#pragma function_name f_impl\nint f(void);\n", "t.c").unwrap();
+        assert!(result.contains("int f(void);") && !result.contains("f_impl"), "got: {result}");
     }
 
     /// Every pragma line stays a line, so later diagnostics name the right one.
