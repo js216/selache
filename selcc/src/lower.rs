@@ -2355,8 +2355,8 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     pointees_mismatch(ctx, &a, &b).then_some("pointers to incompatible types (C99 6.5.16.1p1)")
 }
 
-/// Whether pointers to `a` and to `b` point to incompatible types: neither
-/// is void, and they differ in more than an integer's signedness.
+/// Whether pointers to `a` and to `b` point to incompatible types, neither
+/// of them void: `int *` and `unsigned *` do (C99 6.2.5p6, 6.2.7).
 fn pointees_mismatch(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
     let void = |t: &Type| matches!(t.unqualified(), Type::Void);
     // A variable-length array's object is a pointer to lowering, so
@@ -2364,17 +2364,7 @@ fn pointees_mismatch(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
     if [a, b].iter().any(|t| matches!(t.unqualified(), Type::Array(_, None))) {
         return false;
     }
-    // Integers that differ in signedness alone, which GCC and Clang take
-    // without a diagnostic unless asked for one (-Wpointer-sign).
-    let signless = |t: &Type| match t.unqualified() {
-        Type::Unsigned(inner) => inner.as_ref().clone(),
-        Type::ULongLong => Type::LongLong,
-        t => t.clone(),
-    };
-    let sign_only = a.unqualified().is_integer()
-        && b.unqualified().is_integer()
-        && compatible_types(ctx, &signless(a), &signless(b));
-    !void(a) && !void(b) && !sign_only && !compatible_types(ctx, a.unqualified(), b.unqualified())
+    !void(a) && !void(b) && !compatible_types(ctx, a.unqualified(), b.unqualified())
 }
 
 /// An integer constant expression 0, or one cast to `void *` (C99 6.3.2.3p3).

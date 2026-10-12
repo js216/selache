@@ -122,7 +122,6 @@ Example workflow:
 
 - Some syntax rule and constraint violations, extensions included, get no
   diagnostic (5.1.1.3), e.g. `==` of incompatible pointers (6.5.9)
-- `unsigned *` converts to `int *` without a diagnostic (6.5.16.1)
 - Float `/` of an overflow, a zero or huge divisor, inf or NaN: not IEEE
 - `NAN` in a static initializer is 0
 - `L'ab'`, a wide character constant of two characters, is refused

@@ -24128,6 +24128,9 @@ mod tests {
             "int f(void) { long long a; unsigned long long **p; long long **q = &p[0]; (void)a; return q != 0; }",
             "int f(int c) { int i = 0; float g; return *(int *)(c ? &i : &g); }",
             "void f(int a[restrict]) { int **b = &a; (void)b; }",
+            "int f(void) { unsigned u = 1; int *p = &u; return *p; }",
+            "int f(void) { unsigned long long w = 2; long long *q = &w; return (int)*q; }",
+            "int f(int c) { int i = 0; unsigned u = 1; return *(c ? &i : &u); }",
             "void f(int *restrict p) { int **b = &p; (void)b; }",
         ] {
             assert!(compile(bad).is_err(), "accepted: {bad}");
@@ -24139,8 +24142,6 @@ mod tests {
             "extern int n; extern char a[4]; char *f(void) { return a + n; }",
             "void f(int x) { x ? (void)0 : (x, __builtin_abort()); }",
             "struct S { int a, b; } x; void f(void) { x = (struct S){b: 1, a: x.b ? 2 : 3}; }",
-            // Signedness alone, as GCC and Clang take it unasked.
-            "int f(void) { unsigned u = 1; int *p = &u; unsigned long long w = 2; long long *q = &w; return *p + (int)*q; }",
             "int f(void) { int i = 0; const int *cp = &i; void *v = &i; int *p = v; return *cp + *p; }",
             "int f(int c) { int i = 0; const int j = 1; return *(c ? &i : &j) + *(c ? (void *)0 : &i); }",
             "typedef int T; struct S { T *p; } s; int f(void) { int x; s.p = &x; return s.p != 0; }",
