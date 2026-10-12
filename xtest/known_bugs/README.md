@@ -238,6 +238,16 @@ its anonymous member was named (16 to 17).  Separately, `z += 1` for a
 FLOAT R0`) where `z += 1.0f` loads the constant.  Both are code quality,
 not correctness.
 
+## selcc: two wrong answers from fuzzing, 2026-10-12
+
+cctest_csmith_7534ebcc.c (csmith seed 1966402508, profile aggregate) is
+strict C99; gcc and clang return 0x6c5bce0a, the board 0xd648919e after
+65 million cycles.  Not triaged.  csmith f5acd731 (seed 4121745201)
+gave 0xa67a7c8b for 0x2b9da5b6, but is not strict C99 (it converts
+between pointers to signed and unsigned integers), which selcc now
+refuses and the fuzzer no longer generates; whether the wrong answer
+is a code bug of its own is not established.
+
 ## selcc: source bytes outside ASCII
 
 The preprocessor walks its text a byte at a time and copies each byte on as
