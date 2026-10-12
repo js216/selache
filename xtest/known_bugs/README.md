@@ -207,6 +207,26 @@ Their @sim_err budgets record those gaps.  An earlier note on the ISA
 branch suspected two 64-bit stalls in a short hardware loop; which
 instruction pairs selsim charges wrongly is not established.
 
+## selcc: parenthesized declarator names
+
+A declarator's name may stand in any number of parentheses (C99
+6.7.5p6): `int ((x));` declares x.  selcc takes one pair at file scope
+and in a typedef (`is_paren_declarator` looks for `( name )` alone), and
+none in a block or a parameter list: `int (x) = 1;` in a function,
+`int g(int (y))` and `static int ((pd));` are all refused with "expected
+identifier, got LParen".  cctest_limit_paren_declarators.c (63 levels,
+a translation limit of C99 5.2.4.1) and cctest_limit_all.c, which holds
+it, are here until it is fixed (new_limits.py writes them here).
+
+## libsel: two macros missing from the freestanding headers
+
+Audited against C99 (5.2.4.2, 7.9, 7.15 to 7.18): `<limits.h>` has no
+`MB_LEN_MAX` (5.2.4.2.1 requires it; 1 fits the C locale, where a
+multibyte character is one byte), and `<stdbool.h>` has no
+`__bool_true_false_are_defined` (7.16p4, the integer constant 1).
+`<float.h>`, `<iso646.h>`, `<stdarg.h>`, `<stddef.h>` and `<stdint.h>`
+have every macro and type with the values and types required.
+
 ## selcc: source bytes outside ASCII
 
 The preprocessor walks its text a byte at a time and copies each byte on as
@@ -220,15 +240,6 @@ main.rs reads a source with `read_to_string` and an include with
 contain valid UTF-8`) or has its bytes replaced; gcc.c-torture/execute
 20000227-1 holds a raw 0xff in a literal.  C source is bytes: the fix is a
 preprocessor that carries bytes, not `str`, from the file to the lexer.
-
-## selcc: no double _Complex
-
-selcc's `double` and `long double` are binary64, but `double _Complex` and
-`long double _Complex` are refused: its complex types have `float` parts
-only.  C99 6.2.5p11 asks for all three complex types.  The pieces are
-there (binary64 pairs, the complex ABI that passes both halves on the
-stack); what is missing is a complex type whose halves are two words each
-through lowering, the complex ABI and `creal`/`cimag`.
 
 ## libsel: the host test build does not compile
 

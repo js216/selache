@@ -24,17 +24,6 @@ Utilities:
 - **selsyms**: print global/weak symbols as LDF RESOLVE() lines
 - **selsim**: run a linked executable on the host, UART0 to stdout
 
-Tests (xtest/):
-
-- **run.py**: run the corpus, or csmith fuzzing, on host, selsim, board
-- the three must agree, within `@exp_ticks` and `@sim_err` budgets
-- **board.py**, **fuzz_board.sh**: the board's job queue, both ends
-- **budgets.py**: record and check the corpus's cycle budgets
-- **fuzz_history.py**: per-run history of fuzz_host's `fuzz.log`
-- **cases/**: `core*` selache's own, `gcc*`/`llvm*` from their suites
-- **gcc_import.py**, **llvm_import.py**: import the GCC and LLVM lanes
-- **known_bugs/**: reproducers of open bugs and what is known of them
-
 ### Getting Started
 
 Build all tools and add to path:
@@ -49,53 +38,13 @@ Example workflow:
     seld -proc ADSP-21569 -T app.ldf -o app.dxe main.doj start.doj
     selload -proc ADSP-21569 -o app.ldr app.dxe
 
-After every successful link, seld prints how full each LDF memory region is,
-and `-Map` adds the same table to the map file.
-
-### Implementation-defined
-
-- `float` is IEEE 754 single; `__STDC_IEC_559__` is not defined
-- `double` and `long double` are IEEE 754 double, in register pairs
-- Double `/` is a correctly rounded library call; the part has no divide
-- Run-time double arithmetic flushes denormals to zero, as the part does
-- Arithmetic rounds to nearest: `FLT_ROUNDS` 1, `FLT_EVAL_METHOD` 0
-- An integer past 24 bits converts to `float` rounding to nearest
-- Run-time float `/` is within an ulp; a constant quotient folds exactly
-- An integer converted to a too narrow signed type wraps modulo 2^N
-- `raise` resets a handler to `SIG_DFL` before calling it
-- Only `raise` and `abort` raise a signal; there is no OS to send one
-- A signal's default action ends the program with status 128 + signal
-- Enumerated types are `int`, so an enum bit-field is signed
-- A `long long` bit-field has at most 32 bits; it may cross a word
-- `math_errhandling` is `MATH_ERRNO`
-- `int *` and `unsigned *` convert silently, as in GCC and Clang
-- Float arithmetic, compares, `sqrtf` read a subnormal as signed zero
-- A float result that would be subnormal is a zero of its sign
-- A product that rounds up to the smallest normal stays normal
-- Copies and `fabsf` keep a subnormal's bits
-
-### Won't implement
-
-Parts of C99 with no use on a booted DSP that has no operating system:
-
-- `FILE` streams, files, `stdin`: no file system; stdout is the UART
-- `getenv`, `system`: no environment and no command processor
-- `<time.h>`: no calendar clock on the part
-- `<locale.h>`, `<wchar.h>`, `<wctype.h>`: plain `char`, C locale only
-- `main`'s `argc` and `argv`: no command line to pass
-
-### Not yet implemented
-
-- `double _Complex` and `long double _Complex` (xtest/known_bugs)
-
 ### Additions to C99
 
 - `#pragma section("seg")`: place the next object or function in `seg`
 - `#pragma function_name NAME`: link the next function as `NAME`
 - `#pragma pack(N)`, `()`, `(push, N)`, `(pop)`: cap member alignment
-- `__attribute__((weak, packed, aligned(N), noinline))`; others ignored
+- `__attribute__((weak, packed, aligned(N), noinline, mode(M)))`; others ignored
 - `aligned` places a file-scope object
-- `aligned` on a local or member is not applied (xtest/known_bugs)
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
 - `__alignof__`, `__builtin_offsetof`: as in GNU C
 - `typeof`: of a type or of a declared object's name
@@ -108,6 +57,86 @@ Parts of C99 with no use on a booted DSP that has no operating system:
 - `__builtin_quad`: accepted as a type name, meaning `long`
 - `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
+- `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`, `__WCHAR_TYPE__`: predefined
+- `__builtin_*`: GCC's builtins, declared in `BUILTIN_PROTOTYPES` (selcc)
+- `__inline__`, `__signed__`, `__const__`, `__volatile__`: plain spellings
+- `__restrict__`, `__asm__`, `__typeof__`: plain spellings
+- `__extension__`: ignored; `__label__`: declares local labels
+- `__FUNCTION__`: as `__func__`
+- `0b101`: binary integer constants
+- `struct S {}`: a struct with no members; `{}`: an empty initializer
+- anonymous struct and union members, as in C11
+- `x ?: y`: `x ? x : y`, evaluating `x` once
+- `1.0fi`: imaginary constants; `__complex__`, `__real__`, `__imag__`
+
+### Implementation-defined
+
+- 3.10: a diagnostic is a `selcc: ... error: ...` line and exit status 1
+- 5.1.1.2: source files are UTF-8; phase 3 keeps white space
+- 5.1.2.1: startup calls `main(void)` with `argc` 0 and `argv` null
+- 5.1.2.1: termination halts the core; `main` returning skips `atexit`
+- 5.1.2.3: no interactive devices
+- 6.4.2: identifiers may use UCNs; all characters are significant
+- 3.6: 8-bit bytes
+- 5.1.1.2, 5.2.1, 5.2.2, 6.4.4.4: ASCII; characters keep their codes
+- 6.2.5: plain `char` is `signed char` and holds a character's byte
+- 6.4.4.4: `'abc'` is `0x616263`; `L'ab'` is refused
+- 6.4.4.4, 6.4.5: `"C"` locale; a wide character is its code point
+- 6.4.5: a UCN above `U+00FF` in a narrow string is its UTF-8 bytes
+- 6.2.5: no extended integer types
+- 6.2.6.2: two's complement; the pattern of `INT_MIN` is no trap
+- 6.3.1.3: conversion to a narrower signed type wraps modulo `2^N`
+- 6.5: bitwise operators act on two's complement bits; `>>` keeps sign
+- 5.2.4.2.2: `+`, `-`, `*` round to nearest
+- 5.2.4.2.2: `/` is mostly within an ulp; its worst case is unknown
+- 5.2.4.2.2: subnormal operands and results are zero
+- 6.3.1.4, 6.3.1.5, 6.4.4.2: to nearest, ties to even
+- 6.5: no contraction
+- 7.6.1, 7.12.2: `FENV_ACCESS` and `FP_CONTRACT` are `OFF`
+- 7.6, 7.12: no extra exceptions, modes, environments or classes
+- 6.3.2.3: pointer to integer and back keeps the 32 bits
+- 6.5.6: `ptrdiff_t` is `int`
+- 6.7.1, 6.7.4: `register` and `inline` change no code
+- 6.7.2.1: plain `int` bit-fields are signed; any integer or `enum` type
+- 6.7.2.1: `long long` bit-fields have at most 32 bits, may cross a word
+- 6.7.2.1: other bit-fields never straddle; allocated from the low bit
+- 6.7.2.1: scalar members are aligned to their size, at most 4
+- 6.7.2.2: `enum` types are `int`
+- 6.7.3: each `volatile` read or write in the source is an access
+- 6.4.7: no header names in `#pragma`
+- 6.10.2: `<>` searches the built-in headers, then `-I` directories
+- 6.10.2: `""` searches the includer's directory, `-I`, then built-in
+- 6.4.7, 6.10.2: macro tokens join as spelt; nesting stops at 200
+- 6.10.1: `#if` character constants are as at run time, never negative
+- 6.10.3.2: `#` inserts no `\` before a UCN
+- 6.10.6: `#pragma` `section`, `function_name`, `pack`; others ignored
+- 6.10.8: `__DATE__` and `__TIME__` are always available
+- 7.17: `NULL` is `((void *)0)`
+- 5.2.4.2, 7.18.2, 7.18.3: in `libsel/include`
+- 6.2.6.1: `short` 2 bytes; `int`, `long`, `float`, pointers 4; others 8
+- 6.2.6.1: the least significant byte comes first
+- 6.5.3.4: `size_t` is `unsigned int`
+- J.4: `"C"` locale only; decimal point `.`
+
+### Known bugs
+
+- Some syntax rule and constraint violations, extensions included, get no
+  diagnostic (5.1.1.3), e.g. `==` of incompatible pointers (6.5.9)
+- `unsigned *` converts to `int *` without a diagnostic (6.5.16.1)
+- Float `/` of an overflow, a zero or huge divisor, inf or NaN: not IEEE
+- `NAN` in a static initializer is 0
+- `L'ab'`, a wide character constant of two characters, is refused
+- `(x)` naming a local or a parameter, and `((x))` anywhere, are refused
+- `<limits.h>` has no `MB_LEN_MAX` (5.2.4.2.1)
+- `<stdbool.h>` has no `__bool_true_false_are_defined` (7.16)
+- `powf` of an integer power can be an ulp off
+- Source bytes above 0x7F in a string literal are doubled
+- `aligned` on a local or a struct member is not applied
+- Wrong answers, not yet triaged: gcc `ieee_copysign2`, `strlen_2`/`_3`
+- Wrong answers, not yet triaged: 6 LLVM compiler-rt float builtins
+- 100000 case labels take selcc about 50 minutes to compile
+- selsim's cycle count can be a few percent off the board's
+- libsel's host test build does not compile
 
 ### Legal
 
