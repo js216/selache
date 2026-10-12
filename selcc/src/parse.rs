@@ -2330,6 +2330,9 @@ impl<'a> Parser<'a> {
         self.pending_packed_attr = false;
         let fields = if self.current == Token::LBrace {
             self.advance()?;
+            if self.current == Token::RBrace {
+                return Err(self.err("a struct or union with no member declarations (C99 6.7.2.1p1)".to_string()));
+            }
             self.defining_tags.extend(name.clone());
             let mut fields = Vec::new();
             while self.current != Token::RBrace {
@@ -3878,6 +3881,9 @@ impl<'a> Parser<'a> {
 
     fn parse_init_list(&mut self) -> Result<Expr, Error> {
         self.expect(&Token::LBrace)?;
+        if self.current == Token::RBrace {
+            return Err(self.err("an empty initializer list (C99 6.7.8p1)".to_string()));
+        }
         let mut items = Vec::new();
         if self.current != Token::RBrace {
             loop {
@@ -6742,7 +6748,7 @@ mod tests {
         }
         for src in [
             "struct A { struct A *p; }; struct B { struct A a; };",
-            "struct E {}; struct A { struct E e; int i; };",
+            "struct E { char c; }; struct A { struct E e; int i; };",
             "struct O { struct I { int x; } i; struct I j; };",
         ] {
             assert!(parse(src).is_ok(), "{src}");
@@ -7429,6 +7435,15 @@ mod tests {
         ] {
             assert!(parse(good).is_ok(), "refused: {good}: {:?}", parse(good).err());
         }
+    }
+
+    /// C99's grammar wants a member in a struct and an initializer in braces.
+    #[test]
+    fn empty_struct_and_initializer_are_refused() {
+        for src in ["struct E {}; int x;", "int a[2] = {};", "struct P { int x; } p = {};"] {
+            assert!(parse(src).is_err(), "accepted: {src}");
+        }
+        assert!(parse("struct U { int : 0; int x; } u = {1};").is_ok());
     }
 
     /// C99 has no binary constants: `0b101` is `0` and then `b101`.

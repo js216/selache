@@ -55,7 +55,6 @@ Example workflow:
 - `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
 - `__builtin_*`: GCC's builtins, declared in `BUILTIN_PROTOTYPES` (selcc)
-- `struct S {}`: a struct with no members; `{}`: an empty initializer
 - anonymous struct and union members, as in C11
 - `x ?: y`: `x ? x : y`, evaluating `x` once
 - `1.0fi`: imaginary constants; `__complex__`, `__real__`, `__imag__`
