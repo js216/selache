@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 56] = [
+pub const SWITCHES: [(&str, &str); 57] = [
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
@@ -49,6 +49,7 @@ pub const SWITCHES: [(&str, &str); 56] = [
     ("inline_calls", "no call is inlined but a one-expression helper with few callers, or a helper called once"),
     ("inline_fabs", "fabsf is a call to libsel's, not an AND that clears the sign bit"),
     ("inline_float_class", "isnan, isinf, isfinite, isnormal, signbit and fpclassify of a float call libsel, not test its bits"),
+    ("inline_fminmax", "copysignf, fminf and fmaxf are calls to libsel's, not compiled in line"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),

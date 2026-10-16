@@ -665,26 +665,27 @@ fn ranges_from_declarations_end_where_they_may_change() {
 /// as C has it, not as the float ALU's MIN, MAX and COPYSIGN (all ones).
 #[test]
 fn float_alu_builtins() {
-    let src = "volatile float a = 40000.0F, b = -2.5F, c = 3.0F;
+    let src = "float copysignf(float, float); float fminf(float, float); float fmaxf(float, float);
+               volatile float a = 40000.0F, b = -2.5F, c = 3.0F;
                volatile unsigned qn = 0x7FC00000u, nqn = 0xFFC00000u;
                static unsigned bits(float f) { union { float f; unsigned u; } v; v.f = f; return v.u; }
                int main(void) {
                  union { unsigned u; float f; } p, n; p.u = qn; n.u = nqn;
-                 int z = __builtin_fminf(p.f, c) == 3.0F && __builtin_fminf(c, p.f) == 3.0F;
-                 z = z && __builtin_fmaxf(n.f, b) == -2.5F && __builtin_fmaxf(b, n.f) == -2.5F;
-                 z = z && __builtin_fminf(p.f, 2.0F) == 2.0F && __builtin_fmaxf(2.0F, n.f) == 2.0F;
-                 z = z && bits(__builtin_fminf(p.f, n.f)) << 1 == 0xFF800000u;
-                 z = z && bits(__builtin_copysignf(n.f, c)) == 0x7FC00000u && bits(__builtin_copysignf(p.f, b)) == 0xFFC00000u;
-                 z = z && __builtin_copysignf(0.5F, n.f) == -0.5F && __builtin_copysignf(c, p.f) == 3.0F;
-                 z = z && c + __builtin_copysignf(0.5F, n.f) == 2.5F;
-                 z = z && __builtin_clipf(p.f, 9.0F) + __builtin_copysignf(0.5F, p.f) != 0.0F;
+                 int z = fminf(p.f, c) == 3.0F && fminf(c, p.f) == 3.0F;
+                 z = z && fmaxf(n.f, b) == -2.5F && fmaxf(b, n.f) == -2.5F;
+                 z = z && fminf(p.f, 2.0F) == 2.0F && fmaxf(2.0F, n.f) == 2.0F;
+                 z = z && bits(fminf(p.f, n.f)) << 1 == 0xFF800000u;
+                 z = z && bits(copysignf(n.f, c)) == 0x7FC00000u && bits(copysignf(p.f, b)) == 0xFFC00000u;
+                 z = z && copysignf(0.5F, n.f) == -0.5F && copysignf(c, p.f) == 3.0F;
+                 z = z && c + copysignf(0.5F, n.f) == 2.5F;
+                 z = z && __builtin_clipf(p.f, 9.0F) + copysignf(0.5F, p.f) != 0.0F;
                  if (!z) return 0;
                  int r = __builtin_clipf(a, 32767.0F) == 32767.0F;
                  r = r * 2 + (__builtin_clipf(-a, -32767.0F) == -32767.0F);
                  r = r * 2 + (__builtin_clipf(b, 4.0F) == -2.5F);
-                 r = r * 2 + (__builtin_copysignf(0.5F, b) == -0.5F && __builtin_copysignf(-c, c) == 3.0F);
-                 r = r * 2 + (__builtin_fminf(b, c) == -2.5F && __builtin_fmaxf(b, c) == 3.0F);
-                 r = r * 2 + ((int)(__builtin_clipf(b, 9.0F) + __builtin_copysignf(0.5F, b)) == -3);
+                 r = r * 2 + (copysignf(0.5F, b) == -0.5F && copysignf(-c, c) == 3.0F);
+                 r = r * 2 + (fminf(b, c) == -2.5F && fmaxf(b, c) == 3.0F);
+                 r = r * 2 + ((int)(__builtin_clipf(b, 9.0F) + copysignf(0.5F, b)) == -3);
                  return r; }";
     assert_eq!(exec(src), 0x3F);
 }

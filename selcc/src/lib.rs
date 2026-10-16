@@ -17687,8 +17687,8 @@ fn expr_side_effect_free(expr: &ast::Expr) -> bool {
             expr_side_effect_free(base)
         }
         Sizeof(_) => true,
-        // A float ALU function computes from its operands and nothing else.
-        Call { name, args } if lower::FALU_BUILTINS.iter().any(|(n, _)| n == name) => {
+        // A float ALU builtin computes from its operands and nothing else.
+        Call { name, args } if name.starts_with("__builtin_") && lower::FALU_BUILTINS.iter().any(|(n, _)| n == name) => {
             args.iter().all(expr_side_effect_free)
         }
         Call { .. }
@@ -24110,8 +24110,11 @@ mod tests {
         let asm = asm_of("double f(void) { __builtin_prefetch(0); return __builtin_inf() + __builtin_expect(2, 1) + __builtin_constant_p(4); }\n");
         assert!(!asm.contains("__builtin_"), "{asm}");
         // A double argument to a float builtin computed inline converts.
-        let asm = asm_of("float f(float x) { return __builtin_copysignf(1.0, x) + __builtin_fminf(x, 2.0); }\n");
+        let asm = asm_of("float copysignf(float, float); float fminf(float, float);\nfloat f(float x) { return copysignf(1.0, x) + fminf(x, 2.0); }\n");
         assert!(!asm.contains("COPYSIGN") && !asm.contains("MIN(") && !asm.contains("CALL"), "{asm}");
+        // One the translation unit defines is called.
+        let asm = asm_of("__attribute__((noinline)) static float fmaxf(float a, float b) { return a - b; }\nfloat f(float x) { return fmaxf(x, 2.0F); }\n");
+        assert!(asm.contains("JUMP fmaxf."), "{asm}");
     }
 
     /// A guarded helper's `const` parameter becomes a temp that is
@@ -24127,13 +24130,13 @@ mod tests {
     #[test]
     fn copysign_meets_its_nan_in_the_other_operand() {
         for (src, instr) in [
-            ("float f(float v) { return __builtin_clipf(v, 9.0F) + __builtin_copysignf(0.5F, v); }", true),
-            ("float f(float a, float b) { return (a * b - 1.0F) * __builtin_copysignf(2.0F, a * b); }", true),
-            ("float f(float v, float w) { return w + __builtin_copysignf(0.5F, v); }", false),
-            ("volatile float v; float f(void) { return v + __builtin_copysignf(0.5F, v); }", false),
-            ("float f(float v) { return (float)(int)v + __builtin_copysignf(0.5F, v); }", false),
+            ("float f(float v) { return __builtin_clipf(v, 9.0F) + copysignf(0.5F, v); }", true),
+            ("float f(float a, float b) { return (a * b - 1.0F) * copysignf(2.0F, a * b); }", true),
+            ("float f(float v, float w) { return w + copysignf(0.5F, v); }", false),
+            ("volatile float v; float f(void) { return v + copysignf(0.5F, v); }", false),
+            ("float f(float v) { return (float)(int)v + copysignf(0.5F, v); }", false),
         ] {
-            let asm = asm_of(&format!("{src}\n"));
+            let asm = asm_of(&format!("float copysignf(float, float);\n{src}\n"));
             assert_eq!(asm.contains("COPYSIGN"), instr, "{src}\n{asm}");
         }
     }

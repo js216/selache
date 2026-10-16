@@ -621,13 +621,6 @@ pub const CIRCPTR: &str = "__builtin_circptr";
 /// The C library's float magnitude, which a call compiles to inline.
 pub const FABSF: &str = "fabsf";
 
-/// Builtins for the float ALU's two-operand functions, `float f(float x,
-/// float y)`: `__builtin_clipf(x, y)` is `x` limited to `±|y|`,
-/// `__builtin_copysignf(x, y)` `x` with the sign of `y`, and
-/// `__builtin_fminf` and `__builtin_fmaxf` the smaller and the larger.
-/// They are the instructions (Programming Reference, 32-bit and 40-bit
-/// Operations): a NaN operand gives all ones, where the C library's
-/// `copysignf`, `fminf` and `fmaxf` would answer otherwise.
 /// Whether a call to `name` stands for code the math.h macros wrote in
 /// line, so that it is no call to place by: the float classification
 /// builtins (a double's still calls libsel; it goes uncounted all the
@@ -831,12 +824,29 @@ fn builtin_variant(ctx: &LowerCtx, name: &str, args: &[Expr]) -> Option<String> 
     all_float.then(|| format!("{name}f"))
 }
 
-pub const FALU_BUILTINS: [(&str, crate::ir::Falu2); 4] = [
+/// The float ALU's two-operand functions, `float f(float x, float y)`:
+/// `__builtin_clipf(x, y)` is `x` limited to `±|y|`, `copysignf(x, y)`
+/// `x` with the sign of `y`, and `fminf` and `fmaxf` the smaller and the
+/// larger, as C has them, compiled in line; the `__builtin_` spellings
+/// of the three are the same.
+pub const FALU_BUILTINS: [(&str, crate::ir::Falu2); 7] = [
     ("__builtin_clipf", crate::ir::Falu2::Clip),
     ("__builtin_copysignf", crate::ir::Falu2::Copysign),
     ("__builtin_fminf", crate::ir::Falu2::Min),
     ("__builtin_fmaxf", crate::ir::Falu2::Max),
+    ("copysignf", crate::ir::Falu2::Copysign),
+    ("fminf", crate::ir::Falu2::Min),
+    ("fmaxf", crate::ir::Falu2::Max),
 ];
+
+/// The float ALU function a call to `name` is, unless the translation
+/// unit defines a function of that name itself.
+/// SELCC_NO=inline_fminmax: copysignf, fminf and fmaxf are called.
+fn falu_function(ctx: &LowerCtx, name: &str) -> Option<crate::ir::Falu2> {
+    let &(_, f) = FALU_BUILTINS.iter().find(|(n, _)| *n == name)?;
+    let plain_inlined = !ctx.function_return_types.contains_key(name) && !crate::switches::off("inline_fminmax");
+    (name.starts_with("__builtin_") || plain_inlined).then_some(f)
+}
 
 /// `dst = f(x, y)` as C has it: the float ALU's MIN, MAX and COPYSIGN
 /// answer all ones for any NaN operand, where fminf and fmaxf take the
@@ -923,7 +933,7 @@ fn copysign_meets_its_nan(ctx: &LowerCtx, other: &Expr, call: &Expr) -> Option<*
     let float = |e: &Expr| {
         matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)), Some(t) if matches!(t.unqualified(), Type::Float))
     };
-    (name == "__builtin_copysignf"
+    (falu_function(ctx, name) == Some(crate::ir::Falu2::Copysign)
         && float(&args[1])
         && float(other)
         && pure(x)
@@ -6770,7 +6780,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // conversions on the other side, instead of treating the call's
         // type as unknown and falling back on operand-by-operand vreg
         // inspection.
-        Expr::Call { name, .. } if FALU_BUILTINS.iter().any(|(n, _)| n == name) => Some(Type::Float),
+        Expr::Call { name, .. } if falu_function(ctx, name).is_some() => Some(Type::Float),
         // The pointer it was handed, moved.
         Expr::Call { name, args } if name == CIRCPTR => match expr_type(args.first()?, ctx)? {
             Type::Array(elem, _) => Some(Type::Pointer(elem)),
@@ -7464,7 +7474,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if let Some(component) = lower_complex_accessor_call(ctx, name, args)? {
                 return Ok(component);
             }
-            if let Some(&(_, f)) = FALU_BUILTINS.iter().find(|(n, _)| n == name) {
+            if let Some(f) = falu_function(ctx, name) {
                 if args.len() != 2 {
                     return Err(Error::Compile {
                         msg: format!("{name} takes two floats"),
