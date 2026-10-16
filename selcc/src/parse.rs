@@ -220,7 +220,7 @@ fn body_labels<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
 }
 
 fn is_type_start(t: &Token) -> bool {
-    if matches!(
+    matches!(
         t,
         Token::Int
             | Token::Void
@@ -238,20 +238,7 @@ fn is_type_start(t: &Token) -> bool {
             | Token::Volatile
             | Token::Bool
             | Token::Complex
-    ) {
-        return true;
-    }
-    // Recognize platform builtin types and qualifiers
-    if let Token::Ident(name) = t {
-        return matches!(
-            name.as_str(),
-            "size_t"
-                | "ptrdiff_t"
-                | "intptr_t"
-                | "uintptr_t"
-        );
-    }
-    false
+    )
 }
 
 /// The parser's view of the types it has already seen, so a constant
@@ -856,14 +843,6 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::RBrace)?;
                 }
                 Type::Enum { name }
-            }
-            Token::Ident(ref name) if matches!(name.as_str(), "size_t" | "uintptr_t") => {
-                self.advance()?;
-                Type::Unsigned(Box::new(Type::Int))
-            }
-            Token::Ident(ref name) if matches!(name.as_str(), "ptrdiff_t" | "intptr_t") => {
-                self.advance()?;
-                Type::Int
             }
             Token::Ident(name) if self.typedef_names.contains(name) => {
                 let name = name.clone();
@@ -7086,6 +7065,15 @@ mod tests {
             let err = parse(src).unwrap_err().to_string();
             assert!(err.contains("double _Complex"), "{src}: {err}");
         }
+    }
+
+    /// `size_t` and its kin name types only where a header declares them;
+    /// elsewhere they are ordinary identifiers.
+    #[test]
+    fn size_t_needs_its_header() {
+        assert!(parse("size_t n;").is_err());
+        assert!(parse("int f(void) { int size_t = 3, intptr_t = 4; return size_t + intptr_t; }").is_ok());
+        assert!(parse("typedef unsigned int size_t; size_t n;").is_ok());
     }
 
     /// `__builtin_types_compatible_p` takes type names, which no C99
