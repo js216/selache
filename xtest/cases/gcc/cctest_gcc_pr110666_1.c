@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 #define func_name(outer,inner,cst) outer##inner##_##cst
 #define func_name_v(outer,inner,cst) outer##inner##_##cst##_v
 
@@ -38,9 +40,9 @@ func_name_v (inner,outer,cst)(arg) != func_name(inner,outer,cst)(arg)
 functions()
 
 #define tests_n(inner,outer,arg) \
-if (test(inner,outer,0,arg)) __builtin_abort(); \
-if (test(inner,outer,1,arg)) __builtin_abort(); \
-if (test(inner,outer,2,arg)) __builtin_abort();
+if (test(inner,outer,0,arg)) abort(); \
+if (test(inner,outer,1,arg)) abort(); \
+if (test(inner,outer,2,arg)) abort();
 
 #define tests(arg) \
 tests_n(eq,eq,arg) \

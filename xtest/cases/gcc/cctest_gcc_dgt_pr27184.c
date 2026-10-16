@@ -7,6 +7,8 @@
 /* @exp_ticks 0x12 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* Copyright 2006 Free Software Foundation */
 
 /* Make sure a and a1 alias each other.
@@ -26,7 +28,7 @@ int test_main (void)
 {
   long a[2];
   if (!NumSift(&a, &a))
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

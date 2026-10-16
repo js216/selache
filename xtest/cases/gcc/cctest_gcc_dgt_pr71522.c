@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 #if __SIZEOF_LONG_DOUBLE__ == 16
@@ -24,11 +27,11 @@ int test_main (void)
   long double d;
   char s[sizeof d];
 
-  __builtin_memcpy(&d, STR, sizeof d);
-  __builtin_memcpy(&s, &d, sizeof s);
+  memcpy(&d, STR, sizeof d);
+  memcpy(&s, &d, sizeof s);
 
-  if (__builtin_strncmp (s, STR, sizeof s) != 0)
-    __builtin_abort ();
+  if (strncmp (s, STR, sizeof s) != 0)
+    abort ();
 
   return 0;
   return 0;

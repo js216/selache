@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 union U { long long i; long f; };
@@ -30,7 +32,7 @@ int test_main (void)
 {
   union C {struct aa aa; struct bb bb;} v;
   if (foo (&v.bb, &v) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

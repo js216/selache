@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR target/85582 */
 
 #ifdef __SIZEOF_INT128__
@@ -44,15 +46,15 @@ int test_main (void)
   S a = (S) 1 << (sizeof (S) * __CHAR_BIT__ - 7);
   S b = f1 (a, 12);
   if (b != ((S) 1 << (sizeof (S) * __CHAR_BIT__ - 3)) + 12)
-    __builtin_abort ();
+    abort ();
   S c = (U) 1 << (sizeof (S) * __CHAR_BIT__ - 1);
   S d = f2 (c, 12);
   if ((U) d != ((U) 0x1f << (sizeof (S) * __CHAR_BIT__ - 5)) + 12)
-    __builtin_abort ();
+    abort ();
   U e = (U) 1 << (sizeof (U) * __CHAR_BIT__ - 1);
   U f = f3 (c, 12);
   if (f != ((U) 1 << (sizeof (U) * __CHAR_BIT__ - 5)) + 12)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

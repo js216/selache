@@ -7,6 +7,8 @@
 /* @exp_ticks 0x39 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/52760 */
 
 struct T { unsigned short a, b, c, d; };
@@ -30,7 +32,7 @@ int test_main (void)
   struct T t = { 0x0001, 0x0203, 0x0405, 0x0607 };
   foo (1, &t);
   if (t.a != 0x0100 || t.b != 0x0302 || t.c != 0x0504 || t.d != 0x0706)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

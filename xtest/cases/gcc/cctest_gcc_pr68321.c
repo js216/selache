@@ -7,6 +7,8 @@
 /* @exp_ticks 0x29 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/68321 */
 
 int e = 1, u = 5, t2, t5, i, k;
@@ -40,7 +42,7 @@ int test_main (void)
     }
   
   if (a[t2] != 0) 
-    __builtin_abort (); 
+    abort (); 
 
   return 0;
   return 0;

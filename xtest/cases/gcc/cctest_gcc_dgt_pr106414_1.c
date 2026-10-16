@@ -7,6 +7,8 @@
 /* @exp_ticks 0x14 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, c, e;
@@ -16,7 +18,7 @@ int test_main (void) {
   a = ~(e || 0) ^ b & ~d;
   d = ~(a | ~2);
   if (d)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

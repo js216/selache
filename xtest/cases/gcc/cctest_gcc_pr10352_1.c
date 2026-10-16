@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* this is another case where phiopt
    would create -signed1bit which is undefined. */
 struct {
@@ -16,7 +18,7 @@ int *c = (int *)&b, d;
 int test_main (void) {
   d = c && (b.a = (d < 0) ^ 3);
   if (d != 1)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

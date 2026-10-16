@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 typedef __UINT8_TYPE__ uint8_t;
@@ -29,7 +31,7 @@ int test_main (void)
       || abs8 (128) != 127
       || abs8 (129) != 127
       || abs8 (255) != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

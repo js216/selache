@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <stdio.h>
+
 /* { dg-do run } */
 
 int a, b = 1, c, e, f, g, k, m, n, o;
@@ -30,7 +33,7 @@ void fn3 ()
 		k = j | (a & l);
 	  for (;;)
 	    {
-	      __builtin_snprintf (res, 2, "%d\n", d);
+	      snprintf (res, 2, "%d\n", d);
 	      if (d)
 		break;
 	      for (; o; o--)
@@ -50,7 +53,7 @@ int test_main (void)
 {
   fn3 ();
   if (res[0] != '2')
-    __builtin_abort ();
+    abort ();
   return 0; 
   return 0;
 }

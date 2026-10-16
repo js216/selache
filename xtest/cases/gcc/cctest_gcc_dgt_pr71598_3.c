@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 enum e1 { A, B };
@@ -25,7 +27,7 @@ int test_main (void)
   unsigned int storage;
 
   if (f(&storage) != B)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

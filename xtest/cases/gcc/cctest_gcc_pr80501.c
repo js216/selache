@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/80501 */
 
 signed char v = 0;
@@ -24,7 +26,7 @@ bar (void)
 int test_main (void)
 {
   if (sizeof (int) > sizeof (char) && bar () != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

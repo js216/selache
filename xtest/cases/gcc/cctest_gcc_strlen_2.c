@@ -5,6 +5,10 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
 /* PR tree-optimization/86532 - Wrong code due to a wrong strlen folding  */
 
 extern __SIZE_TYPE__ strlen (const char*);
@@ -17,9 +21,9 @@ volatile int v1 = 1;
 volatile int v2 = 2;
 
 #define A(expr)								\
-  ((expr) ? (void)0 : (__builtin_printf ("assertion on line %i: %s\n",	\
+  ((expr) ? (void)0 : (printf ("assertion on line %i: %s\n",	\
 					 __LINE__, #expr),		\
-		       __builtin_abort ()))
+		       abort ()))
 
 void test_array_ref_2_3 (void)
 {

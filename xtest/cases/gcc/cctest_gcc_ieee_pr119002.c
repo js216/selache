@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/119002 */
 
 __attribute__((noipa)) unsigned int
@@ -25,6 +27,6 @@ foo (void *x, float y, float z)
 int test_main (void)
 {
   if (foo ((void *) 0, 0.f, __builtin_nanf ("")))
-    __builtin_abort ();
+    abort ();
   return 0;
 }

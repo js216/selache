@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1c */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 volatile int s, c;
@@ -15,7 +17,7 @@ __attribute__((noipa)) void
 foo (void)
 {
   if (c++ > 1)
-    __builtin_abort ();
+    abort ();
 }
 
 __attribute__((noipa)) int
@@ -39,7 +41,7 @@ int test_main (void)
   s = 1;
   bar ();
   if (c != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

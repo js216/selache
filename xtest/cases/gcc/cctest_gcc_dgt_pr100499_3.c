@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16b */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a = 0;
@@ -18,7 +20,7 @@ int test_main (void) {
     while((unsigned char)(b-- * 6))
       ;
   if (b != 127)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

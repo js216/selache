@@ -51,7 +51,9 @@ Example workflow:
 - `__builtin_copysignf`/`fminf`/`fmaxf`: as C has them, NaN included
 - `__ADSP21000__`, `__BA_SHARC__`, `__SELACHE__`: predefined by selcc
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
-- `__builtin_*`: GCC's builtins, declared in `BUILTIN_PROTOTYPES` (selcc)
+- `__builtin_` names libsel's headers expand to: `va_start_sel`,
+  `complex_i`, `nanf`, `inff`, `huge_val`/`f`/`l`, and one per `<math.h>`
+  classification or comparison macro
 
 ### Implementation-defined
 

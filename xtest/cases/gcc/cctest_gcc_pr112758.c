@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/112758 */
 
 int a = -__INT_MAX__ - 1;
@@ -15,7 +17,7 @@ int test_main (void)
     {
       unsigned long long b = 0xffff00ffffffffffULL;
       if ((b & a) != 0xffff00ff80000000ULL)
-	__builtin_abort ();
+	abort ();
     }
   return 0;
   return 0;

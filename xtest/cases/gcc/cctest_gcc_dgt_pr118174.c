@@ -7,6 +7,8 @@
 /* @exp_ticks 0x21e */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int __attribute__((noipa))
@@ -14,7 +16,7 @@ foo (signed char *p1, signed char *p2)
 {
   int sum = 0;
   for (int i = 0; i < 32; i++)
-    sum += __builtin_abs (p1[i] - p2[i]);
+    sum += abs (p1[i] - p2[i]);
   return sum;
 }
 
@@ -27,7 +29,7 @@ int test_main (void)
       b[i] = 16 - i;
     }
   if (foo (a, b) != 624)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

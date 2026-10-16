@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR target/78791 */
 
 __attribute__((used, noinline, noclone)) unsigned long long
@@ -22,7 +24,7 @@ foo (unsigned long long x, unsigned long long y, unsigned long long z)
 int test_main (void)
 {
   if (foo (64, 7, 0) != 10 || foo (28, 3, 2) != 14)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

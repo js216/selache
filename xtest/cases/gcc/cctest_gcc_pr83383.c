@@ -7,6 +7,8 @@
 /* @exp_ticks 0x28 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/83383 */
 
 unsigned long long int a = 16ULL;
@@ -28,7 +30,7 @@ int test_main (void)
 {
   foo ();
   if (a != 1 || c != 3625445792498952485ULL)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -6,6 +6,8 @@
 /* @expect 0x0 */
 /* @exp_ticks 0x47 */
 
+#include <stdio.h>
+
 #include <stdlib.h>
 
 /* Test whether a partly call-clobbered register will be moved over a call.
@@ -25,7 +27,7 @@ unsigned int foo (char *c, unsigned int x, unsigned int y)
 {
   register unsigned int z LOC;
 
-  __builtin_sprintf (c, "%d", x / y);
+  sprintf (c, "%d", x / y);
   z = x + 1;
   return z / (y + 1);
 }

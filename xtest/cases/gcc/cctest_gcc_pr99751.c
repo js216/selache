@@ -7,6 +7,8 @@
 /* @exp_ticks 0x12 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 int *ptr1 = 0, **ptr2 = &ptr1;
 
 int *identity(int *p)
@@ -24,7 +26,7 @@ int test_main (void)
   int f;
   store_to_c(&f);
   if (ptr1 != &f)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

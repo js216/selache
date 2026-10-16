@@ -7,6 +7,8 @@
 /* @exp_ticks 0x3d */
 /* @sim_err 9 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 void abort (void);
@@ -29,7 +31,7 @@ f ()
 int test_main (void)
 {
   v = 1;
-  if (!__builtin_strcmp (f (), "abc"))
+  if (!strcmp (f (), "abc"))
     exit (0);
   abort();
   return 0;

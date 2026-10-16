@@ -7,6 +7,8 @@
 /* @exp_ticks 0x108 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 volatile int a = 68;
@@ -25,7 +27,7 @@ int test_main (void)
     }
   }
   if (e != 6)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

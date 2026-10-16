@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1e */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 char a, h;
 int b, d, e, g, j, k;
 volatile int c;
@@ -35,7 +37,7 @@ int test_main (void)
     }
 
   if (h != 0)
-    __builtin_abort(); 
+    abort(); 
 
   return 0;
   return 0;

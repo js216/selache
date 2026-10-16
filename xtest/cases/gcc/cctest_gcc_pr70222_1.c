@@ -7,6 +7,8 @@
 /* @exp_ticks 0x26 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/70222 */
 
 int a = 1;
@@ -25,7 +27,7 @@ __attribute__((noinline, noclone)) void
 bar (int x)
 {
   if (x != -1)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

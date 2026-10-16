@@ -7,6 +7,9 @@
 /* @exp_ticks 0x2e */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR middle-end/29272 */
 
 extern void abort (void);
@@ -18,7 +21,7 @@ static inline void
 foo (void *s)
 {
   struct T *p = s;
-  __builtin_memcpy (&p->t, &t.t, sizeof (t.t));
+  memcpy (&p->t, &t.t, sizeof (t.t));
 }
 
 void *

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/108540 */
 
 __attribute__((noipa)) int
@@ -25,6 +27,6 @@ int test_main (void)
       || foo (10, 5.0) != 12
       || foo (10, 0.0) != 42
       || foo (10, -0.0) != 42)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

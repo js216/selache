@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 #if __SIZEOF_INT__ < 4
@@ -38,7 +40,7 @@ int test_main (void) {
   unsigned char result = e >> 9; // result = 0x74;
 
   if ((int)result != 0x74)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

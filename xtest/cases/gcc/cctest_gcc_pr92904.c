@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR target/92904 */
 
 #include <stdarg.h>
@@ -226,7 +228,7 @@ int test_main (void)
   u.c.b = 0xaaaaaaaaaaaaaaaaULL;
 #define C(x) \
   do {								\
-    if (u.c.a != x.c.a || u.c.b != x.c.b) __builtin_abort ();	\
+    if (u.c.a != x.c.a || u.c.b != x.c.b) abort ();	\
     u.c.a++;							\
     u.c.b--;							\
   } while (0)
@@ -302,7 +304,7 @@ int test_main (void)
 #define C(x) \
   do {								\
     if (u.e.a != x.e.a || u.e.b != x.e.b			\
-	|| u.e.c != x.e.c || u.e.d != x.e.d) __builtin_abort ();\
+	|| u.e.c != x.e.c || u.e.d != x.e.d) abort ();\
     u.e.a++;							\
     u.e.b--;							\
     u.e.c++;							\
@@ -353,7 +355,7 @@ int test_main (void)
 #undef C
 #define C(x) \
   do {								\
-    if (u.e.a != x.e.a || u.e.b != x.e.b) __builtin_abort ();	\
+    if (u.e.a != x.e.a || u.e.b != x.e.b) abort ();	\
     u.e.a++;							\
     u.e.b--;							\
   } while (0)

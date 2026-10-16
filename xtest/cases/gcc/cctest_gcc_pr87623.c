@@ -7,6 +7,8 @@
 /* @exp_ticks 0x22 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* PR middle-end/87623 */
 /* Testcase by George Thopas <george.thopas@gmail.com> */
 
@@ -37,7 +39,7 @@ int test_main (void)
    t_le y = { .a=1, .b=2  };
   
    if (a_or_b_different(&x,&y))
-       __builtin_abort ();
+       abort ();
 
    return 0;
   return 0;

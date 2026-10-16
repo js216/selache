@@ -7,6 +7,8 @@
 /* @exp_ticks 0x3d */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 typedef struct { unsigned int num; } info_t;
@@ -35,7 +37,7 @@ int test_main (void)
 {
   f(&info, &blocks[0]);
   if (info.num != 4)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

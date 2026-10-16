@@ -5,13 +5,16 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR tree-optimization/80153 */
 
 void check (int, int, int) __attribute__((noinline));
 void check (int c, int c2, int val)
 {
   if (!val) {
-    __builtin_abort();
+    abort();
   }
 }
 
@@ -23,7 +26,7 @@ void _fputs(const char *str)
 {
   buf = str;
   i = 0;
-  l = __builtin_strlen(buf);
+  l = strlen(buf);
 }
 
 char _fgetc() __attribute__((noinline));
@@ -46,7 +49,7 @@ int test_main (void)
 
   _fputs(string);
 
-  for (i = 0; i < __builtin_strlen(string); i++) {
+  for (i = 0; i < strlen(string); i++) {
     c = _fgetc();
     check(c, string[i], c == string[i]);
   }

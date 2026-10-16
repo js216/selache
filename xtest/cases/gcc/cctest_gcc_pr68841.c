@@ -7,6 +7,8 @@
 /* @exp_ticks 0xb5 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 static inline int
 foo (int *x, int y)
 {
@@ -33,7 +35,7 @@ int test_main (void)
       else
 	k = 8;
       if (j != k)
-	__builtin_abort ();
+	abort ();
     }
   return 0;
   return 0;

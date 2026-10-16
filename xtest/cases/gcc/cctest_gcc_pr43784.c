@@ -7,6 +7,8 @@
 /* @exp_ticks 0x7d3 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 struct s {
   unsigned char a[256];
 };
@@ -37,7 +39,7 @@ int test_main (void)
   qp();
   for (i = 0; i < 256; i++)
     if (q->a[i] != i)
-      __builtin_abort();
+      abort();
   return 0;
   return 0;
 }

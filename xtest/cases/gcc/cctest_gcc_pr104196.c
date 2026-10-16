@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/104196 */
 
 int a = 6;
@@ -17,7 +19,7 @@ int test_main (void)
       if (b != 4096 - __INT_MAX__)
 	{
 	  if (a < 6)
-	    __builtin_abort ();
+	    abort ();
 	  break;
 	}
     }

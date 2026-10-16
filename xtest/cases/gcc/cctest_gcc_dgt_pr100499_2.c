@@ -7,6 +7,8 @@
 /* @exp_ticks 0x96 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 unsigned char ag = 55;
@@ -20,7 +22,7 @@ d:
   if (c)
     goto d;
   if (a != 255)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

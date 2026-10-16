@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1e */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/114965 */
 
 static void
@@ -29,7 +31,7 @@ foo (const char *x)
       break;
     }
   if (a == '0' || a == '+')
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR target/98853 */
 
 #if __SIZEOF_INT__ == 4 && __SIZEOF_LONG_LONG__ == 8
@@ -21,7 +23,7 @@ int test_main (void)
 {
 #if __SIZEOF_INT__ == 4 && __SIZEOF_LONG_LONG__ == 8
   if (foo (0xdeadbeefcaf2babeULL, 0xdeaffeedU) != 0x00000000caf3feedULL)
-    __builtin_abort ();
+    abort ();
 #endif
   return 0;
   return 0;

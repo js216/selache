@@ -7,6 +7,8 @@
 /* @exp_ticks 0x25 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/64756 */
 
 int a, *tmp, **c = &tmp;
@@ -25,7 +27,7 @@ fn1 (int *p)
 	*c = p;
 
 	if (tmp != &a)
-	  __builtin_abort ();
+	  abort ();
 
 	*e = 0;
       }

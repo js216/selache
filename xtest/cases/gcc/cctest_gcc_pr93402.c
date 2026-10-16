@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1d */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/93402 */
 
 struct S { unsigned int a; unsigned long long b; };
@@ -24,7 +26,7 @@ int test_main (void)
 {
   struct S a = foo (1);
   if (a.a != 0 || a.b != 122222222222ULL)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

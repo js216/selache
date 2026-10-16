@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/98474 */
 
 #ifdef __SIZEOF_INT128__
@@ -31,7 +33,7 @@ int test_main (void)
   while (n >= a)
     n -= a;
   if ((int) (n >> N) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

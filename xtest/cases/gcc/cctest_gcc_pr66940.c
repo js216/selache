@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 long long __attribute__ ((noinline, noclone))
 foo (long long ival)
 {
@@ -19,10 +21,10 @@ foo (long long ival)
 int test_main (void)
 {
   if (foo (-1) != (-0x7fffffffffffffffL - 1))
-    __builtin_abort ();
+    abort ();
 
   if (foo (1) != 0x7fffffffffffffffL)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

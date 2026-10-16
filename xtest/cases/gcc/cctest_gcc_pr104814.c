@@ -7,6 +7,8 @@
 /* @exp_ticks 0x86 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/104814 */
 
 short a = 0;
@@ -33,7 +35,7 @@ int test_main (void)
       d = ((char) m | *e) <= 43165;
     }
   if (b != -7)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

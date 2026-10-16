@@ -7,6 +7,8 @@
 /* @exp_ticks 0x24 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, c, d, *h;
@@ -32,7 +34,7 @@ void fn2 ()
       int j[] = { 0, 0, 0, 0, 0 };
       int *k = fn1 ();
       if (!k)
-	__builtin_abort ();
+	abort ();
       h = &j[4];
     }
 }
@@ -41,7 +43,7 @@ int test_main (void)
 { 
   fn2 ();
   if (d != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

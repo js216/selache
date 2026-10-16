@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int test_main (void)
@@ -15,7 +17,7 @@ int test_main (void)
   for (i = 0; i < 3; ++i)
     {
       if (i > i * 2)
-        __builtin_abort ();
+        abort ();
     }
   return 0;
   return 0;

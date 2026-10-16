@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/59014 */
 
 __attribute__((noinline, noclone)) long long int
@@ -24,7 +26,7 @@ int test_main (void)
   long long int y = (5LL << shift_half) << shift_half;
   long long int z = foo (x, y);
   if (z != ((8LL << shift_half) << shift_half))
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x52 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, b, c, d, e, f, h, j, k;
@@ -47,7 +49,7 @@ int test_main (void)
   fn1 ();
 
   if (a != 0) 
-    __builtin_abort ();
+    abort ();
 
   return 0; 
   return 0;

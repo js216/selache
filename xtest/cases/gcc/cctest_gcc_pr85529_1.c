@@ -7,6 +7,8 @@
 /* @exp_ticks 0x20 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/85529 */
 
 struct S { int a; };
@@ -31,7 +33,7 @@ L:
   for (; b < 1; b++)
     s.a != (k < foo (k, 2) && (c = k = g));
   if (c != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

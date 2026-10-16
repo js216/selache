@@ -7,6 +7,9 @@
 /* @exp_ticks 0x29 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR tree-optimization/32575 */
 
 extern void abort (void);
@@ -41,7 +44,7 @@ test (void *a, void *b)
   if (p == 0)
     {
       p = &q;
-      __builtin_memset (p, 0, sizeof (*p));
+      memset (p, 0, sizeof (*p));
     }
   p->s1 = a;
   p->s2 = b;

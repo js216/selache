@@ -7,6 +7,8 @@
 /* @exp_ticks 0x115 */
 /* @sim_err 15 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 void abort (void);
@@ -25,7 +27,7 @@ int test_main (void)
 {
   struct s s2;
   s2.b[0] = 100;
-  __builtin_memcpy(&s2, &s1, ((unsigned int) &((struct s *)0)->b));
+  memcpy(&s2, &s1, ((unsigned int) &((struct s *)0)->b));
   if (s2.b[0] != 100)
     abort();
   exit(0);

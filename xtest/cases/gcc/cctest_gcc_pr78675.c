@@ -7,6 +7,8 @@
 /* @exp_ticks 0x2a4 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/78675 */
 
 long int a;
@@ -26,22 +28,22 @@ foo (long int x)
 int test_main (void)
 {
   if (foo (0) != 0)
-    __builtin_abort ();
+    abort ();
   a = 0;
   if (foo (1) != 0)
-    __builtin_abort ();
+    abort ();
   a = 0;
   if (foo (25) != 0)
-    __builtin_abort ();
+    abort ();
   a = -64;
   if (foo (0) != 0)
-    __builtin_abort ();
+    abort ();
   a = -64;
   if (foo (1) != 0)
-    __builtin_abort ();
+    abort ();
   a = -64;
   if (foo (25) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

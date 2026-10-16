@@ -7,6 +7,8 @@
 /* @exp_ticks 0x14 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 int a, b, *c = &a;
 unsigned short d;
 
@@ -21,7 +23,7 @@ int test_main (void)
     }
 
   if (a != 0)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

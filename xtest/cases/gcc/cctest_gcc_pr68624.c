@@ -7,6 +7,8 @@
 /* @exp_ticks 0x2c */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 int b, c, d, e = 1, f, g, h, j;
 
 static int
@@ -32,7 +34,7 @@ int test_main (void)
   fn1 ();
 
   if (c != -4)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

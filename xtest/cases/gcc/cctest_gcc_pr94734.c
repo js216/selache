@@ -7,6 +7,8 @@
 /* @exp_ticks 0x4822 */
 /* @sim_err 19 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/94734 */
 
 __attribute__((noipa)) int
@@ -52,17 +54,17 @@ baz (int n, int x, unsigned long z)
 int test_main (void)
 {
   if (foo (10374) != 15 * 16 / 2)
-    __builtin_abort ();
+    abort ();
   if (bar (25, 0x25, (unsigned long) 0xdeadbeefbeefdeadULL, 4) != 42)
-    __builtin_abort ();
+    abort ();
   if (bar (25, 4, 15, 15) != 22)
-    __builtin_abort ();
+    abort ();
   if (baz (25, 0x25, 12) != 42)
-    __builtin_abort ();
+    abort ();
   if (baz (25, 4, 7) != 22)
-    __builtin_abort ();
+    abort ();
   if (baz (25, 4, 12) != 42)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

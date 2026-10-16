@@ -45,9 +45,15 @@ LANES = {"compile": ("gcc.c-torture/compile", "gcc_compile_", "gcc-compile"),
          "reject": ("gcc.dg", "gcc_reject_", "gcc-reject"),
          "builtins": ("gcc.c-torture/execute/builtins", "gcc_bi_", "gcc-builtins")}
 USAGE = "usage: gcc_import.py [-s SET] <gcc source dir> TEST...   (SET: " + ", ".join([*SETS, *LANES]) + ")"
-INCLUDES = {"stdlib.h": r"\b(abort|exit|malloc|free|calloc|realloc|abs|labs|atoi|qsort)\s*\(",
-            "string.h": r"\b(mem(cpy|set|cmp|move)|str(len|cpy|cmp|ncmp|cat|chr))\s*\(",
-            "stdio.h": r"\b(s?n?printf|puts|putchar)\s*\("}
+INCLUDES = {"stdlib.h": r"\b(abort|exit|malloc|free|calloc|realloc|abs|labs|llabs|atoi|qsort)\s*\(",
+            "string.h": r"\b(mem(cpy|set|cmp|move|chr)|str(len|n?cpy|n?cmp|n?cat|r?chr|str|pbrk))\s*\(",
+            "stdio.h": r"\b(s?n?printf|puts|putchar)\s*\(",
+            "math.h": r"\b(copysign|fabsf?|sqrtf?)\s*\("}
+# GCC's builtin spellings of these C99 library functions, which selcc
+# does not take: a test is imported with the plain names.
+C99_BUILTIN_NAMES = re.compile(r"\b__builtin_(abort|exit|malloc|free|calloc|realloc|abs|labs|llabs|"
+                               r"mem(?:cpy|set|cmp|move|chr)|str(?:len|n?cpy|n?cmp|n?cat|r?chr|str|pbrk)|"
+                               r"s?n?printf|puts|putchar|copysign|fabsf?|sqrtf?)\b")
 WRAP = HERE / "host_wrap.c"
 LANE_FLAGS = ["-std=c99", "-pedantic-errors", "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char"]
 C99_HEADERS = {f"{h}.h" for h in "assert complex ctype errno fenv float inttypes iso646 limits locale math setjmp "
@@ -103,6 +109,9 @@ BUILTINS_LEFT_OUT = {"abs-1": "only checks which calls were expanded inline",
 
 # Attributes selcc refuses rather than ignores, and GNU keywords it refuses.
 REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packed|vector_size|weak)_*\b|"
+                     r"\b(__builtin_(?!(?:huge_valf?|huge_vall|inff|nanf|isnan|isinf|isfinite|isnormal|signbit|"
+                     r"fpclassify|isgreater|isgreaterequal|isless|islessequal|islessgreater|isunordered|offsetof|"
+                     r"circptr|clipf|copysignf|fminf|fmaxf)\b)\w+)|"
                      r"\b(__alignof(?:__)?|typeof|__typeof(?:__)?|__builtin_types_compatible_p|__complex(?:__)?|__real__|__imag__)\b")
 
 CAP = ["-p", "MemoryMax=2G", "-p", "MemorySwapMax=0"]
@@ -311,6 +320,107 @@ def resolve_undefined(text, names):
     return "\n".join(out)
 
 
+# GCC's predefined macros as the SR835 has them, for deciding the
+# conditionals a test tests them in; selcc predefines none of them.
+TARGET_MACROS = {"__CHAR_BIT__": 8, "__SIZEOF_SHORT__": 2, "__SIZEOF_INT__": 4, "__SIZEOF_LONG__": 4,
+                 "__SIZEOF_LONG_LONG__": 8, "__SIZEOF_POINTER__": 4, "__SIZEOF_FLOAT__": 4,
+                 "__SIZEOF_DOUBLE__": 8, "__SIZEOF_LONG_DOUBLE__": 8, "__SIZEOF_SIZE_T__": 4,
+                 "__SIZEOF_PTRDIFF_T__": 4, "__SIZEOF_WCHAR_T__": 4, "__BYTE_ORDER__": 1234,
+                 "__ORDER_LITTLE_ENDIAN__": 1234, "__ORDER_BIG_ENDIAN__": 4321, "__ORDER_PDP_ENDIAN__": 3412,
+                 "__SCHAR_MAX__": 127, "__SHRT_MAX__": 32767, "__INT_MAX__": 2147483647,
+                 "__LONG_MAX__": 2147483647, "__LONG_LONG_MAX__": 9223372036854775807}
+# GCC's predefined macros the SR835 has no counterpart of.
+TARGET_UNDEFINED = {"__SIZEOF_INT128__", "__ELF__"}
+# Their C99 spellings outside a conditional, with the header that gives
+# each.
+C99_MACROS = {"__CHAR_BIT__": ("CHAR_BIT", "limits.h"), "__SCHAR_MAX__": ("SCHAR_MAX", "limits.h"),
+              "__SHRT_MAX__": ("SHRT_MAX", "limits.h"), "__INT_MAX__": ("INT_MAX", "limits.h"),
+              "__LONG_MAX__": ("LONG_MAX", "limits.h"), "__LONG_LONG_MAX__": ("LLONG_MAX", "limits.h"),
+              "__FLT_MIN__": ("FLT_MIN", "float.h"), "__FLT_MAX__": ("FLT_MAX", "float.h"),
+              "__DBL_MIN__": ("DBL_MIN", "float.h"), "__DBL_MAX__": ("DBL_MAX", "float.h"),
+              "__DBL_MANT_DIG__": ("DBL_MANT_DIG", "float.h"), "__DBL_EPSILON__": ("DBL_EPSILON", "float.h"),
+              "__INTPTR_TYPE__": ("intptr_t", "stdint.h"), "__UINTPTR_TYPE__": ("uintptr_t", "stdint.h"),
+              **{f"__{u}INT{w}{k}_TYPE__": (f"{u.lower()}int{k.lower()}{w}_t", "stdint.h")
+                 for u in ("", "U") for w in (8, 16, 32, 64) for k in ("", "_LEAST", "_FAST")},
+              **{f"__SIZEOF_{t.upper().replace(' ', '_')}__": (f"sizeof({t})", None)
+                 for t in ("short", "int", "long", "long long", "float", "double", "long double")},
+              "__SIZEOF_POINTER__": ("sizeof(void *)", None),
+              "__SIZE_TYPE__": ("size_t", "stddef.h"), "__PTRDIFF_TYPE__": ("ptrdiff_t", "stddef.h"),
+              "__WCHAR_TYPE__": ("wchar_t", "stddef.h"), "__INTMAX_TYPE__": ("intmax_t", "stdint.h"),
+              "__UINTMAX_TYPE__": ("uintmax_t", "stdint.h")}
+
+
+def resolve_target(text):
+    """text with each conditional that tests a GCC predefined macro decided
+    as the SR835 has it, and the macros elsewhere in their C99 spellings;
+    None when a conditional cannot be decided."""
+    names = re.compile(r"\b__[A-Z0-9_]+__\b")
+
+    def value(cond):
+        cond = re.sub(r"defined\s*\(?\s*(\w+)\s*\)?",
+                      lambda m: "1" if m.group(1) in TARGET_MACROS else "0", cond)
+        cond = names.sub(lambda m: str(TARGET_MACROS.get(m.group(0), 0)), cond)
+        cond = re.sub(r"\b(0[xX][0-9a-fA-F]+|0[0-7]+|\d+)[uUlL]*\b",
+                      lambda m: str(int(m.group(1), 8 if re.fullmatch(r"0[0-7]+", m.group(1)) else 0)), cond)
+        if re.search(r"[A-Za-z_]", cond.replace("&&", "").replace("||", "")):
+            raise ValueError(cond)
+        cond = cond.replace("&&", " and ").replace("||", " or ")
+        cond = re.sub(r"!(?!=)", " not ", cond)
+        return bool(eval(cond, {}))
+
+    out, stack = [], []
+    try:
+        for line in text.split("\n"):
+            m = re.match(r"\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)", line)
+            live = all(taking for decided, taking, _ in stack if decided)
+            if not m:
+                if live:
+                    out.append(line)
+                continue
+            kind, cond = m.groups()
+            cond = re.sub(r"/\*.*?\*/|//.*", "", cond)
+            if kind in ("ifdef", "ifndef", "if"):
+                if any(n in TARGET_MACROS or n in TARGET_UNDEFINED or n in C99_MACROS for n in names.findall(cond)):
+                    t = (cond.strip() in TARGET_MACROS) if kind != "if" else value(cond)
+                    t = (not t) if kind == "ifndef" else t
+                    stack.append((True, t, t))
+                    continue
+                stack.append((False, True, True))
+            elif kind == "elif" and stack[-1][0]:
+                t = not stack[-1][2] and value(cond)
+                stack[-1] = (True, t, stack[-1][2] or t)
+                continue
+            elif kind == "elif" and any(n in TARGET_MACROS or n in TARGET_UNDEFINED or n in C99_MACROS for n in names.findall(cond)):
+                return None
+            elif kind == "else" and stack[-1][0]:
+                stack[-1] = (True, not stack[-1][2], True)
+                continue
+            elif kind == "endif":
+                if stack.pop()[0]:
+                    continue
+            if live:
+                out.append(line)
+    except (ValueError, SyntaxError):
+        return None
+    text = "\n".join(out)
+    inc = []
+
+    def c99_typedef(m):
+        c99, h = C99_MACROS.get(f"__{m.group(1)}_TYPE__", ("", None))
+        if c99 != m.group(2):
+            return m.group(0)
+        if h not in inc:
+            inc.append(h)
+        return ""
+    text = re.sub(r"^typedef\s+(?:unsigned\s+)?__(\w+)_TYPE__\s+(\w+)\s*;\n", c99_typedef, text, flags=re.M)
+    for gnu, (c99, h) in C99_MACROS.items():
+        if re.search(rf"\b{gnu}\b", text):
+            text = re.sub(rf"\b{gnu}\b", c99, text)
+            if h and h not in inc:
+                inc.append(h)
+    return text, inc
+
+
 def gnu_spelling(text):
     """GCC's builtin spellings of C99 library functions, types and limits
     as C99 writes them, with the headers that give them."""
@@ -460,9 +570,10 @@ def main(argv):
         if (exe / f"{stem}.x").exists() or options(text):
             print(f"left out {stem}: per-test options")
             continue
+        text = C99_BUILTIN_NAMES.sub(r"\1", text)
         refused = REFUSED.search(code_only(text))
         if refused:
-            print(f"left out {stem}: selcc refuses {refused.group(1) or refused.group(2)}")
+            print(f"left out {stem}: selcc refuses {next(g for g in refused.groups() if g)}")
             continue
         out = adapt(text, stem, setdir, name)
         try:

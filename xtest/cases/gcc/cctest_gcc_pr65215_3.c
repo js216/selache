@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/65215 */
 
 struct S { unsigned long long l1 : 24, l2 : 8, l3 : 32; };
@@ -32,7 +34,7 @@ int test_main (void)
   if (foo (l >> 32) != s.l3
       || (foo (l) >> 8) != s.l1
       || (foo (l) & 0xff) != s.l2)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

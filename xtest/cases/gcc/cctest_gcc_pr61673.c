@@ -7,6 +7,8 @@
 /* @exp_ticks 0x4b */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/61673 */
 
 char e;
@@ -15,7 +17,7 @@ __attribute__((noinline, noclone)) void
 bar (char x)
 {
   if (x != 0x54 && x != (char) 0x87)
-    __builtin_abort ();
+    abort ();
 }
 
 __attribute__((noinline, noclone)) void
@@ -43,17 +45,17 @@ int test_main (void)
   e = 0x21;
   foo (c);
   if (e != 0x21)
-    __builtin_abort ();
+    abort ();
   foo (c + 1);
   if (e != (char) 0x87)
-    __builtin_abort ();
+    abort ();
   e = 0x21;
   baz (c);
   if (e != 0x21)
-    __builtin_abort ();
+    abort ();
   baz (c + 1);
   if (e != (char) 0x87)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int f(_Bool t)
@@ -20,7 +22,7 @@ int f(_Bool t)
 int a, b;
 void c() {}
 __attribute__((noipa))
-void h() {__builtin_abort();}
+void h() {abort();}
 int d() {
   unsigned f[1];
   int i;

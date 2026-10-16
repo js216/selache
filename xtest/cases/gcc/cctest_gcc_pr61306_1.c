@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 #ifdef __INT32_TYPE__
 typedef __INT32_TYPE__ int32_t;
 #else
@@ -40,7 +42,7 @@ int test_main (void)
   if (sizeof (uint32_t) * __CHAR_BIT__ != 32)
     return 0;
   if (fake_bswap32 (0x87654321) != 0xffffff87)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

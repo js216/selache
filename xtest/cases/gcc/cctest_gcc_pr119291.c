@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1c */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/119291 */
 
 int a;
@@ -16,7 +18,7 @@ __attribute__((noipa)) void
 foo (int x)
 {
   if (x != 0)
-    __builtin_abort ();
+    abort ();
   a = 42;
 }
 

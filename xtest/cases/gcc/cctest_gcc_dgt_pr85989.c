@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 #define N 9
@@ -30,9 +32,9 @@ int test_main (void)
   f (10, 20, res);
   for (int i = 0; i < N; ++i)
     if (res[i] != i)
-      __builtin_abort ();
+      abort ();
   if (res[N] != 100 || res[N + 1] != -20)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

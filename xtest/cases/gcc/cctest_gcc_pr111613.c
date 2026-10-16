@@ -33,7 +33,7 @@ new_bitfield(void) {
 int test_main (void) {
 	struct bitfield *b = new_bitfield();
 	if (b->field3 != 1)
-		__builtin_abort ();
+		abort ();
 	return 0;
   return 0;
 }

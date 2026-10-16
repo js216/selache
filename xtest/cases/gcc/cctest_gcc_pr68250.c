@@ -7,6 +7,8 @@
 /* @exp_ticks 0x31 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/68250 */
 
 signed char a, b, h, k, l, m, o;
@@ -29,7 +31,7 @@ __attribute__((noinline, noclone)) void
 fn2 (int k)
 {
   if (k != 1)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

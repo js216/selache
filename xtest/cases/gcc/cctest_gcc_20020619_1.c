@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 void abort (void);
@@ -22,7 +24,7 @@ static int32 ref(void)
     int32 i;
   } u;
 
-  __builtin_memset (&u, 0, sizeof(u));
+  memset (&u, 0, sizeof(u));
   u.c[0] = 1;
   u.c[1] = 2;
   u.c[2] = 3;

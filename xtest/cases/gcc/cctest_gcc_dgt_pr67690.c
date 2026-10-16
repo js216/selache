@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 const int c1 = 1;
@@ -33,7 +35,7 @@ int test_main (void)
   int i = c1;
   int ret = invoke (&i);
   if (!ret)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

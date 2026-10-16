@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR target/58574 */
 
 __attribute__((noinline, noclone)) double
@@ -220,7 +222,7 @@ int test_main (void)
 #endif
   double d = foo (78.4);
   if (d < 0.38 || d > 0.42)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

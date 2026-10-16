@@ -7,6 +7,8 @@
 /* @exp_ticks 0xb3 */
 /* @sim_err 8 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 void abort (void);
@@ -22,13 +24,13 @@ check (struct s p)
 {
   if (p.flag != 99)
     return 1;
-  return __builtin_strcmp (p.text, "0123456789");
+  return strcmp (p.text, "0123456789");
 }
 
 int test_main (void)
 {
   cell.flag = 99;
-  __builtin_strcpy (cell.text, "0123456789");
+  strcpy (cell.text, "0123456789");
 
   if (check (cell))
     abort();

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 /* Test gcse handling of IEEE 0/-0 rules.  */
@@ -15,7 +17,7 @@ int
 negzero_check (double d)
 {
   if (d == 0)
-    return !!__builtin_memcmp ((void *)&zero, (void *)&d, sizeof (double));
+    return !!memcmp ((void *)&zero, (void *)&d, sizeof (double));
   return 0;
 }
 

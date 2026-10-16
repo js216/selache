@@ -7,6 +7,8 @@
 /* @exp_ticks 0x6a */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int b, c = 1, e, f; 
@@ -26,7 +28,7 @@ int test_main (void)
   fn1 ();
 
   if (a[2][1] != 0) 
-    __builtin_abort (); 
+    abort (); 
 
   return 0; 
   return 0;

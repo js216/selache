@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/102622 */
 /* Wrong code introduced due to phi-opt
    introducing undefined signed interger overflow
@@ -26,7 +28,7 @@ int g(struct f *a, int t)
 int test_main (void)
 {
     struct f a;
-    if (!g(&a, 1))  __builtin_abort();
+    if (!g(&a, 1))  abort();
     return 0;
   return 0;
 }

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/57829 */
 
 __attribute__((noinline, noclone))
@@ -32,7 +34,7 @@ f3 (int k)
 int test_main (void)
 {
   if (f1 (1) != 2 || f2 (1L) != 2L || f3 (63) != 6 || f3 (1) != 4)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 enum tst { first = 0, second = 1 };
@@ -19,7 +21,7 @@ int test_main (void)
     data[i] = (i < 5 ? second : first);
 
   if (data[2] != second)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

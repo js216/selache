@@ -7,6 +7,8 @@
 /* @exp_ticks 0xe4 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 long long e, *d = &e;
@@ -24,7 +26,7 @@ int test_main (void)
 	  break;
       }
   if (a != 6)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

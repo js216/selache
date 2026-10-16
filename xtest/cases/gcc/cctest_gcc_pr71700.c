@@ -7,6 +7,8 @@
 /* @exp_ticks 0x12 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 struct S
 {
   signed f0 : 16;
@@ -22,7 +24,7 @@ int test_main (void)
   struct S e = c[0];
   d = e;
   if (d.f1 != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

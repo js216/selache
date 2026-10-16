@@ -5,6 +5,10 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
 /* Test to verify that strlen() calls with conditional expressions
    and unterminated arrays or pointers to such things as arguments
    are evaluated without making assumptions about array sizes.  */
@@ -19,7 +23,7 @@ unsigned nfails;
     unsigned _n = strlen (_s);					\
     ((_n == N)							\
      ? 0							\
-     : (__builtin_printf ("line %i: strlen ((%s) = (\"%s\"))"	\
+     : (printf ("line %i: strlen ((%s) = (\"%s\"))"	\
 			  " == %u failed\n",			\
 			  __LINE__, #expr, _s, N),		\
 	++nfails));						\
@@ -116,6 +120,6 @@ int test_main (void)
   test_binary_cond_expr_arrayptr ();
 
   if (nfails)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

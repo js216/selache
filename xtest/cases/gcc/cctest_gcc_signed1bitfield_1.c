@@ -7,6 +7,8 @@
 /* @exp_ticks 0x17 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/115154 */
 /* This was being miscompiled to `(signed:1)(t*5)`
    being transformed into `-((signed:1)t)` which is undefined.
@@ -21,7 +23,7 @@ __attribute__((noinline))
 void check(int a)
 {
         if (!a)
-        __builtin_abort();
+        abort();
 }
 int test_main (void) {
     int t = i != 5;

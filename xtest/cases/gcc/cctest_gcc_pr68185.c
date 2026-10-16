@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1b */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 int a, b, d = 1, e, f, o, u, w = 1, z;
 short c, q, t;
 
@@ -31,7 +33,7 @@ int test_main (void)
     }
 
   if (q != 1)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

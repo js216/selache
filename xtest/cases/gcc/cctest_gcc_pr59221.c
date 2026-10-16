@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 int a = 1, b, d;
 short e;
 
@@ -20,7 +22,7 @@ int test_main (void)
   int h = e;
   d = h == 83647 ? 0 : h;
   if (d != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

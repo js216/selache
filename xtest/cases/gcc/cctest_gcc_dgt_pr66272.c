@@ -7,6 +7,8 @@
 /* @exp_ticks 0x20 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct S
@@ -27,7 +29,7 @@ int test_main (void)
       d = a[0];
     }
   if (d.f1 != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

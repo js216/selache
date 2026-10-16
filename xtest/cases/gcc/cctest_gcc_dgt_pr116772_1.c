@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 /* PR middle-end/116772  */
 /* The division by `/b` should not
@@ -24,9 +26,9 @@ int bit_and0(int a,int b){
 
 int test_main (void) {
   if (mult0(3, 0) != 0)
-    __builtin_abort();
+    abort();
   if (bit_and0(3, 0) != 0)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

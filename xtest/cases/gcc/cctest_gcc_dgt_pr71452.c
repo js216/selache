@@ -7,6 +7,8 @@
 /* @exp_ticks 0x14 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int test_main (void)
@@ -14,7 +16,7 @@ int test_main (void)
   _Bool b;
   *(char *)&b = 123;
   if (*(char *)&b != 123)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,9 @@
 /* @exp_ticks 0x2f */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR target/119428 */
 
 __attribute__((noipa)) void
@@ -19,9 +22,9 @@ foo (unsigned int x, unsigned char *y)
 int test_main (void)
 {
   unsigned char buf[8];
-  __builtin_memset (buf, 0xff, 8);
+  memset (buf, 0xff, 8);
   foo (8, buf);
   if (buf[1] != 0xfe)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

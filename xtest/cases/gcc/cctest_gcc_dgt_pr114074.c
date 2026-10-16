@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, b, d;
@@ -28,7 +30,7 @@ int test_main (void)
       a = c;
     }
   if (d != 2)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

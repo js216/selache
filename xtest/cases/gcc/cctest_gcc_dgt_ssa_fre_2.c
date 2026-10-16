@@ -7,6 +7,8 @@
 /* @exp_ticks 0x2e */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int x;
@@ -25,7 +27,7 @@ doit:
   if (!x)
     goto doit;
   if (x != 9)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

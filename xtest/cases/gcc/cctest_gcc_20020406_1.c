@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <stdio.h>
+
 // Origin: abbott@dima.unige.it
 // PR c/5120
 
@@ -72,7 +75,7 @@ DUPFF DUPFFexgcd(DUPFF *fcofac, DUPFF *gcofac, const DUPFF f, const DUPFF g)
   FFelem q, lcu, lcvrecip, p;
   int df, dg, du, dv;
 
-  __builtin_printf("DUPFFexgcd called on degrees %d and %d\n", DUPFFdeg(f), DUPFFdeg(g));
+  printf("DUPFFexgcd called on degrees %d and %d\n", DUPFFdeg(f), DUPFFdeg(g));
   if (DUPFFdeg(f) < DUPFFdeg(g)) return DUPFFexgcd(gcofac, fcofac, g, f);  /*** BUG IN THIS LINE ***/
   if (DUPFFdeg(f) != 2 || DUPFFdeg(g) != 1) abort();
   if (f->coeffs[0] == 0) return f;
@@ -128,7 +131,7 @@ int test_main (void)
   f = DUPFFnew(1); f->coeffs[1] = 1; f->deg = 1;
   g = DUPFFnew(2); g->coeffs[2] = 1; g->deg = 2;
 
-  __builtin_printf("calling DUPFFexgcd on degrees %d and %d\n", DUPFFdeg(f), DUPFFdeg(g)) ;
+  printf("calling DUPFFexgcd on degrees %d and %d\n", DUPFFdeg(f), DUPFFdeg(g)) ;
   h = DUPFFexgcd(&cf, &cg, f, g);
   return 0;
 }

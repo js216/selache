@@ -7,6 +7,8 @@
 /* @exp_ticks 0x8b */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, b, c[2][8];
@@ -18,7 +20,7 @@ int test_main (void)
       c[b][a] = c[b][b + 6] ^ 1;
 
   if (c[0][7] != 0) 
-    __builtin_abort ();
+    abort ();
 
   return 0; 
   return 0;

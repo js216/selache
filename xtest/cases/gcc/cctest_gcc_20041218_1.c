@@ -7,6 +7,9 @@
 /* @exp_ticks 0xab */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR rtl-optimization/16968 */
 /* Testcase by Jakub Jelinek  <jakub@redhat.com> */
 
@@ -49,7 +52,7 @@ struct V *
 baz (unsigned int x)
 {
   static struct V v;
-  __builtin_memset (&v, 0x55, sizeof (v));
+  memset (&v, 0x55, sizeof (v));
   return &v;
 }
 

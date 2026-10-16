@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 10 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 void abort (void);
@@ -19,7 +21,7 @@ sub1 (int i, int j)
 
   if (j == 2)
     {
-      __builtin_memcpy (x, y, 10 * sizeof (int));
+      memcpy (x, y, 10 * sizeof (int));
       return sizeof (c);
     }
   else

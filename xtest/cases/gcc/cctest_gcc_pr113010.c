@@ -7,12 +7,14 @@
 /* @exp_ticks 0x14 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 int minus_1 = -1;
 
 int test_main (void)
 {
   if ((0, 0xffffffffull) >= minus_1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

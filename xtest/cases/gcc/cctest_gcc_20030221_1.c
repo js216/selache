@@ -7,6 +7,9 @@
 /* @exp_ticks 0x46 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR optimization/8613 */
 /* Contributed by Glen Nakamura */
 
@@ -17,7 +20,7 @@ int test_main (void)
   char buf[16] = "1234567890";
   char *p = buf;
 
-  *p++ = (char) __builtin_strlen (buf);
+  *p++ = (char) strlen (buf);
 
   if ((buf[0] != 10) || (p - buf != 1))
     abort ();

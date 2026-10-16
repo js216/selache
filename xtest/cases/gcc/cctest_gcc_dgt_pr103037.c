@@ -7,6 +7,8 @@
 /* @exp_ticks 0x2e */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 static inline const unsigned short *
@@ -26,7 +28,7 @@ test(unsigned short arr, unsigned short val)
 int test_main (void)
 {
   if (test (2, 2) != 0)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

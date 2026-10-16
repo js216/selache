@@ -7,6 +7,8 @@
 /* @exp_ticks 0x24 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 short __chk, g9, g6;
@@ -37,6 +39,6 @@ int test_main (void)
   f5(0, 8);
   __chk = g6;
   if (__chk != 8)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

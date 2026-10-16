@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 unsigned p[3];
@@ -28,7 +30,7 @@ int test_main (void)
 #if __SIZEOF_FLOAT__ == __SIZEOF_INT__
   bar ((float *)p, 1, 3);
   if (((float *)p)[1] != 1.)
-    __builtin_abort ();
+    abort ();
 #endif
   return 0;
   return 0;

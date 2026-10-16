@@ -7,6 +7,8 @@
 /* @exp_ticks 0x18 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 typedef unsigned short u16;
@@ -26,7 +28,7 @@ int test_main (void)
 {
   u16 x = foo (1);
   if (x != 1)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

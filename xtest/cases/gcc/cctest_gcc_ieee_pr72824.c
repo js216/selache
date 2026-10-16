@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/72824 */
 
 static inline void
@@ -20,7 +22,7 @@ int test_main (void)
   float x[32];
   foo (x, -0.f);
   if (__builtin_copysignf (1.0, x[3]) != -1.0f)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

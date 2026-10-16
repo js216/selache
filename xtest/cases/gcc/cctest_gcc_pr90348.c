@@ -7,6 +7,8 @@
 /* @exp_ticks 0x92 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR middle-end/90348 */
 
 void __attribute__ ((noipa))
@@ -20,7 +22,7 @@ check_zero (unsigned char const *in, unsigned int len)
 {
   for (unsigned int i = 0; i < len; ++i)
     if (in[i] != 0)
-      __builtin_abort ();
+      abort ();
 }
 
 static void

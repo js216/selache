@@ -7,6 +7,9 @@
 /* @exp_ticks 0x128 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 char a[128];
@@ -20,10 +23,10 @@ foo ()
 
 int test_main (void)
 {
-  __builtin_memcpy (a, "Hello World", sizeof ("Hello World"));
+  memcpy (a, "Hello World", sizeof ("Hello World"));
   foo ();
-  if (__builtin_memcmp (a + 5, "Hello World", sizeof ("Hello World")) != 0)
-    __builtin_abort ();
+  if (memcmp (a + 5, "Hello World", sizeof ("Hello World")) != 0)
+    abort ();
   return 0;
   return 0;
 }

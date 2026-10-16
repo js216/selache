@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/66757 */
 /* Testcase by Zhendong Su <su@cs.ucdavis.edu> */
 
@@ -17,7 +19,7 @@ int test_main (void)
   unsigned int t = (unsigned char) (~b); 
 
   if ((t ^ 1) / 255)
-    __builtin_abort (); 
+    abort (); 
 
   return 0;
   return 0;

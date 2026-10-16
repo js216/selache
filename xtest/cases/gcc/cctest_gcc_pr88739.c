@@ -7,6 +7,8 @@
 /* @exp_ticks 0x56 */
 /* @sim_err 21 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/88739 */
 #if __SIZEOF_SHORT__ == 2 &&  __SIZEOF_INT__ == 4 && __CHAR_BIT__ == 8
 struct A
@@ -31,12 +33,12 @@ bar (int x)
   static int i;
   switch (i++)
     {
-    case 0: if (x != v.f.d) __builtin_abort (); break;
-    case 1: if (x != v.f.e) __builtin_abort (); break;
-    case 2: if (x != v.g[3]) __builtin_abort (); break;
-    case 3: if (x != v.h[6]) __builtin_abort (); break;
-    case 4: if (x != v.h[7]) __builtin_abort (); break;
-    default: __builtin_abort (); break;
+    case 0: if (x != v.f.d) abort (); break;
+    case 1: if (x != v.f.e) abort (); break;
+    case 2: if (x != v.g[3]) abort (); break;
+    case 3: if (x != v.h[6]) abort (); break;
+    case 4: if (x != v.h[7]) abort (); break;
+    default: abort (); break;
     }
 }
 

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a52 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/98736 */
 
 int a[6];
@@ -19,6 +21,6 @@ int test_main (void) {
     a[c] = d[3];
   }
   if (a[0] != 0)
-    __builtin_abort();
+    abort();
   return 0;
 }

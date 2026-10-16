@@ -7,6 +7,9 @@
 /* @exp_ticks 0x5f */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+#include <string.h>
+
 extern void abort (void);
 
 typedef struct {
@@ -44,7 +47,7 @@ int test_main (void)
 {
   struct brfic_args args;
 
-  __builtin_memset (&args, 0, sizeof(args));
+  memset (&args, 0, sizeof(args));
   build_real_from_int_cst_1 (&args);
 
   if (args.d.r[0] == 0)

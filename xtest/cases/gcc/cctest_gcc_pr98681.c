@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR target/98681 */
 
 __attribute__((noipa)) int
@@ -21,7 +23,7 @@ foo (int x)
 int test_main (void)
 {
   if (foo (32) != 32 || foo (-150) != -150)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

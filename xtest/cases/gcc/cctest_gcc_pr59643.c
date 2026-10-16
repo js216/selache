@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/59643 */
 
 #define N 32
@@ -40,7 +42,7 @@ int test_main (void)
   foo (a, b, c, 2.0, 3.0, N);
   for (i = 0; i < N; i++)
     if (a[i] != expected[i])
-      __builtin_abort ();
+      abort ();
   return 0;
   return 0;
 }

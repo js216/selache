@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/122943 */
 
 __attribute__((noipa)) unsigned char
@@ -68,70 +70,70 @@ qux (__int128 val)
 int test_main (void)
 {
   if (foo (-1) != 0)
-    __builtin_abort ();
+    abort ();
   if (foo (0) != 1)
-    __builtin_abort ();
+    abort ();
   if (foo (1) != 2)
-    __builtin_abort ();
+    abort ();
   if (foo (2) != 3)
-    __builtin_abort ();
+    abort ();
   if (foo (3) != 0)
-    __builtin_abort ();
+    abort ();
   if (foo (-__LONG_LONG_MAX__ - 1) != 0)
-    __builtin_abort ();
+    abort ();
   if (foo (-__LONG_LONG_MAX__) != 0)
-    __builtin_abort ();
+    abort ();
   if (foo (-__LONG_LONG_MAX__ + 1) != 0)
-    __builtin_abort ();
+    abort ();
   if (bar (-1) != 1)
-    __builtin_abort ();
+    abort ();
   if (bar (0) != 8)
-    __builtin_abort ();
+    abort ();
   if (bar (1) != 31)
-    __builtin_abort ();
+    abort ();
   if (bar (2) != 72)
-    __builtin_abort ();
+    abort ();
   if (bar (3) != 1)
-    __builtin_abort ();
+    abort ();
   if (bar (-__LONG_LONG_MAX__ - 1) != 1)
-    __builtin_abort ();
+    abort ();
   if (bar (-__LONG_LONG_MAX__) != 1)
-    __builtin_abort ();
+    abort ();
   if (bar (-__LONG_LONG_MAX__ + 1) != 1)
-    __builtin_abort ();
+    abort ();
 #ifdef __SIZEOF_INT128__
   if (baz (-1) != 0)
-    __builtin_abort ();
+    abort ();
   if (baz (0) != 1)
-    __builtin_abort ();
+    abort ();
   if (baz (1) != 2)
-    __builtin_abort ();
+    abort ();
   if (baz (2) != 3)
-    __builtin_abort ();
+    abort ();
   if (baz (3) != 0)
-    __builtin_abort ();
+    abort ();
   if (baz (((__int128) 1) << 64) != 0)
-    __builtin_abort ();
+    abort ();
   if (baz ((((__int128) 1) << 64) + 1) != 0)
-    __builtin_abort ();
+    abort ();
   if (baz ((((__int128) 1) << 64) + 2) != 0)
-    __builtin_abort ();
+    abort ();
   if (qux (-1) != 1)
-    __builtin_abort ();
+    abort ();
   if (qux (0) != 8)
-    __builtin_abort ();
+    abort ();
   if (qux (1) != 31)
-    __builtin_abort ();
+    abort ();
   if (qux (2) != 72)
-    __builtin_abort ();
+    abort ();
   if (qux (3) != 1)
-    __builtin_abort ();
+    abort ();
   if (qux (((__int128) 1) << 64) != 1)
-    __builtin_abort ();
+    abort ();
   if (qux ((((__int128) 1) << 64) + 1) != 1)
-    __builtin_abort ();
+    abort ();
   if (qux ((((__int128) 1) << 64) + 2) != 1)
-    __builtin_abort ();
+    abort ();
 #endif
   return 0;
 }

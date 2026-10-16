@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1f */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 unsigned char a = 6;
 int b, c;
 
@@ -22,7 +24,7 @@ fn1 ()
     d = a;
   i = -~(f * d * h) + c && (e || i) ^ f;
   if (i != 1) 
-    __builtin_abort (); 
+    abort (); 
 }
 
 int test_main (void)

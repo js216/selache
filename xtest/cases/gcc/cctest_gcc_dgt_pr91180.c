@@ -7,15 +7,18 @@
 /* @exp_ticks 0x20 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 int test_main (void)
 {
 #if __SIZEOF_INT__ == 4
   unsigned x = 0xffffffff;
-  __builtin_memset (1 + (char *) &x, 0, 2);
+  memset (1 + (char *) &x, 0, 2);
   if (x != 0xff0000ff)
-    __builtin_abort ();
+    abort ();
 #endif
   return 0;
   return 0;

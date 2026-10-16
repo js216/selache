@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1b */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR target/111408 */
 
 int a, b, c, d;
@@ -29,7 +31,7 @@ int test_main (void)
       if (g + d - 9 + d)
 	continue;
       for (;;)
-	__builtin_abort ();
+	abort ();
     }
   return 0;
 }

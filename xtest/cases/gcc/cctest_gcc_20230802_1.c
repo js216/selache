@@ -7,6 +7,8 @@
 /* @exp_ticks 0x8c */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /*  We used to simplify these incorrectly.  */
 __attribute__((noipa))
 long long
@@ -68,11 +70,11 @@ int test_main (void)
   for(int t = -1; t <= 1; t++)
     {
       if (foo(t) != foo_v(t))
-        __builtin_abort ();
+        abort ();
       if (bar(t) != bar_v(t))
-        __builtin_abort ();
+        abort ();
       if (baz(t) != baz_v(t))
-        __builtin_abort ();
+        abort ();
     }
   return 0;
 }

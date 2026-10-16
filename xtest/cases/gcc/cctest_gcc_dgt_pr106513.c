@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 typedef __INT64_TYPE__ int64_t;
@@ -27,7 +29,7 @@ int test_main (void)
   volatile int64_t n = 0x8000000000000000ll;
 
   if (swap64(n) != 0xffffffffffffff80ll)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

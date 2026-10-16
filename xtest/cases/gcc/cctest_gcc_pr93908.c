@@ -7,6 +7,8 @@
 /* @exp_ticks 0x29 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/93908 */
 
 struct T
@@ -55,9 +57,9 @@ int test_main (void)
   struct T *r[2];
   foo ("foo", r);
   if (r[0]->e || r[0]->f || r[0]->g || r[0]->h || r[0]->i || r[0]->j || r[0]->k != -1)
-    __builtin_abort ();
+    abort ();
   if (r[1]->e || r[1]->f || r[1]->g || r[1]->h || r[1]->i || r[1]->j || r[1]->k != -1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

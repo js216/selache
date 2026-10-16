@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 /* Copyright (C) 2002  Free Software Foundation.
@@ -39,7 +41,7 @@ void
 expectd (double value, double expected)
 {
   if (value != expected
-      || __builtin_memcmp ((void *)&value, (void *) &expected,
+      || memcmp ((void *)&value, (void *) &expected,
 			   sizeof (double)) != 0)
     abort ();
 }
@@ -48,7 +50,7 @@ void
 expectf (float value, float expected)
 {
   if (value != expected
-      || __builtin_memcmp ((void *)&value, (void *) &expected,
+      || memcmp ((void *)&value, (void *) &expected,
 			   sizeof (float)) != 0)
     abort ();
 }

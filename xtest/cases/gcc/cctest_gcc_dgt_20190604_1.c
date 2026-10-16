@@ -7,6 +7,8 @@
 /* @exp_ticks 0x57 */
 /* @sim_err 48 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct S { int *mem; };
@@ -14,8 +16,8 @@ struct S { int *mem; };
 struct S * __attribute__((noinline,noipa))
 foo ()
 {
-  struct S *s = __builtin_malloc (sizeof (struct S));
-  s->mem = __builtin_malloc (sizeof (int));
+  struct S *s = malloc (sizeof (struct S));
+  s->mem = malloc (sizeof (int));
   s->mem[0] = 1;
   return s;
 }
@@ -24,7 +26,7 @@ int test_main (void)
 {
   struct S *s = foo();
   if (s->mem[0] != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

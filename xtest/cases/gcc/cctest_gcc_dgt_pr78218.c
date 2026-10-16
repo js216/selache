@@ -7,6 +7,8 @@
 /* @exp_ticks 0x17 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct v
@@ -23,7 +25,7 @@ check (struct v *p)
 {
   gp = p;
   if (a[0].v != 1)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

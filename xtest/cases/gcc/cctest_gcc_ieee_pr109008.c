@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/109008 */
 
 __attribute__((noipa)) double
@@ -19,7 +21,7 @@ foo (double eps)
 int test_main (void)
 {
   if (foo (__DBL_EPSILON__ / 8.0) == 0.0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x15 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 int __attribute__ ((noinline, noclone))
 foo (float a)
 {
@@ -17,7 +19,7 @@ foo (float a)
 int test_main (void)
 {
   if (foo (10.0f) != 49)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

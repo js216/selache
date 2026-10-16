@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <math.h>
+
 #include <stdlib.h>
 
 /* Tail call optimizations would convert func() into the moral equivalent of:
@@ -30,7 +32,7 @@ double func (double d, int n)
 
 int test_main (void)
 {
-  if (__builtin_copysign (1.0, func (0.0 / -5.0, 10)) != -1.0)
+  if (copysign (1.0, func (0.0 / -5.0, 10)) != -1.0)
     abort ();
   exit (0);
   return 0;

@@ -7,11 +7,13 @@
 /* @exp_ticks 0x1f */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 int a, b = 2, c = 2;
 int test_main (void) {
   b = ~(1 % (a ^ (b - (1 && c) || c & b)));
   if (b < -1)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR target/107131 */
 
 __attribute__((noipa)) unsigned long long
@@ -21,7 +23,7 @@ foo (unsigned char o)
 int test_main (void)
 {
   if (foo (0) != -1ULL)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

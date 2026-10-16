@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/47155 */
 
 unsigned int a;
@@ -17,7 +19,7 @@ int test_main (void)
 {
   a = b <= (unsigned char) (-6 * c);
   if (!a)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

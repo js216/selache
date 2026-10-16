@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 union U
 {
@@ -26,7 +28,7 @@ foo (long *f)
 int test_main (void)
 {
   if (foo (&v.f) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

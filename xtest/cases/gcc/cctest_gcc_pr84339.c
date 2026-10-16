@@ -7,6 +7,9 @@
 /* @exp_ticks 0x102 */
 /* @sim_err 27 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR tree-optimization/84339 */
 
 struct S { int a; char b[1]; };
@@ -14,25 +17,25 @@ struct S { int a; char b[1]; };
 __attribute__((noipa)) int
 foo (struct S *p)
 {
-  return __builtin_strlen (&p->b[0]);
+  return strlen (&p->b[0]);
 }
 
 __attribute__((noipa)) int
 bar (struct S *p)
 {
-  return __builtin_strlen (p->b);
+  return strlen (p->b);
 }
 
 int test_main (void)
 {
-  struct S *p = __builtin_malloc (sizeof (struct S) + 16);
+  struct S *p = malloc (sizeof (struct S) + 16);
   if (p)
     {
       p->a = 1;
-      __builtin_strcpy (p->b, "abcdefg");
+      strcpy (p->b, "abcdefg");
       if (foo (p) != 7 || bar (p) != 7)
-	__builtin_abort ();
-      __builtin_free (p);
+	abort ();
+      free (p);
     }
   return 0;
   return 0;

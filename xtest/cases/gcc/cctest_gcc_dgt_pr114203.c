@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int __attribute__((noipa))
@@ -25,7 +27,7 @@ foo (unsigned char b)
 int test_main (void)
 {
   if (foo(0) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

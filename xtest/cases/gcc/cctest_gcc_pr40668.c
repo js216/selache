@@ -7,6 +7,9 @@
 /* @exp_ticks 0x2a */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+#include <string.h>
+
 #if (__SIZEOF_INT__ == 2)
 #define TESTVALUE 0x1234
 #else
@@ -15,7 +18,7 @@
 static void
 foo (unsigned int x, void *p)
 {
-  __builtin_memcpy (p, &x, sizeof x);
+  memcpy (p, &x, sizeof x);
 }
 
 void
@@ -43,7 +46,7 @@ int test_main (void)
   unsigned int x;
   bar (1, &x);
   if (x != TESTVALUE)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

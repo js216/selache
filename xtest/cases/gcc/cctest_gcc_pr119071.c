@@ -7,6 +7,8 @@
 /* @exp_ticks 0x14 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/119071 */
 
 int a, b;
@@ -19,6 +21,6 @@ int test_main (void)
   int d = (1 + c - 2 + c == 1) - 1;
   b = ((d + 1) << d) + d;
   if (b != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

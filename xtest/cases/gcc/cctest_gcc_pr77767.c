@@ -5,13 +5,15 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR c/77767 */
 
 void
 foo (int a, int b[a++], int c, int d[c++])
 {
   if (a != 2 || c != 2)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

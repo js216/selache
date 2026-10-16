@@ -7,6 +7,8 @@
 /* @exp_ticks 0x10a */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/64682 */
 
 int a, b = 1;
@@ -15,7 +17,7 @@ __attribute__((noinline, noclone)) void
 foo (int x)
 {
   if (x != 5)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

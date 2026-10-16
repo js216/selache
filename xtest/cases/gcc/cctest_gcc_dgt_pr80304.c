@@ -7,6 +7,8 @@
 /* @exp_ticks 0x30 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int __attribute__((pure,noinline,noclone)) foo (int *p)
@@ -31,7 +33,7 @@ int test_main (void)
 	}
     }
   if (k != 12)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 void abort (void);
@@ -24,12 +26,12 @@ int test_main (void)
 {
   int a[5];
 
-  __builtin_memset (a, 1, sizeof (a));
+  memset (a, 1, sizeof (a));
 
   if (foo(a, 0) - a != 1 || a[0] != 55 || a[1] != a[4])
     abort();
 
-  __builtin_memset (a, 1, sizeof (a));
+  memset (a, 1, sizeof (a));
 
   if (foo(a, 2) - a != 2 || a[0] != 55 || a[1] != 2)
     abort();

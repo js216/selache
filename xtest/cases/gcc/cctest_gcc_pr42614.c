@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 extern void *malloc(__SIZE_TYPE__);
 extern void abort(void);
 extern void free(void *);
@@ -51,9 +53,9 @@ inlined_wrong (TEntry *entry_p, int flag)
 void
 expect_func (int a, unsigned char *b)
 {
-  if (__builtin_abs ((a == 0)))
+  if (abs ((a == 0)))
     abort ();
-  if (__builtin_abs ((b == 0)))
+  if (abs ((b == 0)))
     abort ();
 }
 

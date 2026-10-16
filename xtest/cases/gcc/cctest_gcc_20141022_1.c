@@ -5,7 +5,10 @@
 
 /* @expect 0x0 */
 
-#define ABORT() do { __builtin_printf("assert.\n");  __builtin_abort (); }while(0)
+#include <stdlib.h>
+#include <stdio.h>
+
+#define ABORT() do { printf("assert.\n");  abort (); }while(0)
 int f(int a) __attribute__((noinline));
 int f(int a)
 {

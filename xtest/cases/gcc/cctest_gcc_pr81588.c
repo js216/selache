@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/81588 */
 
 __attribute__((noinline, noclone)) int
@@ -31,22 +33,22 @@ int test_main (void)
   volatile unsigned x = 10;
   volatile long long y = -10000;
   if (foo (x, y) != 0)
-    __builtin_abort ();
+    abort ();
   y = -1;
   if (foo (x, y) != 0)
-    __builtin_abort ();
+    abort ();
   y = 0;
   if (foo (x, y) != 1)
-    __builtin_abort ();
+    abort ();
   y = 39;
   if (foo (x, y) != 1)
-    __builtin_abort ();
+    abort ();
   y = 40;
   if (foo (x, y) != 0)
-    __builtin_abort ();
+    abort ();
   y = 10000;
   if (foo (x, y) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

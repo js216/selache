@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/78378 */
 
 unsigned long long __attribute__ ((noinline, noclone))
@@ -21,7 +23,7 @@ int test_main (void)
 {
   unsigned long long x = foo (1);
   if (x != 0x2c24)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

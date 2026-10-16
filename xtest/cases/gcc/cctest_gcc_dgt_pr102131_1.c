@@ -7,6 +7,8 @@
 /* @exp_ticks 0x20 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a;
@@ -17,7 +19,7 @@ int test_main (void)
   for (; b < 3; b++)
     {
       while (c < b)
-	__builtin_abort ();
+	abort ();
       for (a = 0; a < 3; a++)
 	c++;
     }

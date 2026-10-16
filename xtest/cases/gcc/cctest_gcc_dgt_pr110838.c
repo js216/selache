@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 typedef __UINT32_TYPE__ uint32_t;
@@ -46,8 +49,8 @@ int test_main (void)
   calSign_bug(dst, s1, s2, endX);
   calSign_ok(dst_ok, s1, s2, endX);
 
-  if (__builtin_memcmp(dst, dst_ok, endX) != 0)
-    __builtin_abort ();
+  if (memcmp(dst, dst_ok, endX) != 0)
+    abort ();
   return 0;
   return 0;
 }

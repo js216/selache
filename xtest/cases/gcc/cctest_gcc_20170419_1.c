@@ -7,6 +7,8 @@
 /* @exp_ticks 0x2b */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/80426 */
 /* Testcase by <ishiura-compiler@ml.kwansei.ac.jp> */
 
@@ -26,7 +28,7 @@ int test_main (void)
   }
 
   if (x != 0)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

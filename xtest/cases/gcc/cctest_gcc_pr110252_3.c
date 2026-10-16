@@ -5,12 +5,14 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 unsigned int a = 1387579096U;
 void sinkandcheck(unsigned b) __attribute__((noipa));
 void sinkandcheck(unsigned b)
 {
         if (a != b)
-        __builtin_abort();
+        abort();
 }
 int test_main (void) {
     a = 1 < (~a) ? 1 : (~a);

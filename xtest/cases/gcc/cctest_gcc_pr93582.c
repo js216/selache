@@ -7,6 +7,8 @@
 /* @exp_ticks 0x10 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/93582 */
 
 short a;
@@ -25,7 +27,7 @@ int test_main (void)
   a = 14;
   foo ();
   if (b != 27 || a != 6)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

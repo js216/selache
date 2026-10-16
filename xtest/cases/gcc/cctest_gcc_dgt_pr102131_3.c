@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1f */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a;
@@ -15,7 +17,7 @@ int test_main (void)
   unsigned b = 0;
   for (a = 2; a < 8; a += 2)
     if (++b > a)
-      __builtin_abort();
+      abort();
   return 0;
   return 0;
 }

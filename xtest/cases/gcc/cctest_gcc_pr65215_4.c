@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/65215 */
 
 struct S { unsigned long long l1 : 48; };
@@ -28,7 +30,7 @@ int test_main (void)
   struct S s;
   s.l1 = foo (0xdeadbeefU) | (0xfeedULL << 32);
   if (bar (&s) != 0xdeadbeefU)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

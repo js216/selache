@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR rtl-optimization/63843 */
 
 static inline __attribute__ ((always_inline))
@@ -18,10 +21,10 @@ bar (unsigned char *x)
 {
   unsigned int a;
   unsigned short b;
-  __builtin_memcpy (&a, &x[0], sizeof (a));
+  memcpy (&a, &x[0], sizeof (a));
   a ^= 0x80808080U;
-  __builtin_memcpy (&x[0], &a, sizeof (a));
-  __builtin_memcpy (&b, &x[2], sizeof (b));
+  memcpy (&x[0], &a, sizeof (a));
+  memcpy (&b, &x[2], sizeof (b));
   return foo (b);
 }
 
@@ -32,7 +35,7 @@ int test_main (void)
       && sizeof (short) == 2
       && sizeof (int) == 4
       && bar (x) != 0x8181U)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct S1
@@ -22,7 +24,7 @@ int test_main (void)
   b.f1 = 1; 
 
   if (b.f1 > -1 || c)
-    __builtin_abort (); 
+    abort (); 
 
   return 0; 
   return 0;

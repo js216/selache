@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 #define bool _Bool
 
 bool f(int a, bool c) __attribute__((noinline));
@@ -19,9 +22,9 @@ void checkf(int a, bool b)
 {
   bool c = f(a, b);
   char d;
-  __builtin_memcpy (&d, &c, 1);
+  memcpy (&d, &c, 1);
   if ( d != (a==0)^b)
-    __builtin_abort();
+    abort();
 }
 
 int test_main (void)

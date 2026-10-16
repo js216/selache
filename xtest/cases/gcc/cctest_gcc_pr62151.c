@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1f */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/62151 */
 
 int a, c, d, e, f, g, h, i;
@@ -44,7 +46,7 @@ int test_main (void)
 {
   fn1 ();
   if (g != -1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

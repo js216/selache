@@ -34,7 +34,7 @@ int test_main (void)
   new_value = (value+1)&(uint64_t)(unsigned)(-1);
   f(&value, new_value);
   if (value != old_value+1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

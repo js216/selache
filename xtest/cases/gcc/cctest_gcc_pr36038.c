@@ -7,6 +7,9 @@
 /* @exp_ticks 0x265 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR tree-optimization/36038 */
 
 long long list[10];
@@ -45,8 +48,8 @@ int test_main (void)
 
   stack_base = list + 2;
   doit ();
-  if (__builtin_memcmp (expect, list, sizeof (list)))
-    __builtin_abort ();
+  if (memcmp (expect, list, sizeof (list)))
+    abort ();
   return 0;
   return 0;
 }

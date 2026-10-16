@@ -7,6 +7,9 @@
 /* @exp_ticks 0x10f */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR rtl-optimization/57130 */
 
 struct S { int a, b, c, d; } s[2] = { { 6, 8, -8, -5 }, { 0, 2, -1, 2 } };
@@ -15,8 +18,8 @@ __attribute__((noinline, noclone)) void
 foo (struct S r)
 {
   static int cnt;
-  if (__builtin_memcmp (&r, &s[cnt++], sizeof r) != 0)
-    __builtin_abort ();
+  if (memcmp (&r, &s[cnt++], sizeof r) != 0)
+    abort ();
 }
 
 int test_main (void)

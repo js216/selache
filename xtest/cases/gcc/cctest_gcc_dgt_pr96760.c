@@ -7,6 +7,8 @@
 /* @exp_ticks 0x15 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 char a = 0, f = 0, c = 5;
@@ -20,7 +22,7 @@ int test_main (void) {
     for (a = 0; a < 2; a++) { // no UB I believe
       if (c) {
         if (d != 0)
-          __builtin_abort ();
+          abort ();
         return 0;
       }
     }

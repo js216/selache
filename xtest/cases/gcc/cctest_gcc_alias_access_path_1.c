@@ -7,6 +7,8 @@
 /* @exp_ticks 0x14 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* Test that variable
      int val;
    may hold value of tyope "struct c" which has same size.
@@ -23,6 +25,6 @@ int test_main (void)
   val = 2;
   a2=cptr->b.a;
   if (a2.val == a.val)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

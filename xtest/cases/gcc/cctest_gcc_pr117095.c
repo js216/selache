@@ -7,6 +7,8 @@
 /* @exp_ticks 0x277 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/117095 */
 
 short a, b;
@@ -51,6 +53,6 @@ int test_main (void)
   b = baz (q == &l);
   *h = b;
   if (c != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

@@ -5,15 +5,18 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <stdio.h>
+
 /* PR tree-optimization/78586 */
 
 void
 foo (unsigned long x)
 {
   char a[30];
-  unsigned long b = __builtin_sprintf (a, "%lu", x);
+  unsigned long b = sprintf (a, "%lu", x);
   if (b != 4)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x11 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/117476.
    First case checking out of mode N non-zero bits. */
 /* { dg-do run } */
@@ -16,7 +18,7 @@ int c = 0x1FF;
 int test_main (void)
 {
   if (((c ^ 0xFF) & 0xFF) != 0)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

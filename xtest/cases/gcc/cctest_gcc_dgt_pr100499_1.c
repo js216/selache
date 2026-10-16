@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 typedef __UINT16_TYPE__ uint16_t;
@@ -29,7 +31,7 @@ lbl_2826:
   if (safe_mul_func_uint16_t_u_u(((*l_2821) = l_2815), (--(*l_2822))))
     goto lbl_2826;
   if (g_2823 != 32768)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

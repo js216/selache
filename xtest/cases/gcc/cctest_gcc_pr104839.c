@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/104839 */
 
 __attribute__((noipa)) short
@@ -40,7 +42,7 @@ bar (void)
 int test_main (void)
 {
   if (bar () != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 int a;
 int b;
 int c(int d, int e, int f) {
@@ -21,7 +23,7 @@ int test_main (void) {
   a = c(b + 30, 29, g + 29);
   volatile int t = a;
   if (t != 28)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

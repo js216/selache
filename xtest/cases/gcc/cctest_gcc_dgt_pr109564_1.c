@@ -7,6 +7,8 @@
 /* @exp_ticks 0x29 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct libkeccak_spec {
@@ -76,9 +78,9 @@ int test_main (void)
   gspec.state_size = -65536;
   gspec.word_size = -65536;
   if (libkeccak_degeneralise_spec(&gspec, &spec))
-    __builtin_abort ();
+    abort ();
   if (spec.bitrate != 1024)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

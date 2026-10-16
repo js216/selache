@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct S
@@ -20,16 +22,16 @@ int test_main (void)
   unsigned char c;
   c = ((unsigned char *)&s)[0];
   if (c != 0xfe)
-    __builtin_abort ();
+    abort ();
   c = ((unsigned char *)&s)[1];
   if (c != 0xfe)
-    __builtin_abort ();
+    abort ();
   c = ((unsigned char *)&s)[2];
   if (c != 0xfe)
-    __builtin_abort ();
+    abort ();
   c = ((unsigned char *)&s)[3];
   if (c != 0xfe)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
@@ -30,7 +32,7 @@ int test_main (void)
 {
 	unsigned x = foo(1, 1, 1, 1, 1, 1, 1, 1, 1);
 	if (x != 0x7737)
-		__builtin_abort();
+		abort();
 	return 0;
   return 0;
 }

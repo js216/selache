@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/63464 */
 /* { dg-do run { target int32plus } } */
 
@@ -18,22 +20,22 @@ bar (int x, int y)
     {
     case 1:
       if ((unsigned) x < 24U && ((1U << x) & 0x860c0cU) != 0)
-        __builtin_abort ();
+        abort ();
       break;
     case 2:
       if ((unsigned) x >= 24U || ((1U << x) & 0x860c0cU) == 0)
-        __builtin_abort ();
+        abort ();
       break;
     case 3:
       if ((unsigned) x - 43U < 40U && ((1ULL << (x - 43U)) & 0x8f0000004fULL) != 0)
-        __builtin_abort ();
+        abort ();
       break;
     case 4:
       if ((unsigned) x - 43U >= 40U || ((1ULL << (x - 43U)) & 0x8f0000004fULL) == 0)
-        __builtin_abort ();
+        abort ();
       break;
     default:
-      __builtin_abort ();
+      abort ();
     }
 }
 
@@ -75,25 +77,25 @@ int test_main (void)
     f1 (i);
   f1 (__INT_MAX__);
   if (cnt != 97 - 7)
-    __builtin_abort ();
+    abort ();
   f2 (-__INT_MAX__ - 1);
   for (i = -3; i < 92; i++)
     f2 (i);
   f2 (__INT_MAX__);
   if (cnt != 97)
-    __builtin_abort ();
+    abort ();
   f3 (-__INT_MAX__ - 1);
   for (i = -3; i < 92; i++)
     f3 (i);
   f3 (__INT_MAX__);
   if (cnt != 97 * 2 - 10)
-    __builtin_abort ();
+    abort ();
   f4 (-__INT_MAX__ - 1);
   for (i = -3; i < 92; i++)
     f4 (i);
   f4 (__INT_MAX__);
   if (cnt != 97 * 2)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

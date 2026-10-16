@@ -7,6 +7,8 @@
 /* @exp_ticks 0x35 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/81556 */
 
 unsigned long long int b = 0xb82ff73c5c020599ULL;
@@ -26,7 +28,7 @@ int test_main (void)
 {
   foo ();
   if (g != 1 || h != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

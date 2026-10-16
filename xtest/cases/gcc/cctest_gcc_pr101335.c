@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 unsigned a = 0xFFFFFFFF;
 int b;
 int test_main (void)
@@ -17,7 +19,7 @@ int test_main (void)
     c = 20;
   b = -(c | 0);
   if (b > -8)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct S { int i; void *p; int j; };
@@ -26,7 +28,7 @@ int test_main (void)
 {
   struct S s;
   if (foo (&s, 0) != 2)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

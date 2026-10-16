@@ -7,6 +7,8 @@
 /* @exp_ticks 0x168 */
 /* @sim_err 12 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 void abort(void);
@@ -69,11 +71,11 @@ int test_main (void)
   struct write_data writes;
   struct table_elt elt;
 
-  __builtin_memset(&elt, 0, sizeof(elt));
+  memset(&elt, 0, sizeof(elt));
   elt.in_memory = 1;
   table[0] = &elt;
 
-  __builtin_memset(&writes, 0, sizeof(writes));
+  memset(&writes, 0, sizeof(writes));
   writes.var = 1;
   writes.nonscalar = 1;
 

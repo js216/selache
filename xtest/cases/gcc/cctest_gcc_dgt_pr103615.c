@@ -7,6 +7,8 @@
 /* @exp_ticks 0x6a */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int z = 5;
@@ -17,7 +19,7 @@ int test_main (void)
     for (int y = z; y >= x; y--)
       a[y - x] += a[y];
   if (a[0] != 7)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

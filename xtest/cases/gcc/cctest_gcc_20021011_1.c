@@ -7,6 +7,9 @@
 /* @exp_ticks 0x7ec */
 /* @sim_err 43 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR opt/8165.  */
 
 extern void abort (void);
@@ -17,14 +20,14 @@ int test_main (void)
 {
   int i;
 
-  __builtin_strcpy (buf, "mystring");
-  if (__builtin_strcmp (buf, "mystring") != 0)
+  strcpy (buf, "mystring");
+  if (strcmp (buf, "mystring") != 0)
     abort ();
 
   for (i = 0; i < 16; ++i)
     {
-      __builtin_strcpy (buf + i, "mystring");
-      if (__builtin_strcmp (buf + i, "mystring") != 0)
+      strcpy (buf + i, "mystring");
+      if (strcmp (buf + i, "mystring") != 0)
 	abort ();
     }
 

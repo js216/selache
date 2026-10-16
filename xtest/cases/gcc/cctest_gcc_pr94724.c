@@ -7,6 +7,8 @@
 /* @exp_ticks 0x10 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* PR middle-end/94724 */
 
 short a, b;
@@ -15,7 +17,7 @@ int test_main (void)
 {
   (0, (0, (a = 0 >= 0, b))) != 53601;
   if (a != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

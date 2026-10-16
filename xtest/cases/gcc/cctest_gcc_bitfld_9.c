@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 struct mouse_button_str {
         unsigned char left      : 1;
         unsigned char right     : 1;
@@ -28,44 +30,44 @@ int test_main (void)
   newbutton1.middle = 1;
   newbutton1.right = 1;
   if (!fct (newbutton1))
-    __builtin_abort ();
+    abort ();
 
   newbutton1.left = 0;
   newbutton1.middle = 1;
   newbutton1.right = 1;
   if (fct (newbutton1))
-    __builtin_abort ();
+    abort ();
   newbutton1.left = 1;
   newbutton1.middle = 0;
   newbutton1.right = 1;
   if (fct (newbutton1))
-    __builtin_abort ();
+    abort ();
   newbutton1.left = 1;
   newbutton1.middle = 1;
   newbutton1.right = 0;
   if (fct (newbutton1))
-    __builtin_abort ();
+    abort ();
 
 
   newbutton1.left = 1;
   newbutton1.middle = 0;
   newbutton1.right = 0;
   if (fct (newbutton1))
-    __builtin_abort ();
+    abort ();
   newbutton1.left = 0;
   newbutton1.middle = 1;
   newbutton1.right = 0;
   if (fct (newbutton1))
-    __builtin_abort ();
+    abort ();
   newbutton1.left = 0;
   newbutton1.middle = 0;
   newbutton1.right = 1;
   if (fct (newbutton1))
-    __builtin_abort ();
+    abort ();
   newbutton1.left = 0;
   newbutton1.middle = 0;
   newbutton1.right = 0;
   if (fct (newbutton1))
-    __builtin_abort ();
+    abort ();
   return 0;
 }

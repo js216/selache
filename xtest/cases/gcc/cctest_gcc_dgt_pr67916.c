@@ -7,6 +7,8 @@
 /* @exp_ticks 0xc7 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/67916 */
 /* { dg-do run } */
 
@@ -48,7 +50,7 @@ int test_main (void)
     }
 
   if (b != 0)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

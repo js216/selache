@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 typedef __SIZE_TYPE__ size_t;
 static int mymemcmp1 (unsigned long int, unsigned long int)
   __attribute__ ((__nothrow__));
@@ -211,12 +214,12 @@ int test_main (void)
     return 0;
 
   p = buf + 16 - (((long int) buf) & 15);
-  __builtin_memcpy (p + 9,
+  memcpy (p + 9,
 "\x1\x37\x82\xa7\x55\x49\x9d\xbf\xf8\x44\xb6\x55\x17\x8e\xf9", 15);
-  __builtin_memcpy (p + 128 + 24,
+  memcpy (p + 128 + 24,
 "\x1\x37\x82\xa7\x55\x49\xd0\xf3\xb7\x2a\x6d\x23\x71\x49\x6a", 15);
   if (mymemcmp (p + 9, p + 128 + 24, 33) != -51)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x216 */
 /* @sim_err 42 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/59358 */
 
 __attribute__((noinline, noclone)) int
@@ -35,7 +37,7 @@ int test_main (void)
       else
 	k = 16;
       if (j != k)
-	__builtin_abort ();
+	abort ();
       j = foo (&i, 7);
       if (i >= 7)
 	k = i;
@@ -46,7 +48,7 @@ int test_main (void)
       else
 	k = 8;
       if (j != k)
-	__builtin_abort ();
+	abort ();
     }
   return 0;
   return 0;

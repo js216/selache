@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1d */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/86231 */
 
 #define ONE ((void *) 1)
@@ -33,7 +35,7 @@ int test_main (void)
       || foo (TWO, 1) != 1
       || foo (&v[7], 0) != 1
       || foo (&v[7], 1) != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

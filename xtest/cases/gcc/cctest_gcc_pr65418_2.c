@@ -7,6 +7,8 @@
 /* @exp_ticks 0x20d */
 /* @sim_err 43 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/65418 */
 
 __attribute__((noinline, noclone)) int
@@ -22,7 +24,7 @@ int test_main (void)
   volatile int i;
   for (i = -230; i < -200; i++)
     if (foo (i) != (i == -216 || i == -211 || i == -218 || i == -205 || i == -223))
-      __builtin_abort ();
+      abort ();
   return 0;
   return 0;
 }

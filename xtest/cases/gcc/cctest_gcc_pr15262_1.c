@@ -41,7 +41,7 @@ int test_main (void)
     g = 1;
 
   /* Store into *locp and cache its current value.  */
-  locp = __builtin_malloc (sizeof (*locp));
+  locp = malloc (sizeof (*locp));
   locp->i = 10;
   T355 = locp->i;
 

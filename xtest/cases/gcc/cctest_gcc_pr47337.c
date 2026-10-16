@@ -7,6 +7,9 @@
 /* @exp_ticks 0x8f */
 /* @sim_err 17 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR rtl-optimization/47337 */
 
 static unsigned int a[256], b = 0;
@@ -71,7 +74,7 @@ int test_main (void)
   int l[8];
   int i, j;
 
-  if (__builtin_strcmp (w, "1") == 0)
+  if (strcmp (w, "1") == 0)
     h = 1;
 
   for (i = 0; i < 256; i++)
@@ -89,7 +92,7 @@ int test_main (void)
   fnx (e, h);
 
   if (d != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x17 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct A
@@ -33,10 +35,10 @@ test ()
     }
 
   if (b.a[1].i == i)
-    __builtin_abort ();
+    abort ();
 
   if (b.a[0].i == 0)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

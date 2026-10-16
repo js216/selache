@@ -7,6 +7,8 @@
 /* @exp_ticks 0x46 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 void foo(int x, int y, int z, int d, int *buf)
 {
   for(int i = z; i < y-z; ++i)
@@ -43,6 +45,6 @@ int test_main (void)
      so we should have { 1, 1, 1 }.  */
   for (int i = 0; i < 3; i++)
     if (a[i] != 1)
-      __builtin_abort ();
+      abort ();
   return 0;
 }

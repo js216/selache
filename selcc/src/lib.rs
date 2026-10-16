@@ -201,19 +201,16 @@ pub fn read_source(path: &str) -> std::io::Result<String> {
     std::fs::read(path).map(|b| source_text(&b))
 }
 
-/// GCC's types for the builtins whose arguments or result are not plain
-/// `int`, declared ahead of every unit as GCC knows them undeclared.
-/// libsel defines each as `___name` (seld's alias) or under its library
-/// name; lowering calls the float variant of a classification or
-/// comparison builtin for float arguments and the plain one for `long
-/// double`'s and `long`'s.
+/// The types of the `<math.h>` macros' builtins, declared ahead of every
+/// unit.  libsel defines each as `___name` (seld's alias); lowering calls
+/// the float variant for float arguments.  The float ALU's three are
+/// compiled in line.
 const BUILTIN_PROTOTYPES: &str = "\
-int __builtin_isnan(double); int __builtin_isnanf(float); int __builtin_isnanl(long double);
-int __builtin_isinf(double); int __builtin_isinff(float); int __builtin_isinfl(long double);
-int __builtin_isfinite(double); int __builtin_isfinitef(float); int __builtin_isfinitel(long double);
-int __builtin_isnormal(double); int __builtin_isnormalf(float); int __builtin_isnormall(long double);
-int __builtin_signbit(double); int __builtin_signbitf(float); int __builtin_signbitl(long double);
-int __builtin_isinf_sign(double); int __builtin_isinf_signf(float); int __builtin_isinf_signl(long double);
+int __builtin_isnan(double); int __builtin_isnanf(float);
+int __builtin_isinf(double); int __builtin_isinff(float);
+int __builtin_isfinite(double); int __builtin_isfinitef(float);
+int __builtin_isnormal(double); int __builtin_isnormalf(float);
+int __builtin_signbit(double); int __builtin_signbitf(float);
 int __builtin_fpclassify(int, int, int, int, int, double);
 int __builtin_fpclassifyf(int, int, int, int, int, float);
 int __builtin_isgreater(double, double); int __builtin_isgreaterf(float, float);
@@ -222,39 +219,7 @@ int __builtin_isless(double, double); int __builtin_islessf(float, float);
 int __builtin_islessequal(double, double); int __builtin_islessequalf(float, float);
 int __builtin_islessgreater(double, double); int __builtin_islessgreaterf(float, float);
 int __builtin_isunordered(double, double); int __builtin_isunorderedf(float, float);
-double __builtin_fabs(double); float __builtin_fabsf(float); long double __builtin_fabsl(long double);
-double __builtin_copysign(double, double); float __builtin_copysignf(float, float);
-long double __builtin_copysignl(long double, long double);
-float __builtin_sqrtf(float); float __builtin_sinf(float); float __builtin_cosf(float);
-float __builtin_tanf(float); float __builtin_asinf(float); float __builtin_acosf(float);
-float __builtin_atanf(float); float __builtin_atan2f(float, float); float __builtin_expf(float);
-float __builtin_logf(float); float __builtin_log2f(float); float __builtin_log10f(float);
-float __builtin_powf(float, float); float __builtin_floorf(float); float __builtin_ceilf(float);
-float __builtin_truncf(float); float __builtin_roundf(float); float __builtin_fmodf(float, float);
-float __builtin_frexpf(float, int *); float __builtin_ldexpf(float, int);
-float __builtin_modff(float, float *); float __builtin_fminf(float, float); float __builtin_fmaxf(float, float);
-int __builtin_ffs(int); int __builtin_ffsl(long); int __builtin_ffsll(long long);
-int __builtin_clz(unsigned int); int __builtin_clzl(unsigned long); int __builtin_clzll(unsigned long long);
-int __builtin_ctz(unsigned int); int __builtin_ctzl(unsigned long); int __builtin_ctzll(unsigned long long);
-int __builtin_popcount(unsigned int); int __builtin_popcountl(unsigned long);
-int __builtin_popcountll(unsigned long long);
-int __builtin_parity(unsigned int); int __builtin_parityl(unsigned long); int __builtin_parityll(unsigned long long);
-unsigned short __builtin_bswap16(unsigned short); unsigned int __builtin_bswap32(unsigned int);
-unsigned long long __builtin_bswap64(unsigned long long);
-long long __builtin_llabs(long long);
-void *__builtin_memcpy(void *, const void *, unsigned int);
-void *__builtin_memmove(void *, const void *, unsigned int);
-void *__builtin_memset(void *, int, unsigned int);
-void *__builtin_memchr(const void *, int, unsigned int);
-char *__builtin_strcpy(char *, const char *); char *__builtin_strncpy(char *, const char *, unsigned int);
-char *__builtin_strcat(char *, const char *); char *__builtin_strncat(char *, const char *, unsigned int);
-char *__builtin_strchr(const char *, int); char *__builtin_strrchr(const char *, int);
-char *__builtin_strstr(const char *, const char *); char *__builtin_strpbrk(const char *, const char *);
-unsigned int __builtin_strlen(const char *);
-void *__builtin_malloc(unsigned int); void *__builtin_calloc(unsigned int, unsigned int);
-void *__builtin_alloca(unsigned int);
-int ___arith_overflow(int, unsigned long long, int, unsigned long long, int, void *, int, int);
-void *__builtin_realloc(void *, unsigned int);
+float __builtin_copysignf(float, float); float __builtin_fminf(float, float); float __builtin_fmaxf(float, float);
 ";
 
 fn compile_to_asm_in(
@@ -24037,7 +24002,7 @@ mod tests {
             "static int g(void) { return 1; } int f(int (*p)(void)) { return p == g; }",
             "void e(int); void (*t)(int); void f(void) { t = e; }",
             "extern int n; extern char a[4]; char *f(void) { return a + n; }",
-            "void f(int x) { x ? (void)0 : (x, __builtin_abort()); }",
+            "void abort(void); void f(int x) { x ? (void)0 : (x, abort()); }",
             "struct S { int a, b; } x; void f(void) { x = (struct S){.b = 1, .a = x.b ? 2 : 3}; }",
             "int f(void) { int i = 0; const int *cp = &i; void *v = &i; int *p = v; return *cp + *p; }",
             "int f(int c) { int i = 0; const int j = 1; return *(c ? &i : &j) + *(c ? (void *)0 : &i); }",
@@ -24046,7 +24011,7 @@ mod tests {
             "int f(int n) { int a[n]; int (*p)[n] = &a; return p != 0; }",
             "void f(int a[restrict]) { int *restrict *c = &a; int *q = a; (void)c; (void)q; }",
             "void f(int *restrict p) { int *q = p; int *restrict r = q; (void)r; }",
-            "struct b { int x; }; int f(void) { struct b *b = __builtin_malloc(sizeof *b + sizeof(b)); return b != 0; }",
+            "void *malloc(unsigned); struct b { int x; }; int f(void) { struct b *b = malloc(sizeof *b + sizeof(b)); return b != 0; }",
             "static unsigned sw(const unsigned v) { return (v >> 8) | (v << 8); } unsigned f(int c, unsigned w) { return c ? sw(w + 1) : w; }",
         ] {
             assert!(compile(good).is_ok(), "refused: {good}: {:?}", compile(good).err());
@@ -24081,12 +24046,28 @@ mod tests {
         assert!(asm.contains("v. = 0x0000A9C3"), "{asm}");
     }
 
-    /// `__builtin_nan` puts the number its string spells in a quiet NaN's
-    /// significand; `__builtin_choose_expr` is one operand or the other.
+    /// `NAN` is the quiet NaN, in a float and converted to a double.
     #[test]
-    fn nan_payloads_and_choose_expr() {
-        let asm = asm_of("float f = __builtin_nanf(\"0x123\");\ndouble d = __builtin_nan(\"5\");\nint c = __builtin_choose_expr(1, 7, 1.5) + __builtin_choose_expr(0, 2.5, 3);\n");
-        assert!(asm.contains("f. = 0x7FC00123") && asm.contains("0x00000005") && asm.contains("0x7FF80000") && asm.contains("c. = 0x0000000A"), "{asm}");
+    fn nan_is_the_quiet_nan() {
+        let asm = asm_of("float g = __builtin_nanf(\"\");\ndouble d = __builtin_nanf(\"\");\n");
+        assert!(asm.contains("g. = 0x7FC00000") && asm.contains("0x7FF80000"), "{asm}");
+    }
+
+    /// GCC's builtins are refused but for those libsel's headers expand
+    /// to and the SHARC's own.
+    #[test]
+    fn gcc_builtins_are_refused() {
+        for src in [
+            "void f(void) { __builtin_abort(); }",
+            "int f(int x) { return __builtin_expect(x, 1); }",
+            "int f(unsigned x) { return __builtin_clz(x); }",
+            "void *f(unsigned n) { return __builtin_alloca(n); }",
+            "double d = __builtin_inf();",
+            "int f(int a, int b, int *r) { return __builtin_add_overflow(a, b, r); }",
+            "int f(void) { return __builtin_printf(\"x\"); }",
+        ] {
+            assert!(crate::compile_to_asm(src, "c.c", &Default::default()).is_err(), "{src}");
+        }
     }
 
     /// A constant division by zero is IEEE's infinity or default NaN
@@ -24102,13 +24083,10 @@ mod tests {
     /// nothing.
     #[test]
     fn gnu_builtins_pick_their_variant() {
-        let asm = asm_of("int f(float x, long double y) { return __builtin_isnan(x) + __builtin_isinfl(y) + __builtin_ffsl(3); }\n");
-        assert!(asm.contains("__builtin_isinf.") && asm.contains("__builtin_ffs."), "{asm}");
-        assert!(!asm.contains("__builtin_isinfl.") && !asm.contains("__builtin_ffsl."), "{asm}");
+        let asm = asm_of("int f(float x, long double y) { return __builtin_isnan(x) + __builtin_isinf(y); }\n");
+        assert!(asm.contains("__builtin_isinf."), "{asm}");
         // A float's is tested in line, as the math.h macro did.
         assert!(!asm.contains("__builtin_isnan") && asm.contains("0x7F800000"), "{asm}");
-        let asm = asm_of("double f(void) { __builtin_prefetch(0); return __builtin_inf() + __builtin_expect(2, 1) + __builtin_constant_p(4); }\n");
-        assert!(!asm.contains("__builtin_"), "{asm}");
         // A double argument to a float builtin computed inline converts.
         let asm = asm_of("float copysignf(float, float); float fminf(float, float);\nfloat f(float x) { return copysignf(1.0, x) + fminf(x, 2.0); }\n");
         assert!(!asm.contains("COPYSIGN") && !asm.contains("MIN(") && !asm.contains("CALL"), "{asm}");

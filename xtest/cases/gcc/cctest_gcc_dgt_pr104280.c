@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/104280 */
 /* { dg-do run } */
 
@@ -19,7 +21,7 @@ foo (unsigned b, int c)
 int test_main (void)
 {
   if (foo (1, 2) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

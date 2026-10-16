@@ -7,6 +7,8 @@
 /* @exp_ticks 0x161c */
 /* @sim_err 17 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct X { long x; long y; };
@@ -31,7 +33,7 @@ int test_main (void)
   foo ();
   for (int i = 0; i < 1024; ++i)
     if (b[i].x != i)
-      __builtin_abort();
+      abort();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x14 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 int val;
 
 int *ptr = &val;
@@ -24,7 +26,7 @@ int test_main (void)
   *ptr=1;
   typepun ();
   if (*ptr)
-    __builtin_abort ();
+    abort ();
   return 0;
 }
 

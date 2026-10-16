@@ -7,6 +7,8 @@
 /* @exp_ticks 0x18 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/64260 */
 
 int a = 1, b;
@@ -28,7 +30,7 @@ int test_main (void)
 {
   foo (0);
   if (a != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1621 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 void g(int*__restrict x, int*y)
@@ -28,7 +30,7 @@ int test_main (void)
   f(x+1, x);
   for (int i = 0; i < 1025; ++i)
     if (x[i] != 1)
-      __builtin_abort ();
+      abort ();
   return 0;
   return 0;
 }

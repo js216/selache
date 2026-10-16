@@ -7,6 +7,8 @@
 /* @exp_ticks 0x374 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 signed char a, b;
@@ -14,7 +16,7 @@ int test_main (void)
 {
   for (b = -7; b; b += 3)
     if (a)
-      __builtin_abort();
+      abort();
   return 0;
   return 0;
 }

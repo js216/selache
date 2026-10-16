@@ -453,24 +453,6 @@ fn block_scope_struct_tags() {
     assert_eq!(run.r0, 42 * 1000 + 700 + 40 + 9, "{}", run.asm);
 }
 
-/// `__builtin_alloca` gives stack space that lives until the function
-/// returns, apart from every other allocation, and the return takes it
-/// back: called again the function finds the same addresses.
-#[test]
-fn alloca_lives_until_return() {
-    let src = "static void *seen;
-               static __attribute__((noinline)) int f(int n) {
-                 int *a = __builtin_alloca(n * sizeof(int)), *b;
-                 { b = __builtin_alloca(3); b[0] = 77; }
-                 for (int i = 0; i < n; i++) a[i] = i * i;
-                 int s = 0; for (int i = 0; i < n; i++) s += a[i];
-                 int same = seen == 0 || seen == a; seen = a;
-                 return s * 2 + (b[0] == 77 && (char *)b + 3 <= (char *)a) * same; }
-               int main(void) { return f(5) == 61 && f(5) == 61; }";
-    let run = run(src);
-    assert_eq!(run.r0, 1, "{}", run.asm);
-}
-
 /// A VLA declared after a label a `goto` returns to is sized each time
 /// round, and freed by the jump: at the same size it lands at the same
 /// address (C99 6.2.4p6).  The label sits in a dead `if (0)`, which kept

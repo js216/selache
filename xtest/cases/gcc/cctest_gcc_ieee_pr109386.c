@@ -5,13 +5,16 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <math.h>
+
 /* PR tree-optimization/109386 */
 
 static inline float
 foo (float x, float y)
 {
-  float u = __builtin_fabsf (x);
-  float v = __builtin_fabsf (y);
+  float u = fabsf (x);
+  float v = fabsf (y);
   if (!(u >= v))
     {
       if (__builtin_isinf (v)) return v;
@@ -23,6 +26,6 @@ foo (float x, float y)
 int test_main (void)
 {
   if (!__builtin_isinf (foo (__builtin_inff (), __builtin_nanf (""))))
-    __builtin_abort ();
+    abort ();
   return 0;
 }

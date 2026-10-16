@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run { target int32plus } } */
 
 int a;
@@ -17,7 +19,7 @@ int test_main (void)
   for (; a <= 0; a = (unsigned short)(b(a + 2) + 8))
     ;
   if (a != 65525)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

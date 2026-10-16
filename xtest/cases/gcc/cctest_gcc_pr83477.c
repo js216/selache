@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 int yf = 0;
 
 void
@@ -22,7 +24,7 @@ int test_main (void)
 {
   pl (1, !yf);
   if (yf != 1)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

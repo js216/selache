@@ -7,6 +7,8 @@
 /* @exp_ticks 0x63 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 typedef struct {
@@ -33,7 +35,7 @@ __attribute__((const)) T f (void)
 int test_main (void)
 {
   if (f ().hours != 1 || f ().day != 2 || f ().month != 3 || f ().year != 4)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

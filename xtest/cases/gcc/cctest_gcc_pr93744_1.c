@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/93744 */
 
 typedef int I;
@@ -17,7 +19,7 @@ int test_main (void)
   I b = 0;
   (a > 0) * (b |= 2);
   if (b != 2)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

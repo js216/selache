@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/86492 */
 
 union U
@@ -35,7 +37,7 @@ int test_main (void)
     return 0;
   u.r = foo (0x72);
   if (u.f.a != 0 || u.f.b != 0xe || u.f.c != 0x72)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

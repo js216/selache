@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/63302 */
 
 #ifdef __SIZEOF_INT128__
@@ -50,7 +52,7 @@ int test_main (void)
       || foo (((__int128) -1 << 63) | 1) != 0
       || foo (((__int128) -1 << 63) | 0x800) != 1
       || foo (((__int128) -1 << 63) | 0x801) != 0)
-    __builtin_abort ();
+    abort ();
 #endif
 #ifdef USE_LLONG
   if (bar (0) != 1
@@ -62,7 +64,7 @@ int test_main (void)
       || bar ((-1LL << 31) | 1) != 0
       || bar ((-1LL << 31) | 0x800) != 1
       || bar ((-1LL << 31) | 0x801) != 0)
-    __builtin_abort ();
+    abort ();
 #endif
   return 0;
   return 0;

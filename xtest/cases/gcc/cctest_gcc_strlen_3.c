@@ -5,6 +5,10 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
 /* PR tree-optimization/86532 - Wrong code due to a wrong strlen folding
    starting with r262522
    Exercise strlen() with a multi-dimensional array of strings with
@@ -27,9 +31,9 @@ volatile int v6 = 6;
 volatile int v7 = 7;
 
 #define A(expr)								\
-  ((expr) ? (void)0 : (__builtin_printf ("assertion on line %i: %s\n",	\
+  ((expr) ? (void)0 : (printf ("assertion on line %i: %s\n",	\
 					 __LINE__, #expr),		\
-		       __builtin_abort ()))
+		       abort ()))
 
 void test_array_ref (void)
 {

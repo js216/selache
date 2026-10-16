@@ -7,6 +7,8 @@
 /* @exp_ticks 0x31 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/86844 */
 
 __attribute__((noipa)) void
@@ -27,7 +29,7 @@ int test_main (void)
   foo (a);
   if (((char *)a)[0] != 0 || ((char *)a)[1] != 2
       || ((char *)a)[2] != 3 || ((char *)a)[3] != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

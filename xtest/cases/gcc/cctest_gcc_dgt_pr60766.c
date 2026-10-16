@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int m = 9;
@@ -20,6 +22,6 @@ int test_main (void)
     if (n == x + (x + 1) + (x + 2))
       return 0;
 
-  __builtin_abort();
+  abort();
   return 0;
 }

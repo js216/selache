@@ -7,12 +7,14 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 #define comparison (f < 0)
 int test_main (void) {
   int f = 0;
   int d = comparison | !comparison;
   if (d != 1)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

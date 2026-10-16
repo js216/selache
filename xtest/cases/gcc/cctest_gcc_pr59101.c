@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR target/59101 */
 
 __attribute__((noinline, noclone)) int
@@ -18,7 +20,7 @@ foo (int a)
 int test_main (void)
 {
   if (foo (0) != 7)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

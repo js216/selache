@@ -7,6 +7,8 @@
 /* @exp_ticks 0x5a070 */
 /* @sim_err 220 */
 
+#include <stdlib.h>
+
 long long a;
 unsigned b;
 int c[70];
@@ -37,7 +39,7 @@ int test_main (void) {
   fn2();
   f(&a, e);
   if (a)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/106523 */
 
 __attribute__((noipa)) unsigned char
@@ -22,7 +24,7 @@ int test_main (void)
   volatile unsigned char x = 152;
   volatile unsigned int y = 19;
   if (f7 (x, y) != 4)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

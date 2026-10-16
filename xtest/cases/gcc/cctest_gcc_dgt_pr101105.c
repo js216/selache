@@ -7,6 +7,8 @@
 /* @exp_ticks 0xaf */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 short a;
@@ -23,7 +25,7 @@ int test_main (void) {
   }
   d = b[0][1];
   if (d != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

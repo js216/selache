@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 static struct state {
@@ -28,6 +30,6 @@ int test_main (void)
 {
   ismatch(2);
   if (states[0].k != 2)
-    __builtin_abort();
+    abort();
   return 0;
 }

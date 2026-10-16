@@ -7,6 +7,9 @@
 /* @exp_ticks 0x26b */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+#include <string.h>
+
 extern void abort (void);
 
 typedef struct PgHdr PgHdr;
@@ -58,7 +61,7 @@ PgHdr * __attribute__((noinline)) sort_pagelist(PgHdr *pIn)
 {
  PgHdr *a[25], *p;
  int i;
- __builtin_memset (a, 0, sizeof (a));
+ memset (a, 0, sizeof (a));
  while( pIn ){
    p = pIn;
    pIn = p->x.pDirty;

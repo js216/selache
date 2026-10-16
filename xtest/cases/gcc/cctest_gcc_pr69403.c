@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR target/69403.  */
 
 int a, b, c;
@@ -15,7 +17,7 @@ __attribute__ ((__noinline__)) int
 fn1 ()
 {
   if ((b | (a != (a & c))) == 1)
-    __builtin_abort ();
+    abort ();
   return 0;
 }
 

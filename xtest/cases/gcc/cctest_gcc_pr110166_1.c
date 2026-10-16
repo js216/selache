@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 struct s
 {
   int t : 1;
@@ -34,7 +36,7 @@ int test_main (void)
                 int r = f(t);
                 int exp = i < j ? i : j;
                 if (exp != r)
-                 __builtin_abort();
+                 abort();
           }
         }
   return 0;

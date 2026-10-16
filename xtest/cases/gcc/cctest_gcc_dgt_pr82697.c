@@ -7,6 +7,8 @@
 /* @exp_ticks 0x34 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 __attribute__((noinline,noclone))
@@ -22,12 +24,12 @@ void test(int *pi, long *pl, int f)
 
 int test_main (void)
 {
-  void *p = __builtin_malloc(sizeof (long));
+  void *p = malloc(sizeof (long));
 
   test(p, p, 0);
 
   if (*(int *)p != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

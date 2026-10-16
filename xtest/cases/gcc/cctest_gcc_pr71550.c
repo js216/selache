@@ -7,6 +7,9 @@
 /* @exp_ticks 0x53 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+#include <stdio.h>
+
 extern void exit (int);
 
 int a = 3, b, c, f, g, h;
@@ -19,7 +22,7 @@ int test_main (void)
     {
       int i;
       if (h && i)
-	__builtin_printf ("%d%d", c, f);
+	printf ("%d%d", c, f);
       i = 0;
       for (; i < 2; i++)
 	if (g)

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x28 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int c = 0;
@@ -25,7 +27,7 @@ int test_main (void)
 	}
     }
   if (f != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

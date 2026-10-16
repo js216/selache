@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/86990 */
 /* Testcase by Zhendong Su <su@cs.ucdavis.edu> */
 
@@ -163,7 +165,7 @@ int test_main (void)
 {
   aw(1);
   if (g.c!= 5)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

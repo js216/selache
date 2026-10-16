@@ -7,6 +7,8 @@
 /* @exp_ticks 0x54 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/109925 */
 
 int a, c, f;
@@ -33,7 +35,7 @@ int test_main (void)
       break;
     }
   if (a != 5)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

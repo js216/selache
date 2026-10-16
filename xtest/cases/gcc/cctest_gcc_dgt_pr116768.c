@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 #define numwords 2
@@ -27,14 +30,14 @@ Parent my_or(Parent x, const Parent *y) {
 
 int test_main (void) {
   Parent bs[4];
-  __builtin_memset(bs, 0, sizeof(bs));
+  memset(bs, 0, sizeof(bs));
 
   bs[0].child.words[0] = 1;
   for (int i = 1; i <= 3; i++) {
     bs[i] = my_or(bs[i], &bs[i - 1]);
   }
   if (bs[2].child.words[0] != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

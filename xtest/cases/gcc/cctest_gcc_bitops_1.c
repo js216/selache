@@ -7,6 +7,8 @@
 /* @exp_ticks 0x875 */
 /* @sim_err 216 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/110726 */
 
 #define DECLS(n,VOL)			\
@@ -35,9 +37,9 @@ int test_main (void){
 	{
 	  int a = values[A];
 	  int b = values[B];
-	  if (h0 (a, b) != h1 (a, b)) __builtin_abort();
-	  if (i0 (a, b) != i1 (a, b)) __builtin_abort();
-	  if (k0 (a, b) != k1 (a, b)) __builtin_abort();
+	  if (h0 (a, b) != h1 (a, b)) abort();
+	  if (i0 (a, b) != i1 (a, b)) abort();
+	  if (k0 (a, b) != k1 (a, b)) abort();
 	}
   return 0;
 }

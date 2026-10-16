@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/119030 */
 
 static inline unsigned
@@ -29,7 +31,7 @@ long long x = -0x20000LL;
 int test_main (void)
 {
   if (bar (x) >= 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

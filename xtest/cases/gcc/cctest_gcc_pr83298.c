@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 int a, b, c = 1;
 
 int test_main (void)
@@ -14,7 +16,7 @@ int test_main (void)
   for (; b < 1; b++)
     ;
   if (!(c * (a < 1))) 
-    __builtin_abort ();
+    abort ();
   return 0; 
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/70222 */
 
 #if __CHAR_BIT__ == 8 && __SIZEOF_INT__ == 4 && __SIZEOF_LONG_LONG__ == 8
@@ -22,7 +24,7 @@ int test_main (void)
 {
 #if __CHAR_BIT__ == 8 && __SIZEOF_INT__ == 4 && __SIZEOF_LONG_LONG__ == 8
   if (foo (15) != 1 || foo (32) != 1 || foo (33) != 0)
-    __builtin_abort ();
+    abort ();
 #endif
   return 0;
   return 0;

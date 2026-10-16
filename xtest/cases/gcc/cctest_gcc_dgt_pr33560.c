@@ -7,6 +7,8 @@
 /* @exp_ticks 0x35 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct T
@@ -16,7 +18,7 @@ struct T
 
 __attribute__((noinline)) struct T *f (struct T *p)
 {
-  struct T *q = __builtin_malloc (sizeof (struct T));
+  struct T *q = malloc (sizeof (struct T));
   *q = *p;
   return q;
 }
@@ -31,7 +33,7 @@ int test_main (void)
   t.a = 3;
 
   if (p->a != 1)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

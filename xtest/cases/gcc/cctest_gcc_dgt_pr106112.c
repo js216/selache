@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 __INT32_TYPE__ a = 5, b, c, d;
@@ -18,7 +20,7 @@ int test_main (void)
   if (b)
     a = 0;
   if (a < 1)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

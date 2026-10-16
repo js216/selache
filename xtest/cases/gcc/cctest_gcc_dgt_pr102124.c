@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/102124 */
 /* { dg-do run } */
 
@@ -29,9 +31,9 @@ int test_main (void)
   unsigned char b[32] = { 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a' };
   unsigned char c[32] = { 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b', 'b' };
   if (!foo (a, b, 16))
-    __builtin_abort ();
+    abort ();
   if (foo (a, c, 16))
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

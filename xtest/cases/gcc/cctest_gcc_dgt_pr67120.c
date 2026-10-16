@@ -7,6 +7,8 @@
 /* @exp_ticks 0x12 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 volatile int *volatile *a;
@@ -18,7 +20,7 @@ int test_main (void)
   *b = &c;
 
   if (a != &c) 
-    __builtin_abort (); 
+    abort (); 
 
   return 0;
   return 0;

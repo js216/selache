@@ -7,6 +7,8 @@
 /* @exp_ticks 0x15 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/66187 */
 
 int a = 1, e = -1;
@@ -19,7 +21,7 @@ int test_main (void)
   if ((g & -4) < 0)
     a = 0;
   if (a)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

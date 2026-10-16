@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1c */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 __attribute__((noipa))
@@ -38,7 +40,7 @@ out:
 int test_main (void)
 {
   if (func_1 (50, 0, 0) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR target/85582 */
 
 #ifdef __SIZEOF_INT128__
@@ -37,26 +39,26 @@ int test_main (void)
 {
   U a = (U) 1 << (sizeof (U) * __CHAR_BIT__ - 7);
   if (f1 (a, 5) != ((U) 1 << (sizeof (S) * __CHAR_BIT__ - 3)))
-    __builtin_abort ();
+    abort ();
   S b = (U) 0x101 << (sizeof (S) * __CHAR_BIT__ / 2 - 7);
   if (f1 (b, sizeof (S) * __CHAR_BIT__ / 2) != (U) 0x101 << (sizeof (S) * __CHAR_BIT__ - 7))
-    __builtin_abort ();
+    abort ();
   if (f1 (b, sizeof (S) * __CHAR_BIT__ / 2 + 2) != (U) 0x101 << (sizeof (S) * __CHAR_BIT__ - 5))
-    __builtin_abort ();
+    abort ();
   S c = (U) 1 << (sizeof (S) * __CHAR_BIT__ - 1);
   if ((U) f2 (c, 5) != ((U) 0x1f << (sizeof (S) * __CHAR_BIT__ - 5)))
-    __builtin_abort ();
+    abort ();
   if ((U) f2 (c, sizeof (S) * __CHAR_BIT__ / 2) != ((U) -1 << (sizeof (S) * __CHAR_BIT__ / 2 - 1)))
-    __builtin_abort ();
+    abort ();
   if ((U) f2 (c, sizeof (S) * __CHAR_BIT__ / 2 + 2) != ((U) -1 << (sizeof (S) * __CHAR_BIT__ / 2 - 3)))
-    __builtin_abort ();
+    abort ();
   U d = (U) 1 << (sizeof (S) * __CHAR_BIT__ - 1);
   if (f3 (c, 5) != ((U) 0x1 << (sizeof (S) * __CHAR_BIT__ - 5)))
-    __builtin_abort ();
+    abort ();
   if (f3 (c, sizeof (S) * __CHAR_BIT__ / 2) != ((U) 1 << (sizeof (S) * __CHAR_BIT__ / 2 - 1)))
-    __builtin_abort ();
+    abort ();
   if (f3 (c, sizeof (S) * __CHAR_BIT__ / 2 + 2) != ((U) 1 << (sizeof (S) * __CHAR_BIT__ / 2 - 3)))
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

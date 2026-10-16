@@ -7,6 +7,8 @@
 /* @exp_ticks 0x11aeb */
 /* @sim_err 8 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 long long a;
@@ -29,7 +31,7 @@ int test_main (void)
       e(&a, b[i][j]);
 
   if (a != 7)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

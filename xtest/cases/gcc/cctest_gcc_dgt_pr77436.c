@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int test_main (void)
@@ -13,7 +15,7 @@ int test_main (void)
   for (short x = -(__SHRT_MAX__ -1); x <= (__SHRT_MAX__ -1); x++)
     sum += x;
   if (sum != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

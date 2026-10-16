@@ -7,6 +7,8 @@
 /* @exp_ticks 0x17 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 typedef struct __attribute__((__may_alias__)) { short x; } test;
 
 int f() {
@@ -18,7 +20,7 @@ int f() {
 
 int test_main (void) {
   if (f() == 10)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

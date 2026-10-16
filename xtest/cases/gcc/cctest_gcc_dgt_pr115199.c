@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 struct b {
@@ -14,10 +17,10 @@ struct b * __attribute__((noipa))
 d()
 {
   char *e;
-  struct b *b = __builtin_malloc(sizeof(b));
-  void *f = __builtin_malloc(1);
+  struct b *b = malloc(sizeof(b));
+  void *f = malloc(1);
 
-  e = __builtin_memcpy(f, "z", 1);
+  e = memcpy(f, "z", 1);
   b->c = e;
   return b;
 }
@@ -26,7 +29,7 @@ int test_main (void)
 {
   struct b b = *d();
   if (b.c[0] != 'z')
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR middle-end/22141 */
 
 extern void abort (void);
@@ -30,7 +33,7 @@ c1 (struct T *p)
 {
   if (p->a != 1 || p->b != 2 || p->c != 3 || p->d != 4)
     abort ();
-  __builtin_memset (p, 0xaa, sizeof (*p));
+  memset (p, 0xaa, sizeof (*p));
 }
 
 void __attribute__((noinline))

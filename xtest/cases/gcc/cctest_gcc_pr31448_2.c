@@ -7,6 +7,8 @@
 /* @exp_ticks 0x19 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR middle-end/31448, this used to ICE during expand because
    reduce_to_bit_field_precision was not ready to handle constants. */
 
@@ -37,9 +39,9 @@ int test_main (void)
   next = &a;
   f();
   if (next->iIndex != 0xFFFEFEFE)
-    __builtin_abort ();
+    abort ();
   if (next->iIndex1 != 0xFFFEFEFE)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

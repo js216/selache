@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 typedef struct {
   _Complex double a;
   _Complex double b;
@@ -15,7 +17,7 @@ Scf10 g1s;
 void
 check (Scf10 x, _Complex double y)
 {
-  if (x.a != y) __builtin_abort ();
+  if (x.a != y) abort ();
 }
 
 void

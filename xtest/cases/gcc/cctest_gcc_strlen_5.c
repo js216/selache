@@ -5,6 +5,10 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
 /* Test to verify that even strictly undefined strlen() calls with
    unterminated character arrays yield the "expected" results when
    the terminating nul is present in a subsequent suobobject.  */
@@ -19,7 +23,7 @@ unsigned nfails;
     unsigned n = strlen (s);					\
     ((n == N)							\
      ? 0							\
-     : (__builtin_printf ("line %i: strlen (%s = \"%s\")"	\
+     : (printf ("line %i: strlen (%s = \"%s\")"	\
 			  " == %u failed\n",			\
 			  __LINE__, #expr, s, N),		\
 	++nfails));						\
@@ -656,6 +660,6 @@ int test_main (void)
   test_nonconst_union_member_arrays ();
 
   if (nfails)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

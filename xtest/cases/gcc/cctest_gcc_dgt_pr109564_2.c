@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct libkeccak_generalised_spec {
@@ -37,7 +39,7 @@ int test_main (void)
 {
   main_gspec.state_size = -1;
   if (libkeccak_degeneralise_spec(&main_gspec))
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

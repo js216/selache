@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* This is reduced from sel-sched.cc which was noticed was being miscompiled too. */
 int g(int min_need_stall) __attribute__((__noipa__));
 int g(int min_need_stall)
@@ -17,7 +19,7 @@ int test_main (void)
     {
       int t = g(i);
       if (t != (i!=0))
-        __builtin_abort();
+        abort();
     }
   return 0;
 }

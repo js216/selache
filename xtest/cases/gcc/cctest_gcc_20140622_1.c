@@ -7,6 +7,8 @@
 /* @exp_ticks 0x2f */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 unsigned p;
 
 long __attribute__((noinline, noclone))
@@ -19,18 +21,18 @@ int test_main (void)
 {
   p = (unsigned) -2;
   if (test (0) != 0)
-    __builtin_abort ();
+    abort ();
   if (test (1) != 1)
-    __builtin_abort ();
+    abort ();
   if (test (2) != -(long)(unsigned)-2)
-    __builtin_abort ();
+    abort ();
   p = (unsigned) -1;
   if (test (0) != 0)
-    __builtin_abort ();
+    abort ();
   if (test (1) != -(long)(unsigned)-1)
-    __builtin_abort ();
+    abort ();
   if (test (2) != -(long)(unsigned)-2)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

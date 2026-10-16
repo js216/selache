@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/69097 */
 
 __attribute__((noinline, noclone)) int
@@ -31,7 +33,7 @@ int test_main (void)
   if (f1 (-__INT_MAX__ - 1, 1) != 0
       || f2 (-__INT_MAX__ - 1, -1) != 0
       || f3 (-__INT_MAX__ - 1, -1) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

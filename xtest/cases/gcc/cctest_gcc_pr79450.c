@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/79450 */
 
 unsigned int
@@ -25,7 +27,7 @@ int test_main (void)
 {
   unsigned int x = foo (1, 0);
   if (x != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

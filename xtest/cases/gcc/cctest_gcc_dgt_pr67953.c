@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1c */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/67953 */
 /* { dg-do run } */
 
@@ -40,6 +42,6 @@ int test_main (void)
       || fn2 (-5) != -2
       || fn3 (-5) != -2
       || fn4 (-5) != -2)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

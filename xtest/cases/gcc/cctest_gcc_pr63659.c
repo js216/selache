@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/63659 */
 
 int a, b, c, *d = &b, g, h, i;
@@ -31,7 +33,7 @@ int test_main (void)
   *d = e;
 
   if (b != 255)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

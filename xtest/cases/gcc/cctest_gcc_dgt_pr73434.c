@@ -7,6 +7,8 @@
 /* @exp_ticks 0x17 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 typedef struct { unsigned char x; } A;
@@ -23,7 +25,7 @@ int test_main (void)
   if (b->x)
     b->x = 0;
   if (b->x)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

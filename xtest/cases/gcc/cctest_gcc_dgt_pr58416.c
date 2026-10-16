@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct s {
@@ -34,7 +36,7 @@ int test_main (void)
   for (unsigned char *p = (unsigned char *)&y + sizeof y;
        p-- > (unsigned char *)&y;)
     if (*p != (unsigned char)'x')
-      __builtin_abort ();
+      abort ();
   return 0;
   return 0;
 }

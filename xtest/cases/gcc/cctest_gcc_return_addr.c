@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <stdio.h>
+
 /* Test to verify that a function that returns either the address
    of a local variable or a non-local via a MAX_EXPR or MIN_EXPR
    doesn't return null when the result of the expression is
@@ -15,9 +18,9 @@
 #define A(expr)                                                 \
   ((expr)                                                       \
    ? (void)0                                                    \
-   : (__builtin_printf ("assertion failed on line %i: %s\n",    \
+   : (printf ("assertion failed on line %i: %s\n",    \
                         __LINE__, #expr),                       \
-      __builtin_abort ()))
+      abort ()))
 
 
 typedef __UINTPTR_TYPE__ uintptr_t;
@@ -109,7 +112,7 @@ NOIPA void* test_min_3_phi (int i)
   char *p4 = p2 < p0 ? p2 : p0;
   char *p5 = p3 < p1 ? p3 : p1;
 
-  __builtin_printf ("%p %p %p %p\n", p2, p3, p4, p5);
+  printf ("%p %p %p %p\n", p2, p3, p4, p5);
 
   if (i == 1)
     return p4;

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1d */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, b, c;
@@ -29,6 +31,6 @@ int test_main (void)
 {
   foo ();
   if (a != -14)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

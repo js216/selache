@@ -7,6 +7,8 @@
 /* @exp_ticks 0x10 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR middle-end/37882 */
 
 struct S
@@ -18,7 +20,7 @@ int test_main (void)
 {
   s.b = 4;
   if (s.b > 0 && s.b < 4)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

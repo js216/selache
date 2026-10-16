@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR target/118623 */
 
 static int
@@ -22,7 +24,7 @@ __attribute__((noipa)) void
 bar (int x)
 {
   if (((foo (x - 50, x) + x + x) & 1) == 0)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

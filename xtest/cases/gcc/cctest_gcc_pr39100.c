@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* Bad PTA results (incorrect store handling) was causing us to delete
    *na = 0 store.  */
 
@@ -58,13 +60,13 @@ int test_main (void)
 
   foo (&c, &e[0]);
   if (c.cn != 1 || c.cp != 1)
-    __builtin_abort ();
+    abort ();
   if (c.x != &e[1])
-    __builtin_abort ();
+    abort ();
   if (e[1].n != &e[0])
-    __builtin_abort ();
+    abort ();
   if (e[0].n)
-    __builtin_abort ();
+    abort ();
   return 0;  
   return 0;
 }

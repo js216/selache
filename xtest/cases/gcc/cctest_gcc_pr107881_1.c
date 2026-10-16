@@ -7,6 +7,8 @@
 /* @exp_ticks 0x62021 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 #define func(vol, op1, op2, op3)	\
 _Bool op1##_##op2##_##op3##_##vol (int a, int b)	\
 {					\
@@ -111,7 +113,7 @@ funcs(funcs1)
 do {						\
   if (op1##_##op2##_##op3##_(x,y)		\
       != op1##_##op2##_##op3##_volatile(x,y))	\
-    __builtin_abort();				\
+    abort();				\
 } while(0);
 
 int test_main (void)

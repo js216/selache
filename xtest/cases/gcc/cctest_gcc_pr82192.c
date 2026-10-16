@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/82192 */
 
 unsigned long long int a = 0x95dd3d896f7422e2ULL;
@@ -23,7 +25,7 @@ int test_main (void)
     return 0;
   foo ();
   if (b.m != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

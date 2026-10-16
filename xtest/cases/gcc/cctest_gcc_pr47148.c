@@ -7,6 +7,8 @@
 /* @exp_ticks 0x19 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/47148 */
 
 static inline unsigned
@@ -35,7 +37,7 @@ int test_main (void)
   foo (1, 1);
   foo (-1, 1);
   if (b && ((unsigned char) -1) == 255)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

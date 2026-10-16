@@ -7,6 +7,8 @@
 /* @exp_ticks 0x6d */
 /* @sim_err 8 */
 
+#include <string.h>
+
 /* PR target/11087
    This testcase was miscompiled on ppc64, because basic_induction_var called
    convert_modes, yet did not expect it to emit any new instructions.
@@ -69,7 +71,7 @@ int test_main (void)
 
   a.a1 = 512;
   a.a2 = 4242;
-  __builtin_memset (&b, 0, sizeof (b));
+  memset (&b, 0, sizeof (b));
   b.c1[0].b3 = 424242;
   b.c2 = 1;
   c = bar (&b, &a);

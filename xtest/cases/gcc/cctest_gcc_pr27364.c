@@ -21,7 +21,7 @@ int f(unsigned number_of_digits_to_use)
 int test_main (void)
 {
   if (f(11) != 2)
-    __builtin_abort ();
+    abort ();
   exit (0);
   return 0;
 }

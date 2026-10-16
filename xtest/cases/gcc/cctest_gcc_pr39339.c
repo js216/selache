@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 struct C
 {
   unsigned int c;
@@ -73,15 +76,15 @@ int test_main (void)
   struct A a = { c, 4 };
   struct B b = { &a, 1 };
   struct D d;
-  __builtin_memset (&c, 0, sizeof c);
+  memset (&c, 0, sizeof c);
   foo (&e, 65, 2, &b);
   d = e.defaults.attr;
   d.columns = 2;
-  if (__builtin_memcmp (&d, &c[0].attr, sizeof d))
-    __builtin_abort ();
+  if (memcmp (&d, &c[0].attr, sizeof d))
+    abort ();
   d.fragment = 1;
-  if (__builtin_memcmp (&d, &c[1].attr, sizeof d))
-    __builtin_abort ();
+  if (memcmp (&d, &c[1].attr, sizeof d))
+    abort ();
   return 0;
   return 0;
 }

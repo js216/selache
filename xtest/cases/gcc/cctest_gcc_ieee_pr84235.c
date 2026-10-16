@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/84235 */
 
 int test_main (void)
@@ -12,7 +14,7 @@ int test_main (void)
   double d = 1.0 / 0.0;
   _Bool b = d == d && (d - d) != (d - d);
   if (!b)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

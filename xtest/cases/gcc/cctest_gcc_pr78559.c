@@ -7,6 +7,8 @@
 /* @exp_ticks 0x20 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/78559 */
 
 int g = 20;
@@ -34,7 +36,7 @@ lbl_2582:
           goto lbl_2582;
     }
   if (result != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

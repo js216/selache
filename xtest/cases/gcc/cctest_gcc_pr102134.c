@@ -7,6 +7,8 @@
 /* @exp_ticks 0x31 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/102134 */
 
 typedef unsigned long long u64;
@@ -26,7 +28,7 @@ int test_main (void)
   u64 x;
   foo (1, 3000, 0, &x);
   if (x != 2)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

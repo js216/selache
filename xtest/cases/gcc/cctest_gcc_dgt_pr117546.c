@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run { target int32plus } } */
 
 typedef struct {
@@ -39,7 +41,7 @@ e r;
 
 int s(c *v) {
   if (v[0].a == m)
-    __builtin_abort();
+    abort();
   int t = v[0].a + v[2].b * (v[2].b - v[0].b),
       u = (2. + v[4].b - v[2].b) * (v[4].b - v[2].b);
   if (t <= 3 * u) {

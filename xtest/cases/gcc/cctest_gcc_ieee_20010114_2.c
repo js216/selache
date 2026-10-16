@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <math.h>
+
 extern void exit (int);
 extern void abort (void);
 
@@ -13,7 +16,7 @@ rintf (float x)
 {
   static const float TWO23 = 8388608.0;
 
-  if (__builtin_fabs (x) < TWO23)
+  if (fabs (x) < TWO23)
     {
       if (x > 0.0)
         {

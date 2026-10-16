@@ -1248,7 +1248,7 @@ impl<'a> Parser<'a> {
             }
         };
         let e = match base {
-            "inf" | "huge_val" | "infl" | "huge_vall" => {
+            "huge_val" | "huge_vall" => {
                 count(0)?;
                 Expr::DoubleLit(f64::INFINITY)
             }
@@ -1256,64 +1256,13 @@ impl<'a> Parser<'a> {
                 count(0)?;
                 Expr::FloatLit(f64::INFINITY)
             }
-            "nan" | "nanf" | "nanl" => {
+            // <math.h>'s NAN: the quiet NaN.
+            "nanf" => {
                 count(1)?;
-                // A quiet NaN whose significand holds the number the
-                // string spells, in C's bases, as GCC gives it.
-                let Expr::StringLit(text) = &args[0] else {
-                    return Err(self.err(format!("{name} takes a string literal")));
-                };
-                let payload = if text.is_empty() {
-                    Some(0)
-                } else if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-                    u64::from_str_radix(hex, 16).ok()
-                } else if text.len() > 1 && text.starts_with('0') {
-                    u64::from_str_radix(&text[1..], 8).ok()
-                } else {
-                    text.parse::<u64>().ok()
-                };
-                let Some(payload) = payload else {
-                    return Err(self.err(format!("{name}: \"{text}\" is not a number")));
-                };
-                if base == "nanf" {
-                    let bits = 0x7FC0_0000 | (payload as u32 & 0x003F_FFFF);
-                    Expr::FloatLit(f64::from(f32::from_bits(bits)))
-                } else {
-                    Expr::DoubleLit(f64::from_bits(0x7FF8_0000_0000_0000 | (payload & 0x0007_FFFF_FFFF_FFFF)))
+                if !matches!(&args[0], Expr::StringLit(text) if text.is_empty()) {
+                    return Err(self.err(format!("{name} takes \"\"")));
                 }
-            }
-            "choose_expr" => {
-                count(3)?;
-                let Some(c) = self.try_const_eval_with_enums(&args[0]) else {
-                    return Err(self.err(format!("{name}: the condition is not an integer constant")));
-                };
-                let e2 = args.pop().unwrap();
-                let e1 = args.pop().unwrap();
-                if c != 0 { e1 } else { e2 }
-            }
-            "expect" => {
-                count(2)?;
-                let c = args.pop().unwrap();
-                let e = Expr::Cast(Type::Long, Box::new(args.pop().unwrap()));
-                if try_const_eval(&c).is_some() { e } else { Expr::Comma(Box::new(Expr::Cast(Type::Void, Box::new(c))), Box::new(e)) }
-            }
-            "constant_p" => {
-                count(1)?;
-                let constant = self.try_const_eval_with_enums(&args[0]).is_some()
-                    || matches!(args[0], Expr::FloatLit(_) | Expr::DoubleLit(_));
-                Expr::IntLit(i64::from(constant), crate::token::IntSuffix::None)
-            }
-            "trap" | "unreachable" => {
-                count(0)?;
-                Expr::Call { name: "__builtin_abort".into(), args: Vec::new() }
-            }
-            "prefetch" => {
-                if args.is_empty() || args.len() > 3 {
-                    return Err(self.err(format!("{name} takes an address and up to two constants")));
-                }
-                let mut it = args.drain(..).map(|a| Expr::Cast(Type::Void, Box::new(a)));
-                let first = it.next().unwrap();
-                Expr::Cast(Type::Void, Box::new(it.fold(first, |acc, a| Expr::Comma(Box::new(acc), Box::new(a)))))
+                Expr::FloatLit(f64::from(f32::from_bits(0x7FC0_0000)))
             }
             _ => return Ok(None),
         };
@@ -2021,15 +1970,6 @@ impl<'a> Parser<'a> {
         declared_functions.extend(self.pending_block_functions.drain());
         for f in &mut functions {
             f.is_noinline |= self.noinline_names.contains(&f.name);
-        }
-        // `__builtin_printf` links to printf (seld drops the prefix), so a
-        // call to it passes its variadic arguments the way printf reads
-        // them, declared or not (20020406-1).
-        for (name, named) in BUILTIN_VARIADICS {
-            let n = variadic_named_counts.get(*name).copied().unwrap_or(*named);
-            let builtin = format!("__builtin_{name}");
-            variadic_decls.insert(builtin.clone());
-            variadic_named_counts.entry(builtin).or_insert(n);
         }
         if let Some(e) = self.unsupported_attr.take() {
             return Err(e);
@@ -4352,6 +4292,9 @@ impl<'a> Parser<'a> {
                 if name == "__builtin_offsetof" {
                     return self.parse_offsetof();
                 }
+                if name.starts_with("__builtin_") && !SOURCE_BUILTINS.contains(&&name["__builtin_".len()..]) {
+                    return Err(self.err(format!("`{name}` is not supported: selcc has no GCC builtins")));
+                }
                 // Function call?
                 if self.current == Token::LParen {
                     self.advance()?;
@@ -4897,8 +4840,14 @@ fn record_tag(
 const ALIGNED_OBJECTS_ONLY: &str =
     "__attribute__((aligned)) on a type is not supported: selcc aligns file-scope objects only";
 
-/// libsel's variadic functions and their named-parameter counts.
-const BUILTIN_VARIADICS: &[(&str, usize)] = &[("printf", 1), ("sprintf", 2), ("snprintf", 3)];
+/// The `__builtin_` names source may use, without the prefix: what
+/// libsel's headers expand to, and the SHARC's own.
+const SOURCE_BUILTINS: &[&str] = &[
+    "va_start_sel", "offsetof", "complex_i", "huge_val", "huge_valf", "huge_vall", "inff", "nanf",
+    "isnan", "isinf", "isfinite", "isnormal", "signbit", "fpclassify", "isgreater", "isgreaterequal",
+    "isless", "islessequal", "islessgreater", "isunordered", "circptr", "clipf", "copysignf", "fminf",
+    "fmaxf",
+];
 
 /// The statement a block-scope `extern T v;` leaves where it stood, until
 /// `bind_block_externs` has taken it out.
@@ -5199,15 +5148,6 @@ mod tests {
     #[test]
     fn a_colon_designator_is_refused() {
         assert!(parse("struct S { int a, b; } x = {b: 1, a: 2};").is_err());
-    }
-
-    /// An undeclared `__builtin_printf` is variadic as printf is
-    /// (20020406-1).
-    #[test]
-    fn builtin_printf_is_variadic_undeclared() {
-        let unit = parse("int f(void) { return __builtin_printf(\"%d %d\", 1, 2); }").unwrap();
-        assert_eq!(unit.variadic_named_counts.get("__builtin_printf"), Some(&1));
-        assert!(unit.variadic_functions.contains("__builtin_printf"));
     }
 
     /// Each member declarator has its own pointers (pr61964).

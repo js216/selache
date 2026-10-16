@@ -7,6 +7,8 @@
 /* @exp_ticks 0x16 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 struct S {
   short int i : 12;
   char c1 : 1;
@@ -22,10 +24,10 @@ int test_main (void)
 
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   if (*p != 85)
-    __builtin_abort ();
+    abort ();
 #elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   if (*p != 21)
-    __builtin_abort ();
+    abort ();
 #endif
 
   return 0;

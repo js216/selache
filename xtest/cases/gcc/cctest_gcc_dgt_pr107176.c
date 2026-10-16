@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 __INT32_TYPE__ a;
@@ -24,7 +26,7 @@ int test_main (void)
     ;
   e(b >> 2);
   if (a != 1073741824)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

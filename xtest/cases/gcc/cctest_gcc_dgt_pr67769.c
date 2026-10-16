@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 static int
@@ -26,7 +28,7 @@ foo (int N)
 int test_main (void)
 {
   if (foo (-5) != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

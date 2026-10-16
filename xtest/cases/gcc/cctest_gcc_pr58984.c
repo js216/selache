@@ -7,6 +7,8 @@
 /* @exp_ticks 0x22 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/58984 */
 
 struct S { int f0 : 8; int : 6; int f1 : 5; };
@@ -54,13 +56,13 @@ int test_main (void)
   foo (o);
   m = n || o.f0;
   if (a != 1)
-    __builtin_abort ();
+    abort ();
   e = 0;
   struct T p = { 1, 1 };
   bar (p);
   m |= n || p.f0;
   if (a != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

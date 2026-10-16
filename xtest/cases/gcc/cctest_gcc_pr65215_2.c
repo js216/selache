@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/65215 */
 
 static inline unsigned int
@@ -25,7 +27,7 @@ int test_main (void)
     return 0;
   unsigned long long l = foo (0xfeedbea8U) | ((unsigned long long) foo (0xdeadbeefU) << 32);
   if (bar (&l) != 0xfeedbea8deadbeefULL)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

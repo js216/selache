@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 short a = -1;
 int b;
 char c;
@@ -16,7 +18,7 @@ int test_main (void)
   c = a;
   b = a | c;
   if (b != -1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

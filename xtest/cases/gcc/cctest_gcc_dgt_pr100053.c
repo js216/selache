@@ -7,11 +7,13 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int __attribute__((returns_twice,noipa)) x() { return 0; }
 void __attribute__((noipa)) ar() {}
-void __attribute__((noipa)) as() { __builtin_abort (); }
+void __attribute__((noipa)) as() { abort (); }
 int a1, a2, a3;
 void __attribute__((noipa)) v(int init)
 {

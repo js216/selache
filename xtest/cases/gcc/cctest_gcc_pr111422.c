@@ -7,6 +7,8 @@
 /* @exp_ticks 0x86 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR middle-end/111422 */
 
 int a, b;
@@ -43,6 +45,6 @@ int test_main (void)
   for (; e <= 4; e++)
     d = *n[0] == f;
   if (d != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

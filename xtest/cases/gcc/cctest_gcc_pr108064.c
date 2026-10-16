@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/108064 */
 
 static inline short
@@ -30,6 +32,6 @@ int test_main (void)
   bar (b, a);
   bar (c, b);
   if (a[0] != c[0])
-    __builtin_abort ();
+    abort ();
   return 0;
 }

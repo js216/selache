@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct S { int *p; int *q; };
@@ -26,7 +28,7 @@ int test_main (void)
   x = foo (&s);
   **x = 7;
   if (j != 7)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

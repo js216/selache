@@ -7,6 +7,8 @@
 /* @exp_ticks 0x15 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct T
@@ -24,7 +26,7 @@ int test_main (void)
   t.a = 3;
 
   if (q.a != 1)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/103255 */
 
 struct H
@@ -42,7 +44,7 @@ int test_main (void)
     return 0;
   unsigned *tt = &h->b;
   if ((__SIZE_TYPE__) tt != (ADDR + OFF + __builtin_offsetof (struct H, b)))
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

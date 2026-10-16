@@ -7,6 +7,8 @@
 /* @exp_ticks 0x3c7e */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* PR middle-end/87290 */
 
 int c;
@@ -49,22 +51,22 @@ int test_main (void)
   for (i = -30; i < 30; i++)
     {
       if (f1 (13 + i * 16) != (i >= 0) || f2 (-13 + i * 16) != (i <= 0))
-	__builtin_abort ();
+	abort ();
       f3 (13 + i * 16);
       if (c != (i >= 0))
-	__builtin_abort ();
+	abort ();
       f4 (-13 + i * 16);
       if (c != 1 + (i == 0))
-	__builtin_abort ();
+	abort ();
       for (j = 1; j < 16; j++)
 	{
 	  if (f1 (13 + i * 16 + j) || f2 (-13 + i * 16 + j))
-	    __builtin_abort ();
+	    abort ();
 	  f3 (13 + i * 16 + j);
 	  f4 (-13 + i * 16 + j);
 	}
       if (c != 1 + (i == 0))
-	__builtin_abort ();
+	abort ();
       c = 0;
     }
   return 0;

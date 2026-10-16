@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 #define ENDIANBIG __attribute((scalar_storage_order ("little-endian")))
 
 typedef struct ENDIANBIG 
@@ -36,13 +38,13 @@ int test_main (void)
   value3 = ((flag)?10:20);
 
   if (value1 != 10)
-    __builtin_abort ();
+    abort ();
 
   if (value2 != 10)
-    __builtin_abort ();
+    abort ();
 
   if (value3 != 10)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

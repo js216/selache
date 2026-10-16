@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 struct foo
@@ -29,7 +31,7 @@ void __attribute__((noinline,noclone)) bar(foo *f)
   __INT32_TYPE__ ret = zot(f);
   volatile __INT32_TYPE__ x = ret;
   if (ret < 1)
-    __builtin_abort ();
+    abort ();
 }
 
 int test_main (void)

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 int a;
 
 int b(int c) { return 0; }
@@ -21,7 +23,7 @@ static int *d(int *e) {
 int test_main (void) {
   int f;
   if (d(&f) != &f)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

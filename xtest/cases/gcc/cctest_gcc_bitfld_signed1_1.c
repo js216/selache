@@ -7,6 +7,8 @@
 /* @exp_ticks 0x12 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/114666 */
 /* We used to miscompile this to be always aborting
    due to the use of the signed 1bit into the COND_EXPR. */
@@ -18,6 +20,6 @@ char c;
 int test_main (void)
 {
   if ((b.a ^ 1UL) < 3)
-    __builtin_abort();
+    abort();
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x15 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 int a = 0;
 int d = 1;
 int f = 1;
@@ -29,7 +31,7 @@ int fn4(int p1, int p2) {
 
 int test_main (void) {
   if (fn4(0, 0) != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

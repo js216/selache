@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/58726 */
 
 int a, c;
@@ -27,7 +29,7 @@ int test_main (void)
   d = e == 0 ? b.f1 : 0;
   c = foo (d);
   if (c != (short) 56374)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

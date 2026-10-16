@@ -7,6 +7,8 @@
 /* @exp_ticks 0x40 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/71631 */
 
 volatile char v;
@@ -35,7 +37,7 @@ int test_main (void)
   if (i == 1)
     foo ("AB");
   if (x != -1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

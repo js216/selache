@@ -7,10 +7,12 @@
 /* @exp_ticks 0x1c */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 extern void abort (void);
 int foo (int i)
 {
-  return -2 * __builtin_abs(i - 2);
+  return -2 * abs(i - 2);
 }
 int test_main (void)
 {

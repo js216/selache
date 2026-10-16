@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 int f(long long a) __attribute__((noinline,noclone));
 int f(long long a)
 {
@@ -16,9 +18,9 @@ int f(long long a)
 int test_main (void)
 {
   if(f(0x48375d8000000000ull) != 1)
-    __builtin_abort ();
+    abort ();
   if (f(0xfc00000000000000ull) != 1024)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

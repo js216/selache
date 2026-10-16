@@ -7,6 +7,8 @@
 /* @exp_ticks 0x17 */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 unsigned int b;
 int c;
 
@@ -28,7 +30,7 @@ int test_main (void)
   volatile int g = (int) f;
 
   if (g != -15)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

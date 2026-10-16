@@ -7,6 +7,9 @@
 /* @exp_ticks 0x42 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 extern void abort (void);
@@ -18,8 +21,8 @@ int test_main (void)
   volatile float f;
   unsigned char a[4];
 
-  __builtin_memcpy ((void *)&f, value, 4);
-  __builtin_memcpy (a, (void *)&f, 4);
+  memcpy ((void *)&f, value, 4);
+  memcpy (a, (void *)&f, 4);
   if (a[2] != 160)
     abort ();
 

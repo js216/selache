@@ -7,6 +7,8 @@
 /* @exp_ticks 0x18 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/118953 */
 /* { dg-do run { target int32plus } } */
 
@@ -46,6 +48,6 @@ int test_main (void)
   int k = a * (409628 - 28);
   d = foo (k - 1048524, 0, k - 1048487, k - 1048531ULL);
   if (d)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/78477 */
 
 unsigned a;
@@ -28,7 +30,7 @@ int test_main (void)
     return 0;
   unsigned x = foo (12345);
   if (x != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

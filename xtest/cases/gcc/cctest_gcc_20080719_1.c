@@ -7,6 +7,8 @@
 /* @exp_ticks 0x12 */
 /* @sim_err 8 */
 
+#include <stdlib.h>
+
 typedef unsigned int u32;
 
 static const u32 deadfish = 0xdeadf155;
@@ -69,7 +71,7 @@ int test_main (void)
   const u32 *a = xxx(8);
   int b = a[0];
   if (b != cfb_tab8_be[0])
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x12 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/58364 */
 
 int a = 1, b, c;
@@ -20,7 +22,7 @@ foo (int x)
 int test_main (void)
 {
   if (foo (a > c == (b = 0)))
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

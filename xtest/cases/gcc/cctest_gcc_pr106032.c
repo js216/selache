@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/106032 */
 
 __attribute__((noipa)) int
@@ -22,9 +24,9 @@ int test_main (void)
 {
   int a = 42;
   if (foo (0, 0) != 0 || foo (1, 0) != 0)
-    __builtin_abort ();
+    abort ();
   if (foo (-1, &a) != 42 || foo (-42, &a) != 42)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

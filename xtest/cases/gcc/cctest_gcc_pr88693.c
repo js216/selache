@@ -7,13 +7,16 @@
 /* @exp_ticks 0x3c0 */
 /* @sim_err 18 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR tree-optimization/88693 */
 
 __attribute__((noipa)) void
 foo (char *p)
 {
-  if (__builtin_strlen (p) != 9)
-    __builtin_abort ();
+  if (strlen (p) != 9)
+    abort ();
 }
 
 __attribute__((noipa)) void
@@ -22,14 +25,14 @@ quux (char *p)
   int i;
   for (i = 0; i < 100; i++)
     if (p[i] != 'x')
-      __builtin_abort ();
+      abort ();
 }
 
 __attribute__((noipa)) void
 qux (void)
 {
   char b[100];
-  __builtin_memset (b, 'x', sizeof (b));
+  memset (b, 'x', sizeof (b));
   quux (b);
 }
 
@@ -38,7 +41,7 @@ bar (void)
 {
   static unsigned char u[9] = "abcdefghi";
   char b[100];
-  __builtin_memcpy (b, u, sizeof (u));
+  memcpy (b, u, sizeof (u));
   b[sizeof (u)] = 0;
   foo (b);
 }
@@ -48,7 +51,7 @@ baz (void)
 {
   static unsigned char u[] = { 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r' };
   char b[100];
-  __builtin_memcpy (b, u, sizeof (u));
+  memcpy (b, u, sizeof (u));
   b[sizeof (u)] = 0;
   foo (b);
 }

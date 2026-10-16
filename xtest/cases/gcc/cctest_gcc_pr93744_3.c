@@ -7,6 +7,8 @@
 /* @exp_ticks 0x10 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/93744 */
 
 int w;
@@ -22,9 +24,9 @@ int test_main (void)
 {
   w = 4;
   if (foo (5, 7, 12) != 4 || w != 5)
-    __builtin_abort ();
+    abort ();
   if (foo (7, 5, 12) != 12 || w != 6)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR tree-optimization/47538 */
 
 struct S
@@ -56,25 +59,25 @@ int test_main (void)
   y.c = c;
   x.c = d;
   y.d = 3;
-  __builtin_memcpy (d, e, sizeof d);
+  memcpy (d, e, sizeof d);
   foo (&x, &y);
   if (d[0] != 0 || d[1] != 20 || d[2] != 10 || d[3] != -10)
-    __builtin_abort ();
+    abort ();
   y.d = 2;
-  __builtin_memcpy (d, e, sizeof d);
+  memcpy (d, e, sizeof d);
   foo (&x, &y);
   if (d[0] != 60 || d[1] != 20 || d[2] != -10 || d[3] != 118)
-    __builtin_abort ();
+    abort ();
   y.d = 1;
-  __builtin_memcpy (d, e, sizeof d);
+  memcpy (d, e, sizeof d);
   foo (&x, &y);
   if (d[0] != -20 || d[1] != -10 || d[2] != 118 || d[3] != 118)
-    __builtin_abort ();
+    abort ();
   y.d = 0;
-  __builtin_memcpy (d, e, sizeof d);
+  memcpy (d, e, sizeof d);
   foo (&x, &y);
   if (d[0] != 0 || d[1] != 118 || d[2] != 118 || d[3] != 118)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

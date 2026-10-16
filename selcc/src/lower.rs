@@ -624,15 +624,13 @@ pub const FABSF: &str = "fabsf";
 /// Whether a call to `name` stands for code the math.h macros wrote in
 /// line, so that it is no call to place by: the float classification
 /// builtins (a double's still calls libsel; it goes uncounted all the
-/// same) and alloca.  The other builtins lowering computes itself keep
-/// their call records, the placements the corpus was measured with.
+/// same).  The other builtins lowering computes itself keep their call
+/// records, the placements the corpus was measured with.
 pub fn is_inline_builtin(name: &str) -> bool {
-    let float_class = name.strip_prefix("__builtin_").is_some_and(|b| {
-        let b = b.strip_suffix('l').filter(|b| FLOAT_GENERIC_BUILTINS.contains(b)).unwrap_or(b);
+    name.strip_prefix("__builtin_").is_some_and(|b| {
         let b = b.strip_suffix('f').filter(|b| FLOAT_GENERIC_BUILTINS.contains(b)).unwrap_or(b);
         matches!(b, "isnan" | "isinf" | "isfinite" | "isnormal" | "signbit" | "fpclassify")
-    });
-    float_class || name == "__builtin_alloca"
+    })
 }
 
 /// What a float classification builtin tests, as the C the math.h
@@ -729,92 +727,17 @@ fn lower_float_class(ctx: &mut LowerCtx, name: &str, args: &[Expr]) -> Result<Op
     Ok(Some(v))
 }
 
-/// `__builtin_add_overflow(a, b, &r)` and its `sub` and `mul` kin as the
-/// libsel helper that computes them: each operand's value in 64 bits
-/// with its type's signedness, the result object's size and signedness.
-/// The typed variants (`__builtin_saddl_overflow`) convert their operands
-/// to their type first.
-fn overflow_builtin_call(ctx: &LowerCtx, name: &str, args: &[Expr]) -> Result<Option<Expr>> {
-    let Some(stem) = name.strip_prefix("__builtin_").and_then(|n| n.strip_suffix("_overflow")) else {
-        return Ok(None);
-    };
-    let (typed, rest) = match stem.as_bytes().first() {
-        Some(b's') if stem.len() > 3 && !stem.starts_with("sub") => (Some(true), &stem[1..]),
-        Some(b'u') => (Some(false), &stem[1..]),
-        _ => (None, stem),
-    };
-    let (op, width) = match rest {
-        r if r.starts_with("add") => (0, &r[3..]),
-        r if r.starts_with("sub") => (1, &r[3..]),
-        r if r.starts_with("mul") => (2, &r[3..]),
-        _ => return Ok(None),
-    };
-    let fixed = match (typed, width) {
-        (None, "") => None,
-        (Some(signed), "" | "l" | "ll") => {
-            let base = if width == "ll" { Type::LongLong } else { Type::Int };
-            Some(match (signed, base) {
-                (true, b) => b,
-                (false, Type::LongLong) => Type::ULongLong,
-                (false, b) => Type::Unsigned(Box::new(b)),
-            })
-        }
-        _ => return Ok(None),
-    };
-    let [a, b, res] = args else {
-        return Err(Error::Compile { msg: format!("{name} takes two operands and a pointer") });
-    };
-    let integer = |t: &Type| t.is_integer() || matches!(t, Type::Enum { .. });
-    let signed = |t: &Type| !matches!(t, Type::Bool) && !ty_is_unsigned(t, ctx);
-    let operand = |e: &Expr| -> Result<(Expr, i64)> {
-        let (e, t) = match &fixed {
-            Some(t) => (Expr::Cast(t.clone(), Box::new(e.clone())), t.clone()),
-            None => (e.clone(), expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).unwrap_or(Type::Int)),
-        };
-        if !integer(t.unqualified()) {
-            return Err(Error::Compile { msg: format!("{name}: an operand is not an integer") });
-        }
-        Ok((Expr::Cast(Type::ULongLong, Box::new(e)), i64::from(signed(t.unqualified()))))
-    };
-    let (a, a_signed) = operand(a)?;
-    let (b, b_signed) = operand(b)?;
-    let r_ty = expr_type(res, ctx).map(|t| resolve_type(&t, ctx));
-    let Some(Type::Pointer(r_ty)) = r_ty.as_ref().map(Type::unqualified) else {
-        return Err(Error::Compile { msg: format!("{name}: the third argument is not a pointer") });
-    };
-    let r_ty = resolve_type(r_ty, ctx);
-    if !integer(r_ty.unqualified()) || matches!(r_ty.unqualified(), Type::Bool) {
-        return Err(Error::Compile { msg: format!("{name}: the result is not an integer object") });
-    }
-    let int = |v: i64| Expr::IntLit(v, IntSuffix::None);
-    let bytes = i64::from(crate::types::size_bytes_ctx(&r_ty, ctx));
-    Ok(Some(Expr::Call {
-        name: "___arith_overflow".into(),
-        args: vec![int(op), a, int(a_signed), b, int(b_signed), res.clone(), int(bytes), int(i64::from(signed(r_ty.unqualified())))],
-    }))
-}
-
-/// GCC's floating classification and comparison builtins, each with a
-/// float variant ending in `f` and a `long double` one ending in `l`.
-const FLOAT_GENERIC_BUILTINS: [&str; 13] = [
-    "isnan", "isinf", "isfinite", "isnormal", "signbit", "isinf_sign", "fpclassify",
+/// The `<math.h>` classification and comparison macros' builtins, each
+/// with a float variant ending in `f`.
+const FLOAT_GENERIC_BUILTINS: [&str; 12] = [
+    "isnan", "isinf", "isfinite", "isnormal", "signbit", "fpclassify",
     "isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater", "isunordered",
 ];
 
-/// The builtin a call names in fact: the plain one for a `long double`
-/// variant (it is double) and for a `long` bit builtin (it is int); the
-/// float variant of a classification or comparison builtin whose
-/// floating arguments are all float, as GCC's type-generic ones are.
+/// The float variant of a classification or comparison builtin whose
+/// floating arguments are all float, as the type-generic macros are.
 fn builtin_variant(ctx: &LowerCtx, name: &str, args: &[Expr]) -> Option<String> {
     let base = name.strip_prefix("__builtin_")?;
-    let plain = |b: &str| format!("__builtin_{b}");
-    if let Some(b) = base.strip_suffix('l') {
-        let long_variant = FLOAT_GENERIC_BUILTINS.contains(&b)
-            || matches!(b, "fabs" | "copysign" | "ffs" | "clz" | "ctz" | "popcount" | "parity");
-        if long_variant {
-            return Some(plain(b));
-        }
-    }
     if !FLOAT_GENERIC_BUILTINS.contains(&base) {
         return None;
     }
@@ -7450,24 +7373,6 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             }
             if let Some(v) = lower_float_class(ctx, name, args)? {
                 return Ok(v);
-            }
-            if let Some(call) = overflow_builtin_call(ctx, name, args)? {
-                return lower_expr(ctx, &call);
-            }
-            // Stack space until the function returns, where RFRAME takes
-            // I7 back, laid out as a VLA's is: two guard words below it
-            // for the calls made while it lives.
-            if name == "__builtin_alloca" && args.len() == 1 {
-                let size = lower_expr(ctx, &args[0])?;
-                let size = coerce_vreg_for(ctx, size, &args[0], &Type::Unsigned(Box::new(Type::Int)));
-                let guard = ctx.alloc_vreg();
-                ctx.emit(IrOp::LoadImm(guard, 2 * CALL_SCRATCH_WORD_BYTES));
-                let total = ctx.alloc_vreg();
-                ctx.emit(IrOp::Add(total, size, guard));
-                let ptr = ctx.alloc_vreg_ptr();
-                ctx.emit(IrOp::StackAlloc(ptr, total));
-                ctx.emit(IrOp::Add(ptr, ptr, guard));
-                return Ok(ptr);
             }
             // Recognised compiler builtins: lowered inline rather than
             // emitted as real call instructions.

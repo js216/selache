@@ -7,6 +7,8 @@
 /* @exp_ticks 0xa4d */
 /* @sim_err 17 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 struct {
@@ -32,7 +34,7 @@ fetch()
 {
     static int fetch_count;
 
-    __builtin_memset(&data_tmp, 0x55, sizeof(data_tmp));
+    memset(&data_tmp, 0x55, sizeof(data_tmp));
     sqlca.sqlcode = (++fetch_count > 1 ? 100 : 0);
 }
 
@@ -43,7 +45,7 @@ load_data() {
     int num = num_records();
 
     data_ptr = malloc(num * sizeof(struct data_record));
-    __builtin_memset(data_ptr, 0xaa, num * sizeof(struct data_record));
+    memset(data_ptr, 0xaa, num * sizeof(struct data_record));
 
     fetch();
     p = data_ptr;

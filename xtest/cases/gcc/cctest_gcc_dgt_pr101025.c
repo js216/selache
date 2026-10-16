@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1de */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a[10];
@@ -27,7 +29,7 @@ int test_main (void)
           a[b] = c;
   }
   if (a[1] != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

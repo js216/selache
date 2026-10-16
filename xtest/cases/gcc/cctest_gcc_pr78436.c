@@ -7,6 +7,8 @@
 /* @exp_ticks 0x18 */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/78436 */
 
 struct S
@@ -26,7 +28,7 @@ int test_main (void)
 {
   foo ();
   if (s.b != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

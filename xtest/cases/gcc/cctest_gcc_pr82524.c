@@ -7,6 +7,8 @@
 /* @exp_ticks 0x42 */
 /* @sim_err 17 */
 
+#include <stdlib.h>
+
 /* PR target/82524 */
 
 struct S { unsigned char b, g, r, a; };
@@ -40,7 +42,7 @@ int test_main (void)
   b.c = (struct S) { 255, 255, 255, 255 };
   c.v = bar (&a, &b);
   if (c.c.b != 255 || c.c.g != 255 || c.c.r != 255 || c.c.a != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

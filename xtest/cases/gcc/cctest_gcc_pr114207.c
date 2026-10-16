@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1a */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 #include <stdio.h>
 #include <stdint.h>
 
@@ -27,7 +29,7 @@ int test_main (void) {
   struct S s = {6, 12};
   foo(&s);
   if (s.a != 12 || s.b != 6)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

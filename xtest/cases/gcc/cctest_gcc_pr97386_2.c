@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/97386 */
 
 __attribute__((noipa)) unsigned
@@ -21,7 +23,7 @@ int test_main (void)
       && __SIZEOF_INT__ == 4
       &&  __SIZEOF_LONG_LONG__ == 8
       && foo (1) != 0x99000199U)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

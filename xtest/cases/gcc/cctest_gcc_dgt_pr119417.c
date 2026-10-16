@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1d */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/119417 */
 /* { dg-do run { target int32 } } */
 
@@ -14,7 +16,7 @@ __attribute__((noipa)) void
 foo (unsigned long long x)
 {
   if (x != 0)
-    __builtin_abort ();
+    abort ();
 }
 
 unsigned v = 0x10000;

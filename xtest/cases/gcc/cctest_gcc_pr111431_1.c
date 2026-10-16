@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1d5 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 int
 foo (int a)
 {
@@ -36,7 +38,7 @@ funcs(funcdefs)
 #define test(cst) \
 do { \
  if(func_##cst##_(a) != func_##cst##_volatile(a))\
-   __builtin_abort(); \
+   abort(); \
 } while(0);
 int test_main (void)
 {

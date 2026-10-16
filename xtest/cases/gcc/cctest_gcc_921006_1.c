@@ -7,6 +7,8 @@
 /* @exp_ticks 0x2f */
 /* @sim_err 10 */
 
+#include <string.h>
+
 #include <stdlib.h>
 
 /* REPRODUCED:RUN:SIGNAL MACHINE:i386 OPTIONS:-O */
@@ -14,7 +16,7 @@ void abort(void);
 void exit(int);
 int test_main (void)
 {
-if(__builtin_strcmp("X","")<0)abort();
+if(strcmp("X","")<0)abort();
 exit(0);
   return 0;
 }

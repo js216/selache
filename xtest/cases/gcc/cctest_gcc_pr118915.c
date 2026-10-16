@@ -7,6 +7,8 @@
 /* @exp_ticks 0x17 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/118915 */
 
 int a;
@@ -26,6 +28,6 @@ foo (int c, int d, int e, int f)
 int test_main (void)
 {
   if (foo (a + 21, a + 6, a + 34, a + 26) != -22)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

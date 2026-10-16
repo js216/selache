@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 typedef struct creal_T {
   double re;
   double im;
@@ -37,7 +39,7 @@ int test_main (void) {
 
   for (i = 0; i < 2; ++i)
     if (t2[i].re != !i || t2[i].im != !i)
-      __builtin_abort ();
+      abort ();
 
   return 0;
   return 0;

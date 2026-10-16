@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1d */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, b;
@@ -17,7 +19,7 @@ int test_main (void)
   c = -c & ~(~(b ^ ~b) || a);
 
   if (c >= 0)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x52 */
 /* @sim_err 8 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/61682 */
 
 int a, b;
@@ -19,7 +21,7 @@ int test_main (void)
     *c |= *d / 9;
 
   if (b != 1)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

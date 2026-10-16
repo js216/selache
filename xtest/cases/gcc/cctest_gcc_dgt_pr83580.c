@@ -7,6 +7,8 @@
 /* @exp_ticks 0x20 */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a[2] = { 0, 1 };
@@ -19,7 +21,7 @@ int test_main (void)
   for (i = 0; i < 1 + v + v + v + v + v + v + v + v + a[a[0]]; i++)
     t = a[(signed char) (130 - x)];
   if (t != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

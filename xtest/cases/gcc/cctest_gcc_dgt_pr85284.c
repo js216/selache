@@ -7,6 +7,8 @@
 /* @exp_ticks 0xca */
 /* @sim_err 10 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 static int p[48], v;
@@ -23,7 +25,7 @@ int test_main (void)
       v = i & 1;
     }
   if (v != 0)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

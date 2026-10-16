@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1b */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 static int __attribute__ ((noinline, noclone))
 swap (int x)
 {
@@ -19,9 +21,9 @@ int test_main (void)
 {
   int b = 0x1234;
   if (swap (a) != 0x3412)
-    __builtin_abort ();
+    abort ();
   if (swap (b) != 0x3412)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

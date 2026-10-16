@@ -45,16 +45,6 @@ int ___isnormalf(float x)
 	return e != 0 && e != FEXP;
 }
 
-int ___isinf_sign(double x)
-{
-	return ___isinf(x) ? (___signbit(x) ? -1 : 1) : 0;
-}
-
-int ___isinf_signf(float x)
-{
-	return ___isinff(x) ? (___signbitf(x) ? -1 : 1) : 0;
-}
-
 int ___fpclassify(int nan, int inf, int normal, int subnormal, int zero, double x)
 {
 	unsigned long long b = dbits(x) & DMAG;

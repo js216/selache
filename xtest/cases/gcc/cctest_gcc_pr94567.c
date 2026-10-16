@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1e */
 /* @sim_err 14 */
 
+#include <stdlib.h>
+
 /* PR target/94567 */
 
 volatile int a = 1, b;
@@ -29,7 +31,7 @@ int test_main (void)
 	d = 0;
     }
   if (d != 4)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

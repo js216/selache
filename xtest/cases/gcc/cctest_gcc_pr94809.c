@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/94809 */
 
 int test_main (void)
@@ -15,7 +17,7 @@ int test_main (void)
   unsigned long long one = 1;
   ((-1ULL / one) < a++, one);
   if (a != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

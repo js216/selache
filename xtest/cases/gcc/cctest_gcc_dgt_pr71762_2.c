@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1c */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 static _Bool
@@ -21,7 +23,7 @@ int test_main (void)
 {
   _Bool x[32];
   if (foo (x[1], y))
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

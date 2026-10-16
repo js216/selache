@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int test_main (void)
@@ -20,7 +22,7 @@ int test_main (void)
       result = tem;
     }
   if (result != -109)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

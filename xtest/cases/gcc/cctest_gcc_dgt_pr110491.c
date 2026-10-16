@@ -7,6 +7,8 @@
 /* @exp_ticks 0x18 */
 /* @sim_err 9 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int a, c, d, e;
@@ -33,7 +35,7 @@ int test_main (void)
 {
   i();
   if (c != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

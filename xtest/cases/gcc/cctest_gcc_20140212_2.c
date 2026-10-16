@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* This used to fail as we would convert f into just return (unsigned int)usVlanID
    which is wrong. */
 
@@ -21,9 +23,9 @@ int f(unsigned short usVlanID)
 int test_main (void)
 {
   if (f(1) != 1)
-    __builtin_abort ();
+    abort ();
   if (f(0xffff) != -1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

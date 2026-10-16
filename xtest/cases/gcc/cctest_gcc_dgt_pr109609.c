@@ -7,6 +7,9 @@
 /* @exp_ticks 0xc1 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* { dg-do run } */
 
 #define N 23
@@ -22,15 +25,15 @@ invert(const char *id)
   while (*id && ptr > buf) {
     *(--ptr) = *(id++);           // copy id backwards
   }
-  __builtin_strncpy(dst, ptr, N);           // copy ptr/buf to dst
+  strncpy(dst, ptr, N);           // copy ptr/buf to dst
 }
 
 
 int test_main (void)
 {
   invert("abcde");
-  if (__builtin_strcmp(dst, "edcba"))
-    __builtin_abort();
+  if (strcmp(dst, "edcba"))
+    abort();
   return 0;
   return 0;
 }

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x1e */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 unsigned int a = 1;
@@ -29,7 +31,7 @@ int test_main (void)
   fn1 ();
 
   if (a != 1) 
-    __builtin_abort (); 
+    abort (); 
 
   return 0;
   return 0;

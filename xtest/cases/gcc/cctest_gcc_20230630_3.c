@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 struct S {
   __INT32_TYPE__ i : 24;
   char c1 : 1;
@@ -24,10 +26,10 @@ int test_main (void)
 
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   if (*p != 86)
-    __builtin_abort ();
+    abort ();
 #elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   if (*p != 18)
-    __builtin_abort ();
+    abort ();
 #endif
 
   return 0;

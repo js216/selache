@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR rtl-optimization/64957 */
 
 __attribute__((noinline, noclone)) int
@@ -26,7 +28,7 @@ int test_main (void)
   int i;
   for (i = 0; i < 16; i++)
     if (foo (i) != (i | 1) || bar (i) != (i & ~1))
-      __builtin_abort ();
+      abort ();
   return 0;
   return 0;
 }

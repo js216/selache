@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/107879 */
 
 __attribute__((noipa)) static double
@@ -27,6 +29,6 @@ int test_main (void)
 {
   double y = 42.0;
   if (foo (&y) != 1.0)
-    __builtin_abort ();
+    abort ();
   return 0;
 }

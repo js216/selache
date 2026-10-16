@@ -7,6 +7,8 @@
 /* @exp_ticks 0xf */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/59413 */
 
 typedef unsigned int uint32_t;
@@ -24,7 +26,7 @@ int test_main (void)
       b = a == c;
     }
   if (a != 7)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

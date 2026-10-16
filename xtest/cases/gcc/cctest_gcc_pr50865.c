@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR middle-end/50865 */
 
 #define INT64_MIN (-__LONG_LONG_MAX__ - 1)
@@ -16,18 +18,18 @@ int test_main (void)
   volatile long long l3 = -1;
 
   if ((INT64_MIN % 1LL) != 0)
-    __builtin_abort ();
+    abort ();
   if ((INT64_MIN % l1) != 0)
-    __builtin_abort ();
+    abort ();
   if (l2 == -1)
     {
       if ((INT64_MIN % 1LL) != 0)
-	__builtin_abort ();
+	abort ();
     }
   else if ((INT64_MIN % -l2) != 0)
-    __builtin_abort ();
+    abort ();
   if ((INT64_MIN % -l3) != 0)
-    __builtin_abort ();
+    abort ();
 
   return 0;
   return 0;

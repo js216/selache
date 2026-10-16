@@ -7,6 +7,8 @@
 /* @exp_ticks 0x18 */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 int l_5_5_2 = 4;
@@ -24,7 +26,7 @@ int test_main (void)
 {
   func_1 ();
   if (g_3[0][0] != 11)
-      __builtin_abort ();
+      abort ();
   return 0;
   return 0;
 }

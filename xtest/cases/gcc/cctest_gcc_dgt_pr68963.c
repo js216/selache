@@ -7,6 +7,8 @@
 /* @exp_ticks 0xbf */
 /* @sim_err 16 */
 
+#include <stdlib.h>
+
 /* { dg-do run } */
 
 static const float a[3] = { 1, 2, 3 };
@@ -16,7 +18,7 @@ __attribute__((noinline, noclone)) void
 bar (int x)
 {
   if (x != b++)
-    __builtin_abort ();
+    abort ();
 }
 
 void
@@ -44,7 +46,7 @@ int test_main (void)
   foo (x, 3);
   for (i = 0; i < 10; ++i)
     if (x[i] != (i < 6 ? (i % 3) + 1 : 1337))
-      __builtin_abort ();
+      abort ();
   return 0;
   return 0;
 }

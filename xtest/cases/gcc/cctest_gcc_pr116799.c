@@ -7,6 +7,9 @@
 /* @exp_ticks 0x3c */
 /* @sim_err 12 */
 
+#include <stdlib.h>
+#include <string.h>
+
 /* PR rtl-optimization/116799 */
 
 const char *l;
@@ -15,13 +18,13 @@ __attribute__((noipa)) void
 foo (const char *x, const char *y, int z)
 {
   if (x != l + 1 || y != x || z)
-    __builtin_abort ();
+    abort ();
 }
 
 __attribute__((noipa)) void
 bar (const char *x, char *v)
 {
-  const char *w = x + __builtin_strlen (x);
+  const char *w = x + strlen (x);
 
   while (x[0] == '*' && x < w - 1)
     x++;

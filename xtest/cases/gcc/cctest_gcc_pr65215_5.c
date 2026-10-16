@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/65215 */
 
 __attribute__((noinline, noclone)) unsigned int
@@ -28,7 +30,7 @@ int test_main (void)
     return 0;
   if (foo (&s.b[1]) != 0x03040506U
       || bar (&s.b[1]) != 0x06050403U)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

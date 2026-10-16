@@ -7,6 +7,8 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 15 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/83269 */
 
 int test_main (void)
@@ -16,7 +18,7 @@ int test_main (void)
   long long b = 0x80000000L;
   int c = -((int)(-b) - (-0x7fffffff * a));
   if (c != 1)
-    __builtin_abort ();
+    abort ();
 #endif
   return 0;
   return 0;

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/99079 */
 
 __attribute__((noipa)) unsigned long long
@@ -19,7 +21,7 @@ int test_main (void)
   if (__SIZEOF_INT__ * __CHAR_BIT__ != 32)
     return 0;
   if (foo (31) != 4897637220ULL)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }

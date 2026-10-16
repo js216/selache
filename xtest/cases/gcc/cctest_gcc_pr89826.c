@@ -7,6 +7,8 @@
 /* @exp_ticks 0x19 */
 /* @sim_err 13 */
 
+#include <stdlib.h>
+
 typedef unsigned int u32;
 typedef unsigned long long u64;
 u64 a;
@@ -23,7 +25,7 @@ int test_main (void)
 {
   u64 x = foo (2);
   if (x != 0)
-    __builtin_abort();
+    abort();
   return 0;
   return 0;
 }

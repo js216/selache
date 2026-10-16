@@ -7,6 +7,8 @@
 /* @exp_ticks 0x19 */
 /* @sim_err 11 */
 
+#include <stdlib.h>
+
 /* PR tree-optimization/81555 */
 
 unsigned int a = 1, d = 0xfaeU, e = 0xe376U;
@@ -27,7 +29,7 @@ int test_main (void)
 {
   foo ();
   if (f || g != 1)
-    __builtin_abort ();
+    abort ();
   return 0;
   return 0;
 }
