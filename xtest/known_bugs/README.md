@@ -245,15 +245,6 @@ between pointers to signed and unsigned integers), which selcc now
 refuses and the fuzzer no longer generates; whether the wrong answer
 is a code bug of its own is not established.
 
-## selcc: a wrong answer from fuzzing, 2026-10-16
-
-cctest_csmith_b6db5da9.c (csmith seed 3067829673, profile aggregate,
-`./run.py fuzz -s 3123143166 -n 1563 -1`) is strict C99; gcc and clang
-return 0x5b3860cb, the board and selsim 0x4211b238 with selcc c25636f6
-and 954d3c71.  With SELCC_SKIP_PASSES=fold_const_scalar_block_returns
-the answer is right, and withholding any other single pass leaves it
-wrong: that AST pass is at fault.  Not reduced further.
-
 ## selcc: a packed bit-field across a word in an initializer
 
 cctest_gcc_pr79737_1.c lays `int` bit-fields of 18, 1, 24, 15 and 14

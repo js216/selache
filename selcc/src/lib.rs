@@ -3276,7 +3276,10 @@ fn fold_const_scalar_block_returns(unit: &mut ast::TranslationUnit) {
         .functions
         .iter()
         .filter(|f| resolve_optimizer_typedefs(&f.return_type, &typedefs).is_integer())
-        .filter_map(|f| simple_const_return_value(&f.body).map(|value| (f.name.clone(), value)))
+        .filter_map(|f| {
+            let ret = resolve_optimizer_typedefs(&f.return_type, &typedefs);
+            simple_const_return_value(&f.body).map(|value| (f.name.clone(), eval_integer_cast(&ret, value)))
+        })
         .collect();
     let const_functions: HashMap<String, ConstScalarFunction> = unit
         .functions
@@ -3313,8 +3316,11 @@ fn fold_const_scalar_block_returns(unit: &mut ast::TranslationUnit) {
         };
         // Propagating file-scope statics into a body needs proof that
         // nothing wrote them first, which this pass cannot establish.
+        // The value a return statement gives is converted to the
+        // function's return type (C99 6.8.6.4p3).
         if let Some(value) = const_scalar_block_return(&f.body, &enum_constants, None, &ctx)
         {
+            let value = eval_integer_cast(&resolve_optimizer_typedefs(&f.return_type, &typedefs), value);
             f.body = vec![ast::Stmt::Return(Some(ast::Expr::IntLit(
                 value,
                 crate::token::IntSuffix::None,
@@ -6823,7 +6829,8 @@ fn eval_const_scalar_function_call_exprs(
             .last_mut()?
             .insert("__sel_va_args".to_string(), bound);
     }
-    eval_const_scalar_block_stmts(&function.body, &mut call_scopes, ctx)?
+    let value = eval_const_scalar_block_stmts(&function.body, &mut call_scopes, ctx)??;
+    Some(eval_integer_cast(&resolve_optimizer_typedefs(&function.return_type, ctx.typedefs), value))
 }
 
 fn eval_const_struct_expr_values(
