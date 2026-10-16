@@ -110,7 +110,6 @@ Example workflow:
   diagnostic (5.1.1.3), e.g. `==` of incompatible pointers (6.5.9)
 - Float `/` of an overflow, a zero or huge divisor, inf or NaN: not IEEE
 - `L'ab'`, a wide character constant of two characters, is refused
-- `(x)` naming a local or a parameter, and `((x))` anywhere, are refused
 - `powf` of an integer power can be an ulp off
 - Source bytes above 0x7F in a string literal are doubled
 - `aligned` on a local or a struct member is not applied

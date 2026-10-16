@@ -1171,14 +1171,7 @@ impl<'a> Parser<'a> {
             } else {
                 // A parenthesized name declares the same as a bare one
                 // (C99 6.7.5p6).
-                let alias = if self.current == Token::LParen && self.is_paren_declarator() {
-                    self.advance()?;
-                    let name = self.expect_ident()?;
-                    self.expect(&Token::RParen)?;
-                    name
-                } else {
-                    self.expect_ident()?
-                };
+                let alias = self.expect_declarator_name()?;
                 self.skip_attributes()?;
                 if self.current == Token::LParen {
                     let (params, variadic) = self.parse_fnptr_params()?;
@@ -1693,14 +1686,8 @@ impl<'a> Parser<'a> {
                 self.expect(&Token::RParen)?;
                 let ret = self.finish_paren_ptr_type(ty, stars, false, None)?;
                 (n, ret)
-            } else if self.current == Token::LParen && self.is_paren_declarator() {
-                // Handle parenthesized declarator name: type (name)(params)
-                self.advance()?; // skip (
-                let n = self.expect_ident()?;
-                self.expect(&Token::RParen)?;
-                (n, ty)
             } else {
-                (self.expect_ident()?, ty)
+                (self.expect_declarator_name()?, ty)
             };
             self.skip_attributes()?;
 
@@ -2195,7 +2182,7 @@ impl<'a> Parser<'a> {
                 loop {
                     let mut decl_ty = self.parse_pointer_type(declarator_base);
                     declarator_base = base_ty.clone();
-                    let field_name = self.expect_ident()?;
+                    let field_name = self.expect_declarator_name()?;
                     let (arr_ty, _) = self.parse_array_dimensions(decl_ty)?;
                     decl_ty = arr_ty;
                     self.skip_attributes()?;
@@ -2400,7 +2387,7 @@ impl<'a> Parser<'a> {
                                 let ty = self.finish_paren_ptr_type(kr_ty, stars, has_brackets, array_dim)?;
                                 (name, Self::decay_parameter_type(ty))
                             } else {
-                                let name = self.expect_ident()?;
+                                let name = self.expect_declarator_name()?;
                                 if self.current == Token::LBracket {
                                     let (ty, _) = self.parse_param_array_decay(kr_ty)?;
                                     self.param_outer_size = None;
@@ -2507,6 +2494,14 @@ impl<'a> Parser<'a> {
                                 let param_ty = Self::decay_parameter_type(param_ty);
                                 params.push((pname, param_ty));
                                 param_vla_dims.push(None);
+                            } else if self.current == Token::LParen && self.paren_name_depth() == 0 {
+                                // An unnamed parameter of function type,
+                                // `int (int)`: a pointer to such a function
+                                // (C99 6.7.5.3p8, p11).
+                                let (fparams, variadic) = self.parse_fnptr_params()?;
+                                let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic };
+                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(fty)));
+                                param_vla_dims.push(None);
                             } else if self.current == Token::LBracket {
                                 let pname = format!("__param{}", params.len());
                                 let (pty, param_vla_dim) = self.parse_param_array_decay(pty)?;
@@ -2522,7 +2517,7 @@ impl<'a> Parser<'a> {
                             } else {
                                 // Skip const/volatile/__restrict between type and parameter name
                                 self.skip_qualifiers_and_attrs()?;
-                                let pname = self.expect_ident()?;
+                                let pname = self.expect_declarator_name()?;
                                 self.skip_attributes()?;
                                 if restrict {
                                     restrict_params.push(pname.clone());
@@ -2530,7 +2525,16 @@ impl<'a> Parser<'a> {
                                 // Array parameter decay: int arr[N] -> int *arr
                                 // C99 6.7.5.3: allows static/const/restrict/volatile inside []
                                 let mut param_vla_dim = None;
-                                let pty = if self.current == Token::LBracket {
+                                let pty = if self.current == Token::LParen {
+                                    // `int f(int)`: a parameter of function
+                                    // type is a pointer to it (C99 6.7.5.3p8).
+                                    let (fparams, variadic) = self.parse_fnptr_params()?;
+                                    Self::decay_parameter_type(Type::FunctionPtr {
+                                        return_type: Box::new(pty),
+                                        params: fparams,
+                                        variadic,
+                                    })
+                                } else if self.current == Token::LBracket {
                                     let (arr_param_ty, arr_vla_dim) =
                                         self.parse_param_array_decay(pty)?;
                                     size_exprs.extend(self.param_outer_size.take());
@@ -2647,52 +2651,58 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// Check if the tokens after `(` form a parenthesized declarator name
-    /// `(ident)` rather than a parameter list `(type ...)`.  Called when
-    /// current == LParen and is_fnptr_declarator() returned false.  Peeks
-    /// at raw bytes: skip whitespace, extract the identifier word, reject
-    /// if the word is a C type keyword.
-    fn is_paren_declarator(&self) -> bool {
-        let remaining = self.lexer.remaining_bytes();
-        let mut i = 0;
-        while i < remaining.len() && remaining[i].is_ascii_whitespace() {
-            i += 1;
+    /// How many parentheses wrap the declarator name at hand: `((x))` is 2,
+    /// a bare name 0.  A typedef name or a keyword in them is no name: in
+    /// a parameter, `(T)` is a function's parameter list (C99 6.7.5.3p11).
+    fn paren_name_depth(&self) -> usize {
+        if self.current != Token::LParen {
+            return 0;
         }
-        if i >= remaining.len() || !(remaining[i].is_ascii_alphabetic() || remaining[i] == b'_') {
-            return false;
+        let rest = self.lexer.remaining_bytes();
+        let skip = |mut i: usize| {
+            while i < rest.len() && rest[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            i
+        };
+        let (mut i, mut depth) = (skip(0), 1);
+        while i < rest.len() && rest[i] == b'(' {
+            depth += 1;
+            i = skip(i + 1);
         }
         let start = i;
-        while i < remaining.len() && (remaining[i].is_ascii_alphanumeric() || remaining[i] == b'_')
-        {
+        while i < rest.len() && (rest[i].is_ascii_alphanumeric() || rest[i] == b'_') {
             i += 1;
         }
-        let word = &remaining[start..i];
-        // If followed by `)` (after optional whitespace) and the word is not
-        // a type keyword, this is a parenthesized name.
-        while i < remaining.len() && remaining[i].is_ascii_whitespace() {
+        let Ok(word) = std::str::from_utf8(&rest[start..i]) else { return 0 };
+        if word.is_empty() || word.as_bytes()[0].is_ascii_digit() || self.typedef_names.contains(word) {
+            return 0;
+        }
+        if !matches!(crate::lex::Lexer::new(word).next_token(), Ok(Token::Ident(_))) {
+            return 0;
+        }
+        for _ in 0..depth {
+            i = skip(i);
+            if i >= rest.len() || rest[i] != b')' {
+                return 0;
+            }
             i += 1;
         }
-        if i >= remaining.len() || remaining[i] != b')' {
-            return false;
+        depth
+    }
+
+    /// A declarator's name, in as many parentheses as it comes in: `x`,
+    /// `(x)` and `((x))` declare the same (C99 6.7.5p6).
+    fn expect_declarator_name(&mut self) -> Result<String, Error> {
+        let depth = self.paren_name_depth();
+        for _ in 0..depth {
+            self.advance()?;
         }
-        !matches!(
-            word,
-            b"void"
-                | b"int"
-                | b"char"
-                | b"short"
-                | b"long"
-                | b"float"
-                | b"double"
-                | b"unsigned"
-                | b"signed"
-                | b"struct"
-                | b"union"
-                | b"enum"
-                | b"const"
-                | b"volatile"
-                | b"_Bool"
-        )
+        let name = self.expect_ident()?;
+        for _ in 0..depth {
+            self.expect(&Token::RParen)?;
+        }
+        Ok(name)
     }
 
     /// The `*`s of a declarator, each with the qualifiers after it, which
@@ -3413,7 +3423,7 @@ impl<'a> Parser<'a> {
                 let mut objects = Vec::new();
                 loop {
                     let ret_ty = self.parse_pointer_type(base_ty.clone());
-                    let name = self.expect_ident()?;
+                    let name = self.expect_declarator_name()?;
                     if self.current == Token::LParen {
                         self.parse_block_fn_declarator(name, ret_ty)?;
                     } else {
@@ -3612,7 +3622,7 @@ impl<'a> Parser<'a> {
             let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
             (name, self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?, None)
         } else {
-            let name = self.expect_ident()?;
+            let name = self.expect_declarator_name()?;
             self.skip_attributes()?;
             if self.current == Token::LParen {
                 if is_static {

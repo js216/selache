@@ -17,7 +17,7 @@ import case_header
 HERE = pathlib.Path(__file__).resolve().parent
 CORE = HERE / "cases" / "core"
 # Limits selcc does not reach yet, kept with their bug.
-KNOWN = {"paren_declarators", "all"}
+KNOWN = set()
 MOD = 0xFFFF
 
 

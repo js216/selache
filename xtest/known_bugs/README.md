@@ -207,17 +207,6 @@ Their @sim_err budgets record those gaps.  An earlier note on the ISA
 branch suspected two 64-bit stalls in a short hardware loop; which
 instruction pairs selsim charges wrongly is not established.
 
-## selcc: parenthesized declarator names
-
-A declarator's name may stand in any number of parentheses (C99
-6.7.5p6): `int ((x));` declares x.  selcc takes one pair at file scope
-and in a typedef (`is_paren_declarator` looks for `( name )` alone), and
-none in a block or a parameter list: `int (x) = 1;` in a function,
-`int g(int (y))` and `static int ((pd));` are all refused with "expected
-identifier, got LParen".  cctest_limit_paren_declarators.c (63 levels,
-a translation limit of C99 5.2.4.1) and cctest_limit_all.c, which holds
-it, are here until it is fixed (new_limits.py writes them here).
-
 ## selcc: a nested member reloads its base
 
 `g.p.y` for a file-scope struct `g` with a struct member `p` loads the
