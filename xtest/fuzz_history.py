@@ -1,64 +1,68 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0
-# fuzz_history.py -- what every fuzz run so far ran into, and how far it got
+# fuzz_history.py -- whether fuzzing is converging, from run.py's fuzz.log
 # Copyright (c) 2026 Jakob Kastelic
 #
-# usage: fuzz_history.py [logfile]
+# usage: fuzz_history.py [-c] [logfile]       (default fuzz.log)
 #
-# `fuzz.log` is append-only across runs, so it already holds the whole
-# history.  This reads it back: one line per run, then the trend that says
-# whether the compiler is converging -- cases survived between stops.
-#
-# A run ends on the first problem of any kind, so the ending verdict is the
-# interesting part.  MISMATCH and BUILDFAIL are the compiler's; NORESULT and
-# FAULT have so far been the harness's or a slow case, so they are counted
-# separately.  Only the compiler column says anything about convergence.
+# One row per day (-c: per selcc commit, in the order first seen): cases
+# judged on the board, rejected by the host check, failed, judged cases per
+# failure, and how many failures had a signature not seen on any earlier
+# row.  Converging means judged-per-failure rising and new signatures
+# falling.  A signature is the verdict and its why= with numbers blanked.
+# The failures follow, one per signature with its first reproduction.
 
 import re
 import sys
+from collections import OrderedDict
 from pathlib import Path
 
-COMPILER_STOPS = {"MISMATCH", "BUILDFAIL"}
 
-log = Path(sys.argv[1] if len(sys.argv) > 1 else "build/fuzz/fuzz.log")
-runs, cur = [], None
-for line in log.read_text(errors="replace").splitlines():
-    started = re.match(r"=== run started (\S+) master seed (\d+)", line)
-    if started:
-        cur = {"when": started.group(1)[:16].replace("T", " "),
-               "seed": started.group(2), "cases": 0, "ok": 0, "end": ""}
-        runs.append(cur)
-        continue
-    if cur is None or not line.startswith("#0"):
-        continue
-    cur["cases"] += 1
-    counts = re.search(r"(\d+)ok/(\d+)rj", line)
-    if counts:
-        cur["ok"] = max(cur["ok"], int(counts.group(1)))
-    verdict = re.search(r"\b(MISMATCH|NORESULT|BUILDFAIL|FAULT)\b", line)
-    if verdict:
-        cur["end"] = verdict.group(1)
+def parse(line):
+    head, _, why = line.partition(" why=")
+    f = head.split()
+    if len(f) < 6 or not f[2].startswith("m="):
+        return None
+    rec = {"day": f[0][:10], "commit": f[1], "status": f[6], "why": why.strip(),
+           "repro": f"./run.py fuzz -s {f[2][2:]} -n {f[3][2:]} -1"}
+    rec["sig"] = rec["status"] + " " + re.sub(r"0x[0-9a-fA-F]+|\d+", "#", rec["why"])[:60]
+    return rec
 
-runs = [r for r in runs if r["cases"]]
-if not runs:
-    sys.exit("no runs in " + str(log))
 
-print(f"{'started':<17} {'seed':>11} {'cases':>6} {'passed':>7}  ended on")
-for r in runs:
-    print(f"{r['when']:<17} {r['seed']:>11} {r['cases']:>6} {r['ok']:>7}"
-          f"  {r['end'] or '(running)'}")
+def main(argv):
+    by_commit = "-c" in argv
+    rest = [a for a in argv if a != "-c"]
+    log = Path(rest[0] if rest else Path(__file__).with_name("fuzz.log"))
+    rows, seen, sigs = OrderedDict(), set(), OrderedDict()
+    for line in log.read_text(errors="replace").splitlines():
+        r = parse(line)
+        if r is None:
+            continue
+        row = rows.setdefault(r["commit"] if by_commit else r["day"],
+                              {"judged": 0, "reject": 0, "fail": 0, "new": 0})
+        if r["status"] == "REJECT":
+            row["reject"] += 1
+            continue
+        row["judged"] += 1
+        if r["status"] == "PASS":
+            continue
+        row["fail"] += 1
+        if r["sig"] not in seen:
+            seen.add(r["sig"])
+            row["new"] += 1
+            sigs[r["sig"]] = [0, r["repro"], r["why"]]
+        sigs[r["sig"]][0] += 1
+    print(f"{'commit' if by_commit else 'day':<10} {'judged':>8} {'reject':>8} {'fail':>6} "
+          f"{'per fail':>9} {'new':>5}")
+    for key, row in rows.items():
+        per = f"{row['judged'] / row['fail']:.0f}" if row["fail"] else "-"
+        print(f"{key:<10} {row['judged']:>8} {row['reject']:>8} {row['fail']:>6} {per:>9} {row['new']:>5}")
+    for sig, (count, repro, why) in sigs.items():
+        print(f"\n{count:>5}x {sig.split()[0]} {why[:70]}\n       {repro}")
+    return 0
 
-best = max(runs, key=lambda r: r["ok"])
-print(f"\ntotal: {sum(r['cases'] for r in runs)} cases, "
-      f"{sum(r['ok'] for r in runs)} passed, {len(runs)} runs")
-print(f"best run: {best['ok']} passed (seed {best['seed']}, {best['when']})")
 
-compiler = [r for r in runs if r["end"] in COMPILER_STOPS]
-other = [r for r in runs if r["end"] and r["end"] not in COMPILER_STOPS]
-print(f"\nstopped by the compiler: {len(compiler)}   by the harness or a slow "
-      f"case: {len(other)}")
-if compiler:
-    print("cases survived before each compiler stop, oldest first:")
-    print("  " + "  ".join(str(r["cases"]) for r in compiler))
-    print("  (rising = converging; a run that ends on anything else is a "
-          "lower bound, not a failure)")
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+
+# end file fuzz_history.py

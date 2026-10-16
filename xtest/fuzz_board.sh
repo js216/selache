@@ -13,9 +13,12 @@
 # <name>.0x<expect>.ldr into <spool>/in and this boots it, reads the
 # harness's "got <hex> ticks <hex>" line back, compares against the expect
 # that travelled in the filename, and writes <spool>/out/<name>.res for the
-# host to collect.  A case that does not pass leaves its .ldr in
-# <spool>/failed and a .res saying why, and the run carries on: whether a
-# wrong answer ends the run is the driver's decision, not this program's.
+# host to collect.  A case that does not pass leaves its .ldr and the end of
+# the loader's log in <spool>/failed, the newest FAILED_KEEP (20) of them,
+# and a .res saying why, and the run carries on: whether a wrong answer ends
+# the run is the driver's decision, not this program's.  Results and
+# half-sent uploads an hour old are deleted.  Nothing else grows: on a
+# terminal every case gets a line, otherwise only those that did not pass.
 #
 # ~SYS_FAULT fails the case the moment it is asserted (dsp_load watches it
 # while it waits for the answer) and again if it is asserted after the
@@ -57,6 +60,7 @@ ticks_per_ms=106875
 # lock, which anything else loading the DSP takes too.  Per case, not for
 # the whole run: this program never exits on its own.
 BOARD_LOCK=${BOARD_LOCK:-/tmp/sel-board.lock}
+FAILED_KEEP=${FAILED_KEEP:-20}
 locked() { flock "$BOARD_LOCK" "$@"; }
 
 if [ ! -x "$loader" ]; then
@@ -170,22 +174,33 @@ run_case()
    fi
 
    if [ -n "$got" ]; then gotf=$(printf '%08x' "$((0x$got))"); else gotf=????????; fi
-   say "$(printf '%-8s %6sms %9sus %10scyc got=0x%s %s %s' \
-      "$verdict" "$ms" "$us" "$cyc" "$gotf" "$name" "$why")"
+   if [ -t 1 ] || [ "$verdict" != PASS ] || [ -n "$slow" ]; then
+      say "$(printf '%-8s %6sms %9sus %10scyc got=0x%s %s %s' \
+         "$verdict" "$ms" "$us" "$cyc" "$gotf" "$name" "$why")"
+   fi
 
    # A first try that gave up before its budget is the same fault a NORESULT
    # is, caught on a case that answered second time round.  Nothing else
    # keeps what the loader said about it.
-   [ -n "$slow" ] && cp "$LOADER_LOG" "$SPOOL/failed/$name.slow.loader" 2>/dev/null
-
-   # A driver reading this file gets each result as it happens, without
-   # having to poll the spool for it.
-   printf '%s %s %s %s %s\n' "$name" "$verdict" "0x${got:-0}" "$exp" "$cyc" \
-      >> "$SPOOL/results"
+   [ -n "$slow" ] && tail -c 65536 "$LOADER_LOG" > "$SPOOL/failed/$name.slow.loader"
    [ "$verdict" = PASS ]
 }
 trap 'summary; exit 0' INT TERM
 trap 'summary' USR1
+
+# Keeps the newest FAILED_KEEP cases in failed/ and drops results and
+# uploads whose client went away without collecting them.
+prune()
+{
+   ls -1t "$SPOOL"/failed/*.ldr 2>/dev/null | tail -n +$((FAILED_KEEP + 1)) |
+   while read -r old; do
+      rm -f "$old" "${old%.0x*.ldr}".loader
+   done
+   ls -1t "$SPOOL"/failed/*.slow.loader 2>/dev/null | tail -n +$((FAILED_KEEP + 1)) |
+   while read -r old; do rm -f "$old"; done
+   find "$SPOOL/out" -type f -mmin +60 -exec rm -f {} +
+   find "$SPOOL/in" -type f -mmin +60 \( -name '.*' -o ! -name '*.0x*.ldr' \) -exec rm -f {} +
+}
 
 # Names the fields of every case line below, in order.
 HEADER="# time verdict wall_ms dsp_us cycles got job [why]"
@@ -205,6 +220,7 @@ if command -v flock > /dev/null 2>&1; then
       exit 2
    fi
 fi
+prune
 echo "fuzz_board: spool $SPOOL, loader $loader, $cmd, waiting for cases"
 printf '%s\n' "$HEADER"
 
@@ -237,8 +253,9 @@ while :; do
       # one, `run.py corpus` wants the totals.
       fail=$((fail + 1))
       mv "$f" "$SPOOL/failed/" 2>/dev/null
-      cp "$LOADER_LOG" "$SPOOL/failed/$name.loader" 2>/dev/null
+      tail -c 65536 "$LOADER_LOG" > "$SPOOL/failed/$name.loader"
    fi
+   [ $((n % 100)) -eq 0 ] && prune
 done
 
 # end file fuzz_board.sh

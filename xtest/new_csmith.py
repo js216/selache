@@ -382,8 +382,11 @@ def host_eval(case_text, stats=None):
                 raise UBDetected(
                     f"{tool} compile used > {COMPILE_CPU_LIMIT} CPU s")
             if cp.returncode != 0:
+                errs = [l for l in cp.stderr.splitlines() if "error:" in l]
+                first = (errs or cp.stderr.splitlines() or ["no output"])[0]
                 raise UBDetected(
-                    f"{tool} failed to compile case:\n{cp.stderr}")
+                    f"{tool} failed to compile case: "
+                    f"{first.replace(str(tmpd) + '/', '')}")
             t_run = time.monotonic()
             cp, over = run_cpu(
                 [str(bin_path)], HOST_RUN_TIMEOUT,

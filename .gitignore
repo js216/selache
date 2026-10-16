@@ -8,3 +8,4 @@ target
 __pycache__
 platform.info
 xtest/draft_cases/
+xtest/fuzz.log

@@ -20,11 +20,12 @@ corpus  every case under cases/ (or the CASEs given), in name order.  Each
         the Nth case, or the named one.
 fuzz    endless csmith programs, case INDEX from master seed SEED (random
         unless given, always printed): gcc and clang settle the answer,
-        selcc builds it, selsim and the board must agree.  Stops at the first
-        failure, keeping everything under build/fuzz/failed/<stem>/; with
-        --forever keeps going and lists each in build/fuzz/failures.log.  -1
-        runs one case (with -s and -n, reproduces it), -c COUNT that many; -p
-        pins the profile.
+        selcc builds it, selsim and the board must agree.  Each case appends
+        one line to FUZZ_LOG (default fuzz.log): time, selcc commit, m=SEED
+        n=INDEX, csmith seed and profile, verdict, board and selsim cycles,
+        why= for a failure; nothing else is kept.  Stops at the first
+        failure unless --forever.  -1 runs one case (with -s and -n,
+        reproduces it), -c COUNT that many; -p pins the profile.
 build   build the cases (default all) into build/sel/ and stop: assembly,
         objects, .dxe and NAME.0xEXPECT.ldr for checks that need no board.
 
@@ -48,7 +49,6 @@ import os
 import random
 import re
 import resource
-import shutil
 import subprocess
 import sys
 import time
@@ -551,6 +551,18 @@ def corpus(args):
 
 # --- fuzz -----------------------------------------------------------------
 
+FUZZ_LOG = Path(os.environ.get("FUZZ_LOG", HERE / "fuzz.log"))
+
+
+def commit_id():
+    """selache's commit, with `+` when the tree has changes."""
+    git = ["git", "-C", str(ROOT)]
+    head = subprocess.run([*git, "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run([*git, "status", "--porcelain", "--untracked-files=no"],
+                           capture_output=True, text=True).stdout.strip()
+    return (head or "unknown") + ("+" if dirty else "")
+
+
 def fuzz(args):
     forever, count, seed, index, profile = False, None, None, 0, None
     it = iter(args)
@@ -573,78 +585,59 @@ def fuzz(args):
     os.chdir(HERE)
     if seed is None:
         seed = random.SystemRandom().randrange(1 << 32)
-    work = HERE / "build" / "fuzz"
-    failed_dir = work / "failed"
-    failed_dir.mkdir(parents=True, exist_ok=True)
-    logf = open(work / "fuzz.log", "a")
+    commit = commit_id()
+    logf = open(FUZZ_LOG, "a")
     feed = BoardFeed()
     if not feed.serving():
         sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
     ensure_archive()
     n = {"ok": 0, "rj": 0, "fail": 0}
     started = time.monotonic()
-    reported = set()
 
-    def say(s):
-        print(s[:160], flush=True)
-        logf.write(s + "\n")
+    def record(p, status, why="", board=None, sim=None):
+        """One line of FUZZ_LOG and of the terminal for a case."""
+        e = p.extra
+        why = " ".join(str(why).split())[:100]
+        line = (f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {commit} m={seed} n={p.key} s={e['seed']} "
+                f"p={e['profile']} {status} board={board or '-'} sim={sim or '-'} lines={e.get('lines', 0)} "
+                f"g={e.get('g', 0):.1f} b={e.get('b', 0):.1f} t={e.get('m', 0):.1f}")
+        logf.write(f"{line} why={why}\n" if why else line + "\n")
         logf.flush()
-
-    def keep(p, reason):
-        d = failed_dir / p.extra["stem"]
-        d.mkdir(parents=True, exist_ok=True)
-        cases = work / "cases"
-        for f in cases.glob(f"{p.name}.*"):
-            shutil.copy(f, d)
-        (d / "repro.txt").write_text(
-            f"reason:   {reason}\nseed:     {p.extra['seed']}\nprofile:  {p.extra['profile']}\n\n"
-            f"reproduce this one case:\n  ./run.py fuzz -s {seed} -n {p.key} -1\n\n"
-            f"regenerate the raw csmith program:\n  {p.extra.get('argv', '')} -o {p.extra['stem']}.c\n")
-        if p.log:
-            (d / "build.log").write_text(p.log)
-        n["fail"] += 1
-        if forever:
-            with open(work / "failures.log", "a") as f:
-                f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} #{p.key:05d} {p.extra['stem']} {d} -- {reason}\n")
-        say(f"run: FAILURE kept in {d} -- {reason}")
+        print(f"{line} {why}"[:200], flush=True)
+        if status not in ("PASS", "REJECT"):
+            n["fail"] += 1
+            print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -1", flush=True)
 
     def clean(p):
-        for f in (work / "cases").glob(f"{p.name}.*"):
+        for f in (HERE / "build" / "fuzz" / "cases").glob(f"{p.name}.*"):
             f.unlink()
 
     def summary():
         el = max(time.monotonic() - started, 1)
         tot = n["ok"] + n["rj"] + n["fail"]
-        say(f"run: {tot} cases in {int(el) // 60}m{int(el) % 60:02d}s ({tot * 60 / el:.1f}/min) from master seed {seed}")
-        nxt = index
-        while nxt in reported:
-            nxt += 1
-        say(f"run: {n['ok']} passed, {n['rj']} rejected before the board, {n['fail']} failed, next index {nxt}")
-
-    def tag(p):
-        return f"#{p.key:05d} s={p.extra['stem']} {p.extra['profile']:<4} {p.extra.get('lines', 0):5}L"
+        print(f"run: {tot} cases in {int(el) // 60}m{int(el) % 60:02d}s, {n['ok']} passed, {n['rj']} rejected, "
+              f"{n['fail']} failed; master seed {seed}, logged in {FUZZ_LOG}", flush=True)
 
     def judged(p, res):
         """True when the case passed."""
-        reported.add(p.key)
         verdict = field(res, "status")
         cyc = field(res, "cyc")
         fields, simv = simcase.judge(p.sim, p.expect, int(cyc) if cyc else None)
-        e = p.extra
-        line = (f"{tag(p)} g{e['g']:.2f} b{e['b']:.2f} m{e['m']:.2f} e={p.expect:08x} "
-                f"{verdict or 'NOANSWER'} {n['ok'] + 1 if verdict == 'PASS' and simv == 'SIMOK' else n['ok']}ok/{n['rj']}rj "
-                f"{fields} r={e['r']}")
+        sim_cyc = field(fields, "sim_cyc")
+        cyc = cyc and str(int(cyc) * simcase.CCLK_PER_SCLK)
+        clean(p)
         if verdict == "PASS" and simv == "SIMOK":
             n["ok"] += 1
-            say(line)
-            clean(p)
+            record(p, "PASS", board=cyc, sim=sim_cyc)
             return True
-        say(f"{line} {simv if verdict == 'PASS' else ''}".rstrip())
-        keep(p, f"board said {res}" if verdict != "PASS" else f"selsim: {fields} {simv}")
-        if not verdict and forever:
-            while not feed.serving():
-                say(f"run: waiting for the board ({time.strftime('%H:%M:%S')})")
-                time.sleep(60)
+        if verdict != "PASS":
+            record(p, verdict or "NOANSWER", f"exp={p.expect:#x} {res}", board=cyc, sim=sim_cyc)
+            if forever:
+                while not feed.serving():
+                    print(f"run: waiting for the board ({time.strftime('%H:%M:%S')})", flush=True)
+                    time.sleep(60)
+        else:
+            record(p, simv, fields, board=cyc, sim=sim_cyc)
         return False
 
     def jobs():
@@ -653,24 +646,18 @@ def fuzz(args):
             yield i, seed, profile or PROFILES[i % 3]
             i += 1
 
-    say(f"run: fuzz from master seed {seed} index {index} (rerun with -s {seed} -n {index}), board {feed.board.host}")
-    say("# idx seed prof lines g=gen b=build m=selsim [s] e=expect verdict ok/rj sim r=ready")
+    print(f"run: fuzz from master seed {seed} index {index} (rerun with -s {seed} -n {index}), "
+          f"board {feed.board.host}, selcc {commit}", flush=True)
     try:
-        for p, r in pipeline(jobs(), prepare_fuzz):
+        for p, _ in pipeline(jobs(), prepare_fuzz):
             if p.verdict:
-                reported.add(p.key)
-            if p.verdict == "REJECT":
-                n["rj"] += 1
-                say(f"{tag(p)} REJECT {p.why}")
                 clean(p)
-                continue
-            if p.verdict:
-                say(f"{tag(p)} {p.verdict} {p.why}")
-                keep(p, f"{p.verdict}: {p.why}")
-                if not forever:
+                if p.verdict == "REJECT":
+                    n["rj"] += 1
+                record(p, p.verdict, p.why)
+                if p.verdict != "REJECT" and not forever:
                     break
                 continue
-            p.extra["r"] = r
             feed.ship(p)
             if feed.full():
                 q, res = feed.finish()
@@ -686,6 +673,7 @@ def fuzz(args):
         for q, _ in feed.pending:
             clean(q)
         feed.close()
+        logf.close()
     summary()
     return 1 if n["fail"] else 0
 
