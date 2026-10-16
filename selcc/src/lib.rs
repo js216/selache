@@ -13050,6 +13050,18 @@ fn substitute_single_use_pure_locals_in_expr(
         | Expr::Cast(_, operand) => {
             substitute_single_use_pure_locals_in_expr(operand, stmt_idx, candidates, substituted);
         }
+        // The values inside an address or an lvalue are read: `&b[i][j]`
+        // and `a[i]++` read i.  A candidate whose own address is taken, or
+        // that is written, is never one.
+        Expr::AddrOf(operand)
+        | Expr::PreInc(operand)
+        | Expr::PreDec(operand)
+        | Expr::PostInc(operand)
+        | Expr::PostDec(operand)
+            if !matches!(operand.as_ref(), Expr::Ident(_)) =>
+        {
+            substitute_single_use_pure_locals_in_expr(operand, stmt_idx, candidates, substituted);
+        }
         Expr::AddrOf(_)
         | Expr::PreInc(_)
         | Expr::PreDec(_)
@@ -13060,7 +13072,10 @@ fn substitute_single_use_pure_locals_in_expr(
             substitute_single_use_pure_locals_in_expr(lhs, stmt_idx, candidates, substituted);
             substitute_single_use_pure_locals_in_expr(rhs, stmt_idx, candidates, substituted);
         }
-        Expr::Assign { value, .. } | Expr::CompoundAssign { value, .. } => {
+        Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
+            if !matches!(target.as_ref(), Expr::Ident(_)) {
+                substitute_single_use_pure_locals_in_expr(target, stmt_idx, candidates, substituted);
+            }
             substitute_single_use_pure_locals_in_expr(value, stmt_idx, candidates, substituted);
         }
         Expr::Call { args, .. } => {

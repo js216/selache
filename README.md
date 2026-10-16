@@ -114,7 +114,6 @@ Example workflow:
 - Source bytes above 0x7F in a string literal are doubled
 - `aligned` on a local or a struct member is not applied
 - An initializer of a bit-field `#pragma pack` lays across a word is refused
-- Wrong answers, not yet triaged: gcc `ieee_copysign2`, `strlen_2`/`_3`
 - Wrong answers, not yet triaged: 6 LLVM compiler-rt float builtins
 - 100000 case labels take selcc about 50 minutes to compile
 - selsim's cycle count can be a few percent off the board's
