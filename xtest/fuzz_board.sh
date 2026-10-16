@@ -17,8 +17,9 @@
 # the loader's log in <spool>/failed, the newest FAILED_KEEP (20) of them,
 # and a .res saying why, and the run carries on: whether a wrong answer ends
 # the run is the driver's decision, not this program's.  Results and
-# half-sent uploads an hour old are deleted.  Nothing else grows: on a
-# terminal every case gets a line, otherwise only those that did not pass.
+# half-sent uploads an hour old are deleted.  Every case gets a line on
+# stdout; when that is a file past LOG_MAX (1 MiB) it is emptied, so start
+# it with >> to have the next line written at its new end.
 #
 # ~SYS_FAULT fails the case the moment it is asserted (dsp_load watches it
 # while it waits for the answer) and again if it is asserted after the
@@ -61,6 +62,7 @@ ticks_per_ms=106875
 # the whole run: this program never exits on its own.
 BOARD_LOCK=${BOARD_LOCK:-/tmp/sel-board.lock}
 FAILED_KEEP=${FAILED_KEEP:-20}
+LOG_MAX=${LOG_MAX:-1048576}
 locked() { flock "$BOARD_LOCK" "$@"; }
 
 if [ ! -x "$loader" ]; then
@@ -174,10 +176,8 @@ run_case()
    fi
 
    if [ -n "$got" ]; then gotf=$(printf '%08x' "$((0x$got))"); else gotf=????????; fi
-   if [ -t 1 ] || [ "$verdict" != PASS ] || [ -n "$slow" ]; then
-      say "$(printf '%-8s %6sms %9sus %10scyc got=0x%s %s %s' \
-         "$verdict" "$ms" "$us" "$cyc" "$gotf" "$name" "$why")"
-   fi
+   say "$(printf '%-8s %6sms %9sus %10scyc got=0x%s %s %s' \
+      "$verdict" "$ms" "$us" "$cyc" "$gotf" "$name" "$why")"
 
    # A first try that gave up before its budget is the same fault a NORESULT
    # is, caught on a case that answered second time round.  Nothing else
@@ -188,10 +188,14 @@ run_case()
 trap 'summary; exit 0' INT TERM
 trap 'summary' USR1
 
-# Keeps the newest FAILED_KEEP cases in failed/ and drops results and
-# uploads whose client went away without collecting them.
+# Keeps the newest FAILED_KEEP cases in failed/, drops results and uploads
+# whose client went away without collecting them, and empties a log file
+# grown past LOG_MAX.
 prune()
 {
+   if [ -f /proc/$$/fd/1 ] && [ "$(wc -c < /proc/$$/fd/1)" -gt "$LOG_MAX" ]; then
+      : > /proc/$$/fd/1
+   fi
    ls -1t "$SPOOL"/failed/*.ldr 2>/dev/null | tail -n +$((FAILED_KEEP + 1)) |
    while read -r old; do
       rm -f "$old" "${old%.0x*.ldr}".loader
