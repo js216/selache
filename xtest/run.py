@@ -284,8 +284,13 @@ def resolve(args):
 
 
 def first_error(log):
-    lines = [l for l in log.splitlines() if "error" in l.lower()] or log.splitlines() or ["?"]
-    return lines[0][:160]
+    """The first line naming an error, and the one after a bare banner
+    such as seld's `%seld - FATAL ERROR`."""
+    lines = [l for l in log.splitlines() if l.strip()] or ["?"]
+    i = next((k for k, l in enumerate(lines) if "error" in l.lower()), 0)
+    if lines[i].lstrip().startswith("%") and i + 1 < len(lines):
+        return f"{lines[i].strip()}: {lines[i + 1].strip()}"[:160]
+    return lines[i][:160]
 
 
 def fuzz_seed(master, i):
