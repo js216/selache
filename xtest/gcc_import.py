@@ -101,8 +101,9 @@ BUILTINS_LEFT_OUT = {"abs-1": "only checks which calls were expanded inline",
                      **{s: "not a C99 library function" for s in
                         ("mempcpy", "mempcpy-2", "strpcpy", "strpcpy-2", "strnlen", "uabs-1", "uabs-2", "uabs-3")}}
 
-# Attributes selcc refuses rather than ignores.
-REFUSED_ATTRS = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packed|vector_size)_*\b")
+# Attributes selcc refuses rather than ignores, and GNU keywords it refuses.
+REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packed|vector_size)_*\b|"
+                     r"\b(__alignof(?:__)?)\b")
 
 CAP = ["-p", "MemoryMax=2G", "-p", "MemorySwapMax=0"]
 UNITS = itertools.count()
@@ -459,9 +460,9 @@ def main(argv):
         if (exe / f"{stem}.x").exists() or options(text):
             print(f"left out {stem}: per-test options")
             continue
-        refused = REFUSED_ATTRS.search(code_only(text))
+        refused = REFUSED.search(code_only(text))
         if refused:
-            print(f"left out {stem}: selcc refuses __attribute__(({refused.group(1)}))")
+            print(f"left out {stem}: selcc refuses {refused.group(1) or refused.group(2)}")
             continue
         out = adapt(text, stem, setdir, name)
         try:

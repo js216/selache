@@ -45,7 +45,7 @@ Example workflow:
 - `__attribute__((weak, aligned(N), noinline))`; others ignored
 - `aligned` places a file-scope object
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
-- `__alignof__`, `__builtin_offsetof`: as in GNU C
+- `__builtin_offsetof`: as in GNU C
 - `typeof`, `__typeof__`: of a type or of a declared object's name
 - `__builtin_types_compatible_p(T1, T2)`: 1 when the two types match
 - `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer

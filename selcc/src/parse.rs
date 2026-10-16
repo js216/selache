@@ -4466,26 +4466,6 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Expr::CharLit(val))
             }
-            Token::Alignof => {
-                self.advance()?;
-                self.expect(&Token::LParen)?;
-                if !self.is_type_token() {
-                    return Err(self.err("__alignof__ takes a type name".to_string()));
-                }
-                let ty = self.parse_type()?;
-                let ty = self.parse_pointer_type(ty);
-                // `__alignof__(int (*)(int))`, the same declarator form
-                // `sizeof` accepts.
-                let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
-                    self.parse_paren_abstract_declarator(ty)?
-                } else {
-                    ty
-                };
-                let (ty, _) = self.parse_array_dimensions(ty)?;
-                self.expect(&Token::RParen)?;
-                let align = crate::types::alignment_ctx(&ty, &self.type_ctx());
-                Ok(Expr::IntLit(i64::from(align), crate::token::IntSuffix::None))
-            }
             Token::Sizeof => {
                 self.advance()?;
                 if self.current == Token::LParen {
@@ -6520,39 +6500,11 @@ mod tests {
         ));
     }
 
-    /// `__alignof__` folds to the type's alignment where it is
-    /// parsed.  Values agreed with cc21k for this part: a `long long`
-    /// and a `double` align to 4 here, not 8 as on the host.
+    /// `__alignof__` is no keyword: `offsetof` on a struct of a char and
+    /// the type gives the alignment in C99.
     #[test]
-    fn alignof_folds_to_the_type_alignment() {
-        let src = "struct U { char c; int i; };
-                   struct P { char a; char b; };
-                   int a_int = __alignof__(int);
-                   int a_char = __alignof__(char);
-                   int a_short = __alignof__(short);
-                   int a_ll = __alignof__(long long);
-                   int a_u = __alignof__(struct U);
-                   int a_p = __alignof__(struct P);";
-        let unit = parse(src).expect("parse __alignof__");
-        let want = [
-            ("a_int", 4),
-            ("a_char", 1),
-            ("a_short", 2),
-            ("a_ll", 4),
-            ("a_u", 4),
-            ("a_p", 1),
-        ];
-        for (name, value) in want {
-            let global = unit
-                .globals
-                .iter()
-                .find(|g| g.name == name)
-                .unwrap_or_else(|| panic!("{name} missing"));
-            match global.init.as_ref() {
-                Some(Expr::IntLit(got, _)) => assert_eq!(*got, value, "{name}"),
-                other => panic!("{name}: expected a folded alignment, got {other:?}"),
-            }
-        }
+    fn alignof_is_refused() {
+        assert!(parse("int a = __alignof__(int);").is_err());
     }
 
     #[test]

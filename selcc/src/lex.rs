@@ -363,9 +363,6 @@ impl<'a> Lexer<'a> {
             "enum" => Token::Enum,
             "typedef" => Token::Typedef,
             "sizeof" => Token::Sizeof,
-            // `_Alignof` is C11, which cc21k rejects; `__alignof__` is
-            // the spelling it and gcc both take.
-            "__alignof__" => Token::Alignof,
             // `__const`, `__volatile__` and the like: GCC's alternate
             // spellings, which its headers and tests use.
             "const" => Token::Const,

@@ -8,9 +8,9 @@
 
 /* `(int (*)[3])a` -- the cast a walk over a multidimensional array
    needs -- did not parse: "expected LParen, got LBracket".  After `(*)`
-   the three type-name sites (a cast, `sizeof`, `__alignof__`) each
-   demanded a parameter list, so the only abstract declarator they took
-   was a function pointer.  What the pointer aims at is decided by what
+   the type-name sites (a cast, `sizeof`) each demanded a parameter
+   list, so the only abstract declarator they took was a function
+   pointer.  What the pointer aims at is decided by what
    follows the closing paren, exactly as it is for the named declarator
    `int (*p)[3]`, and `finish_paren_ptr_type` already made that decision
    for that one.
