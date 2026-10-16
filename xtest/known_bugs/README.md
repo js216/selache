@@ -218,22 +218,6 @@ its anonymous member was named (16 to 17).  Separately, `z += 1` for a
 FLOAT R0`) where `z += 1.0f` loads the constant.  Both are code quality,
 not correctness.
 
-## selcc: three wrong answers from fuzzing, 2026-10-12
-
-cctest_csmith_bce5f5fa.c, generated under the strict C99 check and
-built by selcc c44fd8f6, answered 0x2cb8e66b on the board for gcc's
-and clang's 0xae2168c0.  Not triaged.
-
-cctest_csmith_7534ebcc.c (csmith seed 1966402508, profile aggregate) is
-strict C99; gcc and clang return 0x6c5bce0a, the board 0xd648919e after
-65 million cycles.  selcc c44fd8f6 gives 0xbe615eda in selsim, and the
-right answer with SELCC_SKIP_PASSES=all: an AST pass is at fault, which
-one is not established.  csmith f5acd731 (seed 4121745201)
-gave 0xa67a7c8b for 0x2b9da5b6, but is not strict C99 (it converts
-between pointers to signed and unsigned integers), which selcc now
-refuses and the fuzzer no longer generates; whether the wrong answer
-is a code bug of its own is not established.
-
 ## selcc: a packed bit-field across a word in an initializer
 
 cctest_gcc_pr79737_1.c lays `int` bit-fields of 18, 1, 24, 15 and 14

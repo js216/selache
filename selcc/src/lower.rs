@@ -3568,6 +3568,19 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         ctx.emit(IrOp::Ret(Some(dst_addr)));
                         return Ok(());
                     }
+                    // RetStruct reads whole words from its source: a
+                    // struct off a word boundary, such as a byte-sized
+                    // element of an array, goes through an aligned copy.
+                    let src_addr = if lvalue_needs_unaligned_word_access(e, ctx) {
+                        let byte_size = crate::types::size_bytes_ctx(&ctx.return_type, ctx);
+                        let slot = ctx.alloc_frame(num_words) + num_words - 1;
+                        let tmp = ctx.alloc_vreg_ptr();
+                        ctx.emit(IrOp::FrameAddr(tmp, slot as i32));
+                        emit_struct_copy_exact_aligned(ctx, tmp, src_addr, byte_size, false, true);
+                        tmp
+                    } else {
+                        src_addr
+                    };
                     ctx.emit(IrOp::RetStruct {
                         src_addr,
                         dst_addr,
