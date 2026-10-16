@@ -1001,9 +1001,7 @@ fn expr_contains_call(expr: &Expr) -> bool {
         | Expr::PreInc(operand)
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
-        | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => expr_contains_call(operand),
+        | Expr::PostDec(operand) => expr_contains_call(operand),
         Expr::Binary { op, lhs, rhs } => {
             matches!(op, BinaryOp::Div | BinaryOp::Mod)
                 || expr_contains_call(lhs)
@@ -1251,7 +1249,6 @@ fn collect_assigned_expr(expr: &Expr, set: &mut HashSet<String>) {
         | Expr::WideStringLit(_)
         | Expr::CharLit(_)
         | Expr::Ident(_) => {}
-        Expr::RealPart(inner) | Expr::ImagPart(inner) => collect_assigned_expr(inner, set),
         Expr::InitList(exprs) => {
             for e in exprs {
                 collect_assigned_expr(e, set);
@@ -1414,8 +1411,6 @@ fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => add_address_taken_roots_expr(operand, set),
         Expr::Binary { lhs, rhs, .. }
@@ -1705,9 +1700,7 @@ fn escape_points(
                 expr(a, w, false)
             }
             Expr::Unary { operand, .. }
-            | Expr::Cast(_, operand)
-            | Expr::RealPart(operand)
-            | Expr::ImagPart(operand) => expr(operand, w, true),
+            | Expr::Cast(_, operand) => expr(operand, w, true),
             Expr::PreInc(a) | Expr::PreDec(a) | Expr::PostInc(a) | Expr::PostDec(a) => expr(a, w, true),
             // `&x != 0` compares the address and keeps nothing of it.
             Expr::Binary { op: BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge, lhs, rhs } => {
@@ -2368,8 +2361,6 @@ fn check_constraints_within(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         | Expr::AddrOf(a)
         | Expr::Deref(a)
         | Expr::Cast(_, a)
-        | Expr::RealPart(a)
-        | Expr::ImagPart(a)
         | Expr::Member(a, _)
         | Expr::Arrow(a, _)
         | Expr::PreInc(a)
@@ -5005,9 +4996,7 @@ fn expr_is_static_template_safe(expr: &Expr) -> bool {
         | Expr::PreDec(_)
         | Expr::PostInc(_)
         | Expr::PostDec(_)
-        | Expr::CompoundAssign { .. }
-        | Expr::RealPart(_)
-        | Expr::ImagPart(_) => false,
+        | Expr::CompoundAssign { .. } => false,
     }
 }
 
@@ -6714,13 +6703,6 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                 Some(qualify_member_from_base(pointee, fty, ctx))
             } else {
                 None
-            }
-        }
-        Expr::RealPart(inner) | Expr::ImagPart(inner) => {
-            let inner_ty = expr_type(inner, ctx)?;
-            match inner_ty {
-                Type::Complex(elem) | Type::Imaginary(elem) => Some(*elem),
-                other => Some(other),
             }
         }
         Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => expr_type(target, ctx),
@@ -8573,28 +8555,6 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // In expression context, just evaluate the value.
             lower_expr(ctx, value)
         }
-        Expr::RealPart(inner) => {
-            let inner_ty = expr_type(inner, ctx);
-            if matches!(inner_ty, Some(Type::Complex(_))) {
-                let pair = lower_complex_expr(ctx, inner)?;
-                Ok(pair.real)
-            } else {
-                // On non-complex, __real__ is identity.
-                lower_expr(ctx, inner)
-            }
-        }
-        Expr::ImagPart(inner) => {
-            let inner_ty = expr_type(inner, ctx);
-            if matches!(inner_ty, Some(Type::Complex(_))) {
-                let pair = lower_complex_expr(ctx, inner)?;
-                Ok(pair.imag)
-            } else {
-                // On non-complex, __imag__ is zero.
-                let dst = ctx.alloc_vreg_float();
-                ctx.emit(IrOp::LoadImm(dst, 0));
-                Ok(dst)
-            }
-        }
     }
 }
 
@@ -10321,9 +10281,7 @@ fn expr_contains_raw_division(expr: &Expr) -> bool {
         Expr::Unary { operand, .. }
         | Expr::AddrOf(operand)
         | Expr::Deref(operand)
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => expr_contains_raw_division(operand),
+        | Expr::Cast(_, operand) => expr_contains_raw_division(operand),
         Expr::Comma(a, b) | Expr::Index(a, b) => {
             expr_contains_raw_division(a) || expr_contains_raw_division(b)
         }
@@ -10370,9 +10328,7 @@ fn reads_volatile(ctx: &LowerCtx, expr: &Expr) -> bool {
         Expr::Member(base, _) => reads_volatile_in_address(ctx, base),
         Expr::Arrow(inner, _) | Expr::Deref(inner) => reads_volatile(ctx, inner),
         Expr::Unary { operand, .. }
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => reads_volatile(ctx, operand),
+        | Expr::Cast(_, operand) => reads_volatile(ctx, operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) | Expr::Index(lhs, rhs) => {
             reads_volatile(ctx, lhs) || reads_volatile(ctx, rhs)
         }
@@ -10420,9 +10376,7 @@ fn loads_only_named_objects(ctx: &LowerCtx, expr: &Expr) -> bool {
         }
         Expr::AddrOf(place) => address_loads_only_named_objects(ctx, place),
         Expr::Unary { operand, .. }
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => loads_only_named_objects(ctx, operand),
+        | Expr::Cast(_, operand) => loads_only_named_objects(ctx, operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
             loads_only_named_objects(ctx, lhs) && loads_only_named_objects(ctx, rhs)
         }
@@ -10522,8 +10476,6 @@ fn unconditional_derefs<'e>(expr: &'e Expr, out: &mut Vec<&'e str>) {
         Expr::Unary { operand: e, .. }
         | Expr::Cast(_, e)
         | Expr::Member(e, _)
-        | Expr::RealPart(e)
-        | Expr::ImagPart(e)
         | Expr::PreInc(e)
         | Expr::PreDec(e)
         | Expr::PostInc(e)
@@ -10601,8 +10553,6 @@ fn writes_memory(ctx: &LowerCtx, expr: &Expr) -> bool {
         | Expr::Arrow(e, _)
         | Expr::Deref(e)
         | Expr::AddrOf(e)
-        | Expr::RealPart(e)
-        | Expr::ImagPart(e)
         | Expr::DesignatedInit { value: e, .. } => writes_memory(ctx, e),
         Expr::InitList(items) => items.iter().any(|e| writes_memory(ctx, e)),
         _ => false,
@@ -10853,8 +10803,6 @@ impl<'a> NameWrites<'a> {
             | Expr::Cast(_, e)
             | Expr::Member(e, _)
             | Expr::Arrow(e, _)
-            | Expr::RealPart(e)
-            | Expr::ImagPart(e)
             | Expr::DesignatedInit { value: e, .. } => self.expr(e),
             Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) | Expr::Index(lhs, rhs) => {
                 self.expr(lhs);
@@ -11059,9 +11007,7 @@ fn expr_has_runtime_side_effect(expr: &Expr) -> bool {
         Expr::Unary { operand, .. }
         | Expr::AddrOf(operand)
         | Expr::Deref(operand)
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => expr_has_runtime_side_effect(operand),
+        | Expr::Cast(_, operand) => expr_has_runtime_side_effect(operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) | Expr::Index(lhs, rhs) => {
             expr_has_runtime_side_effect(lhs) || expr_has_runtime_side_effect(rhs)
         }
@@ -11103,9 +11049,7 @@ fn collect_expr_idents(expr: &Expr, out: &mut HashSet<String>) {
         Expr::Unary { operand, .. }
         | Expr::AddrOf(operand)
         | Expr::Deref(operand)
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => collect_expr_idents(operand, out),
+        | Expr::Cast(_, operand) => collect_expr_idents(operand, out),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) | Expr::Index(lhs, rhs) => {
             collect_expr_idents(lhs, out);
             collect_expr_idents(rhs, out);
@@ -11227,9 +11171,7 @@ fn expr_uses_alias_only_as_const_index(name: &str, expr: &Expr) -> bool {
         Expr::Unary { operand, .. }
         | Expr::AddrOf(operand)
         | Expr::Deref(operand)
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => expr_uses_alias_only_as_const_index(name, operand),
+        | Expr::Cast(_, operand) => expr_uses_alias_only_as_const_index(name, operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
             expr_uses_alias_only_as_const_index(name, lhs)
                 && expr_uses_alias_only_as_const_index(name, rhs)
@@ -11883,9 +11825,7 @@ fn expr_reusable_for_comparison(expr: &Expr, ctx: &LowerCtx) -> bool {
         Expr::Unary { operand, .. }
         | Expr::Cast(_, operand)
         | Expr::Deref(operand)
-        | Expr::AddrOf(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => expr_reusable_for_comparison(operand, ctx),
+        | Expr::AddrOf(operand) => expr_reusable_for_comparison(operand, ctx),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) => {
             expr_reusable_for_comparison(lhs, ctx) && expr_reusable_for_comparison(rhs, ctx)
         }
@@ -20506,43 +20446,8 @@ mod tests {
     }
 
     #[test]
-    fn lower_real_part_operator() {
-        let src = "float f() { float _Complex c; return __real__ c; }";
-        let unit = parse::parse(src).unwrap();
-        let ops = lower_function(
-            &unit.functions[0],
-            &HashMap::new(),
-            &unit.struct_defs,
-            &unit.enum_constants,
-            &unit.typedefs,
-        )
-        .unwrap()
-        .ops;
-        // Should load from the complex variable's real part (offset 0).
-        assert!(ops.iter().any(|op| matches!(op, IrOp::Load(..))));
-        assert!(ops.iter().any(|op| matches!(op, IrOp::Ret(Some(_)))));
-    }
-
-    #[test]
-    fn lower_imag_part_operator() {
-        let src = "float f() { float _Complex c; return __imag__ c; }";
-        let unit = parse::parse(src).unwrap();
-        let ops = lower_function(
-            &unit.functions[0],
-            &HashMap::new(),
-            &unit.struct_defs,
-            &unit.enum_constants,
-            &unit.typedefs,
-        )
-        .unwrap()
-        .ops;
-        // Should load from the complex variable's imaginary part (offset 1).
-        assert!(ops.iter().any(|op| matches!(op, IrOp::Load(..))));
-    }
-
-    #[test]
     fn lower_complex_accessors_inline_extern_calls() {
-        let src = "int f() { float _Complex z = 2.0f + 3.0f * 1.0fi; return (int)crealf(z) + (int)cimagf(z); }";
+        let src = "int f() { float _Complex z = 2.0f + 3.0f * __builtin_complex_i; return (int)crealf(z) + (int)cimagf(z); }";
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],

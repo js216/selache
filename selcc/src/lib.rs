@@ -1219,8 +1219,6 @@ fn collect_addr_taken_roots(expr: &ast::Expr, out: &mut HashSet<String>) {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => collect_addr_taken_roots(operand, out),
         Expr::Binary { lhs, rhs, .. }
@@ -1426,8 +1424,6 @@ fn expr_writes_lvalue_alias(expr: &ast::Expr, target: &ast::Expr) -> bool {
         | Expr::Deref(operand)
         | Expr::AddrOf(operand)
         | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => expr_writes_lvalue_alias(operand, target),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
@@ -1540,8 +1536,6 @@ fn expr_has_pointer_store(expr: &ast::Expr) -> bool {
         | Expr::Deref(operand)
         | Expr::AddrOf(operand)
         | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => expr_has_pointer_store(operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
@@ -1697,8 +1691,6 @@ fn expr_mentions_lvalue(expr: &ast::Expr, target: &ast::Expr) -> bool {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => expr_mentions_lvalue(operand, target),
         Expr::Binary { lhs, rhs, .. }
@@ -1845,9 +1837,7 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand) => fold_expr_constants(operand, tu_functions),
+        | PostDec(operand) => fold_expr_constants(operand, tu_functions),
         Binary { lhs, rhs, .. }
         | Assign {
             target: lhs,
@@ -2299,9 +2289,7 @@ fn float_class_expr_rewrite(x: &mut ast::Expr, scopes: &FloatScopes, typedefs: &
         | Expr::PreInc(a)
         | Expr::PreDec(a)
         | Expr::PostInc(a)
-        | Expr::PostDec(a)
-        | Expr::RealPart(a)
-        | Expr::ImagPart(a) => r(a),
+        | Expr::PostDec(a) => r(a),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
             r(lhs);
             r(rhs);
@@ -6494,8 +6482,6 @@ fn scoped_const_expr_has_float(
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => scoped_const_expr_has_float(operand, scopes),
         Expr::Binary { lhs, rhs, .. }
@@ -8512,9 +8498,7 @@ fn global_init_has_address_leaf(
             .get(name)
             .is_some_and(|ty| is_array_type(ty, typedefs)),
         Expr::Cast(_, inner)
-        | Expr::Unary { operand: inner, .. }
-        | Expr::RealPart(inner)
-        | Expr::ImagPart(inner) => global_init_has_address_leaf(inner, globals, typedefs),
+        | Expr::Unary { operand: inner, .. } => global_init_has_address_leaf(inner, globals, typedefs),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
             global_init_has_address_leaf(lhs, globals, typedefs)
                 || global_init_has_address_leaf(rhs, globals, typedefs)
@@ -8705,8 +8689,6 @@ fn init_contains_designator(expr: &ast::Expr) -> bool {
         | Expr::Unary { operand: inner, .. }
         | Expr::Deref(inner)
         | Expr::AddrOf(inner)
-        | Expr::RealPart(inner)
-        | Expr::ImagPart(inner)
         | Expr::Member(inner, _)
         | Expr::Arrow(inner, _) => init_contains_designator(inner),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
@@ -8812,8 +8794,6 @@ fn collect_decayed_array_idents(
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => collect_decayed_array_idents(operand, decayable, out),
         Expr::Binary { lhs, rhs, .. }
@@ -9004,8 +8984,6 @@ fn global_init_is_const_expr(expr: &ast::Expr) -> bool {
         | Expr::Deref(operand)
         | Expr::AddrOf(operand)
         | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _) => global_init_is_const_expr(operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
             global_init_is_const_expr(lhs) && global_init_is_const_expr(rhs)
@@ -9190,8 +9168,6 @@ fn substitute_const_global_aggregate_reads_in_expr(
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Arrow(operand, _) => {
             substitute_const_global_aggregate_reads_in_expr(operand, arrays);
         }
@@ -9550,8 +9526,6 @@ fn substitute_const_global_fnptr_array_calls_in_expr(
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => {
             substitute_const_global_fnptr_array_calls_in_expr(operand, arrays);
@@ -9906,8 +9880,6 @@ fn substitute_const_string_array_indices_in_expr(
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => substitute_const_string_array_indices_in_expr(operand, env),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
@@ -10057,8 +10029,6 @@ fn expr_contains_call_expr(expr: &ast::Expr) -> bool {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => expr_contains_call_expr(operand),
         Expr::Binary { lhs, rhs, .. }
@@ -10330,8 +10300,6 @@ fn substitute_const_char_pointer_aliases_in_expr(
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => {
             substitute_const_char_pointer_aliases_in_expr(operand, int_consts, ptrs)
@@ -10613,8 +10581,6 @@ fn replace_const_ident_uses(
         Expr::Unary { operand, .. }
         | Expr::Deref(operand)
         | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => replace_const_ident_uses(operand, env, assigned),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
@@ -10916,8 +10882,6 @@ fn replace_expr(expr: &mut ast::Expr, needle: &ast::Expr, replacement: &ast::Exp
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => replace_expr(operand, needle, replacement),
         Expr::Binary { lhs, rhs, .. }
@@ -11139,9 +11103,7 @@ fn substitute_bool_locals_in_expr(expr: &mut ast::Expr, env: &HashMap<String, as
         }
         Expr::Unary { operand, .. }
         | Expr::Deref(operand)
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => substitute_bool_locals_in_expr(operand, env),
+        | Expr::Cast(_, operand) => substitute_bool_locals_in_expr(operand, env),
         Expr::AddrOf(_)
         | Expr::PreInc(_)
         | Expr::PreDec(_)
@@ -11473,9 +11435,7 @@ fn rewrite_self_assigns_expr(expr: &mut ast::Expr, vol: &std::collections::HashS
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
         | Expr::Member(operand, _)
-        | Expr::Arrow(operand, _)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => rewrite_self_assigns_expr(operand, vol),
+        | Expr::Arrow(operand, _) => rewrite_self_assigns_expr(operand, vol),
         Expr::Call { args, .. } => {
             for a in args {
                 rewrite_self_assigns_expr(a, vol);
@@ -11684,9 +11644,7 @@ fn collect_unsafe_aggregate_names_expr(
         }
         Expr::Unary { operand, .. }
         | Expr::Deref(operand)
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => collect_unsafe_aggregate_names_expr(operand, out),
+        | Expr::Cast(_, operand) => collect_unsafe_aggregate_names_expr(operand, out),
         Expr::Call { args, .. } => {
             for a in args {
                 collect_unsafe_aggregate_names_expr(a, out);
@@ -12605,8 +12563,6 @@ fn expr_reads_memory(expr: &ast::Expr) -> bool {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::AddrOf(operand)
         | Expr::Member(operand, _) => expr_reads_memory(operand),
         Expr::Binary { lhs, rhs, .. }
@@ -12733,8 +12689,6 @@ fn expr_contains_pointer_store(expr: &ast::Expr) -> bool {
         }
         Expr::Unary { operand, .. }
         | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::AddrOf(operand)
         | Expr::Deref(operand)
         | Expr::Member(operand, _)
@@ -13202,9 +13156,7 @@ fn substitute_single_use_pure_locals_in_expr(
         }
         Expr::Unary { operand, .. }
         | Expr::Deref(operand)
-        | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand) => {
+        | Expr::Cast(_, operand) => {
             substitute_single_use_pure_locals_in_expr(operand, stmt_idx, candidates, substituted);
         }
         Expr::AddrOf(_)
@@ -13279,8 +13231,6 @@ fn count_expr_ident_uses(expr: &ast::Expr, out: &mut HashMap<String, u32>) {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => count_expr_ident_uses(operand, out),
         Expr::Binary { lhs, rhs, .. }
@@ -13369,8 +13319,6 @@ fn collect_address_taken_idents(expr: &ast::Expr, out: &mut std::collections::Ha
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => collect_address_taken_idents(operand, out),
         Expr::Binary { lhs, rhs, .. }
@@ -13580,8 +13528,6 @@ fn simplify_signed_char_unsigned_range_compares_in_expr(
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => {
             simplify_signed_char_unsigned_range_compares_in_expr(operand, env);
@@ -13896,8 +13842,6 @@ fn expr_has_unsigned_integer_suffix(expr: &ast::Expr) -> bool {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => expr_has_unsigned_integer_suffix(operand),
         Expr::Binary { lhs, rhs, .. }
@@ -14191,8 +14135,6 @@ fn collect_expr_assigned_names(expr: &ast::Expr, out: &mut Vec<String>) {
         | Expr::Deref(operand)
         | Expr::AddrOf(operand)
         | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => collect_expr_assigned_names(operand, out),
         Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => {
@@ -14387,8 +14329,6 @@ fn collect_expr_ident_uses(expr: &ast::Expr, out: &mut HashMap<String, ()>) {
         Expr::Unary { operand, .. }
         | Expr::Deref(operand)
         | Expr::Cast(_, operand)
-        | Expr::RealPart(operand)
-        | Expr::ImagPart(operand)
         | Expr::Member(operand, _)
         | Expr::Arrow(operand, _) => collect_expr_ident_uses(operand, out),
         Expr::AddrOf(operand)
@@ -14919,9 +14859,7 @@ fn expr_contains_suffixed_int_lit(expr: &ast::Expr) -> bool {
         | Expr::PreInc(base)
         | Expr::PreDec(base)
         | Expr::PostInc(base)
-        | Expr::PostDec(base)
-        | Expr::RealPart(base)
-        | Expr::ImagPart(base) => expr_contains_suffixed_int_lit(base),
+        | Expr::PostDec(base) => expr_contains_suffixed_int_lit(base),
         Expr::Sizeof(inner) => match inner.as_ref() {
             ast::SizeofArg::Expr(inner) => expr_contains_suffixed_int_lit(inner),
             ast::SizeofArg::Type(_) => false,
@@ -15590,9 +15528,7 @@ fn fold_const_switch_calls_in_expr(
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand) => fold_const_switch_calls_in_expr(operand, helpers),
+        | PostDec(operand) => fold_const_switch_calls_in_expr(operand, helpers),
         Binary { lhs, rhs, .. }
         | Assign {
             target: lhs,
@@ -15749,8 +15685,6 @@ fn collect_all_ident_uses_in_expr(expr: &ast::Expr, uses: &mut std::collections:
         | PreDec(operand)
         | PostInc(operand)
         | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand)
         | Member(operand, _)
         | Arrow(operand, _) => collect_all_ident_uses_in_expr(operand, uses),
         Binary { lhs, rhs, .. }
@@ -16021,8 +15955,6 @@ fn transform_guarded_expr(
         | PreDec(operand)
         | PostInc(operand)
         | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand)
         | Member(operand, _)
         | Arrow(operand, _) => transform_guarded_expr(operand, helpers, gen),
         Binary { lhs, rhs, .. }
@@ -16302,8 +16234,6 @@ fn expr_idents_are_params_or_globals(
         | PreDec(operand)
         | PostInc(operand)
         | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand)
         | Member(operand, _)
         | Arrow(operand, _) => expr_idents_are_params_or_globals(operand, params, globals),
         Binary { lhs, rhs, .. }
@@ -16366,8 +16296,6 @@ fn count_ident_uses<'a>(expr: &'a ast::Expr, uses: &mut std::collections::HashMa
         | PreDec(operand)
         | PostInc(operand)
         | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand)
         | Member(operand, _)
         | Arrow(operand, _) => count_ident_uses(operand, uses),
         Binary { lhs, rhs, .. }
@@ -16643,9 +16571,7 @@ fn count_expr_calls(expr: &ast::Expr, counts: &mut dyn FnMut(&str, usize)) {
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand) => count_expr_calls(operand, counts),
+        | PostDec(operand) => count_expr_calls(operand, counts),
         Binary { lhs, rhs, .. }
         | Assign {
             target: lhs,
@@ -16892,9 +16818,7 @@ fn inline_expr(
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand) => {
+        | PostDec(operand) => {
             inline_expr(operand, inline_fns, inline_indirect_fns, function_names)
         }
         Binary { lhs, rhs, .. }
@@ -17005,8 +16929,6 @@ fn expr_takes_address_of_any(
         | PreDec(e)
         | PostInc(e)
         | PostDec(e)
-        | RealPart(e)
-        | ImagPart(e)
         | Member(e, _)
         | Arrow(e, _)
         | DesignatedInit { value: e, .. } => expr_takes_address_of_any(e, params),
@@ -17076,9 +16998,7 @@ fn pointer_like_params_used_as_values_only(
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand) => pointer_like_params_used_as_values_only(operand, pointer_like),
+        | PostDec(operand) => pointer_like_params_used_as_values_only(operand, pointer_like),
         Binary { lhs, rhs, .. }
         | Assign {
             target: lhs,
@@ -17338,8 +17258,6 @@ fn expr_contains_call(expr: &ast::Expr) -> bool {
         | PreDec(operand)
         | PostInc(operand)
         | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand)
         | Member(operand, _)
         | Arrow(operand, _) => expr_contains_call(operand),
         Binary { lhs, rhs, .. }
@@ -17383,8 +17301,6 @@ fn expr_mentions_any_name(expr: &ast::Expr, names: &std::collections::HashSet<&s
         | PreDec(operand)
         | PostInc(operand)
         | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand)
         | Member(operand, _)
         | Arrow(operand, _) => expr_mentions_any_name(operand, names),
         Binary { lhs, rhs, .. }
@@ -17616,8 +17532,6 @@ fn substitute_inline_expr(
             then_expr: Box::new(substitute_inline_expr(then_expr, subst)),
             else_expr: Box::new(substitute_inline_expr(else_expr, subst)),
         },
-        RealPart(e) => RealPart(Box::new(substitute_inline_expr(e, subst))),
-        ImagPart(e) => ImagPart(Box::new(substitute_inline_expr(e, subst))),
         // A compound literal's items name the parameters too.
         InitList(items) => InitList(items.iter().map(|e| substitute_inline_expr(e, subst)).collect()),
         DesignatedInit { field, value } => DesignatedInit {
@@ -17754,7 +17668,7 @@ fn expr_side_effect_free(expr: &ast::Expr) -> bool {
     match expr {
         IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
         | Ident(_) => true,
-        Unary { operand, .. } | Cast(_, operand) | RealPart(operand) | ImagPart(operand) => {
+        Unary { operand, .. } | Cast(_, operand) => {
             expr_side_effect_free(operand)
         }
         Binary { lhs, rhs, .. } | Index(lhs, rhs) => {
@@ -17805,7 +17719,7 @@ fn discarded_expr_side_effect_free(expr: &ast::Expr) -> bool {
         // downstream: lowering anchors only a volatile read, so the IR
         // dead-code pass still removes an ordinary one.
         Ident(_) | Deref(_) | Index(..) | Member(..) | Arrow(..) => false,
-        Unary { operand, .. } | Cast(_, operand) | RealPart(operand) | ImagPart(operand) => {
+        Unary { operand, .. } | Cast(_, operand) => {
             discarded_expr_side_effect_free(operand)
         }
         Binary { lhs, rhs, .. } | Comma(lhs, rhs) => {
@@ -17867,9 +17781,7 @@ fn expr_may_access_volatile(
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand) => sub(operand),
+        | PostDec(operand) => sub(operand),
         Binary { lhs, rhs, .. }
         | Assign {
             target: lhs,
@@ -17909,9 +17821,7 @@ fn expr_mentions_name(expr: &ast::Expr, name: &str) -> bool {
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand)
-        | RealPart(operand)
-        | ImagPart(operand) => expr_mentions_name(operand, name),
+        | PostDec(operand) => expr_mentions_name(operand, name),
         Binary { lhs, rhs, .. }
         | Assign {
             target: lhs,
@@ -18644,9 +18554,7 @@ fn collect_expr_refs(
         | PreInc(e)
         | PreDec(e)
         | PostInc(e)
-        | PostDec(e)
-        | RealPart(e)
-        | ImagPart(e) => {
+        | PostDec(e) => {
             collect_expr_refs(e, fns, out);
         }
         Index(a, b) => {

@@ -4188,8 +4188,6 @@ fn subst_init_consts(
             index: go(index),
             value: go(value),
         },
-        Expr::RealPart(inner) => Expr::RealPart(go(inner)),
-        Expr::ImagPart(inner) => Expr::ImagPart(go(inner)),
         _ => expr.clone(),
     }
 }

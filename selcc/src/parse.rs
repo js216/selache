@@ -125,8 +125,6 @@ fn expr_children(e: &Expr) -> Vec<&Expr> {
         | Expr::AddrOf(a)
         | Expr::Deref(a)
         | Expr::Cast(_, a)
-        | Expr::RealPart(a)
-        | Expr::ImagPart(a)
         | Expr::Member(a, _)
         | Expr::Arrow(a, _)
         | Expr::PreInc(a)
@@ -4201,16 +4199,6 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self) -> Result<Expr, Error> {
         match &self.current {
-            Token::Ident(name) if name == "__real__" => {
-                self.advance()?;
-                let operand = self.parse_unary()?;
-                Ok(Expr::RealPart(Box::new(operand)))
-            }
-            Token::Ident(name) if name == "__imag__" => {
-                self.advance()?;
-                let operand = self.parse_unary()?;
-                Ok(Expr::ImagPart(Box::new(operand)))
-            }
             Token::Plus => {
                 // Unary plus: a no-op (integer promotion only).
                 self.advance()?;
@@ -4357,12 +4345,6 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Expr::DoubleLit(val))
             }
-            Token::ImagFloatLit(_) => {
-                let Token::ImagFloatLit(val) = self.advance()? else {
-                    unreachable!()
-                };
-                Ok(Expr::ImagLit(val))
-            }
             Token::Ident(_) => {
                 let Token::Ident(name) = self.advance()? else {
                     unreachable!()
@@ -4370,6 +4352,10 @@ impl<'a> Parser<'a> {
                 // C99 6.4.2.2: __func__ is implicitly declared as a string literal.
                 if name == "__func__" {
                     return Ok(Expr::StringLit(self.current_function.clone()));
+                }
+                // <complex.h>'s `_Complex_I`: C99 spells it no other way.
+                if name == "__builtin_complex_i" {
+                    return Ok(Expr::ImagLit(1.0));
                 }
                 if name == "__builtin_offsetof" {
                     return self.parse_offsetof();
@@ -5105,9 +5091,7 @@ impl ExternScopes {
             | Expr::PreDec(a)
             | Expr::PostInc(a)
             | Expr::PostDec(a)
-            | Expr::DesignatedInit { value: a, .. }
-            | Expr::RealPart(a)
-            | Expr::ImagPart(a) => self.expr(a),
+            | Expr::DesignatedInit { value: a, .. } => self.expr(a),
             Expr::Binary { lhs: a, rhs: b, .. }
             | Expr::Assign { target: a, value: b }
             | Expr::CompoundAssign { target: a, value: b, .. }
@@ -5175,7 +5159,17 @@ mod tests {
     /// order).
     #[test]
     fn complex_may_lead_the_specifiers() {
-        parse("float f(void) { _Complex float a = 1.0f; return __real__ (_Complex float)a; }").unwrap();
+        parse("float f(void) { _Complex float a = 1.0f; return crealf((_Complex float)a); }").unwrap();
+    }
+
+    /// GCC's `__real__`, `__imag__` and `__complex__` are no C99: crealf,
+    /// cimagf and `_Complex` say the same.
+    #[test]
+    fn gnu_complex_spellings_are_refused() {
+        assert!(parse("float f(float _Complex a) { return __real__ a; }").is_err());
+        assert!(parse("float f(float _Complex a) { return __imag__ a; }").is_err());
+        assert!(parse("__complex__ float z;").is_err());
+        assert!(parse("float _Complex z = 1.0fi;").is_err());
     }
 
     /// A `;` after a function body is taken, with a warning; an attribute

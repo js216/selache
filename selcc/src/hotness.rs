@@ -526,9 +526,7 @@ impl Tally<'_> {
             | Expr::PreInc(x)
             | Expr::PreDec(x)
             | Expr::PostInc(x)
-            | Expr::PostDec(x)
-            | Expr::RealPart(x)
-            | Expr::ImagPart(x) => self.expr(x),
+            | Expr::PostDec(x) => self.expr(x),
             Expr::InitList(xs) => {
                 for x in xs {
                     self.expr(x);

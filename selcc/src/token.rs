@@ -27,9 +27,6 @@ pub enum Token {
     /// A floating constant without an `f` suffix: a `double` (or, with
     /// `l`, a `long double`, the same binary64).
     DoubleLit(f64),
-    /// Imaginary float literal (GCC extension): `1.0fi`, `2.0i`, etc.
-    /// Carries the imaginary magnitude; the implied real part is zero.
-    ImagFloatLit(f64),
     StringLit(String),
     WideStringLit(Vec<u32>),
     CharLit(i64),

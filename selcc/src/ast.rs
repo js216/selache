@@ -46,9 +46,8 @@ pub enum Expr {
     FloatLit(f64),
     /// A `double` constant, its binary64 value.
     DoubleLit(f64),
-    /// Imaginary float literal (GCC extension): `1.0fi` parses as
-    /// `ImagLit(1.0)`. The implied real part is zero; the type is
-    /// `_Complex float`.
+    /// The imaginary unit times this, the real part zero, of type
+    /// `_Complex float`: <complex.h>'s `_Complex_I` is `ImagLit(1.0)`.
     ImagLit(f64),
     StringLit(String),
     WideStringLit(Vec<u32>),
@@ -106,8 +105,6 @@ pub enum Expr {
         index: Box<Expr>,
         value: Box<Expr>,
     },
-    RealPart(Box<Expr>),
-    ImagPart(Box<Expr>),
 }
 
 /// The run-time dimensions of a variable-length array.

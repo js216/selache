@@ -6,7 +6,7 @@
 #define _COMPLEX_H
 
 #define complex _Complex
-#define _Complex_I (1.0fi)
+#define _Complex_I __builtin_complex_i
 #define I _Complex_I
 
 extern float crealf(float _Complex);
