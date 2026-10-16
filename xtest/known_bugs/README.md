@@ -218,15 +218,6 @@ identifier, got LParen".  cctest_limit_paren_declarators.c (63 levels,
 a translation limit of C99 5.2.4.1) and cctest_limit_all.c, which holds
 it, are here until it is fixed (new_limits.py writes them here).
 
-## libsel: two macros missing from the freestanding headers
-
-Audited against C99 (5.2.4.2, 7.9, 7.15 to 7.18): `<limits.h>` has no
-`MB_LEN_MAX` (5.2.4.2.1 requires it; 1 fits the C locale, where a
-multibyte character is one byte), and `<stdbool.h>` has no
-`__bool_true_false_are_defined` (7.16p4, the integer constant 1).
-`<float.h>`, `<iso646.h>`, `<stdarg.h>`, `<stddef.h>` and `<stdint.h>`
-have every macro and type with the values and types required.
-
 ## selcc: a nested member reloads its base
 
 `g.p.y` for a file-scope struct `g` with a struct member `p` loads the
