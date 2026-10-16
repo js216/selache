@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
@@ -22,10 +24,8 @@ int test_main (void)
 {
   b = (short *)&b;
   bar (0, 1);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-  if ((short)(__UINTPTR_TYPE__)b != 0)
+  if ((short)(uintptr_t)b != 0)
     abort ();
-#endif
   return 0;
   return 0;
 }

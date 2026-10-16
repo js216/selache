@@ -5,11 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <float.h>
+
 extern void abort (void);
-double d = __FLT_MIN__ / 2.0;
+double d = FLT_MIN / 2.0;
 int test_main (void)
 {
-  double x = __FLT_MIN__ / 2.0;
+  double x = FLT_MIN / 2.0;
   if (x != d)
     abort ();
   return 0;

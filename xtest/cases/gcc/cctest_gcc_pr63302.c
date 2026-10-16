@@ -11,14 +11,7 @@
 
 /* PR tree-optimization/63302 */
 
-#ifdef __SIZEOF_INT128__
-#if __SIZEOF_INT128__ * __CHAR_BIT__ == 128
-#define USE_INT128
-#endif
-#endif
-#if __SIZEOF_LONG_LONG__ * __CHAR_BIT__ == 64
 #define USE_LLONG
-#endif
 
 #ifdef USE_INT128
 __attribute__((noinline, noclone)) int

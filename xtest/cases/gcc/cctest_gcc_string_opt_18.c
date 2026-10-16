@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* Copyright (C) 2003  Free Software Foundation.
 
    Test equal pointer optimizations don't break anything.
@@ -12,7 +14,6 @@
    Written by Roger Sayle, July 14, 2003.  */
 
 extern void abort ();
-typedef __SIZE_TYPE__ size_t;
 
 extern void *memcpy(void*, const void*, size_t);
 extern void *mempcpy(void*, const void*, size_t);

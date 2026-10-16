@@ -5,12 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* This was failing on Alpha because the comparison (p != -1) was rewritten
    as (p+1 != 0) and p+1 isn't allowed to wrap for pointers.  */
 
 extern void abort(void);
 
-typedef __SIZE_TYPE__ size_t;
 
 int global;
 

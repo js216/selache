@@ -5,10 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+#include <stdint.h>
+
 /* PR tree-optimization/51315 */
 /* Reported by Jurij Smakov <jurij@wooyd.org> */
 
-typedef __SIZE_TYPE__ size_t;
 
 extern void *memcpy (void *__restrict __dest,
        __const void *__restrict __src, size_t __n)
@@ -17,8 +19,6 @@ extern void *memcpy (void *__restrict __dest,
 extern size_t strlen (__const char *__s)
      __attribute__ ((__nothrow__)) __attribute__ ((__pure__)) __attribute__ ((__nonnull__ (1)));
 
-typedef __INT16_TYPE__ int16_t;
-typedef __INT32_TYPE__ int32_t;
 
 extern void abort (void);
 

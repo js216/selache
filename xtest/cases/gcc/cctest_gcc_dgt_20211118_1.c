@@ -27,11 +27,9 @@ bar (float *q, int n, int m)
 
 int test_main (void)
 {
-#if __SIZEOF_FLOAT__ == __SIZEOF_INT__
   bar ((float *)p, 1, 3);
   if (((float *)p)[1] != 1.)
     abort ();
-#endif
   return 0;
   return 0;
 }

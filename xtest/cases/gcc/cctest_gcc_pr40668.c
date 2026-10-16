@@ -10,11 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if (__SIZEOF_INT__ == 2)
-#define TESTVALUE 0x1234
-#else
 #define TESTVALUE 0x12345678
-#endif
 static void
 foo (unsigned int x, void *p)
 {

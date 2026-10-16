@@ -5,12 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
 
 static struct S { int *p1; int *p2; } s;
-typedef __UINTPTR_TYPE__ uintptr_t;
 int foo()
 {
   int i = 1, j = 2;

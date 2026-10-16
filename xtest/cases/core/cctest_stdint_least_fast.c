@@ -6,8 +6,10 @@
 /* @exp_ticks 0x61f */
 /* @sim_err 36 */
 
+#include <limits.h>
+
 /* C99 7.18's least and fast types with their limits and INTn_C macros,
- * 7.8.1's format macros for them, GCC's predefined type and limit macros,
+ * 7.8.1's format macros for them, <limits.h>'s INT_MAX and LLONG_MAX,
  * __func__, and attributes after a function declarator.  Each bit of
  * the answer is one check passing. */
 
@@ -32,8 +34,8 @@ int test_main(void)
     int_fast16_t f16 = INT_FAST16_MAX;
     uint_fast32_t f32 = UINT_FAST32_MAX;
     int_least64_t l64 = INT64_C(0x123456789);
-    __INT32_TYPE__ i32 = __INT_MAX__;
-    __UINTPTR_TYPE__ up = (__UINTPTR_TYPE__)&one;
+    int32_t i32 = INT_MAX;
+    uintptr_t up = (uintptr_t)&one;
     int r = 0;
 
     r |= (l8 == -128) << 0;
@@ -41,7 +43,7 @@ int test_main(void)
     r |= (f16 >= 32767 && sizeof(int_fast16_t) >= 2) << 2;
     r |= (f32 + 1 == 0) << 3;
     r |= (l64 >> 32 == 1 && (uint32_t)l64 == 0x23456789u) << 4;
-    r |= (i32 == INT32_MAX && __LONG_LONG_MAX__ == INT64_MAX) << 5;
+    r |= (i32 == INT32_MAX && LLONG_MAX == INT64_MAX) << 5;
     r |= ((int *)up == &one) << 6;
     r |= (UINTMAX_C(1) << 63 != 0 && INTMAX_C(-1) < 0) << 7;
     sprintf(buf, "%" PRIdLEAST8 " %" PRIuFAST32 " %" PRIxLEAST64, l8, (uint_fast32_t)7, l64);

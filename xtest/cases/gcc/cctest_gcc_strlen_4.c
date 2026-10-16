@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -15,7 +17,7 @@
    offsets.  */
 
 extern int printf (const char*, ...);
-extern __SIZE_TYPE__ strlen (const char*);
+extern size_t strlen (const char*);
 
 typedef char A28[28];
 typedef A28 A3_28[3];

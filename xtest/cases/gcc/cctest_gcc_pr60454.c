@@ -5,13 +5,11 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
-#ifdef __UINT32_TYPE__
-typedef __UINT32_TYPE__ uint32_t;
-#else
 typedef unsigned uint32_t;
-#endif
 
 #define __fake_const_swab32(x) ((uint32_t)(			      \
         (((uint32_t)(x) & (uint32_t)0x000000ffUL) << 24) |            \
@@ -32,7 +30,7 @@ fake_swap32 (uint32_t in)
 
 int test_main (void)
 {
-  if (sizeof (uint32_t) * __CHAR_BIT__ != 32)
+  if (sizeof (uint32_t) * CHAR_BIT != 32)
     return 0;
   if (fake_swap32 (0x12345678UL) != 0x78567E12UL)
     abort ();

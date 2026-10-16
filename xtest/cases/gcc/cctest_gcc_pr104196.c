@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/104196 */
@@ -15,8 +17,8 @@ int test_main (void)
 {
   while (1)
     {
-      int b = a < 0 && 0 < -__INT_MAX__ - a ? 0 : a;
-      if (b != 4096 - __INT_MAX__)
+      int b = a < 0 && 0 < -INT_MAX - a ? 0 : a;
+      if (b != 4096 - INT_MAX)
 	{
 	  if (a < 6)
 	    abort ();

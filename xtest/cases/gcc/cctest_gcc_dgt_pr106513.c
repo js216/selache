@@ -5,11 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
 
-typedef __INT64_TYPE__ int64_t;
 
 __attribute__((noinline)) int64_t
 swap64 (int64_t n)

@@ -5,8 +5,10 @@
 
 /* @expect 0x0 */
 
-typedef __INT_LEAST8_TYPE__ int8_t;
-typedef __UINT_LEAST32_TYPE__ uint32_t;
+#include <stdint.h>
+
+typedef int_least8_t int8_t;
+typedef uint_least32_t uint32_t;
 typedef int ssize_t;
 typedef struct { int8_t v1; int8_t v2; int8_t v3; int8_t v4; } neon_s8;
 

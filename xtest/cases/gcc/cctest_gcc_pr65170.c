@@ -11,13 +11,8 @@
 
 /* PR tree-optimization/65170 */
 
-#ifdef __SIZEOF_INT128__
-typedef unsigned __int128 V;
-typedef unsigned long long int H;
-#else
 typedef unsigned long long int V;
 typedef unsigned int H;
-#endif
 
 __attribute__((noinline, noclone)) void
 foo (V b, V c)

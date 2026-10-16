@@ -5,12 +5,14 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 /* PR rtl-optimization/83565 */
 /* Testcase by Sergei Trofimovich <slyfox@inbox.ru> */
 
 extern void abort (void);
 
-typedef __UINT32_TYPE__ u32;
+typedef uint32_t u32;
 
 u32 bug (u32 * result) __attribute__((noinline));
 u32 bug (u32 * result)

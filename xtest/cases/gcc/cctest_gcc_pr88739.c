@@ -10,7 +10,6 @@
 #include <stdlib.h>
 
 /* PR tree-optimization/88739 */
-#if __SIZEOF_SHORT__ == 2 &&  __SIZEOF_INT__ == 4 && __CHAR_BIT__ == 8
 struct A
 {
   unsigned int a, b, c;
@@ -61,9 +60,3 @@ int test_main (void)
   return 0;
   return 0;
 }
-#else
-int test_main (void)
-{
-  return 0;
-}
-#endif

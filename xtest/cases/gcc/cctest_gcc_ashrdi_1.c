@@ -10,7 +10,6 @@
 extern void abort(void);
 extern void exit(int);
 
-#if __LONG_LONG_MAX__ == 9223372036854775807LL
 #define BITS 64
 
 static long long const zext[64] = {
@@ -147,82 +146,6 @@ static long long const sext[64] = {
   0xffffffffffffffffLL
 };
 
-#elif __LONG_LONG_MAX__ == 2147483647LL
-#define BITS 32
-
-static long long const zext[32] = {
-  0x76543218LL,
-  0x3b2a190cLL,
-  0x1d950c86LL,
-  0xeca8643LL,
-  0x7654321LL,
-  0x3b2a190LL,
-  0x1d950c8LL,
-  0xeca864LL,
-  0x765432LL,
-  0x3b2a19LL,
-  0x1d950cLL,
-  0xeca86LL,
-  0x76543LL,
-  0x3b2a1LL,
-  0x1d950LL,
-  0xeca8LL,
-  0x7654LL,
-  0x3b2aLL,
-  0x1d95LL,
-  0xecaLL,
-  0x765LL,
-  0x3b2LL,
-  0x1d9LL,
-  0xecLL,
-  0x76LL,
-  0x3bLL,
-  0x1dLL,
-  0xeLL,
-  0x7LL,
-  0x3LL,
-  0x1LL,
-  0LL
-};
-
-static long long const sext[64] = {
-  0x87654321LL,
-  0xc3b2a190LL,
-  0xe1d950c8LL,
-  0xf0eca864LL,
-  0xf8765432LL,
-  0xfc3b2a19LL,
-  0xfe1d950cLL,
-  0xff0eca86LL,
-  0xff876543LL,
-  0xffc3b2a1LL,
-  0xffe1d950LL,
-  0xfff0eca8LL,
-  0xfff87654LL,
-  0xfffc3b2aLL,
-  0xfffe1d95LL,
-  0xffff0ecaLL,
-  0xffff8765LL,
-  0xffffc3b2LL,
-  0xffffe1d9LL,
-  0xfffff0ecLL,
-  0xfffff876LL,
-  0xfffffc3bLL,
-  0xfffffe1dLL,
-  0xffffff0eLL,
-  0xffffff87LL,
-  0xffffffc3LL,
-  0xffffffe1LL,
-  0xfffffff0LL,
-  0xfffffff8LL,
-  0xfffffffcLL,
-  0xfffffffeLL,
-  0xffffffffLL
-};
-
-#else
-#error "Update the test case."
-#endif
 
 static long long
 variable_shift(long long x, int i)

@@ -5,10 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 /* PR tree-optimization/58209 */
 
 extern void abort (void);
-typedef __INTPTR_TYPE__ T;
+typedef intptr_t T;
 T buf[1024];
 
 T *

@@ -5,11 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
 
-typedef __UINT8_TYPE__ uint8_t;
 
 uint8_t __attribute__ ((noinline, noclone))
 abs8 (uint8_t x)

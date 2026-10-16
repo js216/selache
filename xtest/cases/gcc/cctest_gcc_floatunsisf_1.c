@@ -13,11 +13,7 @@
 
 extern void abort (void);
 extern void exit (int);
-#if __INT_MAX__ >= 0x7fffffff
 volatile unsigned u = 0x80000081;
-#else
-volatile unsigned long u = 0x80000081;
-#endif
 volatile float f1, f2;
 int test_main (void)
 {

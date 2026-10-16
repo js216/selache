@@ -5,12 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
 
-typedef __UINT16_TYPE__ uint16_t;
-typedef __INT32_TYPE__ int32_t;
 static uint16_t g_2823 = 0xEC75L;
 static uint16_t g_116 = 0xBC07L;
 

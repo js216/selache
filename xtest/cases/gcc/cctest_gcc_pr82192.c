@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR rtl-optimization/82192 */
@@ -21,7 +23,7 @@ foo (void)
 
 int test_main (void)
 {
-  if (__INT_MAX__ != 0x7fffffffULL)
+  if (INT_MAX != 0x7fffffffULL)
     return 0;
   foo ();
   if (b.m != 0)

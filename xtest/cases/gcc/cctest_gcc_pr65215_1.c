@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/65215 */
@@ -23,7 +25,7 @@ bar (unsigned long long *x)
 
 int test_main (void)
 {
-  if (__CHAR_BIT__ != 8 || sizeof (unsigned int) != 4 || sizeof (unsigned long long) != 8)
+  if (CHAR_BIT != 8 || sizeof (unsigned int) != 4 || sizeof (unsigned long long) != 8)
     return 0;
   unsigned long long l = foo (0xdeadbeefU) | 0xfeedbea800000000ULL;
   if (bar (&l) != 0xdeadbeefU)

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x35 */
 /* @sim_err 13 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 
 union tree_node;
@@ -52,7 +54,7 @@ foo (union tree_node *p, int i)
 }
 
 extern void abort (void);
-extern void *malloc (__SIZE_TYPE__);
+extern void *malloc (size_t);
 
 int test_main (void)
 {

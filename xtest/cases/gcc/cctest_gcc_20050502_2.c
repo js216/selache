@@ -5,8 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* PR target/21297 */
-typedef __SIZE_TYPE__ size_t;
 extern int memcmp (const char *, const char *, size_t);
 extern void abort ();
 

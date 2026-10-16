@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -13,7 +15,7 @@
    and unterminated arrays or pointers to such things as arguments
    are evaluated without making assumptions about array sizes.  */
 
-extern __SIZE_TYPE__ strlen (const char *);
+extern size_t strlen (const char *);
 
 unsigned nfails;
 

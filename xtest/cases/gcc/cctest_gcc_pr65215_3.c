@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/65215 */
@@ -27,7 +29,7 @@ bar (struct S *x)
 
 int test_main (void)
 {
-  if (__CHAR_BIT__ != 8 || sizeof (unsigned int) != 4 || sizeof (unsigned long long) != 8)
+  if (CHAR_BIT != 8 || sizeof (unsigned int) != 4 || sizeof (unsigned long long) != 8)
     return 0;
   struct S s = { 0xdeadbeU, 0xefU, 0xfeedbea8U };
   unsigned long long l = bar (&s);

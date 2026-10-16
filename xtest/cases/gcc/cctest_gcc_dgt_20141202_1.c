@@ -5,18 +5,20 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 /* { dg-do run } */
 
 extern void abort (void);
 
 int foo (int x)
 {
-  return (x / 2) / ((-__INT_MAX__ - 1) / -2);
+  return (x / 2) / ((-INT_MAX - 1) / -2);
 }
 
 int test_main (void)
 {
-  if (foo (- __INT_MAX__ - 1) != -1)
+  if (foo (- INT_MAX - 1) != -1)
     abort ();
   return 0;
   return 0;

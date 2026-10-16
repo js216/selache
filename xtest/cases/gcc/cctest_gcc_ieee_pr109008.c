@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <float.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/109008 */
@@ -20,7 +22,7 @@ foo (double eps)
 
 int test_main (void)
 {
-  if (foo (__DBL_EPSILON__ / 8.0) == 0.0)
+  if (foo (DBL_EPSILON / 8.0) == 0.0)
     abort ();
   return 0;
   return 0;

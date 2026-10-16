@@ -10,17 +10,7 @@
 
 /* { dg-do run } */
 
-#if __SIZEOF_LONG_DOUBLE__ == 16
-#define STR "AAAAAAAAAAAAAAA"
-#elif __SIZEOF_LONG_DOUBLE__ == 12
-#define STR "AAAAAAAAAAA"
-#elif __SIZEOF_LONG_DOUBLE__ == 8
 #define STR "AAAAAAA"
-#elif __SIZEOF_LONG_DOUBLE__ == 4
-#define STR "AAA"
-#else
-#define STR "A"
-#endif
 
 int test_main (void)
 {

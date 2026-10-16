@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/63464 */
@@ -72,28 +74,28 @@ f4 (int x)
 int test_main (void)
 {
   int i;
-  f1 (-__INT_MAX__ - 1);
+  f1 (-INT_MAX - 1);
   for (i = -3; i < 92; i++)
     f1 (i);
-  f1 (__INT_MAX__);
+  f1 (INT_MAX);
   if (cnt != 97 - 7)
     abort ();
-  f2 (-__INT_MAX__ - 1);
+  f2 (-INT_MAX - 1);
   for (i = -3; i < 92; i++)
     f2 (i);
-  f2 (__INT_MAX__);
+  f2 (INT_MAX);
   if (cnt != 97)
     abort ();
-  f3 (-__INT_MAX__ - 1);
+  f3 (-INT_MAX - 1);
   for (i = -3; i < 92; i++)
     f3 (i);
-  f3 (__INT_MAX__);
+  f3 (INT_MAX);
   if (cnt != 97 * 2 - 10)
     abort ();
-  f4 (-__INT_MAX__ - 1);
+  f4 (-INT_MAX - 1);
   for (i = -3; i < 92; i++)
     f4 (i);
-  f4 (__INT_MAX__);
+  f4 (INT_MAX);
   if (cnt != 97 * 2)
     abort ();
   return 0;

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <float.h>
+
 #include <stdlib.h>
 
 /* Tail call optimizations would reverse the order of multiplications
@@ -24,8 +26,8 @@ double func (const double *array)
 
 int test_main (void)
 {
-  double values[] = { __DBL_MAX__, 2.0, 0.5, 1.0 };
-  if (func (values) != __DBL_MAX__)
+  double values[] = { DBL_MAX, 2.0, 0.5, 1.0 };
+  if (func (values) != DBL_MAX)
     abort ();
   exit (0);
   return 0;

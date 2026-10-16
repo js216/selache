@@ -5,11 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR middle-end/50865 */
 
-#define INT64_MIN (-__LONG_LONG_MAX__ - 1)
+#define INT64_MIN (-LLONG_MAX - 1)
 
 int test_main (void)
 {

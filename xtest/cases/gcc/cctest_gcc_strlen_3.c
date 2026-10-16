@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -14,7 +16,7 @@
    Exercise strlen() with a multi-dimensional array of strings with
    embedded nuls.  */
 
-extern __SIZE_TYPE__ strlen (const char*);
+extern size_t strlen (const char*);
 
 static const char a[2][3][9] = {
   { "1", "1\0002" },

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/98727 */
@@ -22,7 +24,7 @@ int test_main (void)
 {
   if (foo (4, 24) != 96
       || foo (124, 126) != 124L * 126
-      || foo (__LONG_MAX__ / 16, 17) != -1)
+      || foo (LONG_MAX / 16, 17) != -1)
     abort ();
   return 0;
   return 0;

@@ -5,12 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 
 void abort (void);
 void exit (int);
 
-typedef __SIZE_TYPE__ size_t;
 extern size_t strlen (const char *s);
 
 typedef struct A {

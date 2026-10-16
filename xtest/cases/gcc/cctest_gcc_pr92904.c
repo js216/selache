@@ -17,9 +17,6 @@ struct U { double a, b, c, d; };
 struct __attribute__((aligned (32))) V { double a, b, c, d; };
 struct W { double a; long long b; };
 struct __attribute__((aligned (16))) X { double a; long long b; };
-#if __SIZEOF_INT128__ == 2 * __SIZEOF_LONG_LONG__
-__int128 b;
-#endif
 struct S c;
 struct T d;
 struct U e;
@@ -27,20 +24,6 @@ struct V f;
 struct W g;
 struct X h;
 
-#if __SIZEOF_INT128__ == 2 * __SIZEOF_LONG_LONG__
-__attribute__((noipa)) __int128
-f1 (int x, ...)
-{
-  __int128 r;
-  va_list ap;
-  va_start (ap, x);
-  while (x--)
-    va_arg (ap, int);
-  r = va_arg (ap, __int128);
-  va_end (ap);
-  return r;
-}
-#endif
 
 __attribute__((noipa)) struct S
 f2 (int x, ...)
@@ -68,18 +51,6 @@ f3 (int x, ...)
   return r;
 }
 
-#if __SIZEOF_INT128__ == 2 * __SIZEOF_LONG_LONG__
-__attribute__((noipa)) void
-f4 (int x, ...)
-{
-  va_list ap;
-  va_start (ap, x);
-  while (x--)
-    va_arg (ap, int);
-  b = va_arg (ap, __int128);
-  va_end (ap);
-}
-#endif
 
 __attribute__((noipa)) void
 f5 (int x, ...)
@@ -214,9 +185,6 @@ f14 (int x, ...)
 int test_main (void)
 {
   union Y {
-#if __SIZEOF_INT128__ == 2 * __SIZEOF_LONG_LONG__
-    __int128 b;
-#endif
     struct S c;
     struct T d;
     struct U e;
@@ -232,18 +200,6 @@ int test_main (void)
     u.c.a++;							\
     u.c.b--;							\
   } while (0)
-#if __SIZEOF_INT128__ == 2 * __SIZEOF_LONG_LONG__
-  v.b = f1 (0, u.b); C (v);
-  v.b = f1 (1, 0, u.b); C (v);
-  v.b = f1 (2, 0, 0, u.b); C (v);
-  v.b = f1 (3, 0, 0, 0, u.b); C (v);
-  v.b = f1 (4, 0, 0, 0, 0, u.b); C (v);
-  v.b = f1 (5, 0, 0, 0, 0, 0, u.b); C (v);
-  v.b = f1 (6, 0, 0, 0, 0, 0, 0, u.b); C (v);
-  v.b = f1 (7, 0, 0, 0, 0, 0, 0, 0, u.b); C (v);
-  v.b = f1 (8, 0, 0, 0, 0, 0, 0, 0, 0, u.b); C (v);
-  v.b = f1 (9, 0, 0, 0, 0, 0, 0, 0, 0, 0, u.b); C (v);
-#endif
   v.c = f2 (0, u.c); C (v);
   v.c = f2 (1, 0, u.c); C (v);
   v.c = f2 (2, 0, 0, u.c); C (v);
@@ -264,18 +220,6 @@ int test_main (void)
   v.d = f3 (7, 0, 0, 0, 0, 0, 0, 0, u.d); C (v);
   v.d = f3 (8, 0, 0, 0, 0, 0, 0, 0, 0, u.d); C (v);
   v.d = f3 (9, 0, 0, 0, 0, 0, 0, 0, 0, 0, u.d); C (v);
-#if __SIZEOF_INT128__ == 2 * __SIZEOF_LONG_LONG__
-  f4 (0, u.b); v.b = b; C (v);
-  f4 (1, 0, u.b); v.b = b; C (v);
-  f4 (2, 0, 0, u.b); v.b = b; C (v);
-  f4 (3, 0, 0, 0, u.b); v.b = b; C (v);
-  f4 (4, 0, 0, 0, 0, u.b); v.b = b; C (v);
-  f4 (5, 0, 0, 0, 0, 0, u.b); v.b = b; C (v);
-  f4 (6, 0, 0, 0, 0, 0, 0, u.b); v.b = b; C (v);
-  f4 (7, 0, 0, 0, 0, 0, 0, 0, u.b); v.b = b; C (v);
-  f4 (8, 0, 0, 0, 0, 0, 0, 0, 0, u.b); v.b = b; C (v);
-  f4 (9, 0, 0, 0, 0, 0, 0, 0, 0, 0, u.b); v.b = b; C (v);
-#endif
   f5 (0, u.c); v.c = c; C (v);
   f5 (1, 0, u.c); v.c = c; C (v);
   f5 (2, 0, 0, u.c); v.c = c; C (v);

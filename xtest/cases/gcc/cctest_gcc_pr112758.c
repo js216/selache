@@ -5,15 +5,17 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR rtl-optimization/112758 */
 
-int a = -__INT_MAX__ - 1;
+int a = -INT_MAX - 1;
 
 int test_main (void)
 {
-  if (-__INT_MAX__ - 1U == 0x80000000ULL)
+  if (-INT_MAX - 1U == 0x80000000ULL)
     {
       unsigned long long b = 0xffff00ffffffffffULL;
       if ((b & a) != 0xffff00ff80000000ULL)

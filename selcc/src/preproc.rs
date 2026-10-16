@@ -96,21 +96,9 @@ impl Preprocessor {
             time,
             no_std_inc: false,
         };
-        // Predefined macros for SHARC processor family compatibility.
-        pp.defines.insert(
-            "__ADSP21000__".to_string(),
-            MacroDef::Object("1".to_string()),
-        );
-        pp.defines
-            .insert("_LANGUAGE_C".to_string(), MacroDef::Object("1".to_string()));
         // Selache compiler identity.
         pp.defines
             .insert("__SELACHE__".to_string(), MacroDef::Object("1".to_string()));
-        // SHARC backend identifier (used by adi_types.h and other platform headers).
-        pp.defines.insert(
-            "__BA_SHARC__".to_string(),
-            MacroDef::Object("1".to_string()),
-        );
         // C99 standard conformance macros.
         pp.defines
             .insert("__STDC__".to_string(), MacroDef::Object("1".to_string()));
@@ -163,34 +151,6 @@ impl Preprocessor {
     /// link time.
     pub fn set_no_std_inc(&mut self, v: bool) {
         self.no_std_inc = v;
-    }
-
-    /// Set target processor (defines __ADSP21569__, __ADSP21569_FAMILY__, etc).
-    pub fn set_processor(&mut self, proc_name: &str) {
-        // Normalize: "ADSP-21569" -> "ADSP21569"
-        let normalized = proc_name.replace('-', "");
-        let one = MacroDef::Object("1".to_string());
-        // Define __ADSP21569__
-        self.defines
-            .insert(format!("__{normalized}__"), one.clone());
-        // Define family macro: __ADSP21569_FAMILY__
-        self.defines
-            .insert(format!("__{normalized}_FAMILY__"), one.clone());
-        // Define series wildcard: __ADSP2156x__ (last digit → 'x')
-        // Used for headers shared across a processor series.
-        if let Some(prefix) = normalized.strip_suffix(|c: char| c.is_ascii_digit()) {
-            let series = format!("__{prefix}x__");
-            self.defines.insert(series, one.clone());
-        }
-        // Define numeric value: __ADSP21569__ = 0x21569
-        if let Some(num_str) = normalized.strip_prefix("ADSP") {
-            if let Ok(num) = num_str.parse::<u64>() {
-                self.defines.insert(
-                    format!("__{normalized}__"),
-                    MacroDef::Object(format!("0x{num:X}")),
-                );
-            }
-        }
     }
 
     /// Process source text, resolving all preprocessor directives.
@@ -3329,21 +3289,14 @@ mod tests {
         assert!(result.contains("\"myfile.c\""));
     }
 
+    /// C99's own predefined names and `__SELACHE__`, nothing else.
     #[test]
-    fn test_adsp_predefined() {
+    fn predefined_names() {
         let mut pp = Preprocessor::new();
-        let src = "#ifdef __ADSP21000__\nint sharc = 1;\n#endif\n";
+        let src = "#if defined(__SELACHE__) && __STDC_VERSION__ == 199901L && !__STDC_HOSTED__\nint ok;\n#endif\n\
+                   #if defined(__ADSP21000__) || defined(_LANGUAGE_C) || defined(__BA_SHARC__) || defined(__CHAR_BIT__)\nint bad;\n#endif\n";
         let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("int sharc = 1;"));
-    }
-
-    #[test]
-    fn test_set_processor() {
-        let mut pp = Preprocessor::new();
-        pp.set_processor("ADSP-21569");
-        let src = "#ifdef __ADSP21569__\nint proc = 1;\n#endif\n";
-        let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("int proc = 1;"));
+        assert!(result.contains("int ok;") && !result.contains("int bad;"), "{result}");
     }
 
     #[test]

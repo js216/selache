@@ -5,14 +5,16 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
 
 struct S
 {
-  __INT32_TYPE__ a : 24;
-  __INT32_TYPE__ b : 8;
+  int32_t a : 24;
+  int32_t b : 8;
 } s;
 
 int test_main (void)

@@ -5,13 +5,15 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* PR target/11044 */
 /* Originator: Tim McGrath <misty-@charter.net> */
 /* Testcase contributed by Eric Botcazou <ebotcazou@libertysurf.fr> */
 
 /* Testcase copied from gcc.target/i386/loop-3.c */
 
-extern void *memset (void *, int, __SIZE_TYPE__);
+extern void *memset (void *, int, size_t);
 extern void abort (void);
 
 typedef struct

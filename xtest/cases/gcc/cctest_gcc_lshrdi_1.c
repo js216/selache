@@ -10,7 +10,6 @@
 extern void abort(void);
 extern void exit(int);
 
-#if __LONG_LONG_MAX__ == 9223372036854775807LL
 #define BITS 64
 
 static unsigned long long const zext[64] = {
@@ -80,47 +79,6 @@ static unsigned long long const zext[64] = {
   0x1ULL
 };
 
-#elif __LONG_LONG_MAX__ == 2147483647LL
-#define BITS 32
-
-static unsigned long long const zext[32] = {
-  0x87654321ULL,
-  0x43b2a190ULL,
-  0x21d950c8ULL,
-  0x10eca864ULL,
-  0x8765432ULL,
-  0x43b2a19ULL,
-  0x21d950cULL,
-  0x10eca86ULL,
-  0x876543ULL,
-  0x43b2a1ULL,
-  0x21d950ULL,
-  0x10eca8ULL,
-  0x87654ULL,
-  0x43b2aULL,
-  0x21d95ULL,
-  0x10ecaULL,
-  0x8765ULL,
-  0x43b2ULL,
-  0x21d9ULL,
-  0x10ecULL,
-  0x876ULL,
-  0x43bULL,
-  0x21dULL,
-  0x10eULL,
-  0x87ULL,
-  0x43ULL,
-  0x21ULL,
-  0x10ULL,
-  0x8ULL,
-  0x4ULL,
-  0x2ULL,
-  0x1ULL,
-};
-
-#else
-#error "Update the test case."
-#endif
 
 static unsigned long long
 variable_shift(unsigned long long x, int i)

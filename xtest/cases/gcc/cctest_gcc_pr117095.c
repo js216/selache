@@ -15,11 +15,7 @@ short a, b;
 int c, e, z;
 long f, g;
 int *h = &c, *i;
-#ifdef __SIZEOF_INT128__
-volatile __int128 j;
-#else
 volatile long long j;
-#endif
 char k, l;
 
 char

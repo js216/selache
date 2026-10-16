@@ -32,10 +32,8 @@ bar (int x)
 
 int test_main (void)
 {
-#if __CHAR_BIT__ == 8 && __SIZEOF_INT__ == 4 && __SIZEOF_LONG_LONG__ == 8
   foo ();
   bar (d);
-#endif
   return 0;
   return 0;
 }

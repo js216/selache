@@ -5,12 +5,14 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/81913 */
 
-typedef __UINT8_TYPE__ u8;
-typedef __UINT32_TYPE__ u32;
+typedef uint8_t u8;
+typedef uint32_t u32;
 
 static u32
 b (u8 d, u32 e, u32 g)

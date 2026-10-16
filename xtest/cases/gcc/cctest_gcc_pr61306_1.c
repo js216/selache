@@ -5,19 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
-#ifdef __INT32_TYPE__
-typedef __INT32_TYPE__ int32_t;
-#else
 typedef int int32_t;
-#endif
 
-#ifdef __UINT32_TYPE__
-typedef __UINT32_TYPE__ uint32_t;
-#else
 typedef unsigned uint32_t;
-#endif
 
 #define __fake_const_swab32(x) ((uint32_t)(		      \
 	(((uint32_t)(x) & (uint32_t)0x000000ffUL) << 24) |    \
@@ -37,9 +31,9 @@ fake_bswap32 (uint32_t in)
 
 int test_main (void)
 {
-  if (sizeof (int32_t) * __CHAR_BIT__ != 32)
+  if (sizeof (int32_t) * CHAR_BIT != 32)
     return 0;
-  if (sizeof (uint32_t) * __CHAR_BIT__ != 32)
+  if (sizeof (uint32_t) * CHAR_BIT != 32)
     return 0;
   if (fake_bswap32 (0x87654321) != 0xffffff87)
     abort ();

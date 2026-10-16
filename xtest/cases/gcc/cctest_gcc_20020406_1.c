@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -12,8 +14,8 @@
 // PR c/5120
 
 extern void abort (void);
-extern void * malloc (__SIZE_TYPE__);
-extern void * calloc (__SIZE_TYPE__, __SIZE_TYPE__);
+extern void * malloc (size_t);
+extern void * calloc (size_t, size_t);
 
 typedef unsigned int FFelem;
 

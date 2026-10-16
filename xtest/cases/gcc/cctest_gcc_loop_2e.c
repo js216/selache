@@ -5,6 +5,9 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+#include <stddef.h>
+
 #include <stdlib.h>
 
 void abort (void);
@@ -22,15 +25,15 @@ int test_main (void)
 {
   void *p;
   int *q[40];
-  __SIZE_TYPE__ start;
+  size_t start;
 
   /* Find the signed middle of the address space.  */
   if (sizeof(start) == sizeof(int))
-    start = (__SIZE_TYPE__) __INT_MAX__;
+    start = (size_t) INT_MAX;
   else if (sizeof(start) == sizeof(long))
-    start = (__SIZE_TYPE__) __LONG_MAX__;
+    start = (size_t) LONG_MAX;
   else if (sizeof(start) == sizeof(long long))
-    start = (__SIZE_TYPE__) __LONG_LONG_MAX__;
+    start = (size_t) LLONG_MAX;
   else
     return 0;
 

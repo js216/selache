@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR rtl-optimization/97386 */
@@ -19,9 +21,9 @@ foo (int x)
 
 int test_main (void)
 {
-  if (__CHAR_BIT__ == 8
-      && __SIZEOF_INT__ == 4
-      &&  __SIZEOF_LONG_LONG__ == 8
+  if (CHAR_BIT == 8
+      && sizeof(int) == 4
+      &&  sizeof(long long) == 8
       && foo (1) != 0x99000199U)
     abort ();
   return 0;

@@ -7,6 +7,8 @@
 /* @exp_ticks 0x54 */
 /* @sim_err 33 */
 
+#include <stddef.h>
+
 struct VEC_char_base
 {
   unsigned num;
@@ -25,7 +27,7 @@ foo (struct VEC_char_base *p, int i)
 }
 
 extern void abort (void);
-extern void *malloc (__SIZE_TYPE__);
+extern void *malloc (size_t);
 
 int test_main (void)
 {

@@ -14,12 +14,10 @@
 
 int test_main (void)
 {
-#if __SIZEOF_INT__ == 4
   unsigned x = 0xffffffff;
   memset (1 + (char *) &x, 0, 2);
   if (x != 0xff0000ff)
     abort ();
-#endif
   return 0;
   return 0;
 }

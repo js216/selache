@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* This is a modfied version of va-arg-2.c to test passing a va_list as
    a parameter to another function.  */
 
@@ -12,7 +14,7 @@
 
 extern void abort (void);
 extern void exit (int);
-extern __SIZE_TYPE__ strlen (const char *);
+extern size_t strlen (const char *);
 
 int
 to_hex (unsigned int a)

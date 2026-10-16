@@ -5,9 +5,10 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 extern void abort (void);
 extern void exit (int);
-typedef __UINTPTR_TYPE__ uintptr_t;
 int n = 0;
 int f (void) { return ++n; }
 int test_main (void)

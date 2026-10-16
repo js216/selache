@@ -10,7 +10,6 @@
 extern void abort(void);
 extern void exit(int);
 
-#if __LONG_LONG_MAX__ == 9223372036854775807LL
 #define BITS 64
 
 static unsigned long long const data[64] = {
@@ -80,47 +79,6 @@ static unsigned long long const data[64] = {
   0x8000000000000000ULL
 };
 
-#elif __LONG_LONG_MAX__ == 2147483647LL
-#define BITS 32
-
-static unsigned long long const data[32] = {
-  0x1234567fULL,
-  0x2468acfeULL,
-  0x48d159fcULL,
-  0x91a2b3f8ULL,
-  0x234567f0ULL,
-  0x468acfe0ULL,
-  0x8d159fc0ULL,
-  0x1a2b3f80ULL,
-  0x34567f00ULL,
-  0x68acfe00ULL,
-  0xd159fc00ULL,
-  0xa2b3f800ULL,
-  0x4567f000ULL,
-  0x8acfe000ULL,
-  0x159fc000ULL,
-  0x2b3f8000ULL,
-  0x567f0000ULL,
-  0xacfe0000ULL,
-  0x59fc0000ULL,
-  0xb3f80000ULL,
-  0x67f00000ULL,
-  0xcfe00000ULL,
-  0x9fc00000ULL,
-  0x3f800000ULL,
-  0x7f000000ULL,
-  0xfe000000ULL,
-  0xfc000000ULL,
-  0xf8000000ULL,
-  0xf0000000ULL,
-  0xe0000000ULL,
-  0xc0000000ULL,
-  0x80000000ULL
-};
-
-#else
-#error "Update the test case."
-#endif
 
 static unsigned long long
 variable_shift(unsigned long long x, int i)

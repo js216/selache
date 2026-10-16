@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR rtl-optimization/58726 */
@@ -20,8 +22,8 @@ foo (short p)
 
 int test_main (void)
 {
-  if (sizeof (short) * __CHAR_BIT__ != 16
-      || sizeof (int) * __CHAR_BIT__ != 32)
+  if (sizeof (short) * CHAR_BIT != 16
+      || sizeof (int) * CHAR_BIT != 32)
     return 0;
   b.f1 = 56374;
   unsigned short d;

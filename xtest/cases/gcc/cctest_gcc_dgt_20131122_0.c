@@ -5,9 +5,11 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* { dg-do run } */
 
-extern int memcmp (const void *, const void *, __SIZE_TYPE__);
+extern int memcmp (const void *, const void *, size_t);
 extern void abort (void);
 
 void __attribute__ ((noinline))

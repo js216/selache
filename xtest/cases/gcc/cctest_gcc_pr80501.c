@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR rtl-optimization/80501 */
@@ -20,7 +22,7 @@ foo (int x, int y)
 __attribute__((noinline, noclone)) int
 bar (void)
 {
-  return foo (v >= 0, __CHAR_BIT__ - 1) >= 1;
+  return foo (v >= 0, CHAR_BIT - 1) >= 1;
 }
 
 int test_main (void)

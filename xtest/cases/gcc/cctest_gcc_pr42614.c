@@ -5,9 +5,11 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 
-extern void *malloc(__SIZE_TYPE__);
+extern void *malloc(size_t);
 extern void abort(void);
 extern void free(void *);
 

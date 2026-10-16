@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 /* { dg-do run } */
 
 extern void abort(void);
@@ -16,7 +18,7 @@ int f(int a, int b)
 
 int test_main (void)
 {
-  if (f(__INT_MAX__, 2) != __INT_MAX__/2 + 1)
+  if (f(INT_MAX, 2) != INT_MAX/2 + 1)
     abort ();
   return 0;
   return 0;

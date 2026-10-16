@@ -5,7 +5,9 @@
 
 /* @expect 0x0 */
 
-extern void *memset (void *, int, __SIZE_TYPE__);
+#include <stddef.h>
+
+extern void *memset (void *, int, size_t);
 extern void abort (void);
 
 struct reg_stat {

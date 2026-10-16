@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 extern void abort (void);
 static char * __attribute__((noinline))
 itos(int num)
@@ -19,7 +21,7 @@ foo(int i, const char *x)
 }
 int test_main (void)
 {
-  int x = -__INT_MAX__ + 3;
+  int x = -INT_MAX + 3;
   int i;
 
   for (i = 0; i < 4; ++i)

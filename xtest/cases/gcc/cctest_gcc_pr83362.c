@@ -5,10 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
-typedef __UINT8_TYPE__ u8;
-typedef __UINT32_TYPE__ u32;
+typedef uint8_t u8;
+typedef uint32_t u32;
 
 u32 a, b, d, e;
 u8 c;

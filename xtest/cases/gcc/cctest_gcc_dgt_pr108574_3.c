@@ -5,9 +5,11 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 /* { dg-do run } */
 
-__INT32_TYPE__ a = 3557301289, d;
+int32_t a = 3557301289, d;
 signed char b, f;
 unsigned short c = 241;
 short e, g;

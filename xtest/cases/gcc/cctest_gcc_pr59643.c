@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <float.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/59643 */
@@ -31,7 +33,7 @@ int test_main (void)
 {
   int i;
   double a[N], b[N], c[N];
-  if (__DBL_MANT_DIG__ <= 35)
+  if (DBL_MANT_DIG <= 35)
     return 0;
   for (i = 0; i < N; i++)
     {

@@ -5,7 +5,8 @@
 
 /* @expect 0x0 */
 
-typedef __SIZE_TYPE__ size_t;
+#include <stddef.h>
+
 typedef unsigned int index_ty;
 typedef index_ty *index_list_ty;
 

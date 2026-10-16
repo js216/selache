@@ -5,15 +5,17 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
 
-__INT32_TYPE__ a = 5, b, c, d;
-__UINT64_TYPE__ e = 20862985922;
+int32_t a = 5, b, c, d;
+uint64_t e = 20862985922;
 int test_main (void)
 {
-  __UINT32_TYPE__ f = 4294967292;
+  uint32_t f = 4294967292;
   e = e | f;
   c = -1 % ((~f ^ 4294967292) - (e - d));
   b = ~-~e % ~-d;

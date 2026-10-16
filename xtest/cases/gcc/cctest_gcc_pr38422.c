@@ -5,13 +5,15 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 /* PR middle-end/38422 */
 
 extern void abort (void);
 
 struct S
 {
-  int s : (sizeof (int) * __CHAR_BIT__ - 2);
+  int s : (sizeof (int) * CHAR_BIT - 2);
 } s;
 
 void

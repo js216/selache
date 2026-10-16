@@ -112,7 +112,10 @@ REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packe
                      r"\b(__builtin_(?!(?:huge_valf?|huge_vall|inff|nanf|isnan|isinf|isfinite|isnormal|signbit|"
                      r"fpclassify|isgreater|isgreaterequal|isless|islessequal|islessgreater|isunordered|offsetof|"
                      r"circptr|clipf|copysignf|fminf|fmaxf)\b)\w+)|"
-                     r"\b(__alignof(?:__)?|typeof|__typeof(?:__)?|__builtin_types_compatible_p|__complex(?:__)?|__real__|__imag__)\b")
+                     r"\b(__alignof(?:__)?|typeof|__typeof(?:__)?|__builtin_types_compatible_p|__complex(?:__)?|__real__|__imag__|"
+                     r"_LANGUAGE_C|__ADSP\w*__|__BA_SHARC__|__BYTE_ADDRESSING__|__SWC__|__(?:SIZEOF|CHAR_BIT|SCHAR|SHRT|"
+                     r"INT|UINT|LONG|WCHAR|SIZE|PTRDIFF|INTMAX|UINTMAX|INTPTR|UINTPTR|FLT|DBL|LDBL|ORDER|BYTE_ORDER)"
+                     r"[A-Z0-9_]*__)\b")
 
 CAP = ["-p", "MemoryMax=2G", "-p", "MemorySwapMax=0"]
 UNITS = itertools.count()
@@ -340,7 +343,7 @@ C99_MACROS = {"__CHAR_BIT__": ("CHAR_BIT", "limits.h"), "__SCHAR_MAX__": ("SCHAR
               "__DBL_MIN__": ("DBL_MIN", "float.h"), "__DBL_MAX__": ("DBL_MAX", "float.h"),
               "__DBL_MANT_DIG__": ("DBL_MANT_DIG", "float.h"), "__DBL_EPSILON__": ("DBL_EPSILON", "float.h"),
               "__INTPTR_TYPE__": ("intptr_t", "stdint.h"), "__UINTPTR_TYPE__": ("uintptr_t", "stdint.h"),
-              **{f"__{u}INT{w}{k}_TYPE__": (f"{u.lower()}int{k.lower()}{w}_t", "stdint.h")
+              **{f"__{u}INT{k}{w}_TYPE__": (f"{u.lower()}int{k.lower()}{w}_t", "stdint.h")
                  for u in ("", "U") for w in (8, 16, 32, 64) for k in ("", "_LEAST", "_FAST")},
               **{f"__SIZEOF_{t.upper().replace(' ', '_')}__": (f"sizeof({t})", None)
                  for t in ("short", "int", "long", "long long", "float", "double", "long double")},
@@ -571,6 +574,12 @@ def main(argv):
             print(f"left out {stem}: per-test options")
             continue
         text = C99_BUILTIN_NAMES.sub(r"\1", text)
+        target = resolve_target(text)
+        if target is None:
+            print(f"left out {stem}: a conditional on GCC's predefined macros")
+            continue
+        text, headers = target
+        text = "".join(f"#include <{h}>\n" for h in headers) + text
         refused = REFUSED.search(code_only(text))
         if refused:
             print(f"left out {stem}: selcc refuses {next(g for g in refused.groups() if g)}")

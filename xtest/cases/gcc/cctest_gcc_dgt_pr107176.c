@@ -5,17 +5,19 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
 
-__INT32_TYPE__ a;
-__INT64_TYPE__ b;
-static inline __INT64_TYPE__ c(__UINT32_TYPE__ d)
+int32_t a;
+int64_t b;
+static inline int64_t c(uint32_t d)
 {
   return d;
 }
-static inline void e(__INT32_TYPE__ d)
+static inline void e(int32_t d)
 {
   a = d;
 }

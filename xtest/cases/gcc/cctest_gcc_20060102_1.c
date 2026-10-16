@@ -5,11 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 extern void abort ();
 
 int f(int x)
 {
-  return (x >> (sizeof (x) * __CHAR_BIT__ - 1)) ? -1 : 1;
+  return (x >> (sizeof (x) * CHAR_BIT - 1)) ? -1 : 1;
 }
 
 volatile int one = 1;

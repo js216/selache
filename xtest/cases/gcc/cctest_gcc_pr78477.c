@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR rtl-optimization/78477 */
@@ -26,7 +28,7 @@ foo (unsigned x)
 
 int test_main (void)
 {
-  if (__CHAR_BIT__ != 8 || sizeof (short) != 2 || sizeof (int) < 4)
+  if (CHAR_BIT != 8 || sizeof (short) != 2 || sizeof (int) < 4)
     return 0;
   unsigned x = foo (12345);
   if (x != 0)

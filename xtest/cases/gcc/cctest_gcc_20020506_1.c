@@ -26,7 +26,7 @@ void test7 (long long l, int set);
 void test8 (unsigned long long l, int set);
 
 #ifndef LONG_LONG_MAX
-#define LONG_LONG_MAX __LONG_LONG_MAX__
+#define LONG_LONG_MAX LLONG_MAX
 #endif
 #ifndef LONG_LONG_MIN
 #define LONG_LONG_MIN (-LONG_LONG_MAX-1)

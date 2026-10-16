@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/59014 */
@@ -21,7 +23,7 @@ int test_main (void)
 {
   if (sizeof (long long) == sizeof (int))
     return 0;
-  int shift_half = sizeof (int) * __CHAR_BIT__ / 2;
+  int shift_half = sizeof (int) * CHAR_BIT / 2;
   long long int x = (3LL << shift_half) << shift_half;
   long long int y = (5LL << shift_half) << shift_half;
   long long int z = foo (x, y);

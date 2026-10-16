@@ -11,7 +11,6 @@
 
 /* PR tree-optimization/56899 */
 
-#if __SIZEOF_INT__ == 4 && __CHAR_BIT__ == 8
 __attribute__((noinline, noclone)) void
 f1 (int v)
 {
@@ -43,16 +42,13 @@ f4 (unsigned int v)
   if (x != -1932735285U)
     abort ();
 }
-#endif
 
 int test_main (void)
 {
-#if __SIZEOF_INT__ == 4 && __CHAR_BIT__ == 8
   f1 (10);
   f2 (-10);
   f3 (10);
   f4 (-10U);
-#endif
   return 0;
   return 0;
 }

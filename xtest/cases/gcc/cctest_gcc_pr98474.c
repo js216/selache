@@ -5,17 +5,14 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/98474 */
 
-#ifdef __SIZEOF_INT128__
-typedef __uint128_t T;
-#define N (__SIZEOF_INT128__ * __CHAR_BIT__ / 2)
-#else
 typedef unsigned long long T;
-#define N (__SIZEOF_LONG_LONG__ * __CHAR_BIT__ / 2)
-#endif
+#define N (sizeof(long long) * CHAR_BIT / 2)
 
 __attribute__ ((noipa)) void
 foo (T *x)

@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 
 /* This is a modfied version of va-arg-9.c to test va_copy.  */
@@ -18,7 +20,7 @@ void exit (int);
 #define va_copy __va_copy
 #endif
 
-extern __SIZE_TYPE__ strlen (const char *);
+extern size_t strlen (const char *);
 
 int
 to_hex (unsigned int a)

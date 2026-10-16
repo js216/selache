@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 /* PR c/39855 */
 /* { dg-do run { target { int32plus } } } */
 
@@ -20,7 +22,7 @@ foo (void)
 
 int test_main (void)
 {
-  if (__CHAR_BIT__ != 8 || sizeof (int) != 4)
+  if (CHAR_BIT != 8 || sizeof (int) != 4)
     return 0;
   j = foo () << 30 << 2;
   k = (unsigned) foo () >> 16 >> 16;

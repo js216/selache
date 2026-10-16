@@ -5,10 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* PR middle-end/27260 */
 
 extern void abort (void);
-extern void *memset (void *, int, __SIZE_TYPE__);
+extern void *memset (void *, int, size_t);
 
 char buf[65];
 

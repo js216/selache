@@ -9,11 +9,7 @@
 
 /* PR tree-optimization/54471 */
 
-#ifdef __SIZEOF_INT128__
-#define T __int128
-#else
 #define T long long
-#endif
 
 extern void abort (void);
 

@@ -5,10 +5,12 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 struct S {
-  __INT32_TYPE__ i : 24;
+  int32_t i : 24;
   char c1 : 1;
   char c2 : 1;
   char c3 : 1;
@@ -24,13 +26,8 @@ int test_main (void)
   struct S s0 = { 1193046, 1, 1, 1, 1, 1, 1, 1, 1 };
   char *p = (char *) &s0;
 
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   if (*p != 86)
     abort ();
-#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  if (*p != 18)
-    abort ();
-#endif
 
   return 0;
   return 0;

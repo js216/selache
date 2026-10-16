@@ -5,13 +5,15 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
 /* PR tree-optimization/86532 - Wrong code due to a wrong strlen folding  */
 
-extern __SIZE_TYPE__ strlen (const char*);
+extern size_t strlen (const char*);
 
 static const char a[2][3] = { "1", "12" };
 static const char b[2][2][5] = { { "1", "12" }, { "123", "1234" } };

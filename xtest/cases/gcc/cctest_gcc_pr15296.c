@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stdint.h>
+
 #include <stdlib.h>
 
 /* PR optimization/15296.  The delayed-branch scheduler caused code that
@@ -15,7 +17,6 @@
 void abort (void);
 void exit (int);
 
-typedef __INTPTR_TYPE__ intptr_t;
 typedef intptr_t W;
 union u0
 {

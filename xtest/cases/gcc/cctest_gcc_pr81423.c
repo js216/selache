@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 /* PR rtl-optimization/81423 */
 
 extern void abort (void);
@@ -34,8 +36,8 @@ int test_main (void)
 {
   /* We need a long long of exactly 64 bits and int of exactly 32 bits
      for this test.  */
-  if (__SIZEOF_LONG_LONG__ * __CHAR_BIT__ != 64
-      || __SIZEOF_INT__ * __CHAR_BIT__ != 32)
+  if (sizeof(long long) * CHAR_BIT != 64
+      || sizeof(int) * CHAR_BIT != 32)
     return 0;
 
   ull3 = foo ();

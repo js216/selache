@@ -10,13 +10,7 @@
 #include <stdlib.h>
 
 void abort (void);
-#if (__SIZEOF_INT__ == 4)
 typedef int int32;
-#elif (__SIZEOF_LONG__ == 4)
-typedef long int32;
-#else
-#error Add target support for int32
-#endif
 static int32 ref(void)
 {
   union {

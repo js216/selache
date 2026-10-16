@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -13,7 +15,7 @@
    unterminated character arrays yield the "expected" results when
    the terminating nul is present in a subsequent suobobject.  */
 
-extern __SIZE_TYPE__ strlen (const char *);
+extern size_t strlen (const char *);
 
 unsigned nfails;
 

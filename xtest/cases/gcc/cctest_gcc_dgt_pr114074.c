@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* { dg-do run } */
@@ -22,7 +24,7 @@ int test_main (void)
   for (a = 0; a > -3; a -= 2)
     {
       int c = a;
-      b = __INT_MAX__ - 3000;
+      b = INT_MAX - 3000;
       a = ~c * b;
       foo ();
       if (!a)

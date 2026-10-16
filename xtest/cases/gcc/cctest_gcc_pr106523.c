@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/106523 */
@@ -18,7 +20,7 @@ f7 (unsigned char x, unsigned int y)
 
 int test_main (void)
 {
-  if (__CHAR_BIT__ != 8 || __SIZEOF_INT__ != 4)
+  if (CHAR_BIT != 8 || sizeof(int) != 4)
     return 0;
 
   volatile unsigned char x = 152;

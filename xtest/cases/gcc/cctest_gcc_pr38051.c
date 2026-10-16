@@ -5,10 +5,11 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 #include <string.h>
 
-typedef __SIZE_TYPE__ size_t;
 static int mymemcmp1 (unsigned long int, unsigned long int)
   __attribute__ ((__nothrow__));
 

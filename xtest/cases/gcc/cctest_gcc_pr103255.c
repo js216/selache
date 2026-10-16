@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/103255 */
@@ -16,11 +18,7 @@ struct H
   unsigned c;
 };
 
-#if __SIZEOF_POINTER__ >= 4
 #define ADDR 0x400000
-#else
-#define ADDR 0x4000
-#endif
 #define OFF 0x20
 
 int test_main (void)
@@ -43,7 +41,7 @@ int test_main (void)
   if (h == 0)
     return 0;
   unsigned *tt = &h->b;
-  if ((__SIZE_TYPE__) tt != (ADDR + OFF + __builtin_offsetof (struct H, b)))
+  if ((size_t) tt != (ADDR + OFF + __builtin_offsetof (struct H, b)))
     abort ();
   return 0;
   return 0;

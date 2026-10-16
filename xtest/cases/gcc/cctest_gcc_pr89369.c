@@ -11,7 +11,6 @@
 
 /* PR target/89369 */
 
-#if __SIZEOF_INT__ == 4 && __SIZEOF_LONG_LONG__ == 8 && __CHAR_BIT__ == 8
 struct S { unsigned int u[4]; };
 
 static void
@@ -71,9 +70,3 @@ int test_main (void)
   return 0;
   return 0;
 }
-#else
-int test_main (void)
-{
-  return 0;
-}
-#endif

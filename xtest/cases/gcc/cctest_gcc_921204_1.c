@@ -7,20 +7,15 @@
 /* @exp_ticks 0x21 */
 /* @sim_err 11 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
-/* The bit-field below would have a problem if __INT_MAX__ is too
+/* The bit-field below would have a problem if INT_MAX is too
    small.  */
 void abort (void);
 void exit (int);
 
-#if __INT_MAX__ < 2147483647
-int test_main (void)
-{
-  exit (0);
-  return 0;
-}
-#else
 typedef struct {
   unsigned b0:1, f1:17, b18:1, b19:1, b20:1, f2:11;
 } bf;
@@ -57,4 +52,3 @@ int test_main (void)
     abort();
   exit(0);
 }
-#endif

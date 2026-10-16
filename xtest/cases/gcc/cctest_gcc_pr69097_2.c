@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/69097 */
@@ -30,9 +32,9 @@ f3 (int x, int y)
 
 int test_main (void)
 {
-  if (f1 (-__INT_MAX__ - 1, 1) != 0
-      || f2 (-__INT_MAX__ - 1, -1) != 0
-      || f3 (-__INT_MAX__ - 1, -1) != 0)
+  if (f1 (-INT_MAX - 1, 1) != 0
+      || f2 (-INT_MAX - 1, -1) != 0
+      || f3 (-INT_MAX - 1, -1) != 0)
     abort ();
   return 0;
   return 0;

@@ -5,9 +5,11 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 extern void abort (void);
 
-#define N	(1 << (sizeof(int) * __CHAR_BIT__ - 2))
+#define N	(1 << (sizeof(int) * CHAR_BIT - 2))
 
 int f(int n)
 {

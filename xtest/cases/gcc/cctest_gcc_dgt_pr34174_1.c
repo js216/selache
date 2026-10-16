@@ -11,19 +11,7 @@
 extern void abort (void);
 extern void exit (int);
 
-#if __INT_MAX__ >= 9223372036854775807LL
-typedef unsigned int uint64_t;
-#elif __LONG_MAX__ >= 9223372036854775807LL
-typedef unsigned long int uint64_t;
-#elif __LONG_LONG_MAX__ >= 9223372036854775807LL
 typedef unsigned long long int uint64_t;
-#else
-int test_main (void)
-{
-  exit (0);
-  return 0;
-}
-#endif
 
 uint64_t a, b, c;
 

@@ -5,11 +5,13 @@
 
 /* @expect 0x0 */
 
+#include <stddef.h>
+
 /* { dg-do run } */
 
 extern void abort(void);
 
-int try (char *a, __SIZE_TYPE__ d)
+int try (char *a, size_t d)
 {
   return a + d > a;
 }

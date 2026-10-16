@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/99079 */
@@ -18,7 +20,7 @@ foo (int x)
 
 int test_main (void)
 {
-  if (__SIZEOF_INT__ * __CHAR_BIT__ != 32)
+  if (sizeof(int) * CHAR_BIT != 32)
     return 0;
   if (foo (31) != 4897637220ULL)
     abort ();

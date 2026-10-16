@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,7 +30,7 @@ bar (void)
 int test_main (void)
 {
   int i;
-  if (sizeof (int) != 4 || __CHAR_BIT__ != 8)
+  if (sizeof (int) != 4 || CHAR_BIT != 8)
     return 0;
 
   if (foo () != 0x26262626)

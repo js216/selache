@@ -5,17 +5,14 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR target/85582 */
 
-#ifdef __SIZEOF_INT128__
-typedef __int128 S;
-typedef unsigned __int128 U;
-#else
 typedef long long S;
 typedef unsigned long long U;
-#endif
 
 __attribute__((noipa)) U
 f1 (U x, int y)
@@ -37,27 +34,27 @@ f3 (U x, int y)
 
 int test_main (void)
 {
-  U a = (U) 1 << (sizeof (U) * __CHAR_BIT__ - 7);
-  if (f1 (a, 5) != ((U) 1 << (sizeof (S) * __CHAR_BIT__ - 3)))
+  U a = (U) 1 << (sizeof (U) * CHAR_BIT - 7);
+  if (f1 (a, 5) != ((U) 1 << (sizeof (S) * CHAR_BIT - 3)))
     abort ();
-  S b = (U) 0x101 << (sizeof (S) * __CHAR_BIT__ / 2 - 7);
-  if (f1 (b, sizeof (S) * __CHAR_BIT__ / 2) != (U) 0x101 << (sizeof (S) * __CHAR_BIT__ - 7))
+  S b = (U) 0x101 << (sizeof (S) * CHAR_BIT / 2 - 7);
+  if (f1 (b, sizeof (S) * CHAR_BIT / 2) != (U) 0x101 << (sizeof (S) * CHAR_BIT - 7))
     abort ();
-  if (f1 (b, sizeof (S) * __CHAR_BIT__ / 2 + 2) != (U) 0x101 << (sizeof (S) * __CHAR_BIT__ - 5))
+  if (f1 (b, sizeof (S) * CHAR_BIT / 2 + 2) != (U) 0x101 << (sizeof (S) * CHAR_BIT - 5))
     abort ();
-  S c = (U) 1 << (sizeof (S) * __CHAR_BIT__ - 1);
-  if ((U) f2 (c, 5) != ((U) 0x1f << (sizeof (S) * __CHAR_BIT__ - 5)))
+  S c = (U) 1 << (sizeof (S) * CHAR_BIT - 1);
+  if ((U) f2 (c, 5) != ((U) 0x1f << (sizeof (S) * CHAR_BIT - 5)))
     abort ();
-  if ((U) f2 (c, sizeof (S) * __CHAR_BIT__ / 2) != ((U) -1 << (sizeof (S) * __CHAR_BIT__ / 2 - 1)))
+  if ((U) f2 (c, sizeof (S) * CHAR_BIT / 2) != ((U) -1 << (sizeof (S) * CHAR_BIT / 2 - 1)))
     abort ();
-  if ((U) f2 (c, sizeof (S) * __CHAR_BIT__ / 2 + 2) != ((U) -1 << (sizeof (S) * __CHAR_BIT__ / 2 - 3)))
+  if ((U) f2 (c, sizeof (S) * CHAR_BIT / 2 + 2) != ((U) -1 << (sizeof (S) * CHAR_BIT / 2 - 3)))
     abort ();
-  U d = (U) 1 << (sizeof (S) * __CHAR_BIT__ - 1);
-  if (f3 (c, 5) != ((U) 0x1 << (sizeof (S) * __CHAR_BIT__ - 5)))
+  U d = (U) 1 << (sizeof (S) * CHAR_BIT - 1);
+  if (f3 (c, 5) != ((U) 0x1 << (sizeof (S) * CHAR_BIT - 5)))
     abort ();
-  if (f3 (c, sizeof (S) * __CHAR_BIT__ / 2) != ((U) 1 << (sizeof (S) * __CHAR_BIT__ / 2 - 1)))
+  if (f3 (c, sizeof (S) * CHAR_BIT / 2) != ((U) 1 << (sizeof (S) * CHAR_BIT / 2 - 1)))
     abort ();
-  if (f3 (c, sizeof (S) * __CHAR_BIT__ / 2 + 2) != ((U) 1 << (sizeof (S) * __CHAR_BIT__ / 2 - 3)))
+  if (f3 (c, sizeof (S) * CHAR_BIT / 2 + 2) != ((U) 1 << (sizeof (S) * CHAR_BIT / 2 - 3)))
     abort ();
   return 0;
   return 0;

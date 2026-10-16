@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 /* PR c++/55137 */
 
 extern void abort (void);
@@ -29,8 +31,8 @@ baz (unsigned int x)
 
 int test_main (void)
 {
-  if (foo (__INT_MAX__) != (bar (__INT_MAX__) < __INT_MAX__)
-      || foo (__INT_MAX__) != ((int) baz (__INT_MAX__) + 1 < __INT_MAX__))
+  if (foo (INT_MAX) != (bar (INT_MAX) < INT_MAX)
+      || foo (INT_MAX) != ((int) baz (INT_MAX) + 1 < INT_MAX))
     abort ();
   return 0;
   return 0;

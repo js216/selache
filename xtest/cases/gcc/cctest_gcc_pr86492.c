@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 
 /* PR tree-optimization/86492 */
@@ -33,7 +35,7 @@ foo (unsigned int x)
 int test_main (void)
 {
   union U u;
-  if (__CHAR_BIT__ * __SIZEOF_INT__ != 32 || sizeof (u.r) != sizeof (u.f))
+  if (CHAR_BIT * sizeof(int) != 32 || sizeof (u.r) != sizeof (u.f))
     return 0;
   u.r = foo (0x72);
   if (u.f.a != 0 || u.f.b != 0xe || u.f.c != 0x72)

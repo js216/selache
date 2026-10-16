@@ -5,6 +5,8 @@
 
 /* @expect 0x0 */
 
+#include <limits.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,7 +33,7 @@ bar (unsigned char *x)
 int test_main (void)
 {
   unsigned char x[8] = { 0x01, 0x01, 0x01, 0x01 };
-  if (__CHAR_BIT__ == 8
+  if (CHAR_BIT == 8
       && sizeof (short) == 2
       && sizeof (int) == 4
       && bar (x) != 0x8181U)
