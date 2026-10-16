@@ -109,7 +109,6 @@ Example workflow:
 - Some syntax rule and constraint violations, extensions included, get no
   diagnostic (5.1.1.3), e.g. `==` of incompatible pointers (6.5.9)
 - Float `/` of an overflow, a zero or huge divisor, inf or NaN: not IEEE
-- `NAN` in a static initializer is 0
 - `L'ab'`, a wide character constant of two characters, is refused
 - `(x)` naming a local or a parameter, and `((x))` anywhere, are refused
 - `<limits.h>` has no `MB_LEN_MAX` (5.2.4.2.1)

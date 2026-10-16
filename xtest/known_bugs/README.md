@@ -317,15 +317,6 @@ answer in every part since RECIPS is modelled from the part's table) about
 All are the inline FDiv expansion (isel.rs) and __lib_fdiv, which the IEEE
 division work in hand is changing; not reworked here.
 
-## selcc: NAN in a static initializer is 0
-
-libsel's <math.h> defines NAN for selcc as (0.0f / 0.0f).  At run time the
-quotient is computed (16 instructions of the FDiv expansion, for a
-constant) and is a NaN, but `static float s = NAN;` assembles as
-`.VAR s. = 0x00000000`: the initializer's constant evaluation gives 0 for
-0.0f/0.0f.  HUGE_VALF (1.0e38f * 1.0e38f) folds to 0x7F800000 as it should.
-The division specials above are the same quotient at run time.
-
 ## selcc: paranoia finds FLT_MAX / FLT_MAX is 0
 
 paranoia/cctest_paranoia_2 (paranoia_import.py) answers 0xA000000.  Site
