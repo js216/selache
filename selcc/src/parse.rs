@@ -4375,19 +4375,6 @@ impl<'a> Parser<'a> {
                 if name == "__func__" {
                     return Ok(Expr::StringLit(self.current_function.clone()));
                 }
-                if name == "__builtin_types_compatible_p" {
-                    self.expect(&Token::LParen)?;
-                    let lhs = self.parse_type()?;
-                    let lhs = self.parse_pointer_type(lhs);
-                    self.expect(&Token::Comma)?;
-                    let rhs = self.parse_type()?;
-                    let rhs = self.parse_pointer_type(rhs);
-                    self.expect(&Token::RParen)?;
-                    return Ok(Expr::IntLit(
-                        (lhs == rhs) as i64,
-                        crate::token::IntSuffix::None,
-                    ));
-                }
                 if name == "__builtin_offsetof" {
                     return self.parse_offsetof();
                 }
@@ -7177,6 +7164,13 @@ mod tests {
             let err = parse(src).unwrap_err().to_string();
             assert!(err.contains("double _Complex"), "{src}: {err}");
         }
+    }
+
+    /// `__builtin_types_compatible_p` takes type names, which no C99
+    /// function call does.
+    #[test]
+    fn types_compatible_p_is_refused() {
+        assert!(parse("int a = __builtin_types_compatible_p(int, signed int);").is_err());
     }
 
     /// `typeof` and `__typeof__` are no C99 keywords, so a declaration
