@@ -117,7 +117,7 @@ Example workflow:
 - `aligned` on a local or a struct member is not applied
 - Wrong answers, not yet triaged: gcc `ieee_copysign2`, `strlen_2`/`_3`
 - Wrong answers, not yet triaged: 6 LLVM compiler-rt float builtins
-- Wrong answers, not yet triaged: csmith `7534ebcc`, `bce5f5fa` (fuzzing)
+- Wrong answers from fuzzing: csmith `7534ebcc`, `bce5f5fa`, `b6db5da9`
 - 100000 case labels take selcc about 50 minutes to compile
 - selsim's cycle count can be a few percent off the board's
 - libsel's host test build does not compile
