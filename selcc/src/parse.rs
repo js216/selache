@@ -397,9 +397,6 @@ struct Parser<'a> {
     /// An attribute selcc refuses, seen where no error could be returned.
     unsupported_attr: Option<Error>,
     pending_packed_attr: bool,
-    /// The machine mode an `__attribute__((mode(M)))` of the declaration
-    /// being read names, applied to each of its declarators' types.
-    pending_mode: Option<String>,
     /// `aligned(N)` seen in an attribute of the declaration being parsed,
     /// in bytes; 0 for none.
     pending_aligned: u32,
@@ -470,7 +467,6 @@ impl<'a> Parser<'a> {
             param_outer_size: None,
             unsupported_attr: None,
             pending_packed_attr: false,
-            pending_mode: None,
             pending_aligned: 0,
             pending_declarator: None,
             pending_declarator_aligned: 0,
@@ -533,14 +529,7 @@ impl<'a> Parser<'a> {
             // `aligned` alone is the target's largest alignment, a double
             // word; `aligned(N)` N bytes.
             let mut aligned_at = None;
-            let mut mode_at = None;
             loop {
-                if let (Some(d), Token::Ident(m)) = (mode_at, &self.current) {
-                    if depth == d + 1 {
-                        self.pending_mode = Some(m.trim_matches('_').to_string());
-                        mode_at = None;
-                    }
-                }
                 if let (Some(d), Token::IntLit(n, _)) = (aligned_at, &self.current) {
                     if depth == d + 1 {
                         self.pending_aligned = u32::try_from(*n).unwrap_or(0);
@@ -560,14 +549,15 @@ impl<'a> Parser<'a> {
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
                     self.pending_aligned = 8;
                     aligned_at = Some(depth);
-                } else if matches!(&self.current, Token::Ident(name) if name == "mode" || name == "__mode__") {
-                    mode_at = Some(depth);
-                } else if matches!(&self.current, Token::Ident(name) if name == "vector_size" || name == "__vector_size__") {
+                } else if let Some(name) = match &self.current {
+                    Token::Ident(n) if matches!(n.trim_matches('_'), "mode" | "vector_size") => Some(n.clone()),
+                    _ => None,
+                } {
                     // Reported by the declaration around it: an attribute
                     // is also read where no error can be returned.
                     if self.unsupported_attr.is_none() {
-                        self.unsupported_attr =
-                            Some(self.err("__attribute__((vector_size)) is not supported: selcc has no vector types".to_string()));
+                        let msg = format!("__attribute__(({})) is not supported", name.trim_matches('_'));
+                        self.unsupported_attr = Some(self.err(msg));
                     }
                 }
                 self.advance()?;
@@ -577,49 +567,6 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(true)
-    }
-
-    /// `ty` in the machine mode `__attribute__((mode))` names: the integer
-    /// or floating type of that width, an integer keeping its signedness
-    /// (an enumeration's is int's).
-    fn mode_type(&self, ty: &Type, mode: &str) -> Result<Type, Error> {
-        match ty {
-            Type::Const(inner) => return Ok(Type::Const(Box::new(self.mode_type(inner, mode)?))),
-            Type::Volatile(inner) => return Ok(Type::Volatile(Box::new(self.mode_type(inner, mode)?))),
-            _ => {}
-        }
-        let base = self.resolve_typedefs(ty);
-        let floating = base.is_float();
-        let integer = base.is_integer() || matches!(base, Type::Enum { .. });
-        let unsigned = base.is_unsigned();
-        let int = |t: Type| if unsigned { Type::Unsigned(Box::new(t)) } else { t };
-        let out = match mode {
-            "QI" | "byte" if integer => int(Type::Char),
-            "HI" if integer => int(Type::Short),
-            "SI" | "word" | "pointer" if integer => int(Type::Int),
-            "DI" if integer => if unsigned { Type::ULongLong } else { Type::LongLong },
-            "SF" if integer || floating => Type::Float,
-            "DF" if integer || floating => Type::Double,
-            _ => return Err(self.err(format!("__attribute__((mode({mode}))) on {ty:?} is not supported"))),
-        };
-        Ok(out)
-    }
-
-    /// `ty` in the pending mode, if the declaration names one.
-    fn moded(&self, ty: Type) -> Result<Type, Error> {
-        match &self.pending_mode {
-            Some(m) => self.mode_type(&ty, m),
-            None => Ok(ty),
-        }
-    }
-
-    /// A mode nothing took: refused, not dropped -- read past, `int x
-    /// __attribute__((mode(DI)))` would be 32 bits.
-    fn check_mode_taken(&mut self) -> Result<(), Error> {
-        match self.pending_mode.take() {
-            Some(m) => Err(self.err(format!("__attribute__((mode({m}))) is supported on members and typedefs only"))),
-            None => Ok(()),
-        }
     }
 
     fn skip_attributes(&mut self) -> Result<(), Error> {
@@ -1295,7 +1242,6 @@ impl<'a> Parser<'a> {
                 }
             };
             self.skip_attributes()?;
-            let alias_ty = self.moded(alias_ty)?;
             if self.block_depth == 0 {
                 if let Some(old) = self.typedef_types.get(&alias) {
                     if !self.same_type(old, &alias_ty) {
@@ -1311,7 +1257,6 @@ impl<'a> Parser<'a> {
             }
             self.advance()?;
         }
-        self.pending_mode = None;
         self.expect(&Token::Semicolon)?;
         Ok(out)
     }
@@ -1630,7 +1575,6 @@ impl<'a> Parser<'a> {
             if let Some(e) = self.unsupported_attr.take() {
                 return Err(e);
             }
-            self.check_mode_taken()?;
             // A `;` with no declaration before it, as after a function's
             // body, is no external declaration (C99 6.9p1); GCC takes it
             // with a diagnostic, and so does this.
@@ -2124,7 +2068,6 @@ impl<'a> Parser<'a> {
         if let Some(e) = self.unsupported_attr.take() {
             return Err(e);
         }
-        self.check_mode_taken()?;
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
@@ -2288,7 +2231,6 @@ impl<'a> Parser<'a> {
     /// Parse struct or union type after the `struct`/`union` keyword.
     fn parse_struct_or_union(&mut self, is_struct: bool) -> Result<Type, Error> {
         let outer_aligned = std::mem::take(&mut self.pending_aligned);
-        let outer_mode = self.pending_mode.take();
         let leading_packed_attr = self.pending_packed_attr;
         self.pending_packed_attr = false;
         self.skip_attributes()?;
@@ -2336,7 +2278,6 @@ impl<'a> Parser<'a> {
             self.defining_tags.extend(name.clone());
             let mut fields = Vec::new();
             while self.current != Token::RBrace {
-                self.check_mode_taken()?;
                 self.skip_attributes()?;
                 self.pending_packed_attr = false;
                 let base_ty = self.parse_type()?;
@@ -2385,7 +2326,6 @@ impl<'a> Parser<'a> {
                     decl_ty = arr_ty;
                     self.skip_attributes()?;
                     self.pending_packed_attr = false;
-                    let decl_ty = self.moded(decl_ty)?;
                     // Named bitfield: `type name : width;`
                     let decl_ty = if self.current == Token::Colon {
                         self.advance()?;
@@ -2411,10 +2351,8 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.pending_mode = None;
                 self.expect(&Token::Semicolon)?;
             }
-            self.check_mode_taken()?;
             self.expect(&Token::RBrace)?;
             self.check_members(is_struct, &fields)?;
             self.pending_aligned = 0;
@@ -2433,7 +2371,6 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
         self.pending_aligned = outer_aligned;
-        self.pending_mode = outer_mode;
         let after_body_packed_attr = self.pending_packed_attr;
         self.pending_packed_attr = false;
         let packed = if leading_packed_attr
@@ -5325,16 +5262,15 @@ mod tests {
     }
 
     /// A `;` after a function body is taken, with a warning; an attribute
-    /// after a bit-field's width is read, `packed` there refused, and
-    /// `mode` refused where it is not applied.
+    /// after a bit-field's width is read, `packed` there refused; `mode`
+    /// is refused everywhere.
     #[test]
     fn stray_semicolons_and_member_attributes() {
         parse("int f(void) { return 0; };\n;\nstruct S { unsigned a : 3 __attribute__((unused)); };").unwrap();
         assert!(parse("struct S { unsigned a : 16; unsigned long b : 16 __attribute__((packed)); };").is_err());
-        parse("typedef int di __attribute__((mode(DI)));").unwrap();
+        assert!(parse("typedef int di __attribute__((mode(DI)));").is_err());
+        assert!(parse("struct S { int a __attribute__((__mode__(__DI__))); };").is_err());
         assert!(parse("int x __attribute__((__mode__(__SI__)));").is_err());
-        assert!(parse("int f(int x __attribute__((mode(DI))));").is_err());
-        assert!(parse("typedef float q __attribute__((mode(QI)));").is_err());
     }
 
     /// A declarator after an object's may declare a function, and a K&R

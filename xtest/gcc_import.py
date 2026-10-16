@@ -102,7 +102,7 @@ BUILTINS_LEFT_OUT = {"abs-1": "only checks which calls were expanded inline",
                         ("mempcpy", "mempcpy-2", "strpcpy", "strpcpy-2", "strnlen", "uabs-1", "uabs-2", "uabs-3")}}
 
 # Attributes selcc refuses rather than ignores.
-REFUSED_ATTRS = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*\b_*(vector_size)_*\s*\(")
+REFUSED_ATTRS = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*\b_*(mode|vector_size)_*\s*\(")
 
 CAP = ["-p", "MemoryMax=2G", "-p", "MemorySwapMax=0"]
 UNITS = itertools.count()

@@ -491,27 +491,6 @@ fn a_backward_goto_frees_and_resizes_a_vla() {
     assert_eq!(run.r0, 1, "{}", run.asm);
 }
 
-/// `__attribute__((mode))` on a typedef or a member gives the type of
-/// that width, an integer keeping its signedness.
-#[test]
-fn mode_attributes_set_the_width() {
-    let src = "typedef unsigned int u8 __attribute__((mode(QI)));
-               typedef int s16 __attribute__((__mode__(__HI__)));
-               typedef int di __attribute__((mode(DI))), si __attribute__((mode(SI)));
-               typedef enum { A, B, C } E;
-               struct S { E __attribute__((mode(byte))) a, b; u8 c; };
-               volatile int v = 300;
-               int main(void) {
-                 u8 x = v; s16 y = 70000; di z = 1; struct S s = { B, C, 7 };
-                 z <<= 40;
-                 return (sizeof(u8) == 1 && x == 44 && (u8)(x << 3) == 96)
-                   + 2 * (sizeof(s16) == 2 && y == 4464 && sizeof(si) == 4)
-                   + 4 * (sizeof(di) == 8 && (z >> 40) == 1)
-                   + 8 * (sizeof(struct S) == 3 && s.b == C && s.c == 7); }";
-    let run = run(src);
-    assert_eq!(run.r0, 15, "{}", run.asm);
-}
-
 /// A typedef in a block names its type there and hides an outer one of
 /// the same name until the block ends; several declarators, a function
 /// type and an attribute are all taken.

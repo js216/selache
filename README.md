@@ -42,7 +42,7 @@ Example workflow:
 
 - `#pragma section("seg")`: place the next object or function in `seg`
 - `#pragma pack(N)`, `()`, `(push, N)`, `(pop)`: cap member alignment
-- `__attribute__((weak, packed, aligned(N), noinline, mode(M)))`; others ignored
+- `__attribute__((weak, packed, aligned(N), noinline))`; others ignored
 - `aligned` places a file-scope object
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
 - `__alignof__`, `__builtin_offsetof`: as in GNU C
