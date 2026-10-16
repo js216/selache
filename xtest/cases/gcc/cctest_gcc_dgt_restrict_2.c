@@ -14,14 +14,14 @@ extern void abort (void);
 static inline void
 foo (int * p)
 {
-  int * __restrict pr = p;
+  int * restrict pr = p;
   *pr = 1;
 }
 
 int __attribute__((noinline,noclone))
 bar (int *q)
 {
-  int * __restrict qr = q;
+  int * restrict qr = q;
   *qr = 0;
   foo (qr);
   return *qr;

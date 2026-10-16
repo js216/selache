@@ -11,7 +11,7 @@
 
 extern void abort (void);
 void __attribute__((noinline,noclone))
-foo (int ** __restrict__ p, int ** __restrict__ q)
+foo (int ** restrict p, int ** restrict q)
 {
   **p = **q;
 }

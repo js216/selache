@@ -107,12 +107,20 @@ BUILTINS_LEFT_OUT = {"abs-1": "only checks which calls were expanded inline",
                      **{s: "not a C99 library function" for s in
                         ("mempcpy", "mempcpy-2", "strpcpy", "strpcpy-2", "strnlen", "uabs-1", "uabs-2", "uabs-3")}}
 
+# GCC's alternate keyword spellings, which selcc does not take, as C99's.
+GNU_KEYWORDS = re.compile(r"\b__(restrict|inline|const|volatile|signed)(?:__)?\b(?<!__const__)|\b(__attribute)\b(?!__)")
+
+
+def c99_keywords(text):
+    return GNU_KEYWORDS.sub(lambda m: m.group(1) or "__attribute__", text)
+
+
 # Attributes selcc refuses rather than ignores, and GNU keywords it refuses.
 REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packed|vector_size|weak)_*\b|"
                      r"\b(__builtin_(?!(?:huge_valf?|huge_vall|inff|nanf|isnan|isinf|isfinite|isnormal|signbit|"
                      r"fpclassify|isgreater|isgreaterequal|isless|islessequal|islessgreater|isunordered|offsetof|"
                      r"circptr|clipf|copysignf|fminf|fmaxf)\b)\w+)|"
-                     r"\b(__alignof(?:__)?|typeof|__typeof(?:__)?|__builtin_types_compatible_p|__complex(?:__)?|__real__|__imag__|"
+                     r"\b(__asm(?:__)?|__alignof(?:__)?|typeof|__typeof(?:__)?|__builtin_types_compatible_p|__complex(?:__)?|__real__|__imag__|"
                      r"_LANGUAGE_C|__ADSP\w*__|__BA_SHARC__|__BYTE_ADDRESSING__|__SWC__|__(?:SIZEOF|CHAR_BIT|SCHAR|SHRT|"
                      r"INT|UINT|LONG|WCHAR|SIZE|PTRDIFF|INTMAX|UINTMAX|INTPTR|UINTPTR|FLT|DBL|LDBL|ORDER|BYTE_ORDER)"
                      r"[A-Z0-9_]*__)\b")
@@ -573,7 +581,7 @@ def main(argv):
         if (exe / f"{stem}.x").exists() or options(text):
             print(f"left out {stem}: per-test options")
             continue
-        text = C99_BUILTIN_NAMES.sub(r"\1", text)
+        text = c99_keywords(C99_BUILTIN_NAMES.sub(r"\1", text))
         target = resolve_target(text)
         if target is None:
             print(f"left out {stem}: a conditional on GCC's predefined macros")

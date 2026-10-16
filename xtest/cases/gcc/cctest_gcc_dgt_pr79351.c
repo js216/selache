@@ -14,7 +14,7 @@ static struct state {
     int dummy;
 } states[256];
 
-__attribute((noipa))
+__attribute__((noipa))
 static void
 ismatch(int n)
 {

@@ -7,7 +7,7 @@
 
 #include <stdlib.h>
 
-#define ENDIANBIG __attribute((scalar_storage_order ("little-endian")))
+#define ENDIANBIG __attribute__((scalar_storage_order ("little-endian")))
 
 typedef struct ENDIANBIG 
 {

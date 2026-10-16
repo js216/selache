@@ -12,7 +12,7 @@
 extern void abort (void);
 
 static inline void
-foo (int * __restrict pr)
+foo (int * restrict pr)
 {
   *pr = 1;
 }
@@ -20,7 +20,7 @@ foo (int * __restrict pr)
 int __attribute__((noinline,noclone))
 bar (int *q)
 {
-  int * __restrict qr = q;
+  int * restrict qr = q;
   *qr = 0;
   foo (qr);
   return *qr;

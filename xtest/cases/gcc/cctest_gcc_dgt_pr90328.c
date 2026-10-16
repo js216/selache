@@ -11,7 +11,7 @@
 
 /* { dg-do run } */
 
-void g(int*__restrict x, int*y)
+void g(int*restrict x, int*y)
 {
   *x = *y;
 }

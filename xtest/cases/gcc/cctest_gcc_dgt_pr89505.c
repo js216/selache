@@ -14,7 +14,7 @@
 struct S { int i; void *p; int j; };
 int a;
 int __attribute__((noinline))
-foo (struct S * __restrict p, int q)
+foo (struct S * restrict p, int q)
 {
   int *x = &p->j;
   if (q)

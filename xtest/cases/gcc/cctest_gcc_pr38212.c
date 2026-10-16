@@ -8,10 +8,10 @@
 /* @sim_err 10 */
 
 int __attribute__((noinline))
-foo (int *__restrict p, int i)
+foo (int *restrict p, int i)
 {
-  int *__restrict q;
-  int *__restrict r;
+  int *restrict q;
+  int *restrict r;
   int v, w;
   q = p + 1;
   r = q - i;

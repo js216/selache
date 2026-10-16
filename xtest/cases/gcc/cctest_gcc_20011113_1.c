@@ -7,7 +7,7 @@
 
 #include <stddef.h>
 
-extern void *memcpy (void *__restrict, const void *__restrict, size_t);
+extern void *memcpy (void *restrict, const void *restrict, size_t);
 extern void abort (void);
 extern void exit (int);
 

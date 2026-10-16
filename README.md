@@ -117,6 +117,7 @@ Example workflow:
 - `powf` of an integer power can be an ulp off
 - Source bytes above 0x7F in a string literal are doubled
 - `aligned` on a local or a struct member is not applied
+- An initializer of a bit-field `#pragma pack` lays across a word is refused
 - Wrong answers, not yet triaged: gcc `ieee_copysign2`, `strlen_2`/`_3`
 - Wrong answers, not yet triaged: 6 LLVM compiler-rt float builtins
 - Wrong answers from fuzzing: csmith `7534ebcc`, `bce5f5fa`, `b6db5da9`

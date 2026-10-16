@@ -7,7 +7,7 @@
 /* @exp_ticks 0x13 */
 /* @sim_err 15 */
 
-int * __restrict__ x;
+int * restrict x;
 
 int foo (int y)
 {

@@ -12,13 +12,13 @@
 extern void abort (void);
 
 static inline void
-foo (int * __restrict pr)
+foo (int * restrict pr)
 {
   *pr = 1;
 }
 
 int __attribute__((noinline,noclone))
-bar (int * __restrict qr)
+bar (int * restrict qr)
 {
   *qr = 0;
   foo (qr);

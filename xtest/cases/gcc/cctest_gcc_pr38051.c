@@ -13,7 +13,7 @@
 static int mymemcmp1 (unsigned long int, unsigned long int)
   __attribute__ ((__nothrow__));
 
-__inline static int
+inline static int
 mymemcmp1 (unsigned long int a, unsigned long int b)
 {
   long int srcp1 = (long int) &a;

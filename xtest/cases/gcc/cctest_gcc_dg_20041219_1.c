@@ -10,7 +10,7 @@
 
 /* { dg-do run } */
 
-extern int printf (__const char *__restrict __format, ...);
+extern int printf (const char *restrict __format, ...);
 
 typedef struct S {
   const char* s;

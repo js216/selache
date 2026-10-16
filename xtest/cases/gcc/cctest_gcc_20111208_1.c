@@ -12,11 +12,11 @@
 /* Reported by Jurij Smakov <jurij@wooyd.org> */
 
 
-extern void *memcpy (void *__restrict __dest,
-       __const void *__restrict __src, size_t __n)
+extern void *memcpy (void *restrict __dest,
+       const void *restrict __src, size_t __n)
      __attribute__ ((__nothrow__)) __attribute__ ((__nonnull__ (1, 2)));
 
-extern size_t strlen (__const char *__s)
+extern size_t strlen (const char *__s)
      __attribute__ ((__nothrow__)) __attribute__ ((__pure__)) __attribute__ ((__nonnull__ (1)));
 
 

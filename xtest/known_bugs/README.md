@@ -263,6 +263,14 @@ and 954d3c71.  With SELCC_SKIP_PASSES=fold_const_scalar_block_returns
 the answer is right, and withholding any other single pass leaves it
 wrong: that AST pass is at fault.  Not reduced further.
 
+## selcc: a packed bit-field across a word in an initializer
+
+cctest_gcc_pr79737_1.c lays `int` bit-fields of 18, 1, 24, 15 and 14
+bits under `#pragma pack(1)`, so d straddles the first word.  Reading
+and writing such a field work; a brace initializer naming it is refused
+("bitfield initializer for field d crosses a 32-bit storage word: not
+yet implemented").
+
 ## selcc: source bytes outside ASCII
 
 The preprocessor walks its text a byte at a time and copies each byte on as

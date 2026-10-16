@@ -14,7 +14,7 @@ extern void abort (void);
 char bar;
 
 int __attribute__((noinline,noclone))
-foo (char *__restrict p)
+foo (char *restrict p)
 {
   if (p == &bar)
     return 1;
