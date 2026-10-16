@@ -9218,8 +9218,8 @@ fn lower_double_binary(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg) -> Re
             let one = ctx.alloc_vreg();
             ctx.emit(IrOp::LoadImm(one, 1));
             ctx.emit(IrOp::LoadImm(flag, 0));
-            ctx.emit(IrOp::DCmp(l, r));
-            ctx.emit(IrOp::CondMove(flag, one, comparison_branch_cond(op, true)));
+            let holds = emit_fp_compare(ctx, op, l, r, true, true);
+            ctx.emit(IrOp::CondMove(flag, one, holds));
             return Ok(flag);
         }
         _ => {
@@ -9735,8 +9735,8 @@ fn lower_comparison_branch(
         let r = lower_expr(ctx, rhs)?;
         let l = emit_to_double_for(ctx, l, lhs);
         let r = emit_to_double_for(ctx, r, rhs);
-        ctx.emit(IrOp::DCmp(l, r));
-        ctx.emit(IrOp::BranchCond(comparison_branch_cond(op, jump_if_true), label));
+        let cond = emit_fp_compare(ctx, op, l, r, jump_if_true, true);
+        ctx.emit(IrOp::BranchCond(cond, label));
         return Ok(true);
     }
     let lhs_is_float = lhs_ty.as_ref().is_some_and(|t| t.is_float());
@@ -11447,8 +11447,9 @@ fn emit_compare_for_branch(
     comparison_branch_cond(op, jump_if_true)
 }
 
-/// Compare two floats for `l op r` and return the condition that holds
-/// when the relation does (`jump_if_true`) or when it does not.
+/// Compare two floats, or two doubles, for `l op r` and return the
+/// condition that holds when the relation does (`jump_if_true`) or when it
+/// does not.
 ///
 /// `COMP(Fx, Fy)` on an unordered pair clears AZ and AN, so EQ, LT and LE
 /// are false and their complements NE, GE and GT true (measured on the
@@ -11457,6 +11458,12 @@ fn emit_compare_for_branch(
 /// `r < l` -- and its negation as the complement: `!(l > r)` is GE after
 /// `COMP(r, l)`, true on a NaN, never LE after `COMP(l, r)`.
 fn emit_float_compare(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg, jump_if_true: bool) -> Cond {
+    emit_fp_compare(ctx, op, l, r, jump_if_true, false)
+}
+
+/// `emit_float_compare` for floats or, with `double`, doubles: the
+/// double-precision COMP leaves AZ and AN clear on an unordered pair too.
+fn emit_fp_compare(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg, jump_if_true: bool, double: bool) -> Cond {
     let (swap, holds, fails) = match op {
         BinaryOp::Eq => (false, Cond::Eq, Cond::Ne),
         BinaryOp::Ne => (false, Cond::Ne, Cond::Eq),
@@ -11466,7 +11473,8 @@ fn emit_float_compare(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg, jump_i
         BinaryOp::Ge => (true, Cond::Le, Cond::Gt),
         _ => unreachable!(),
     };
-    ctx.emit(if swap { IrOp::FCmp(r, l) } else { IrOp::FCmp(l, r) });
+    let (l, r) = if swap { (r, l) } else { (l, r) };
+    ctx.emit(if double { IrOp::DCmp(l, r) } else { IrOp::FCmp(l, r) });
     if jump_if_true {
         holds
     } else {
@@ -21121,9 +21129,10 @@ mod tests {
         let ops = lower_ops("int f(double a, double b) { return a < b; }", "f");
         assert!(ops.iter().any(|op| matches!(op, IrOp::DCmp(..))), "{ops:?}");
         assert!(ops.iter().any(|op| matches!(op, IrOp::CondMove(_, _, Cond::Lt))), "{ops:?}");
+        // `!(a >= b)` is GT after COMP(b, a): true on a NaN, as it must be.
         let ops = lower_ops("int f(double a, int b) { if (a >= b) return 1; return 2; }", "f");
         assert!(ops.iter().any(|op| matches!(op, IrOp::DCmp(..))), "{ops:?}");
-        assert!(ops.iter().any(|op| matches!(op, IrOp::BranchCond(Cond::Lt, _))), "{ops:?}");
+        assert!(ops.iter().any(|op| matches!(op, IrOp::BranchCond(Cond::Gt, _))), "{ops:?}");
         assert!(!ops.iter().any(|op| matches!(op, IrOp::FCmp(..) | IrOp::Cmp64(..))), "{ops:?}");
     }
 
