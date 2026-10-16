@@ -2251,15 +2251,11 @@ impl<'a> Parser<'a> {
                 self.skip_attributes()?;
                 let base_ty = self.parse_type()?;
                 let field_ty = self.parse_pointer_type(base_ty.clone());
-                // Anonymous struct/union member (no field name).
-                if self.current == Token::Semicolon
-                    && matches!(&field_ty, Type::Struct { .. } | Type::Union { .. })
-                {
-                    let anon_name = format!("__anon{}", fields.len());
-                    self.check_member_complete(&anon_name, &field_ty)?;
-                    self.advance()?; // consume semicolon
-                    fields.push((anon_name, field_ty));
-                    continue;
+                if self.current == Token::Semicolon {
+                    return Err(self.err(
+                        "a member declaration declares no member: C99 has no anonymous structs or unions (6.7.2.1p1)"
+                            .to_string(),
+                    ));
                 }
                 // Check for function pointer or pointer-to-array field
                 if self.current == Token::LParen && self.is_fnptr_declarator() {
@@ -7396,28 +7392,13 @@ mod tests {
         assert!(matches!(unit.typedefs[0].1, Type::FunctionPtr { .. }));
     }
 
+    /// A member declaration needs a declarator: C99 has no anonymous
+    /// structs or unions, and `struct T;` inside a struct declares none.
     #[test]
-    fn parse_anonymous_struct_member() {
-        let src =
-            "struct s { union { int a; float b; }; int c; };\nint f(struct s *p) { return p->c; }";
-        let unit = parse(src).unwrap();
-        assert_eq!(unit.functions.len(), 1);
-    }
-
-    #[test]
-    fn parse_anonymous_nested() {
-        let src = r#"
-            struct outer {
-                union {
-                    struct { int x; int y; };
-                    int raw;
-                };
-                int z;
-            };
-            int f(struct outer *p) { return p->z; }
-        "#;
-        let unit = parse(src).unwrap();
-        assert_eq!(unit.functions.len(), 1);
+    fn anonymous_members_are_refused() {
+        assert!(parse("struct s { union { int a; float b; }; int c; };").is_err());
+        assert!(parse("struct s { struct t { int a; }; int c; };").is_err());
+        parse("struct s { int : 3; int c; };").unwrap();
     }
 
     #[test]

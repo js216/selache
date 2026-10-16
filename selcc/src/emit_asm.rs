@@ -10057,22 +10057,6 @@ mod tests {
         }
     }
 
-    /// A member of an anonymous union is a member of the enclosing
-    /// struct (C11 6.7.2.1p13), so `sizeof(ga.c)` is the array's 8.
-    #[test]
-    fn sizeof_of_a_field_in_an_anonymous_member() {
-        let src = "struct A { int tag; union { int i; char c[8]; }; };
-                   struct A ga;
-                   int n_anon = sizeof(ga.c);";
-        let unit = parse::parse(src).expect("parse anonymous member sizeof");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for anonymous member sizeof");
-        assert!(
-            m.text.contains(".VAR n_anon. = 0x00000008;"),
-            "expected .VAR n_anon. = 0x00000008 in asm, got:\n{}",
-            m.text
-        );
-    }
-
     /// A bare object name is not a constant expression, so it cannot
     /// initialize a file-scope object; an array name decaying to its
     /// address still can.
