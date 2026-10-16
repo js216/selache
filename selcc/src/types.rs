@@ -22,8 +22,8 @@ pub enum Type {
         /// `#pragma pack(N)` member-alignment cap captured at parse
         /// time.  `0` means natural alignment (default).  Nonzero `N`
         /// caps each field's effective alignment to `min(N,
-        /// natural_align)`, matching the GCC/MSVC `__attribute__((packed))`
-        /// / `#pragma pack(N)` rule.  Layout queries (`struct_size_bytes_ctx`,
+        /// natural_align)`, matching the GCC/MSVC `#pragma pack(N)` rule.
+        /// Layout queries (`struct_size_bytes_ctx`,
         /// `struct_field_layout_ctx`) take the pack value as an extra
         /// parameter; for tag-only references where the field list is
         /// not visible the value is resolved through

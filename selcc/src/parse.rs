@@ -396,7 +396,6 @@ struct Parser<'a> {
     param_outer_size: Option<Expr>,
     /// An attribute selcc refuses, seen where no error could be returned.
     unsupported_attr: Option<Error>,
-    pending_packed_attr: bool,
     /// `aligned(N)` seen in an attribute of the declaration being parsed,
     /// in bytes; 0 for none.
     pending_aligned: u32,
@@ -466,7 +465,6 @@ impl<'a> Parser<'a> {
             noinline_names: std::collections::HashSet::new(),
             param_outer_size: None,
             unsupported_attr: None,
-            pending_packed_attr: false,
             pending_aligned: 0,
             pending_declarator: None,
             pending_declarator_aligned: 0,
@@ -544,13 +542,11 @@ impl<'a> Parser<'a> {
                     self.pending_weak_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
                     self.pending_noinline_attr = true;
-                } else if matches!(&self.current, Token::Ident(name) if name == "packed" || name == "__packed__") {
-                    self.pending_packed_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
                     self.pending_aligned = 8;
                     aligned_at = Some(depth);
                 } else if let Some(name) = match &self.current {
-                    Token::Ident(n) if matches!(n.trim_matches('_'), "mode" | "vector_size") => Some(n.clone()),
+                    Token::Ident(n) if matches!(n.trim_matches('_'), "mode" | "packed" | "vector_size") => Some(n.clone()),
                     _ => None,
                 } {
                     // Reported by the declaration around it: an attribute
@@ -1592,7 +1588,6 @@ impl<'a> Parser<'a> {
             }
             self.pending_weak_attr = false;
             self.pending_noinline_attr = false;
-            self.pending_packed_attr = false;
             self.pending_aligned = 0;
             if self.pending_declarator.is_some() {
                 self.pending_aligned = std::mem::take(&mut self.pending_declarator_aligned);
@@ -2231,11 +2226,7 @@ impl<'a> Parser<'a> {
     /// Parse struct or union type after the `struct`/`union` keyword.
     fn parse_struct_or_union(&mut self, is_struct: bool) -> Result<Type, Error> {
         let outer_aligned = std::mem::take(&mut self.pending_aligned);
-        let leading_packed_attr = self.pending_packed_attr;
-        self.pending_packed_attr = false;
         self.skip_attributes()?;
-        let before_name_packed_attr = self.pending_packed_attr;
-        self.pending_packed_attr = false;
         let name = if let Token::Ident(_) = &self.current {
             Some(self.expect_ident()?)
         } else {
@@ -2268,8 +2259,6 @@ impl<'a> Parser<'a> {
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
-        let after_name_packed_attr = self.pending_packed_attr;
-        self.pending_packed_attr = false;
         let fields = if self.current == Token::LBrace {
             self.advance()?;
             if self.current == Token::RBrace {
@@ -2279,7 +2268,6 @@ impl<'a> Parser<'a> {
             let mut fields = Vec::new();
             while self.current != Token::RBrace {
                 self.skip_attributes()?;
-                self.pending_packed_attr = false;
                 let base_ty = self.parse_type()?;
                 let field_ty = self.parse_pointer_type(base_ty.clone());
                 // Anonymous struct/union member (no field name).
@@ -2325,7 +2313,6 @@ impl<'a> Parser<'a> {
                     let (arr_ty, _) = self.parse_array_dimensions(decl_ty)?;
                     decl_ty = arr_ty;
                     self.skip_attributes()?;
-                    self.pending_packed_attr = false;
                     // Named bitfield: `type name : width;`
                     let decl_ty = if self.current == Token::Colon {
                         self.advance()?;
@@ -2333,12 +2320,6 @@ impl<'a> Parser<'a> {
                         let width = self.bitfield_width(&width_expr)?;
                         self.check_bitfield_type(&decl_ty, width, true)?;
                         self.skip_attributes()?;
-                        if std::mem::take(&mut self.pending_packed_attr) {
-                            return Err(self.err(format!(
-                                "field {field_name}: __attribute__((packed)) on a bit-field is not supported: \
-                                 it moves the field off its storage unit"
-                            )));
-                        }
                         Type::Bitfield(Box::new(decl_ty), width)
                     } else {
                         decl_ty
@@ -2371,15 +2352,7 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
         self.pending_aligned = outer_aligned;
-        let after_body_packed_attr = self.pending_packed_attr;
-        self.pending_packed_attr = false;
-        let packed = if leading_packed_attr
-            || before_name_packed_attr
-            || after_name_packed_attr
-            || after_body_packed_attr
-        {
-            1
-        } else if fields.is_empty() {
+        let packed = if fields.is_empty() {
             // A tag-only reference, e.g. `struct S0 f2;` inside another
             // struct.  `#pragma pack` at the point of *use* does not change
             // the layout S0 was defined with; it only caps the alignment of
@@ -5262,12 +5235,14 @@ mod tests {
     }
 
     /// A `;` after a function body is taken, with a warning; an attribute
-    /// after a bit-field's width is read, `packed` there refused; `mode`
-    /// is refused everywhere.
+    /// after a bit-field's width is read; `packed` and `mode` are refused
+    /// everywhere.
     #[test]
     fn stray_semicolons_and_member_attributes() {
         parse("int f(void) { return 0; };\n;\nstruct S { unsigned a : 3 __attribute__((unused)); };").unwrap();
         assert!(parse("struct S { unsigned a : 16; unsigned long b : 16 __attribute__((packed)); };").is_err());
+        assert!(parse("struct __attribute__((packed)) S { char c; int x; };").is_err());
+        assert!(parse("struct S { char c; int x; } __attribute__((__packed__));").is_err());
         assert!(parse("typedef int di __attribute__((mode(DI)));").is_err());
         assert!(parse("struct S { int a __attribute__((__mode__(__DI__))); };").is_err());
         assert!(parse("int x __attribute__((__mode__(__SI__)));").is_err());
