@@ -247,9 +247,7 @@ fn is_type_start(t: &Token) -> bool {
     if let Token::Ident(name) = t {
         return matches!(
             name.as_str(),
-            "__typeof__"
-                | "typeof"
-                | "size_t"
+            "size_t"
                 | "ptrdiff_t"
                 | "intptr_t"
                 | "uintptr_t"
@@ -329,8 +327,8 @@ struct Parser<'a> {
     /// until the block ends (C99 6.2.1p4, 6.7.2.3p4).
     block_tags: Vec<std::collections::HashMap<String, String>>,
     /// The objects declared so far, file scope first, then each enclosing
-    /// function's parameters and blocks, with their storage: what
-    /// `__typeof__(name)` reads and a redeclaration is checked against.
+    /// function's parameters and blocks, with their storage: what a
+    /// redeclaration is checked against.
     object_types: Vec<std::collections::HashMap<String, (Type, Storage)>>,
     /// The block-scope declaration being parsed is `register`.
     decl_register: bool,
@@ -864,23 +862,6 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::RBrace)?;
                 }
                 Type::Enum { name }
-            }
-            Token::Ident(ref name) if matches!(name.as_str(), "__typeof__" | "typeof") => {
-                self.advance()?;
-                self.expect(&Token::LParen)?;
-                let ty = if self.is_type_token() {
-                    let ty = self.parse_type()?;
-                    self.parse_pointer_type(ty)
-                } else {
-                    let e = self.parse_expr()?;
-                    match &e {
-                        Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n).map(|(t, _)| t.clone())),
-                        _ => None,
-                    }
-                    .ok_or_else(|| self.err("`__typeof__` of an expression other than a declared object is not implemented".to_string()))?
-                };
-                self.expect(&Token::RParen)?;
-                ty
             }
             Token::Ident(ref name) if matches!(name.as_str(), "size_t" | "uintptr_t") => {
                 self.advance()?;
@@ -7198,18 +7179,12 @@ mod tests {
         }
     }
 
-    /// `__typeof__(name)` is the type the object was declared with, in
-    /// the scope it is read in; another expression is refused.
+    /// `typeof` and `__typeof__` are no C99 keywords, so a declaration
+    /// that starts with one is refused.
     #[test]
-    fn typeof_takes_the_declared_type() {
-        let src = "double g; int f(long long p) { float x; { short x; __typeof__(x) a; } __typeof__(x) b; __typeof__(p) c; __typeof__(g) d; return 0; }";
-        let unit = parse(src).unwrap();
-        let dump = format!("{:?}", unit.functions[0].body);
-        for want in [r#"name: "a", ty: Short"#, r#"name: "b", ty: Float"#, r#"name: "c", ty: LongLong"#, r#"name: "d", ty: Double"#] {
-            assert!(dump.contains(want), "{want}: {dump}");
-        }
-        let err = parse("int f(int x) { __typeof__(x + 1) y = 0; return y; }").unwrap_err().to_string();
-        assert!(err.contains("__typeof__"), "{err}");
+    fn typeof_is_refused() {
+        assert!(parse("int f(int x) { __typeof__(x) y = x; return y; }").is_err());
+        assert!(parse("int f(int x) { typeof(int) y = x; return y; }").is_err());
     }
 
     /// The declaration constraints of C99 6.7 and 6.9: one declaration of

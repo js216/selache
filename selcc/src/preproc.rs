@@ -1776,7 +1776,6 @@ fn is_c_keyword_or_type(ident: &str) -> bool {
             | "goto"
             | "return"
             | "sizeof"
-            | "typeof"
             | "FILE"
     )
 }

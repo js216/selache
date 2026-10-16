@@ -103,7 +103,7 @@ BUILTINS_LEFT_OUT = {"abs-1": "only checks which calls were expanded inline",
 
 # Attributes selcc refuses rather than ignores, and GNU keywords it refuses.
 REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packed|vector_size)_*\b|"
-                     r"\b(__alignof(?:__)?)\b")
+                     r"\b(__alignof(?:__)?|typeof|__typeof(?:__)?)\b")
 
 CAP = ["-p", "MemoryMax=2G", "-p", "MemorySwapMax=0"]
 UNITS = itertools.count()

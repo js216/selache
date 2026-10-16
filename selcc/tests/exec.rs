@@ -660,15 +660,6 @@ fn ranges_from_declarations_end_where_they_may_change() {
     assert_eq!(exec(src), 91);
 }
 
-/// `__typeof__(x)` declares what x was declared as, not an int.
-#[test]
-fn typeof_keeps_the_declared_width() {
-    let src = "volatile long long v = 0x123456789LL; volatile float w = 2.5F;
-               int main(void) { long long x = v; float f = w; __typeof__(x) y = x; __typeof__(f) g = f;
-                 return (int)(y >> 32) * 16 + (g == 2.5F); }";
-    assert_eq!(exec(src), 0x11);
-}
-
 /// clipf limits the magnitude keeping the sign, copysignf takes the
 /// second operand's sign, fminf and fmaxf order the two; for a NaN they do
 /// as C has it, not as the float ALU's MIN, MAX and COPYSIGN (all ones).
