@@ -4,7 +4,7 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x13 */
-/* @sim_err 13 */
+/* @sim_err 11 */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -14,7 +14,7 @@ typedef void (*atexit_func)(void);
 static atexit_func sel_atexit_funcs[ATEXIT_MAX];
 static int sel_atexit_count;
 
-int atexit(void (*func)(void))
+int case_atexit(void (*func)(void))
 {
    if (sel_atexit_count >= ATEXIT_MAX)
       return -1;
@@ -31,7 +31,7 @@ int test_main(void)
 {
 
    do {
-      if (atexit(_h) != 0)
+      if (case_atexit(_h) != 0)
          return 0xAA;
    } while (0);
    1;
