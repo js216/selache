@@ -33,7 +33,7 @@ Q     := $(if $(filter 0,$(V)),@,)
 MAKEFILE_DEPS := $(lastword $(MAKEFILE_LIST))
 
 LIBSEL_SUBS   := $(notdir $(patsubst %/,%,$(dir $(wildcard $(LIBSEL_SRC)/*/.))))
-LIBSEL_C_SRCS := $(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.c))
+LIBSEL_C_SRCS := $(filter-out $(LIBSEL_SRC)/support/exit.c,$(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.c)))
 LIBSEL_S_SRCS := $(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.s))
 
 libsel_obj = lib_$(notdir $(patsubst %/,%,$(dir $(1))))_$(basename $(notdir $(1))).doj
