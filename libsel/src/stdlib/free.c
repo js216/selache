@@ -4,7 +4,7 @@
 
 #include "heap_internal.h"
 
-__attribute__((weak)) void free(void *ptr)
+void free(void *ptr)
 {
     struct block_header *h;
     struct block_header *next;

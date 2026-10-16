@@ -4,7 +4,7 @@
 
 #include "string.h"
 
-__attribute__((weak)) char *strcat(char *dest, const char *src)
+char *strcat(char *dest, const char *src)
 {
     char *end = dest;
 

@@ -7,7 +7,7 @@
 
 int vsprintf(char *buf, const char *fmt, va_list ap);
 
-__attribute__((weak)) int sprintf(char *buf, const char *fmt, ...)
+int sprintf(char *buf, const char *fmt, ...)
 {
 	va_list ap;
 	int ret;

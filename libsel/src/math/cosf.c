@@ -6,7 +6,7 @@
 #include <errno.h>
 #include "trig_internal.h"
 
-__attribute__((weak)) float cosf(float x)
+float cosf(float x)
 {
 	float r;
 	int q;

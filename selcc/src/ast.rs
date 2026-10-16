@@ -227,7 +227,6 @@ pub struct Function {
     pub is_variadic: bool,
     pub body: Vec<Stmt>,
     pub is_static: bool,
-    pub is_weak: bool,
     /// Declared `__attribute__((noinline))`: never inlined.
     pub is_noinline: bool,
     /// How many of the unit's `globals` came before it in the source: only

@@ -381,7 +381,6 @@ struct Parser<'a> {
     defining_tags: Vec<String>,
     /// Tags defined with an empty body (a GNU extension): complete.
     empty_struct_tags: std::collections::HashSet<String>,
-    pending_weak_attr: bool,
     /// `noinline` seen in an attribute of the declaration being parsed.
     pending_noinline_attr: bool,
     /// Functions declared or defined `noinline`.
@@ -399,8 +398,8 @@ struct Parser<'a> {
     pointer_restrict: bool,
     /// After a function declarator and a comma, the specifiers of the
     /// declaration for the next declarator: whether static, extern, the
-    /// type, whether weak, and the type again.
-    pending_declarator: Option<(bool, bool, Type, bool, Type)>,
+    /// type, and the type again.
+    pending_declarator: Option<(bool, bool, Type, Type)>,
     /// The specifiers' `aligned`, for the declarators after the first.
     pending_declarator_aligned: u32,
     /// File-scope objects declared `aligned(N)`, with N.
@@ -456,7 +455,6 @@ impl<'a> Parser<'a> {
             known_struct_packs: std::collections::HashMap::new(),
             defining_tags: Vec::new(),
             empty_struct_tags: std::collections::HashSet::new(),
-            pending_weak_attr: false,
             pending_noinline_attr: false,
             noinline_names: std::collections::HashSet::new(),
             param_outer_size: None,
@@ -534,15 +532,13 @@ impl<'a> Parser<'a> {
                     depth += 1;
                 } else if self.current == Token::RParen {
                     depth -= 1;
-                } else if matches!(&self.current, Token::Ident(name) if name == "weak" || name == "__weak__") {
-                    self.pending_weak_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
                     self.pending_noinline_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
                     self.pending_aligned = 8;
                     aligned_at = Some(depth);
                 } else if let Some(name) = match &self.current {
-                    Token::Ident(n) if matches!(n.trim_matches('_'), "mode" | "packed" | "vector_size") => Some(n.clone()),
+                    Token::Ident(n) if matches!(n.trim_matches('_'), "mode" | "packed" | "vector_size" | "weak") => Some(n.clone()),
                     _ => None,
                 } {
                     // Reported by the declaration around it: an attribute
@@ -1565,7 +1561,6 @@ impl<'a> Parser<'a> {
             if self.pending_aligned != 0 {
                 return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
             }
-            self.pending_weak_attr = false;
             self.pending_noinline_attr = false;
             self.pending_aligned = 0;
             if self.pending_declarator.is_some() {
@@ -1619,7 +1614,7 @@ impl<'a> Parser<'a> {
 
             // The declarator after the comma of `int f(void), g(int);`
             // takes the specifiers the first one had.
-            let (is_static, is_extern, ty, is_weak, spec_ty) = if let Some(p) = self.pending_declarator.take() {
+            let (is_static, is_extern, ty, spec_ty) = if let Some(p) = self.pending_declarator.take() {
                 p
             } else {
                 self.spec_inline = false;
@@ -1684,8 +1679,6 @@ impl<'a> Parser<'a> {
                     return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                 }
                 record_tag(&ty, &mut struct_defs, &mut struct_packs);
-                let is_weak = self.pending_weak_attr;
-                self.pending_weak_attr = false;
                 // A declaration's qualifiers belong to the type the
                 // specifiers name, before any declarator adds pointers or
                 // array bounds to it.  Applying them afterwards made
@@ -1705,7 +1698,7 @@ impl<'a> Parser<'a> {
                 } else {
                     ty
                 };
-                (is_static, is_extern, ty.clone(), is_weak, ty)
+                (is_static, is_extern, ty.clone(), ty)
             };
             // Handle pointer types at top level.
             let ty = self.parse_pointer_type(ty);
@@ -1739,7 +1732,7 @@ impl<'a> Parser<'a> {
                 // the specifiers alone.
                 if self.current == Token::Comma {
                     self.advance()?;
-                    self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), is_weak, spec_ty.clone()));
+                    self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), spec_ty.clone()));
                 } else {
                     self.expect(&Token::Semicolon)?;
                 }
@@ -1842,7 +1835,7 @@ impl<'a> Parser<'a> {
                         is_extern: true,
                     });
                     if comma {
-                        self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), is_weak, spec_ty));
+                        self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), spec_ty));
                     }
                 } else {
                     if self.vla_stars > stars_before {
@@ -1896,7 +1889,6 @@ impl<'a> Parser<'a> {
                         is_variadic,
                         body,
                         is_static,
-                        is_weak,
                         is_noinline: self.pending_noinline_attr,
                         globals_before: globals.len(),
                         block_externs,
@@ -1960,7 +1952,7 @@ impl<'a> Parser<'a> {
                 // and may declare a function: `union u *s, g();`.
                 if self.current == Token::Comma {
                     self.advance()?;
-                    self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), is_weak, spec_ty.clone()));
+                    self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), spec_ty.clone()));
                     self.pending_declarator_aligned = self.pending_aligned;
                 } else {
                     self.expect(&Token::Semicolon)?;

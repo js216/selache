@@ -4,7 +4,7 @@
 
 #include "string.h"
 
-__attribute__((weak)) void *memset(void *s, int c, size_t n)
+void *memset(void *s, int c, size_t n)
 {
     unsigned char *p = s;
     unsigned char val = (unsigned char)c;

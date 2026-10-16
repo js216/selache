@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) float fabsf(float x)
+float fabsf(float x)
 {
 	union { float f; unsigned int u; } conv;
 	conv.f = x;

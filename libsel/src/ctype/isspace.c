@@ -4,7 +4,7 @@
 
 #include "ctype.h"
 
-__attribute__((weak)) int isspace(int c)
+int isspace(int c)
 {
 	return c == ' '  || c == '\t' || c == '\n' ||
 	       c == '\r' || c == '\f' || c == '\v';

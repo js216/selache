@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) float modff(float x, float *iptr)
+float modff(float x, float *iptr)
 {
 	float t, d;
 

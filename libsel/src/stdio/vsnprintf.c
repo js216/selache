@@ -24,7 +24,7 @@ static void into_buf(void *ctx, char c)
 }
 
 #pragma section("seg_l1_block1_swco")
-__attribute__((weak)) int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
 {
 	struct into b = { buf, size, 0 };
 	int n = __sel_format(into_buf, &b, fmt, ap);

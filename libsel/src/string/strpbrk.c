@@ -4,7 +4,7 @@
 
 #include "string.h"
 
-__attribute__((weak)) char *strpbrk(const char *s, const char *accept)
+char *strpbrk(const char *s, const char *accept)
 {
     const char *a;
 

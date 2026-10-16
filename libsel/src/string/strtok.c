@@ -6,7 +6,7 @@
 
 static char *saved;
 
-__attribute__((weak)) char *strtok(char *str, const char *delim)
+char *strtok(char *str, const char *delim)
 {
     char *token;
     const char *d;

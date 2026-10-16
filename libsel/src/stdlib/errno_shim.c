@@ -7,7 +7,7 @@
 
 #include <errno.h>
 
-__attribute__((weak)) void sel_set_errno(int val)
+void sel_set_errno(int val)
 {
     errno = val;
 }

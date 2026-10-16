@@ -4,7 +4,7 @@
 
 #include "string.h"
 
-__attribute__((weak)) size_t strspn(const char *s, const char *accept)
+size_t strspn(const char *s, const char *accept)
 {
     const char *p = s;
     const char *a;

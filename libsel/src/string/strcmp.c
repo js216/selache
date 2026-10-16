@@ -4,7 +4,7 @@
 
 #include "string.h"
 
-__attribute__((weak)) int strcmp(const char *s1, const char *s2)
+int strcmp(const char *s1, const char *s2)
 {
     const unsigned char *a = (const unsigned char *)s1;
     const unsigned char *b = (const unsigned char *)s2;

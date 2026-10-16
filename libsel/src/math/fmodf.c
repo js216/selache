@@ -5,7 +5,7 @@
 #include "math.h"
 #include <errno.h>
 
-__attribute__((weak)) float fmodf(float x, float y)
+float fmodf(float x, float y)
 {
 	float r, ay, yn;
 	int ex, ey, n;

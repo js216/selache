@@ -4,7 +4,7 @@
 
 int isspace(int c);
 
-__attribute__((weak)) long long atoll(const char *s)
+long long atoll(const char *s)
 {
     long long result = 0;
     int sign = 1;

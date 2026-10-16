@@ -4,7 +4,7 @@
 
 #include "string.h"
 
-__attribute__((weak)) char *strcpy(char *dest, const char *src)
+char *strcpy(char *dest, const char *src)
 {
     char *ret = dest;
 

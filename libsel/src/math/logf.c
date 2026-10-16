@@ -7,7 +7,7 @@
 
 #include "log_internal.h"
 
-__attribute__((weak)) float logf(float x)
+float logf(float x)
 {
 	float hi, lo;
 

@@ -4,7 +4,7 @@
 
 #include "ctype.h"
 
-__attribute__((weak)) int isupper(int c)
+int isupper(int c)
 {
 	return c >= 'A' && c <= 'Z';
 }

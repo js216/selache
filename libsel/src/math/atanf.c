@@ -34,7 +34,7 @@ static float atan_kernel(float a)
 	return a + a * a2 * r;
 }
 
-__attribute__((weak)) float atanf(float x)
+float atanf(float x)
 {
 	float a, r, base;
 	int neg;

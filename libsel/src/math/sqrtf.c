@@ -60,7 +60,7 @@ __attribute__((noinline)) static float root(uint32_t u)
 
 /* The positive normal operands go to root, whose registers the others
  * need not save and restore; the others fall through their tests. */
-__attribute__((weak)) float sqrtf(float x)
+float sqrtf(float x)
 {
 	union { float f; uint32_t u; } c;
 	c.f = x;

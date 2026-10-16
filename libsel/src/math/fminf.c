@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) float fminf(float x, float y)
+float fminf(float x, float y)
 {
 	if (isnan(x))
 		return y;

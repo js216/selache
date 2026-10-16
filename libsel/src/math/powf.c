@@ -73,7 +73,7 @@ static float pow_pos(float x, float y)
 	return expf(thi) * (1.0f + tlo);
 }
 
-__attribute__((weak)) float powf(float x, float y)
+float powf(float x, float y)
 {
 	if (y == 0.0f)
 		return 1.0f;

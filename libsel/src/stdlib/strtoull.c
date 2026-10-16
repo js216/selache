@@ -20,7 +20,7 @@ static int digit_value(char c)
 
 #define SEL_ULLONG_MAX ((unsigned long long)-1)
 
-__attribute__((weak)) unsigned long long strtoull(const char *nptr, char **endptr, int base)
+unsigned long long strtoull(const char *nptr, char **endptr, int base)
 {
     const char *s = nptr;
     int sign = 1;

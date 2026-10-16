@@ -147,7 +147,6 @@ struct CompiledFunction {
     // referencing an undefined symbol.
     label_insertions: HashMap<usize, Vec<String>>,
     is_static: bool,
-    is_weak: bool,
 }
 
 /// The same, with the sections `#pragma section` asked for.  A name given
@@ -490,7 +489,6 @@ pub fn emit_module_sections(
             instrs,
             label_insertions: fr.label_insertions,
             is_static: func.is_static,
-            is_weak: func.is_weak,
         });
     }
 
@@ -646,9 +644,7 @@ pub fn emit_module_sections(
                 let sym = with_abi_suffix(&cf.name);
                 let _ = writeln!(out, ".SECTION/SW {AUTO_CODE}{sym};");
                 current_code_section = None;
-                if cf.is_weak {
-                    let _ = writeln!(out, ".WEAK {sym};");
-                } else if !cf.is_static {
+                if !cf.is_static {
                     let _ = writeln!(out, ".GLOBAL {sym};");
                 }
                 let _ = writeln!(out, "{sym}:");
@@ -722,9 +718,7 @@ pub fn emit_module_sections(
                 let _ = writeln!(out, ".SECTION/SW {code_section};");
                 current_code_section = Some(code_section);
             }
-            if cf.is_weak {
-                let _ = writeln!(out, ".WEAK {sym};");
-            } else if !cf.is_static {
+            if !cf.is_static {
                 // C99 6.2.2p3: `static` at file scope gives internal
                 // linkage. Such symbols are TU-private and must not be
                 // exposed via `.GLOBAL`, otherwise two object files
@@ -10708,11 +10702,8 @@ mod tests {
     }
 
     #[test]
-    fn weak_attribute_emits_weak_directive() {
-        let m = compile("__attribute__((weak)) int hook(void) { return 1; }");
-        assert!(m.text.contains(".WEAK hook.;"), "asm:\n{}", m.text);
-        assert!(!m.text.contains(".GLOBAL hook.;"), "asm:\n{}", m.text);
-        assert!(m.text.contains("hook.:"));
+    fn weak_attribute_is_refused() {
+        assert!(crate::parse::parse("__attribute__((weak)) int hook(void) { return 1; }").is_err());
     }
 
     #[test]

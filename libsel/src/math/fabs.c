@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) double fabs(double x)
+double fabs(double x)
 {
 	union { double d; unsigned long long u; } conv;
 	conv.d = x;

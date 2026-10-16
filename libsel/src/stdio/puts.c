@@ -4,7 +4,7 @@
 
 #include <stdio.h>
 
-__attribute__((weak)) int puts(const char *s)
+int puts(const char *s)
 {
     for (; *s != '\0'; s++)
         if (putchar((unsigned char)*s) < 0)

@@ -4,7 +4,7 @@
 
 #include "string.h"
 
-__attribute__((weak)) size_t strlen(const char *s)
+size_t strlen(const char *s)
 {
     const char *p = s;
 

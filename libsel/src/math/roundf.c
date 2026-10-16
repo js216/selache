@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) float roundf(float x)
+float roundf(float x)
 {
 	float t, d;
 

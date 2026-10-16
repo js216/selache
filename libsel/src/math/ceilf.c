@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) float ceilf(float x)
+float ceilf(float x)
 {
 	float f = floorf(x);
 

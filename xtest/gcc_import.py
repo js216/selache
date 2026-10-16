@@ -102,7 +102,7 @@ BUILTINS_LEFT_OUT = {"abs-1": "only checks which calls were expanded inline",
                         ("mempcpy", "mempcpy-2", "strpcpy", "strpcpy-2", "strnlen", "uabs-1", "uabs-2", "uabs-3")}}
 
 # Attributes selcc refuses rather than ignores, and GNU keywords it refuses.
-REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packed|vector_size)_*\b|"
+REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packed|vector_size|weak)_*\b|"
                      r"\b(__alignof(?:__)?|typeof|__typeof(?:__)?|__builtin_types_compatible_p|__complex(?:__)?|__real__|__imag__)\b")
 
 CAP = ["-p", "MemoryMax=2G", "-p", "MemorySwapMax=0"]

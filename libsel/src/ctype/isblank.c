@@ -4,7 +4,7 @@
 
 #include "ctype.h"
 
-__attribute__((weak)) int isblank(int c)
+int isblank(int c)
 {
 	return c == ' ' || c == '\t';
 }

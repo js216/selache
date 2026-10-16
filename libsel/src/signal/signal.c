@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* signal.c --- signal, raise, and the abort that raises SIGABRT (C99 7.14) */
+/* signal.c --- signal and raise (C99 7.14) */
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include <errno.h>
 #include <signal.h>
 
 extern void _Exit(int);
+extern int (*__sel_abort_raise)(int);
 
 /* Signals 1 to 15; a null entry is SIG_DFL. */
 #define NSIG 16
@@ -22,6 +23,7 @@ void (*signal(int sig, void (*func)(int)))(int)
 	}
 	old = handlers[sig];
 	handlers[sig] = func;
+	__sel_abort_raise = raise;
 	return old;
 }
 
@@ -42,13 +44,4 @@ int raise(int sig)
 	handlers[sig] = SIG_DFL;
 	h(sig);
 	return 0;
-}
-
-/* Stands for stdlib's weak abort whenever a program links signal or
- * raise, so that a SIGABRT handler runs (C99 7.20.4.1); a program that
- * does not keeps the plain one. */
-void abort(void)
-{
-	raise(SIGABRT);
-	_Exit(128 + SIGABRT);
 }

@@ -4,7 +4,7 @@
 
 #include "ctype.h"
 
-__attribute__((weak)) int isprint(int c)
+int isprint(int c)
 {
 	return c >= ' ' && c <= '~';
 }

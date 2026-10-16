@@ -17,7 +17,7 @@ static const float ln2_hi = 0.693359375f;
 static const float ln2_lo = -2.12194440e-4f;
 static const float inv_ln2 = 1.44269504088896340736f;
 
-__attribute__((weak)) float expf(float x)
+float expf(float x)
 {
 	union { float f; unsigned int u; } conv;
 	float r, y;

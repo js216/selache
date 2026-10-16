@@ -4,7 +4,7 @@
 
 #include "complex.h"
 
-__attribute__((weak)) float crealf(float _Complex z)
+float crealf(float _Complex z)
 {
 	return ((float *)&z)[0];
 }

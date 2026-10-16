@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) double copysign(double x, double y)
+double copysign(double x, double y)
 {
 	union { double d; unsigned long long u; } cx, cy;
 	cx.d = x;

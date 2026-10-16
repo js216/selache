@@ -4,7 +4,7 @@
 
 #include "math.h"
 
-__attribute__((weak)) float copysignf(float x, float y)
+float copysignf(float x, float y)
 {
 	union { float f; unsigned int u; } cx, cy;
 	cx.f = x;

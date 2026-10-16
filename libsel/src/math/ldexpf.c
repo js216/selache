@@ -5,7 +5,7 @@
 #include "math.h"
 #include <errno.h>
 
-__attribute__((weak)) float ldexpf(float x, int exp)
+float ldexpf(float x, int exp)
 {
 	union { float f; unsigned int u; } conv;
 	int e;

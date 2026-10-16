@@ -4,7 +4,7 @@
 
 #include "ctype.h"
 
-__attribute__((weak)) int isgraph(int c)
+int isgraph(int c)
 {
 	return c > ' ' && c <= '~';
 }

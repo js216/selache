@@ -14,13 +14,13 @@ static void to_putchar(void *ctx, char c)
 }
 
 #pragma section("seg_l1_block1_swco")
-__attribute__((weak)) int vprintf(const char *fmt, va_list ap)
+int vprintf(const char *fmt, va_list ap)
 {
 	return __sel_format(to_putchar, NULL, fmt, ap);
 }
 
 #pragma section("seg_l1_block1_swco")
-__attribute__((weak)) int printf(const char *fmt, ...)
+int printf(const char *fmt, ...)
 {
 	va_list ap;
 	int n;

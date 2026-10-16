@@ -4,7 +4,7 @@
 
 #include "ctype.h"
 
-__attribute__((weak)) int ispunct(int c)
+int ispunct(int c)
 {
 	return (c >= '!' && c <= '/') ||
 	       (c >= ':' && c <= '@') ||

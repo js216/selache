@@ -5,7 +5,7 @@
 #include "math.h"
 #include <errno.h>
 
-__attribute__((weak)) float acosf(float x)
+float acosf(float x)
 {
 	float a;
 

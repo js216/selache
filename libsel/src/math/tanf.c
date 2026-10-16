@@ -5,7 +5,7 @@
 #include "math.h"
 #include <errno.h>
 
-__attribute__((weak)) float tanf(float x)
+float tanf(float x)
 {
 	if (isnan(x))
 		return x;

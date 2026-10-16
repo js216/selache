@@ -4,7 +4,7 @@
 
 unsigned long *sel_rand_seed_ptr(void);
 
-__attribute__((weak)) void srand(unsigned int seed)
+void srand(unsigned int seed)
 {
     *sel_rand_seed_ptr() = seed;
 }
