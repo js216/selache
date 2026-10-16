@@ -407,30 +407,6 @@ fn long_long_bit_fields_across_words() {
     assert_eq!(run.r0, 1, "{}", run.asm);
 }
 
-/// A GCC case range is one label compared against both bounds in the
-/// controlling expression's type: a range of 2^63 values compiles, a
-/// negative one works signed, an empty one matches nothing.
-#[test]
-fn case_ranges() {
-    let src = "static int f(unsigned long long v) {
-                 switch (v) { case 1ULL: return 1; case 1000000000000000000ULL ... 9999999999999999999ULL: return 4;
-                              case 0xFFFFFFFFFFFFFFFFULL: return 3; default: return 5; } }
-               static int g(int i) {
-                 switch (i) { case -10 ... -2: return 1; case 5 ... 3: return 9; case 0 ... 7: return 2; default: return 4; } }
-               static int h(unsigned u) {
-                 int r = 0;
-                 switch (u) { case 0xFFFFFFF0u ... 0xFFFFFFFFu: r += 10; case 2 ... 3: r += 1; break; default: r = 7; }
-                 return r; }
-               volatile unsigned long long a = 9999999999999999999ULL, b = 999999999999999999ULL;
-               volatile int m = -2, n = 4, z = -11;
-               volatile unsigned x = 0xFFFFFFF5u, y = 3, w = 0x7FFFFFFFu;
-               int main(void) {
-                 return (f(a) == 4) + 2 * (f(b) == 5) + 4 * (g(m) == 1 && g(n) == 2 && g(z) == 4)
-                      + 8 * (h(x) == 11 && h(y) == 1 && h(w) == 7); }";
-    let run = run(src);
-    assert_eq!(run.r0, 15, "{}", run.asm);
-}
-
 /// A string literal initializes a row of a local byte array, braced or
 /// not; and an array arm of `?:` is a pointer to its first element.
 #[test]

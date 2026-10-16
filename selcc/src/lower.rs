@@ -982,7 +982,7 @@ fn stmt_contains_call(stmt: &Stmt) -> bool {
         Stmt::Switch { expr, body } => expr_contains_call(expr) || contains_call(body),
         Stmt::CaseLabel(expr) => expr_contains_call(expr),
         Stmt::Label(_, inner) => stmt_contains_call(inner),
-        Stmt::DefaultLabel | Stmt::CaseRange(..)
+        Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -1126,7 +1126,7 @@ fn collect_assigned(stmt: &Stmt, set: &mut HashSet<String>) {
             }
         }
         Stmt::CaseLabel(_)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -1317,24 +1317,6 @@ pub(crate) fn collect_labels_and_gotos(
 }
 
 /// True when any statement in `stmts` defines a named label.
-/// Whether a `case lo ... hi:` is anywhere in `stmts`: the passes that
-/// fold a switch by its case values read single values only.
-pub(crate) fn stmts_have_case_range(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|s| match s {
-        Stmt::CaseRange(..) => true,
-        Stmt::If { then_body, else_body, .. } => {
-            stmts_have_case_range(then_body) || else_body.as_deref().is_some_and(stmts_have_case_range)
-        }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => stmts_have_case_range(body),
-        Stmt::For { init, body, .. } => {
-            init.as_deref().is_some_and(|i| stmts_have_case_range(std::slice::from_ref(i))) || stmts_have_case_range(body)
-        }
-        Stmt::Block(b) | Stmt::DeclGroup(b) => stmts_have_case_range(b),
-        Stmt::Label(_, inner) => stmts_have_case_range(std::slice::from_ref(inner)),
-        _ => false,
-    })
-}
-
 pub(crate) fn stmts_define_label(stmts: &[Stmt]) -> bool {
     let mut labels = HashSet::new();
     let mut gotos = HashMap::new();
@@ -1408,7 +1390,7 @@ fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
         }
         Stmt::Label(_, inner) => add_address_taken_roots_in_stmt(inner, set),
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -4260,7 +4242,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         Stmt::Switch { expr, body } => {
             lower_switch(ctx, expr, body)?;
         }
-        Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel => {
+        Stmt::CaseLabel(_) | Stmt::DefaultLabel => {
             // Emit the next IR label allocated by the enclosing lower_switch.
             if let Some(labels) = ctx.switch_labels.last() {
                 let idx = ctx.switch_label_idx;
@@ -11372,7 +11354,7 @@ fn stmt_uses_alias_only_as_const_index(name: &str, stmt: &Stmt) -> bool {
         }
         Stmt::Label(_, inner) => stmt_uses_alias_only_as_const_index(name, inner),
         Stmt::CaseLabel(expr) => expr_uses_alias_only_as_const_index(name, expr),
-        Stmt::DefaultLabel | Stmt::CaseRange(..)
+        Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -12053,7 +12035,7 @@ fn lower_for(
 fn enterable_past_the_test(stmts: &[Stmt], in_switch: bool) -> bool {
     stmts.iter().any(|stmt| match stmt {
         Stmt::Label(..) => true,
-        Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel => !in_switch,
+        Stmt::CaseLabel(_) | Stmt::DefaultLabel => !in_switch,
         Stmt::Switch { body, .. } => enterable_past_the_test(body, true),
         Stmt::If { then_body, else_body, .. } => {
             enterable_past_the_test(then_body, in_switch)
@@ -12237,10 +12219,9 @@ fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> 
     Ok(())
 }
 
-/// One label of a switch: a value, a GNU range of them, or default.
+/// One label of a switch: a value or default.
 enum CaseKind {
     Value(Expr),
-    Range(Expr, Expr),
     Default,
 }
 
@@ -12250,7 +12231,6 @@ fn collect_case_labels(stmts: &[Stmt], out: &mut Vec<CaseKind>) {
     for s in stmts {
         match s {
             Stmt::CaseLabel(e) => out.push(CaseKind::Value(e.clone())),
-            Stmt::CaseRange(lo, hi) => out.push(CaseKind::Range(lo.clone(), hi.clone())),
             Stmt::DefaultLabel => out.push(CaseKind::Default),
             Stmt::Block(inner) | Stmt::DeclGroup(inner) => collect_case_labels(inner, out),
             Stmt::If {
@@ -12299,7 +12279,6 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     let default_idx = labels_info.iter().position(|v| matches!(v, CaseKind::Default));
 
     let wide = ctx.is_64bit_vreg(switch_val);
-    let unsigned = expr_type(expr, ctx).is_some_and(|t| ty_is_unsigned(&t.integer_promoted(), ctx));
     // A case constant in the controlling expression's width (C99 6.8.4.2p5).
     let case_value = |ctx: &mut LowerCtx, e: &Expr| -> Result<VReg> {
         let v = lower_expr(ctx, e)?;
@@ -12313,35 +12292,6 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
                 let case_vreg = case_value(ctx, val_expr)?;
                 ctx.emit(if wide { IrOp::Cmp64(switch_val, case_vreg) } else { IrOp::Cmp(switch_val, case_vreg) });
                 ctx.emit(IrOp::BranchCond(Cond::Eq, ir_labels[i]));
-            }
-            CaseKind::Range(lo, hi) => {
-                // An empty range, lo above hi in the controlling type,
-                // matches nothing.
-                if let (Some(l), Some(h)) = (const_local_i64_expr(ctx, lo), const_local_i64_expr(ctx, hi)) {
-                    let (l, h) = if wide { (l, h) } else { (i64::from(l as i32), i64::from(h as i32)) };
-                    let empty = if unsigned { (l as u64) > (h as u64) } else { l > h };
-                    if empty {
-                        continue;
-                    }
-                }
-                // lo <= v <= hi as one unsigned compare of v - lo with
-                // hi - lo, which wraps the same way for either signedness.
-                let lo_v = case_value(ctx, lo)?;
-                let hi_v = case_value(ctx, hi)?;
-                if wide {
-                    let off = ctx.alloc_vreg_pair();
-                    ctx.emit(IrOp::Sub64(off, switch_val, lo_v));
-                    let span = ctx.alloc_vreg_pair();
-                    ctx.emit(IrOp::Sub64(span, hi_v, lo_v));
-                    ctx.emit(IrOp::UCmp64(off, span));
-                } else {
-                    let off = ctx.alloc_vreg();
-                    ctx.emit(IrOp::Sub(off, switch_val, lo_v));
-                    let span = ctx.alloc_vreg();
-                    ctx.emit(IrOp::Sub(span, hi_v, lo_v));
-                    ctx.emit(IrOp::UCmp(off, span));
-                }
-                ctx.emit(IrOp::BranchCond(Cond::Le, ir_labels[i]));
             }
             CaseKind::Default => {}
         }

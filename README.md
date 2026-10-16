@@ -48,7 +48,6 @@ Example workflow:
 - `__alignof__`, `__builtin_offsetof`: as in GNU C
 - `typeof`, `__typeof__`: of a type or of a declared object's name
 - `__builtin_types_compatible_p(T1, T2)`: 1 when the two types match
-- `case LO ... HI:` labels every value from `LO` to `HI` inclusive
 - `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer
 - `__builtin_clipf`: the ALU's CLIP instruction
 - `__builtin_copysignf`/`fminf`/`fmaxf`: as C has them, NaN included

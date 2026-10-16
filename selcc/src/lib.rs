@@ -453,7 +453,7 @@ fn fold_const_div_family_inits_in_stmt(stmt: &mut ast::Stmt, tu_functions: &Hash
             }
         }
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -1751,7 +1751,7 @@ fn fold_stmt_constants(stmt: &mut ast::Stmt, tu_functions: &HashSet<String>) {
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => fold_expr_constants(e, tu_functions),
         Return(None)
-        | DefaultLabel | CaseRange(..)
+        | DefaultLabel
         | Break
         | Continue
         | Goto(_)
@@ -2230,7 +2230,7 @@ fn float_class_stmt(stmt: &mut ast::Stmt, scopes: &mut FloatScopes, typedefs: &H
         Stmt::Return(None)
         | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. }
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_) => {}
@@ -2965,7 +2965,7 @@ fn fold_simple_inc_dec_counted_loops_in_stmts(
             Stmt::Return(_)
             | Stmt::Expr(_)
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -3349,7 +3349,7 @@ fn fold_const_switch_returns_in_stmts(stmts: &mut [ast::Stmt], enum_env: &HashMa
             | Stmt::Expr(_)
             | Stmt::VarDecl { .. }
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -3365,9 +3365,6 @@ fn const_switch_return_stmt(
     enum_env: &HashMap<&str, i64>,
 ) -> Option<ast::Stmt> {
     let value = eval_const_int_expr_with_env(expr, enum_env)?;
-    if lower::stmts_have_case_range(body) {
-        return None;
-    }
     // Replacing the switch with one case's return drops every other case,
     // and a `goto` elsewhere in the function may target a label defined in
     // one of them (C99 6.8.6.1).
@@ -3494,7 +3491,7 @@ fn collect_const_scalar_local_struct_defs(
             ast::Stmt::Return(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+            | ast::Stmt::DefaultLabel
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -3617,7 +3614,7 @@ fn collect_local_decl_counts_stmt(stmt: &ast::Stmt, counts: &mut HashMap<String,
         | ast::Stmt::Return(_)
         | ast::Stmt::Expr(_)
         | ast::Stmt::CaseLabel(_)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -4728,9 +4725,6 @@ fn eval_const_scalar_switch_control_body(
     scopes: &mut Vec<HashMap<String, ConstScalarValue>>,
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<ConstScalarControl> {
-    if crate::lower::stmts_have_case_range(body) {
-        return None;
-    }
     let mut default_index = None;
     let mut start_index = None;
     for (idx, stmt) in body.iter().enumerate() {
@@ -4774,7 +4768,7 @@ fn eval_const_scalar_switch_control_body(
     while idx < body.len() {
         match &body[idx] {
             ast::Stmt::Break => return Some(ConstScalarControl::Next),
-            ast::Stmt::CaseLabel(_) | ast::Stmt::CaseRange(..) | ast::Stmt::DefaultLabel => {}
+            ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => {}
             stmt => match eval_const_scalar_goto_stmt(stmt, scopes, ctx)? {
                 ConstScalarControl::Next => {}
                 control => return Some(control),
@@ -4792,7 +4786,7 @@ fn eval_const_scalar_switch_control_body(
 /// anything else -- a loop, an `if`, a plain block -- is out of its view.
 fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
-        ast::Stmt::CaseLabel(_) | ast::Stmt::CaseRange(..) | ast::Stmt::DefaultLabel => false,
+        ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => false,
         ast::Stmt::DeclGroup(inner) => switch_body_hides_a_label(inner),
         other => stmt_holds_switch_label(other),
     })
@@ -4803,7 +4797,7 @@ fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
 /// it ends the walk.
 fn stmt_holds_switch_label(stmt: &ast::Stmt) -> bool {
     match stmt {
-        ast::Stmt::CaseLabel(_) | ast::Stmt::CaseRange(..) | ast::Stmt::DefaultLabel => true,
+        ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => true,
         ast::Stmt::Block(inner) | ast::Stmt::DeclGroup(inner) => {
             inner.iter().any(stmt_holds_switch_label)
         }
@@ -7247,7 +7241,6 @@ fn eval_const_struct_block_stmt(
         | ast::Stmt::DoWhile { .. }
         | ast::Stmt::Switch { .. }
         | ast::Stmt::CaseLabel(_)
-        | ast::Stmt::CaseRange(..)
         | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
@@ -8941,7 +8934,7 @@ fn collect_decayed_array_idents_in_stmt(
         }
         Stmt::Label(_, inner) => collect_decayed_array_idents_in_stmt(inner, decayable, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -9162,7 +9155,7 @@ fn substitute_const_global_aggregate_reads_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -9521,7 +9514,7 @@ fn substitute_const_global_fnptr_array_calls_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -9868,7 +9861,7 @@ fn substitute_const_string_array_indices_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10043,7 +10036,7 @@ fn stmt_contains_call_expr(stmt: &ast::Stmt) -> bool {
         }
         Stmt::Label(_, inner) => stmt_contains_call_expr(inner),
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -10259,7 +10252,7 @@ fn substitute_const_char_pointer_aliases_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10585,7 +10578,7 @@ fn simplify_const_local_conditions_in_stmts(
                 clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10784,7 +10777,7 @@ fn simplify_loop_body_known_conditions_in_stmts(stmts: &mut [ast::Stmt]) {
             | Stmt::Expr(_)
             | Stmt::VarDecl { .. }
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -10898,7 +10891,7 @@ fn replace_expr_in_stmts(stmts: &mut [ast::Stmt], needle: &ast::Expr, replacemen
                 replace_expr_in_stmts(std::slice::from_mut(inner.as_mut()), needle, replacement);
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -11012,7 +11005,7 @@ fn substitute_bool_locals_in_stmts(
         let changed = stmt_assigned_names(stmt);
         match stmt {
             // Somewhere control can arrive from elsewhere, with other values.
-            Stmt::Label(..) | Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel => env.clear(),
+            Stmt::Label(..) | Stmt::CaseLabel(_) | Stmt::DefaultLabel => env.clear(),
             _ => {}
         }
         match stmt {
@@ -11036,7 +11029,7 @@ fn substitute_bool_locals_in_stmts(
             }
             Stmt::Return(None)
             | Stmt::CaseLabel(_)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -11285,7 +11278,7 @@ fn substitute_single_use_pure_locals_in_stmts(
             | ast::Stmt::Expr(_)
             | ast::Stmt::VarDecl { .. }
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+            | ast::Stmt::DefaultLabel
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -11948,7 +11941,7 @@ fn collect_local_decl_names(
             ast::Stmt::Return(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+            | ast::Stmt::DefaultLabel
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -12058,7 +12051,7 @@ fn collect_stmt_address_taken_idents(
         }
         ast::Stmt::Label(_, inner) => collect_stmt_address_taken_idents(inner, address_taken),
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12182,7 +12175,7 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet
         ast::Stmt::Expr(_)
         | ast::Stmt::VarDecl { .. }
         | ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12427,7 +12420,7 @@ fn collect_nested_local_decl_names(stmt: &ast::Stmt, out: &mut std::collections:
         | ast::Stmt::Expr(_)
         | ast::Stmt::VarDecl { .. }
         | ast::Stmt::CaseLabel(_)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12479,7 +12472,7 @@ fn collect_shadowing_local_decl_names(
         ast::Stmt::Return(_)
         | ast::Stmt::Expr(_)
         | ast::Stmt::CaseLabel(_)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -12701,7 +12694,7 @@ fn stmt_contains_pointer_store(stmt: &ast::Stmt) -> bool {
         }
         Stmt::Label(_, inner) => stmt_contains_pointer_store(inner),
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -12957,7 +12950,7 @@ fn collect_same_level_local_facts(
             collect_same_level_local_facts(inner, uses, assigned, address_taken);
         }
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -13115,7 +13108,7 @@ fn collect_stmt_all_ident_mentions(stmt: &ast::Stmt, out: &mut std::collections:
             collect_stmt_all_ident_mentions(inner, out);
         }
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -13181,7 +13174,7 @@ fn substitute_single_use_pure_locals_in_stmt_header(
         ast::Stmt::Return(None)
         | ast::Stmt::Block(_)
         | ast::Stmt::DeclGroup(_)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -13554,7 +13547,7 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
                 );
             }
             ast::Stmt::Return(None)
-            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+            | ast::Stmt::DefaultLabel
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -14100,7 +14093,7 @@ fn collect_stmt_address_taken_names(stmt: &ast::Stmt, out: &mut std::collections
         }
         Stmt::Label(_, inner) => collect_stmt_address_taken_names(inner, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -14168,7 +14161,7 @@ fn collect_stmt_assigned_names(stmt: &ast::Stmt, out: &mut Vec<String>) {
         }
         Stmt::Label(_, inner) => collect_stmt_assigned_names(inner, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -14359,7 +14352,7 @@ fn prune_unused_side_effect_free_local_inits_in_stmts(
                 );
             }
             Stmt::Return(None)
-            | Stmt::DefaultLabel | Stmt::CaseRange(..)
+            | Stmt::DefaultLabel
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
@@ -14517,7 +14510,7 @@ fn collect_stmt_ident_uses(stmt: &ast::Stmt, out: &mut HashMap<String, ()>) {
         }
         Stmt::Label(_, inner) => collect_stmt_ident_uses(inner, out),
         Stmt::Return(None)
-        | Stmt::DefaultLabel | Stmt::CaseRange(..)
+        | Stmt::DefaultLabel
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
@@ -15453,9 +15446,6 @@ struct ConstSwitchArms {
 }
 
 fn parse_const_switch_return_arms(body: &[ast::Stmt]) -> Option<ConstSwitchArms> {
-    if crate::lower::stmts_have_case_range(body) {
-        return None;
-    }
     let mut cases = Vec::new();
     let mut default = None;
     let mut pending_labels: Vec<Option<i64>> = Vec::new();
@@ -15500,7 +15490,7 @@ fn fold_const_switch_calls_in_stmt(
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => fold_const_switch_calls_in_expr(e, helpers),
         Return(None)
-        | DefaultLabel | CaseRange(..)
+        | DefaultLabel
         | Break
         | Continue
         | Goto(_)
@@ -15736,7 +15726,7 @@ fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections:
         }
         ast::Stmt::Label(_, inner) => collect_real_ident_uses_in_stmt(inner, uses),
         ast::Stmt::Return(None)
-        | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+        | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
@@ -16105,7 +16095,7 @@ fn transform_guarded_stmt(
         | Break
         | Continue
         | Goto(_)
-        | DefaultLabel | CaseRange(..)
+        | DefaultLabel
         | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
@@ -16560,7 +16550,7 @@ fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut dyn FnMut(&str, usize)) {
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => count_expr_calls(e, counts),
         Return(None)
-        | DefaultLabel | CaseRange(..)
+        | DefaultLabel
         | Break
         | Continue
         | Goto(_)
@@ -16831,7 +16821,7 @@ fn inline_stmt(
             inline_void_fns,
             function_names,
         ),
-        DefaultLabel | CaseRange(..) | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 
@@ -17317,7 +17307,7 @@ fn inlineable_no_call_void_stmt(stmt: &ast::Stmt) -> bool {
         ast::Stmt::Block(body) | ast::Stmt::DeclGroup(body) | ast::Stmt::Switch { body, .. } => {
             body.iter().all(inlineable_no_call_void_stmt)
         }
-        ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..) | ast::Stmt::Break | ast::Stmt::Continue => true,
+        ast::Stmt::DefaultLabel | ast::Stmt::Break | ast::Stmt::Continue => true,
     }
 }
 
@@ -17507,7 +17497,7 @@ fn prune_unused_byte_pointer_alias_inits_in_stmts(
             ast::Stmt::Return(_)
             | ast::Stmt::Expr(_)
             | ast::Stmt::CaseLabel(_)
-            | ast::Stmt::DefaultLabel | ast::Stmt::CaseRange(..)
+            | ast::Stmt::DefaultLabel
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
@@ -17753,7 +17743,6 @@ fn substitute_inline_stmt(
             }),
         },
         DefaultLabel => DefaultLabel,
-        CaseRange(lo, hi) => CaseRange(lo.clone(), hi.clone()),
         Break => Break,
         Continue => Continue,
         Goto(label) => Goto(label.clone()),
@@ -17964,7 +17953,7 @@ fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
     match stmt {
         Return(Some(e)) | Expr(e) | CaseLabel(e) => expr_mentions_name(e, name),
         Return(None)
-        | DefaultLabel | CaseRange(..)
+        | DefaultLabel
         | Break
         | Continue
         | Goto(_)
@@ -18610,7 +18599,7 @@ fn collect_stmt_refs(
         }
         CaseLabel(e) => collect_expr_refs(e, fns, out),
         Label(_, inner) => collect_stmt_refs(inner, fns, out),
-        DefaultLabel | CaseRange(..) | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 

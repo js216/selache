@@ -4125,7 +4125,7 @@ impl<'a> Parser<'a> {
         }) {
             match s {
                 Stmt::VarDecl { vla_dim: Some(_), .. } => vla = true,
-                Stmt::CaseLabel(_) | Stmt::CaseRange(..) | Stmt::DefaultLabel if vla => {
+                Stmt::CaseLabel(_) | Stmt::DefaultLabel if vla => {
                     return Err(self.err("a case label in the scope of a variable-length array (C99 6.8.4.2p2)".to_string()));
                 }
                 _ => {}
@@ -4147,21 +4147,6 @@ impl<'a> Parser<'a> {
         }
         self.expect(&Token::Case)?;
         let val = self.parse_expr()?;
-        if self.current == Token::Ellipsis {
-            self.advance()?;
-            let end = self.parse_expr()?;
-            self.expect(&Token::Colon)?;
-            if self.try_const_eval_with_enums(&val).is_none() || self.try_const_eval_with_enums(&end).is_none() {
-                return Err(self.err("case range bound is not a constant expression".to_string()));
-            }
-            if self.switch_depth == 0 {
-                return Err(self.err("case outside a switch (C99 6.8.1p2)".to_string()));
-            }
-            // One label for the range, compared against both bounds: one
-            // per value took a label for each of up to 2^64 of them.
-            group.push(Stmt::CaseRange(val, end));
-            return Ok(());
-        }
         self.expect(&Token::Colon)?;
         if self.switch_depth == 0 {
             return Err(self.err("case outside a switch (C99 6.8.1p2)".to_string()));
@@ -6750,12 +6735,8 @@ mod tests {
     }
 
     #[test]
-    fn case_range_bounds_take_enum_constants() {
-        let src = "enum { LO = 2, HI = 4 };
-                   int f(int x) { switch (x) { case LO ... HI: return 7; } return 0; }";
-        let unit = parse(src).unwrap();
-        let dump = format!("{unit:?}");
-        assert!(dump.contains(r#"CaseRange(Ident("LO"), Ident("HI"))"#), "{dump}");
+    fn case_ranges_are_refused() {
+        assert!(parse("int f(int x) { switch (x) { case 1 ... 3: return 7; } return 0; }").is_err());
     }
 
     #[test]
@@ -7171,7 +7152,7 @@ mod tests {
         let Stmt::Switch { body, .. } = &unit.functions[0].body[0] else { panic!("{:?}", unit.functions[0].body) };
         assert!(matches!(&body[..], [Stmt::CaseLabel(_), Stmt::If { then_body, .. }] if then_body.len() == 3), "{body:?}");
         assert!(matches!(unit.functions[0].body[1], Stmt::Expr(_)), "{:?}", unit.functions[0].body);
-        assert!(parse("int f(int x) { enum { A = 1, B }; switch (x) { case A: case B: return 1; case 3 ... 5: return 2; } return 0; }").is_ok());
+        assert!(parse("int f(int x) { enum { A = 1, B }; switch (x) { case A: case B: return 1; case 3: case 4: return 2; } return 0; }").is_ok());
     }
 
     /// `(...)` alone, a parameter of type void or with a storage class
