@@ -1159,6 +1159,7 @@ impl<'a> Parser<'a> {
             Expr::Unary { op, operand } => {
                 let (v, ty) = self.const_eval_typed(operand)?;
                 match op {
+                    UnaryOp::Plus => Some((v, ty)),
                     UnaryOp::Neg => Some((ty.wrap(v.wrapping_neg()), ty)),
                     UnaryOp::BitNot => Some((ty.wrap(!v), ty)),
                     UnaryOp::LogNot => bool_int(v == 0),
@@ -4376,9 +4377,12 @@ impl<'a> Parser<'a> {
     fn parse_unary(&mut self) -> Result<Expr, Error> {
         match &self.current {
             Token::Plus => {
-                // Unary plus: a no-op (integer promotion only).
                 self.advance()?;
-                self.parse_unary()
+                let operand = self.parse_unary()?;
+                Ok(Expr::Unary {
+                    op: UnaryOp::Plus,
+                    operand: Box::new(operand),
+                })
             }
             Token::Minus => {
                 self.advance()?;
@@ -4755,6 +4759,7 @@ fn try_const_eval(expr: &Expr) -> Option<i64> {
         Expr::Unary { op, operand } => {
             let v = try_const_eval(operand)?;
             match op {
+                UnaryOp::Plus => Some(v),
                 UnaryOp::Neg => Some(-v),
                 UnaryOp::BitNot => Some(!v),
                 UnaryOp::LogNot => Some(if v == 0 { 1 } else { 0 }),

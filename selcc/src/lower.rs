@@ -2110,6 +2110,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             match op {
                 UnaryOp::BitNot if is_flt(&ot) => return bad("~ of a floating operand (C99 6.5.3.3p1)"),
                 UnaryOp::Neg if is_ptr(&ot) => return bad("unary - of a pointer (C99 6.5.3.3p1)"),
+                UnaryOp::Plus if is_ptr(&ot) => return bad("unary + of a pointer (C99 6.5.3.3p1)"),
                 _ => {}
             }
         }
@@ -7393,6 +7394,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let is_64 = ctx.is_64bit_vreg(src);
             if ctx.is_double_vreg(src) {
                 match op {
+                    UnaryOp::Plus => return Ok(src),
                     UnaryOp::Neg => {
                         let dst = ctx.alloc_vreg_double();
                         ctx.emit(IrOp::DNeg(dst, src));
@@ -7416,6 +7418,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             }
             if is_64 {
                 match op {
+                    UnaryOp::Plus => return Ok(src),
                     UnaryOp::Neg => {
                         let dst = ctx.alloc_vreg_pair();
                         ctx.emit(IrOp::Neg64(dst, src));
@@ -7457,6 +7460,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 ctx.alloc_vreg()
             };
             match op {
+                UnaryOp::Plus => return Ok(src),
                 UnaryOp::Neg => {
                     if is_float {
                         ctx.emit(IrOp::FNeg(dst, src));

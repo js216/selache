@@ -7,6 +7,8 @@ use crate::types::Type;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UnaryOp {
+    /// `+x`: the promoted operand, no lvalue (C99 6.5.3.3p2).
+    Plus,
     Neg,
     BitNot,
     LogNot,

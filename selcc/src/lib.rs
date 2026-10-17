@@ -164,6 +164,16 @@ fn compile_to_asm_in(
     }
     check_call_arity(&unit)?;
     emit_asm::check_scopes(&unit)?;
+    // Past the constraints, `+x` is `x` everywhere its type is not
+    // asked for.
+    for f in &mut unit.functions {
+        strip_unary_plus_stmts(&mut f.body);
+    }
+    for g in &mut unit.globals {
+        if let Some(e) = &mut g.init {
+            strip_unary_plus(e);
+        }
+    }
 
     let passes: &[(&str, fn(&mut ast::TranslationUnit))] = &[
         ("fold_constant_exprs", fold_constant_exprs),
@@ -551,6 +561,7 @@ fn eval_const_int_expr_with_lvalue(
                 return Some(i64::from(v == 0));
             }
             let raw = match op {
+                UnaryOp::Plus => v,
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
                 UnaryOp::LogNot => unreachable!(),
@@ -2022,6 +2033,95 @@ impl InitTypeEnv {
 /// the C of the math.h macro it replaces, before the AST passes see a
 /// call there: they weigh a call, and the macros made none.  An argument
 /// whose type is not plain here stays a call for lowering to answer.
+fn strip_unary_plus_stmts(stmts: &mut [ast::Stmt]) {
+    for s in stmts {
+        strip_unary_plus_stmt(s);
+    }
+}
+
+fn strip_unary_plus_stmt(stmt: &mut ast::Stmt) {
+    use ast::Stmt;
+    match stmt {
+        Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => strip_unary_plus(e),
+        Stmt::VarDecl { init, vla_dim, .. } => {
+            init.iter_mut().for_each(strip_unary_plus);
+            if let Some(v) = vla_dim {
+                v.exprs_mut().for_each(strip_unary_plus);
+            }
+        }
+        Stmt::Typedef { vla_dim: Some(v), .. } => v.exprs_mut().for_each(strip_unary_plus),
+        Stmt::If { cond, then_body, else_body } => {
+            strip_unary_plus(cond);
+            strip_unary_plus_stmts(then_body);
+            if let Some(b) = else_body {
+                strip_unary_plus_stmts(b);
+            }
+        }
+        Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+            strip_unary_plus(cond);
+            strip_unary_plus_stmts(body);
+        }
+        Stmt::For { init, cond, step, body } => {
+            if let Some(i) = init {
+                strip_unary_plus_stmt(i);
+            }
+            cond.iter_mut().chain(step.iter_mut()).for_each(strip_unary_plus);
+            strip_unary_plus_stmts(body);
+        }
+        Stmt::Switch { expr, body } => {
+            strip_unary_plus(expr);
+            strip_unary_plus_stmts(body);
+        }
+        Stmt::Block(b) | Stmt::DeclGroup(b) => strip_unary_plus_stmts(b),
+        Stmt::Label(_, inner) => strip_unary_plus_stmt(inner),
+        _ => {}
+    }
+}
+
+/// `+x` becomes `x`, but not under `sizeof`, which reads its type.
+fn strip_unary_plus(e: &mut ast::Expr) {
+    use ast::Expr;
+    if let Expr::Unary { op: ast::UnaryOp::Plus, operand } = e {
+        let inner = std::mem::replace(operand.as_mut(), Expr::IntLit(0, crate::token::IntSuffix::None));
+        *e = inner;
+        return strip_unary_plus(e);
+    }
+    match e {
+        Expr::Sizeof(_) => {}
+        Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::Cast(_, a)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => strip_unary_plus(a),
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Assign { target: a, value: b }
+        | Expr::CompoundAssign { target: a, value: b, .. }
+        | Expr::Index(a, b)
+        | Expr::Comma(a, b)
+        | Expr::ArrayDesignator { index: a, value: b } => {
+            strip_unary_plus(a);
+            strip_unary_plus(b);
+        }
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            strip_unary_plus(cond);
+            strip_unary_plus(then_expr);
+            strip_unary_plus(else_expr);
+        }
+        Expr::Call { args, .. } | Expr::InitList(args) => args.iter_mut().for_each(strip_unary_plus),
+        Expr::CallIndirect { func_expr, args } => {
+            strip_unary_plus(func_expr);
+            args.iter_mut().for_each(strip_unary_plus);
+        }
+        _ => {}
+    }
+}
+
 fn float_classification_as_macros(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     let file: HashMap<String, types::Type> =
@@ -5692,6 +5792,7 @@ fn eval_scoped_const_int_expr_mut(
                 return Some(i64::from(v == 0));
             }
             let raw = match op {
+                UnaryOp::Plus => v,
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
                 UnaryOp::LogNot => unreachable!(),
@@ -7908,6 +8009,7 @@ fn eval_scoped_const_int_expr(
                 return Some(i64::from(v == 0));
             }
             let raw = match op {
+                UnaryOp::Plus => v,
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
                 UnaryOp::LogNot => unreachable!(),
@@ -14795,6 +14897,7 @@ fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
                 return Some(i64::from(v == 0));
             }
             let raw = match op {
+                UnaryOp::Plus => v,
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
                 UnaryOp::LogNot => unreachable!(),
@@ -14870,6 +14973,7 @@ fn eval_const_int_expr_with_env(
                 return Some(i64::from(v == 0));
             }
             let raw = match op {
+                UnaryOp::Plus => v,
                 UnaryOp::Neg => v.wrapping_neg(),
                 UnaryOp::BitNot => !v,
                 UnaryOp::LogNot => unreachable!(),
