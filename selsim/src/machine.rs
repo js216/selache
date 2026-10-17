@@ -2553,6 +2553,13 @@ impl<'p> Machine<'p> {
                 } else if dp::is_inf(x) {
                     let s = if dp::neg(x) { 1u64 << 39 } else { 0 };
                     (s | 0xFFu64 << 31, fp::RoundFlags::default())
+                } else if dp::value(x) != 0.0 && dp::value(x).abs() < f64::from(f32::MIN_POSITIVE) {
+                    // Below the smallest single normal the conversion gives
+                    // zero before it rounds, unlike the single-precision
+                    // ALU: 0x380fffffe8000000 is 0, not 0x00800000 (board,
+                    // xtest/cases/core/cctest_double_to_float_tiny.c).
+                    let s = if dp::neg(x) { 1u64 << 39 } else { 0 };
+                    (s, fp::RoundFlags { zero: true, ..fp::RoundFlags::default() })
                 } else {
                     fp::from_f64(dp::value(x), self.rnd_bits(), trunc)
                 };
