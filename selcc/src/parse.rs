@@ -412,6 +412,8 @@ struct Parser<'a> {
     /// function's parameters and blocks, with their storage: what a
     /// redeclaration is checked against.
     object_types: Vec<std::collections::HashMap<String, (Type, Storage)>>,
+    /// The enum tags whose enumerator lists have been read.
+    enum_tags: std::collections::HashSet<String>,
     /// What each file-scope ordinary identifier declared so far names.
     file_kinds: std::collections::HashMap<String, OrdinaryKind>,
     /// The composite type of each object with linkage, from every
@@ -532,6 +534,7 @@ impl<'a> Parser<'a> {
             block_tags: Vec::new(),
             object_types: vec![std::collections::HashMap::new()],
             file_kinds: std::collections::HashMap::new(),
+            enum_tags: std::collections::HashSet::new(),
             linked_types: std::collections::HashMap::new(),
             body_scope: 0,
             decl_register: false,
@@ -955,6 +958,9 @@ impl<'a> Parser<'a> {
                         }
                     }
                     self.expect(&Token::RBrace)?;
+                    self.enum_tags.extend(name.clone());
+                } else if let Some(n) = name.as_ref().filter(|n| !self.enum_tags.contains(*n)) {
+                    return Err(self.err(format!("`enum {n}` before its enumerators (C99 6.7.2.3p2)")));
                 }
                 Type::Enum { name }
             }
@@ -1885,6 +1891,9 @@ impl<'a> Parser<'a> {
                     }
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
+                    if let Some((kind, n)) = types.iter().find_map(|t| self.incomplete_tag(t)) {
+                        return Err(self.err(format!("a parameter of `{name}` has `{kind} {n}`, an incomplete type (C99 6.7.5.3p4)")));
+                    }
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
                     self.object_types.push(params.iter().map(|(n, t)| (n.clone(), (t.clone(), Storage::Auto))).collect());
@@ -3153,6 +3162,7 @@ impl<'a> Parser<'a> {
         if self.current == Token::LBracket && self.is_function_type(&base) {
             return Err(self.err("an array of functions (C99 6.7.5.2p1)".to_string()));
         }
+        self.check_element_complete(&base)?;
         if self.current == Token::LBracket {
             if let Type::Struct { fields, name, .. } = self.resolve_typedefs(&base) {
                 let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
@@ -3181,6 +3191,9 @@ impl<'a> Parser<'a> {
                 }
             };
             self.expect(&Token::RBracket)?;
+            if matches!(dim, (None, None)) && !dims.is_empty() {
+                return Err(self.err(Self::UNKNOWN_SIZE_ELEMENT.to_string()));
+            }
             dims.push(dim);
         }
         // Build nested array type from inside out:
@@ -3214,6 +3227,7 @@ impl<'a> Parser<'a> {
         // The qualifiers in the first brackets are the pointer's (C99
         // 6.7.5.3p7).
         let mut quals = (false, false, false);
+        self.check_element_complete(&base)?;
         while self.current == Token::LBracket {
             self.advance()?;
             while matches!(self.current, Token::Static | Token::Const | Token::Volatile)
@@ -3243,6 +3257,9 @@ impl<'a> Parser<'a> {
                 }
             };
             self.expect(&Token::RBracket)?;
+            if matches!(dim, (None, None)) && !star && !dims.is_empty() {
+                return Err(self.err(Self::UNKNOWN_SIZE_ELEMENT.to_string()));
+            }
             dims.push(dim);
         }
         if dims.is_empty() {
@@ -3263,6 +3280,20 @@ impl<'a> Parser<'a> {
             elem_ty = self.array_of(elem_ty, size)?;
         }
         Ok((Self::qualify_pointer(Type::Pointer(Box::new(elem_ty)), quals), vla_dim))
+    }
+
+    const UNKNOWN_SIZE_ELEMENT: &'static str = "an array of arrays of unknown size: only the first bound may be empty (C99 6.7.5.2p1)";
+
+    /// Before an array declarator's `[`, the element type `base` is
+    /// complete (C99 6.7.5.2p1).
+    fn check_element_complete(&self, base: &Type) -> Result<(), Error> {
+        if self.current != Token::LBracket {
+            return Ok(());
+        }
+        match self.incomplete_tag(base) {
+            Some((kind, n)) => Err(self.err(format!("an array of `{kind} {n}`, an incomplete type (C99 6.7.5.2p1)"))),
+            None => Ok(()),
+        }
     }
 
     fn decay_parameter_type(ty: Type) -> Type {
@@ -6499,7 +6530,7 @@ mod tests {
             "typedef struct foo_ foo_t; foo_t bar;",
             "static struct foo x;",
             "struct S; struct S b;",
-            "union U a[2];",
+            "union U; static union U u;",
         ] {
             let msg = format!("{:?}", parse(src).unwrap_err());
             assert!(msg.contains("storage size of"), "{src}: {msg}");
@@ -6581,6 +6612,54 @@ mod tests {
     }
 
     #[test]
+    fn an_array_of_incomplete_elements_is_refused() {
+        for src in [
+            "struct foo; struct foo array[5];",
+            "int foo(int p[2][]) { return p[0][0]; }",
+            "int i = sizeof(struct A[]);",
+            "extern int a[][];",
+            "void f(struct S p[]);",
+            "struct foo; void f(void) { struct foo { int a; }; } struct foo array[5];",
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("C99 6.7.5.2p1"), "{src}: {msg}");
+        }
+        for src in [
+            "extern int a[][3];",
+            "void f(int n, int a[][*]);",
+            "void f(int n, int m, int a[n][m]) { (void)a; }",
+            "void f(int n) { int a[n][n]; (void)a; }",
+            "struct S { int x; }; struct S a[3];",
+            "struct T { struct T *next[2]; };",
+            "struct F { int n; int d[]; };",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn a_defined_function_has_complete_parameters() {
+        for src in ["void foo(); void foo(struct A a) {}", "union U; int g(union U u) { return 0; }"] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("an incomplete type (C99 6.7.5.3p4)"), "{src}: {msg}");
+        }
+        for src in ["void foo(struct A a);", "struct A; void foo(struct A *a) {}", "struct A { int x; }; void foo(struct A a) {}"] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn an_enum_tag_before_its_list_is_refused() {
+        for src in ["void foo(enum E e) {}", "enum E *p;", "enum E { A = sizeof(enum E) };"] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("before its enumerators"), "{src}: {msg}");
+        }
+        for src in ["enum E { A }; enum E e;", "void f(void) { enum E { A } x; enum E y = A; (void)x; (void)y; }"] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
     fn a_member_of_incomplete_type_is_refused() {
         for src in [
             "struct A { int i; struct A a; };",
@@ -6591,7 +6670,7 @@ mod tests {
             "struct A { int x; }; void f(void) { struct A { struct A a; }; }",
         ] {
             let msg = format!("{:?}", parse(src).unwrap_err());
-            assert!(msg.contains("has incomplete type"), "{src}: {msg}");
+            assert!(msg.contains("has incomplete type") || msg.contains("an array of `struct A`, an incomplete type"), "{src}: {msg}");
         }
         for src in [
             "struct A { struct A *p; }; struct B { struct A a; };",
