@@ -1560,6 +1560,16 @@ impl FrameMemLoc {
     fn with_ir_word_offset(self, offset_words: i32) -> Self {
         self.with_byte_offset(offset_words * 4)
     }
+
+    /// The slots a word access here touches: one off a word boundary
+    /// takes bytes of the next slot up in memory, the one numbered below.
+    fn word_slots(self) -> std::ops::RangeInclusive<i32> {
+        if self.byte_offset == 0 {
+            self.slot..=self.slot
+        } else {
+            self.slot - 1..=self.slot
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1760,6 +1770,7 @@ fn used_frame_load_locs(ops: &[IrOp]) -> HashSet<FrameMemLoc> {
                     frame_load_loc(op, &facts).or_else(|| frame_load_loc(op, &global_facts))
                 {
                     used.insert(loc);
+                    used.extend(loc.word_slots().map(|slot| FrameMemLoc { slot, byte_offset: 0 }));
                 }
             }
             IrOp::Load64(_, 0, slot) => {
@@ -1990,6 +2001,7 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
                 if let Some(loc) =
                     frame_store_loc(op, &facts).filter(|loc| !escaped_slots.contains(&loc.slot))
                 {
+                    slot_values.retain(|k, _| !loc.word_slots().contains(&k.slot));
                     slot_values.insert(loc, *val);
                 } else {
                     slot_values.clear();
@@ -2049,7 +2061,7 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
             IrOp::Store(..) => {
                 let loc = frame_store_loc(op, &facts);
                 let keep = loc.is_none_or(|loc| {
-                    escaped_slots.contains(&loc.slot) || used_locs.contains(&loc)
+                    loc.byte_offset != 0 || escaped_slots.contains(&loc.slot) || used_locs.contains(&loc)
                 });
                 facts.update_after(op);
                 keep
@@ -5073,6 +5085,46 @@ mod tests {
                 .any(|op| matches!(op, IrOp::Store(1, 4, 0))),
             "expected dead indirect frame store to be removed, got: {forwarded:?}"
         );
+    }
+
+    #[test]
+    fn forward_stack_loads_keeps_stores_an_unaligned_load_reads() {
+        // A by-value struct parameter whose word at byte 10 is passed on.
+        let ops = vec![
+            IrOp::FrameAddr(3, 3),
+            IrOp::Store(0, 3, 0),
+            IrOp::Store(1, 3, 4),
+            IrOp::Store(2, 3, 8),
+            IrOp::LoadStackArg(7, 0),
+            IrOp::Store(7, 3, 12),
+            IrOp::FrameAddr(8, 3),
+            IrOp::LoadImm(9, 10),
+            IrOp::Add(10, 8, 9),
+            IrOp::Load(11, 10, 0),
+            IrOp::Call(12, "g".into(), vec![11]),
+            IrOp::Ret(Some(12)),
+        ];
+        let out = forward_stack_loads(&canonicalize_frame_indirect_accesses(&ops));
+        for slot in [0, 1] {
+            assert!(out.iter().any(|op| matches!(op, IrOp::Store(_, 0, s) if *s == slot)), "slot {slot}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn forward_stack_loads_forgets_slots_an_unaligned_store_writes() {
+        let ops = vec![
+            IrOp::LoadImm(1, 5),
+            IrOp::Store(1, 0, 2),
+            IrOp::FrameAddr(2, 3),
+            IrOp::LoadImm(3, 6),
+            IrOp::Add(4, 2, 3),
+            IrOp::LoadImm(5, 9),
+            IrOp::Store(5, 4, 0),
+            IrOp::Load(6, 0, 2),
+            IrOp::Ret(Some(6)),
+        ];
+        let out = forward_stack_loads(&canonicalize_frame_indirect_accesses(&ops));
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Copy(6, 1))), "{out:?}");
     }
 
     #[test]
