@@ -460,11 +460,12 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize) {
         .collect();
     let starts: Vec<usize> = (0..n).filter(|&i| leader[i]).collect();
     let block_of: Vec<usize> = {
+        // The leaders are `starts` in order: the k-th leader opens block k.
         let mut b = vec![0; n];
         let mut cur = 0;
         for i in 0..n {
-            if leader[i] {
-                cur = starts.iter().position(|&s| s == i).unwrap();
+            if leader[i] && i > 0 {
+                cur += 1;
             }
             b[i] = cur;
         }

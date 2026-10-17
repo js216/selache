@@ -1062,6 +1062,30 @@ enum Dividend {
     Vreg(VReg),
 }
 
+/// The constants known at a point: the vregs set once to one, which hold
+/// it everywhere, under what this block has learnt.  A boundary forgets
+/// only the block's: copying the set-once ones back at every label was
+/// quadratic in a switch of thousands of cases.
+struct Known<'a> {
+    fixed: &'a HashMap<VReg, i64>,
+    block: HashMap<VReg, i64>,
+}
+
+impl Known<'_> {
+    fn get(&self, v: &VReg) -> Option<&i64> {
+        self.block.get(v).or_else(|| self.fixed.get(v))
+    }
+
+    fn insert(&mut self, v: VReg, k: i64) {
+        self.block.insert(v, k);
+    }
+
+    /// A vreg written by other than its constant: none set once is.
+    fn remove(&mut self, v: &VReg) {
+        self.block.remove(v);
+    }
+}
+
 pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
     // A vreg set once, to a constant, holds it everywhere it is read: a
     // divisor hoisted out of a loop is still known inside it.
@@ -1078,7 +1102,7 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
             _ => None,
         })
         .collect();
-    let mut known: HashMap<VReg, i64> = fixed.clone();
+    let mut known = Known { fixed: &fixed, block: HashMap::new() };
     // vreg -> frame slot it was loaded from (base-0 Load).
     let mut frame_src: HashMap<VReg, i32> = HashMap::new();
     // (dividend, divisor) -> vreg holding `dividend / divisor`. Lets
@@ -1233,7 +1257,7 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
             }
             _ => {
                 if is_cfg_boundary(op) {
-                    known.clone_from(&fixed);
+                    known.block.clear();
                     quot.clear();
                     frame_src.clear();
                 } else {
@@ -1644,6 +1668,8 @@ struct FrameFacts {
     /// object: a pointer into the middle of an array may be walked back
     /// down it.
     origins: HashMap<VReg, i32>,
+    /// The vregs written since the last block boundary.
+    written: Vec<VReg>,
 }
 
 impl FrameFacts {
@@ -1651,14 +1677,19 @@ impl FrameFacts {
         self.constants.clear();
         self.addrs.clear();
         self.origins.clear();
+        self.written.clear();
     }
 
     /// Forget what a block boundary ends: everything but what `keep`
-    /// says still holds.
+    /// says still holds.  `keep` is the same at every boundary of a
+    /// pass, so only what this block wrote needs asking: a switch of
+    /// thousands of cases asked about every constant at every label.
     fn clear_except(&mut self, keep: &dyn Fn(VReg) -> bool) {
-        self.constants.retain(|v, _| keep(*v));
-        self.addrs.retain(|v, _| keep(*v));
-        self.origins.retain(|v, _| keep(*v));
+        for v in std::mem::take(&mut self.written) {
+            if !keep(v) {
+                self.kill_dest(v);
+            }
+        }
     }
 
     fn kill_dest(&mut self, dst: VReg) {
@@ -1670,6 +1701,7 @@ impl FrameFacts {
     fn update_after(&mut self, op: &IrOp) {
         for dst in dest_vregs(op) {
             self.kill_dest(dst);
+            self.written.push(dst);
         }
 
         match op {
@@ -3326,6 +3358,15 @@ fn tracked_value(vreg: VReg, values: &HashMap<VReg, TrackedValue>) -> TrackedVal
 /// Try to find and transform one for-loop in the IR. Returns `Some(new_ops)`
 /// if a transformation was made, `None` otherwise.
 fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<IrOp>> {
+    // Where each label is jumped to, in order: a scan ahead from every
+    // label for its back edge was quadratic in a run of thousands of
+    // case labels.
+    let mut jumps: HashMap<Label, Vec<usize>> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        if let IrOp::Branch(l) = op {
+            jumps.entry(*l).or_default().push(i);
+        }
+    }
     // Scan for Label(top) positions.
     for (label_top_idx, op) in ops.iter().enumerate() {
         let top_label = match op {
@@ -3334,11 +3375,10 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
         };
 
         // Find the back-edge: Branch(top_label) after the label.
-        let Some(back_edge_idx) = ops[label_top_idx + 1..]
-            .iter()
-            .position(|o| matches!(o, IrOp::Branch(l) if *l == top_label))
-            .map(|p| p + label_top_idx + 1)
-        else {
+        let Some(back_edge_idx) = jumps.get(&top_label).and_then(|at| {
+            let k = at.partition_point(|&j| j <= label_top_idx);
+            at.get(k).copied()
+        }) else {
             continue;
         };
 

@@ -113,7 +113,7 @@ Example workflow:
   the size of a variable-length array type under `sizeof` (6.9p3)
 - Float `/` is not correctly rounded, nor IEEE for an overflow, a zero or
   huge divisor, inf or NaN
-- 100000 case labels take selcc about 50 minutes to compile
+- 100000 case labels take selcc about 3 minutes to compile
 - selsim's cycle count can be a few percent off the board's
 - libsel's host test build does not compile
 

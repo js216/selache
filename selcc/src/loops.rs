@@ -1502,7 +1502,25 @@ pub fn flag_tests(ops: &[IrOp]) -> Vec<IrOp> {
     let defs = def_counts(ops);
     let live = flags_live_out(ops);
     let labels = label_positions(ops);
-    let is_zero = |v: VReg| constant(ops, &defs, v) == Some(0);
+    // Counted once: a switch of thousands of cases asked both of every
+    // op at every compare.
+    let zeros: HashSet<VReg> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::LoadImm(d, 0) if defs.get(d) == Some(&1) => Some(*d),
+            _ => None,
+        })
+        .collect();
+    let mut read_counts: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        let mut vs = source_vregs(op);
+        vs.sort_unstable();
+        vs.dedup();
+        for v in vs {
+            *read_counts.entry(v).or_default() += 1;
+        }
+    }
+    let is_zero = |v: VReg| zeros.contains(&v);
     let eq_only = |c: &Cond| matches!(c, Cond::Eq | Cond::Ne | Cond::NonZero);
     let mut out = ops.to_vec();
     for (c, op) in ops.iter().enumerate() {
@@ -1513,7 +1531,7 @@ pub fn flag_tests(ops: &[IrOp]) -> Vec<IrOp> {
         };
         // A copy taken only to be compared: test what it was taken of,
         // and the copy goes.
-        let reads = |v: VReg| ops.iter().filter(|o| source_vregs(o).contains(&v)).count();
+        let reads = |v: VReg| read_counts.get(&v).copied().unwrap_or(0);
         let mut x = x;
         let mut at = c;
         while let Some(d) = (0..at).rev().find(|&k| dest_vregs(&ops[k]).contains(&x) || matches!(ops[k], IrOp::Label(_))) {
