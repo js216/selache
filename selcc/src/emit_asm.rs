@@ -113,6 +113,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
             prototyped: &unit.prototyped,
+            check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
@@ -167,11 +168,12 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
             prototyped: &unit.prototyped,
+            check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
         if let Err(Error::Compile { msg }) = lower::lower_function_with_known(&probe, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
-            if msg.contains("(C99 6.5.16.1") {
+            if msg.contains("(C99 6.") {
                 return Err(Error::Compile { msg: format!("{}: {msg}", g.name) });
             }
         }
@@ -345,6 +347,7 @@ pub fn emit_module_sections(
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
         prototyped: &unit.prototyped,
+        check_constraints: false,
         struct_packs: &unit.struct_packs,
         asm_specs: &unit.asm_specs,
     };

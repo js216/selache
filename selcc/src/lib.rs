@@ -24015,6 +24015,49 @@ mod tests {
     }
 
     #[test]
+    fn operands_of_the_wrong_kind_are_refused() {
+        let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        for (src, why) in [
+            ("typedef struct { unsigned short s; } t; int f(t *p) { return (int)(*p & 42); }", "6.5.10"),
+            ("float f(float x, const int *s) { return x / s; }", "6.5.5p2"),
+            ("double f(double d) { return d << 1; }", "6.5.7p2"),
+            ("struct foo { int x; }; int f(struct foo s) { return *s.x; }", "6.5.3.2p2"),
+            ("struct s { char c[1]; }; struct s foo(void); void f(void) { (void)&(foo().c); }", "6.5.3.2p1"),
+            ("int x, y; void f(void) { (x, y) = 1; }", "6.5.16p2"),
+            ("void f(void) { int i; +i = 1; }", "6.5.16p2"),
+            ("int x; void f(int d) { (d ? x : x)++; }", "6.5.2.4p1"),
+            ("struct foo { const int z; }; struct foo s, t; void f(void) { t = s; }", "6.5.16p2"),
+            ("void f(int x) { if (x ? (void)0 : (void)1) ; }", "6.8.4.1p1"),
+            ("struct S { int a; } s; void f(void) { while (s) ; }", "6.8.5p2"),
+            ("struct S { int a; } s; int f(void) { return s ? 1 : 2; }", "6.5.15p2"),
+            ("extern void z(void); int f(void) { return z >= 0; }", "6.5.8p2"),
+            ("int *p; int f(void) { return p > 1; }", "6.5.8p2"),
+            ("const void f_cv(void); void g(void) { f_cv(); }", "6.5.2.2p1"),
+            ("struct s f_s(void); void g(void) { f_s(); }", "6.5.2.2p1"),
+            ("void f_v(void); void g(void) { ((struct s (*)(void)) f_v)(); }", "6.5.2.2p1"),
+            ("int *p; int f(void) { return (int)+p; }", "6.5.3.3p1"),
+            ("struct { int a : 1; } x; int r = sizeof(x.a);", "6.5.3.4p1"),
+        ] {
+            let msg = format!("{:?}", compile(src));
+            assert!(msg.contains(why), "{src}: {msg}");
+        }
+        for src in [
+            "struct s { char c[1]; } a; char *f(void) { return &a.c[0] + 0 + 0 * sizeof(&(a.c)); }",
+            "int x[3]; int *f(void) { return &*x; }",
+            "void g(void); void (*f(void))(void) { return &g; }",
+            "struct foo { const int z; int w; }; void f(struct foo *p) { p->w = 1; }",
+            "int f(int *p, unsigned u, long l) { return (p != 0 ? 1 : 0) == 0 ? (int)(u & l) : (int)(l % 3); }",
+            "void f(int *p) { if (p) {} while (p) p = 0; }",
+            "struct s { int v; } g(void); int h(void) { return g().v; }",
+            "int f(char c) { return +c * -c; }",
+            "enum e { A } v; int f(void) { return v & 1 | A << 2; }",
+            "_Bool b; int f(void) { return b ^ 1; }",
+        ] {
+            assert!(compile(src).is_ok(), "refused: {src}: {:?}", compile(src).err());
+        }
+    }
+
+    #[test]
     fn pointers_of_incompatible_types_are_refused() {
         let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
         for (src, why) in [
