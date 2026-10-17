@@ -126,6 +126,95 @@ enum OrdinaryKind {
     Typedef,
 }
 
+/// Where the jumps of a function body start and land: each variably
+/// modified declaration gets an id, and every goto, label, switch and
+/// case label notes the ids in scope there (C99 6.8.6.1p1, 6.8.4.2p2).
+#[derive(Default)]
+struct VmJumps {
+    next: usize,
+    labels: std::collections::HashMap<String, Vec<usize>>,
+    gotos: Vec<(String, Vec<usize>)>,
+    switches: Vec<Vec<usize>>,
+    bad_case: bool,
+}
+
+impl VmJumps {
+    /// Whether `ty` is variably modified, given the block's typedef names
+    /// in scope, the innermost last.
+    fn is_vm(ty: &Type, names: &[(String, bool)]) -> bool {
+        match ty {
+            Type::Typedef(n) => names.iter().rev().find(|(m, _)| m == n).is_some_and(|(_, vm)| *vm),
+            Type::Pointer(t) | Type::Const(t) | Type::Volatile(t) | Type::Array(t, _) => Self::is_vm(t, names),
+            _ => false,
+        }
+    }
+
+    fn block(&mut self, stmts: &[Stmt], mut scope: Vec<usize>, mut names: Vec<(String, bool)>) {
+        for s in stmts {
+            self.stmt(s, &mut scope, &mut names);
+        }
+    }
+
+    fn body(&mut self, s: &[Stmt], scope: &[usize], names: &[(String, bool)]) {
+        self.block(s, scope.to_vec(), names.to_vec());
+    }
+
+    fn stmt(&mut self, s: &Stmt, scope: &mut Vec<usize>, names: &mut Vec<(String, bool)>) {
+        match s {
+            Stmt::VarDecl { ty, vla_dim, .. } => {
+                if vla_dim.is_some() || Self::is_vm(ty, names) {
+                    scope.push(self.next);
+                    self.next += 1;
+                }
+            }
+            Stmt::Typedef { name, ty, vla_dim } => {
+                let vm = vla_dim.is_some() || Self::is_vm(ty, names);
+                names.push((name.clone(), vm));
+                if vm {
+                    scope.push(self.next);
+                    self.next += 1;
+                }
+            }
+            Stmt::DeclGroup(group) => {
+                for s in group {
+                    self.stmt(s, scope, names);
+                }
+            }
+            Stmt::Block(b) => self.body(b, scope, names),
+            Stmt::If { then_body, else_body, .. } => {
+                self.body(then_body, scope, names);
+                if let Some(e) = else_body {
+                    self.body(e, scope, names);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => self.body(body, scope, names),
+            Stmt::For { init, body, .. } => {
+                let mut inner = scope.clone();
+                let mut inner_names = names.clone();
+                if let Some(i) = init {
+                    self.stmt(i, &mut inner, &mut inner_names);
+                }
+                self.body(body, &inner, &inner_names);
+            }
+            Stmt::Switch { body, .. } => {
+                self.switches.push(scope.clone());
+                self.body(body, scope, names);
+                self.switches.pop();
+            }
+            Stmt::CaseLabel(_) | Stmt::DefaultLabel => {
+                let from = self.switches.last().map_or(&[][..], |v| v.as_slice());
+                self.bad_case |= scope.iter().any(|id| !from.contains(id));
+            }
+            Stmt::Label(name, inner) => {
+                self.labels.insert(name.clone(), scope.clone());
+                self.stmt(inner, scope, names);
+            }
+            Stmt::Goto(name) => self.gotos.push((name.clone(), scope.clone())),
+            _ => {}
+        }
+    }
+}
+
 /// The operands of `e`, in order.
 fn expr_children(e: &Expr) -> Vec<&Expr> {
     match e {
@@ -1808,6 +1897,16 @@ impl<'a> Parser<'a> {
                     let mut seen = std::collections::HashSet::new();
                     if let Some(l) = labels.iter().find(|l| !seen.insert(**l)) {
                         return Err(self.err(format!("label {l} defined twice in {name} (C99 6.8.1p3)")));
+                    }
+                    let mut jumps = VmJumps::default();
+                    jumps.body(&body, &[], &[]);
+                    if jumps.bad_case {
+                        return Err(self.err(format!("a case label in {name} jumps into the scope of a variably modified declaration (C99 6.8.4.2p2)")));
+                    }
+                    if let Some((l, _)) = jumps.gotos.iter().find(|(l, from)| {
+                        jumps.labels.get(l).is_some_and(|to| to.iter().any(|id| !from.contains(id)))
+                    }) {
+                        return Err(self.err(format!("goto {l} in {name} jumps into the scope of a variably modified declaration (C99 6.8.6.1p1)")));
                     }
                     // The K&R entry conversions come first: a parameter's
                     // size expression reads the converted value.
@@ -4041,21 +4140,6 @@ impl<'a> Parser<'a> {
             body.push(self.parse_stmt()?);
         }
         self.expect(&Token::RBrace)?;
-        // A label after a variable-length array's declaration jumps into
-        // its scope (C99 6.8.4.2p2).
-        let mut vla = false;
-        for s in body.iter().flat_map(|s| match s {
-            Stmt::DeclGroup(group) => group.iter().collect::<Vec<_>>(),
-            s => vec![s],
-        }) {
-            match s {
-                Stmt::VarDecl { vla_dim: Some(_), .. } => vla = true,
-                Stmt::CaseLabel(_) | Stmt::DefaultLabel if vla => {
-                    return Err(self.err("a case label in the scope of a variable-length array (C99 6.8.4.2p2)".to_string()));
-                }
-                _ => {}
-            }
-        }
         Ok(body)
     }
 
@@ -6464,6 +6548,33 @@ mod tests {
             "extern int a[]; void f(void) { extern int a[10]; a[0] = 1; } int a[10];",
             "int c; void h(void) { float c; { extern int c; c = 3; } }",
             "void f(void) { static float a; (void)a; } int a;",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn a_jump_into_a_variably_modified_scope_is_refused() {
+        for src in [
+            "void f(int n) { goto a; { int v[n]; a:; } }",
+            "void f(int n) { goto a; int v[n]; a:; }",
+            "void f(int n) { { int u[n]; goto a; } { int v[n]; a:; } }",
+            "void f(int n) { goto a; { typedef int (*b)[n]; a:; } }",
+            "void f(int a) { typedef int A[a]; goto x; A *p[2]; x:; }",
+            "void f(int n) { goto a; int (*p)[n]; a:; }",
+            "void f(int a, int b) { switch (a) { int v[b]; case 2:; } }",
+            "void f(int a, int b) { switch (a) { case 1: { int v[b]; case 2:; } } }",
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("scope of a variably modified declaration"), "{src}: {msg}");
+        }
+        for src in [
+            "void f(int n) { a: { int v[n]; goto a; } }",
+            "void f(int n) { { int v[n]; goto a; a:; } }",
+            "void f(int n) { goto a; { int v[n]; } a:; }",
+            "void f(int n) { typedef int T[n]; { typedef int T[3]; goto a; T x; a:; } }",
+            "void f(int n) { int v[n]; goto a; a:; }",
+            "void f(int a, int b) { switch (a) { case 4: { int z[b]; } default: ; int w[b]; } }",
         ] {
             parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         }

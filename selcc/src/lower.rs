@@ -145,16 +145,6 @@ struct LowerCtx {
     /// corresponds to a scope level that contains at least one VLA; the vreg
     /// holds the saved stack pointer to restore on scope exit.
     vla_save_stack: Vec<VReg>,
-    /// Counter tracking how many VLAs are live in the current scope chain.
-    /// Used by goto checking: labels defined after a VLA declaration are
-    /// VLA-guarded.
-    vla_depth: u32,
-    /// Records the VLA depth at each label definition. Used to reject gotos
-    /// that would jump past a VLA declaration.
-    label_vla_depth: HashMap<String, u32>,
-    /// Forward gotos whose targets have not been seen yet: (name, vla_depth).
-    /// Checked when the label is defined.
-    pending_gotos: Vec<(String, u32)>,
     /// How many times each label name is the target of a `goto` in the whole
     /// function body.  Lets a fold decide whether the code it is about to
     /// discard holds a label anything outside it still branches to.
@@ -332,9 +322,6 @@ impl LowerCtx {
             static_locals: Vec::new(),
             const_template_counter: 0,
             vla_save_stack: Vec::new(),
-            vla_depth: 0,
-            label_vla_depth: HashMap::new(),
-            pending_gotos: Vec::new(),
             func_goto_counts: HashMap::new(),
             vla_dims: HashMap::new(),
             vla_dim_vregs: HashMap::new(),
@@ -3858,9 +3845,6 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 } else {
                     ctx.vla_dim_vregs.insert(name.clone(), dim_vregs);
                 }
-
-                // Track VLA depth for goto checking.
-                ctx.vla_depth += 1;
             } else {
                 // An array *of* a variable-length type -- `typedef int
                 // row_t[n]; row_t rows[2];` is `int rows[2][n]` -- has a
@@ -4242,18 +4226,6 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             ctx.emit(IrOp::Branch(lbl));
         }
         Stmt::Goto(name) => {
-            // Check if label was already defined at a different VLA depth.
-            if let Some(&label_depth) = ctx.label_vla_depth.get(name.as_str()) {
-                if label_depth > ctx.vla_depth {
-                    return Err(Error::NotImplemented(format!(
-                        "goto '{}' jumps into scope of variable-length array",
-                        name
-                    )));
-                }
-            } else {
-                // Forward goto: record for checking when label is defined.
-                ctx.pending_gotos.push((name.clone(), ctx.vla_depth));
-            }
             ctx.gotos_lowered.push(name.clone());
             // Back to before a VLA's declaration ends its lifetime.
             if let Some(&n) = ctx.label_live_vlas.get(name.as_str()) {
@@ -4265,20 +4237,6 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             ctx.emit(IrOp::Branch(lbl));
         }
         Stmt::Label(name, inner) => {
-            // Record the VLA depth at this label definition.
-            ctx.label_vla_depth.insert(name.clone(), ctx.vla_depth);
-            // Check pending forward gotos that target this label.
-            for (goto_name, goto_depth) in std::mem::take(&mut ctx.pending_gotos) {
-                if goto_name == *name && goto_depth < ctx.vla_depth {
-                    return Err(Error::NotImplemented(format!(
-                        "goto '{}' jumps into scope of variable-length array",
-                        name
-                    )));
-                }
-                if goto_name != *name {
-                    ctx.pending_gotos.push((goto_name, goto_depth));
-                }
-            }
             // A label is a join point: control can arrive from any `goto`,
             // including a backward one, so nothing known about a local before
             // it survives.  Without this a local's initializer was propagated
@@ -4458,7 +4416,6 @@ fn block_has_vla(stmts: &[Stmt]) -> bool {
 /// statement and restored after the last.
 fn lower_block_with_vla_scope(ctx: &mut LowerCtx, stmts: &[Stmt]) -> Result<()> {
     let has_vla = block_has_vla(stmts);
-    let saved_depth = ctx.vla_depth;
     let snap = ctx.snapshot_scope();
     let mut assigned = assigned_in_stmts(stmts);
     add_address_taken_roots_in_stmts(stmts, &mut assigned);
@@ -4482,7 +4439,6 @@ fn lower_block_with_vla_scope(ctx: &mut LowerCtx, stmts: &[Stmt]) -> Result<()> 
         if let Some(save_vreg) = ctx.vla_save_stack.pop() {
             ctx.emit(IrOp::StackRestore(save_vreg));
         }
-        ctx.vla_depth = saved_depth;
     }
     ctx.restore_scope(snap);
     invalidate_const_locals(ctx, &assigned);
@@ -20141,31 +20097,6 @@ mod tests {
                 .iter()
                 .any(|op| matches!(op, IrOp::StackRestore(_))),
             "expected StackRestore for VLA block scope"
-        );
-    }
-
-    #[test]
-    fn lower_goto_past_vla_rejected() {
-        let src = r#"
-            int f(int n) {
-                goto skip;
-                int a[n];
-                skip: return 0;
-            }
-        "#;
-        let unit = parse::parse(src).unwrap();
-        let result = lower_function(
-            &unit.functions[0],
-            &HashMap::new(),
-            &unit.struct_defs,
-            &unit.enum_constants,
-            &unit.typedefs,
-        );
-        assert!(result.is_err(), "goto past VLA should be rejected");
-        let msg = format!("{}", result.as_ref().err().unwrap());
-        assert!(
-            msg.contains("variable-length array"),
-            "error should mention VLA, got: {msg}"
         );
     }
 
