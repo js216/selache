@@ -2001,11 +2001,10 @@ pub struct LowerUnitCtx<'a> {
 /// where the expression is lowered: what an assignment, `&`, `sizeof`, a
 /// call and the arithmetic, shift and equality operators may take.
 fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
-    // A function's name used as a value is its address; expr_type gives
-    // it the function's return type.  `known_functions` also holds every
-    // extern object, so it cannot tell a function.
     let is_function = |n: &str| ctx.function_return_types.contains_key(n) || ctx.declared_functions.contains(n);
-    let function_name = |e: &Expr| matches!(e, Expr::Ident(n) if !ctx.local_types.contains_key(n) && is_function(n));
+    // A function's name used as a value is its address; expr_type gives
+    // it the function's return type.
+    let function_name = |e: &Expr| matches!(e, Expr::Ident(n) if names_function(ctx, n));
     let ty = |e: &Expr| {
         if function_name(e) {
             Some(Type::Pointer(Box::new(Type::Void)))
@@ -3694,7 +3693,8 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             is_static,
             vla_dim,
         } => {
-            if let Some(e) = init {
+            // A function's name is its address, whatever it returns.
+            if let Some(e) = init.as_ref().filter(|e| !matches!(e, Expr::Ident(n) if names_function(ctx, n))) {
                 if matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void)) {
                     return Err(Error::Compile { msg: format!("'{name}' initialized from a void value (C99 6.7.8p11)") });
                 }
@@ -6512,6 +6512,12 @@ fn canonical_index_operands<'a>(
     } else {
         (base, idx)
     }
+}
+
+/// Whether the identifier `n` names a function where it is read.
+/// `known_functions` also holds every extern object, so it cannot tell.
+fn names_function(ctx: &LowerCtx, n: &str) -> bool {
+    !ctx.local_types.contains_key(n) && (ctx.function_return_types.contains_key(n) || ctx.declared_functions.contains(n))
 }
 
 fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {

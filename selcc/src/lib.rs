@@ -23897,6 +23897,20 @@ mod tests {
     /// function names, extern objects, functions returning function
     /// pointers and calls of unknown type that meet them.
     #[test]
+    fn a_void_function_initializes_a_pointer_to_it() {
+        let compile_to_asm = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        for src in [
+            "extern void h(const char *, int); void g(void) { void (*fn)(const char *, int) = h; (void)fn; }",
+            "void g(void) { extern void h(int); void (*fn)(int) = h; (void)fn; }",
+            "void g(void) { void h(int); void (*fn)(int) = h; (void)fn; }",
+        ] {
+            assert!(compile_to_asm(src).is_ok(), "refused: {src}: {:?}", compile_to_asm(src).err());
+        }
+        let refused = compile_to_asm("void h(void); void g(void) { int x = h(); (void)x; }");
+        assert!(format!("{refused:?}").contains("void value"), "{refused:?}");
+    }
+
+    #[test]
     fn operand_constraints_are_checked_in_lowering() {
         let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
         for bad in [
