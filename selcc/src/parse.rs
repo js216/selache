@@ -118,6 +118,14 @@ enum Storage {
     Extern,
 }
 
+/// What a file-scope ordinary identifier names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OrdinaryKind {
+    Object,
+    Function,
+    Typedef,
+}
+
 /// The operands of `e`, in order.
 fn expr_children(e: &Expr) -> Vec<&Expr> {
     match e {
@@ -315,6 +323,11 @@ struct Parser<'a> {
     /// function's parameters and blocks, with their storage: what a
     /// redeclaration is checked against.
     object_types: Vec<std::collections::HashMap<String, (Type, Storage)>>,
+    /// What each file-scope ordinary identifier declared so far names.
+    file_kinds: std::collections::HashMap<String, OrdinaryKind>,
+    /// The composite type of each object with linkage, from every
+    /// declaration of it so far, file-scope and block-scope `extern`.
+    linked_types: std::collections::HashMap<String, Type>,
     /// The block-scope declaration being parsed is `register`.
     decl_register: bool,
     /// The index in `object_types` of the function body's outermost block,
@@ -429,6 +442,8 @@ impl<'a> Parser<'a> {
             block_enums: Vec::new(),
             block_tags: Vec::new(),
             object_types: vec![std::collections::HashMap::new()],
+            file_kinds: std::collections::HashMap::new(),
+            linked_types: std::collections::HashMap::new(),
             body_scope: 0,
             decl_register: false,
             initialized_globals: std::collections::HashSet::new(),
@@ -1209,6 +1224,7 @@ impl<'a> Parser<'a> {
             };
             self.skip_attributes()?;
             if self.block_depth == 0 {
+                self.declare_file_kind(&alias, OrdinaryKind::Typedef)?;
                 if let Some(old) = self.typedef_types.get(&alias) {
                     if !self.same_type(old, &alias_ty) {
                         return Err(self.err(format!("typedef `{alias}` redefined as another type (C99 6.7p3)")));
@@ -1719,6 +1735,7 @@ impl<'a> Parser<'a> {
 
             if preparsed.is_some() || self.current == Token::LParen {
                 // Function definition.
+                self.declare_file_kind(&name, OrdinaryKind::Function)?;
                 if self.is_function_type(&ty) || matches!(self.resolve_typedefs(&ty).unqualified(), Type::Array(..)) {
                     return Err(self.err(format!("`{name}` returns a function or an array (C99 6.7.5.3p1)")));
                 }
@@ -1756,12 +1773,7 @@ impl<'a> Parser<'a> {
                     // argument keeps its own type, as C99 6.5.2.2p6
                     // wants.
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
-                    if let Some(old) = declared_param_types.get(&name) {
-                        let differ = old.len() != types.len() || old.iter().zip(&types).any(|(a, b)| !self.same_type(a, b));
-                        if !old.is_empty() && !types.is_empty() && differ {
-                            return Err(self.err(format!("`{name}` redeclared with other parameter types (C99 6.7p4)")));
-                        }
-                    }
+                    self.check_param_types(&name, &types, &declared_param_types)?;
                     declared_param_types.insert(name.clone(), types);
                     self.advance()?;
                     declared_functions.insert(name.clone());
@@ -1782,6 +1794,8 @@ impl<'a> Parser<'a> {
                     if self.vla_stars > stars_before {
                         return Err(self.err(format!("`[*]` in the definition of `{name}`: only a prototype may have it (C99 6.7.5.2p4)")));
                     }
+                    let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
+                    self.check_param_types(&name, &types, &declared_param_types)?;
                     self.current_function = name.clone();
                     let externs_at = self.pending_block_extern_decls.len();
                     self.object_types.push(params.iter().map(|(n, t)| (n.clone(), (t.clone(), Storage::Auto))).collect());
@@ -1972,6 +1986,10 @@ impl<'a> Parser<'a> {
         for g in &globals {
             if let Some(init) = &g.init {
                 self.check_initializer(&g.name, &g.ty, init)?;
+            } else if !g.is_extern && !self.is_function_type(&g.ty) {
+                if let Some((tag, n)) = self.incomplete_tag(&g.ty) {
+                    return Err(self.err(format!("storage size of `{}` isn't known: `{tag} {n}` is still incomplete (C99 6.9.2p2)", g.name)));
+                }
             }
         }
         for f in &functions {
@@ -2291,12 +2309,21 @@ impl<'a> Parser<'a> {
     /// holding itself, `struct A { struct A a; }`, would otherwise send
     /// every layout query round the tag forever.
     fn check_member_complete(&self, field: &str, ty: &Type) -> Result<(), Error> {
+        match self.incomplete_tag(ty) {
+            Some((kind, n)) => Err(self.err(format!("field '{field}' has incomplete type '{kind} {n}'"))),
+            None => Ok(()),
+        }
+    }
+
+    /// The struct or union, by kind and tag, that `ty` or its element
+    /// type is while it is still incomplete.
+    fn incomplete_tag<'t>(&'t self, ty: &'t Type) -> Option<(&'static str, &'t str)> {
         let mut ty = ty.unqualified();
         loop {
             match ty {
                 Type::Typedef(n) => match self.typedef_types.get(n) {
                     Some(target) => ty = target.unqualified(),
-                    None => return Ok(()),
+                    None => return None,
                 },
                 Type::Array(elem, _) => ty = elem.unqualified(),
                 _ => break,
@@ -2305,15 +2332,12 @@ impl<'a> Parser<'a> {
         let (kind, n, fields) = match ty {
             Type::Struct { name: Some(n), fields, .. } => ("struct", n, fields),
             Type::Union { name: Some(n), fields, .. } => ("union", n, fields),
-            _ => return Ok(()),
+            _ => return None,
         };
-        if fields.is_empty()
+        (fields.is_empty()
             && (self.defining_tags.contains(n)
-                || !(self.known_struct_defs.contains_key(n) || self.empty_struct_tags.contains(n)))
-        {
-            return Err(self.err(format!("field '{field}' has incomplete type '{kind} {n}'")));
-        }
-        Ok(())
+                || !(self.known_struct_defs.contains_key(n) || self.empty_struct_tags.contains(n))))
+        .then_some((kind, n.as_str()))
     }
 
     /// Consume `*` tokens to build a pointer type.
@@ -3163,6 +3187,19 @@ impl<'a> Parser<'a> {
     /// counting as the body's own.
     fn declare_object(&mut self, name: &str, ty: &Type, storage: Storage) -> Result<(), Error> {
         let depth = self.object_types.len() - 1;
+        if depth == 0 || storage == Storage::Extern {
+            // Every declaration of one object agrees, whatever its scope
+            // (C99 6.2.7p2).
+            match self.linked_types.get(name) {
+                Some(old) if !self.same_type(old, ty) => {
+                    return Err(self.err(format!("conflicting types for `{name}` (C99 6.2.7p2)")));
+                }
+                Some(Type::Array(_, Some(_))) => {}
+                _ => {
+                    self.linked_types.insert(name.to_string(), ty.clone());
+                }
+            }
+        }
         let earlier = self.object_types[depth].get(name).cloned().or_else(|| {
             (depth > 0 && depth == self.body_scope).then(|| self.object_types[depth - 1].get(name).cloned()).flatten()
         });
@@ -3245,13 +3282,30 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Record what the file-scope identifier `name` names: an object,
+    /// a function and a typedef name are never the same entity, so
+    /// declaring one as another breaks C99 6.7p3 or 6.7p4.
+    fn declare_file_kind(&mut self, name: &str, kind: OrdinaryKind) -> Result<(), Error> {
+        match self.file_kinds.insert(name.to_string(), kind) {
+            Some(old) if old != kind => Err(self.err(format!("`{name}` redeclared as a different kind of symbol (C99 6.7p3, 6.7p4)"))),
+            _ => Ok(()),
+        }
+    }
+
     /// A file-scope object, defined at most once (C99 6.9p3).
     fn declare_global(&mut self, name: &str, ty: &Type, is_static: bool, initialized: bool) -> Result<(), Error> {
+        let kind = if self.is_function_type(ty) { OrdinaryKind::Function } else { OrdinaryKind::Object };
+        self.declare_file_kind(name, kind)?;
         if is_static {
             self.static_names.insert(name.to_string());
         }
         if initialized && !self.initialized_globals.insert(name.to_string()) {
             return Err(self.err(format!("`{name}` defined twice (C99 6.9p3)")));
+        }
+        if is_static && !initialized && kind == OrdinaryKind::Object {
+            if let Some((tag, n)) = self.incomplete_tag(ty) {
+                return Err(self.err(format!("storage size of `{name}` isn't known: `{tag} {n}` is incomplete (C99 6.9.2p3)")));
+            }
         }
         self.declare_object(name, ty, if is_static { Storage::Static } else { Storage::Extern })
     }
@@ -3281,6 +3335,25 @@ impl<'a> Parser<'a> {
 
     /// Whether two declarations of one name agree: the same type once
     /// typedefs are seen through, an array's unknown size completed.
+    /// A redeclaration of the function `name` with parameters of `types`
+    /// agrees with the earlier prototype, if any, as C99 6.7.5.3p15 has
+    /// it: a parameter's own qualifiers do not count.
+    fn check_param_types(
+        &self,
+        name: &str,
+        types: &[Type],
+        declared: &std::collections::HashMap<String, Vec<Type>>,
+    ) -> Result<(), Error> {
+        let Some(old) = declared.get(name).filter(|old| !old.is_empty() && !types.is_empty()) else {
+            return Ok(());
+        };
+        let same = |a: &Type, b: &Type| self.same_type(self.untypedef(a).unqualified(), self.untypedef(b).unqualified());
+        if old.len() != types.len() || old.iter().zip(types).any(|(a, b)| !same(a, b)) {
+            return Err(self.err(format!("conflicting types for `{name}`: its parameters differ from an earlier prototype's (C99 6.7p4)")));
+        }
+        Ok(())
+    }
+
     fn same_type(&self, a: &Type, b: &Type) -> bool {
         match (self.untypedef(a), self.untypedef(b)) {
             (Type::Array(x, n), Type::Array(y, m)) => x == y && (n.is_none() || m.is_none() || n == m),
@@ -6315,6 +6388,84 @@ mod tests {
         for src in ["void a(void x);", "void a(int, void);", "typedef void V; void b(V x) {}"] {
             let msg = format!("{:?}", parse(src).unwrap_err());
             assert!(msg.contains("a parameter of type void"), "{src}: {msg}");
+        }
+    }
+
+    #[test]
+    fn a_name_redeclared_as_another_kind_is_refused() {
+        for src in [
+            "int foo; void foo(void) {}",
+            "void foo(void) {} int foo[] = { 0 };",
+            "extern char *index(const char *, int); int index;",
+            "extern int t; typedef float t;",
+            "typedef float t; int t;",
+            "typedef int F(int); int g; F g;",
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("different kind of symbol"), "{src}: {msg}");
+        }
+        for src in ["typedef int F(int); F g; int g(int x) { return x; }", "int f(void); int f(void) { return 0; }"] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn an_object_of_a_type_never_completed_is_refused() {
+        for src in [
+            "typedef struct foo_ foo_t; foo_t bar;",
+            "static struct foo x;",
+            "struct S; struct S b;",
+            "union U a[2];",
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("storage size of"), "{src}: {msg}");
+        }
+        for src in [
+            "struct T x; struct T { int a; };",
+            "extern struct S es; struct S *ps = &es;",
+            "struct S; struct S *p;",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn a_definition_conflicting_with_its_prototype_is_refused() {
+        for src in [
+            "void f(void **); void f(int n) { (void)n; }",
+            "void f(int n, int a[n]); void f(int *b) { (void)b; }",
+            "void f(int); void f(float x);",
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("conflicting types"), "{src}: {msg}");
+        }
+        for src in [
+            "void f(int); void f(const int x) { (void)x; }",
+            "int g(int); int g(c) char c; { return c; }",
+            "double k(double); double k(v) float v; { return v; }",
+            "void h(int a[]); void h(int *a) { (void)a; }",
+            "void m(int n, int a[n]); void m(int n, int *a) { (void)n; (void)a; }",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn every_declaration_of_a_linked_object_agrees() {
+        for src in [
+            "extern int a[]; void f(void) { extern int a[10]; } extern int a[5];",
+            "int a; void f(void) { extern float a; }",
+            "void f(void) { extern int a; } void g(void) { extern long a; }",
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("conflicting types"), "{src}: {msg}");
+        }
+        for src in [
+            "extern int a[]; void f(void) { extern int a[10]; a[0] = 1; } int a[10];",
+            "int c; void h(void) { float c; { extern int c; c = 3; } }",
+            "void f(void) { static float a; (void)a; } int a;",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         }
     }
 
