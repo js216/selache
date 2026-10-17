@@ -4443,12 +4443,7 @@ impl<'a> Parser<'a> {
             Token::LParen => {
                 self.advance()?;
                 if self.current == Token::LBrace {
-                    let stmts = self.parse_block_stmts()?;
-                    self.expect(&Token::RParen)?;
-                    if let Some(v) = eval_simple_stmt_expr(&stmts) {
-                        return Ok(Expr::IntLit(v, crate::token::IntSuffix::None));
-                    }
-                    return Err(self.err("unsupported statement expression".into()));
+                    return Err(self.err("`({ ... })` is a GNU statement expression, not C99".into()));
                 }
                 // Check for cast or compound literal: (type)expr or (type){...}
                 if self.is_type_token() {
@@ -4490,191 +4485,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Evaluate a constant expression at compile time (for enum values).
-/// Supports integer literals and simple unary minus.
-fn eval_simple_stmt_expr(stmts: &[Stmt]) -> Option<i64> {
-    let mut env = std::collections::HashMap::new();
-    let mut last = None;
-    for stmt in stmts {
-        last = eval_simple_stmt(stmt, &mut env)?;
-    }
-    last
-}
-
-fn eval_simple_stmt(
-    stmt: &Stmt,
-    env: &mut std::collections::HashMap<String, i64>,
-) -> Option<Option<i64>> {
-    match stmt {
-        Stmt::VarDecl { name, init, .. } => {
-            let v = if let Some(init) = init {
-                eval_simple_expr(init, env)?
-            } else {
-                0
-            };
-            env.insert(name.clone(), v);
-            Some(None)
-        }
-        Stmt::Expr(expr) => Some(Some(eval_simple_expr(expr, env)?)),
-        Stmt::DeclGroup(stmts) | Stmt::Block(stmts) => {
-            let mut last = None;
-            for stmt in stmts {
-                last = eval_simple_stmt(stmt, env)?;
-            }
-            Some(last)
-        }
-        Stmt::For {
-            init,
-            cond,
-            step,
-            body,
-        } => {
-            if let Some(init) = init {
-                eval_simple_stmt(init, env)?;
-            }
-            let mut guard = 0;
-            while if let Some(cond) = cond {
-                eval_simple_expr(cond, env)?
-            } else {
-                1
-            } != 0
-            {
-                for stmt in body {
-                    eval_simple_stmt(stmt, env)?;
-                }
-                if let Some(step) = step {
-                    eval_simple_expr(step, env)?;
-                }
-                guard += 1;
-                if guard > 100_000 {
-                    return None;
-                }
-            }
-            Some(None)
-        }
-        Stmt::Return(Some(expr)) => Some(Some(eval_simple_expr(expr, env)?)),
-        Stmt::Return(None) => Some(Some(0)),
-        _ => None,
-    }
-}
-
-fn eval_simple_expr(expr: &Expr, env: &mut std::collections::HashMap<String, i64>) -> Option<i64> {
-    match expr {
-        Expr::IntLit(v, _) | Expr::CharLit(v) => Some(*v),
-        Expr::Ident(name) => env.get(name).copied(),
-        Expr::Unary { op, operand } => {
-            let v = eval_simple_expr(operand, env)?;
-            Some(match op {
-                UnaryOp::Neg => -v,
-                UnaryOp::BitNot => !v,
-                UnaryOp::LogNot => (v == 0) as i64,
-            })
-        }
-        Expr::Binary { op, lhs, rhs } => {
-            let l = eval_simple_expr(lhs, env)?;
-            let r = eval_simple_expr(rhs, env)?;
-            Some(match op {
-                BinaryOp::Add => l.wrapping_add(r),
-                BinaryOp::Sub => l.wrapping_sub(r),
-                BinaryOp::Mul => l.wrapping_mul(r),
-                BinaryOp::Div => l / r,
-                BinaryOp::Mod => l % r,
-                BinaryOp::BitAnd => l & r,
-                BinaryOp::BitOr => l | r,
-                BinaryOp::BitXor => l ^ r,
-                BinaryOp::Shl => l << r,
-                BinaryOp::Shr => ((l as u64) >> r) as i64,
-                BinaryOp::Eq => (l == r) as i64,
-                BinaryOp::Ne => (l != r) as i64,
-                BinaryOp::Lt => (l < r) as i64,
-                BinaryOp::Gt => (l > r) as i64,
-                BinaryOp::Le => (l <= r) as i64,
-                BinaryOp::Ge => (l >= r) as i64,
-                BinaryOp::LogAnd => ((l != 0) && (r != 0)) as i64,
-                BinaryOp::LogOr => ((l != 0) || (r != 0)) as i64,
-            })
-        }
-        Expr::Assign { target, value } => {
-            let v = eval_simple_expr(value, env)?;
-            let Expr::Ident(name) = target.as_ref() else {
-                return None;
-            };
-            env.insert(name.clone(), v);
-            Some(v)
-        }
-        Expr::CompoundAssign { op, target, value } => {
-            let Expr::Ident(name) = target.as_ref() else {
-                return None;
-            };
-            let lhs = *env.get(name)?;
-            let rhs = eval_simple_expr(value, env)?;
-            let v = match op {
-                BinaryOp::Add => lhs.wrapping_add(rhs),
-                BinaryOp::Sub => lhs.wrapping_sub(rhs),
-                BinaryOp::Mul => lhs.wrapping_mul(rhs),
-                BinaryOp::Div => lhs / rhs,
-                BinaryOp::Mod => lhs % rhs,
-                BinaryOp::BitAnd => lhs & rhs,
-                BinaryOp::BitOr => lhs | rhs,
-                BinaryOp::BitXor => lhs ^ rhs,
-                BinaryOp::Shl => lhs << rhs,
-                BinaryOp::Shr => ((lhs as u64) >> rhs) as i64,
-                _ => return None,
-            };
-            env.insert(name.clone(), v);
-            Some(v)
-        }
-        Expr::PostInc(inner) => {
-            let Expr::Ident(name) = inner.as_ref() else {
-                return None;
-            };
-            let old = *env.get(name)?;
-            env.insert(name.clone(), old + 1);
-            Some(old)
-        }
-        Expr::PreInc(inner) => {
-            let Expr::Ident(name) = inner.as_ref() else {
-                return None;
-            };
-            let new = *env.get(name)? + 1;
-            env.insert(name.clone(), new);
-            Some(new)
-        }
-        Expr::PostDec(inner) => {
-            let Expr::Ident(name) = inner.as_ref() else {
-                return None;
-            };
-            let old = *env.get(name)?;
-            env.insert(name.clone(), old - 1);
-            Some(old)
-        }
-        Expr::PreDec(inner) => {
-            let Expr::Ident(name) = inner.as_ref() else {
-                return None;
-            };
-            let new = *env.get(name)? - 1;
-            env.insert(name.clone(), new);
-            Some(new)
-        }
-        Expr::Comma(lhs, rhs) => {
-            eval_simple_expr(lhs, env)?;
-            eval_simple_expr(rhs, env)
-        }
-        Expr::Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            if eval_simple_expr(cond, env)? != 0 {
-                eval_simple_expr(then_expr, env)
-            } else {
-                eval_simple_expr(else_expr, env)
-            }
-        }
-        Expr::Cast(_, inner) => eval_simple_expr(inner, env),
-        _ => None,
-    }
-}
 
 /// The promoted type of a value in an integer constant expression: its
 /// width and signedness.  `long` is `int` on this target.
@@ -7121,6 +6931,12 @@ mod tests {
             let err = parse(src).unwrap_err().to_string();
             assert!(err.contains("double _Complex"), "{src}: {err}");
         }
+    }
+
+    /// `({ ... })` is GCC's statement expression, no C99.
+    #[test]
+    fn statement_expressions_are_refused() {
+        assert!(parse("int f(void) { return ({ 3; }); }").is_err());
     }
 
     /// `size_t` and its kin name types only where a header declares them;
