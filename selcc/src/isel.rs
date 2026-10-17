@@ -57,9 +57,9 @@ pub fn select_with_name(
     let mut call_return_labels: Vec<(usize, String)> = Vec::new();
     let mut call_site_counter = 0u32;
 
-    // Reserve six scratch vregs for the inline FDiv expansion. The
+    // Reserve seven scratch vregs for the inline FDiv expansion. The
     // RECIPS / Newton-Raphson / Markstein sequence uses fixed vreg
-    // ids 0..5 internally as scratch slots; if any of those happens to
+    // ids 0..6 internally as scratch slots; if any of those happens to
     // alias a live IR vreg the regalloc may map both names to the same
     // physical register and the FDiv silently overwrites the live
     // value. Picking a base above the IR's own max vreg guarantees no
@@ -70,16 +70,16 @@ pub fn select_with_name(
     let fdiv_scratch_base: u32 = {
         let base = max_ir_vreg.saturating_add(1);
         assert!(
-            base + 5 < crate::target::UREG_FIXED_TAG,
+            base + 6 < crate::target::UREG_FIXED_TAG,
             "function uses too many vregs to fit FDiv scratch slots; \
              max_ir_vreg={max_ir_vreg}",
         );
         base as u32
     };
     // Convenience: scratch_vreg(i) gives the i-th FDiv scratch vreg
-    // id, replacing the old hardcoded literals 0..5.
+    // id, replacing the old hardcoded literals 0..6.
     let s = |i: u32| -> u32 { fdiv_scratch_base + i };
-    let shift64_scratch_base: u32 = fdiv_scratch_base + 6;
+    let shift64_scratch_base: u32 = fdiv_scratch_base + 7;
     assert!(
         shift64_scratch_base + 7 < crate::target::UREG_FIXED_TAG,
         "function uses too many vregs to fit 64-bit shift scratch slots; \
@@ -1820,36 +1820,36 @@ pub fn select_with_name(
                 // constant folder answers with the correctly rounded
                 // quotient.
                 //
-                // What the board does at the edges (probes, ADSP-21565):
-                // RECIPS gives 0, and sets AZ, for |b| >= 2^126 and for
-                // +-inf; +-inf for +-0 and a denormal; a NaN for a NaN.  A
-                // product keeps the sign of a zero, also when it underflows,
-                // and an ALU NaN is all ones.  Left alone the sequence
-                // gives 0 for a divisor past 2^126, a NaN for an infinite
-                // operand, a zero divisor or an overflowing quotient, and
-                // +0 for -0 / x.  So, without a branch:
+                // The iteration runs on the operands scaled into [1, 2)
+                // by their exponents (LOGB, SCALB) and the quotient is
+                // scaled back by their difference.  Unscaled, b*q0
+                // flushed for a dividend at FLT_MIN and overflowed for
+                // one near FLT_MAX, and a residual times y flushed for
+                // a divisor past 2^100: twice the quotient, an infinity
+                // of the wrong sign, two ulps off (TestFloat f32_div).
                 //
-                // - a divisor RECIPS sends to zero has both operands scaled
-                //   by 1/4 first, which leaves a / b as it is;
+                // What the board does at the edges (probes, ADSP-21565,
+                // cctest_scalb_logb_edges): LOGB is 0xff800000 for a zero,
+                // 0x7f800000 for an infinity, all ones for a NaN, so SCALB
+                // keeps a zero, an infinity or a NaN, and saturates the
+                // final scaling to an infinity or a zero.  RECIPS gives 0
+                // for +-inf and +-inf for +-0.  A product keeps the sign
+                // of a zero, and an ALU NaN is all ones.  So, without a
+                // branch:
+                //
                 // - when the residual is exactly zero (a zero dividend, or
                 //   an exact quotient) it is multiplied by q0 instead of y,
                 //   which makes the correction a zero of the quotient's sign;
                 // - when the quotient comes out a NaN it is replaced by
                 //   2 * a * y0: x / inf is 0, x / 0 inf, inf / x inf, 0 / 0,
-                //   inf / inf and a NaN operand NaN, and where q0 overflowed
-                //   the product does too, the seed being 8-bit accurate
-                //   (Programming Reference, RECIPS), so the quotient is inf.
-                //
-                // The extra work sits in the slots where each step waits
-                // for the one before; on the board it costs seven cycles
-                // over the plain sequence, in as many registers.  Normal
-                // operands give the same bits as before.
+                //   inf / inf and a NaN operand NaN.
                 let s_a = s(0);
                 let s_b = s(1);
                 let s_two = s(2);
                 let s_y = s(3);
                 let s_t = s(4);
                 let s_q = s(5);
+                let s_d = s(6);
                 let op = |cond: u8, compute: ComputeOp| MachInstr {
                     instr: Instruction::Compute { cond, compute },
                     reloc: None,
@@ -1859,10 +1859,14 @@ pub fn select_with_name(
                     reloc: None,
                 };
                 let t = target::COND_TRUE;
-                let fmul = |cond: u8, rn: u32, rx: u32, ry: u32| op(cond, ComputeOp::Mul(MulOp::FMul { rn, rx, ry }));
+                let fmul = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Mul(MulOp::FMul { rn, rx, ry }));
                 let fsub = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Falu(FaluOp::Sub { rn, rx, ry }));
                 let fadd = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Falu(FaluOp::Add { rn, rx, ry }));
-                let recips = |cond: u8, rn: u32, rx: u32| op(cond, ComputeOp::Falu(FaluOp::Recips { rn, rx }));
+                let recips = |rn: u32, rx: u32| op(t, ComputeOp::Falu(FaluOp::Recips { rn, rx }));
+                let logb = |rn: u32, rx: u32| op(t, ComputeOp::Falu(FaluOp::Logb { rn, rx }));
+                let scalb = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Falu(FaluOp::Scalb { rn, rx, ry }));
+                let neg = |rn: u32, rx: u32| op(t, ComputeOp::Alu(AluOp::Neg { rn, rx }));
+                let sub = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Alu(AluOp::Sub { rn, rx, ry }));
                 let pass_if = |cond: u8, rn: u32, rx: u32| op(cond, ComputeOp::Alu(AluOp::Pass { rn, rx }));
                 if *lhs as u32 != s_a {
                     instrs.push(MachInstr::compute_pass(s_a, *lhs as u32));
@@ -1870,33 +1874,36 @@ pub fn select_with_name(
                 if *rhs as u32 != s_b {
                     instrs.push(MachInstr::compute_pass(s_b, *rhs as u32));
                 }
-                // Six registers, as the plain sequence took: the constant
-                // register holds 1/4 and then 2.0, and the divisor's turns
-                // into the NaN replacement once its last product is formed.
+                // The divisor's register turns into the NaN replacement
+                // once its last product is formed.
                 instrs.extend([
-                    imm(s_two, 0x3E80_0000), // 0.25
-                    recips(t, s_y, s_b),
-                    fmul(target::COND_EQ, s_b, s_b, s_two),
-                    fmul(target::COND_EQ, s_a, s_a, s_two),
-                    recips(target::COND_EQ, s_y, s_b),
+                    logb(s_d, s_a),
+                    logb(s_y, s_b),
+                    neg(s_t, s_d),
+                    scalb(s_a, s_a, s_t),
+                    neg(s_t, s_y),
+                    scalb(s_b, s_b, s_t),
+                    sub(s_d, s_d, s_y),
                     imm(s_two, 0x4000_0000),
-                    fmul(t, s_t, s_b, s_y),
+                    recips(s_y, s_b),
+                    fmul(s_t, s_b, s_y),
                     fsub(s_t, s_two, s_t),
-                    fmul(t, s_y, s_y, s_t),
-                    fmul(t, s_t, s_b, s_y),
+                    fmul(s_y, s_y, s_t),
+                    fmul(s_t, s_b, s_y),
                     fsub(s_t, s_two, s_t),
-                    fmul(t, s_y, s_y, s_t),
-                    fmul(t, s_q, s_a, s_y),
-                    fmul(t, s_t, s_b, s_q),
-                    recips(t, s_b, s_b),
+                    fmul(s_y, s_y, s_t),
+                    fmul(s_q, s_a, s_y),
+                    fmul(s_t, s_b, s_q),
+                    recips(s_b, s_b),
                     fsub(s_t, s_a, s_t),
                     pass_if(target::COND_EQ, s_y, s_q),
-                    fmul(t, s_b, s_a, s_b),
-                    fmul(t, s_t, s_t, s_y),
+                    fmul(s_b, s_a, s_b),
+                    fmul(s_t, s_t, s_y),
                     fadd(s_b, s_b, s_b),
                     fadd(s_q, s_q, s_t),
                     op(t, ComputeOp::Falu(FaluOp::Comp { rx: s_q, ry: s_q })),
                     pass_if(target::COND_NE, s_q, s_b),
+                    scalb(s_q, s_q, s_d),
                 ]);
                 if *dst as u32 != s_q {
                     instrs.push(MachInstr::compute_pass(*dst as u32, s_q));

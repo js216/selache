@@ -76,7 +76,8 @@ Example workflow:
 - 6.3.1.3: conversion to a narrower signed type wraps modulo `2^N`
 - 6.5: bitwise operators act on two's complement bits; `>>` keeps sign
 - 5.2.4.2.2: `+`, `-`, `*` round to nearest
-- 5.2.4.2.2: `/` is mostly within an ulp; its worst case is unknown
+- 5.2.4.2.2: `/` is within an ulp in every TestFloat f32_div vector; a
+  quotient just under FLT_MIN can round up to it
 - 5.2.4.2.2: subnormal operands and results are zero
 - 6.3.1.4, 6.3.1.5, 6.4.4.2: to nearest, ties to even
 - 6.5: no contraction
@@ -111,8 +112,7 @@ Example workflow:
 - Some syntax rule and constraint violations, extensions included, get no
   diagnostic (5.1.1.3), e.g. a static function never defined but named in
   the size of a variable-length array type under `sizeof` (6.9p3)
-- Float `/` is not correctly rounded, nor IEEE for an overflow, a zero or
-  huge divisor, inf or NaN
+- Float `/` is not correctly rounded
 - 100000 case labels take selcc about 3 minutes to compile
 - selsim's cycle count can be a few percent off the board's
 - libsel's host test build does not compile

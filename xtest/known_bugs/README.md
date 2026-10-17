@@ -215,33 +215,21 @@ removal; the host tests have not run since.
 
 ## selcc: float division rounding (LLVM compiler-rt divsf3)
 
-llvm/cctest_llvm_bi_divsf3.c checks quotients bit for bit; two ordinary
-ones are an ulp low: 0x3f7ffffa / 0x3f7ffff9 gives 0x3f800000 for
-0x3f800001, and 0x3f7ffffc / 0x3f7ffff9 0x3f800001 for 0x3f800002.  The
-FDiv expansion is not correctly rounded; the specials below are the same
-code.
+llvm/cctest_llvm_bi_divsf3.c checks quotients bit for bit; five ordinary
+ones are an ulp low, among them 0x3f7ffffa / 0x3f7ffff9, 0x3f800000 for
+0x3f800001, and 0x3f800000 / 0x3f7fffff, 0x3f800000 for 0x3f800001.  The
+FDiv expansion is faithful, not correctly rounded.
 
-## selcc: float division specials (Berkeley TestFloat f32_div)
+## selcc: float division at FLT_MIN (Berkeley TestFloat f32_div)
 
 testfloat/cctest_tf_f32_div_1 to _8 (testfloat_import.py) take a finite
 non-zero quotient within an ulp of IEEE 754's, as README.md promises, and
-want everything else exact.  On the board and in selsim alike (the same
-answer in every part since RECIPS is modelled from the part's table) about
-6000 of the 46464 vectors fail, in selsim:
-
-- 1902 overflow: a quotient past FLT_MAX is a NaN (0xFFFFFFFF), not an
-  infinity: 4bffffff/80800017 gives ffffffff, IEEE ff800000
-- 1829 a zero (or subnormal, a zero to the part) divisor gives a NaN, not
-  an infinity of the right sign: df7effff/00000000 gives ffffffff
-- 1277 a divisor of 2^126 or more: its RECIPS seed is below the smallest
-  normal and flushes, so the quotient is 0: deffff80/fe804020 gives 0,
-  IEEE 1fff7f80
-- 669 an infinite or NaN operand: x/inf is a NaN, not a zero
-- 331 a zero quotient has the wrong sign: 807c1fff/2c4716ea gives +0
-- 30 others, among them a quotient twice IEEE's (00800000/bf04fb30 gives
-  81766927, IEEE 80f66928), two ulps off (81001400/be080007 gives
-  0271168c, IEEE 0271168a) and FLT_MAX/7.5 an infinity of the wrong sign
-  (7f7fffff/40effffd gives ff800000, IEEE 7e08888a)
-
-All are the inline FDiv expansion (isel.rs) and __lib_fdiv, which the IEEE
-division work in hand is changing; not reworked here.
+want everything else exact.  Since the iteration runs on operands scaled
+into [1, 2) (LOGB, SCALB), 8 of the 46464 vectors fail, all one way: a
+quotient IEEE 754 rounds to the largest subnormal, which the part flushes
+to zero, comes out FLT_MIN (00800000 for 00000000).  The scaled quotient
+is rounded to 24 bits, and the final SCALB rounds it again onto the
+subnormal grid: a quotient that rounded up to 1 - 2^-24 is a tie there
+and goes to FLT_MIN.  One rounding needs the residual of the final
+quotient, which single precision without a fused multiply-add cannot
+give exactly.
