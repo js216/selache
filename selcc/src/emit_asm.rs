@@ -112,6 +112,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             declared_functions: &unit.declared_functions,
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
+            prototyped: &unit.prototyped,
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
@@ -124,6 +125,54 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             // still broken (C99 5.1.1.3).
             if msg.contains("undeclared") || msg.contains("implicit declaration of function") || msg.contains("(C99 6.") {
                 return Err(Error::Compile { msg: format!("{}: {msg}", func.name) });
+            }
+        }
+    }
+    // A file-scope object's initializer meets the constraints of an
+    // assignment to it (C99 6.7.8p11): checked as a local's would be.
+    for (i, g) in unit.globals.iter().enumerate() {
+        let Some(init) = &g.init else { continue };
+        if matches!(init, Expr::InitList(_) | Expr::StringLit(_) | Expr::WideStringLit(_)) {
+            continue;
+        }
+        let in_scope: HashMap<String, crate::types::Type> = global_types
+            .iter()
+            .filter(|(n, _)| first_decl.get(n.as_str()).is_none_or(|&k| k <= i))
+            .map(|(n, t)| (n.clone(), t.clone()))
+            .collect();
+        let known: HashSet<String> = unit
+            .functions
+            .iter()
+            .filter(|f| f.globals_before <= i)
+            .map(|f| f.name.clone())
+            .chain(unit.globals[..i].iter().filter(|g| g.is_extern).map(|g| g.name.clone()))
+            .collect();
+        let probe = crate::ast::Function {
+            name: g.name.clone(),
+            return_type: crate::types::Type::Void,
+            params: Vec::new(),
+            param_vla_dims: Vec::new(),
+            is_variadic: false,
+            body: vec![crate::ast::Stmt::VarDecl { name: "\u{1}init".to_string(), ty: g.ty.clone(), init: Some(init.clone()), is_static: false, vla_dim: None }],
+            is_static: true,
+            is_noinline: false,
+            globals_before: i,
+            block_externs: Vec::new(),
+            restrict_params: Vec::new(),
+            seq: 0,
+        };
+        let lower_unit = lower::LowerUnitCtx {
+            known_functions: &known,
+            declared_functions: &unit.declared_functions,
+            function_return_types: &function_return_types,
+            function_param_types: &function_param_types,
+            prototyped: &unit.prototyped,
+            struct_packs: &unit.struct_packs,
+            asm_specs: &unit.asm_specs,
+        };
+        if let Err(Error::Compile { msg }) = lower::lower_function_with_known(&probe, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
+            if msg.contains("(C99 6.5.16.1") {
+                return Err(Error::Compile { msg: format!("{}: {msg}", g.name) });
             }
         }
     }
@@ -295,6 +344,7 @@ pub fn emit_module_sections(
         declared_functions: &unit.declared_functions,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
+        prototyped: &unit.prototyped,
         struct_packs: &unit.struct_packs,
         asm_specs: &unit.asm_specs,
     };

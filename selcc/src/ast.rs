@@ -237,6 +237,8 @@ pub struct Function {
     pub block_externs: Vec<String>,
     /// Its parameters declared `restrict` pointers (C99 6.7.3.1).
     pub restrict_params: Vec<String>,
+    /// Its external declaration's place among the unit's.
+    pub seq: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -300,6 +302,11 @@ pub struct TranslationUnit {
     /// the integer 3, and `extern void g(long long); g(3);` passed one
     /// word where the callee reads two.
     pub declared_param_types: std::collections::HashMap<String, Vec<Type>>,
+    /// The functions with a prototype that has parameters, each with the
+    /// `Function::seq` from which on it is in scope: there a call passes
+    /// each argument as if assigned to its parameter (C99 6.5.2.2p2).  A
+    /// K&R definition gives none.
+    pub prototyped: std::collections::HashMap<String, usize>,
     /// Every `asm` statement in the unit, indexed by its call's name.
     pub asm_specs: Vec<AsmSpec>,
 }

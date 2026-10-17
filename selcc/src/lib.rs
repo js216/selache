@@ -23911,6 +23911,46 @@ mod tests {
     }
 
     #[test]
+    fn pointers_of_incompatible_types_are_refused() {
+        let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        for (src, why) in [
+            ("unsigned u; int *pa; int t(void) { return &u == pa; }", "6.5.9p2"),
+            ("int ***a; int * volatile **b; int t(void) { return a != b; }", "6.5.9p2"),
+            ("int *a; long *b; int t(void) { return a < b; }", "6.5.8p2"),
+            ("int *a; unsigned *b; int t(void) { return a - b; }", "6.5.6p3"),
+            ("int *a; long *b; void *t(int f) { return f ? a : b; }", "6.5.15p3"),
+            ("const char *t(int f) { return f ? \"\" : 1; }", "6.5.15p3"),
+            ("struct A; struct B; void f(struct A *); void g(struct B *b) { f(b); }", "6.5.16.1p1"),
+            ("int func(int); void recv(int (*)(double)); void g(void) { recv(func); }", "6.5.16.1p1"),
+            ("struct T { int a; } t; void x(unsigned char *); void g(void) { x(t); }", "6.5.16.1p1"),
+            ("void (*fp)(int, int); void g(void) { fp(1); }", "6.5.2.2p2"),
+            ("void (*fp[2])(int, int); void g(void) { fp[1](1); }", "6.5.2.2p2"),
+            ("void f(void); char *c = f;", "6.5.16.1p1"),
+            ("unsigned u; int *p = &u;", "6.5.16.1p1"),
+            ("int x; void (*fp)(void) = (void *)&x;", "6.5.16.1p1"),
+        ] {
+            let msg = format!("{:?}", compile(src));
+            assert!(msg.contains(why), "{src}: {msg}");
+        }
+        for src in [
+            "int x; int *p = &x; void *v = &x; const int *c = &x; int *z = 0; void (*fp)(void) = 0;",
+            "void f(void); void (*fp)(void) = f; void (*fq)(void) = &f; char *t = \"y\"; int a[3]; int *q = a + 1;",
+            "typedef int F(int); int h(int); F *pf = h; int g(void) { return pf(1) + (*pf)(2); }",
+            "int **p; int * volatile *q; int t(void) { return p == q; }",
+            "int *a; const int *b; void *v; int t(void) { return (a == b) + (a == v) + (b <= a) + (a - b) + (a == 0); }",
+            "void *t(int f, int *a, void *b) { return f ? a : b; }",
+            "const char *t(int f) { return f ? \"\" : 0; }",
+            "void b(); void c(int *p) { b(p); } void b(char *q) { (void)q; }",
+            "static void foo(); void bar(void) { foo(1); } static void foo(int x, int y) { (void)x; (void)y; }",
+            "int k(a) int a; { return a; } int g(void) { return k(1); }",
+            "int printf(const char *, ...); int g(void) { return printf(\"%d %s\", 1, \"x\"); }",
+            "void f(const int *); void g(int *p) { f(p); }",
+        ] {
+            assert!(compile(src).is_ok(), "refused: {src}: {:?}", compile(src).err());
+        }
+    }
+
+    #[test]
     fn operand_constraints_are_checked_in_lowering() {
         let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
         for bad in [

@@ -27,6 +27,8 @@ struct ParamList {
     size_exprs: Vec<Expr>,
     /// K&R entry conversions from the promoted argument to the declared type.
     kr_entry: Vec<Stmt>,
+    /// An identifier list, not a prototype.
+    is_kr: bool,
 }
 
 /// Whether the type specifiers of one declaration, in any order, are one
@@ -412,6 +414,11 @@ struct Parser<'a> {
     /// function's parameters and blocks, with their storage: what a
     /// redeclaration is checked against.
     object_types: Vec<std::collections::HashMap<String, (Type, Storage)>>,
+    /// The functions declared with a prototype that has parameters; see
+    /// `TranslationUnit::prototyped`.
+    prototyped: std::collections::HashMap<String, usize>,
+    /// The external declaration being parsed, counted from the unit's start.
+    decl_seq: usize,
     /// The enum tags whose enumerator lists have been read.
     enum_tags: std::collections::HashSet<String>,
     /// What each file-scope ordinary identifier declared so far names.
@@ -535,6 +542,8 @@ impl<'a> Parser<'a> {
             object_types: vec![std::collections::HashMap::new()],
             file_kinds: std::collections::HashMap::new(),
             enum_tags: std::collections::HashSet::new(),
+            prototyped: std::collections::HashMap::new(),
+            decl_seq: 0,
             linked_types: std::collections::HashMap::new(),
             body_scope: 0,
             decl_register: false,
@@ -1601,6 +1610,7 @@ impl<'a> Parser<'a> {
         let mut declared_param_types: std::collections::HashMap<String, Vec<Type>> =
             std::collections::HashMap::new();
         while self.current != Token::Eof {
+            self.decl_seq += 1;
             if let Some(e) = self.unsupported_attr.take() {
                 return Err(e);
             }
@@ -1836,7 +1846,7 @@ impl<'a> Parser<'a> {
                 }
                 let is_inline = self.spec_inline;
                 let stars_before = self.vla_stars;
-                let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry } =
+                let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry, is_kr } =
                     match preparsed.take() {
                         Some(p) => p,
                         None => {
@@ -1869,6 +1879,9 @@ impl<'a> Parser<'a> {
                     // wants.
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
+                    if !types.is_empty() {
+                        self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
+                    }
                     declared_param_types.insert(name.clone(), types);
                     self.advance()?;
                     declared_functions.insert(name.clone());
@@ -1891,6 +1904,9 @@ impl<'a> Parser<'a> {
                     }
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
+                    if !is_kr && !types.is_empty() {
+                        self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
+                    }
                     if let Some((kind, n)) = types.iter().find_map(|t| self.incomplete_tag(t)) {
                         return Err(self.err(format!("a parameter of `{name}` has `{kind} {n}`, an incomplete type (C99 6.7.5.3p4)")));
                     }
@@ -1956,6 +1972,7 @@ impl<'a> Parser<'a> {
                         globals_before: globals.len(),
                         block_externs,
                         restrict_params,
+                        seq: self.decl_seq,
                     });
                 }
             } else {
@@ -2123,6 +2140,7 @@ impl<'a> Parser<'a> {
             complex_arg_callees,
             declared_functions,
             declared_param_types,
+            prototyped: std::mem::take(&mut self.prototyped),
             asm_specs: std::mem::take(&mut self.asm_specs),
             aligned: std::mem::take(&mut self.aligned_names),
         })
@@ -2718,7 +2736,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err(format!("parameter `{name}` declared twice (C99 6.7p3)")));
             }
         }
-        Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry })
+        Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry, is_kr })
     }
 
     /// A block-scope function declarator from its `(`: `name` returning
@@ -2733,6 +2751,9 @@ impl<'a> Parser<'a> {
         }
         if pl.params.iter().any(|(_, t)| t.is_complex()) {
             self.pending_block_complex_callees.insert(name.clone());
+        }
+        if !pl.is_kr && !pl.params.is_empty() {
+            self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
         }
         self.pending_block_param_types.insert(name.clone(), pl.params.into_iter().map(|(_, t)| t).collect());
         self.pending_block_functions.insert(name.clone());

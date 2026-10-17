@@ -196,6 +196,11 @@ struct LowerCtx {
     /// loses sign / zero extension. Populated by `emit_module`
     /// alongside `function_return_types`.
     function_param_types: HashMap<String, Vec<Type>>,
+    /// The functions whose prototype gives their parameters, and where;
+    /// see `TranslationUnit::prototyped`.
+    prototyped: HashMap<String, usize>,
+    /// The `Function::seq` of the function lowered.
+    func_seq: usize,
     /// Frame slot (word index) holding the hidden struct-return pointer
     /// that the caller passed in R1 at entry. `Some` exactly when the
     /// current function returns a struct larger than
@@ -335,6 +340,8 @@ impl LowerCtx {
             switch_label_idx: 0,
             function_return_types: HashMap::new(),
             function_param_types: HashMap::new(),
+            prototyped: HashMap::new(),
+            func_seq: 0,
             struct_ret_slot: None,
             va_named_slot_count: None,
             escaped: HashSet::new(),
@@ -1955,6 +1962,7 @@ pub fn lower_function(
         declared_functions: &HashSet::new(),
         function_return_types: &returns,
         function_param_types: &params,
+        prototyped: &HashMap::new(),
         struct_packs: &[],
         asm_specs: &[],
     };
@@ -1980,6 +1988,7 @@ pub struct LowerUnitCtx<'a> {
     pub asm_specs: &'a [crate::ast::AsmSpec],
     pub function_return_types: &'a HashMap<String, Type>,
     pub function_param_types: &'a HashMap<String, Vec<Type>>,
+    pub prototyped: &'a HashMap<String, usize>,
     pub struct_packs: &'a [(String, u8)],
 }
 
@@ -2122,6 +2131,15 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     if int_vs_ptr {
                         return bad("a pointer compared with an integer other than 0 (C99 6.5.9p2)");
                     }
+                    if pointer_operands_mismatch(ctx, lhs, rhs) {
+                        return bad("== or != of pointers to incompatible types (C99 6.5.9p2)");
+                    }
+                }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if pointer_operands_mismatch(ctx, lhs, rhs) => {
+                    return bad("a relation of pointers to incompatible types (C99 6.5.8p2)");
+                }
+                BinaryOp::Sub if pointer_operands_mismatch(ctx, lhs, rhs) => {
+                    return bad("a difference of pointers to incompatible types (C99 6.5.6p3)");
                 }
                 _ => {}
             }
@@ -2139,6 +2157,12 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if tt.is_some() && et.is_some() && is_void(&tt) != is_void(&et) {
                 return bad("?: with one void operand and one not (C99 6.5.15p3)");
             }
+            let pointer_and_integer = |p: &Option<Type>, i: &Option<Type>, ie: &Expr| {
+                is_ptr(p) && i.as_ref().is_some_and(Type::is_integer) && !null_pointer_constant(ie)
+            };
+            if pointer_and_integer(&tt, &et, else_expr) || pointer_and_integer(&et, &tt, then_expr) {
+                return bad("?: of a pointer and an integer other than 0 (C99 6.5.15p3)");
+            }
             if let (Some(Type::Pointer(a)), Some(Type::Pointer(b))) =
                 (operand_type(ctx, then_expr).map(|t| t.unqualified().clone()), operand_type(ctx, else_expr).map(|t| t.unqualified().clone()))
             {
@@ -2152,7 +2176,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         // An object called: a local, or a global that is no function.
         // Without the unit's functions (`lower_function`) a global's entry
         // does not tell an object from a function only declared.
-        Expr::Call { name, .. } => {
+        Expr::Call { name, args } => {
             let unit_known = !ctx.known_functions.is_empty();
             let declared = ctx
                 .local_types
@@ -2166,9 +2190,19 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad(&format!("`{name}` called, which is no function (C99 6.5.2.2p1)"));
                 }
             }
+            let params = match declared.map(|t| resolve_type_chain(t, ctx)) {
+                Some(t) => prototype_params(&t, ctx),
+                None if ctx.prototyped.get(name).is_some_and(|&at| at <= ctx.func_seq) => {
+                    ctx.function_param_types.get(name).cloned()
+                }
+                None => None,
+            };
+            if let Some(params) = params {
+                check_arguments(ctx, name, &params, args)?;
+            }
         }
         // Any other expression called must be a pointer to a function.
-        Expr::CallIndirect { func_expr, .. } => {
+        Expr::CallIndirect { func_expr, args } => {
             fn callable(e: &Expr, ty: &dyn Fn(&Expr) -> Option<Type>, name: &dyn Fn(&Expr) -> bool, ctx: &LowerCtx) -> bool {
                 match e {
                     Expr::Ternary { then_expr, else_expr, .. } => {
@@ -2188,6 +2222,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if !callable(func_expr, &ty, &function_name, ctx) {
                 return bad("a call of what is no function or pointer to one (C99 6.5.2.2p1)");
             }
+            if let Some(params) = operand_type(ctx, func_expr).and_then(|t| prototype_params(&t, ctx)) {
+                check_arguments(ctx, "the callee", &params, args)?;
+            }
         }
         _ => {}
     }
@@ -2197,6 +2234,12 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
 /// The type `value` has as an operand: an array is a pointer to its
 /// element and a function's name a pointer to it (C99 6.3.2.1p3-4).
 fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
+    // `&f` and `*f` are `f` again (C99 6.5.3.2p3-4).
+    if let Expr::AddrOf(inner) | Expr::Deref(inner) = value {
+        if matches!(inner.as_ref(), Expr::Ident(n) if names_function(ctx, n)) {
+            return operand_type(ctx, inner);
+        }
+    }
     // A prototype's entry among `globals` is its return type.  A function
     // known no other way has no type here.
     if let Expr::Ident(n) = value {
@@ -2220,8 +2263,8 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
 }
 
 /// Whether `a` and `b` are compatible (C99 6.2.7), qualifiers included.
-/// `long` is `int` and an enumeration `int` here, as their objects are;
-/// a function type without a parameter list takes any.
+/// An enumeration is `int` here, as its objects are; a function type
+/// without a parameter list takes any.
 fn compatible_types(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
     let (a, b) = (resolve_type_chain(a, ctx), resolve_type_chain(b, ctx));
     if a.is_const() != b.is_const() || a.is_volatile() != b.is_volatile() || a.is_restrict() != b.is_restrict() {
@@ -2229,7 +2272,7 @@ fn compatible_types(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
     }
     fn word(t: &Type) -> &Type {
         match t {
-            Type::Long | Type::Enum { .. } => &Type::Int,
+            Type::Enum { .. } => &Type::Int,
             _ => t,
         }
     }
@@ -2262,10 +2305,22 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     if integer(to_u) && pointer(from_u) {
         return Some("a pointer converted to an integer without a cast (C99 6.5.16.1p1)");
     }
+    let aggregate = |t: &Type| matches!(t, Type::Struct { .. } | Type::Union { .. });
+    if (aggregate(to_u) || aggregate(from_u)) && !compatible_types(ctx, to_u, from_u) {
+        return Some("a structure or union and an incompatible type (C99 6.5.16.1p1)");
+    }
     let (Type::Pointer(a), Type::Pointer(b)) = (to_u, from_u) else {
         return match (to_u, from_u) {
             (Type::FunctionPtr { .. }, Type::FunctionPtr { .. }) if !compatible_types(ctx, to_u, from_u) => {
                 Some("pointers to incompatible types (C99 6.5.16.1p1)")
+            }
+            // A function typedef is a `FunctionPtr` too, so `F *p` may be
+            // the pointer to a function that `from` is.
+            (Type::FunctionPtr { .. }, Type::Pointer(p)) if !null_pointer_constant(value) && !function_pointer(ctx, p) => {
+                Some("an object pointer converted to a function pointer (C99 6.5.16.1p1)")
+            }
+            (Type::Pointer(p), Type::FunctionPtr { .. }) if !function_pointer(ctx, p) => {
+                Some("a function pointer converted to an object pointer (C99 6.5.16.1p1)")
             }
             _ => None,
         };
@@ -2287,6 +2342,49 @@ fn pointees_mismatch(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
         return false;
     }
     !void(a) && !void(b) && !compatible_types(ctx, a.unqualified(), b.unqualified())
+}
+
+/// Whether `t` is a pointer to a function.
+fn function_pointer(ctx: &LowerCtx, t: &Type) -> bool {
+    matches!(resolve_type_chain(t, ctx).unqualified(), Type::FunctionPtr { .. })
+}
+
+/// The parameter types `t`, a pointer to a function, gives, when its
+/// declaration was a prototype with parameters.
+fn prototype_params(t: &Type, ctx: &LowerCtx) -> Option<Vec<Type>> {
+    match resolve_type_chain(t, ctx).unqualified() {
+        Type::FunctionPtr { params, .. } if !params.is_empty() => Some(params.clone()),
+        Type::Pointer(inner) => match resolve_type_chain(inner, ctx).unqualified() {
+            Type::FunctionPtr { params, .. } if !params.is_empty() => Some(params.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A prototyped call's arguments: at least one per parameter, each as if
+/// assigned to it (C99 6.5.2.2p2).
+fn check_arguments(ctx: &LowerCtx, callee: &str, params: &[Type], args: &[Expr]) -> Result<()> {
+    if args.len() < params.len() {
+        return Err(Error::Compile { msg: format!("too few arguments to {callee} (C99 6.5.2.2p2)") });
+    }
+    for (k, (p, a)) in params.iter().zip(args).enumerate() {
+        if let Some(why) = assignment_violation(ctx, p, a) {
+            return Err(Error::Compile { msg: format!("argument {} of {callee}: {why}", k + 1) });
+        }
+    }
+    Ok(())
+}
+
+/// Whether `lhs` and `rhs` are both pointers, to incompatible types
+/// whatever their qualifiers, neither of them void.
+fn pointer_operands_mismatch(ctx: &LowerCtx, lhs: &Expr, rhs: &Expr) -> bool {
+    let bare = |t: &Type| resolve_type_chain(t, ctx).unqualified().clone();
+    match (operand_type(ctx, lhs).map(|t| bare(&t)), operand_type(ctx, rhs).map(|t| bare(&t))) {
+        (Some(Type::Pointer(a)), Some(Type::Pointer(b))) => pointees_mismatch(ctx, &bare(&a), &bare(&b)),
+        (Some(a @ Type::FunctionPtr { .. }), Some(b @ Type::FunctionPtr { .. })) => !compatible_types(ctx, &a, &b),
+        _ => false,
+    }
 }
 
 /// An integer constant expression 0, or one cast to `void *` (C99 6.3.2.3p3).
@@ -2364,6 +2462,8 @@ pub fn lower_function_with_known(
     ctx.asm_specs = unit.asm_specs.to_vec();
     ctx.function_return_types = unit.function_return_types.clone();
     ctx.function_param_types = unit.function_param_types.clone();
+    ctx.prototyped = unit.prototyped.clone();
+    ctx.func_seq = func.seq;
     for (name, val) in enum_constants {
         ctx.enum_constants.insert(name.clone(), *val);
     }
@@ -16712,6 +16812,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -18457,6 +18558,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -19045,6 +19147,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -19599,6 +19702,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -19737,6 +19841,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -19855,6 +19960,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20429,6 +20535,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20475,6 +20582,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20535,6 +20643,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20591,6 +20700,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20658,6 +20768,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20707,6 +20818,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20740,6 +20852,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20777,6 +20890,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
         };
@@ -20820,6 +20934,7 @@ mod tests {
             declared_functions: &HashSet::new(),
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
@@ -21061,6 +21176,7 @@ mod tests {
             declared_functions: &unit.declared_functions,
             function_return_types: &returns,
             function_param_types: &params,
+            prototyped: &HashMap::new(),
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
         };
