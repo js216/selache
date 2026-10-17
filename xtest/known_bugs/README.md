@@ -227,20 +227,6 @@ and writing such a field work; a brace initializer naming it is refused
 ("bitfield initializer for field d crosses a 32-bit storage word: not
 yet implemented").
 
-## selcc: source bytes outside ASCII
-
-The preprocessor walks its text a byte at a time and copies each byte on as
-`bytes[i] as char` (about 40 places in preproc.rs).  A byte of 0x80 or
-more becomes the Latin-1 character of that value, which the next stage
-sees as two UTF-8 bytes, so every pass doubles it: `"\xc3\xa9"` written in
-a string literal (an `e` with acute accent) compiles to a 29-byte array,
-`sizeof` gives 30, gcc gives 3.  `-E` output shows the same.  Separately,
-main.rs reads a source with `read_to_string` and an include with
-`from_utf8_lossy`, so a file that is not UTF-8 is refused (`stream did not
-contain valid UTF-8`) or has its bytes replaced; gcc.c-torture/execute
-20000227-1 holds a raw 0xff in a literal.  C source is bytes: the fix is a
-preprocessor that carries bytes, not `str`, from the file to the lexer.
-
 ## libsel: the host test build does not compile
 
 `make -C libsel test` builds libsel with the host compiler and

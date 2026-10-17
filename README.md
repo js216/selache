@@ -115,7 +115,6 @@ Example workflow:
   huge divisor, inf or NaN
 - `L'ab'`, a wide character constant of two characters, is refused
 - `powf` of an integer power can be an ulp off
-- Source bytes above 0x7F in a string literal are doubled
 - `aligned` on a local or a struct member is not applied
 - An initializer of a bit-field `#pragma pack` lays across a word is refused
 - 100000 case labels take selcc about 50 minutes to compile
