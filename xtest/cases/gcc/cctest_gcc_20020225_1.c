@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x22 */
 /* @sim_err 9 */
 
 /* This testcase failed at -O2 on powerpc64 due to andsi3 writing

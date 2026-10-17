@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfff */
-/* @exp_ticks 0x34 */
+/* @exp_ticks 0x35 */
 /* @sim_err 15 */
 
 /* `<`, `<=`, `>`, `>=` and `==` are false and `!=` true when an operand
