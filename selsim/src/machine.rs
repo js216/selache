@@ -1575,11 +1575,14 @@ impl<'p> Machine<'p> {
                     self.astat.as_ = x.is_sign_negative();
                 }
             }
+            // Rounded as the mode says, which only a result below FLT_MIN
+            // feels: (2 - 2^-23) * 2^-127 is FLT_MIN under RND32
+            // (cctest_scalb_logb_edges).
             Scalb { rn, rx, ry } => {
                 let x = fx(self, rx);
                 let k = self.rf(ry) as i32;
                 let ai = nan(self, rx);
-                self.set_float(rn, x * 2f64.powi(k.clamp(-400, 400)), ai, 31);
+                self.set_float(rn, x * 2f64.powi(k.clamp(-400, 400)), ai, nb);
             }
             Mant { rn, rx } => {
                 let r = self.r40(rx);
@@ -1599,7 +1602,14 @@ impl<'p> Machine<'p> {
                 let r = self.r40(rx);
                 let exp = ((r >> 31) & 0xFF) as i32;
                 if exp == 0 || exp == 0xFF {
-                    let inf = if exp == 0 { 0xFF80_0000u32 } else { 0x7F80_0000 };
+                    // A NaN's is all ones (board, cctest_scalb_logb_edges).
+                    let inf = if exp == 0 {
+                        0xFF80_0000u32
+                    } else if fp::is_nan(r) {
+                        0xFFFF_FFFF
+                    } else {
+                        0x7F80_0000
+                    };
                     self.set_rf(rn, inf);
                     self.astat.av = true;
                     self.astat.af = true;
