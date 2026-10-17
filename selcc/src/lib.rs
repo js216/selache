@@ -23902,6 +23902,9 @@ mod tests {
         for bad in [
             "struct S { int f : 3; }; int f(void) { struct S s; s.f = 1; return sizeof s.f; }",
             "int f(void) { int x = 1; return x(); }",
+            "int bob; int f(void) { return bob(5); }",
+            "void f(double a, double b) { (a / b)(); }",
+            "void f(char **p, char **q) { (p - q)(); }",
             "int f(float g) { return ~g; }",
             "float f(float g) { return g % 2; }",
             "int *f(int *p) { return -p; }",
@@ -23954,6 +23957,8 @@ mod tests {
             "void f(int *restrict p) { int *q = p; int *restrict r = q; (void)r; }",
             "void *malloc(unsigned); struct b { int x; }; int f(void) { struct b *b = malloc(sizeof *b + sizeof(b)); return b != 0; }",
             "static unsigned sw(const unsigned v) { return (v >> 8) | (v << 8); } unsigned f(int c, unsigned w) { return c ? sw(w + 1) : w; }",
+            "void f1(void); void g1(void); void h(int c) { (c ? f1 : g1)(); }",
+            "int k(int); int (*pk)(int) = k; int (**ppk)(int) = &pk; int h(void) { return (*ppk)(1) + (**ppk)(2) + (*k)(3); }",
         ] {
             assert!(compile(good).is_ok(), "refused: {good}: {:?}", compile(good).err());
         }

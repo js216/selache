@@ -2163,16 +2163,44 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 }
             }
         }
-        // A local object called (a global's entry does not tell an object
-        // from a function only declared).
+        // An object called: a local, or a global that is no function.
+        // Without the unit's functions (`lower_function`) a global's entry
+        // does not tell an object from a function only declared.
         Expr::Call { name, .. } => {
-            if let Some(t) = ctx.local_types.get(name) {
+            let unit_known = !ctx.known_functions.is_empty();
+            let declared = ctx
+                .local_types
+                .get(name)
+                .or_else(|| ctx.globals.get(name).filter(|_| unit_known && !is_function(name)));
+            if let Some(t) = declared {
                 let t = resolve_type(t, ctx);
                 let callable = matches!(t.unqualified(), Type::FunctionPtr { .. })
                     || matches!(t.unqualified(), Type::Pointer(inner) if matches!(resolve_type(inner, ctx).unqualified(), Type::FunctionPtr { .. }));
                 if !callable && !is_function(name) {
                     return bad(&format!("`{name}` called, which is no function (C99 6.5.2.2p1)"));
                 }
+            }
+        }
+        // Any other expression called must be a pointer to a function.
+        Expr::CallIndirect { func_expr, .. } => {
+            fn callable(e: &Expr, ty: &dyn Fn(&Expr) -> Option<Type>, name: &dyn Fn(&Expr) -> bool, ctx: &LowerCtx) -> bool {
+                match e {
+                    Expr::Ternary { then_expr, else_expr, .. } => {
+                        callable(then_expr, ty, name, ctx) && callable(else_expr, ty, name, ctx)
+                    }
+                    Expr::Comma(_, rhs) => callable(rhs, ty, name, ctx),
+                    _ if name(e) => true,
+                    _ => match ty(e) {
+                        Some(t) => {
+                            matches!(t.unqualified(), Type::FunctionPtr { .. })
+                                || matches!(t.unqualified(), Type::Pointer(inner) if matches!(resolve_type(inner, ctx).unqualified(), Type::FunctionPtr { .. }))
+                        }
+                        None => !matches!(e, Expr::Deref(inner) if !callable(inner, ty, name, ctx)),
+                    },
+                }
+            }
+            if !callable(func_expr, &ty, &function_name, ctx) {
+                return bad("a call of what is no function or pointer to one (C99 6.5.2.2p1)");
             }
         }
         _ => {}
