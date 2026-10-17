@@ -133,7 +133,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
     // assignment to it (C99 6.7.8p11): checked as a local's would be.
     for (i, g) in unit.globals.iter().enumerate() {
         let Some(init) = &g.init else { continue };
-        if matches!(init, Expr::InitList(_) | Expr::StringLit(_) | Expr::WideStringLit(_)) {
+        if matches!(init, Expr::StringLit(_) | Expr::WideStringLit(_)) {
             continue;
         }
         let in_scope: HashMap<String, crate::types::Type> = global_types
@@ -154,7 +154,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             params: Vec::new(),
             param_vla_dims: Vec::new(),
             is_variadic: false,
-            body: vec![crate::ast::Stmt::VarDecl { name: "\u{1}init".to_string(), ty: g.ty.clone(), init: Some(init.clone()), is_static: false, vla_dim: None }],
+            body: vec![crate::ast::Stmt::VarDecl { name: "\u{1}init".to_string(), ty: g.ty.clone(), init: Some(init.clone()), is_static: true, vla_dim: None }],
             is_static: true,
             is_noinline: false,
             globals_before: i,

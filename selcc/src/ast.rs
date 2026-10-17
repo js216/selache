@@ -109,6 +109,24 @@ pub enum Expr {
     },
 }
 
+/// The elements an initializer list gives an array of unknown size, each
+/// item one element: the highest position filled, a designator moving the
+/// cursor to the index `index` makes of it (C99 6.7.8p17, p22).
+pub fn init_list_len(items: &[Expr], index: impl Fn(&Expr) -> Option<i64>) -> usize {
+    let mut at: i64 = 0;
+    let mut len: i64 = 0;
+    for item in items {
+        if let Expr::ArrayDesignator { index: i, .. } = item {
+            if let Some(k) = index(i) {
+                at = k;
+            }
+        }
+        len = len.max(at + 1);
+        at += 1;
+    }
+    usize::try_from(len).unwrap_or(0)
+}
+
 /// The run-time dimensions of a variable-length array.
 ///
 /// `total` is their product -- the element count the stack allocation

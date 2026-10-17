@@ -109,8 +109,8 @@ Example workflow:
 ### Known bugs
 
 - Some syntax rule and constraint violations, extensions included, get no
-  diagnostic (5.1.1.3), e.g. a pointer of another type in an initializer
-  list (6.7.8p11)
+  diagnostic (5.1.1.3), e.g. a static function never defined but named in
+  the size of a variable-length array type under `sizeof` (6.9p3)
 - Float `/` is not correctly rounded, nor IEEE for an overflow, a zero or
   huge divisor, inf or NaN
 - `L'ab'`, a wide character constant of two characters, is refused

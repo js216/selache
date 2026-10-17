@@ -120,6 +120,8 @@ enum Storage {
     Extern,
 }
 
+const VARIABLE_COMPOUND_LITERAL: &str = "a compound literal of variable-length array type (C99 6.5.2.5p1)";
+
 /// What a file-scope ordinary identifier names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OrdinaryKind {
@@ -478,6 +480,8 @@ struct Parser<'a> {
     pending_block_functions: std::collections::HashSet<String>,
     /// Current function name for __func__ (C99 6.4.2.2).
     current_function: String,
+    /// The body being parsed reads `__func__`.
+    func_name_used: bool,
     /// The `asm` statements parsed so far; see `ast::ASM_CALL_PREFIX`.
     asm_specs: Vec<crate::ast::AsmSpec>,
     known_struct_defs: std::collections::HashMap<String, Vec<(String, Type)>>,
@@ -563,6 +567,7 @@ impl<'a> Parser<'a> {
             pending_block_complex_callees: std::collections::HashSet::new(),
             pending_block_functions: std::collections::HashSet::new(),
             current_function: String::new(),
+            func_name_used: false,
             asm_specs: Vec::new(),
             known_struct_defs: std::collections::HashMap::new(),
             known_struct_packs: std::collections::HashMap::new(),
@@ -714,8 +719,8 @@ impl<'a> Parser<'a> {
         let ty = self.parse_specifier_type(storage);
         let restrict = std::mem::replace(&mut self.spec_restrict, outer);
         let ty = ty?;
-        if restrict && !matches!(self.resolve_typedefs(&ty).unqualified(), Type::Pointer(_) | Type::FunctionPtr { .. }) {
-            return Err(self.err("restrict on a type that is no pointer (C99 6.7.3p2)".to_string()));
+        if restrict && !matches!(self.resolve_typedefs(&ty).unqualified(), Type::Pointer(_)) {
+            return Err(self.err("restrict on a type that is no pointer to an object (C99 6.7.3p2)".to_string()));
         }
         Ok(ty)
     }
@@ -837,6 +842,10 @@ impl<'a> Parser<'a> {
                 }
                 Token::Volatile => {
                     has_volatile = true;
+                    self.advance()?;
+                }
+                Token::Ident(n) if n == "restrict" => {
+                    self.spec_restrict = true;
                     self.advance()?;
                 }
                 // A storage class among the specifiers: `unsigned typedef
@@ -986,6 +995,17 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.err(format!("expected type, got {:?}", self.current))),
         };
+        // Qualifiers after the specifiers qualify the same type (C99
+        // 6.7p2): `T const t` with T a typedef name is const.
+        loop {
+            match &self.current {
+                Token::Const => has_const = true,
+                Token::Volatile => has_volatile = true,
+                Token::Ident(n) if n == "restrict" => self.spec_restrict = true,
+                _ => break,
+            }
+            self.advance()?;
+        }
         let mut ty = base;
         if has_volatile {
             ty = Type::Volatile(Box::new(ty));
@@ -1050,6 +1070,9 @@ impl<'a> Parser<'a> {
     /// killer took along with whatever shared the machine.
     fn check_designator_index(&self, index: &Expr) -> Result<(), Error> {
         const MAX_ELEMS: i64 = 1 << 24;
+        if self.of_no_integer_type(index) {
+            return Err(self.err("an array designator of no integer type (C99 6.7.8p6)".to_string()));
+        }
 
         // An index that does not fold here is not thereby valid; it is only
         // not yet known.  The later stages evaluate it with the full type
@@ -1247,7 +1270,6 @@ impl<'a> Parser<'a> {
             // The conversion the generated code makes: to a narrower or
             // signed type the value wraps, so (int)0x80000000U is negative.
             Expr::Cast(ty, inner) => {
-                let (v, _) = self.const_eval_typed(inner)?;
                 let mut ty = ty.unqualified();
                 while let Type::Typedef(name) = ty {
                     match self.typedef_types.get(name) {
@@ -1255,6 +1277,16 @@ impl<'a> Parser<'a> {
                         None => break,
                     }
                 }
+                // Only a cast to an integer type keeps an integer constant
+                // expression, and a floating constant may be the operand
+                // of one (C99 6.6p6).
+                if !ty.is_integer() {
+                    return None;
+                }
+                let v = match inner.as_ref() {
+                    Expr::FloatLit(f) | Expr::DoubleLit(f) if f.is_finite() && f.abs() < 9.2e18 => f.trunc() as i64,
+                    _ => self.const_eval_typed(inner)?.0,
+                };
                 Some((crate::eval_integer_cast(ty, v), ConstTy::of(ty)))
             }
             Expr::Sizeof(arg) => match arg.as_ref() {
@@ -1269,6 +1301,104 @@ impl<'a> Parser<'a> {
                 SizeofArg::Expr(_) => None,
             },
             _ => try_const_eval(expr).map(|v| (v, CONST_INT)),
+        }
+    }
+
+    /// An array of `elem`s of unknown size, sized by the initializer list
+    /// `items`.  Where an item may fill only part of an element, the
+    /// grouping is brace elision's, done once the unit is parsed
+    /// (`normalize_elided_initializers`), which then sizes it.
+    fn sized_by_list(&self, elem: &Type, items: &[Expr]) -> Type {
+        let ty = |n| Type::Array(Box::new(elem.clone()), n);
+        let aggregate = matches!(self.resolve_typedefs(elem).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..));
+        let whole = |e: &Expr| matches!(e, Expr::InitList(_) | Expr::ArrayDesignator { .. } | Expr::StringLit(_) | Expr::WideStringLit(_));
+        if !aggregate || items.iter().all(whole) {
+            return ty(Some(crate::ast::init_list_len(items, |e| self.try_const_eval_with_enums(e))));
+        }
+        // Constants alone fill the elements leaf by leaf (C99 6.7.8p20).
+        let constant = |e: &Expr| self.try_const_eval_with_enums(e).is_some() || matches!(e, Expr::FloatLit(_) | Expr::DoubleLit(_));
+        match self.scalar_leaves(elem) {
+            Some(leaves) if leaves > 0 && items.iter().all(constant) => ty(Some(items.len().div_ceil(leaves))),
+            _ => ty(None),
+        }
+    }
+
+    /// How many scalars initialize an object of type `ty` with every
+    /// inner brace elided, or `None` where that is not known here.
+    fn scalar_leaves(&self, ty: &Type) -> Option<usize> {
+        match self.resolve_typedefs(ty).unqualified() {
+            Type::Array(elem, Some(n)) => Some(n * self.scalar_leaves(elem)?),
+            Type::Array(_, None) => None,
+            Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
+                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n))?.clone() } else { fields.clone() };
+                let union = matches!(self.resolve_typedefs(ty).unqualified(), Type::Union { .. });
+                // An unnamed bit-field is no member to initialize.
+                let named: Vec<&(String, Type)> = fields.iter().filter(|(n, t)| !(n.is_empty() && matches!(t, Type::Bitfield(..)))).collect();
+                if union {
+                    return named.first().map_or(Some(0), |(_, t)| self.scalar_leaves(t));
+                }
+                named.iter().map(|(_, t)| self.scalar_leaves(t)).sum()
+            }
+            _ => Some(1),
+        }
+    }
+
+    /// `sizeof` of a block-scope `extern` array of unknown size: no
+    /// composite type completes it where the declaration before it is
+    /// hidden, or where there is none (C99 6.2.7p4).
+    fn check_sizeof_operand(&self, e: &Expr) -> Result<(), Error> {
+        let Expr::Ident(n) = e else { return Ok(()) };
+        let mut scopes = self.object_types.iter().enumerate().rev().filter_map(|(d, s)| s.get(n).map(|e| (d, e)));
+        let Some((d, (ty, Storage::Extern))) = scopes.next() else { return Ok(()) };
+        if d == 0 || !matches!(self.resolve_typedefs(ty).unqualified(), Type::Array(_, None)) {
+            return Ok(());
+        }
+        for (d, (ty, storage)) in scopes {
+            if d > 0 && *storage != Storage::Extern {
+                break;
+            }
+            if matches!(self.resolve_typedefs(ty).unqualified(), Type::Array(_, Some(_))) {
+                return Ok(());
+            }
+        }
+        Err(self.err(format!("sizeof of `{n}`, an array of unknown size here (C99 6.2.7p4, 6.5.3.4p1)")))
+    }
+
+    /// Whether `e` increments, decrements or assigns an object declared
+    /// const.
+    fn modifies_const(&self, e: &Expr) -> bool {
+        let target = match e {
+            Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => Some(t.as_ref()),
+            Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => Some(target.as_ref()),
+            _ => None,
+        };
+        let constant = |t: &Expr| match t {
+            Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n)).is_some_and(|(ty, _)| ty.is_const() || self.resolve_typedefs(ty).is_const()),
+            _ => false,
+        };
+        target.is_some_and(constant) || expr_children(e).into_iter().any(|c| self.modifies_const(c))
+    }
+
+    /// Whether the type of `e` is known here to be no integer type: a
+    /// floating constant, a cast to another type, or an object of one,
+    /// carried through the operators that keep their operands' type.
+    fn of_no_integer_type(&self, e: &Expr) -> bool {
+        use crate::ast::BinaryOp as B;
+        match e {
+            Expr::FloatLit(_) | Expr::DoubleLit(_) | Expr::ImagLit(_) => true,
+            Expr::Cast(t, _) => !self.resolve_typedefs(t).unqualified().is_integer(),
+            Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n)).is_some_and(|(t, _)| {
+                matches!(self.resolve_typedefs(t).unqualified(), Type::Float | Type::Double | Type::Pointer(_) | Type::Array(..))
+            }),
+            Expr::Unary { op: UnaryOp::LogNot, .. } => false,
+            Expr::Unary { operand, .. } => self.of_no_integer_type(operand),
+            Expr::Binary { op, lhs, rhs } => {
+                !matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::LogAnd | B::LogOr)
+                    && (self.of_no_integer_type(lhs) || self.of_no_integer_type(rhs))
+            }
+            Expr::Ternary { then_expr, else_expr, .. } => self.of_no_integer_type(then_expr) || self.of_no_integer_type(else_expr),
+            Expr::Comma(_, rhs) => self.of_no_integer_type(rhs),
+            _ => false,
         }
     }
 
@@ -1487,6 +1617,7 @@ impl<'a> Parser<'a> {
     /// or designators past its end.  Brace elision makes the item count of
     /// an array of aggregates a matter for the lowering.
     fn check_initializer(&self, name: &str, ty: &Type, init: &Expr) -> Result<(), Error> {
+        self.check_designators(ty, init)?;
         let ty = self.resolve_typedefs(ty);
         let char_like = |t: &Type| match self.resolve_typedefs(t) {
             Type::Char => true,
@@ -1554,6 +1685,96 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Each designator in the braced lists of `init` names a member of
+    /// the structure or union, or an element of the array, it is applied
+    /// to (C99 6.7.8p6, p7).  An item whose braces are elided stops the
+    /// walk: which subobject it starts is the emitter's to work out.
+    fn check_designators(&self, ty: &Type, init: &Expr) -> Result<(), Error> {
+        let Expr::InitList(items) = init else {
+            return Ok(());
+        };
+        let ty = self.resolve_typedefs(ty).unqualified().clone();
+        let fields = match &ty {
+            Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => Some(if fields.is_empty() {
+                match name.as_ref().and_then(|n| self.known_struct_defs.get(n)) {
+                    Some(f) => f.clone(),
+                    None => return Ok(()),
+                }
+            } else {
+                fields.clone()
+            }),
+            Type::Array(..) => None,
+            _ => return Ok(()),
+        };
+        let mut at = 0usize;
+        for item in items {
+            // Where the designators lead, and what is put there.
+            let mut target = ty.clone();
+            let mut value = item;
+            let mut first = true;
+            loop {
+                match value {
+                    Expr::DesignatedInit { field, value: v } => {
+                        let members = match self.resolve_typedefs(&target).unqualified() {
+                            Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
+                                if fields.is_empty() {
+                                    name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default()
+                                } else {
+                                    fields.clone()
+                                }
+                            }
+                            _ => return Err(self.err(format!("a member designator `.{field}` for what is no structure or union (C99 6.7.8p7)"))),
+                        };
+                        let Some(k) = members.iter().position(|(n, _)| n == field) else {
+                            return Err(self.err(format!("no member named `{field}` to designate (C99 6.7.8p7)")));
+                        };
+                        if first {
+                            at = k;
+                        }
+                        target = members[k].1.clone();
+                        value = v;
+                    }
+                    Expr::ArrayDesignator { value: v, .. } => {
+                        let Type::Array(elem, _) = self.resolve_typedefs(&target).unqualified().clone() else {
+                            return Err(self.err("an array designator for what is no array (C99 6.7.8p6)".to_string()));
+                        };
+                        target = *elem;
+                        value = v;
+                    }
+                    _ => break,
+                }
+                first = false;
+            }
+            if first {
+                // A positional item: the next member, or an element.
+                target = match &fields {
+                    Some(f) => match f.get(at) {
+                        Some((_, t)) => t.clone(),
+                        None => return Ok(()),
+                    },
+                    None => match &ty {
+                        Type::Array(elem, _) => (**elem).clone(),
+                        _ => return Ok(()),
+                    },
+                };
+            }
+            if matches!(value, Expr::InitList(_)) {
+                self.check_designators(&target, value)?;
+            } else if matches!(self.resolve_typedefs(&target).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..))
+                && !matches!(value, Expr::StringLit(_) | Expr::WideStringLit(_))
+            {
+                return Ok(());
+            }
+            at += 1;
+        }
+        Ok(())
+    }
+
+    /// The type of a function's `__func__`, `const char[]` of its name.
+    fn func_name_type(name: &str) -> Type {
+        Type::Array(Box::new(Type::Const(Box::new(Type::Char))), Some(name.len() + 1))
+    }
+
     /// A member list's names are distinct (C99 6.7p3), and a flexible array
     /// member is a struct's last of more than one named member (C99
     /// 6.7.2.1p2).
@@ -1562,14 +1783,14 @@ impl<'a> Parser<'a> {
             if !name.starts_with("__anon") && fields[..k].iter().any(|(n, _)| n == name) {
                 return Err(self.err(format!("member `{name}` declared twice (C99 6.7p3)")));
             }
-            if matches!(ty, Type::Array(_, None)) {
+            if matches!(self.resolve_typedefs(ty).unqualified(), Type::Array(_, None)) {
                 if !is_struct {
                     return Err(self.err(format!("`{name}`: a union cannot have a flexible array member (C99 6.7.2.1p2)")));
                 }
                 if k + 1 != fields.len() {
                     return Err(self.err(format!("flexible array member `{name}` is not the last (C99 6.7.2.1p2)")));
                 }
-                if !fields[..k].iter().any(|(n, _)| !n.starts_with("__anon")) {
+                if !fields[..k].iter().any(|(n, _)| !n.is_empty() && !n.starts_with("__anon")) {
                     return Err(self.err(format!("flexible array member `{name}` with no other named member (C99 6.7.2.1p2)")));
                 }
             }
@@ -1912,12 +2133,22 @@ impl<'a> Parser<'a> {
                         return Err(self.err(format!("a parameter of `{name}` has `{kind} {n}`, an incomplete type (C99 6.7.5.3p4)")));
                     }
                     self.current_function = name.clone();
+                    self.func_name_used = false;
                     let externs_at = self.pending_block_extern_decls.len();
                     self.object_types.push(params.iter().map(|(n, t)| (n.clone(), (t.clone(), Storage::Auto))).collect());
                     self.body_scope = self.object_types.len();
                     let body = self.parse_block_stmts();
                     self.object_types.pop();
                     let mut body = body?;
+                    if self.func_name_used {
+                        body.insert(0, Stmt::VarDecl {
+                            name: "__func__".to_string(),
+                            ty: Self::func_name_type(&name),
+                            init: Some(Expr::StringLit(name.clone())),
+                            is_static: true,
+                            vla_dim: None,
+                        });
+                    }
                     let mut labels = Vec::new();
                     body_labels(&body, &mut labels);
                     let mut seen = std::collections::HashSet::new();
@@ -2002,9 +2233,7 @@ impl<'a> Parser<'a> {
                     None
                 };
                 let decl_ty = match (&decl_ty, &init) {
-                    (Type::Array(elem, None), Some(Expr::InitList(items))) => {
-                        Type::Array(elem.clone(), Some(items.len()))
-                    }
+                    (Type::Array(elem, None), Some(Expr::InitList(items))) => self.sized_by_list(elem, items),
                     (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
                         Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
                     }
@@ -3047,6 +3276,9 @@ impl<'a> Parser<'a> {
         let extra = stars.len().saturating_sub(1);
         if self.current == Token::LParen {
             // Function pointer: type (*[*...]name[array])(params)
+            if stars.first().is_some_and(|q| q.2) {
+                return Err(self.err("restrict on a pointer to a function (C99 6.7.3p2)".to_string()));
+            }
             let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
             let fnptr_ty = Type::FunctionPtr {
                 return_type: Box::new(base_ty),
@@ -3207,6 +3439,9 @@ impl<'a> Parser<'a> {
                 (None, None)
             } else {
                 let expr = self.parse_assign()?;
+                if self.of_no_integer_type(&expr) {
+                    return Err(self.err("an array size of no integer type (C99 6.7.5.2p1)".to_string()));
+                }
                 match self.try_const_eval_with_enums(&expr) {
                     Some(v) => (Some(self.array_dim_from_const(v)?), None),
                     None => (None, Some(expr)),
@@ -3249,6 +3484,9 @@ impl<'a> Parser<'a> {
         // The qualifiers in the first brackets are the pointer's (C99
         // 6.7.5.3p7).
         let mut quals = (false, false, false);
+        if self.current == Token::LBracket && matches!(self.resolve_typedefs(&base), Type::Void) {
+            return Err(self.err("an array of void (C99 6.7.5.2p1)".to_string()));
+        }
         self.check_element_complete(&base)?;
         while self.current == Token::LBracket {
             self.advance()?;
@@ -3273,6 +3511,14 @@ impl<'a> Parser<'a> {
                 (None, None)
             } else {
                 let expr = self.parse_assign()?;
+                if self.of_no_integer_type(&expr) {
+                    return Err(self.err("an array size of no integer type (C99 6.7.5.2p1)".to_string()));
+                }
+                // A prototype's sizes are never evaluated, so nothing past
+                // the parser sees them.
+                if self.modifies_const(&expr) {
+                    return Err(self.err("an array size that modifies a const object (C99 6.5.2.4p1, 6.5.16p2)".to_string()));
+                }
                 match self.try_const_eval_with_enums(&expr) {
                     Some(v) => (Some(self.array_dim_from_const(v)?), None),
                     None => (None, Some(expr)),
@@ -3381,6 +3627,8 @@ impl<'a> Parser<'a> {
             match e {
                 Expr::Ident(n) => p.storage_of(n).is_some(),
                 Expr::Sizeof(_) => false,
+                // No constant expression holds a comma (C99 6.6p3).
+                Expr::Comma(..) => true,
                 _ => expr_children(e).into_iter().any(|c| reads(p, c)),
             }
         }
@@ -3919,10 +4167,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if init.is_some() && (self.variable_length(vla_dim.as_ref()) || self.names_vla_typedef(&ty)) {
+            return Err(self.err(format!("`{name}`, a variable-length array, initialized (C99 6.7.8p3)")));
+        }
         let (ty, vla_dim) = match (&ty, &init) {
-            (Type::Array(elem, None), Some(Expr::InitList(items))) => {
-                (Type::Array(elem.clone(), Some(items.len())), None)
-            }
+            (Type::Array(elem, None), Some(Expr::InitList(items))) => (self.sized_by_list(elem, items), None),
             // `char s[] = "hello"`: array length = byte length + 1 (NUL).
             (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
                 (Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1)), None)
@@ -4529,9 +4778,17 @@ impl<'a> Parser<'a> {
                 let Token::Ident(name) = self.advance()? else {
                     unreachable!()
                 };
-                // C99 6.4.2.2: __func__ is implicitly declared as a string literal.
-                if name == "__func__" {
-                    return Ok(Expr::StringLit(self.current_function.clone()));
+                // C99 6.4.2.2: each function body declares `static const
+                // char __func__[] = "name";` ahead of the rest.
+                if name == "__func__" && !self.current_function.is_empty() {
+                    if !self.func_name_used {
+                        self.func_name_used = true;
+                        let ty = Self::func_name_type(&self.current_function);
+                        if let Some(scope) = self.object_types.get_mut(self.body_scope) {
+                            scope.insert(name.clone(), (ty, Storage::Static));
+                        }
+                    }
+                    return Ok(Expr::Ident(name));
                 }
                 // <complex.h>'s `_Complex_I`: C99 spells it no other way.
                 if name == "__builtin_complex_i" {
@@ -4617,12 +4874,13 @@ impl<'a> Parser<'a> {
                         self.expect(&Token::RParen)?;
                         // `sizeof (struct s){1, 2}`: a compound literal, whose
                         // initializer completes an array of unknown size.
+                        if self.current == Token::LBrace && (self.variable_length(vla_dim.as_ref()) || self.names_vla_typedef(&ty)) {
+                            return Err(self.err(VARIABLE_COMPOUND_LITERAL.to_string()));
+                        }
                         if self.current == Token::LBrace && vla_dim.is_none() {
                             let init = self.parse_init_list()?;
                             let ty = match (&ty, &init) {
-                                (Type::Array(elem, None), Expr::InitList(items)) => {
-                                    Type::Array(elem.clone(), Some(items.len()))
-                                }
+                                (Type::Array(elem, None), Expr::InitList(items)) => self.sized_by_list(elem, items),
                                 _ => ty,
                             };
                             return Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty))));
@@ -4645,11 +4903,13 @@ impl<'a> Parser<'a> {
                     } else {
                         let expr = self.parse_expr()?;
                         self.expect(&Token::RParen)?;
+                        self.check_sizeof_operand(&expr)?;
                         Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))))
                     }
                 } else {
                     // sizeof without parens: sizeof unary-expression
                     let expr = self.parse_unary()?;
+                    self.check_sizeof_operand(&expr)?;
                     Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))))
                 }
             }
@@ -4669,9 +4929,12 @@ impl<'a> Parser<'a> {
                         ty
                     };
                     // Handle array type in cast/compound literal: (int[3]) or (int[])
-                    let (ty, _) = self.parse_array_dimensions(ty)?;
+                    let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
                     self.expect(&Token::RParen)?;
                     if self.current == Token::LBrace {
+                        if self.variable_length(vla_dim.as_ref()) || self.names_vla_typedef(&ty) {
+                            return Err(self.err(VARIABLE_COMPOUND_LITERAL.to_string()));
+                        }
                         // Compound literal: (type){initializer-list}
                         let init = self.parse_init_list()?;
                         Ok(Expr::Cast(ty, Box::new(init)))
@@ -6526,6 +6789,10 @@ mod tests {
         ] {
             parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         }
+        for src in ["void foo(void[]);", "void foo(void x[2]);"] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("an array of void"), "{src}: {msg}");
+        }
         for src in ["void a(void x);", "void a(int, void);", "typedef void V; void b(V x) {}"] {
             let msg = format!("{:?}", parse(src).unwrap_err());
             assert!(msg.contains("a parameter of type void"), "{src}: {msg}");
@@ -6683,6 +6950,112 @@ mod tests {
         for src in ["enum E { A }; enum E e;", "void f(void) { enum E { A } x; enum E y = A; (void)x; (void)y; }"] {
             parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         }
+    }
+
+    #[test]
+    fn integer_constant_expressions_hold_only_integer_operands() {
+        for (src, why) in [
+            ("struct s { int a : (void *)4; };", "bitfield width"),
+            ("enum e2 { E1 = (void *)4 };", "not an integer constant"),
+            ("enum e3 { E1 = (int)1.5 * 2.0 };", "not an integer constant"),
+            ("int f[100.0];", "6.7.5.2p1"),
+            ("void g(int n) { int a[n * 1.5]; (void)a; }", "6.7.5.2p1"),
+            ("float x; void g(void) { int a[x]; (void)a; }", "6.7.5.2p1"),
+            ("void h(int a[2.0]);", "6.7.5.2p1"),
+            ("int a[] = { [(void *)0] = 1 };", "6.7.8p6"),
+            ("int g(int c) { switch (c) { case (char *)0: return 1; } return 0; }", "case label"),
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains(why), "{src}: {msg}");
+        }
+        for src in [
+            "enum e { E, F }; struct s { int b : (enum e)F; int c : (int)3.9; };",
+            "int a[(int)2.5];",
+            "void g(int n) { int a[(int)(n * 1.5)]; (void)a; }",
+            "int a[sizeof(double)];",
+            "int a[] = { [(unsigned char)300] = 1 };",
+            "int b[2 < 1.5 ? 3 : 4];",
+            "int g(int c) { switch (c) { case (int)2.0: return 1; } return 0; }",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn restrict_flexible_vla_and_designator_constraints() {
+        for (src, why) in [
+            ("int restrict bar;", "6.7.3p2"),
+            ("void f(void) { int restrict x; (void)x; }", "6.7.3p2"),
+            ("void (* restrict fp)(void);", "6.7.3p2"),
+            ("typedef int A[]; struct s1 { A x; };", "no other named member"),
+            ("typedef int A[]; struct s2 { int :1; A x; };", "no other named member"),
+            ("typedef int A[]; struct s3 { A x; int y; };", "not the last"),
+            ("int a; void f(void) { int x[a] = { 1 }; (void)x; }", "6.7.8p3"),
+            ("void f(int i) { (void)(int[i]){ 0 }; }", "6.5.2.5p1"),
+            ("void f(void) { (void)(int[(0, 1)]){ 0 }; }", "6.5.2.5p1"),
+            ("const int i = 1; void f(void) { void *p = (char [][i]){ \"\" }; (void)p; }", "6.5.2.5p1"),
+            ("int f(int i) { return sizeof (int[i]){ 0 }; }", "6.5.2.5p1"),
+            ("struct S { int i, j; }; void f(void) { struct S s = { .i = 1, .l = 4 }; (void)s; }", "no member named `l`"),
+            ("int a[2] = { .x = 1 };", "6.7.8p7"),
+            ("struct S { int i, j; } s = { [0] = 1 };", "6.7.8p6"),
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains(why), "{src}: {msg}");
+        }
+        for src in [
+            "int * restrict p; int * const restrict q; typedef int *P; P restrict r; restrict P t;",
+            "void (** restrict pp)(void);",
+            "void g(int * restrict a, int n, double c[restrict n]);",
+            "typedef int T; T const t = 1; T volatile v;",
+            "typedef int A[]; struct s4 { int x; A y; };",
+            "void f(int n) { int x[n]; (void)x; int y[3] = { 1 }; (void)y; }",
+            "void f(void) { (void)(int[2]){ 0 }; (void)(int[]){ 1, 2 }; }",
+            "struct T { int a[3]; struct { int x, y; } p; } t = { .a[1] = 2, .p = { .y = 3 } };",
+            "struct T { int a[3]; struct { int x, y; } p; } u[2] = { [1].p.x = 4, [0] = { {1, 2, 3}, {5, 6} } };",
+            "union U { int i; float f; } v = { .f = 1.5f };",
+            "struct S { int a; int b[2]; } s = { 1, 2, 3 };",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn unevaluated_sizes_and_hidden_externs_are_checked() {
+        for (src, why) in [
+            ("const int b; typedef void (*ft1)(int[b++]);", "modifies a const object"),
+            ("const int b = 1; void f(int a[b = 2]);", "modifies a const object"),
+            ("int a[1]; int f(void) { int a; { extern int a[]; return sizeof a; } }", "unknown size here"),
+            ("int f(void) { extern int z[]; return sizeof z; }", "unknown size here"),
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains(why), "{src}: {msg}");
+        }
+        for src in [
+            "int b; typedef void (*ft1)(int[b++]);",
+            "int a[1]; int f(void) { extern int a[]; return sizeof a; }",
+            "int a[1]; int f(void) { { extern int a[]; { extern int a[]; return sizeof (a); } } }",
+            "int f(void) { extern int z[4]; return sizeof z; }",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn func_name_is_a_const_char_array() {
+        let unit = parse("int f(void) { return sizeof __func__; }").unwrap();
+        let Stmt::VarDecl { name, ty, is_static, .. } = &unit.functions[0].body[0] else { panic!("{:?}", unit.functions[0].body) };
+        assert_eq!((name.as_str(), *is_static), ("__func__", true));
+        assert_eq!(ty, &Type::Array(Box::new(Type::Const(Box::new(Type::Char))), Some(2)));
+    }
+
+    #[test]
+    fn an_unbounded_array_is_sized_by_designators_and_elision() {
+        let sizes = |src: &str| -> Vec<Option<usize>> {
+            parse(src).unwrap().globals.iter().map(|g| match &g.ty { Type::Array(_, n) => *n, _ => None }).collect()
+        };
+        assert_eq!(sizes("int a[] = { [5] = 1 }; int b[] = { [3] = 2, 7, [1] = 4 };"), vec![Some(6), Some(5)]);
+        assert_eq!(sizes("int a[][2] = { 1, 2, 3, 4, 5 }; struct p { int x, y; } q[] = { 1, 2, 3 };"), vec![Some(3), Some(2)]);
+        assert_eq!(sizes("int a[][2] = { {1, 2}, {3} };"), vec![Some(2)]);
     }
 
     #[test]

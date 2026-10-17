@@ -15,9 +15,8 @@ pub struct Lexer<'a> {
     file: Option<String>,
     /// Where the number being read starts.
     num_start: usize,
-    /// The integer constant just read is too large for any type (C99
-    /// 6.4.4.1p6): `token` reports it.
-    int_too_big: bool,
+    /// Why the constant just read is no constant: `token` reports it.
+    bad_number: Option<&'static str>,
 }
 
 impl<'a> Lexer<'a> {
@@ -29,7 +28,7 @@ impl<'a> Lexer<'a> {
             col: 1,
             file: None,
             num_start: 0,
-            int_too_big: false,
+            bad_number: None,
         }
     }
 
@@ -151,10 +150,12 @@ impl<'a> Lexer<'a> {
                 self.advance();
                 let mut val: i64 = 0;
                 let mut mag: u128 = 0;
+                let mut digits = 0;
                 while let Some(ch) = self.peek() {
                     if let Some(d) = hex_digit(ch) {
                         val = val.wrapping_mul(16).wrapping_add(d as i64);
                         mag = mag.saturating_mul(16).saturating_add(d as u128);
+                        digits += 1;
                         self.advance();
                     } else {
                         break;
@@ -162,10 +163,10 @@ impl<'a> Lexer<'a> {
                 }
                 // Hex float: 0x[hex].[hex]p[+-]exp or 0x[hex]p[+-]exp
                 if matches!(self.peek(), Some(b'.' | b'p' | b'P')) {
-                    return self.read_hex_float();
+                    return self.read_hex_float(digits);
                 }
                 let suffix = parse_int_suffix(self);
-                self.int_too_big = mag > u128::from(u64::MAX);
+                self.too_big(mag);
                 return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             // Check for float starting with "0."
@@ -186,7 +187,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 let suffix = parse_int_suffix(self);
-                self.int_too_big = mag > u128::from(u64::MAX);
+                self.too_big(mag);
                 return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
             }
             // Just 0
@@ -233,7 +234,7 @@ impl<'a> Lexer<'a> {
         }
 
         let suffix = parse_int_suffix(self);
-        self.int_too_big = mag > u128::from(u64::MAX);
+        self.too_big(mag);
         Token::IntLit(val, widen_suffix_for_value(mag, suffix, true))
     }
 
@@ -241,17 +242,33 @@ impl<'a> Lexer<'a> {
     /// `integer_part` is the value accumulated before the dot.
     /// Read a hex float literal: 0x[hex].[hex]p[+-]exp
     /// `integer_part` is the value of the hex digits before the dot/p.
-    fn read_hex_float(&mut self) -> Token {
+    fn read_hex_float(&mut self, mut digits: usize) -> Token {
         if self.peek() == Some(b'.') {
             self.advance();
             while self.peek().is_some_and(|ch| hex_digit(ch).is_some()) {
+                digits += 1;
                 self.advance();
             }
         }
+        // Both the digits and the binary exponent are required (C99
+        // 6.4.4.2p1).
+        if digits == 0 {
+            self.bad_number = Some("no digits in a hexadecimal floating constant (C99 6.4.4.2p1)");
+        }
         if matches!(self.peek(), Some(b'p' | b'P')) {
             self.skip_exponent();
+        } else {
+            self.bad_number = Some("a hexadecimal floating constant without its exponent (C99 6.4.4.2p1)");
         }
         self.finish_float(true)
+    }
+
+    /// An integer constant of magnitude `mag` too large for any type
+    /// (C99 6.4.4.1p6).
+    fn too_big(&mut self, mag: u128) {
+        if mag > u128::from(u64::MAX) {
+            self.bad_number = Some("an integer constant too large for any type (C99 6.4.4.1p6)");
+        }
     }
 
     fn read_float_fraction(&mut self) -> Token {
@@ -276,6 +293,9 @@ impl<'a> Lexer<'a> {
         self.advance();
         if matches!(self.peek(), Some(b'+' | b'-')) {
             self.advance();
+        }
+        if !self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+            self.bad_number = Some("an exponent with no digits (C99 6.4.4.2p1)");
         }
         while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
             self.advance();
@@ -714,14 +734,19 @@ impl<'a> Lexer<'a> {
         if ch.is_ascii_digit() {
             let (line, col) = (self.line, self.col);
             let token = self.read_number();
-            if std::mem::take(&mut self.int_too_big) {
-                return Err(Error::Lex { line, col, msg: "an integer constant too large for any type (C99 6.4.4.1p6)".to_string() });
+            if let Some(msg) = self.bad_number.take() {
+                return Err(Error::Lex { line, col, msg: msg.to_string() });
             }
             return Ok(token);
         }
         if ch == b'.' && matches!(self.src.get(self.pos + 1), Some(b'0'..=b'9')) {
+            let (line, col) = (self.line, self.col);
             self.num_start = self.pos;
-            return Ok(self.read_float_fraction());
+            let token = self.read_float_fraction();
+            if let Some(msg) = self.bad_number.take() {
+                return Err(Error::Lex { line, col, msg: msg.to_string() });
+            }
+            return Ok(token);
         }
 
         // Wide character literal L'x' or wide string literal L"..."
@@ -1698,6 +1723,24 @@ mod tests {
         let f = f64::from(1.000_000_119_209_289_6_f32).to_bits();
         assert_eq!(lit_bits("1.0000001788139343261718749f"), (true, f));
         assert_eq!(lit_bits("0.1f"), (true, f64::from(0.1f32).to_bits()));
+    }
+
+    #[test]
+    fn floating_constants_need_their_digits() {
+        for (src, why) in [
+            ("0x.p0", "no digits"),
+            ("0x0.", "without its exponent"),
+            ("0x1p", "exponent with no digits"),
+            ("1e", "exponent with no digits"),
+            (".5e+", "exponent with no digits"),
+        ] {
+            let mut lexer = Lexer::new(src);
+            let msg = format!("{:?}", lexer.next_token().unwrap_err());
+            assert!(msg.contains(why), "{src}: {msg}");
+        }
+        for src in ["0x1.8p3", "0x.8p0", "0x8.p-1", "0x1P+2f", "1e5", "2.5E-3", ".5e1f", "1."] {
+            Lexer::new(src).next_token().unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
     }
 
     #[test]

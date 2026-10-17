@@ -164,14 +164,24 @@ fn compile_to_asm_in(
     }
     check_call_arity(&unit)?;
     emit_asm::check_scopes(&unit)?;
-    // Past the constraints, `+x` is `x` everywhere its type is not
-    // asked for.
+    check_static_functions_defined(&mut unit)?;
+    // Past the constraints, `+x` is `x` and `__func__` its string
+    // everywhere their types are not asked for.
     for f in &mut unit.functions {
-        strip_unary_plus_stmts(&mut f.body);
+        let name = f.name.clone();
+        source_forms_stmts(&mut f.body, &mut |e| {
+            drop_unary_plus(e);
+            if matches!(e, ast::Expr::Ident(n) if n == "__func__") {
+                *e = ast::Expr::StringLit(name.clone());
+            }
+        });
+        if matches!(f.body.first(), Some(ast::Stmt::VarDecl { name, .. }) if name == "__func__") && !stmts_mention_name(&f.body[1..], "__func__") {
+            f.body.remove(0);
+        }
     }
     for g in &mut unit.globals {
         if let Some(e) = &mut g.init {
-            strip_unary_plus(e);
+            source_forms(e, &mut drop_unary_plus);
         }
     }
 
@@ -2033,61 +2043,109 @@ impl InitTypeEnv {
 /// the C of the math.h macro it replaces, before the AST passes see a
 /// call there: they weigh a call, and the macros made none.  An argument
 /// whose type is not plain here stays a call for lowering to answer.
-fn strip_unary_plus_stmts(stmts: &mut [ast::Stmt]) {
-    for s in stmts {
-        strip_unary_plus_stmt(s);
+/// A function declared `static` and used outside `sizeof` is defined in
+/// the unit (C99 6.9p3).
+fn check_static_functions_defined(unit: &mut ast::TranslationUnit) -> Result<()> {
+    let undefined: HashSet<String> = unit
+        .globals
+        .iter()
+        .filter(|g| g.is_static && unit.declared_functions.contains(&g.name))
+        .map(|g| g.name.clone())
+        .filter(|n| !unit.functions.iter().any(|f| &f.name == n))
+        .collect();
+    if undefined.is_empty() {
+        return Ok(());
+    }
+    let mut used: Option<String> = None;
+    let mut note = |e: &mut ast::Expr| {
+        if let ast::Expr::Ident(n) | ast::Expr::Call { name: n, .. } = e {
+            if used.is_none() && undefined.contains(n) {
+                used = Some(n.clone());
+            }
+        }
+    };
+    for f in &mut unit.functions {
+        source_forms_stmts(&mut f.body, &mut note);
+    }
+    for g in &mut unit.globals {
+        if let Some(e) = &mut g.init {
+            source_forms(e, &mut note);
+        }
+    }
+    match used {
+        Some(n) => Err(crate::error::Error::Compile { msg: format!("`{n}`, a static function, used but never defined (C99 6.9p3)") }),
+        None => Ok(()),
     }
 }
 
-fn strip_unary_plus_stmt(stmt: &mut ast::Stmt) {
+/// `+x` as `x`.
+fn drop_unary_plus(e: &mut ast::Expr) {
+    while let ast::Expr::Unary { op: ast::UnaryOp::Plus, operand } = e {
+        *e = std::mem::replace(operand.as_mut(), ast::Expr::IntLit(0, crate::token::IntSuffix::None));
+    }
+}
+
+fn source_forms_stmts(stmts: &mut [ast::Stmt], f: &mut dyn FnMut(&mut ast::Expr)) {
+    for s in stmts {
+        source_forms_stmt(s, f);
+    }
+}
+
+fn source_forms_stmt(stmt: &mut ast::Stmt, f: &mut dyn FnMut(&mut ast::Expr)) {
     use ast::Stmt;
     match stmt {
-        Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => strip_unary_plus(e),
+        Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => source_forms(e, f),
         Stmt::VarDecl { init, vla_dim, .. } => {
-            init.iter_mut().for_each(strip_unary_plus);
+            if let Some(e) = init {
+                source_forms(e, f);
+            }
             if let Some(v) = vla_dim {
-                v.exprs_mut().for_each(strip_unary_plus);
+                v.exprs_mut().for_each(|e| source_forms(e, f));
             }
         }
-        Stmt::Typedef { vla_dim: Some(v), .. } => v.exprs_mut().for_each(strip_unary_plus),
+        Stmt::Typedef { vla_dim: Some(v), .. } => v.exprs_mut().for_each(|e| source_forms(e, f)),
         Stmt::If { cond, then_body, else_body } => {
-            strip_unary_plus(cond);
-            strip_unary_plus_stmts(then_body);
+            source_forms(cond, f);
+            source_forms_stmts(then_body, f);
             if let Some(b) = else_body {
-                strip_unary_plus_stmts(b);
+                source_forms_stmts(b, f);
             }
         }
         Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
-            strip_unary_plus(cond);
-            strip_unary_plus_stmts(body);
+            source_forms(cond, f);
+            source_forms_stmts(body, f);
         }
         Stmt::For { init, cond, step, body } => {
             if let Some(i) = init {
-                strip_unary_plus_stmt(i);
+                source_forms_stmt(i, f);
             }
-            cond.iter_mut().chain(step.iter_mut()).for_each(strip_unary_plus);
-            strip_unary_plus_stmts(body);
+            if let Some(e) = cond {
+                source_forms(e, f);
+            }
+            if let Some(e) = step {
+                source_forms(e, f);
+            }
+            source_forms_stmts(body, f);
         }
         Stmt::Switch { expr, body } => {
-            strip_unary_plus(expr);
-            strip_unary_plus_stmts(body);
+            source_forms(expr, f);
+            source_forms_stmts(body, f);
         }
-        Stmt::Block(b) | Stmt::DeclGroup(b) => strip_unary_plus_stmts(b),
-        Stmt::Label(_, inner) => strip_unary_plus_stmt(inner),
+        Stmt::Block(b) | Stmt::DeclGroup(b) => source_forms_stmts(b, f),
+        Stmt::Label(_, inner) => source_forms_stmt(inner, f),
         _ => {}
     }
 }
 
-/// `+x` becomes `x`, but not under `sizeof`, which reads its type.
-fn strip_unary_plus(e: &mut ast::Expr) {
+/// `f` applied to `e` and every expression in it, outermost first, but
+/// not under `sizeof`, which reads only the type.
+fn source_forms(e: &mut ast::Expr, f: &mut dyn FnMut(&mut ast::Expr)) {
     use ast::Expr;
-    if let Expr::Unary { op: ast::UnaryOp::Plus, operand } = e {
-        let inner = std::mem::replace(operand.as_mut(), Expr::IntLit(0, crate::token::IntSuffix::None));
-        *e = inner;
-        return strip_unary_plus(e);
+    if matches!(e, Expr::Sizeof(_)) {
+        return;
     }
+    f(e);
     match e {
-        Expr::Sizeof(_) => {}
         Expr::Unary { operand: a, .. }
         | Expr::Deref(a)
         | Expr::AddrOf(a)
@@ -2098,25 +2156,25 @@ fn strip_unary_plus(e: &mut ast::Expr) {
         | Expr::PreDec(a)
         | Expr::PostInc(a)
         | Expr::PostDec(a)
-        | Expr::DesignatedInit { value: a, .. } => strip_unary_plus(a),
+        | Expr::DesignatedInit { value: a, .. } => source_forms(a, f),
         Expr::Binary { lhs: a, rhs: b, .. }
         | Expr::Assign { target: a, value: b }
         | Expr::CompoundAssign { target: a, value: b, .. }
         | Expr::Index(a, b)
         | Expr::Comma(a, b)
         | Expr::ArrayDesignator { index: a, value: b } => {
-            strip_unary_plus(a);
-            strip_unary_plus(b);
+            source_forms(a, f);
+            source_forms(b, f);
         }
         Expr::Ternary { cond, then_expr, else_expr } => {
-            strip_unary_plus(cond);
-            strip_unary_plus(then_expr);
-            strip_unary_plus(else_expr);
+            source_forms(cond, f);
+            source_forms(then_expr, f);
+            source_forms(else_expr, f);
         }
-        Expr::Call { args, .. } | Expr::InitList(args) => args.iter_mut().for_each(strip_unary_plus),
+        Expr::Call { args, .. } | Expr::InitList(args) => args.iter_mut().for_each(|a| source_forms(a, f)),
         Expr::CallIndirect { func_expr, args } => {
-            strip_unary_plus(func_expr);
-            args.iter_mut().for_each(strip_unary_plus);
+            source_forms(func_expr, f);
+            args.iter_mut().for_each(|a| source_forms(a, f));
         }
         _ => {}
     }
@@ -2325,6 +2383,7 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) {
     for global in &mut unit.globals {
         if let Some(init) = &mut global.init {
             normalize_elided_init_expr(init, &global.ty, &env);
+            size_by_initializer(&mut global.ty, init);
         }
     }
     for f in &mut unit.functions {
@@ -2341,10 +2400,11 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut Ini
     for stmt in stmts {
         match stmt {
             Stmt::VarDecl { name, ty, init, .. } => {
-                env.scope.push((name.clone(), ty.clone()));
                 if let Some(init) = init {
                     normalize_elided_init_expr(init, ty, env);
+                    size_by_initializer(ty, init);
                 }
+                env.scope.push((name.clone(), ty.clone()));
             }
             Stmt::DeclGroup(decls) => {
                 for d in decls.iter() {
@@ -2381,6 +2441,14 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut Ini
 
 /// Rewrite one initializer in place so every aggregate slot holds its own
 /// brace list.
+/// An array of unknown size the parser left for brace elision to group
+/// (`Parser::sized_by_list`) takes its size from the grouped list.
+fn size_by_initializer(ty: &mut types::Type, init: &ast::Expr) {
+    if let (types::Type::Array(elem, None), ast::Expr::InitList(items)) = (&*ty, init) {
+        *ty = types::Type::Array(elem.clone(), Some(ast::init_list_len(items, eval_const_int_expr)));
+    }
+}
+
 fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
     let ast::Expr::InitList(items) = init else {
         return;
@@ -24012,6 +24080,50 @@ mod tests {
         }
         let refused = compile_to_asm("void h(void); void g(void) { int x = h(); (void)x; }");
         assert!(format!("{refused:?}").contains("void value"), "{refused:?}");
+    }
+
+    #[test]
+    fn initializer_list_members_meet_the_assignment_constraints() {
+        let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        for src in [
+            "struct f { int *a; }; char b[10]; struct f g = {b};",
+            "void h(void) { char b[10]; struct f { int *a; } x = { b }; (void)x; }",
+            "unsigned u; int *p[2] = { 0, &u };",
+            "int x; struct s { int *p; long l; } v = { .l = 1, .p = (char *)&x };",
+            "struct s { struct { int *p; } in; } w = { { (unsigned *)0 + 1 } };",
+        ] {
+            let msg = format!("{:?}", compile(src));
+            assert!(msg.contains("6.5.16.1p1"), "{src}: {msg}");
+        }
+        for src in [
+            "int x; struct s { int *p; long l; } v = { .l = 1, .p = &x }; int *q[] = { &x, 0 }; char s2[2][3] = { \"ab\", \"cd\" };",
+            "void f(void); struct o { void (*fn)(void); char *n; } t[] = { { f, \"f\" } };",
+            "struct p { int x, y; } a[] = { 1, 2, 3, 4 }; int b[2][2] = { 1, 2, 3 };",
+            "int i = { 3 }; char q[4] = { \"ab\" }; union U1 { int i; char c[4]; } u = { .c = { \"ab\" } };",
+        ] {
+            assert!(compile(src).is_ok(), "refused: {src}: {:?}", compile(src).err());
+        }
+    }
+
+    #[test]
+    fn a_static_function_used_is_defined() {
+        let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        for src in [
+            "static void f0(void); void g0(void) { f0(); }",
+            "static void f1(void); void g1(void) { if (0) { f1(); } }",
+            "static int f2(void); void g2(void) { (void)(0 ? f2() : 0); }",
+            "static void f(void); void (*p)(void) = f;",
+        ] {
+            let msg = format!("{:?}", compile(src));
+            assert!(msg.contains("used but never defined"), "{src}: {msg}");
+        }
+        for src in [
+            "static int f3(void); int g3(void) { return (int)sizeof(f3()); }",
+            "static void f(void); void g(void) { f(); } static void f(void) {}",
+            "static void h(void);",
+        ] {
+            assert!(compile(src).is_ok(), "refused: {src}: {:?}", compile(src).err());
+        }
     }
 
     #[test]

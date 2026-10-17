@@ -2454,6 +2454,81 @@ fn bad_return_type(ctx: &LowerCtx, r: &Type) -> Option<&'static str> {
     incomplete.then_some("a call of a function returning an incomplete type (C99 6.5.2.2p1)")
 }
 
+/// The scalar objects `init` sets in an object of type `ty`, each with
+/// what it is set to, as far as the braces say: an item whose braces are
+/// elided ends the walk of its list, a string initializes a char array.
+fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Type, &'e Expr)>) {
+    let t = resolve_type(ty, ctx);
+    let Expr::InitList(items) = init else {
+        let aggregate = matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..));
+        if !aggregate {
+            out.push((ty.clone(), init));
+        }
+        return;
+    };
+    let members: Vec<Type> = match t.unqualified() {
+        Type::Struct { .. } | Type::Union { .. } => match resolve_struct_fields(&t, ctx) {
+            Some(f) => f.iter().filter(|(n, _)| !n.is_empty()).map(|(_, t)| t.clone()).collect(),
+            None => return,
+        },
+        // `char q[4] = { "ab" };`: a braced string (C99 6.7.8p14).
+        Type::Array(..) if matches!(items.as_slice(), [Expr::StringLit(_) | Expr::WideStringLit(_)]) => return,
+        Type::Array(..) => Vec::new(),
+        // `int x = { 1 };`: the braces hold the scalar's one value.
+        _ => {
+            if let [item] = items.as_slice() {
+                init_leaves(ctx, ty, item, out);
+            }
+            return;
+        }
+    };
+    let names: Vec<String> = match t.unqualified() {
+        Type::Struct { .. } | Type::Union { .. } => {
+            resolve_struct_fields(&t, ctx).map(|f| f.iter().filter(|(n, _)| !n.is_empty()).map(|(n, _)| n.clone()).collect()).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    let mut at = 0usize;
+    for item in items {
+        let (target, value) = match item {
+            Expr::DesignatedInit { field, value } => match names.iter().position(|n| n == field) {
+                Some(k) => {
+                    at = k;
+                    (members[k].clone(), value.as_ref())
+                }
+                None => return,
+            },
+            Expr::ArrayDesignator { value, .. } => match t.unqualified() {
+                Type::Array(elem, _) => ((**elem).clone(), value.as_ref()),
+                _ => return,
+            },
+            _ => match t.unqualified() {
+                Type::Array(elem, _) => ((**elem).clone(), item),
+                _ => match members.get(at) {
+                    Some(m) => (m.clone(), item),
+                    None => return,
+                },
+            },
+        };
+        // A designator chain below the first link is left alone.
+        if matches!(value, Expr::DesignatedInit { .. } | Expr::ArrayDesignator { .. }) {
+            return;
+        }
+        let rt = resolve_type(&target, ctx);
+        let aggregate = matches!(rt.unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..));
+        if aggregate && !matches!(value, Expr::InitList(_)) {
+            // A string for a char array, a structure value for a
+            // structure, or the first of the items its braces elide.
+            if !matches!(value, Expr::StringLit(_) | Expr::WideStringLit(_)) {
+                return;
+            }
+        } else {
+            init_leaves(ctx, &target, value, out);
+        }
+        at += 1;
+    }
+}
+
 /// Whether `t` is a pointer to a function.
 fn function_pointer(ctx: &LowerCtx, t: &Type) -> bool {
     matches!(resolve_type_chain(t, ctx).unqualified(), Type::FunctionPtr { .. })
@@ -3690,9 +3765,13 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
     if !ctx.check_constraints {
     } else if let Stmt::VarDecl { name, ty, init: Some(e), .. } = stmt {
         let shadowed = ctx.local_types.insert(name.clone(), ty.clone());
-        let checked = check_constraints_within(ctx, e).and_then(|()| match e {
-            Expr::InitList(_) => Ok(()),
-            _ => assignment_violation(ctx, ty, e).map_or(Ok(()), |why| Err(Error::Compile { msg: why.to_string() })),
+        let checked = check_constraints_within(ctx, e).and_then(|()| {
+            let mut leaves = Vec::new();
+            init_leaves(ctx, ty, e, &mut leaves);
+            leaves
+                .into_iter()
+                .find_map(|(t, v)| assignment_violation(ctx, &t, v))
+                .map_or(Ok(()), |why| Err(Error::Compile { msg: why.to_string() }))
         });
         match shadowed {
             Some(t) => ctx.local_types.insert(name.clone(), t),
@@ -6727,7 +6806,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             // list. Without this, `sizeof((int[]){1,2,3})` would query
             // size of `Array(Int, None)`, which is 0.
             if let (Type::Array(elem, None), Expr::InitList(items)) = (ty, inner.as_ref()) {
-                return Some(Type::Array(elem.clone(), Some(items.len())));
+                return Some(Type::Array(elem.clone(), Some(crate::ast::init_list_len(items, const_i64_expr))));
             }
             Some(ty.clone())
         }
@@ -15123,7 +15202,7 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
     // size 0 and we truncate storage to a single word.
     let resolved_ty = resolve_type(ty, ctx);
     let resolved_ty = match resolved_ty {
-        Type::Array(elem, None) => Type::Array(elem, Some(items.len())),
+        Type::Array(elem, None) => Type::Array(elem, Some(crate::ast::init_list_len(items, const_i64_expr))),
         other => other,
     };
     let num_words = crate::types::size_words_ctx(&resolved_ty, ctx).max(1);
