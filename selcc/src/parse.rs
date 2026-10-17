@@ -2495,11 +2495,6 @@ impl<'a> Parser<'a> {
                             {
                                 break;
                             }
-                            // Otherwise a parameter of type void is none
-                            // (C99 6.7.5.3p10, 6.9.1p5).
-                            if matches!(self.resolve_typedefs(&pty), crate::types::Type::Void) && self.current != Token::LParen {
-                                return Err(self.err("a parameter of type void (C99 6.7.5.3p10)".to_string()));
-                            }
                             // Check for function pointer or pointer-to-array parameter
                             // An unnamed parameter's declarator is abstract:
                             // `int (*)(void *)`, `int (*)[3]`.
@@ -2571,6 +2566,11 @@ impl<'a> Parser<'a> {
                                 };
                                 params.push((pname, pty));
                                 param_vla_dims.push(param_vla_dim);
+                            }
+                            // Otherwise a parameter of type void is none
+                            // (C99 6.7.5.3p10, 6.9.1p5).
+                            if params.last().is_some_and(|(_, t)| matches!(self.resolve_typedefs(t), Type::Void)) {
+                                return Err(self.err("a parameter of type void (C99 6.7.5.3p10)".to_string()));
                             }
                             if self.current == Token::Comma {
                                 self.advance()?;
@@ -6303,6 +6303,21 @@ mod tests {
 
     /// C99 6.7.2.1p2: a member of incomplete type is refused.  A struct
     /// holding itself overflowed selcc's stack in the layout code.
+    #[test]
+    fn a_parameter_of_function_type_returning_void_is_taken() {
+        for src in [
+            "void p(void q(int)) { (void)q; }",
+            "void r(void q(int), int);",
+            "void s(void (q)(int)) { (void)q; }",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+        for src in ["void a(void x);", "void a(int, void);", "typedef void V; void b(V x) {}"] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains("a parameter of type void"), "{src}: {msg}");
+        }
+    }
+
     #[test]
     fn a_member_of_incomplete_type_is_refused() {
         for src in [
