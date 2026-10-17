@@ -324,6 +324,13 @@ struct Parser<'a> {
     initialized_globals: std::collections::HashSet<String>,
     /// Typedef names of function types, `typedef int F(void)`.
     function_typedefs: std::collections::HashSet<String>,
+    /// Typedef names of a variably modified type: `sizeof` of one is no
+    /// constant.
+    vla_typedef_names: std::collections::HashSet<String>,
+    /// The typedefs a pointer to a variably modified array stands for,
+    /// `__vmN`, to be declared ahead of the statement that names them.
+    pending_vm_typedefs: Vec<Stmt>,
+    vm_typedef_count: u32,
     /// File-scope names with internal linkage: static objects and functions.
     static_names: std::collections::HashSet<String>,
     /// `inline` among the current declaration's specifiers.
@@ -426,6 +433,9 @@ impl<'a> Parser<'a> {
             decl_register: false,
             initialized_globals: std::collections::HashSet::new(),
             function_typedefs: std::collections::HashSet::new(),
+            vla_typedef_names: std::collections::HashSet::new(),
+            pending_vm_typedefs: Vec::new(),
+            vm_typedef_count: 0,
             static_names: std::collections::HashSet::new(),
             spec_inline: false,
             spec_restrict: false,
@@ -1130,7 +1140,7 @@ impl<'a> Parser<'a> {
             Expr::Sizeof(arg) => match arg.as_ref() {
                 SizeofArg::Type(ty) => {
                     let ctx = self.type_ctx();
-                    if Self::tag_is_unknown(ty, &ctx) {
+                    if Self::tag_is_unknown(ty, &ctx) || self.names_vla_typedef(ty) {
                         None
                     } else {
                         Some((i64::from(crate::types::size_bytes_ctx(ty, &ctx)), CONST_SIZE))
@@ -1139,6 +1149,16 @@ impl<'a> Parser<'a> {
                 SizeofArg::Expr(_) => None,
             },
             _ => try_const_eval(expr).map(|v| (v, CONST_INT)),
+        }
+    }
+
+    /// Whether `ty` is or holds a variably modified typedef: its size is
+    /// known only at run time (C99 6.5.3.4p2).
+    fn names_vla_typedef(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Typedef(name) => self.vla_typedef_names.contains(name),
+            Type::Const(inner) | Type::Volatile(inner) | Type::Array(inner, _) => self.names_vla_typedef(inner),
+            _ => false,
         }
     }
 
@@ -1179,6 +1199,9 @@ impl<'a> Parser<'a> {
                     (alias, Type::FunctionPtr { return_type: Box::new(base), params, variadic }, None)
                 } else if self.current == Token::LBracket {
                     let (arr_ty, vla_dim) = self.parse_array_dimensions(base)?;
+                    if vla_dim.is_some() {
+                        self.vla_typedef_names.insert(alias.clone());
+                    }
                     (alias, arr_ty, vla_dim)
                 } else {
                     (alias, base, None)
@@ -1191,6 +1214,9 @@ impl<'a> Parser<'a> {
                         return Err(self.err(format!("typedef `{alias}` redefined as another type (C99 6.7p3)")));
                     }
                 }
+            }
+            if vla_dim.is_none() {
+                self.vla_typedef_names.remove(&alias);
             }
             self.typedef_names.insert(alias.clone());
             self.typedef_types.insert(alias.clone(), alias_ty.clone());
@@ -2891,8 +2917,23 @@ impl<'a> Parser<'a> {
                 Ok(ty)
             }
         } else {
-            // Pointer to array: type (*name)[N]
-            let (arr_ty, _) = self.parse_array_dimensions(base_ty)?;
+            // Pointer to array: type (*name)[N].  A run-time N makes the
+            // array a typedef of its own, its bound fixed where it is
+            // declared (C99 6.7.5.2p2), so that a step and sizeof of what
+            // the pointer aims at use it.
+            let (arr_ty, vla_dim) = self.parse_array_dimensions(base_ty)?;
+            let arr_ty = match vla_dim {
+                Some(dims) if self.block_depth > 0 => {
+                    let name = format!("__vm{}", self.vm_typedef_count);
+                    self.vm_typedef_count += 1;
+                    self.vla_typedef_names.insert(name.clone());
+                    self.typedef_names.insert(name.clone());
+                    self.typedef_types.insert(name.clone(), arr_ty.clone());
+                    self.pending_vm_typedefs.push(Stmt::Typedef { name: name.clone(), ty: arr_ty, vla_dim: Some(dims) });
+                    Type::Typedef(name)
+                }
+                _ => arr_ty,
+            };
             let mut ty = Self::qualify_pointer(
                 Type::Pointer(Box::new(arr_ty)),
                 quals.next().unwrap_or_default(),
@@ -3308,7 +3349,12 @@ impl<'a> Parser<'a> {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
         self.pending_aligned = outer_aligned;
-        Ok(stmt)
+        if self.pending_vm_typedefs.is_empty() {
+            return Ok(stmt);
+        }
+        let mut group = std::mem::take(&mut self.pending_vm_typedefs);
+        group.push(stmt);
+        Ok(Stmt::DeclGroup(group))
     }
 
     fn parse_stmt_inner(&mut self) -> Result<Stmt, Error> {

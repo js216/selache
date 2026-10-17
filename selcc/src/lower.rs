@@ -6104,7 +6104,32 @@ fn narrow_index_to_word(ctx: &mut LowerCtx, index: VReg) -> VReg {
     dst
 }
 
+/// The run-time byte size of `ty` when it names a VLA typedef: the
+/// count captured at the typedef times the element.
+fn vla_typedef_bytes(ctx: &mut LowerCtx, ty: &Type) -> Option<VReg> {
+    let count = typedef_vla_count(ctx, ty.unqualified())?;
+    let elem_bytes = match resolve_type(ty, ctx).unqualified() {
+        Type::Array(elem, _) => crate::types::size_bytes_ctx(elem, ctx).max(1),
+        _ => 1,
+    };
+    let dst = ctx.alloc_vreg();
+    if elem_bytes == 1 {
+        ctx.emit(IrOp::Copy(dst, count));
+    } else {
+        let esz = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(esz, elem_bytes as i64));
+        ctx.emit(IrOp::Mul(dst, count, esz));
+    }
+    Some(dst)
+}
+
 fn scale_index_by_elem(ctx: &mut LowerCtx, index: VReg, elem_ty: &Type) -> VReg {
+    // A pointer to a VLA typedef steps by its run-time size.
+    if let Some(size) = vla_typedef_bytes(ctx, elem_ty) {
+        let dst = ctx.alloc_vreg();
+        ctx.emit(IrOp::Mul(dst, index, size));
+        return dst;
+    }
     // C99 6.5.6 p8: pointer + integer advances by `sizeof(*p)` bytes.
     // Memory is byte-addressed in `-char-size-8` mode; char-element
     // arrays are byte-packed (see `size_words_ctx`) so stride-1
@@ -8167,19 +8192,7 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     // `sizeof(row_t)` where row_t is a VLA typedef: the size
                     // is the captured count times the element, not the 0 an
                     // unsized array reports.
-                    if let Some(count) = typedef_vla_count(ctx, ty) {
-                        let elem_bytes = match resolve_type(ty, ctx).unqualified() {
-                            Type::Array(elem, _) => crate::types::size_bytes_ctx(elem, ctx).max(1),
-                            _ => 1,
-                        };
-                        let dst = ctx.alloc_vreg();
-                        if elem_bytes == 1 {
-                            ctx.emit(IrOp::Copy(dst, count));
-                        } else {
-                            let esz = ctx.alloc_vreg();
-                            ctx.emit(IrOp::LoadImm(esz, elem_bytes as i64));
-                            ctx.emit(IrOp::Mul(dst, count, esz));
-                        }
+                    if let Some(dst) = vla_typedef_bytes(ctx, ty) {
                         return Ok(dst);
                     }
                     let size = crate::types::size_bytes_ctx(ty, ctx);
@@ -8188,6 +8201,13 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     Ok(dst)
                 }
                 SizeofArg::Expr(inner) => {
+                    // An lvalue of a VLA typedef's type, as `*q` for a
+                    // pointer to one: its run-time size.
+                    if let Some(t) = expr_type(inner, ctx) {
+                        if let Some(dst) = vla_typedef_bytes(ctx, &t) {
+                            return Ok(dst);
+                        }
+                    }
                     // Check if expression is a VLA variable — if so,
                     // sizeof must be computed at runtime.
                     if let Expr::Ident(name) = inner {
@@ -9148,7 +9168,9 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
                 // Match the stride used by `scale_index_by_elem` so
                 // that `(p + n) - p == n` in the same byte units.
                 let size = crate::types::size_bytes_ctx(&elem, ctx).max(1);
-                if size == 1 {
+                if let Some(vsize) = vla_typedef_bytes(ctx, &elem) {
+                    ctx.emit(IrOp::Div(dst, raw, vsize));
+                } else if size == 1 {
                     ctx.emit(IrOp::Copy(dst, raw));
                 } else {
                     let sz = ctx.alloc_vreg();
@@ -12403,10 +12425,15 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
         }
     }
     let stride = ptr_stride(operand_ty.as_ref(), ctx);
+    // A pointer to a VLA typedef steps by its run-time size.
+    let vla_stride = operand_ty
+        .as_ref()
+        .and_then(|t| pointee_type_resolved(t, ctx).cloned())
+        .and_then(|pt| vla_typedef_bytes(ctx, &pt));
     match operand {
         Expr::Ident(name) => {
             if let Some(storage) = ctx.locals.get(name).cloned() {
-                let folded_const = ctx.const_locals.get(name).copied().map(|old| {
+                let folded_const = ctx.const_locals.get(name).copied().filter(|_| vla_stride.is_none()).map(|old| {
                     if is_inc {
                         old.wrapping_add(stride)
                     } else {
@@ -12442,7 +12469,10 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                     }
                 };
                 let one = ctx.alloc_vreg();
-                ctx.emit(IrOp::LoadImm(one, stride));
+                match vla_stride {
+                    Some(v) => ctx.emit(IrOp::Copy(one, v)),
+                    None => ctx.emit(IrOp::LoadImm(one, stride)),
+                }
                 let new_val = ctx.alloc_vreg();
                 if is_inc {
                     ctx.emit(IrOp::Add(new_val, old_val, one));
@@ -12498,7 +12528,10 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                     old_val
                 };
                 let one = ctx.alloc_vreg();
-                ctx.emit(IrOp::LoadImm(one, stride));
+                match vla_stride {
+                    Some(v) => ctx.emit(IrOp::Copy(one, v)),
+                    None => ctx.emit(IrOp::LoadImm(one, stride)),
+                }
                 let new_val = ctx.alloc_vreg();
                 if is_inc {
                     ctx.emit(IrOp::Add(new_val, old_val, one));
@@ -12555,7 +12588,10 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                 old_val
             };
             let one = ctx.alloc_vreg();
-            ctx.emit(IrOp::LoadImm(one, stride));
+            match vla_stride {
+                Some(v) => ctx.emit(IrOp::Copy(one, v)),
+                None => ctx.emit(IrOp::LoadImm(one, stride)),
+            }
             let new_val = ctx.alloc_vreg();
             if is_inc {
                 ctx.emit(IrOp::Add(new_val, old_val, one));
