@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 57] = [
+pub const SWITCHES: [(&str, &str); 58] = [
+    ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),

@@ -1501,6 +1501,67 @@ fn mark_consumed(use_counts: &HashMap<VReg, u32>, consumed: &mut HashSet<VReg>, 
 
 /// Remove IR ops whose destination vreg is never read by any subsequent op.
 /// Labels, branches, calls, stores, compares, and returns are never removed.
+/// A run of adds of constants, each step read only by the next, as a word
+/// copy leaves when its first words are dead, becomes one add of their
+/// sum to where it started.  The target has no add of an immediate, so a
+/// sum costs a constant load: a run of two steps gains nothing and takes
+/// a register, and only runs of three or more are folded.
+/// SELCC_NO=add_chains: each step is its own add.
+pub fn fold_constant_add_chains(ops: &[IrOp]) -> Vec<IrOp> {
+    const MIN_RUN: usize = 3;
+    if crate::switches::off("add_chains") {
+        return ops.to_vec();
+    }
+    let defs = crate::loops::def_counts(ops);
+    let once = |v: VReg| defs.get(&v) == Some(&1);
+    let mut uses: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for v in source_vregs(op) {
+            *uses.entry(v).or_default() += 1;
+        }
+    }
+    let consts: HashMap<VReg, i64> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::LoadImm(d, k) if once(*d) => Some((*d, *k)),
+            _ => None,
+        })
+        .collect();
+    // Each single-definition sum of a single-definition base and a
+    // constant: where its run starts, the total added, and its length.
+    let mut runs: HashMap<VReg, (VReg, i64, usize)> = HashMap::new();
+    for op in ops {
+        let IrOp::Add(d, a, b) = op else { continue };
+        let (base, k) = match (consts.get(b), consts.get(a)) {
+            (Some(&k), _) => (*a, k),
+            (None, Some(&k)) => (*b, k),
+            (None, None) => continue,
+        };
+        if !once(*d) || !once(base) {
+            continue;
+        }
+        let run = match runs.get(&base) {
+            Some(&(root, c, n)) if uses.get(&base) == Some(&1) => (root, i64::from(c.wrapping_add(k) as i32), n + 1),
+            _ => (base, k, 1),
+        };
+        runs.insert(*d, run);
+    }
+    let mut next = ops.iter().flat_map(|op| dest_vregs(op).into_iter().chain(source_vregs(op))).max().unwrap_or(0) + 1;
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            IrOp::Add(d, _, _) if runs.get(d).is_some_and(|r| r.2 >= MIN_RUN) => {
+                let (root, total, _) = runs[d];
+                out.push(IrOp::LoadImm(next, total));
+                out.push(IrOp::Add(*d, root, next));
+                next += 1;
+            }
+            _ => out.push(op.clone()),
+        }
+    }
+    out
+}
+
 pub fn dead_code_eliminate(ops: &[IrOp]) -> Vec<IrOp> {
     let mut current = ops.to_vec();
     loop {
@@ -5085,6 +5146,57 @@ mod tests {
                 .any(|op| matches!(op, IrOp::Store(1, 4, 0))),
             "expected dead indirect frame store to be removed, got: {forwarded:?}"
         );
+    }
+
+    #[test]
+    fn fold_constant_add_chains_folds_unshared_steps() {
+        let ops = vec![
+            IrOp::LoadGlobal(1, "t".into()),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 2),
+            IrOp::Add(4, 3, 2),
+            IrOp::Add(5, 4, 2),
+            IrOp::Load(6, 5, 0),
+            IrOp::Ret(Some(6)),
+        ];
+        let out = dead_code_eliminate(&fold_constant_add_chains(&ops));
+        let adds: Vec<_> = out.iter().filter(|op| matches!(op, IrOp::Add(..))).collect();
+        assert_eq!(adds.len(), 1, "{out:?}");
+        let IrOp::Add(5, 1, k) = adds[0] else { panic!("{out:?}") };
+        assert!(out.iter().any(|op| matches!(op, IrOp::LoadImm(d, 12) if d == k)), "{out:?}");
+    }
+
+    #[test]
+    fn fold_constant_add_chains_leaves_two_steps() {
+        // Folding two adds would trade one for a constant load.
+        let ops = vec![
+            IrOp::LoadGlobal(1, "t".into()),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 2),
+            IrOp::Add(4, 3, 2),
+            IrOp::Load(5, 4, 0),
+            IrOp::Ret(Some(5)),
+        ];
+        assert_eq!(fold_constant_add_chains(&ops), ops);
+    }
+
+    #[test]
+    fn fold_constant_add_chains_keeps_steps_read_twice_or_moving_bases() {
+        // 3 is read by a load as well; 7's base is redefined.
+        let ops = vec![
+            IrOp::LoadGlobal(1, "t".into()),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 2),
+            IrOp::Load(9, 3, 0),
+            IrOp::Add(4, 3, 2),
+            IrOp::Copy(6, 1),
+            IrOp::Add(7, 6, 2),
+            IrOp::Copy(6, 4),
+            IrOp::Add(8, 7, 2),
+            IrOp::Call(10, "use".into(), vec![9, 4, 8]),
+            IrOp::Ret(Some(10)),
+        ];
+        assert_eq!(fold_constant_add_chains(&ops), ops);
     }
 
     #[test]

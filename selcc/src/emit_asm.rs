@@ -5319,7 +5319,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 30] = [
+const IR_PASS_NAMES: [&str; 31] = [
     "branch_arith",
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
@@ -5334,6 +5334,7 @@ const IR_PASS_NAMES: [&str; 30] = [
     "fold_readonly_global_loads",
     "flag_tests",
     "fold_bitfields",
+    "fold_constant_add_chains",
     "forward_copies",
     "forward_stack_loads",
     "hoist_invariants",
@@ -5499,6 +5500,7 @@ fn emit_function_with(
         ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
     }
+    let ir = ir_pass!(ir, "fold_constant_add_chains", ir_opt::fold_constant_add_chains);
     let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     // SELCC_NO=hwloops: no hardware loops, here or in counted_loops.
     let no_hw = crate::switches::off("hwloops");
