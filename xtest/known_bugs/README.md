@@ -247,6 +247,14 @@ preprocessor that carries bytes, not `str`, from the file to the lexer.
 to gcc) and a pointer-to-integer cast, as it did before the double
 removal; the host tests have not run since.
 
+## selcc: float division rounding (LLVM compiler-rt divsf3)
+
+llvm/cctest_llvm_bi_divsf3.c checks quotients bit for bit; two ordinary
+ones are an ulp low: 0x3f7ffffa / 0x3f7ffff9 gives 0x3f800000 for
+0x3f800001, and 0x3f7ffffc / 0x3f7ffff9 0x3f800001 for 0x3f800002.  The
+FDiv expansion is not correctly rounded; the specials below are the same
+code.
+
 ## selcc: float division specials (Berkeley TestFloat f32_div)
 
 testfloat/cctest_tf_f32_div_1 to _8 (testfloat_import.py) take a finite

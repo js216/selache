@@ -4,6 +4,12 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-project ca7570a)
 
 /* @expect 0x0 */
+/* @exp_ticks 0x49a */
+/* @sim_err 40 */
+
+/* The vectors with a subnormal operand or result are left out: the part
+   reads and writes a subnormal as zero (README, implementation-defined,
+   5.2.4.2.2). */
 
 #include "int_lib.h"
 #include <inttypes.h>
@@ -46,29 +52,6 @@ int test__extendsfdf2(uint32_t a_rep, uint64_t expected_rep, int line) {
 int test_main (void) {
   int status = 0;
 
-  status |= test__extendsfdf2(0x00000001, 0x36a0000000000000);
-  status |= test__extendsfdf2(0x00000003, 0x36b8000000000000);
-  status |= test__extendsfdf2(0x00000005, 0x36c4000000000000);
-  status |= test__extendsfdf2(0x00000009, 0x36d2000000000000);
-  status |= test__extendsfdf2(0x00000011, 0x36e1000000000000);
-  status |= test__extendsfdf2(0x00000021, 0x36f0800000000000);
-  status |= test__extendsfdf2(0x00000041, 0x3700400000000000);
-  status |= test__extendsfdf2(0x00000081, 0x3710200000000000);
-  status |= test__extendsfdf2(0x00000101, 0x3720100000000000);
-  status |= test__extendsfdf2(0x00000201, 0x3730080000000000);
-  status |= test__extendsfdf2(0x00000401, 0x3740040000000000);
-  status |= test__extendsfdf2(0x00000801, 0x3750020000000000);
-  status |= test__extendsfdf2(0x00001001, 0x3760010000000000);
-  status |= test__extendsfdf2(0x00002001, 0x3770008000000000);
-  status |= test__extendsfdf2(0x00004001, 0x3780004000000000);
-  status |= test__extendsfdf2(0x00008001, 0x3790002000000000);
-  status |= test__extendsfdf2(0x00010001, 0x37a0001000000000);
-  status |= test__extendsfdf2(0x00020001, 0x37b0000800000000);
-  status |= test__extendsfdf2(0x00040001, 0x37c0000400000000);
-  status |= test__extendsfdf2(0x00080001, 0x37d0000200000000);
-  status |= test__extendsfdf2(0x00100001, 0x37e0000100000000);
-  status |= test__extendsfdf2(0x00200001, 0x37f0000080000000);
-  status |= test__extendsfdf2(0x00400001, 0x3800000040000000);
   status |= test__extendsfdf2(0x00800001, 0x3810000020000000);
   status |= test__extendsfdf2(0x01000001, 0x3820000020000000);
   status |= test__extendsfdf2(0x20000001, 0x3c00000020000000);
@@ -81,12 +64,6 @@ int test_main (void) {
   status |= test__extendsfdf2(0xff7fffff, 0xc7efffffe0000000);
   status |= test__extendsfdf2(0xff800000, 0xfff0000000000000);
   status |= test__extendsfdf2(0x80800000, 0xb810000000000000);
-  status |= test__extendsfdf2(0x807fffff, 0xb80fffffc0000000);
-  status |= test__extendsfdf2(0x80400000, 0xb800000000000000);
-  status |= test__extendsfdf2(0x803fffff, 0xb7ffffff80000000);
-  status |= test__extendsfdf2(0x80000003, 0xb6b8000000000000);
-  status |= test__extendsfdf2(0x80000002, 0xb6b0000000000000);
-  status |= test__extendsfdf2(0x80000001, 0xb6a0000000000000);
   status |= test__extendsfdf2(0x80000000, 0x8000000000000000);
 
   // Test that the result of an operation is a NaN at all when it should be.

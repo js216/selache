@@ -5,6 +5,10 @@
 
 /* @expect 0x0 */
 
+/* The vectors with a subnormal operand or result are left out: the part
+   reads and writes a subnormal as zero (README, implementation-defined,
+   5.2.4.2.2). */
+
 #include "int_lib.h"
 #include <inttypes.h>
 #include <stdio.h>

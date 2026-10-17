@@ -108,13 +108,13 @@ Example workflow:
 
 - Some syntax rule and constraint violations, extensions included, get no
   diagnostic (5.1.1.3), e.g. `==` of incompatible pointers (6.5.9)
-- Float `/` of an overflow, a zero or huge divisor, inf or NaN: not IEEE
+- Float `/` is not correctly rounded, nor IEEE for an overflow, a zero or
+  huge divisor, inf or NaN
 - `L'ab'`, a wide character constant of two characters, is refused
 - `powf` of an integer power can be an ulp off
 - Source bytes above 0x7F in a string literal are doubled
 - `aligned` on a local or a struct member is not applied
 - An initializer of a bit-field `#pragma pack` lays across a word is refused
-- Wrong answers, not yet triaged: 6 LLVM compiler-rt float builtins
 - 100000 case labels take selcc about 50 minutes to compile
 - selsim's cycle count can be a few percent off the board's
 - libsel's host test build does not compile
