@@ -509,37 +509,39 @@ impl<'a> Lexer<'a> {
     }
 
     /// Read a wide character literal L'x' (C99 6.4.4.4).
-    /// Produces Token::IntLit with wchar_t width (32-bit on SHARC).
+    /// Produces Token::IntLit with wchar_t width (32-bit on SHARC).  One
+    /// of several characters, `L'ab'`, has the last one's value, as GCC
+    /// gives it (6.4.4.4p11 leaves it to the implementation).
     fn read_wide_char_literal(&mut self) -> Result<Token, Error> {
         let line = self.line;
         let col = self.col;
         self.advance(); // skip opening quote
-        let val = match self.peek() {
-            None => {
-                return Err(Error::Lex {
-                    line,
-                    col,
-                    msg: "unterminated wide character literal".to_string(),
-                });
+        let mut val = None;
+        loop {
+            match self.peek() {
+                None | Some(b'\n') => {
+                    return Err(Error::Lex {
+                        line,
+                        col,
+                        msg: "unterminated wide character literal".to_string(),
+                    });
+                }
+                Some(b'\'') => break,
+                Some(b'\\') => {
+                    self.advance();
+                    val = Some(self.read_escape_char(line, col, true)? as u32 as i64);
+                }
+                Some(ch) => {
+                    self.advance();
+                    val = Some(ch as u32 as i64);
+                }
             }
-            Some(b'\\') => {
-                self.advance();
-                self.read_escape_char(line, col, true)? as u32 as i64
-            }
-            Some(ch) => {
-                self.advance();
-                ch as u32 as i64
-            }
-        };
-        if self.peek() != Some(b'\'') {
-            return Err(Error::Lex {
-                line,
-                col,
-                msg: "unterminated wide character literal".to_string(),
-            });
         }
         self.advance(); // skip closing quote
-        Ok(Token::IntLit(val, IntSuffix::None))
+        match val {
+            Some(v) => Ok(Token::IntLit(v, IntSuffix::None)),
+            None => Err(Error::Lex { line, col, msg: "an empty wide character constant (C99 6.4.4.4p1)".to_string() }),
+        }
     }
 
     /// Read a wide string literal L"..." (C99 6.4.5).
@@ -1795,6 +1797,14 @@ mod tests {
     fn lex_wide_char_literal() {
         let tokens = tokenize("L'A'").unwrap();
         assert_eq!(tokens, vec![Token::IntLit(65, IntSuffix::None)]);
+    }
+
+    #[test]
+    fn lex_wide_char_of_several_characters_is_the_last() {
+        assert_eq!(tokenize("L'ab'").unwrap(), vec![Token::IntLit(98, IntSuffix::None)]);
+        assert_eq!(tokenize(r"L'a\n'").unwrap(), vec![Token::IntLit(10, IntSuffix::None)]);
+        assert!(tokenize("L''").is_err());
+        assert!(tokenize("L'ab").is_err());
     }
 
     #[test]

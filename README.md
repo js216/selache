@@ -68,7 +68,7 @@ Example workflow:
 - 3.6: 8-bit bytes
 - 5.1.1.2, 5.2.1, 5.2.2, 6.4.4.4: ASCII; characters keep their codes
 - 6.2.5: plain `char` is `signed char` and holds a character's byte
-- 6.4.4.4: `'abc'` is `0x616263`; `L'ab'` is refused
+- 6.4.4.4: `'abc'` is `0x616263`; `L'ab'` is `L'b'`
 - 6.4.4.4, 6.4.5: `"C"` locale; a wide character is its code point
 - 6.4.5: a UCN above `U+00FF` in a narrow string is its UTF-8 bytes
 - 6.2.5: no extended integer types
@@ -113,7 +113,6 @@ Example workflow:
   the size of a variable-length array type under `sizeof` (6.9p3)
 - Float `/` is not correctly rounded, nor IEEE for an overflow, a zero or
   huge divisor, inf or NaN
-- `L'ab'`, a wide character constant of two characters, is refused
 - `powf` of an integer power can be an ulp off
 - An initializer of a bit-field `#pragma pack` lays across a word is refused
 - 100000 case labels take selcc about 50 minutes to compile
