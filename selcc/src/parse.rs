@@ -2609,7 +2609,9 @@ impl<'a> Parser<'a> {
             }
             self.expect(&Token::RBrace)?;
             self.check_members(is_struct, &fields)?;
-            self.pending_aligned = 0;
+            if self.pending_aligned != 0 {
+                return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+            }
             self.skip_attributes()?;
             if let Some(n) = &name {
                 self.defining_tags.pop();
@@ -3813,12 +3815,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, Error> {
-        // `aligned` on a local object is not applied (xtest/known_bugs);
-        // on a local typedef it would change a type, and is refused.
         let outer_aligned = std::mem::take(&mut self.pending_aligned);
-        let is_typedef = self.current == Token::Typedef;
         let stmt = self.parse_stmt_inner()?;
-        if is_typedef && self.pending_aligned != 0 {
+        if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
         self.pending_aligned = outer_aligned;
@@ -5160,7 +5159,7 @@ fn record_tag(
 /// places a file-scope object by it, and refuses it where it would change
 /// a type.
 const ALIGNED_OBJECTS_ONLY: &str =
-    "__attribute__((aligned)) on a type is not supported: selcc aligns file-scope objects only";
+    "__attribute__((aligned)) on a type, a member or a local is not supported: selcc aligns file-scope objects only";
 
 /// The `__builtin_` names source may use, without the prefix: what
 /// libsel's headers expand to, and the SHARC's own.
@@ -5517,8 +5516,8 @@ mod tests {
         assert!(unit.struct_defs.iter().any(|(n, _)| n == "T"));
     }
 
-    /// An attribute that would change a type selcc does not implement is
-    /// refused (pr110817, 20010904-1).
+    /// An attribute that would change a type or a layout selcc does not
+    /// implement is refused (pr110817, 20010904-1).
     #[test]
     fn unimplemented_type_attributes_are_refused() {
         for src in [
@@ -5530,7 +5529,10 @@ mod tests {
             assert!(parse(src).is_err(), "{src}");
         }
         assert!(parse("int g __attribute__((aligned(8)));").is_ok());
-        assert!(parse("void f(void) { int v __attribute__((aligned(8))); }").is_ok());
+        // Not applied on a local or a member, so refused there.
+        assert!(parse("void f(void) { int v __attribute__((aligned(8))); }").is_err());
+        assert!(parse("void f(void) { static int v __attribute__((aligned(8))); }").is_err());
+        assert!(parse("struct S { int x __attribute__((aligned(8))); };").is_err());
         assert!(parse("void f(void) { typedef int T __attribute__((aligned(8))); }").is_err());
     }
 

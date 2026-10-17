@@ -10,18 +10,6 @@ Each entry records the attribution so it does not have to be re-derived.
 `xtest/ir_bisect.sh` to an IR pass; both drive the board a case at a
 time and take the board lock.
 
-## selcc: `aligned` on a struct member or a local is not applied
-
-`struct S { int x __attribute__((aligned(8))); }` lays x out at its own
-alignment: sizeof is 4, gcc's is 8.  `struct S v __attribute__((aligned));`
-in a function gets an ordinary word-aligned frame slot; on a file-scope
-object it is applied.  A member's and a local's are taken and dropped:
-cases/core/
-cctest_probe_attribute_struct_member.c and gcc execute pr22141-2, whose
-answers do not depend on the placement, expect them to build.  Applying
-them needs a member alignment in the struct layout (types.rs) and an
-aligned frame slot; refusing them needs those cases changed.
-
 ## selsim: a loop of one L2 load at four passes, between runs
 
 A loop holding an L2 load now ends as on the board at every EMUCLK
