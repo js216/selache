@@ -41,6 +41,84 @@ static void two_product(float a, float b, float *p, float *e)
 	*e = ((ah * bh - *p) + ah * bl + al * bh) + al * bl;
 }
 
+/* x**n for finite positive x and an integer n, |n| <= 2^16, by repeated
+ * squaring on pairs: a product then carries twice a float's precision,
+ * so the answer is rounded once, at the end -- exact where it can be,
+ * which exp(n * log(x)) is not: powf(2, 16) came out 65535.996.  The pair
+ * products are Dekker's (two_product), written out so the halves of the
+ * base are split once for both its square and its product.  Returns 0,
+ * for the caller's general path, when the power leaves [2^-76, 2^100]:
+ * Dekker's split overflows past 2^116, and below 2^-78 the low partial
+ * products fall under the smallest normal, which the part flushes.  Every
+ * square kept is a factor of the power, so the power's own range bounds
+ * theirs. */
+__attribute__((noinline)) static int pow_int(float x, int n, float *out)
+{
+	const float big = 1.26765060e30f, small = 1.32348898e-23f, split = 4097.0f;
+	unsigned m = n < 0 ? (unsigned)-n : (unsigned)n;
+	float hi = 1.0f, lo = 0.0f, bh = x, bl = 0.0f;
+	float c, bhh, bhl, hh, hl, p, e, s;
+
+	for (;;) {
+		c = split * bh;
+		bhh = c - (c - bh);
+		bhl = bh - bhh;
+		if (m & 1u) {
+			c = split * hi;
+			hh = c - (c - hi);
+			hl = hi - hh;
+			p = hi * bh;
+			e = ((hh * bhh - p) + hh * bhl + hl * bhh) + hl * bhl;
+			e += hi * bl + lo * bh;
+			s = p + e;
+			lo = (p - s) + e;
+			hi = s;
+		}
+		m >>= 1;
+		if (m == 0)
+			break;
+		p = bh * bh;
+		e = ((bhh * bhh - p) + 2.0f * (bhh * bhl)) + bhl * bhl;
+		e += 2.0f * (bh * bl);
+		s = p + e;
+		bl = (p - s) + e;
+		bh = s;
+	}
+	if (!(hi < big && hi > small))
+		return 0;
+	if (n < 0) {
+		/* 1/(hi + lo): r, then the residual of r against it. */
+		float r = 1.0f / hi;
+
+		two_product(hi, r, &p, &e);
+		lo = (((1.0f - p) - e) - lo * r) * r;
+		hi = r;
+	}
+	*out = hi + lo;
+	return 1;
+}
+
+/* x**y for finite positive x and y an integer, |y| <= 2^16, into *out by
+ * pow_int; 0 where the power may leave pow_int's range.  x is in [2^e,
+ * 2^(e+1)), so x^n is between 2^(n*e) and 2^(n*(e+1)). */
+__attribute__((noinline)) static int pow_int_pos(float x, float y, float *out)
+{
+	int n = (int)y;
+	union { float f; unsigned u; } c;
+	int e, lo, hi;
+
+	c.f = x;
+	e = (int)(c.u >> 23) - 127;
+	lo = n * e;
+	hi = n * (e + 1);
+	if (n < 0) {
+		int t = lo;
+		lo = hi;
+		hi = t;
+	}
+	return lo >= -76 && hi <= 100 && pow_int(x, n, out);
+}
+
 /* x**y for finite positive x.
  *
  * `expf(y * logf(x))` loses to the rounding of logf: the error in the
@@ -71,6 +149,19 @@ static float pow_pos(float x, float y)
 	thi = s;
 
 	return expf(thi) * (1.0f + tlo);
+}
+
+/* x**y for finite positive x: an integer power exactly where pow_int
+ * can, else the general path.  (|y| + 2^23) - 2^23 is |y| exactly when
+ * |y|, below 2^23, is an integer: two adds where a conversion and its
+ * check cost a dozen instructions on every call. */
+static float pow_any(float x, float y)
+{
+	float ay = fabsf(y), s;
+
+	if (ay <= 65536.0f && (ay + 8388608.0f) - 8388608.0f == ay && pow_int_pos(x, y, &s))
+		return s;
+	return pow_pos(x, y);
 }
 
 float powf(float x, float y)
@@ -116,8 +207,8 @@ float powf(float x, float y)
 			return NAN;
 		}
 		if (is_odd_int(y))
-			return -pow_pos(-x, y);
-		return pow_pos(-x, y);
+			return -pow_any(-x, y);
+		return pow_any(-x, y);
 	}
-	return pow_pos(x, y);
+	return pow_any(x, y);
 }

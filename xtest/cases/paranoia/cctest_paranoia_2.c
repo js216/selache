@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @sources ../../cases/paranoia/paranoia.c */
+/* @sources paranoia.c */
 
 /* Kahan's paranoia (paranoia.c beside this, its sites numbered by
  * paranoia_import.py) run once; the answer has bit n - 30 set for each
