@@ -206,15 +206,6 @@ its anonymous member was named (16 to 17).  Separately, `z += 1` for a
 FLOAT R0`) where `z += 1.0f` loads the constant.  Both are code quality,
 not correctness.
 
-## selcc: a packed bit-field across a word in an initializer
-
-cctest_gcc_pr79737_1.c (and llvm/cctest_llvm_testcase_InstCombine_1.c)
-lays `int` bit-fields of 18, 1, 24, 15 and 14
-bits under `#pragma pack(1)`, so d straddles the first word.  Reading
-and writing such a field work; a brace initializer naming it is refused
-("bitfield initializer for field d crosses a 32-bit storage word: not
-yet implemented").
-
 ## libsel: the host test build does not compile
 
 `make -C libsel test` builds libsel with the host compiler and

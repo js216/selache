@@ -14850,11 +14850,6 @@ fn lower_struct_init(
             let bit_off = bit_off.unwrap_or(0);
             let width = bit_width.unwrap_or(32) as u32;
             let bit_pos = (byte_off % 4) * 8 + bit_off;
-            if bit_pos + width > 32 {
-                return Err(Error::NotImplemented(format!(
-                    "bitfield initializer for field {fname} crosses a 32-bit storage word"
-                )));
-            }
             let field_mask = if width >= 32 {
                 u32::MAX as i64
             } else {
@@ -14864,25 +14859,43 @@ fn lower_struct_init(
             ctx.emit(IrOp::LoadImm(mask_v, field_mask));
             let val_bits = ctx.alloc_vreg();
             ctx.emit(IrOp::BitAnd(val_bits, val, mask_v));
-            let placed = if bit_pos == 0 {
-                val_bits
-            } else {
-                let sh = ctx.alloc_vreg();
-                ctx.emit(IrOp::LoadImm(sh, bit_pos as i64));
-                let out = ctx.alloc_vreg();
-                ctx.emit(IrOp::Shl(out, val_bits, sh));
-                out
+            // The bits from `bit_pos` of the word in `slot`, `bits` of
+            // them, are `v`'s low ones.
+            let merge = |ctx: &mut LowerCtx, slot: u32, v: VReg, bit_pos: u32, bits: u32| {
+                let placed = if bit_pos == 0 {
+                    v
+                } else {
+                    let sh = ctx.alloc_vreg();
+                    ctx.emit(IrOp::LoadImm(sh, bit_pos as i64));
+                    let out = ctx.alloc_vreg();
+                    ctx.emit(IrOp::Shl(out, v, sh));
+                    out
+                };
+                let mask = if bits >= 32 { u32::MAX as u64 } else { (1u64 << bits) - 1 };
+                let old = ctx.alloc_vreg();
+                emit_frame_slot_load_indirect(ctx, old, slot);
+                let clear_v = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadImm(clear_v, !(mask.wrapping_shl(bit_pos) as i64)));
+                let cleared = ctx.alloc_vreg();
+                ctx.emit(IrOp::BitAnd(cleared, old, clear_v));
+                let merged = ctx.alloc_vreg();
+                ctx.emit(IrOp::BitOr(merged, cleared, placed));
+                emit_frame_slot_store_indirect(ctx, slot, merged);
             };
-            let old = ctx.alloc_vreg();
-            emit_frame_slot_load_indirect(ctx, old, elem_slot);
-            let shifted_mask = (field_mask as u64).wrapping_shl(bit_pos) as i64;
-            let clear_v = ctx.alloc_vreg();
-            ctx.emit(IrOp::LoadImm(clear_v, !shifted_mask));
-            let cleared = ctx.alloc_vreg();
-            ctx.emit(IrOp::BitAnd(cleared, old, clear_v));
-            let merged = ctx.alloc_vreg();
-            ctx.emit(IrOp::BitOr(merged, cleared, placed));
-            emit_frame_slot_store_indirect(ctx, elem_slot, merged);
+            if bit_pos + width > 32 {
+                // A packed field across a word: its high bits start the
+                // next word, the slot below.
+                let low = 32 - bit_pos;
+                merge(ctx, elem_slot, val_bits, bit_pos, low);
+                // Lshr takes the count negated, as LSHIFT does.
+                let sh = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadImm(sh, -(low as i64)));
+                let high = ctx.alloc_vreg();
+                ctx.emit(IrOp::Lshr(high, val_bits, sh));
+                merge(ctx, elem_slot - 1, high, 0, width - low);
+            } else {
+                merge(ctx, elem_slot, val_bits, bit_pos, width);
+            }
             cursor = fidx + 1;
             continue;
         }

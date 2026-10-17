@@ -114,7 +114,6 @@ Example workflow:
 - Float `/` is not correctly rounded, nor IEEE for an overflow, a zero or
   huge divisor, inf or NaN
 - `powf` of an integer power can be an ulp off
-- An initializer of a bit-field `#pragma pack` lays across a word is refused
 - 100000 case labels take selcc about 50 minutes to compile
 - selsim's cycle count can be a few percent off the board's
 - libsel's host test build does not compile
