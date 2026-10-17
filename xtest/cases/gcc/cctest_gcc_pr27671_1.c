@@ -4,6 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
+/* @exp_ticks 0x28 */
+/* @sim_err 17 */
 
 /* PR rtl-optimization/27671.
    The combiner used to simplify "a ^ b == a" to "a" via
