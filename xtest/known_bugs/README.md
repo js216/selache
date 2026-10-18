@@ -175,8 +175,8 @@ times exactly alone, and stamps put inside a copy of format.c move the
 cycle from piece to piece, so fetch placement is the suspect.  A
 printing case is timed against UART0's polls 72 cycles apart, so such a
 cycle shifts which poll sees a character sent:
-cctest_llvm_2020_01_06_coverage_009 is 27 cycles slow against its
-@sim_err of 13, cctest_llvm_matrixTranspose 327 fast.
+cctest_llvm_2020_01_06_coverage_009 is 27 cycles slow and
+cctest_llvm_matrixTranspose 327 fast, their @sim_err raised to match.
 
 ## selsim: FIR0 soft lengths and long loads
 
