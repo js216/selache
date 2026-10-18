@@ -479,6 +479,8 @@ pub struct Machine<'p> {
     held_pipeline: bool,
     /// When the last system MMR read finished.
     mmr_done: u64,
+    /// When the system MMR writes made so far have landed.
+    smmr_write_done: u64,
     refill: bool,
     /// When the running instruction entered the stage where it issued
     /// its memory request, three instructions earlier.
@@ -634,6 +636,7 @@ impl<'p> Machine<'p> {
             y_hist: [0; 3],
             held_pipeline: false,
             mmr_done: 0,
+            smmr_write_done: 0,
             refill: false,
             cur_x: 0,
             l2_write_free: 0,
@@ -735,8 +738,14 @@ impl<'p> Machine<'p> {
                     return r;
                 }
                 let v = match a {
-                    UART0_STAT => self.uart_stat(),
-                    TIMER0_TMR0_CNT => self.cycles as u32,
+                    UART0_STAT => {
+                        self.cycles = self.cycles.max(self.smmr_write_done);
+                        self.uart_stat(self.cycles)
+                    }
+                    TIMER0_TMR0_CNT => {
+                        self.cycles = self.cycles.max(self.smmr_write_done);
+                        self.cycles as u32
+                    }
                     // Plain read/write configuration registers: a read
                     // returns the last write, 0 before one.
                     PORTA_FER | PORTA_MUX | SHBTB_CFG | DPM0_PER_DIS0 | SYSCTL | L1C_CFG => {
@@ -745,7 +754,14 @@ impl<'p> Machine<'p> {
                     _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
                 };
                 if (0x3000_0000..0x4000_0000).contains(&a) {
-                    self.cycles = (self.cycles + Self::SMMR_READ_STALL).div_ceil(MMR_GRID) * MMR_GRID;
+                    let stall = if a == UART0_STAT { Self::UART_READ_STALL } else { Self::SMMR_READ_STALL };
+                    let held = (self.cycles + stall).div_ceil(MMR_GRID) * MMR_GRID - self.cycles;
+                    self.cycles += held;
+                    // The flags set before it are as far from a branch
+                    // after it as without the wait: `R2 = R2 - 1; R0 =
+                    // DM(UART0_STAT); IF NE JUMP` still waits four cycles
+                    // for R2's flags (set 92, dec_n0_mm to dec_n3_mm).
+                    self.flags_cycle += held;
                     // The whole pipeline waited: the instructions behind
                     // make their memory requests after it, not before
                     // (set 39, mm_l2_*: an L2 load right after waits its
@@ -763,6 +779,24 @@ impl<'p> Machine<'p> {
     /// ("multicycle"); on the board two TIMER0 reads back to back sample
     /// 64 cycles apart (xtest/simcal_mb.py, mmr_b2b).
     const SMMR_READ_STALL: u64 = 59;
+
+    /// UART0's registers answer a grid step sooner than TIMER0's: a pass
+    /// of a loop polling UART0_STAT is 8 cycles shorter than the same loop
+    /// reading TIMER0, two reads back to back 128 cycles where TIMER0's
+    /// take 144 (xtest/simcal_mb.py set 93).
+    const UART_READ_STALL: u64 = 51;
+
+    /// A system MMR read waits for the system MMR writes before it to
+    /// land: on the board a TIMER0 read right after a write to TIMER0 or
+    /// to UART0 ends 56 cycles later than alone, each further write 41
+    /// more (xtest/simcal_mb.py set 95; sets 90 and 94 for UART0_STAT
+    /// after UART0_THR).
+    const SMMR_WRITE_TO_READ: u64 = 58;
+    const SMMR_WRITE_SPACING: u64 = 41;
+
+    /// UART0_STAT shows a character sent this many cycles after its last
+    /// bit's time is up (sets 90 and 94 agree from 15 to 22).
+    const UART_STAT_LAG: u64 = 18;
 
     /// FIR0's registers sit on the core's own bus, not the system
     /// fabric: on the board a loop of DMASTAT reads takes 13.4 cycles a
@@ -904,6 +938,10 @@ impl<'p> Machine<'p> {
                     self.fir_written = self.cycles;
                     return Ok(());
                 }
+                if (0x3000_0000..0x4000_0000).contains(&a) {
+                    self.smmr_write_done =
+                        (self.cycles + Self::SMMR_WRITE_TO_READ).max(self.smmr_write_done + Self::SMMR_WRITE_SPACING);
+                }
                 if a == UART0_THR {
                     self.uart.push(v as u8);
                     let char_cycles = self.uart_char_cycles();
@@ -921,9 +959,8 @@ impl<'p> Machine<'p> {
     /// are unsent, TEMT when none are.  On the board one or two written
     /// from idle cost nothing and every one after waits a character time
     /// (xtest/simcal_mb.py set 5, c0_uart1 to c0_uart20).
-    fn uart_stat(&mut self) -> u32 {
-        let now = self.cycles;
-        self.uart_tx.retain(|&done| done > now);
+    fn uart_stat(&mut self, now: u64) -> u32 {
+        self.uart_tx.retain(|&done| done + Self::UART_STAT_LAG > now);
         let mut v = 0;
         if self.uart_tx.len() < 2 {
             v |= UART_STAT_THRE;
@@ -3233,7 +3270,12 @@ impl<'p> Machine<'p> {
                 // measured.
                 self.dag_wait(6);
                 self.dag_written(6, Self::RFRAME_I6_STALL);
-                let read = self.cycles + 1 + Self::DAG_FRAME_STALL;
+                // In a return's delay slot the refill after the slots runs
+                // out the stall, which `flush` charged at the branch: on
+                // the board I6 read as a register right after a return
+                // waits nothing.
+                let refill = if self.pending.is_some() { 6 - 2 } else { 0 };
+                let read = self.cycles + 1 + Self::DAG_FRAME_STALL - refill;
                 self.frame_ready = [read, read];
                 self.i[7] = self.i[6];
                 let saved = self.read32(self.i[6])?;
@@ -4131,22 +4173,25 @@ mod tests {
 
     /// UART0 takes two characters at once and the third when the first is
     /// out, 10 bits of 928 SCLK0 cycles later at xtest's 8N1 and EDBO
-    /// (xtest/simcal_mb.py set 5, c0_uart*).
+    /// (xtest/simcal_mb.py set 5, c0_uart*), which its status shows
+    /// UART_STAT_LAG cycles on (sets 90 and 94).
     #[test]
     fn uart0_sends_at_its_baud_rate() {
         let p = Box::leak(Box::new(program(&[])));
         let mut m = Machine::new(p);
         m.write32(UART0_CLK, 0x8000_0000 | 928).unwrap();
         m.write32(UART0_CTL, 3 << 8 | 1).unwrap();
-        assert_eq!(m.uart_stat(), UART_STAT_THRE | UART_STAT_TEMT);
+        assert_eq!(m.uart_stat(m.cycles), UART_STAT_THRE | UART_STAT_TEMT);
         m.write32(UART0_THR, u32::from(b'a')).unwrap();
-        assert_eq!(m.uart_stat(), UART_STAT_THRE);
+        assert_eq!(m.uart_stat(m.cycles), UART_STAT_THRE);
         m.write32(UART0_THR, u32::from(b'b')).unwrap();
-        assert_eq!(m.uart_stat(), 0);
+        assert_eq!(m.uart_stat(m.cycles), 0);
+        m.cycles += 10 * 928 * 8 + Machine::UART_STAT_LAG - 1;
+        assert_eq!(m.uart_stat(m.cycles), 0);
+        m.cycles += 1;
+        assert_eq!(m.uart_stat(m.cycles), UART_STAT_THRE);
         m.cycles += 10 * 928 * 8;
-        assert_eq!(m.uart_stat(), UART_STAT_THRE);
-        m.cycles += 10 * 928 * 8;
-        assert_eq!(m.uart_stat(), UART_STAT_THRE | UART_STAT_TEMT);
+        assert_eq!(m.uart_stat(m.cycles), UART_STAT_THRE | UART_STAT_TEMT);
     }
 
     /// The port takes an L2 read of another word every other cycle, one of
@@ -4343,6 +4388,23 @@ mod tests {
         assert_eq!(near, far + 5);
     }
 
+    /// A read of UART0_STAT takes a grid step less than one of TIMER0's
+    /// count (xtest/simcal_mb.py set 93, pp_ua_b2b against pp_tm_b2b).
+    #[test]
+    fn a_uart_read_is_a_grid_step_shorter() {
+        let pair = |a: &str| cycles(&[&format!("I0 = {a}"), "R0 = DM(I0, M5)", "R1 = DM(I0, M5)"]);
+        assert_eq!(pair("0x31003008") + 16, pair("0x31018064"));
+    }
+
+    /// A system MMR read's wait does not bring the flags set before it
+    /// nearer a branch after it: the branch still waits four cycles for
+    /// flags two instructions back (xtest/simcal_mb.py set 92, dec_n0_mm).
+    #[test]
+    fn a_held_read_does_not_age_the_flags() {
+        let run = |last: &str| cycles(&["I0 = 0x31003008", "R2 = 1", "R2 = R2 - 1", "R0 = DM(I0, M5)", last, "NOP"]);
+        assert_eq!(run("IF NE JUMP (PC, 2)"), run("NOP") + 4);
+    }
+
     /// A system MMR read ends on SCLK0's 8-cycle grid: after one, up to
     /// four instructions before the next read cost nothing and a fifth a
     /// grid step (xtest/simcal_mb.py set 39, mm_rr0 to mm_rr12).
@@ -4404,6 +4466,40 @@ mod tests {
             cycles(&v)
         };
         assert_eq!(with(&["RFRAME", "R2 = I6"]), with(&["RFRAME", "R2 = I5"]) + 6);
+    }
+
+    /// RFRAME in a return's delay slot: the refill after the slots runs
+    /// out its stall, and I6 read where selcc reads it after a call, the
+    /// second instruction back, waits nothing.  On the
+    /// board an empty call right after a return took 50 cycles, as two
+    /// calls apart did, where the full stall made it 53.
+    #[test]
+    fn rframe_in_a_delay_slot_is_waited_out_by_the_refill() {
+        let setup = ["I6 = 0x2C0000", "R0 = 0x2C0010", "DM(I6, M5) = R0", "M5 = 0"];
+        let with = |tail: &[&str]| {
+            let mut v: Vec<&str> = setup.to_vec();
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        assert_eq!(
+            with(&["JUMP (PC, 3) (DB)", "RFRAME", "NOP", "R0 = PASS R0", "R2 = I6"]),
+            with(&["JUMP (PC, 3) (DB)", "RFRAME", "NOP", "R0 = PASS R0", "R2 = I5"])
+        );
+    }
+
+    /// A system MMR read waits for a write before it to land, 56 cycles
+    /// on the board where it was alone, 40 more for a second write
+    /// (xtest/simcal_mb.py set 95, wt_k0, w2t and nw_k0).
+    #[test]
+    fn a_system_mmr_read_waits_for_the_writes_before_it() {
+        let run = |mid: &[&str]| {
+            let mut v = vec!["I0 = 0x31018064", "I1 = 0x31018070", "R0 = DM(I0, M5)", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            v.extend_from_slice(mid);
+            v.push("R1 = DM(I0, M5)");
+            cycles(&v)
+        };
+        assert_eq!(run(&["DM(I1, M5) = R4", "NOP"]), run(&["NOP", "NOP"]) + 56);
+        assert_eq!(run(&["DM(I1, M5) = R4", "DM(I1, M5) = R4"]), run(&["NOP", "NOP"]) + 96);
     }
 
     /// After RFRAME an address from I7 waits for nothing, one from I6 a

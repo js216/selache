@@ -152,16 +152,31 @@ not each instruction's length; the fetch's grouping is not established.
 
 ## selsim: snprintf and long-division library calls run slow
 
-xtest/simcal_mb.py set 5's c0/c1_snp_d, _lld, _x and _a (snprintf of an
-int, long long, hex, string) run 60 to 520 cycles slower in selsim than
-on the board over 256 calls, _snp_s 70 to 100 faster; c0_udiv64 and
-c0_mod32 alone are within a tick.  cctest_csmith_808d599f is 0.12 %
-slow (159074 cycles, 3 a call of its main loop) with its hot store loop
-exact on the board (set 66), and a regression of the corpus residue on
-selsim's charges puts -0.5 cycles a firing on the loop-of-one-DM-store
-rule over csmith although sets 37 and 56 find that rule exact.  Which
-charge is high is not established; xtest per-site counts (RULESTATS
-instrumentation, not committed) are the tool.
+xtest/simcal_mb.py set 5's c0/c1_snp_d, _lld and _x (snprintf of an int,
+long long, hex) run 85 to 435 cycles slower in selsim than on the board
+over 256 calls, _snp_a (a double as %a) 5365, _snp_s (a string) 65 to
+100 faster; c0_udiv64 and c0_mod32 alone are within a tick.
+cctest_csmith_808d599f is 0.12 % slow (159074 cycles, 3 a call of its
+main loop) with its hot store loop exact on the board (set 66), and a
+regression of the corpus residue on selsim's charges puts -0.5 cycles a
+firing on the loop-of-one-DM-store rule over csmith although sets 37 and
+56 find that rule exact.  Which charge is high is not established; xtest
+per-site counts (RULESTATS instrumentation, not committed) are the tool.
+
+## selsim: a cycle or two off between printed characters
+
+printf("a = %u\n") through a sink that only stamps EMUCLK takes 1438
+cycles from the space to the 0 in selsim, 1436 on the board, and 257
+against 258 from the 0 to the newline; with putchar as the sink the
+error turns to -2 and +1.  Each instruction shape in the stretch
+(returns with RFRAME in the slot, I6 reads and accesses after them,
+flags two instructions before a branch, a store and load of one slot)
+times exactly alone, and stamps put inside a copy of format.c move the
+cycle from piece to piece, so fetch placement is the suspect.  A
+printing case is timed against UART0's polls 72 cycles apart, so such a
+cycle shifts which poll sees a character sent:
+cctest_llvm_2020_01_06_coverage_009 is 27 cycles slow against its
+@sim_err of 13, cctest_llvm_matrixTranspose 327 fast.
 
 ## selsim: FIR0 soft lengths and long loads
 

@@ -58,10 +58,20 @@ The logs of sets 81 to 83 and 85 to 87 come from builds by a selas that
 wrote a one-operand compute's Ry field as 0 (dbff615e); built by a later
 selas, which writes Rx there, those computes wait for nothing they do not
 read; set 88 the end of libsel's double divide refinement, piece by
-piece.
+piece; set 89 libsel putchar's poll of UART0_STAT, piece by piece; set 90 when
+UART0 reports a character written from idle sent; set 91 a taken
+conditional jump after a system MMR read, timed pass by pass; set 92 the
+same with NOPs, a DAG write, a delayed or an unconditional jump about it;
+set 93 TIMER0 against UART0 reads, alone, in pairs and in loops; set
+94 characters written back to back as putchar does, each write stamped;
+set 95 a TIMER0 read k NOPs after a write to TIMER0 or to UART0; set 96
+what follows a write to UART0_THR: NOPs, an L1 load, a DAG use; set 97
+putchar's way out of its poll: a taken jump on the AND of the status;
+set 98 putchar's write of THR through an I4 set just before, against a
+load or store in block 1 the same way.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|88 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|98 <case.c>
 """
 
 import sys
@@ -2175,13 +2185,214 @@ def write_set5(path):
     open(path, "w").write("\n".join(out))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88"):
+def set89():
+    # putchar's poll: I4 = R3, a system MMR read through it, AND, a branch
+    # out not taken and the jump back; built up a piece at a time, and with
+    # the read a register move; 64 passes counted down in R2.
+    def q(text):
+        return '"' + text + ' "'
+
+    rd = "I4 = R3; R0 = DM(I4, M5);"
+    bodies = {"none": "", "ld": "R0 = DM(M5, I1);", "i4ld": rd, "i4ld_and": rd + " R0 = R0 AND R1;",
+              "i4ld_and_br": rd + " R0 = R0 AND R1; IF NE JUMP {L}x;",
+              "full": rd + " R0 = R0 AND R1; IF NE JUMP {L}x; JUMP {L}a; {L}a:",
+              "mv_and_br": "I4 = R3; R0 = R1; R0 = R0 AND R1; IF NE JUMP {L}x;",
+              "mv_full": "I4 = R3; R0 = R1; R0 = R0 AND R1; IF NE JUMP {L}x; JUMP {L}a; {L}a:"}
+    for name, body in bodies.items():
+        v(f"pl_{name}", B0, "raw", q("I9 = I4; R3 = I1; R1 = 0; R2 = 64; {L}t: " + body +
+                                     " R2 = R2 - 1; IF NE JUMP {L}t; {L}x: I4 = I9;"))
+
+
+def set90():
+    # From idle (TEMT), k NOPs, a character written to UART0_THR, j NOPs,
+    # then a poll of UART0_STAT until TEMT (or THRE after a second
+    # character); EMUCLK stamped at the write and at the poll's end.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    poll = "{L}%s: R0 = DM(I4, M5); R0 = R0 AND R5; IF EQ JUMP {L}%s;"
+    pre = "I4 = 0x31003008; R5 = 0x80; R1 = 0x2E; " + poll % ("a", "a") + " "
+    for k in range(0, 96, 4):
+        v(f"ue_k{k}", B0, "trace", q(pre + "NOP; " * k + T + " DM(0x31003024) = R1; " + poll % ("b", "b") +
+                                     " " + T + " " + T))
+    for j in range(0, 96, 4):
+        v(f"ue_j{j}", B0, "trace", q(pre + T + " DM(0x31003024) = R1; " + "NOP; " * j + poll % ("b", "b") +
+                                     " " + T + " " + T))
+    # Every poll stamped, into an 8-word ring at buf1, the count at buf1[8].
+    ring = "B0 = I0; L0 = 8; R2 = 0; "
+    stamp = "{L}b: DM(I0, M6) = EMUCLK; R2 = R2 + 1; R0 = DM(I4, M5); R0 = R0 AND R5; IF EQ JUMP {L}b;"
+    for j in (0, 24, 48, 60, 84):
+        v(f"ur_j{j}", B0, "vals", q(pre + ring + T + " DM(0x31003024) = R1; " + "NOP; " * j + stamp + " " + T +
+                                     " I3 = R3; DM(8, I3) = R2; L0 = 0;"))
+    for j in range(0, 96, 8):
+        v(f"uh_j{j}", B0, "trace", q(pre + T + " DM(0x31003024) = R1; DM(0x31003024) = R1; R5 = 0x20; " +
+                                     "NOP; " * j + poll % ("b", "b") + " " + T + " " + T))
+
+
+def set91():
+    # Loops of 20 passes, each pass stamped into an 8-word ring at buf1: a
+    # system MMR read (UART0_STAT) or an L1 load, then the count's
+    # decrement and a taken jump back on its flags, the three in each
+    # order and with a NOP between.
+    def q(text):
+        return '"' + text + ' "'
+
+    S = "{L}t: DM(I0, M6) = EMUCLK; "
+    J = " IF NE JUMP {L}t;"
+    mm, l1, dec = "R0 = DM(I4, M5);", "R0 = DM(I3, M5);", "R2 = R2 - 1;"
+    bodies = {"mm_dec": mm + " " + dec, "dec_mm": dec + " " + mm, "dec_mm_nop": dec + " " + mm + " NOP;",
+              "mm_nop_dec": mm + " NOP; " + dec, "mm_dec_nop": mm + " " + dec + " NOP;",
+              "l1_dec": l1 + " " + dec, "dec_l1": dec + " " + l1, "dec": dec, "dec_nop": dec + " NOP;",
+              "mm_and_dec": mm + " R0 = R0 AND R5; " + dec}
+    for name, body in bodies.items():
+        v(f"bt_{name}", B0, "vals", q("I4 = 0x31003008; R5 = 0x80; R2 = 20; B0 = I0; L0 = 8; " + S + body + J +
+                                       " L0 = 0;"))
+
+
+def set92():
+    # Set 91's loops, pass by pass: k NOPs after the read or between the
+    # decrement and it, I4 written k before it, the jump back delayed, or
+    # unconditional after a conditional jump out not taken.
+    def q(text):
+        return '"' + text + ' "'
+
+    S = "{L}t: DM(I0, M6) = EMUCLK; "
+    J = " IF NE JUMP {L}t;"
+    mm, dec = "R0 = DM(I4, M5);", "R2 = R2 - 1;"
+    bodies = {}
+    for k in range(11):
+        bodies[f"mm_n{k}_dec"] = mm + " NOP;" * k + " " + dec + J
+    for k in range(7):
+        bodies[f"dec_n{k}_mm"] = dec + " NOP;" * k + " " + mm + J
+    for k in range(6):
+        bodies[f"i4_n{k}_mm_dec"] = "I4 = R3;" + " NOP;" * k + " " + mm + " " + dec + J
+    bodies["mm_dec_db"] = mm + " " + dec + " IF NE JUMP {L}t (DB); NOP; NOP;"
+    bodies["mm_dec_out"] = mm + " " + dec + " IF EQ JUMP {L}x; JUMP {L}t; {L}x:"
+    bodies["mm_and_out"] = mm + " R0 = R0 AND R5; IF NE JUMP {L}x; " + dec + " IF EQ JUMP {L}x; JUMP {L}t; {L}x:"
+    bodies["n_dec"] = dec + J
+    bodies["n_dec_out"] = dec + " IF EQ JUMP {L}x; JUMP {L}t; {L}x:"
+    for name, body in bodies.items():
+        v(f"bq_{name}", B0, "vals", q("I4 = 0x31003008; R3 = I4; R5 = 0x80; R2 = 20; B0 = I0; L0 = 8; " + S + body +
+                                       " L0 = 0;"))
+
+
+def set93():
+    # A read of TIMER0's count or of UART0_STAT: in set 92's loops with k
+    # NOPs after it, and two back to back, pass by pass.
+    def q(text):
+        return '"' + text + ' "'
+
+    S = "{L}t: DM(I0, M6) = EMUCLK; "
+    J = " IF NE JUMP {L}t;"
+    dec = "R2 = R2 - 1;"
+    for tag, rd in (("tm", "R0 = DM(M5, I1);"), ("ua", "R0 = DM(I4, M5);")):
+        for k in (0, 4, 6, 7, 8, 12, 16):
+            v(f"pp_{tag}_n{k}", B0, "vals", q("I4 = 0x31003008; R2 = 20; B0 = I0; L0 = 8; " + S + rd + " NOP;" * k +
+                                               " " + dec + J + " L0 = 0;"))
+        v(f"pp_{tag}_b2b", B0, "vals", q("I4 = 0x31003008; R2 = 20; B0 = I0; L0 = 8; " + S + rd + " " + rd + " " +
+                                          dec + J + " L0 = 0;"))
+    v("pp_tm_ua", B0, "vals", q("I4 = 0x31003008; R2 = 20; B0 = I0; L0 = 8; " + S + "R0 = DM(M5, I1); R0 = DM(I4, M5); " +
+                                dec + J + " L0 = 0;"))
+
+
+def set94():
+    # From idle, 8 characters, each written once THRE is set, as putchar
+    # polls; EMUCLK stamped after each write into buf1[0..7].  Then the
+    # same with k NOPs before each poll.
+    def q(text):
+        return '"' + text + ' "'
+
+    poll = "{L}%s: R0 = DM(I4, M5); R0 = R0 AND R5; IF EQ JUMP {L}%s;"
+    idle = "I4 = 0x31003008; R5 = 0x80; R1 = 0x2E; " + poll % ("a", "a") + " R5 = 0x20; R2 = 8; "
+    # 200 characters, the last 8 writes stamped in a ring at buf1[0..7],
+    # the first write's stamp at buf1[8].
+    v("us_200", B0, "vals", q(idle.replace("R2 = 8;", "R2 = 200; B0 = I0; L0 = 8;") + poll % ("f", "f") +
+                              " DM(0x31003024) = R1; R6 = EMUCLK; I3 = R3; DM(8, I3) = R6; R2 = R2 - 1; {L}c: " +
+                              poll % ("b", "b") + " DM(0x31003024) = R1; DM(I0, M6) = EMUCLK; R2 = R2 - 1;"
+                              " IF NE JUMP {L}c; L0 = 0;"))
+    for k in (0, 8, 16, 24, 32, 40, 48, 56, 64):
+        v(f"us_k{k}", B0, "vals", q(idle + "{L}c: " + "NOP; " * k + poll % ("b", "b") +
+                                    " DM(0x31003024) = R1; DM(I0, M6) = EMUCLK; R2 = R2 - 1; IF NE JUMP {L}c;"))
+
+
+def set95():
+    # From idle (UART0 TEMT), EMUCLK stamped, a write to TIMER0_TMR0_DLY
+    # (its value, 0) or to UART0_THR, k NOPs, a read of TIMER0's count,
+    # stamped again; and xtest_timer_init's six writes before the read.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    idle = "I4 = 0x31003008; R5 = 0x80; R1 = 0x2E; R4 = 0; {L}a: R0 = DM(I4, M5); R0 = R0 AND R5; IF EQ JUMP {L}a; "
+    rd = " R0 = DM(M5, I1); "
+    for k in range(0, 88, 8):
+        v(f"wt_k{k}", B0, "trace", q(idle + T + " DM(0x31018070) = R4;" + " NOP;" * k + rd + T + " " + T))
+        v(f"wu_k{k}", B0, "trace", q(idle + T + " DM(0x31003024) = R1;" + " NOP;" * k + rd + T + " " + T))
+        v(f"nw_k{k}", B0, "trace", q(idle + T + " NOP;" + " NOP;" * k + rd + T + " " + T))
+    v("w2t", B0, "trace", q(idle + T + " DM(0x31018070) = R4; DM(0x31018070) = R4;" + rd + T + " " + T))
+    v("w6t", B0, "trace", q(idle + "R6 = 0x80C; R7 = 0xFFFFFFFF; R8 = 0x80000000; R9 = 1; " + T +
+                            " DM(0x3101800C) = R9; DM(0x31018060) = R6; DM(0x31018068) = R7; DM(0x3101806C) = R8;"
+                            " DM(0x31018070) = R4; DM(0x31018008) = R9;" + rd + T + " " + T))
+
+
+def set96():
+    # From idle (UART0 TEMT), EMUCLK stamped, a write to UART0_THR as
+    # putchar makes it, then what follows it in putchar or a NOP or an L1
+    # load, stamped again.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    idle = "I4 = 0x31003008; R5 = 0x80; R1 = 0x2E; {L}a: R0 = DM(I4, M5); R0 = R0 AND R5; IF EQ JUMP {L}a; I4 = 0x31003024; "
+    wr = " R0 = PASS R5, DM(I4, M5) = R1;"
+    tails = {"none": "", "nop": " NOP;", "nop4": " NOP; NOP; NOP; NOP;", "ld": " R2 = DM(I3, M5);",
+             "ld_nop": " R2 = DM(I3, M5); NOP;", "ldi": " I12 = DM(M5, I3);", "ldi_nop4": " I12 = DM(M5, I3); NOP; NOP; NOP; NOP;",
+             "st": " DM(I3, M5) = R2;", "nop_ld": " NOP; R2 = DM(I3, M5);"}
+    for name, tail in tails.items():
+        v(f"tw_{name}", B0, "trace", q(idle + T + wr + tail + " " + T + " " + T))
+        v(f"nw_{name}", B0, "trace", q(idle + T + " R0 = PASS R5;" + tail + " " + T + " " + T))
+
+
+def set97():
+    # EMUCLK stamped, UART0_STAT read (THRE set: idle) or a register moved,
+    # ANDed with THRE, and a jump on it taken or not, k NOPs between,
+    # stamped again.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    pre = "I4 = 0x31003008; R1 = 0x20; R5 = 0x20; {L}a: R0 = DM(I4, M5); R0 = R0 AND R1; IF EQ JUMP {L}a; NOP; NOP; NOP; NOP; "
+    for src, ld in (("mm", "R0 = DM(I4, M5);"), ("rg", "R0 = PASS R5;")):
+        for cond, name in (("NE", "tk"), ("EQ", "nt")):
+            for k in (0, 1, 2, 4):
+                v(f"xj_{src}_{name}_k{k}", B0, "trace", q(pre + T + " " + ld + " NOP;" * k + " R0 = R0 AND R1; IF " + cond +
+                                                       " JUMP {L}x; NOP; {L}x: " + T + " " + T))
+
+
+def set98():
+    # From idle (UART0 TEMT), EMUCLK stamped, I4 = R0 and k NOPs, then a
+    # store through I4 to UART0_THR or to block 1, or a load from block
+    # 1, stamped again.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    idle = "I4 = 0x31003008; R5 = 0x80; R1 = 0x2E; {L}a: R0 = DM(I4, M5); R0 = R0 AND R5; IF EQ JUMP {L}a; NOP; NOP; NOP; NOP; "
+    for tag, addr, op in (("thr", "R0 = 0x31003024;", "R0 = PASS R5, DM(I4, M5) = R1;"),
+                          ("st1", "R0 = I0;", "R0 = PASS R5, DM(I4, M5) = R1;"),
+                          ("ld1", "R0 = I0;", "R2 = DM(I4, M5);")):
+        for k in range(6):
+            v(f"iw_{tag}_k{k}", B0, "trace", q(idle + addr + " " + T + " I4 = R0;" + " NOP;" * k + " " + op + " " + T + " " + T))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

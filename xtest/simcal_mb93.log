@@ -1,0 +1,36 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pp_tm_n0 208
+tv pp_tm_n0 6f78ef57 6f78efa7 6f78eff7 6f78f047 6f78ee17 6f78ee67 6f78eeb7 6f78ef07 8 9 a b c d e f
+mb pp_tm_n4 208
+tv pp_tm_n4 6ffe9b83 6ffe9bd3 6ffe9c23 6ffe9c73 6ffe9a43 6ffe9a93 6ffe9ae3 6ffe9b33 8 9 a b c d e f
+mb pp_tm_n6 209
+tv pp_tm_n6 7084476d 708447bd 7084480d 7084485d 7084462d 7084467d 708446cd 7084471d 8 9 a b c d e f
+mb pp_tm_n7 228
+tv pp_tm_n7 7109f3de 7109f436 7109f48e 7109f4e6 7109f27e 7109f2d6 7109f32e 7109f386 8 9 a b c d e f
+mb pp_tm_n8 228
+tv pp_tm_n8 718f9fdf 718fa037 718fa08f 718fa0e7 718f9e7f 718f9ed7 718f9f2f 718f9f87 8 9 a b c d e f
+mb pp_tm_n12 228
+tv pp_tm_n12 72166ddb 72166e33 72166e8b 72166ee3 72166c7b 72166cd3 72166d2b 72166d83 8 9 a b c d e f
+mb pp_tm_n16 248
+tv pp_tm_n16 729e5e57 729e5eb7 729e5f17 729e5f77 729e5cd7 729e5d37 729e5d97 729e5df7 8 9 a b c d e f
+mb pp_tm_b2b 368
+tv pp_tm_b2b 73265147 732651d7 73265267 732652f7 73264f07 73264f97 73265027 732650b7 8 9 a b c d e f
+mb pp_ua_n0 188
+tv pp_ua_n0 73ad1ac7 73ad1b0f 73ad1b57 73ad1b9f 73ad19a7 73ad19ef 73ad1a37 73ad1a7f 8 9 a b c d e f
+mb pp_ua_n4 188
+tv pp_ua_n4 7432c6d3 7432c71b 7432c763 7432c7ab 7432c5b3 7432c5fb 7432c643 7432c68b 8 9 a b c d e f
+mb pp_ua_n6 189
+tv pp_ua_n6 74b872e5 74b8732d 74b87375 74b873bd 74b871c5 74b8720d 74b87255 74b8729d 8 9 a b c d e f
+mb pp_ua_n7 208
+tv pp_ua_n7 753e1f7e 753e1fce 753e201e 753e206e 753e1e3e 753e1e8e 753e1ede 753e1f2e 8 9 a b c d e f
+mb pp_ua_n8 208
+tv pp_ua_n8 75c3cb5f 75c3cbaf 75c3cbff 75c3cc4f 75c3ca1f 75c3ca6f 75c3cabf 75c3cb0f 8 9 a b c d e f
+mb pp_ua_n12 208
+tv pp_ua_n12 764a9983 764a99d3 764a9a23 764a9a73 764a9843 764a9893 764a98e3 764a9933 8 9 a b c d e f
+mb pp_ua_n16 228
+tv pp_ua_n16 76d289df 76d28a37 76d28a8f 76d28ae7 76d2887f 76d288d7 76d2892f 76d28987 8 9 a b c d e f
+mb pp_ua_b2b 328
+tv pp_ua_b2b 775a7c67 775a7ce7 775a7d67 775a7de7 775a7a67 775a7ae7 775a7b67 775a7be7 8 9 a b c d e f
+mb pp_tm_ua 348
+tv pp_tm_ua 77e14ac7 77e14b4f 77e14bd7 77e14c5f 77e148a7 77e1492f 77e149b7 77e14a3f 8 9 a b c d e f
+got 55 ticks 1219318

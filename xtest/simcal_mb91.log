@@ -1,0 +1,22 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb bt_mm_dec 188
+tv bt_mm_dec 4277ea66 4277eaae 4277eaf6 4277eb3e 4277e946 4277e98e 4277e9d6 4277ea1e 8 9 a b c d e f
+mb bt_dec_mm 188
+tv bt_dec_mm 42ffdaa4 42ffdaec 42ffdb34 42ffdb7c 42ffd984 42ffd9cc 42ffda14 42ffda5c 8 9 a b c d e f
+mb bt_dec_mm_nop 188
+tv bt_dec_mm_nop 438c527c 438c52c4 438c530c 438c5354 438c515c 438c51a4 438c51ec 438c5234 8 9 a b c d e f
+mb bt_mm_nop_dec 188
+tv bt_mm_nop_dec 441d527f 441d52c7 441d530f 441d5357 441d515f 441d51a7 441d51ef 441d5237 8 9 a b c d e f
+mb bt_mm_dec_nop 188
+tv bt_mm_dec_nop 44ae527e 44ae52c6 44ae530e 44ae5356 44ae515e 44ae51a6 44ae51ee 44ae5236 8 9 a b c d e f
+mb bt_l1_dec 48
+tv bt_l1_dec 4539a521 4539a531 4539a541 4539a551 4539a4e1 4539a4f1 4539a501 4539a511 8 9 a b c d e f
+mb bt_dec_l1 43
+tv bt_dec_l1 45c072f1 45c072ff 45c0730d 45c0731b 45c072b9 45c072c7 45c072d5 45c072e3 8 9 a b c d e f
+mb bt_dec 43
+tv bt_dec 4643dad1 4643dadf 4643daed 4643dafb 4643da99 4643daa7 4643dab5 4643dac3 8 9 a b c d e f
+mb bt_dec_nop 43
+tv bt_dec_nop 46c864f1 46c864ff 46c8650d 46c8651b 46c864b9 46c864c7 46c864d5 46c864e3 8 9 a b c d e f
+mb bt_mm_and_dec 188
+tv bt_mm_and_dec 4756029f 475602e7 4756032f 47560377 4756017f 475601c7 4756020f 47560257 8 9 a b c d e f
+got 55 ticks b1249b

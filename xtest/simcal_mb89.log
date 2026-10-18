@@ -1,0 +1,10 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pl_none 112
+mb pl_ld 647
+mb pl_i4ld 648
+mb pl_i4ld_and 648
+mb pl_i4ld_and_br 712
+mb pl_full 776
+mb pl_mv_and_br 184
+mb pl_mv_full 240
+got 55 ticks 185ada
