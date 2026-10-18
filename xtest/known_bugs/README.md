@@ -168,15 +168,28 @@ per-site counts (RULESTATS instrumentation, not committed) are the tool.
 printf("a = %u\n") through a sink that only stamps EMUCLK takes 1438
 cycles from the space to the 0 in selsim, 1436 on the board, and 257
 against 258 from the 0 to the newline; with putchar as the sink the
-error turns to -2 and +1.  Each instruction shape in the stretch
-(returns with RFRAME in the slot, I6 reads and accesses after them,
-flags two instructions before a branch, a store and load of one slot)
-times exactly alone, and stamps put inside a copy of format.c move the
-cycle from piece to piece, so fetch placement is the suspect.  A
-printing case is timed against UART0's polls 72 cycles apart, so such a
-cycle shifts which poll sees a character sent:
-cctest_llvm_2020_01_06_coverage_009 is 27 cycles slow and
-cctest_llvm_matrixTranspose 327 fast, their @sim_err raised to match.
+error turns to -2 and +1.  A printing case is timed against UART0's
+polls 72 cycles apart, so such a cycle shifts which poll sees a
+character sent: cctest_llvm_2020_01_06_coverage_009 is 27 cycles slow
+and cctest_llvm_matrixTranspose 327 fast, their @sim_err raised to
+match.
+
+Two board rules show in hand-written probes, code and stack in L1
+block 0.  An access through I6 first at a return address, RFRAME in
+the return's slot, costs what any access to the code's block does: its
+wait for I6 goes into the conflict (selsim charges both, a cycle more),
+and an I12 it loads is ready for the JUMP as from such an access.  From
+block 1, as libsel's formatter runs, the wait stays.  And two MR reads
+in a row, `R0 = MR1F; R4 = MR0F`, cost a cycle more than with a NOP
+between them.  Each rule alone puts the putchar stretch above exact,
+but over the corpus each overshoots: cctest_gcc_920501_2 takes the MR
+pair before each ___umod64 and pays the cycle, cctest_op_mul takes the
+same pair 112 times and does not (a NOP between costs it a full cycle
+each, 920501_2 nothing), and with the I6 rule
+cctest_tf_f32_to_ui32 is a cycle a pass fast, the cycle not at any of
+four places a NOP was tried.  The same instructions waiting in one
+place and not in another is fetch placement: the VISA alignment buffer
+selsim does not model.
 
 ## selsim: FIR0 soft lengths and long loads
 
