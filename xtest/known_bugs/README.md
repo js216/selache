@@ -82,10 +82,19 @@ written at D2.  On the board (xtest/simcal_mb.py):
   whatever the fetch (set 64) and add to a DAG wait (set 65), as selsim
   charges; set 66 (cctest_csmith_808d599f's hot loop) is exact.
 
-selsim has no fetch engine: it takes the conflict on the fifth
-instruction executed after the access and cannot read FADDR (it stops
-on set 67).  The rule is not established until a fetch model reproduces
-sets 54 to 67.
+selsim now has a fetch engine fitted to FADDR (sets 67 and 68: 367 of
+456 readings exact, the rest one unit early or late): F1 starts 7 units
+past a branch target and stops 14 short words ahead of the instruction
+four on.  Outside hardware loops the conflict cache is keyed by F1's
+address the cycle after the access, which brings set 28's jump loops of
+8 to 64 PM reads within a tick of the board (they were 3 % fast); in a
+hardware loop the sequencer refetches the body from the top each pass,
+which the engine does not follow, so there the unit five instructions
+on stands for it (set 101: a PM read in a loop of 8 costs nothing a
+pass, as selsim charges).  Still off: jump loops of two to four reads
+(set 28, 7 % fast), the loops of one PM access run once (sets 55 to 57),
+and the FADDR readings a unit out, which a cycle-exact pipeline would
+have to place.
 
 ## selsim: a wait in a nested loop's first pass
 
@@ -167,29 +176,22 @@ per-site counts (RULESTATS instrumentation, not committed) are the tool.
 
 printf("a = %u\n") through a sink that only stamps EMUCLK takes 1438
 cycles from the space to the 0 in selsim, 1436 on the board, and 257
-against 258 from the 0 to the newline; with putchar as the sink the
-error turns to -2 and +1.  A printing case is timed against UART0's
+against 258 from the 0 to the newline, the formatter and the sink both
+in L1 block 1 as libsel has them.  With the sink in block 0 and putchar
+behind it the stretch is exact since the I6 rule below.  Copies of
+format.c with parts cut out move the cycle: without emit and utoa 959
+against 960, with either +1.  A printing case is timed against UART0's
 polls 72 cycles apart, so such a cycle shifts which poll sees a
 character sent: cctest_llvm_2020_01_06_coverage_009 is 27 cycles slow
-and cctest_llvm_matrixTranspose 327 fast, their @sim_err raised to
-match.
+and cctest_llvm_matrixTranspose 327 fast.
 
-Two board rules show in hand-written probes, code and stack in L1
-block 0.  An access through I6 first at a return address, RFRAME in
-the return's slot, costs what any access to the code's block does: its
-wait for I6 goes into the conflict (selsim charges both, a cycle more),
-and an I12 it loads is ready for the JUMP as from such an access.  From
-block 1, as libsel's formatter runs, the wait stays.  And two MR reads
-in a row, `R0 = MR1F; R4 = MR0F`, cost a cycle more than with a NOP
-between them.  Each rule alone puts the putchar stretch above exact,
-but over the corpus each overshoots: cctest_gcc_920501_2 takes the MR
-pair before each ___umod64 and pays the cycle, cctest_op_mul takes the
-same pair 112 times and does not (a NOP between costs it a full cycle
-each, 920501_2 nothing), and with the I6 rule
-cctest_tf_f32_to_ui32 is a cycle a pass fast, the cycle not at any of
-four places a NOP was tried.  The same instructions waiting in one
-place and not in another is fetch placement: the VISA alignment buffer
-selsim does not model.
+Found on the way, each now in selsim: an access through I6 first after
+a return whose RFRAME is in the slot waits for I6 inside a block
+conflict, not after it; an MR read waits for R0, the register its
+unused Ry field names (simcal_mb.py set 99), and so does a 64-bit
+operation of one operand (set 102); a TRUNC or FIX result is late for
+the next compute as a float result is (set 100), and a producer's own
+block conflict gives a late result its time.
 
 ## selsim: FIR0 soft lengths and long loads
 

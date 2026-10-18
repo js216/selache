@@ -68,10 +68,14 @@ set 95 a TIMER0 read k NOPs after a write to TIMER0 or to UART0; set 96
 what follows a write to UART0_THR: NOPs, an L1 load, a DAG use; set 97
 putchar's way out of its poll: a taken jump on the AND of the status;
 set 98 putchar's write of THR through an I4 set just before, against a
-load or store in block 1 the same way.
+load or store in block 1 the same way; set 99 two MR reads in a row, by
+destination; set 100 what reads a TRUNC or FIX result next, and a TRUNC
+whose load conflicts with the fetch; set 101 a PM read in a hardware
+loop, the conflict cache on and off; set 102 a 64-bit FLOAT after a
+compute into R0, the register its unused Ry field names.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|98 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|102 <case.c>
 """
 
 import sys
@@ -2386,13 +2390,73 @@ def set98():
             v(f"iw_{tag}_k{k}", B0, "trace", q(idle + addr + " " + T + " I4 = R0;" + " NOP;" * k + " " + op + " " + T + " " + T))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98"):
+
+def set99():
+    # MR register reads into data registers: an MRF product, then two
+    # reads (or one read and a PASS), destinations of either order.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for a, b in (("R0", "R4"), ("R1", "R4"), ("R4", "R0"), ("R0", "R1"), ("R2", "R5"), ("R5", "R2"), ("R0", "R2")):
+        v(f"mr_{a}{b}", B0, "trace", q(T + f" MRF = R2 * R5 (UUI); {a} = MR1F; {b} = MR0F; " + T + " " + T))
+        v(f"mr_{a}{b}_pass", B0, "trace", q(T + f" MRF = R2 * R5 (UUI); {a} = MR1F; {b} = PASS R3; " + T + " " + T))
+
+
+def set100():
+    # A TRUNC or FIX result read by the next instruction: computes, a move
+    # to a DAG register, a store; and TRUNC with a load from block 0 (the
+    # code's, I3) or block 1 (I0) before an add of its result.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for tag, next_ in (("pass", "R2 = PASS R1;"), ("add", "R2 = R1 + R3;"), ("shift", "R2 = LSHIFT R1 BY 2;"),
+                       ("mul", "R2 = R1 * R3 (SSI);"), ("dag", "I4 = R1;"), ("store", "DM(I3, M5) = R1;"),
+                       ("other", "R2 = PASS R3;")):
+        v(f"fx_trunc_{tag}", B0, "trace", q(T + " R1 = TRUNC F1; " + next_ + " " + T + " " + T))
+    v("fx_fix_pass", B0, "trace", q(T + " R1 = FIX F1; R2 = PASS R1; " + T + " " + T))
+    for blk, ireg in (("b0", "I3"), ("b1", "I0")):
+        for tag, next_ in (("use", "R2 = R2 + R1;"), ("other", "R2 = R2 + R5;")):
+            v(f"fx_ld{blk}_{tag}", B0, "trace", q(T + f" R1 = TRUNC F1, R2 = DM({ireg}, M5); " + next_ + " " + T + " " + T))
+
+
+def set101():
+    # A PM read in a hardware loop of 8 passes against `R0 = 7` in its
+    # place, with the conflict cache on and off (MODE2.CADIS).
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for tag, ins in (("pm", "R0 = PM(I8, M13);"), ("no", "R0 = 7;")):
+        v(f"dl_{tag}", B0, "trace", q(T + " LCNTR = 8, DO {L}e UNTIL LCE; " + ins + " NOP; NOP; NOP; NOP; NOP; NOP; {L}e: NOP; " + T + " " + T))
+        v(f"dl_cadis_{tag}", B0, "trace", q("BIT SET MODE2 0x10; NOP; " + T + " LCNTR = 8, DO {L}e UNTIL LCE; " + ins +
+                                             " NOP; NOP; NOP; NOP; NOP; NOP; {L}e: NOP; " + T + " " + T + " BIT CLR MODE2 0x10; NOP;"))
+
+
+
+def set102():
+    # A 64-bit FLOAT one to three instructions after a compute into R0,
+    # after one into R1 or R3, or two or three after one into its own
+    # source; a 32-bit FLOAT the same.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for tag, pre in (("r0", "R0 = R1 + R2;"), ("r0_2", "R0 = R1 + R2; NOP;"), ("r0_3", "R0 = R1 + R2; NOP; NOP;"),
+                     ("r1", "R1 = R1 + R2;"), ("r3", "R3 = R1 + R2;"), ("r0sh", "R0 = ASHIFT R1 BY -31;"),
+                     ("src2", "R2 = R1 + R2; NOP;"), ("src3", "R2 = R1 + R2; NOP; NOP;"), ("none", "NOP;")):
+        v(f"dfl_{tag}", B0, "trace", q(T + f" {pre} F5:4 = FLOAT R2; " + T + " " + T))
+    v("sfl_r0", B0, "trace", q(T + " R0 = R1 + R2; F5 = FLOAT R2; " + T + " " + T))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

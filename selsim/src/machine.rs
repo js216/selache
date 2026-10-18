@@ -314,10 +314,9 @@ struct FirstPass {
 /// The instruction-conflict cache (Programming Reference, Instruction-
 /// Conflict Cache Control): 32 entries, two ways in each of 16 sets by
 /// the low four bits of the address, the least recently used one
-/// replaced.  Its addresses are 48-bit fetch units ("48-bits of data are
-/// fetched at a time", VISA Instruction Arbitration): with them 64 PM
-/// reads of 32 bits in line miss half the time and 64 dual moves of 48
-/// every time, as on the board (xtest/simcal_mb.py sets 2 and 28).
+/// replaced.  Its addresses are the F1 addresses of the fetches a PM
+/// access meets, in short words (the set by bits 3:0, as on the board:
+/// xtest/known_bugs, cctest_csmith_2defe9c6 moved by 2 to 52).
 #[derive(Debug, Clone, Default)]
 struct ConflictCache {
     sets: [[Option<u32>; 2]; 16],
@@ -459,10 +458,25 @@ pub struct Machine<'p> {
     dag_waited_on: u64,
     /// The last system register written, and the instruction count then.
     sysreg_written: Option<(u32, u64)>,
+    /// The cycle each data register's last producer ran in, its waits
+    /// before it included.
+    produced_cycle: [u64; 16],
+    /// Whether each data register's last producer lost a cycle to a block
+    /// conflict.
+    produced_conflict: [bool; 16],
+    /// The fetch engine (Programming Reference, VISA Instruction Alignment
+    /// Buffer): the next F1 address (FADDR), whether it is fetching, the
+    /// cycle it has been run to, the address the flow goes on at without
+    /// a branch and the instruction in decode.
+    fetch_addr: u32,
+    fetch_run: bool,
+    fetch_at: u64,
+    fetch_seq: u32,
+    fetch_dec: u32,
     /// The instruction-conflict cache, and the instruction counts at which
     /// a PM-bus access's postponed fetch is looked up in it.
     conflict_cache: ConflictCache,
-    cache_due: Vec<u64>,
+    cache_due: Vec<(u64, Option<u32>)>,
     /// A DAG register write is an immediate load, which does not stall.
     dag_immediate: bool,
     /// Cycle count from which a register read of I6 and I7 sees what
@@ -500,6 +514,12 @@ pub struct Machine<'p> {
     l2_read_word: (u32, u64),
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
+    /// When RFRAME in a return's delay slot leaves I6 ready, how long
+    /// the instruction running now waited for that, and the DAG register
+    /// such a load wrote.
+    i6_slot_ready: u64,
+    i6_slot_held: u64,
+    i6_slot_loaded: Option<usize>,
     /// The cycles this instruction waited for a compute's result.
     compute_held: u64,
     /// Sixteenths of a cycle code fetched from L2 has cost and not yet
@@ -622,6 +642,13 @@ impl<'p> Machine<'p> {
             dag_written_at: [0; 32],
             dag_waited_on: 0,
             sysreg_written: None,
+            produced_cycle: [0; 16],
+            produced_conflict: [false; 16],
+            fetch_addr: 0,
+            fetch_run: false,
+            fetch_at: 0,
+            fetch_seq: u32::MAX,
+            fetch_dec: 0,
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
             dag_immediate: false,
@@ -647,6 +674,9 @@ impl<'p> Machine<'p> {
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             dag_held: 0,
+            i6_slot_ready: 0,
+            i6_slot_held: 0,
+            i6_slot_loaded: None,
             compute_held: 0,
             l2_fetch_part: 0,
             trace: false,
@@ -1017,6 +1047,7 @@ impl<'p> Machine<'p> {
             4 => self.b[n],
             5 => (self.s[n] >> 8) as u32,
             6 => match n {
+                0x0 => self.fetch_peek(1),
                 0x3 => self.pc,
                 0x4 => *self.pcstk.last().unwrap_or(&0),
                 0x5 => self.pcstk.len() as u32,
@@ -1123,10 +1154,82 @@ impl<'p> Machine<'p> {
     /// moved to a register outside the PE by the next instruction waits
     /// a cycle (on the board too, for a fixed-point product: xtest
     /// simcal_mb.py set 3, c0_j_imul_ustat and c0_j_fadd_ustat).
+    /// The address of the instruction `n` on from `pc` in program order.
+    fn ahead_of(&self, mut pc: u32, n: u32) -> u32 {
+        for _ in 0..n {
+            pc += self.prog.code.get(&pc).map_or(1, |d| d.len);
+        }
+        pc
+    }
+
+    /// The fetch engine's model, fitted to FADDR on the board (xtest
+    /// simcal_mb.py sets 67 and 68, 367 of 456 readings exact, the rest a
+    /// unit off): after a branch F1 is 7 units of 3 short words past the
+    /// target as the target starts, and goes on a unit a cycle while it
+    /// is less than 14 short words past the instruction four on from the
+    /// one starting, the decoder's, stopping there and starting again
+    /// once a unit is free.
+    const FETCH_LEAD: u32 = 7 * 3;
+    const FETCH_FULL: i64 = 14;
+    const FETCH_DECODE: u32 = 4;
+
+    /// One cycle of the fetch engine against the decoder at `dec`.
+    fn fetch_cycle(addr: &mut u32, run: &mut bool, dec: u32) {
+        let occ = *addr as i64 - dec as i64;
+        if *run && occ >= Self::FETCH_FULL {
+            *run = false;
+        } else if !*run && occ <= Self::FETCH_FULL - 3 {
+            *run = true;
+        }
+        if *run {
+            *addr += 3;
+        }
+    }
+
+    /// Run the fetch engine up to the cycle the instruction at `pc` starts
+    /// in, or restart it at `pc` when the flow has branched there.
+    fn fetch_to(&mut self, pc: u32) {
+        let t = self.cycles;
+        if pc != self.fetch_seq {
+            self.fetch_addr = pc + Self::FETCH_LEAD;
+            self.fetch_run = true;
+            self.fetch_at = t;
+        } else {
+            while self.fetch_at < t {
+                Self::fetch_cycle(&mut self.fetch_addr, &mut self.fetch_run, self.fetch_dec);
+                self.fetch_at += 1;
+            }
+        }
+        self.fetch_dec = self.ahead_of(pc, Self::FETCH_DECODE);
+    }
+
+    /// The F1 address `d` cycles after the current instruction's start.
+    fn fetch_peek(&self, d: u64) -> u32 {
+        let (mut a, mut r) = (self.fetch_addr, self.fetch_run);
+        for _ in 0..d {
+            Self::fetch_cycle(&mut a, &mut r, self.fetch_dec);
+        }
+        a
+    }
+
+    /// Whether a late result in data register `r` is not ready yet: its
+    /// producer ran the instruction before.  The cycle a producer loses
+    /// to its own block conflict gives the result its time
+    /// (xtest/simcal_mb.py set 100, fx_ldb0_use and fx_ldb1_use: `R1 =
+    /// TRUNC F1, R2 = DM(I3, M5); R2 = R2 + R1` waits a cycle with the
+    /// data in block 1, none in the code's block 0; cctest_gcc_20000605_1's
+    /// loop is the second).  Other cycles between do not: a loop's exit
+    /// (cctest_perf_far_exit, 100 times) and an L2 fetch
+    /// (cctest_gcc_struct_ret_1) leave the wait as it is.
+    fn late_pending(&self, r: u32) -> bool {
+        let r = (r & 15) as usize;
+        self.producers[r].at + 1 == self.instret && !self.produced_conflict[r]
+    }
+
     fn move_out_wait(&mut self, src: u32) {
         if (src >> 4) & 0xF == 0 {
             let p = self.producers[(src & 15) as usize];
-            if p.late_for_move() && p.at + 1 == self.instret {
+            if p.late_for_move() && self.late_pending(src) {
                 self.cycles += 1;
             }
         }
@@ -1355,6 +1458,9 @@ impl<'p> Machine<'p> {
             let wait = self.dag_ready[k] - self.cycles;
             self.cycles += wait;
             self.dag_held += wait;
+            if k == 6 && self.dag_ready[6] == self.i6_slot_ready {
+                self.i6_slot_held = wait;
+            }
             self.dag_waited_on = self.dag_waited_on.max(self.dag_written_at[k]);
         }
     }
@@ -1368,6 +1474,9 @@ impl<'p> Machine<'p> {
             }
             self.set_ureg(ureg & !1, w)?;
             return self.set_ureg(ureg | 1, w2);
+        }
+        if self.i6_slot_held > 0 && (0x10..0x30).contains(&ureg) {
+            self.i6_slot_loaded = Some((ureg - 0x10) as usize);
         }
         self.set_ureg(ureg, w)
     }
@@ -1693,6 +1802,21 @@ impl<'p> Machine<'p> {
                     self.set_fixed(rn, v as i64 as u32, false, false);
                     self.astat.af = true;
                 }
+                // A fixed-point result from the float ALU is as late as a
+                // float one: on the board a compute, or a move into a DAG
+                // register, reading it in the next instruction waits a
+                // cycle, a store of it does not (xtest/simcal_mb.py set
+                // 100, fx_trunc_*: 4 cycles, 3 for the store or a register
+                // not written; cctest_tf_f32_to_ui32 takes that pair 317
+                // times).
+                self.producers[(rn & 15) as usize] = Producer {
+                    at: self.instret,
+                    fp_compute: true,
+                    mul: false,
+                    cond: false,
+                    compute: true,
+                    dp_late: false,
+                };
             }
             Float { rn, rx } | FloatBy { rn, rx, .. } => {
                 let scale = match op {
@@ -1750,6 +1874,18 @@ impl<'p> Machine<'p> {
         self.astat.mv = over;
         self.astat.mu = false;
         self.astat.mi = false;
+    }
+
+    /// A read of an MR register into a data register.  Its encoding has
+    /// an Ry field it does not use, and the read waits for the register
+    /// that field names as a compute waits for an operand: selas writes 0
+    /// there, so `R4 = MR0F` right after `R0 = MR1F` waits a cycle and
+    /// after `R1 = MR1F` does not (xtest/simcal_mb.py set 99, mr_*: 5
+    /// cycles against 4; cctest_gcc_920501_2 takes the pair with R0 first
+    /// before each ___umod64, cctest_op_mul with R1 first).
+    fn reads_mr(m: &MulOp) -> bool {
+        use MulOp::*;
+        matches!(m, ReadMr0f { .. } | ReadMr1f { .. } | ReadMr2f { .. } | ReadMr0b { .. } | ReadMr1b { .. } | ReadMr2b { .. })
     }
 
     fn mr_to_reg(&mut self, rn: u32, mr: i128, frac: bool) {
@@ -2364,12 +2500,12 @@ impl<'p> Machine<'p> {
     fn operand_wait(&self, op: &ComputeOp) -> u64 {
         let mut stall = 0u64;
         let mut reads = Self::compute_reads(op);
-        if Self::one_operand_alu(op) {
+        if Self::one_operand_alu(op) || matches!(op, ComputeOp::Mul(m) if Self::reads_mr(m)) {
             reads.extend(self.ry);
         }
         for r in reads {
             let p = self.producers[(r & 15) as usize];
-            if p.late_for_compute() && p.at + 1 == self.instret {
+            if p.late_for_compute() && self.late_pending(r) {
                 stall = 1;
             }
         }
@@ -2463,7 +2599,25 @@ impl<'p> Machine<'p> {
         // (xtest/dp_probe.py: an add after an add it depends on, 5 + 2).
         let now = self.instret;
         let mut stall = 0u64;
-        for (r, c) in Self::dp_reads(op) {
+        let reads = Self::dp_reads(op);
+        // A 64-bit operation of one operand reads the register its unused
+        // Ry field names too, first: `F5:4 = FLOAT R4` waits two cycles
+        // after any compute into R0 the instruction before, none after
+        // one into R1 (xtest/simcal_mb.py set 102; ___lltod's FLOAT after
+        // an ASHIFT into R0, a cycle a call of cctest_llvm_bi_floatdidfnew).
+        // Counted in cycles: a conflict between gives it its time
+        // (cctest_llvm_test_indvars: R0 written two instructions before,
+        // the load between conflicting with the fetch, costs nothing).
+        if let ComputeOp::Dfalu(d) = op {
+            use DfaluOp::*;
+            if let Some(r) = self.ry.filter(|_| !matches!(d, Add { .. } | Sub { .. } | Comp { .. } | FixBy { .. } | TruncBy { .. } | FloatBy { .. } | Scalb { .. })) {
+                let (p, made) = (self.producers[(r & 15) as usize], self.produced_cycle[(r & 15) as usize]);
+                if p.compute && p.at + 2 >= now && !reads.iter().any(|&(x, _)| x == r) {
+                    stall = (made + 3).saturating_sub(self.cycles);
+                }
+            }
+        }
+        for (r, c) in reads {
             let p = self.producers[(r & 15) as usize];
             if p.compute && p.at + 1 == now {
                 stall = stall.max(3u64.saturating_sub(c));
@@ -2903,6 +3057,7 @@ impl<'p> Machine<'p> {
         if let Some(w) = self.watch.as_mut() {
             w(pc, self.cycles);
         }
+        self.fetch_to(pc);
         if self.trace {
             let regs: Vec<String> = (0..16).map(|k| format!("{:x}", self.rf(k))).collect();
             eprintln!(
@@ -2918,6 +3073,7 @@ impl<'p> Machine<'p> {
             );
         }
         let next = pc + dec.len;
+        self.fetch_seq = next;
         let in_delay = self.pending.is_some();
         // In a delayed branch's slots the fetch has gone to the target.
         let fetching = self.pending.map_or(pc, |(target, _)| target);
@@ -2944,6 +3100,8 @@ impl<'p> Machine<'p> {
         }
         self.cur_x = self.y_hist[2];
         self.dag_held = 0;
+        self.i6_slot_held = 0;
+        self.i6_slot_loaded = None;
         self.dag_waited_on = 0;
         self.compute_held = 0;
         self.dp_imposed = 0;
@@ -2956,20 +3114,26 @@ impl<'p> Machine<'p> {
         self.flags_before = self.flags_cycle;
         self.ry = dec.ry;
         self.flag_wait(&instr);
-        // A PM-bus access five instructions back put off the fetch of the
-        // unit this instruction came in (Programming Reference table 4-19):
-        // the cache supplies it, or it costs a cycle and is cached; with
-        // MODE2.CADIS set it always costs one.
-        let due = self.cache_due.len();
-        self.cache_due.retain(|&d| d != self.instret);
-        for _ in self.cache_due.len()..due {
-            if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(pc / 3) {
+        // A PM-bus access five instructions back put off a fetch
+        // (Programming Reference table 4-19): the cache supplies it, or it
+        // costs a cycle and is cached; with MODE2.CADIS set it always
+        // costs one.
+        let now = self.instret;
+        let keys: Vec<u32> = self.cache_due.iter().filter(|d| d.0 == now).map(|d| d.1.unwrap_or(pc / 3)).collect();
+        self.cache_due.retain(|d| d.0 != now);
+        for key in keys {
+            if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(key) {
                 self.cycles += 1;
             }
         }
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        for (r, p) in self.producers.iter().enumerate() {
+            if p.at == self.instret {
+                self.produced_cycle[r] = self.cycles;
+            }
+        }
         // A 64-bit compute its condition skips stalls the next instruction
         // all the same.
         if let Some(op) = Self::instr_compute(&instr) {
@@ -2996,7 +3160,17 @@ impl<'p> Machine<'p> {
         // and block 1 alike); only DM accesses take the block from it.
         let pm_bus = Self::uses_pm_bus(&instr);
         if pm_bus && self.data_blocks & 0x8F != 0 {
-            self.cache_due.push(self.instret + 5);
+            // The fetch it meets is F1's the cycle after (sets 28 and 2: a
+            // jump loop of 8 to 64 PM reads within a tick of the board,
+            // where the unit five instructions on was 3 % fast).
+            // In a hardware loop the sequencer fetches the body again from
+            // the top each pass, which the engine above does not follow:
+            // there the unit five instructions on stands for it (sets 28
+            // and 29 within 3 %; set 101: a PM read in a loop of 8
+            // costs nothing a pass).
+            let in_loop = self.loops.last().is_some_and(|lp| (lp.start..=lp.end).contains(&pc));
+            let key = if in_loop { None } else { Some(self.fetch_peek(1)) };
+            self.cache_due.push((self.instret + 5, key));
         }
         let dm_blocks = if pm_bus && !matches!(instr, Instruction::DualMove { .. }) { 0 } else { self.data_blocks };
         // A data access takes the block the fetch is in: in a delayed
@@ -3011,8 +3185,29 @@ impl<'p> Machine<'p> {
             pc == lp.end && !lp.f1 && lp.term == 15 && self.pending.is_none() && self.pc == next
                 && self.curlcntr.last() == Some(&1)
         });
+        // After a return whose RFRAME sits in the delay slot, an access
+        // through I6 first at the return address, in the code's block,
+        // costs what any conflicting access does: its wait for I6 goes
+        // into the conflict, and a DAG register it loads is ready as from
+        // such an access.  On the board, callees written by hand and
+        // ___udiv64 and ___umod64 alike, `R2 = DM(M7, I6)` there, a store
+        // there and a return there (`I12 = DM(M7, I6); JUMP (M14, I12)
+        // (DB)`) each take a cycle less than both waits, and a NOP put
+        // before the access in cctest_gcc_920501_2 and
+        // cctest_tf_f32_to_ui32 costs a cycle a call.  From block 1, no
+        // conflict, the wait stays: libsel's formatter, there with its
+        // sink, takes it.
+        for r in 0..16 {
+            if self.producers[r].at == self.instret {
+                self.produced_conflict[r] = conflict && !last_of_loop;
+            }
+        }
         if conflict && !last_of_loop {
-            self.cycles += 1;
+            let absorbed = self.i6_slot_held.min(1);
+            self.cycles += 1 - absorbed;
+            if let Some(k) = self.i6_slot_loaded.filter(|_| absorbed > 0) {
+                self.dag_ready[k] -= absorbed;
+            }
         }
         if halted {
             return Ok(false);
@@ -3167,9 +3362,14 @@ impl<'p> Machine<'p> {
                     if !lp.f1 {
                         self.cycles += 11;
                         self.refill = true;
+                        self.fetch_seq = u32::MAX;
                     }
                 } else {
                     self.pc = lp.start;
+                    // The sequencer fetches the top again after the end
+                    // with no break: the fetch goes on a body back.
+                    self.fetch_seq = lp.start;
+                    self.fetch_addr = self.fetch_addr.wrapping_sub(next - lp.start);
                     if let Some(top) = self.loops.last_mut() {
                         top.first = None;
                     }
@@ -3275,6 +3475,7 @@ impl<'p> Machine<'p> {
                 // the board I6 read as a register right after a return
                 // waits nothing.
                 let refill = if self.pending.is_some() { 6 - 2 } else { 0 };
+                self.i6_slot_ready = if refill > 0 { self.dag_ready[6] } else { 0 };
                 let read = self.cycles + 1 + Self::DAG_FRAME_STALL - refill;
                 self.frame_ready = [read, read];
                 self.i[7] = self.i[6];
@@ -3722,7 +3923,7 @@ impl<'p> Machine<'p> {
             } => {
                 if self.cond(cond)? {
                     let p = self.producers[(rx & 15) as usize];
-                    if p.late_for_compute() && p.at + 1 == self.instret {
+                    if p.late_for_compute() && self.late_pending(rx) {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
@@ -4047,6 +4248,43 @@ mod tests {
                     text: text.to_string(),
                 },
             );
+        }
+        p
+    }
+
+    /// An instruction's encoding as selas would place it, VISA compressed.
+    fn laid_out(text: &str) -> (Result<Instruction, String>, Option<Vec<u8>>) {
+        let instr = selas::asmparse::parse_standalone(text).map_err(|_| text.to_string());
+        assert!(instr.is_ok(), "cannot parse `{text}`");
+        let raw = instr.as_ref().ok().and_then(|i| {
+            let isa = selinstr::encode::encode(i).ok()?;
+            Some(match selinstr::visa_encode::visa_encode(i, &isa) {
+                selinstr::visa_encode::VisaEncoded::W16(w) => w.to_be_bytes().to_vec(),
+                selinstr::visa_encode::VisaEncoded::W32(w) => w.to_be_bytes().to_vec(),
+                selinstr::visa_encode::VisaEncoded::W48(b) => b.to_vec(),
+            })
+        });
+        (instr, raw)
+    }
+
+    fn laid_out_len(text: &str) -> u32 {
+        laid_out(text).1.map_or(3, |b| (b.len() / 2) as u32)
+    }
+
+    /// The same, each instruction as long as its VISA encoding, from
+    /// short-word address `base`.
+    fn program_laid_out(base: u32, lines: &[&str]) -> Program {
+        let mut p = Program {
+            entry: base,
+            ..Program::default()
+        };
+        let mut at = base;
+        for text in lines.iter().chain(std::iter::once(&"IDLE")) {
+            let (instr, raw) = laid_out(text);
+            let len = raw.as_ref().map_or(3, |b| (b.len() / 2) as u32);
+            let ry = raw.as_ref().and_then(|b| crate::load::ry_field(b));
+            p.code.insert(at, Decoded { instr, len, ry, text: text.to_string() });
+            at += len;
         }
         p
     }
@@ -4487,6 +4725,83 @@ mod tests {
         );
     }
 
+    /// A load through I6 first at the return address waits for RFRAME's
+    /// I6, and in the code's block that wait takes the conflict with it:
+    /// on the board `R2 = DM(M7, I6)` there costs what a conflicting load
+    /// through I4 does, while from another block, as in libsel's
+    /// formatter, the wait stays (see Rframe's use in `step`).
+    #[test]
+    fn rframe_in_a_delay_slot_hides_the_conflict_of_an_i6_access() {
+        let at = |frame: u32, tail: &str| {
+            let (i6, saved) = (format!("I6 = {frame:#x}"), format!("R0 = {:#x}", frame + 0x10));
+            let i4 = format!("I4 = {:#x}", frame + 0x10);
+            let src = [i6.as_str(), i4.as_str(), saved.as_str(), "DM(I6, M5) = R0", "M5 = 0", "M7 = -1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "JUMP (PC, 3) (DB)", "RFRAME", "NOP", tail];
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(at(0x240000, "R2 = DM(M7, I6)"), at(0x240000, "R2 = DM(M7, I4)"));
+        assert!(at(0x2c0000, "R2 = DM(M7, I6)") > at(0x2c0000, "R2 = DM(M7, I4)"));
+    }
+
+    /// A late result's wait is counted in cycles: the producer's own
+    /// conflict with the code's block gives it the cycle (set 100).
+    #[test]
+    fn a_conflict_after_a_late_result_takes_its_wait() {
+        let at = |data: u32, next: &str| {
+            let i2 = format!("I2 = {data:#x}");
+            let src = [i2.as_str(), "M5 = 0", "R8 = 0x40400000", "R5 = 1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R1 = TRUNC F8, R3 = DM(I2, M5)", next];
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(at(0x240000, "R3 = R3 + R1"), at(0x240000, "R3 = R3 + R5"));
+        assert_eq!(at(0x2c0000, "R3 = R3 + R1"), at(0x2c0000, "R3 = R3 + R5") + 1);
+    }
+
+    /// A 64-bit FLOAT waits for R0, the register its unused Ry field
+    /// names, two cycles after a compute into it (set 102).
+    #[test]
+    fn a_double_float_waits_for_r0_from_the_one_before() {
+        let after = |pre: &str| cycles(&["R1 = 1", "R2 = 3", pre, "F5:4 = FLOAT R2"]);
+        assert_eq!(after("R0 = R1 + R2"), after("R3 = R1 + R2") + 2);
+    }
+
+    /// In code from L2 a late result waits as in L1, the fetch's cycles
+    /// between the two instructions notwithstanding (cctest_gcc_struct_ret_1).
+    #[test]
+    fn a_late_result_in_l2_code_still_waits() {
+        let at = |next: &str| {
+            let src = ["R8 = 0x40400000", "R5 = 1", "R1 = TRUNC F8", next];
+            let p = Box::leak(Box::new(program_at(0xB8_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(at("R3 = R3 + R1"), at("R3 = R3 + R5") + 1);
+    }
+
+    /// A FIX or TRUNC result is late as a float result is: a compute
+    /// reading it next waits a cycle, a store does not (set 100).
+    #[test]
+    fn a_fix_result_is_late_for_the_next_compute() {
+        let after = |next: &str| cycles(&["R1 = 0x40400000", "R3 = 3", "I2 = 0x2C0000", "M5 = 0", "R0 = TRUNC F1", next]);
+        assert_eq!(after("R0 = PASS R0"), after("R2 = PASS R3") + 1);
+        assert_eq!(after("DM(I2, M5) = R0"), after("R2 = PASS R3"));
+    }
+
+    /// An MR read waits for the register its unused Ry field names, R0:
+    /// after `R0 = MR1F` a second read waits a cycle, after `R1 = MR1F`
+    /// none (set 99).
+    #[test]
+    fn an_mr_read_waits_for_r0_from_the_one_before() {
+        let pair = |first: &str, second: &str| cycles(&["R3 = 3", "R0 = 7", "NOP", "NOP", "NOP", "NOP", first, second]);
+        assert_eq!(pair("R0 = MR1F", "R4 = MR0F"), pair("R0 = MR1F", "R4 = PASS R3") + 1);
+        assert_eq!(pair("R1 = MR1F", "R4 = MR0F"), pair("R1 = MR1F", "R4 = PASS R3"));
+    }
+
     /// A system MMR read waits for a write before it to land, 56 cycles
     /// on the board where it was alone, 40 more for a second write
     /// (xtest/simcal_mb.py set 95, wt_k0, w2t and nw_k0).
@@ -4791,15 +5106,16 @@ mod tests {
         assert_eq!(first_pass(&[], &[dag4.as_slice(), &[last(10)]].concat(), 10), first_pass(&[], &dag4, 10) - 3);
     }
 
-    /// A PM-bus access costs a cycle the first time its postponed fetch
-    /// is not in the conflict cache, nothing once it is, whatever block
-    /// its data is in; every time with MODE2.CADIS set (xtest/simcal_mb.py
-    /// sets 28 and 29).
+    /// A PM read in a hardware loop misses the conflict cache on its
+    /// first pass only, and on every pass with MODE2.CADIS set (xtest
+    /// simcal_mb.py set 101: 8 passes of a PM read and seven NOPs cost
+    /// what they do with `R0 = 7` in its place, the first miss hidden
+    /// there).
     #[test]
     fn the_conflict_cache_takes_a_pm_access() {
-        let run = |pre: &str, i8: &str| {
-            let mut src = vec![pre.to_owned(), format!("I8 = {i8}"), "M13 = 0".to_owned(), "LCNTR = 8 , DO (PC, 8) UNTIL LCE".to_owned()];
-            src.push("R0 = PM (I8, M13)".to_owned());
+        let run = |pre: &str, ins: &str| {
+            let mut src = vec![pre.to_owned(), "I8 = 0x2c0000".to_owned(), "M13 = 0".to_owned(), "LCNTR = 8 , DO (PC, 8) UNTIL LCE".to_owned()];
+            src.push(ins.to_owned());
             src.extend((0..7).map(|_| "NOP".to_owned()));
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
@@ -4807,9 +5123,47 @@ mod tests {
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
-        let b1 = run("NOP", "0x2c0000");
-        assert_eq!(run("NOP", "0x240000"), b1);
-        assert_eq!(run("BIT SET MODE2 0x10", "0x2c0000"), b1 + 7);
+        assert_eq!(run("NOP", "R0 = PM (I8, M13)"), run("NOP", "R0 = 7") + 1);
+        assert_eq!(run("BIT SET MODE2 0x10", "R0 = PM (I8, M13)"), run("BIT SET MODE2 0x10", "R0 = 7") + 8);
+    }
+
+    /// FADDR read first at a jump's target is 24 short words past it, as
+    /// every reading of xtest/simcal_mb.py set 67 with nothing between
+    /// shows (fa_*_k0).
+    #[test]
+    fn faddr_after_a_jump_is_eight_units_on() {
+        let skip = laid_out_len("JUMP (PC, 6)") + 3 * laid_out_len("NOP");
+        let jump = format!("JUMP (PC, {skip})");
+        let p = Box::leak(Box::new(program_laid_out(0x12_0000, &[jump.as_str(), "NOP", "NOP", "NOP", "DM (I0, M6) = FADDR", "R1 = 0x12345678", "R1 = 0x12345678", "R1 = 0x12345678", "R1 = 0x12345678"])));
+        let target = 0x12_0000 + skip;
+        let mut m = Machine::new(p);
+        m.i[0] = 0x2c0000;
+        m.m[6] = 1;
+        assert!(matches!(m.run(100), Stop::Halted));
+        assert_eq!(m.read32(0x2c0000).unwrap(), target + 24);
+    }
+
+    /// A jump loop of PM reads meets fetches the engine makes after the
+    /// jump, F1's address the cycle after each read, so they miss each
+    /// pass about every third read: on the board 16 passes of 32 reads
+    /// take 48 cycles more than of 32 NOPs where the unit five
+    /// instructions on had 22 (xtest/simcal_mb.py set 28, cc_pm1_32).
+    #[test]
+    fn a_jump_loop_of_pm_reads_misses_where_its_fetches_do() {
+        let run = |ins: &str| {
+            let mut src = vec!["I8 = 0x2c0000".to_owned(), "M13 = 0".to_owned(), "R2 = 16".to_owned()];
+            src.extend((0..32).map(|_| ins.to_owned()));
+            src.push("R2 = R2 - 1".to_owned());
+            let back = format!("IF NE JUMP (PC, -{})", 32 * laid_out_len(ins) + laid_out_len("R2 = R2 - 1"));
+            src.push(back);
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(10000), Stop::Halted));
+            m.cycles
+        };
+        let extra = run("R0 = PM (I8, M13)") - run("NOP");
+        assert!((40..=48).contains(&extra), "{extra}");
     }
 
     /// In a delayed branch's slots a data access meets the fetch of the
