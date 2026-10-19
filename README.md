@@ -115,7 +115,6 @@ Example workflow:
 - Float `/` is not correctly rounded
 - 100000 case labels take selcc about 3 minutes to compile
 - selsim's cycle count can be a few percent off the board's
-- libsel's host test build does not compile
 
 ### Legal
 
