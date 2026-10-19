@@ -2401,6 +2401,37 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
                 continue;
             }
         }
+        // A base itself a constant added to another, `g.p.y` as `(g + 4) +
+        // 4`, folds on to the start of the chain when the offsets stay a
+        // word in reach and nothing between sets that start again: the
+        // access then needs no add, where stopping at `g.p` left one and a
+        // second index register.  Stopping part way would hold a base from
+        // the middle of the chain until the access, as many at once as
+        // the chain is long past the reach (a copy of 40 words from a
+        // pointer stepped by 4).
+        let (first, mut base, mut total, mut i) = ((base, total, i), base, total, i);
+        while local && !crate::switches::off("offset_chains") {
+            let Some(&i2) = def_at.get(&base).filter(|_| base != 0 && defs.get(&base) == Some(&1)) else { break };
+            let IrOp::Add(_, x, y) = ops[i2] else { break };
+            let (b2, c2) = match (constant(ops, &defs, y), constant(ops, &defs, x)) {
+                (Some(c), _) => (x, c),
+                (None, Some(c)) => (y, c),
+                _ => break,
+            };
+            let t2 = total + c2;
+            let clear = !(i2 + 1..j).any(|m| {
+                dest_vregs(&ops[m]).contains(&b2)
+                    || matches!(
+                        ops[m],
+                        IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }
+                    )
+            });
+            if b2 == 0 || t2 % 4 != 0 || !(-128..=124).contains(&t2) || !clear {
+                (base, total, i) = first;
+                break;
+            }
+            (base, total, i) = (b2, t2, i2);
+        }
         folds.push((j, i, base, total, fixed));
     }
     // A loop takes its fixed bases' folds only where they are a fair share
@@ -3762,6 +3793,41 @@ mod tests {
         assert_eq!(out[3], IrOp::Copy(9, 0));
         assert_eq!(out[5], IrOp::Load(6, 9, 8));
         assert_eq!(out[8], IrOp::Load(8, 7, 0));
+    }
+
+    /// An address that is a constant added to a constant added to a base,
+    /// `g.p.y`, folds both into the access.
+    #[test]
+    fn a_chain_of_offsets_folds_into_the_access() {
+        let ops = vec![
+            IrOp::LoadGlobal(1, "g".into()),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 2),
+            IrOp::LoadImm(5, 4),
+            IrOp::Add(6, 3, 5),
+            IrOp::Load(7, 6, 0),
+            IrOp::Ret(Some(7)),
+        ];
+        let out = fold_address_offsets(&ops);
+        assert!(out.contains(&IrOp::Load(7, 1, 8)), "{out:?}");
+    }
+
+    /// A pointer stepped by 4 forty times: an access within reach of the
+    /// chain's start folds on to it; one past the reach folds on to the
+    /// step before it, not on to a base 31 steps back that would be held
+    /// until then.
+    #[test]
+    fn a_chain_past_reach_folds_one_step() {
+        let mut ops = vec![IrOp::LoadGlobal(1, "g".into()), IrOp::LoadImm(2, 4)];
+        let ptr = |k: u32| if k == 0 { 1 } else { 100 + k };
+        for k in 1..=40 {
+            ops.push(IrOp::Add(ptr(k), ptr(k - 1), 2));
+            ops.push(IrOp::Load(200 + k, ptr(k), 0));
+        }
+        ops.push(IrOp::Ret(None));
+        let out = fold_address_offsets(&ops);
+        assert!(out.contains(&IrOp::Load(203, 1, 12)), "{out:?}");
+        assert!(out.contains(&IrOp::Load(240, ptr(39), 4)), "{out:?}");
     }
 
     /// Two adds of an argument and a constant hoisted out of a hardware

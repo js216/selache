@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 59] = [
+pub const SWITCHES: [(&str, &str); 60] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -56,6 +56,7 @@ pub const SWITCHES: [(&str, &str); 59] = [
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
+    ("offset_chains", "an access folds the one constant add that makes its address into its offset, not a chain of them"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
     ("outer_walks", "pointers in a loop with a loop inside are not walked in DAG registers"),
     ("pair_lanes", "no SIMD: neighbouring loop halves are not paired onto PEx and PEy"),

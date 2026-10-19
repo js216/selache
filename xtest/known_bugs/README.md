@@ -198,17 +198,6 @@ matches to the cycle.  Loads also cost 208 more cycles every 256 words
 past 216 words; selsim charges that as measured.  The cause of neither
 is established.
 
-## selcc: a nested member reloads its base
-
-`g.p.y` for a file-scope struct `g` with a struct member `p` loads the
-address of `g` and then the address of `g.p` again into a second index
-register, where `g.y` of the same layout takes one base and constant
-offsets: cctest_probe_anonymous_struct_global costs a tick more since
-its anonymous member was named (16 to 17).  Separately, `z += 1` for a
-`float _Complex z` converts the integer constant 1 at run time (`F0 =
-FLOAT R0`) where `z += 1.0f` loads the constant.  Both are code quality,
-not correctness.
-
 ## selcc: float division rounding (LLVM compiler-rt divsf3)
 
 llvm/cctest_llvm_bi_divsf3.c checks quotients bit for bit; five ordinary
