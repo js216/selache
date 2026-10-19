@@ -92,26 +92,9 @@ hardware loop the sequencer refetches the body from the top each pass,
 which the engine does not follow, so there the unit five instructions
 on stands for it (set 101: a PM read in a loop of 8 costs nothing a
 pass, as selsim charges).  Still off: jump loops of two to four reads
-(set 28, 7 % fast), the loops of one PM access run once (sets 55 to 57),
-and the FADDR readings a unit out, which a cycle-exact pipeline would
-have to place.
-
-## selsim: a wait in a nested loop's first pass
-
-A loop of one store nested in a loop costs once a run what a wait in
-the outer loop's first pass costs, when the store waits for a DAG
-register written just before the inner DO: one cycle, two for a DM
-store to the code's block (xtest/simcal_mb.py set 50 nn_*_e0 against
-nn_*_e1, at every outer pass count; set 51 for loads, stores, PM and
-DM, inner bodies of 1 to 3 and 1 or 2 inner passes; sets 52 and 53,
-two corpus nests rebuilt).  selsim counts first-pass waits only in the
-innermost loop.  Counting them in every loop around it matches all of
-those, but moves 164 corpus cases past their board tick the other way
-(126 closer): csmith code carries an overcharge elsewhere that the
-missing cycle offset, and the change waits until that is found.  A
-regression of the corpus residue on selsim's charges points at the
-two-cycle loop of one DM store (-0.5 cycles per firing over csmith)
-although sets 37 and 56 find that rule exact.
+(set 28, 7 % fast), the loops of one PM access run once (sets 55 to 57;
+nested, sets 50 and 51 nn_pm_* and ni_pm_*), and the FADDR readings a
+unit out, which a cycle-exact pipeline would have to place.
 
 ## selsim: two 64-bit stalls in a short hardware loop
 

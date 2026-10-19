@@ -188,6 +188,10 @@ struct LoopExit {
     /// The body is one instruction that stores over the DM bus to the
     /// code's block or to L2.
     one_slow_dm: bool,
+    /// The body's first instruction is a dual move in one L1 block; it
+    /// waited on a later pass.
+    dual_first: bool,
+    dual_wait: bool,
     /// The body reads L2 in its first five places, its first instruction
     /// does; it writes L2.
     l2_read: bool,
@@ -291,7 +295,12 @@ impl LoopExit {
             Some(e) if self.len <= 3 && !self.wait_2 => 1u64.saturating_sub(e),
             _ => 0,
         };
-        one + l2 + short + match last_conflict {
+        // A dual move in one block first in a body of three or fewer
+        // costs a cycle once a loop, two if it waited on a later pass for
+        // a result of the pass before (set 105, d_b1p0 to d_b3p0 and
+        // dw_*, 2 and 8 passes).
+        let dual = if self.dual_first && self.len <= 3 { 1 + u64::from(self.dual_wait) } else { 0 };
+        one + l2 + short + dual + match last_conflict {
             false => self.extra,
             true if self.held_3 || matches!(self.len, 3 | 4) => self.extra + 1,
             true => self.left,
@@ -461,9 +470,10 @@ pub struct Machine<'p> {
     /// The cycle each data register's last producer ran in, its waits
     /// before it included.
     produced_cycle: [u64; 16],
-    /// Whether each data register's last producer lost a cycle to a block
-    /// conflict.
-    produced_conflict: [bool; 16],
+    /// Whether each data register's last producer gave a late result its
+    /// time: it lost a cycle to a block conflict, or it ended a counter
+    /// loop.
+    produced_settled: [bool; 16],
     /// The fetch engine (Programming Reference, VISA Instruction Alignment
     /// Buffer): the next F1 address (FADDR), whether it is fetching, the
     /// cycle it has been run to, the address the flow goes on at without
@@ -485,6 +495,9 @@ pub struct Machine<'p> {
     /// L1 blocks the running instruction has accessed data in, a bit
     /// per block.
     data_blocks: u8,
+    /// The running instruction is a dual move with both halves in one L1
+    /// block.
+    dual_one_block: bool,
     /// Cycle counts at which the last three instructions entered the
     /// stage where they execute, most recent first, and whether a flush
     /// emptied the pipeline behind the last one.
@@ -640,7 +653,7 @@ impl<'p> Machine<'p> {
             dag_waited_on: 0,
             sysreg_written: None,
             produced_cycle: [0; 16],
-            produced_conflict: [false; 16],
+            produced_settled: [false; 16],
             fetch_addr: 0,
             fetch_run: false,
             fetch_at: 0,
@@ -651,6 +664,7 @@ impl<'p> Machine<'p> {
             dag_immediate: false,
             frame_ready: [0; 2],
             data_blocks: 0,
+            dual_one_block: false,
             flags_instret: 0,
             flags_cycle: 0,
             flags_before: 0,
@@ -1226,12 +1240,14 @@ impl<'p> Machine<'p> {
     /// (xtest/simcal_mb.py set 100, fx_ldb0_use and fx_ldb1_use: `R1 =
     /// TRUNC F1, R2 = DM(I3, M5); R2 = R2 + R1` waits a cycle with the
     /// data in block 1, none in the code's block 0; cctest_gcc_20000605_1's
-    /// loop is the second).  Other cycles between do not: a loop's exit
-    /// (cctest_perf_far_exit, 100 times) and an L2 fetch
-    /// (cctest_gcc_struct_ret_1) leave the wait as it is.
+    /// loop is the second).  So does a counter loop's exit after its last
+    /// pass (set 104: `F8 = F8 + F12` last in a loop of 1, 2 or 4
+    /// instructions run 1 to 3 times, `F8 = F9 + F8` after it takes no
+    /// wait; cctest_perf_matvec, once a row).  An L2 fetch between
+    /// (cctest_gcc_struct_ret_1) leaves the wait as it is.
     fn late_pending(&self, r: u32) -> bool {
         let r = (r & 15) as usize;
-        self.producers[r].at + 1 == self.instret && !self.produced_conflict[r]
+        self.producers[r].at + 1 == self.instret && !self.produced_settled[r]
     }
 
     fn move_out_wait(&mut self, src: u32) {
@@ -3130,6 +3146,7 @@ impl<'p> Machine<'p> {
         self.simd = simd;
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         self.data_blocks = 0;
+        self.dual_one_block = false;
         self.flags_before = self.flags_cycle;
         self.ry = dec.ry;
         self.flag_wait(&instr);
@@ -3206,11 +3223,20 @@ impl<'p> Machine<'p> {
         });
         for r in 0..16 {
             if self.producers[r].at == self.instret {
-                self.produced_conflict[r] = conflict && !last_of_loop;
+                self.produced_settled[r] = conflict || last_of_loop;
             }
         }
         if conflict && !last_of_loop {
             self.cycles += 1;
+        }
+        // A dual move in one block last in a body of two takes no cycle
+        // for it on the last pass (set 105, d_b2p1: one a pass less one a
+        // loop; not in bodies of 1, 3 or 4).
+        if self.dual_one_block && last_of_loop {
+            let lp = self.loops.last().expect("last_of_loop is in a loop");
+            if self.loop_body(lp.start, lp.end).map_err(Self::stop)?.len() == 2 {
+                self.cycles -= 1;
+            }
         }
         if halted {
             return Ok(false);
@@ -3266,6 +3292,7 @@ impl<'p> Machine<'p> {
                     lp.exit.wait_1 = Some(extra);
                 }
                 lp.exit.wait_2 |= held > 0 && fp.place == 2;
+                lp.exit.dual_first |= fp.place == 0 && self.dual_one_block;
                 if fp.place == 0 && pc == lp.end && !Self::uses_pm_bus(&instr) {
                     lp.exit.one_slow_dm = self.data_blocks & DATA_WRITTEN != 0
                         && (conflict || self.data_blocks & DATA_IN_L2 != 0);
@@ -3275,6 +3302,34 @@ impl<'p> Machine<'p> {
                     lp.exit.len = fp.place;
                 }
                 lp.first = Some(fp);
+            }
+        }
+
+        // The first pass of each loop around the innermost takes the wait
+        // as well, at its own time (set 50, nn_*_e0 against nn_*_e1; set
+        // 51).
+        let around = self.loops.len().saturating_sub(1);
+        for lp in &mut self.loops[..around] {
+            if let (false, Some(mut fp), true) = (lp.f1, lp.first, (lp.start..=lp.end).contains(&pc)) {
+                let at = u64::from(fp.place) + fp.late;
+                let extra = first_pass_extra(at, held);
+                lp.exit.wait(at, held, extra);
+                if !(self.dag_held > 0 && self.dag_waited_on <= fp.at_do) {
+                    fp.late += held - extra;
+                }
+                if conflict && pc != lp.end {
+                    let t = at + 1 + held - extra;
+                    let conflict_extra = first_pass_extra(t, 1);
+                    lp.exit.wait(t, 1, conflict_extra);
+                    fp.late += 1 - conflict_extra;
+                }
+                fp.place += 1;
+                lp.first = Some(fp);
+            }
+        }
+        if let Some(lp) = self.loops.last_mut() {
+            if lp.first.is_none() && pc == lp.start && self.dual_one_block && held > 0 {
+                lp.exit.dual_wait = true;
             }
         }
 
@@ -3698,6 +3753,7 @@ impl<'p> Machine<'p> {
                     if let (Some(a), Some(b)) = (block(self, dm_addr), block(self, pm_addr)) {
                         if a == b {
                             self.cycles += 1;
+                            self.dual_one_block = true;
                         }
                     }
                 }
@@ -5466,6 +5522,51 @@ mod tests {
     fn dual_forwarding_to_the_multiplier_stalls_twice() {
         let m = run(&["R0 = 0x40000000", "R1 = 0x3F800000", "F2 = F0 + F1, F3 = F0 - F1", "F4 = F2 * F3"]);
         assert_eq!(m.cycles - m.instret, 2);
+    }
+
+    /// A late result made last in a counter loop is ready for the
+    /// instruction after the loop.
+    #[test]
+    fn a_loop_exit_gives_a_late_result_its_time() {
+        let exit = |after: &str| cycles(&["LCNTR = 2 , DO (PC, 2) UNTIL LCE", "NOP", "F8 = F8 + F12", after]);
+        assert_eq!(exit("F8 = F9 + F8"), exit("F5 = F9 + F3"));
+    }
+
+    /// A dual move in one block in a loop of two, against one in two
+    /// blocks: a cycle a pass, one more a loop at the top of the body,
+    /// one less a loop at its end, two more a loop at the top when it
+    /// waits on a later pass.
+    #[test]
+    fn a_dual_move_in_one_block_costs_by_its_place_in_a_loop() {
+        let dual = |pm_at: &str, first: &str, second: &str| {
+            cycles(&["I0 = 0x2C0000", "M0 = 0", pm_at, "M8 = 0", "LCNTR = 8 , DO (PC, 2) UNTIL LCE", first, second, "NOP"])
+        };
+        let mv = "R4 = DM(I0, M0), R3 = PM(I8, M8)";
+        let (one, two) = ("I8 = 0x2C0100", "I8 = 0x300100");
+        assert_eq!(dual(one, mv, "NOP"), dual(two, mv, "NOP") + 9);
+        assert_eq!(dual(one, "NOP", mv), dual(two, "NOP", mv) + 7);
+        let mv_wait = "R13 = R13 + R1, R4 = DM(I0, M0), R3 = PM(I8, M8)";
+        assert_eq!(dual(one, mv_wait, "R1 = R4 * R3 (SSI)"), dual(two, mv_wait, "R1 = R4 * R3 (SSI)") + 10);
+    }
+
+    /// A store in a loop nested in a loop's first pass, waiting for the
+    /// index register written just before the inner DO: the wait costs
+    /// what four NOPs there cost, and a cycle more with the data in the
+    /// code's block (simcal_mb.py set 50, nn_dm_*_m1_e0 against _e1).
+    #[test]
+    fn a_wait_in_a_nested_first_pass_costs_the_outer_loop_too() {
+        let nest = |data: &str, nops: usize| {
+            let mut src = vec![format!("R0 = {data}"), "M5 = 0".to_owned(), format!("LCNTR = 1 , DO (PC, {}) UNTIL LCE", 4 + nops), "I4 = R0".to_owned()];
+            src.extend((0..nops).map(|_| "NOP".to_owned()));
+            src.extend(["LCNTR = 1 , DO (PC, 1) UNTIL LCE", "DM (I4, M5) = R3", "R0 = R0 + R1", "NOP"].map(str::to_owned));
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(nest("0x2C0000", 0), nest("0x2C0000", 4));
+        assert_eq!(nest("0x240000", 0), nest("0x240000", 4) + 1);
     }
 
     /// Fixed-point results forwarded to both multiplier operands wait as
