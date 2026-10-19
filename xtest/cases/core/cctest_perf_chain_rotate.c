@@ -5,7 +5,7 @@
 /* @expect 0xbb5fb8a0 */
 /* @exp_ticks 0xb147 */
 /* @sim_err 18625 */
-/* @max_ticks 392927 */
+/* @max_ticks 130000 */
 /* @slow_without circptr,dag_walks,graph,hwloops */
 
 // Mixer outputs turned in place by an oscillator read round its tables.

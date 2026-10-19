@@ -174,16 +174,14 @@ per-site counts (RULESTATS instrumentation, not committed) are the tool.
 
 ## selsim: a cycle or two off between printed characters
 
-printf("a = %u\n") through a sink that only stamps EMUCLK takes 1438
-cycles from the space to the 0 in selsim, 1436 on the board, and 257
-against 258 from the 0 to the newline, the formatter and the sink both
-in L1 block 1 as libsel has them.  With the sink in block 0 and putchar
-behind it the stretch is exact since the I6 rule below.  Copies of
-format.c with parts cut out move the cycle: without emit and utoa 959
-against 960, with either +1.  A printing case is timed against UART0's
-polls 72 cycles apart, so such a cycle shifts which poll sees a
-character sent: cctest_llvm_2020_01_06_coverage_009 is 27 cycles slow
-and cctest_llvm_matrixTranspose 327 fast.
+printf("a = %u\n") through libsel's own sink, and through stamping sinks
+in L1 block 1 as libsel has its code, now times exactly as on the board,
+character by character.  With the sink in block 0 and putchar behind it
+the stretch from the space to the 0 is 1442 cycles in selsim, 1444 on
+the board, and 263 against 262 to the newline.  A printing case is timed
+against UART0's polls 72 cycles apart, so such a cycle shifts which poll
+sees a character sent: cctest_llvm_matrixTranspose is 328 fast;
+cctest_llvm_2020_01_06_coverage_009 is down to 2.
 
 Found on the way, each now in selsim: an access through I6 first after
 a return whose RFRAME is in the slot waits for I6 inside a block
@@ -191,7 +189,12 @@ conflict, not after it; an MR read waits for R0, the register its
 unused Ry field names (simcal_mb.py set 99), and so does a 64-bit
 operation of one operand (set 102); a TRUNC or FIX result is late for
 the next compute as a float result is (set 100), and a producer's own
-block conflict gives a late result its time.
+block conflict gives a late result its time.  RFRAME in a return's slot
+leaves I6 a cycle sooner than elsewhere, which block 0 code spends on
+RFRAME's own conflicting read, and I7 modified first after a return
+waits as a read of it does; TIMER0's count moves on the 8-cycle grid, so
+selsim's window is a whole number of ticks as the board's is (4328 of
+4903 corpus cases exact).
 
 ## selsim: FIR0 soft lengths and long loads
 

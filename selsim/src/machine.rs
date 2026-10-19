@@ -514,12 +514,6 @@ pub struct Machine<'p> {
     l2_read_word: (u32, u64),
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
-    /// When RFRAME in a return's delay slot leaves I6 ready, how long
-    /// the instruction running now waited for that, and the DAG register
-    /// such a load wrote.
-    i6_slot_ready: u64,
-    i6_slot_held: u64,
-    i6_slot_loaded: Option<usize>,
     /// The cycles this instruction waited for a compute's result.
     compute_held: u64,
     /// Sixteenths of a cycle code fetched from L2 has cost and not yet
@@ -674,9 +668,6 @@ impl<'p> Machine<'p> {
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             dag_held: 0,
-            i6_slot_ready: 0,
-            i6_slot_held: 0,
-            i6_slot_loaded: None,
             compute_held: 0,
             l2_fetch_part: 0,
             trace: false,
@@ -772,9 +763,16 @@ impl<'p> Machine<'p> {
                         self.cycles = self.cycles.max(self.smmr_write_done);
                         self.uart_stat(self.cycles)
                     }
+                    // The count TIMER0 holds when the read lands, on the
+                    // system clock's grid: the board's ticks are 8 cycles,
+                    // so a window between two reads is a whole number of
+                    // them whatever the code before it (xtest harness:
+                    // 0 to 8 NOPs before the timer starts give 368 cycles
+                    // every time on the board, 362 to 369 when selsim
+                    // returned the cycle the read was issued in).
                     TIMER0_TMR0_CNT => {
                         self.cycles = self.cycles.max(self.smmr_write_done);
-                        self.cycles as u32
+                        ((self.cycles + Self::SMMR_READ_STALL).div_ceil(MMR_GRID) * MMR_GRID) as u32
                     }
                     // Plain read/write configuration registers: a read
                     // returns the last write, 0 before one.
@@ -1391,6 +1389,12 @@ impl<'p> Machine<'p> {
     /// circular whatever CBUFEN says.
     /// `Idst = MODIFY(In, v)`: circular per In's B and L.
     fn modify(&mut self, n: usize, dst: usize, v: i32, width: MemWidth) {
+        // I7 modified after RFRAME waits as a read of it does: a cycle
+        // first at a return address from code in block 1, none from block
+        // 0 (callees written by hand, `I7 = MODIFY (I7, 0)`).
+        if n == 7 {
+            self.frame_read_wait(0x17);
+        }
         self.dag_wait(n);
         let addr = self.i[n];
         let s = match width {
@@ -1458,9 +1462,6 @@ impl<'p> Machine<'p> {
             let wait = self.dag_ready[k] - self.cycles;
             self.cycles += wait;
             self.dag_held += wait;
-            if k == 6 && self.dag_ready[6] == self.i6_slot_ready {
-                self.i6_slot_held = wait;
-            }
             self.dag_waited_on = self.dag_waited_on.max(self.dag_written_at[k]);
         }
     }
@@ -1474,9 +1475,6 @@ impl<'p> Machine<'p> {
             }
             self.set_ureg(ureg & !1, w)?;
             return self.set_ureg(ureg | 1, w2);
-        }
-        if self.i6_slot_held > 0 && (0x10..0x30).contains(&ureg) {
-            self.i6_slot_loaded = Some((ureg - 0x10) as usize);
         }
         self.set_ureg(ureg, w)
     }
@@ -3100,8 +3098,6 @@ impl<'p> Machine<'p> {
         }
         self.cur_x = self.y_hist[2];
         self.dag_held = 0;
-        self.i6_slot_held = 0;
-        self.i6_slot_loaded = None;
         self.dag_waited_on = 0;
         self.compute_held = 0;
         self.dp_imposed = 0;
@@ -3185,29 +3181,13 @@ impl<'p> Machine<'p> {
             pc == lp.end && !lp.f1 && lp.term == 15 && self.pending.is_none() && self.pc == next
                 && self.curlcntr.last() == Some(&1)
         });
-        // After a return whose RFRAME sits in the delay slot, an access
-        // through I6 first at the return address, in the code's block,
-        // costs what any conflicting access does: its wait for I6 goes
-        // into the conflict, and a DAG register it loads is ready as from
-        // such an access.  On the board, callees written by hand and
-        // ___udiv64 and ___umod64 alike, `R2 = DM(M7, I6)` there, a store
-        // there and a return there (`I12 = DM(M7, I6); JUMP (M14, I12)
-        // (DB)`) each take a cycle less than both waits, and a NOP put
-        // before the access in cctest_gcc_920501_2 and
-        // cctest_tf_f32_to_ui32 costs a cycle a call.  From block 1, no
-        // conflict, the wait stays: libsel's formatter, there with its
-        // sink, takes it.
         for r in 0..16 {
             if self.producers[r].at == self.instret {
                 self.produced_conflict[r] = conflict && !last_of_loop;
             }
         }
         if conflict && !last_of_loop {
-            let absorbed = self.i6_slot_held.min(1);
-            self.cycles += 1 - absorbed;
-            if let Some(k) = self.i6_slot_loaded.filter(|_| absorbed > 0) {
-                self.dag_ready[k] -= absorbed;
-            }
+            self.cycles += 1;
         }
         if halted {
             return Ok(false);
@@ -3465,17 +3445,20 @@ impl<'p> Machine<'p> {
                 // An address formed from the I6 it restores waits less than
                 // table 4-40's six: on the board a use four instructions on
                 // waits nothing (set 5, c0_nest0_b2 to _nest4_b2, each NOP
-                // of the tail a cycle).  Three is the most the data allows;
-                // a use nearer than four, which selcc never emits, is not
-                // measured.
-                self.dag_wait(6);
-                self.dag_written(6, Self::RFRAME_I6_STALL);
+                // of the tail a cycle).  Three is the most the data allows.
                 // In a return's delay slot the refill after the slots runs
-                // out the stall, which `flush` charged at the branch: on
-                // the board I6 read as a register right after a return
-                // waits nothing.
+                // out a cycle of it, and the stall on a read of I6 as a
+                // register, which `flush` charged at the branch: on the
+                // board an access through I6 first at the return address
+                // waits a cycle from code in block 1, from block 0 the
+                // cycle RFRAME's own read loses to the fetch (callees
+                // written by hand: 14 passes of a call and a load through
+                // I6 cost 14 cycles more than through I4 from block 1, the
+                // same from block 0), and I6 read as a register waits
+                // nothing.
                 let refill = if self.pending.is_some() { 6 - 2 } else { 0 };
-                self.i6_slot_ready = if refill > 0 { self.dag_ready[6] } else { 0 };
+                self.dag_wait(6);
+                self.dag_written(6, Self::RFRAME_I6_STALL - u64::from(refill > 0));
                 let read = self.cycles + 1 + Self::DAG_FRAME_STALL - refill;
                 self.frame_ready = [read, read];
                 self.i[7] = self.i[6];
@@ -4725,13 +4708,13 @@ mod tests {
         );
     }
 
-    /// A load through I6 first at the return address waits for RFRAME's
-    /// I6, and in the code's block that wait takes the conflict with it:
-    /// on the board `R2 = DM(M7, I6)` there costs what a conflicting load
-    /// through I4 does, while from another block, as in libsel's
-    /// formatter, the wait stays (see Rframe's use in `step`).
+    /// A load through I6 first at the return address waits a cycle for
+    /// RFRAME's I6 from code in block 1, and from block 0 RFRAME's own
+    /// conflicting read gives it that cycle: there it costs what a
+    /// conflicting load through I4 does.  I7 modified there waits as a
+    /// read of I7 does.
     #[test]
-    fn rframe_in_a_delay_slot_hides_the_conflict_of_an_i6_access() {
+    fn rframe_in_a_delay_slot_leaves_i6_a_cycle_behind() {
         let at = |frame: u32, tail: &str| {
             let (i6, saved) = (format!("I6 = {frame:#x}"), format!("R0 = {:#x}", frame + 0x10));
             let i4 = format!("I4 = {:#x}", frame + 0x10);
@@ -4742,7 +4725,8 @@ mod tests {
             m.cycles
         };
         assert_eq!(at(0x240000, "R2 = DM(M7, I6)"), at(0x240000, "R2 = DM(M7, I4)"));
-        assert!(at(0x2c0000, "R2 = DM(M7, I6)") > at(0x2c0000, "R2 = DM(M7, I4)"));
+        assert_eq!(at(0x2c0000, "R2 = DM(M7, I6)"), at(0x2c0000, "R2 = DM(M7, I4)") + 1);
+        assert_eq!(at(0x2c0000, "I7 = MODIFY (I7, 0)"), at(0x2c0000, "R2 = R3") + 1);
     }
 
     /// A late result's wait is counted in cycles: the producer's own
@@ -4800,6 +4784,20 @@ mod tests {
         let pair = |first: &str, second: &str| cycles(&["R3 = 3", "R0 = 7", "NOP", "NOP", "NOP", "NOP", first, second]);
         assert_eq!(pair("R0 = MR1F", "R4 = MR0F"), pair("R0 = MR1F", "R4 = PASS R3") + 1);
         assert_eq!(pair("R1 = MR1F", "R4 = MR0F"), pair("R1 = MR1F", "R4 = PASS R3"));
+    }
+
+    /// TIMER0's count moves on the system clock's grid: the window between
+    /// two reads is the same whatever runs before the first.
+    #[test]
+    fn timer0_counts_on_the_grid() {
+        let window = |pad: usize| {
+            let mut v = vec!["I0 = 0x31018064"; 1];
+            v.extend(std::iter::repeat_n("NOP", pad));
+            v.extend(["R0 = DM(I0, M5)", "R2 = R2 + R2", "R1 = DM(I0, M5)", "R1 = R1 - R0"]);
+            run(&v).rf(1)
+        };
+        let w: Vec<u32> = (0..9).map(window).collect();
+        assert!(w.iter().all(|&x| x == w[0] && x % 8 == 0), "{w:?}");
     }
 
     /// A system MMR read waits for a write before it to land, 56 cycles
