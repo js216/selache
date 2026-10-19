@@ -174,11 +174,14 @@ tick; cctest_gcc_struct_ret_1 is 5952 fast.
 printf("a = %u\n") through libsel's own sink, and through stamping sinks
 in L1 block 1 as libsel has its code, now times exactly as on the board,
 character by character.  With the sink in block 0 and putchar behind it
-the stretch from the space to the 0 is 1442 cycles in selsim, 1444 on
-the board, and 263 against 262 to the newline.  A printing case is timed
-against UART0's polls 72 cycles apart, so such a cycle shifts which poll
-sees a character sent: cctest_llvm_matrixTranspose is 328 fast;
-cctest_llvm_2020_01_06_coverage_009 is down to 2.
+(probe pf_sink2, 2026-10-19, libsel as f23a5e87 builds it) every stretch
+between characters matches but the first conversion's, from the space to
+the 0: 1437 cycles in selsim, 1438 on the board; the four after it
+match.  A printing case is timed against UART0's polls 72 cycles apart,
+so such a cycle shifts which poll sees a character sent;
+cctest_llvm_matrixTranspose (424 fast) prints doubles, whose conversion
+runs from L2 (see the L2 code entry);
+cctest_llvm_2020_01_06_coverage_009 is exact.
 
 Found on the way, each now in selsim: an access through I6 first after
 a return whose RFRAME is in the slot waits for I6 inside a block
