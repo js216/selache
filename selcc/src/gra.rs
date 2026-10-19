@@ -1473,6 +1473,7 @@ fn store(slot: u32, reg: u32) -> Vec<MachInstr> {
 fn spill(
     instrs: &[MachInstr],
     spilled: &BTreeMap<u32, u32>,
+    labels: &BTreeSet<usize>,
     next_vreg: &mut u32,
 ) -> (Vec<MachInstr>, Vec<usize>, Vec<u32>) {
     let span = groups(instrs);
@@ -1505,6 +1506,13 @@ fn spill(
         }
     }
     let mut dropped = vec![false; n];
+    // A read in the group right after the one that defined the vreg takes
+    // the definition's temporary: the store and the reload would sit next
+    // to each other with the value still in the register, and the
+    // temporary then lives where the reload's would have.  Not at a
+    // label, where another path comes in.
+    let reuse = !crate::switches::off("spill_reuse");
+    let mut defined_by: HashMap<u32, (usize, u32)> = HashMap::new();
     // A group reloads before its first instruction and stores after its
     // last, so a spilled vreg defined inside one cannot be read later in
     // the same group.
@@ -1551,12 +1559,19 @@ fn spill(
                 });
                 continue;
             }
-            let t = *next_vreg;
-            *next_vreg += 1;
-            temps.push(t);
-            rename.insert(v, t);
             let slot = spilled[&v];
-            if e.vuses.contains(&v) {
+            let held = defined_by
+                .get(&v)
+                .filter(|&&(end, _)| reuse && end + 1 == a && !labels.contains(&a) && e.vuses.contains(&v))
+                .map(|&(_, t)| t);
+            let t = held.unwrap_or_else(|| {
+                let t = *next_vreg;
+                *next_vreg += 1;
+                temps.push(t);
+                t
+            });
+            rename.insert(v, t);
+            if e.vuses.contains(&v) && held.is_none() {
                 before[a].extend(reload(slot, t));
             }
             if e.vdefs.contains(&v) {
@@ -1565,6 +1580,7 @@ fn spill(
                     "regalloc: a spilled vreg is defined by a control transfer"
                 );
                 after[b].extend(store(slot, t));
+                defined_by.insert(v, (b, t));
             }
         }
         renamed[i] = MachInstr {
@@ -1735,7 +1751,8 @@ pub fn try_allocate(
                     new_spills.insert(v, s);
                 }
                 bump(&mut next_vreg);
-                let (out, moved, temps) = spill(&stream, &new_spills, &mut next_vreg);
+                let labels: BTreeSet<usize> = label_at.values().copied().collect();
+                let (out, moved, temps) = spill(&stream, &new_spills, &labels, &mut next_vreg);
                 for t in temps {
                     unspillable.insert(t);
                 }
@@ -1995,6 +2012,26 @@ mod tests {
         assert_eq!(g[0], (0, 2));
         assert_eq!(g[3], (3, 3));
         assert_eq!(g[4], (4, 6));
+    }
+
+    /// A spilled value read in the very next instruction keeps the
+    /// register it was made in: a store and no reload, unless a label
+    /// lets another path in before the read.
+    #[test]
+    fn a_read_right_after_a_spilled_definition_needs_no_reload() {
+        let instrs = vec![add(5, 1, 2), add(6, 5, 3), add(7, 6, 5)];
+        let spilled: BTreeMap<u32, u32> = [(5, 0)].into_iter().collect();
+        let count = |labels: &[usize]| {
+            let mut next = 100;
+            let (out, _, _) = spill(&instrs, &spilled, &labels.iter().copied().collect(), &mut next);
+            let mut v = Vec::new();
+            crate::regalloc::emit_spill_access_pub(&mut v, 0, 0, false);
+            let is_reload = |m: &MachInstr| std::mem::discriminant(&m.instr) == std::mem::discriminant(&v[0].instr)
+                && !matches!(m.instr, Instruction::Compute { .. });
+            out.iter().filter(|m| is_reload(m)).count()
+        };
+        assert_eq!(count(&[]), 2, "one store, and one reload for the read two on");
+        assert_eq!(count(&[1]), 3, "a label at the read reloads");
     }
 
     #[test]

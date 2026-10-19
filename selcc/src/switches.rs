@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 60] = [
+pub const SWITCHES: [(&str, &str); 61] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -68,6 +68,7 @@ pub const SWITCHES: [(&str, &str); 60] = [
     ("restrict_alias", "a restrict pointer's accesses keep their order with every other walk's"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
+    ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
     ("thread_jumps", "a jump to a jump is taken twice, and a jump to the next op is kept"),
     ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
     ("unreachable", "code no path reaches is compiled and emitted"),
