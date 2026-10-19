@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
-#include <errno.h>
+#include "../include/errno.h"
 
 #define TEST(name) static void name(void)
 #define ASSERT(cond) do { \

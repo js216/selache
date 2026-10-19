@@ -209,13 +209,6 @@ its anonymous member was named (16 to 17).  Separately, `z += 1` for a
 FLOAT R0`) where `z += 1.0f` loads the constant.  Both are code quality,
 not correctness.
 
-## libsel: the host test build does not compile
-
-`make -C libsel test` builds libsel with the host compiler and
--Werror -pedantic: src/stdio/format.c fails on `#pragma section` (unknown
-to gcc) and a pointer-to-integer cast, as it did before the double
-removal; the host tests have not run since.
-
 ## selcc: float division rounding (LLVM compiler-rt divsf3)
 
 llvm/cctest_llvm_bi_divsf3.c checks quotients bit for bit; five ordinary

@@ -13,8 +13,14 @@ typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
+#if defined(__SELACHE__) || defined(__ADSPSHARC__)
 typedef int intptr_t;
 typedef unsigned int uintptr_t;
+#else
+/* A host build, as `make test` does: its own pointer width. */
+typedef __INTPTR_TYPE__ intptr_t;
+typedef __UINTPTR_TYPE__ uintptr_t;
+#endif
 typedef long long intmax_t;
 typedef unsigned long long uintmax_t;
 
@@ -50,9 +56,15 @@ typedef unsigned long long uint_fast64_t;
 #define INT64_MAX  9223372036854775807LL
 #define UINT64_MAX 18446744073709551615ULL
 
+#if defined(__SELACHE__) || defined(__ADSPSHARC__)
 #define INTPTR_MIN  INT32_MIN
 #define INTPTR_MAX  INT32_MAX
 #define UINTPTR_MAX UINT32_MAX
+#else
+#define INTPTR_MIN  (-__INTPTR_MAX__ - 1)
+#define INTPTR_MAX  __INTPTR_MAX__
+#define UINTPTR_MAX __UINTPTR_MAX__
+#endif
 #define INTMAX_MIN  INT64_MIN
 #define INTMAX_MAX  INT64_MAX
 #define UINTMAX_MAX UINT64_MAX

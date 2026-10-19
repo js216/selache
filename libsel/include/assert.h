@@ -30,5 +30,7 @@ extern void sel_assert_fail(const char *expr, const char *file, int line);
 #define _SEL_SA_CAT(a, b) _SEL_SA_CAT2(a, b)
 #define static_assert(cond, msg) \
     typedef char _SEL_SA_CAT(_sel_sa_, __LINE__)[(cond) ? 1 : -1]
+#ifndef _Static_assert
 #define _Static_assert(cond, msg) static_assert(cond, msg)
+#endif
 #endif
