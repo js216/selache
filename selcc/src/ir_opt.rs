@@ -602,6 +602,21 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 }
             }
 
+            // FLOAT of a constant a float holds exactly: any rounding gives
+            // the same value, so the part's truncation and the folding's
+            // agree.  `r += 1` loaded 1 and converted it at run time.
+            IrOp::IntToFloat(dst, src)
+                if !crate::switches::off("fold_int_float")
+                    && known.get(src).is_some_and(|&v| (v as i32 as i64).unsigned_abs() <= 1 << 24) =>
+            {
+                let v = known[src] as i32;
+                let folded = (v as f32).to_bits() as i64;
+                result.push(IrOp::LoadImm(*dst, folded));
+                known.insert(*dst, folded);
+                affine.remove(dst);
+                mark_consumed(&use_counts, &mut consumed, *src);
+            }
+
             IrOp::FNeg(dst, src) => {
                 if let Some(v) = known.get(src).copied() {
                     let folded = (v as u32) ^ 0x8000_0000;
@@ -4731,6 +4746,17 @@ mod tests {
             !folded.iter().any(|op| matches!(op, IrOp::FDiv(..))),
             "constant float divide should not survive: {folded:?}"
         );
+    }
+
+    #[test]
+    fn constant_fold_converts_an_exact_integer_to_float() {
+        let ops = vec![IrOp::LoadImm(1, 3), IrOp::IntToFloat(2, 1), IrOp::Ret(Some(2))];
+        let folded = constant_fold(&ops);
+        assert!(folded.contains(&IrOp::LoadImm(2, 3.0f32.to_bits() as i64)));
+        assert!(!folded.iter().any(|op| matches!(op, IrOp::IntToFloat(..))));
+        // Past 2^24 the part's FLOAT truncates; the conversion stays.
+        let ops = vec![IrOp::LoadImm(1, (1 << 24) + 1), IrOp::IntToFloat(2, 1), IrOp::Ret(Some(2))];
+        assert!(constant_fold(&ops).iter().any(|op| matches!(op, IrOp::IntToFloat(..))));
     }
 
     #[test]
