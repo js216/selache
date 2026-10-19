@@ -164,6 +164,14 @@ repeats every 8 parcels of shift, not every 48-bit fetch unit.  Set 40
 into a 64-bit word at parcel 0x0, 0x8 or 0xC of a 16-parcel stretch and
 none into 0x4.  So the cost is the L2 words fetched and how they come in,
 not each instruction's length; the fetch's grouping is not established.
+Set 31 measured again 2026-10-19 with each loop's address read off
+(functions made global): a NOP and 48-bit pair costs 14 cycles where the
+48-bit instruction starts a 64-bit word, about 17 where it starts one
+or three parcels in, 18.5 two in, whichever of the two comes first; in
+bodies of one kind a NOP costs 9.5 cycles, a 32-bit instruction 8.6 and
+a 48-bit one 6.4, whatever the shift.  A cost per length and starting
+offset fitted to all 56 loops still leaves 14 cycles a pass, so the
+cost is neither per word, per 48-bit unit nor per instruction alone.
 libsel's float conversions run from L2 (format.c's conv_float): set
 5's c0/c1_snp_a, snprintf of a double as %a, is 5368 cycles slower in
 selsim over 256 calls, where every other variant of set 5 is within a
