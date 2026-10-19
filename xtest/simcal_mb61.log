@@ -1,7 +1,7 @@
 cmmr sysctl 0 l1c 0 btb 9
 mb fd_16_k0_pm 488
 mb fd_16_k0_no 456
-mb fd_16_k1_pm 488
+mb fd_16_k1_pm 520
 mb fd_16_k1_no 488
 mb fd_16_k2_pm 520
 mb fd_16_k2_no 520
@@ -19,4 +19,3 @@ mb fd_48_k3_pm 552
 mb fd_48_k3_no 552
 mb fd_48_k4_pm 584
 mb fd_48_k4_no 584
-got 55 ticks 3c76a6

@@ -33,11 +33,17 @@ With an EMUCLK stamp at the top of each pass the same loops miss nothing
 (set 30), so it depends on what lies next to the jump.
 
 A loop of one PM load or store run once costs two cycles a run more on
-the board, in any block, except where its body starts 2, 4 or 6 short
-words into a 16-short-word line (set 55, 57: 32 placements each); run 2
-or 3 times it costs nothing anywhere (sets 55, 56).  The same
-placement costs or not depending on the code run before it (set 56
-against 55 and 57), so it is not the address alone.  DM stores to the
+the board, in any block, at most placements; run 2 or 3 times it costs
+nothing anywhere (sets 55, 56).  Measured again 2026-10-19 with the
+functions made global to read their addresses: in sets 55 and 57 it is
+fast exactly where the access's short-word address is a multiple of 4,
+64 placements of 64, and in set 56 11 of 12 (a load at 1 mod 4 fast).
+A selsim rule charging 2 cycles elsewhere matched sets 54 to 57 but not
+set 37, where the same shape is slow at 0 mod 4 (o1_pm1_dw0_alone,
+nf_pm_b1) and fast at 2 (nf_pm), nor the nested loops of set 50; over
+the corpus it moved 44 cases closer to the board and 16 further, so it
+is not in selsim.  What the code around the loop adds is not
+established.  DM stores to the
 code's block or to L2 in such a loop cost two cycles at every pass count
 and placement (set 56), as selsim charges.  cctest_csmith_9a21e5c7
 (-1.2 %) is this: its func_1 runs such a loop of one PM store once, 14

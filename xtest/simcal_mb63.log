@@ -3,7 +3,7 @@ mb rj_0_pm 616
 mb rj_0_no 615
 mb rj_1_pm 616
 mb rj_1_no 616
-mb rj_2_pm 520
+mb rj_2_pm 552
 mb rj_2_no 519
 mb rj_3_pm 648
 mb rj_3_no 648
@@ -27,7 +27,7 @@ mb rj_12_pm 616
 mb rj_12_no 615
 mb rj_13_pm 520
 mb rj_13_no 520
-mb rj_14_pm 583
+mb rj_14_pm 552
 mb rj_14_no 551
 mb rj_15_pm 552
 mb rj_15_no 552
@@ -41,7 +41,7 @@ mb rj_19_pm 648
 mb rj_19_no 648
 mb rj_20_pm 615
 mb rj_20_no 583
-mb rj_21_pm 552
+mb rj_21_pm 520
 mb rj_21_no 520
 mb rj_22_pm 552
 mb rj_22_no 551
@@ -119,4 +119,3 @@ mb rj_58_pm 680
 mb rj_58_no 679
 mb rj_59_pm 648
 mb rj_59_no 648
-got 55 ticks 121dba6
