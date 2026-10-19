@@ -2665,7 +2665,7 @@ def set112():
     # postponed fetch looked up at the fifth instruction after it, a DM
     # read through I4 written 1 to 3 instructions before (or long
     # before, g9); in line, and with the first instruction after the PM
-    # read a jump to the next.
+    # read a jump to the next, or the jump after a NOP or a DM read.
     def q(text):
         return '"' + text + ' "'
 
@@ -2676,11 +2676,12 @@ def set112():
             after = ["NOP;"] * 4 + ["R3 = DM(I4, M5);"]
             if gap < 9:
                 after[4 - gap] = "I4 = R1;"
-            for tag in ("line", "jump"):
+            for tag in ("line", "jump", "jnop", "jdm"):
                 body = list(after)
-                if tag == "jump":
+                if tag != "line":
                     body[0] = "JUMP {L}j; {L}j:"
-                text = ("R1 = I3; I4 = I3; " + (on if cadis else "") + T + " R2 = PM(I8, M13); " + " ".join(body) +
+                first = {"jnop": "NOP;", "jdm": "R2 = DM(I0, M5);"}.get(tag, "R2 = PM(I8, M13);")
+                text = ("R1 = I3; I4 = I3; " + (on if cadis else "") + T + f" {first} " + " ".join(body) +
                         " " + T + " " + T + (off if cadis else ""))
                 v(f"pw_{tag}_c{cadis}_g{gap}", B0, "trace", q(text))
 

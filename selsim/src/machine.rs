@@ -3181,8 +3181,12 @@ impl<'p> Machine<'p> {
         // block conflict does not (set 65): on the board libsel's first
         // %u conversion pays both, 1438 cycles against 1436 later, where
         // the miss lands on `DM(1, I4) = R12` waiting for I4 (probe
-        // pf_sink2).  Past a taken branch the refill takes it, and in a
-        // hardware loop the refetch.
+        // pf_sink2).  Past a taken branch selsim lets the refill take it:
+        // cctest_csmith_3229b68e's `PM(I12, M13) = R0; JUMP` loop, exact
+        // so and 152 cycles slow otherwise, though set 112's jumps to the
+        // next instruction pay both at one placement (pw_jump_c1_g1 and
+        // _g2) and not at another; which is not established.  In a
+        // hardware loop the refetch takes it (set 106).
         if self.dag_held > 0 {
             self.cycles += missed_in_line;
         }
