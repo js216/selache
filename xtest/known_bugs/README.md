@@ -158,19 +158,10 @@ repeats every 8 parcels of shift, not every 48-bit fetch unit.  Set 40
 into a 64-bit word at parcel 0x0, 0x8 or 0xC of a 16-parcel stretch and
 none into 0x4.  So the cost is the L2 words fetched and how they come in,
 not each instruction's length; the fetch's grouping is not established.
-
-## selsim: snprintf and long-division library calls run slow
-
-xtest/simcal_mb.py set 5's c0/c1_snp_d, _lld and _x (snprintf of an int,
-long long, hex) run 85 to 435 cycles slower in selsim than on the board
-over 256 calls, _snp_a (a double as %a) 5365, _snp_s (a string) 65 to
-100 faster; c0_udiv64 and c0_mod32 alone are within a tick.
-cctest_csmith_808d599f is 0.12 % slow (159074 cycles, 3 a call of its
-main loop) with its hot store loop exact on the board (set 66), and a
-regression of the corpus residue on selsim's charges puts -0.5 cycles a
-firing on the loop-of-one-DM-store rule over csmith although sets 37 and
-56 find that rule exact.  Which charge is high is not established; xtest
-per-site counts (RULESTATS instrumentation, not committed) are the tool.
+libsel's float conversions run from L2 (format.c's conv_float): set
+5's c0/c1_snp_a, snprintf of a double as %a, is 5368 cycles slower in
+selsim over 256 calls, where every other variant of set 5 is within a
+tick; cctest_gcc_struct_ret_1 is 5952 fast.
 
 ## selsim: a cycle or two off between printed characters
 
