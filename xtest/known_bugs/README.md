@@ -111,7 +111,13 @@ falls; selsim is 320 cycles slow on the case.  The nested first-pass
 rule of c9c52a5d, exact on sets 50, 51, 106 and 110, took from it
 (and from cctest_csmith_954bf30d and _811ee517) a charge that had been
 missing and had hidden this one: their errors grew from 184, 32 and 8
-to 320, 192 and 40.
+to 320, 192 and 40.  The chain on its own is exact in selsim (set 111:
+16 PM reads all hit back to back, 48 and 96 all miss, at 8
+placements), so the error is in what the cache holds between calls:
+padding the case's chain by 4 NOPs moves selsim from +320 to +1160 and
+the board by 5152.  Neither a cache that ignores the upper address bits
+nor one that skips the conflict while the fetch engine waits fits sets
+2 and 28.
 
 ## selsim: two 64-bit stalls in a short hardware loop
 
