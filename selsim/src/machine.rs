@@ -486,9 +486,13 @@ pub struct Machine<'p> {
     fetch_seq: u32,
     fetch_dec: u32,
     /// The instruction-conflict cache, and the instruction counts at which
-    /// a PM-bus access's postponed fetch is looked up in it.
+    /// a PM-bus access's postponed fetch is looked up in it, with the
+    /// taken branches counted when the access ran (none to match in a
+    /// hardware loop).
     conflict_cache: ConflictCache,
-    cache_due: Vec<(u64, Option<u32>)>,
+    cache_due: Vec<(u64, Option<u32>, u64)>,
+    /// Taken branches so far.
+    flushes: u64,
     /// A DAG register write is an immediate load, which does not stall.
     dag_immediate: bool,
     /// Cycle count from which a register read of I6 and I7 sees what
@@ -663,6 +667,7 @@ impl<'p> Machine<'p> {
             fetch_dec: 0,
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
+            flushes: 0,
             dag_immediate: false,
             frame_ready: [0; 2],
             data_blocks: 0,
@@ -3029,6 +3034,7 @@ impl<'p> Machine<'p> {
     /// 4-5 to 4-8); a delayed branch runs two of them.  A conditional
     /// branch first waits for its condition (`flag_wait`).
     fn flush(&mut self, delayed: bool) {
+        self.flushes += 1;
         let slots = if delayed { 2 } else { 0 };
         self.cycles += 6 - slots;
         // A delayed branch refills after its two slots.
@@ -3157,16 +3163,29 @@ impl<'p> Machine<'p> {
         // costs a cycle and is cached; with MODE2.CADIS set it always
         // costs one.
         let now = self.instret;
-        let keys: Vec<u32> = self.cache_due.iter().filter(|d| d.0 == now).map(|d| d.1.unwrap_or(pc / 3)).collect();
+        let keys: Vec<(u32, bool)> =
+            self.cache_due.iter().filter(|d| d.0 == now).map(|d| (d.1.unwrap_or(pc / 3), d.2 == self.flushes)).collect();
         self.cache_due.retain(|d| d.0 != now);
-        for key in keys {
+        let mut missed_in_line = 0;
+        for (key, in_line) in keys {
             if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(key) {
                 self.cycles += 1;
+                missed_in_line += u64::from(in_line);
             }
         }
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        // A miss with no branch taken since its access does not overlap a
+        // wait of the instruction it falls on for a DAG register, as a
+        // block conflict does not (set 65): on the board libsel's first
+        // %u conversion pays both, 1438 cycles against 1436 later, where
+        // the miss lands on `DM(1, I4) = R12` waiting for I4 (probe
+        // pf_sink2).  Past a taken branch the refill takes it, and in a
+        // hardware loop the refetch.
+        if self.dag_held > 0 {
+            self.cycles += missed_in_line;
+        }
         for (r, p) in self.producers.iter().enumerate() {
             if p.at == self.instret {
                 self.produced_cycle[r] = self.cycles;
@@ -3208,7 +3227,9 @@ impl<'p> Machine<'p> {
             // costs nothing a pass).
             let in_loop = self.loops.last().is_some_and(|lp| (lp.start..=lp.end).contains(&pc));
             let key = if in_loop { None } else { Some(self.fetch_peek(1)) };
-            self.cache_due.push((self.instret + 5, key));
+            // In a hardware loop the refetch from the top takes the miss
+            // (set 106, nb_pm_st_*), as a taken branch's refill does.
+            self.cache_due.push((self.instret + 5, key, if in_loop { u64::MAX } else { self.flushes }));
         }
         let dm_blocks = if pm_bus && !matches!(instr, Instruction::DualMove { .. }) { 0 } else { self.data_blocks };
         // A data access takes the block the fetch is in: in a delayed
@@ -5557,6 +5578,24 @@ mod tests {
     fn a_loop_exit_gives_a_late_result_its_time() {
         let exit = |after: &str| cycles(&["LCNTR = 2 , DO (PC, 2) UNTIL LCE", "NOP", "F8 = F8 + F12", after]);
         assert_eq!(exit("F8 = F9 + F8"), exit("F5 = F9 + F3"));
+    }
+
+    /// A missed PM read's cycle, five instructions on, adds to a DAG wait
+    /// of the instruction it falls on (simcal_mb.py set 112, pw_line_c1:
+    /// 13 cycles with I4 written just before the read against 9 without).
+    #[test]
+    fn a_conflict_miss_adds_to_a_dag_wait() {
+        let run = |write: bool| {
+            let src = [
+                "R1 = 0x2C0100", "I8 = 0x2C0000", "M13 = 0", "M5 = 0", "I4 = R1", "BIT SET MODE2 0x10", "NOP", "NOP", "NOP", "NOP",
+                "R2 = PM (I8, M13)", "NOP", "NOP", "NOP", if write { "I4 = R1" } else { "NOP" }, "R3 = DM (I4, M5)", "NOP",
+            ];
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(run(true), run(false) + 4);
     }
 
     /// A dual move in one block in a loop of two, against one in two
