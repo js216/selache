@@ -72,10 +72,12 @@ load or store in block 1 the same way; set 99 two MR reads in a row, by
 destination; set 100 what reads a TRUNC or FIX result next, and a TRUNC
 whose load conflicts with the fetch; set 101 a PM read in a hardware
 loop, the conflict cache on and off; set 102 a 64-bit FLOAT after a
-compute into R0, the register its unused Ry field names.
+compute into R0, the register its unused Ry field names; set 103 a
+multiply whose operands come from fixed-point computes one or two
+instructions before.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|102 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|103 <case.c>
 """
 
 import sys
@@ -2450,13 +2452,40 @@ def set102():
     v("sfl_r0", B0, "trace", q(T + " R0 = R1 + R2; F5 = FLOAT R2; " + T + " " + T))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102"):
+def set103():
+    # A multiply whose operands come from computes one or two
+    # instructions before it: fixed-point ALU, shifter, product or float
+    # results, accumulating or not, one operand alone, or the same
+    # register twice.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for tag, seq in (("a2_a1", "R5 = R6 + R8; R3 = R3 + R8; R5 = R5 * R3 (SSI);"),
+                     ("d11", "R5 = R6 + R8, R3 = R6 - R8; R5 = R5 * R3 (SSI);"),
+                     ("d22", "R5 = R6 + R8, R3 = R6 - R8; NOP; R5 = R5 * R3 (SSI);"),
+                     ("s2_a1", "R5 = LSHIFT R6 BY 2; R3 = R3 + R8; R5 = R5 * R3 (SSI);"),
+                     ("a2_s1", "R5 = R6 + R8; R3 = LSHIFT R3 BY 2; R5 = R5 * R3 (SSI);"),
+                     ("m2_a1", "R5 = R6 * R8 (SSI); R3 = R3 + R8; R5 = R5 * R3 (SSI);"),
+                     ("f2_a1", "F5 = F6 + F8; R3 = R3 + R8; R5 = R5 * R3 (SSI);"),
+                     ("a2_a1_fmul", "R5 = R6 + R8; R3 = R3 + R8; F5 = F5 * F3;"),
+                     ("a2_a1_mrf", "R5 = R6 + R8; R3 = R3 + R8; MRF = MRF + R5 * R3 (SSF);"),
+                     ("a1_sq", "R5 = R6 + R8; R3 = R3 + R8; R5 = R3 * R3 (SSI);"),
+                     ("a2_x", "R5 = R6 + R8; NOP; R5 = R5 * R3 (SSI);"),
+                     ("x_a1", "R3 = R3 + R8; R5 = R6 * R3 (SSI);"),
+                     ("l1_a1", "R5 = DM(I3, M5); R3 = R3 + R8; R5 = R5 * R3 (SSI);"),
+                     ("a3_a1", "R5 = R6 + R8; NOP; R3 = R3 + R8; R5 = R5 * R3 (SSI);"),
+                     ("a2_a1_add", "R5 = R6 + R8; R3 = R3 + R8; R5 = R5 + R3;")):
+        v(f"mf_{tag}", B0, "trace", q(T + " " + seq + " " + T + " " + T))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

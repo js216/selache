@@ -2442,7 +2442,16 @@ impl<'p> Machine<'p> {
             ComputeOp::Mul(MulOp::FMul { rx, ry, .. })
             | ComputeOp::Mul(MulOp::MulSsi { rx, ry, .. })
             | ComputeOp::Mul(MulOp::MulSsf { rx, ry, .. })
-            | ComputeOp::Mul(MulOp::MacSsf { rx, ry, .. }) => Some((rx, ry)),
+            | ComputeOp::Mul(MulOp::MacSsf { rx, ry, .. })
+            | ComputeOp::Mul(MulOp::MrfMulSsf { rx, ry })
+            | ComputeOp::Mul(MulOp::MrbMulSsf { rx, ry })
+            | ComputeOp::Mul(MulOp::MrfMulSsi { rx, ry })
+            | ComputeOp::Mul(MulOp::MrfMacSsf { rx, ry })
+            | ComputeOp::Mul(MulOp::MrbMacSsf { rx, ry })
+            | ComputeOp::Mul(MulOp::MrfMsubSsf { rx, ry })
+            | ComputeOp::Mul(MulOp::MrbMsubSsf { rx, ry })
+            | ComputeOp::Mul(MulOp::MrfMulUuf { rx, ry })
+            | ComputeOp::Mul(MulOp::MrfMulUui { rx, ry }) => Some((rx, ry)),
             ComputeOp::Multi(MultiOp::MulAlu { rxm, rym, .. })
             | ComputeOp::Multi(MultiOp::MulDualAddSub { rxm, rym, .. }) => Some((rxm, rym + 4)),
             _ => None,
@@ -2483,8 +2492,10 @@ impl<'p> Machine<'p> {
         // cycle on the board (optx_redundant_load, one an iteration), and
         // without the rule simcal.py's median error over the corpus falls
         // from 2.7% to 2.4%.  A multiply whose operands both come from
-        // computes forwarded from the instruction before costs two, from
-        // the one before that one.  A one-operand ALU operation waits for
+        // computes, of any unit, forwarded from the instruction before
+        // costs two, from the one before that one (set 103: fixed-point
+        // ALU and shifter results too, and `R5 = R3 * R3` after R3 was
+        // made counts as both).  A one-operand ALU operation waits for
         // the register its unused Ry field names too (set 82: after a float
         // result in R0, `F1 = RECIPS F3`, encoded with Ry 0, waits a cycle;
         // after one in R1 it does not).
@@ -2520,7 +2531,7 @@ impl<'p> Machine<'p> {
         }
         if let Some((x, y)) = Self::mul_operands(op) {
             let (px, py) = (self.producers[(x & 15) as usize], self.producers[(y & 15) as usize]);
-            if px.fp_compute && py.fp_compute {
+            if px.compute && py.compute {
                 let near = |p: Producer| self.instret - p.at.min(self.instret);
                 match (near(px), near(py)) {
                     (1, 1) => stall = stall.max(2),
@@ -5455,6 +5466,18 @@ mod tests {
     fn dual_forwarding_to_the_multiplier_stalls_twice() {
         let m = run(&["R0 = 0x40000000", "R1 = 0x3F800000", "F2 = F0 + F1, F3 = F0 - F1", "F4 = F2 * F3"]);
         assert_eq!(m.cycles - m.instret, 2);
+    }
+
+    /// Fixed-point results forwarded to both multiplier operands wait as
+    /// float ones do.
+    #[test]
+    fn fixed_forwarding_to_the_multiplier_stalls() {
+        let m = run(&["R6 = 7", "R8 = 1", "R3 = 5", "NOP", "NOP", "R5 = R6 + R8, R3 = R6 - R8", "R5 = R5 * R3 (SSI)"]);
+        assert_eq!(m.cycles - m.instret, 2);
+        let m = run(&["R6 = 7", "R8 = 1", "R3 = 5", "NOP", "NOP", "R5 = R6 + R8", "R3 = LSHIFT R3 BY 2", "R5 = R5 * R3 (SSI)"]);
+        assert_eq!(m.cycles - m.instret, 1);
+        let m = run(&["R6 = 7", "R8 = 1", "R3 = 5", "NOP", "NOP", "R5 = R6 + R8", "R3 = R3 + R8", "MRF = MRF + R5 * R3 (SSF)"]);
+        assert_eq!(m.cycles - m.instret, 1);
     }
 
     const FIR0_CTL1: u32 = 0x310C_3000;
