@@ -514,6 +514,9 @@ pub struct Machine<'p> {
     l2_read_word: (u32, u64),
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
+    /// When the address registers the instruction running now uses were
+    /// ready.
+    addr_ready: u64,
     /// The cycles this instruction waited for a compute's result.
     compute_held: u64,
     /// Sixteenths of a cycle code fetched from L2 has cost and not yet
@@ -668,6 +671,7 @@ impl<'p> Machine<'p> {
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             dag_held: 0,
+            addr_ready: 0,
             compute_held: 0,
             l2_fetch_part: 0,
             trace: false,
@@ -859,7 +863,13 @@ impl<'p> Machine<'p> {
         // does writes (xtest/simcal_mb.py set 38: 1, 2 and 4 loads of
         // successive words in line 43, 45 and 49 cycles); a read of the
         // word just read goes at once (set 2).
-        let mut request = (self.cur_x + self.dag_held).max(pending);
+        // Nor before its address is: an index written from a result its
+        // instruction had to wait an L2 read out for is ready only after
+        // that read's data (a fused `R1 = R0 + R13, R8 = DM(1, I4)`, then
+        // `I4 = R1` and a read through it, as cctest_llvm_bi_udivmoddi4
+        // loads its vectors: 56 cycles on the board, 36 when the request
+        // went out three stages early regardless).
+        let mut request = (self.cur_x + self.dag_held).max(pending).max(self.addr_ready.saturating_sub(3));
         if word != self.l2_read_word.0 {
             request = request.max(self.l2_read_word.1 + Self::L2_READ_INTERVAL);
         }
@@ -1458,6 +1468,7 @@ impl<'p> Machine<'p> {
     /// set 5, c0_cld_l2; for a write the same set, c0_cst_l2, is not
     /// explained either way).
     fn dag_wait(&mut self, k: usize) {
+        self.addr_ready = self.addr_ready.max(self.dag_ready[k]);
         if self.dag_ready[k] > self.cycles {
             let wait = self.dag_ready[k] - self.cycles;
             self.cycles += wait;
@@ -3098,6 +3109,7 @@ impl<'p> Machine<'p> {
         }
         self.cur_x = self.y_hist[2];
         self.dag_held = 0;
+        self.addr_ready = 0;
         self.dag_waited_on = 0;
         self.compute_held = 0;
         self.dp_imposed = 0;
@@ -4422,6 +4434,21 @@ mod tests {
     fn an_l2_load_of_the_next_word_right_after_costs_a_cycle() {
         let with = |second: &str| cycles(&["I0 = 0x20000000", "M5 = 0", "R1 = DM(0x0, I0)", second]);
         assert_eq!(with("R2 = DM(0x1, I0)"), with("R2 = DM(0x0, I0)") + 1);
+    }
+
+    /// An L2 read through an index made from a result whose instruction
+    /// waited out an L2 read goes out after that wait: the fused add
+    /// then `I4 = R1` costs what the add on its own after the read does
+    /// (on the board 56 cycles either way, cctest_llvm_bi_udivmoddi4).
+    #[test]
+    fn an_l2_read_waits_for_its_index() {
+        let run = |mid: &[&str]| {
+            let mut v = vec!["R0 = 0x20000000", "R13 = 8", "M5 = 0", "I4 = R0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R6 = DM (0x0, I4)"];
+            v.extend_from_slice(mid);
+            v.extend(["I4 = R1", "R12 = DM (0x0, I4)"]);
+            cycles(&v)
+        };
+        assert_eq!(run(&["R1 = R0 + R13, R8 = DM (0x1, I4)"]), run(&["R8 = DM (0x1, I4)", "R1 = R0 + R13"]));
     }
 
     /// A loop ends once the port has taken the L2 reads of the next pass,
