@@ -185,8 +185,8 @@ struct LoopExit {
     held_3: bool,
     /// Instructions in the body, counted on the first pass.
     len: u32,
-    /// The body is one instruction that stores over the DM bus to the
-    /// code's block or to L2.
+    /// The body is one instruction that reaches the code's block over the
+    /// DM bus, or stores to L2.
     one_slow_dm: bool,
     /// The body's first instruction is a dual move in one L1 block; it
     /// waited on a later pass.
@@ -278,11 +278,12 @@ impl LoopExit {
     /// nothing and takes most of the extra with it, unless a wait held
     /// time 3 or the body is 3 or 4 long (xtest/simcal_mb.py sets 21 to 24).
     fn cost(self, last_conflict: bool) -> u64 {
-        // A loop of one instruction that stores over the DM bus to the
-        // code's block or to L2 ends two cycles later (set 26, ls_l1_*;
-        // set 27, on_dm_b0, oj_st; not over the PM bus, on_pm_b0).  A load
-        // from L2 there costs more still on the board (oj_ld), not
-        // established.
+        // A loop of one instruction that reaches the code's block over the
+        // DM bus, a load or a store, or stores to L2 ends two cycles later
+        // (set 26, ls_l1_*; set 27, on_dm_b0, oj_st; set 107, ol_*_b0 and
+        // ot_*_b0, every pass count; not over the PM bus, on_pm_b0).  A
+        // load from L2 there costs more on the board at 3 and 4 passes
+        // (set 107 ol_ld_l2_*; set 27 oj_ld), not established.
         let one = if self.len == 1 && self.one_slow_dm { 2 } else { 0 };
         // A loop that reads L2 in the first five places of its body ends a
         // cycle later (sets 48 and 80: every place in bodies of 4 and 5,
@@ -3294,8 +3295,8 @@ impl<'p> Machine<'p> {
                 lp.exit.wait_2 |= held > 0 && fp.place == 2;
                 lp.exit.dual_first |= fp.place == 0 && self.dual_one_block;
                 if fp.place == 0 && pc == lp.end && !Self::uses_pm_bus(&instr) {
-                    lp.exit.one_slow_dm = self.data_blocks & DATA_WRITTEN != 0
-                        && (conflict || self.data_blocks & DATA_IN_L2 != 0);
+                    lp.exit.one_slow_dm = conflict
+                        || self.data_blocks & (DATA_WRITTEN | DATA_IN_L2) == DATA_WRITTEN | DATA_IN_L2;
                 }
                 fp.place += 1;
                 if pc == lp.end {
@@ -5325,6 +5326,26 @@ mod tests {
         let st = "DM (I3, M5) = R0";
         assert_eq!(first_pass(&[], &[(0, st)], 1), first_pass(&[], &[(1, st)], 2) + 1);
         assert_eq!(first_pass(&[], &[], 1) + 1, first_pass(&[], &[], 2));
+    }
+
+    /// A loop of one load from the code's block ends as late as one of a
+    /// store there: against block 1, a cycle a pass but the last, and two
+    /// at the end (simcal_mb.py set 107, ol_*_b0 against ol_*_b1).
+    #[test]
+    fn a_loop_of_one_load_from_the_code_block_ends_late() {
+        let one = |data: &str, ins: &str, n: u32| {
+            let src = [format!("I3 = {data}"), "M5 = 0".to_owned(), format!("LCNTR = {n} , DO (PC, 1) UNTIL LCE"), ins.to_owned(), "NOP".to_owned()];
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        for n in [1, 2, 3] {
+            for ins in ["R1 = DM (I3, M5)", "DM (I3, M5) = R1"] {
+                assert_eq!(one("0x240100", ins, n), one("0x2C0100", ins, n) + u64::from(n) + 1, "{ins} {n}");
+            }
+        }
     }
 
     /// A change of flow in the last eleven instructions of an F1-active

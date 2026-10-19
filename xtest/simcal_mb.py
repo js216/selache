@@ -76,10 +76,13 @@ compute into R0, the register its unused Ry field names; set 103 a
 multiply whose operands come from fixed-point computes one or two
 instructions before; set 104 a late result made last in a counter loop
 and read right after it; set 105 a dual move in one block at each place
-of loops of 1 to 4, and first in a loop of 2 that waits for its last.
+of loops of 1 to 4, and first in a loop of 2 that waits for its last;
+set 106 set 51's nesting with a DM or PM store or load in the code's
+block or block 1, 1 to 3 inner passes; set 107 a loop of one DM load or
+store in the code's block, block 1 or L2, 1 to 4 passes.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|105 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|107 <case.c>
 """
 
 import sys
@@ -2523,13 +2526,51 @@ def set105():
                 v(f"dw_{blk}{dep}c{cnt}", B0, "trace", q(T + " " + loop + " NOP; " + T + " " + T))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105"):
+def set106():
+    # Set 51's nesting, a loop of one access through the DAG register
+    # written just before the inner DO (or four NOPs earlier) in a 3-pass
+    # loop, with 1 to 3 inner passes and the data in the code's block 0
+    # (I3, the stack) or in block 1 (I0); 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    ops = {("pm", "st"): ("PM(I8, M14) = R3;", "I8"), ("dm", "st"): ("DM(I4, M6) = R3;", "I4"),
+           ("dm", "ld"): ("R4 = DM(I4, M6);", "I4")}
+    for (bus, op), (ins, ireg) in ops.items():
+        for blk, base in (("b0", "I3"), ("b1", "I0")):
+            for n in (1, 2, 3):
+                for early in (0, 1):
+                    set_i = f"{ireg} = R0; NOP; NOP; NOP; NOP; " if early else f"{ireg} = R0; "
+                    v(f"nb_{bus}_{op}_{blk}_n{n}_e{early}", B0, "raw",
+                      q(f"R0 = {base}; R1 = 0; R5 = 64; {{L}}t: LCNTR = 3, DO {{L}}o UNTIL LCE; " + set_i +
+                        f"LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {ins} {{L}}o: R0 = R0 + R1; R5 = R5 - 1; IF NE JUMP {{L}}t;"))
+
+
+def set107():
+    # A loop of one DM load or store, 1 to 4 passes, its data in the
+    # code's block 0 (I3), block 1 (I0) or L2 (I2), its index not walking;
+    # 256 runs of a jump loop, and once between EMUCLK stamps.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for op, ins in (("ld", "R1 = DM({i}, M5);"), ("st", "DM({i}, M5) = R1;")):
+        for blk, ireg in (("b0", "I3"), ("b1", "I0"), ("l2", "I2")):
+            for n in (1, 2, 3, 4):
+                one = ins.format(i=ireg)
+                v(f"ol_{op}_{blk}_n{n}", B0, "raw", q("R5 = 256; {L}t: NOP; NOP; NOP; NOP; NOP; " +
+                                                    f"LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {one} R5 = R5 - 1; IF NE JUMP {{L}}t;"))
+                if blk != "b1":
+                    v(f"ot_{op}_{blk}_n{n}", B0, "trace", q(T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: {one} " + T + " " + T))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
