@@ -102,6 +102,17 @@ pass, as selsim charges).  Still off: jump loops of two to four reads
 nested, sets 50 and 51 nn_pm_* and ni_pm_*), and the FADDR readings a
 unit out, which a cycle-exact pipeline would have to place.
 
+The same placement error shows in long straight copies through two
+index registers stepping in turn, `R0 = PM(1, I12)` every other
+instruction (selcc's copy of an initializer past offset_chains' reach).
+In cctest_csmith_3434b062 a NOP put anywhere in such a chain of func_8
+costs 1728 cycles on the board and 1592 to 1752 in selsim by where it
+falls; selsim is 320 cycles slow on the case.  The nested first-pass
+rule of c9c52a5d, exact on sets 50, 51, 106 and 110, took from it
+(and from cctest_csmith_954bf30d and _811ee517) a charge that had been
+missing and had hidden this one: their errors grew from 184, 32 and 8
+to 320, 192 and 40.
+
 ## selsim: two 64-bit stalls in a short hardware loop
 
 A 64-bit compute's stall in a loop body costs itself every pass and

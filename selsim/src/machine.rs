@@ -299,8 +299,9 @@ impl LoopExit {
         // A dual move in one block first in a body of three or fewer
         // costs a cycle once a loop, two if it waited on a later pass for
         // a result of the pass before (set 105, d_b1p0 to d_b3p0 and
-        // dw_*, 2 and 8 passes).
-        let dual = if self.dual_first && self.len <= 3 { 1 + u64::from(self.dual_wait) } else { 0 };
+        // dw_*, 2 and 8 passes; set 108, 2 to 128 passes), none when the
+        // last instruction's conflict ends the loop (set 108, dr_s_xd_*).
+        let dual = if self.dual_first && self.len <= 3 && !last_conflict { 1 + u64::from(self.dual_wait) } else { 0 };
         one + l2 + short + dual + match last_conflict {
             false => self.extra,
             true if self.held_3 || matches!(self.len, 3 | 4) => self.extra + 1,
@@ -3293,7 +3294,12 @@ impl<'p> Machine<'p> {
                     lp.exit.wait_1 = Some(extra);
                 }
                 lp.exit.wait_2 |= held > 0 && fp.place == 2;
-                lp.exit.dual_first |= fp.place == 0 && self.dual_one_block;
+                // A wait of two cycles or more for its DAG registers on the
+                // first pass takes the dual move's cycle with it (set 109:
+                // one written just before the DO, none charged; one NOP
+                // earlier, a wait of one, charged; cctest_perf_dag_reuse's
+                // nine loops).
+                lp.exit.dual_first |= fp.place == 0 && self.dual_one_block && held < 2;
                 if fp.place == 0 && pc == lp.end && !Self::uses_pm_bus(&instr) {
                     lp.exit.one_slow_dm = conflict
                         || self.data_blocks & (DATA_WRITTEN | DATA_IN_L2) == DATA_WRITTEN | DATA_IN_L2;
@@ -5568,6 +5574,32 @@ mod tests {
         assert_eq!(dual(one, "NOP", mv), dual(two, "NOP", mv) + 7);
         let mv_wait = "R13 = R13 + R1, R4 = DM(I0, M0), R3 = PM(I8, M8)";
         assert_eq!(dual(one, mv_wait, "R1 = R4 * R3 (SSI)"), dual(two, mv_wait, "R1 = R4 * R3 (SSI)") + 10);
+    }
+
+    /// The once-a-loop cycle of a dual move in one block first in the
+    /// body goes when the first pass waits two cycles for its index
+    /// registers, or when the body's last instruction conflicts with the
+    /// fetch (simcal_mb.py sets 109 and 108).
+    #[test]
+    fn a_dual_moves_loop_cycle_hides_in_a_wait_or_a_last_conflict() {
+        let dual = |pm_at: &str, late: bool, last: &str| {
+            let mut src = vec!["I0 = 0x2C0000".to_owned(), "M0 = 0".to_owned(), "M8 = 0".to_owned(), "I3 = 0x240100".to_owned(), "R0 = 0x2C0100".to_owned()];
+            if late {
+                src.extend(["R5 = 0x2C0000".to_owned(), format!("{pm_at}"), "I0 = R5".to_owned(), "NOP".to_owned()]);
+            } else {
+                src.extend([format!("{pm_at}"), "NOP".to_owned(), "NOP".to_owned(), "NOP".to_owned(), "NOP".to_owned()]);
+            }
+            src.extend(["LCNTR = 8 , DO (PC, 3) UNTIL LCE", "R4 = DM(I0, M0), R3 = PM(I8, M8)", "R1 = R3 XOR R4", last, "NOP"].map(str::to_owned));
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = Machine::new(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let (one, two) = ("I8 = 0x2C0100", "I8 = 0x300100");
+        assert_eq!(dual(one, false, "NOP"), dual(two, false, "NOP") + 9);
+        assert_eq!(dual(one, true, "NOP"), dual(two, true, "NOP") + 8);
+        assert_eq!(dual(one, false, "DM (I3, M0) = R1"), dual(two, false, "DM (I3, M0) = R1") + 8);
     }
 
     /// A store in a loop nested in a loop's first pass, waiting for the
