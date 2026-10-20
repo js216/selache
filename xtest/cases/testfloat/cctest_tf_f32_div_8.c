@@ -5,6 +5,8 @@
 // Copyright 2011-2018 The Regents of the University of California)
 
 /* @expect 0x0 */
+/* @exp_ticks 0x68069 */
+/* @sim_err 4911 */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -4662,19 +4664,10 @@ static int is_nan(uint32_t u)
    return (u & 0x7F800000u) == 0x7F800000u && (u & 0x7FFFFFu) != 0;
 }
 
-static int finite(uint32_t u)
-{
-   uint32_t e = u & 0x7F800000u;
-   return e != 0 && e != 0x7F800000u;
-}
-
-/* The same value, any NaN standing for any other.  A finite
- * non-zero quotient may also be a unit in its last place off, as
- * README.md says run-time / is; any other must be exact. */
+/* The same value, any NaN standing for any other. */
 static int same(uint32_t got, uint32_t want)
 {
-   return got == want || (is_nan(got) && is_nan(want))
-          || (finite(want) && finite(got) && (got ^ want) >> 31 == 0 && got - want + 1u <= 2u);
+   return got == want || (is_nan(got) && is_nan(want));
 }
 
 static int bad;

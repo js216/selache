@@ -212,24 +212,3 @@ phase: 1008 cycles at 1025 taps, 2608 at 1100, 3328 at 1536; 2048 taps
 matches to the cycle.  Loads also cost 208 more cycles every 256 words
 past 216 words; selsim charges that as measured.  The cause of neither
 is established.
-
-## selcc: float division rounding (LLVM compiler-rt divsf3)
-
-llvm/cctest_llvm_bi_divsf3.c checks quotients bit for bit; five ordinary
-ones are an ulp low, among them 0x3f7ffffa / 0x3f7ffff9, 0x3f800000 for
-0x3f800001, and 0x3f800000 / 0x3f7fffff, 0x3f800000 for 0x3f800001.  The
-FDiv expansion is faithful, not correctly rounded.
-
-## selcc: float division at FLT_MIN (Berkeley TestFloat f32_div)
-
-testfloat/cctest_tf_f32_div_1 to _8 (testfloat_import.py) take a finite
-non-zero quotient within an ulp of IEEE 754's, as README.md promises, and
-want everything else exact.  Since the iteration runs on operands scaled
-into [1, 2) (LOGB, SCALB), 8 of the 46464 vectors fail, all one way: a
-quotient IEEE 754 rounds to the largest subnormal, which the part flushes
-to zero, comes out FLT_MIN (00800000 for 00000000).  The scaled quotient
-is rounded to 24 bits, and the final SCALB rounds it again onto the
-subnormal grid: a quotient that rounded up to 1 - 2^-24 is a tie there
-and goes to FLT_MIN.  One rounding needs the residual of the final
-quotient, which single precision without a fused multiply-add cannot
-give exactly.

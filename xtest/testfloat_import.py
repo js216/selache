@@ -21,7 +21,6 @@ NaN, whatever its bits.  Exception flags are not checked (C99 without
 (TestFloat's invalid flag: NaN, out of range) is dropped.
 
 The float/double conversions wait for selcc's double (README.md, To do).
-f32_div's cases go to known_bugs/testfloat until division is fixed.
 """
 import pathlib
 import re
@@ -34,10 +33,6 @@ import case_header
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "cases" / "testfloat"
-# Ops whose cases selache gets wrong, kept with the open bugs instead
-# (known_bugs/README.md).
-KNOWN_BAD = {"f32_div"}
-KNOWN = HERE / "known_bugs" / "testfloat"
 WRAP = HERE / "host_wrap.c"
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-O0"]
 CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=0", "--"]
@@ -146,19 +141,6 @@ def table(name, rows, width):
     return "\n".join(lines)
 
 
-# README.md: run-time / is within an ulp of IEEE 754's quotient.
-NEAR = """  A finite
- * non-zero quotient may also be a unit in its last place off, as
- * README.md says run-time / is; any other must be exact."""
-FINITE = """static int finite(uint32_t u)
-{
-   uint32_t e = u & 0x7F800000u;
-   return e != 0 && e != 0x7F800000u;
-}
-
-"""
-
-
 def driver(op, kind, rows, alt):
     """The case's C text, less its header."""
     src_t, _, dst_t = op.partition("_to_")
@@ -198,10 +180,10 @@ static int is_nan(uint32_t u)
    return (u & 0x7F800000u) == 0x7F800000u && (u & 0x7FFFFFu) != 0;
 }
 
-FINITE/* The same value, any NaN standing for any other.NEAR */
+/* The same value, any NaN standing for any other. */
 static int same(uint32_t got, uint32_t want)
 {
-   return got == want || (is_nan(got) && is_nan(want))SAMEULP;
+   return got == want || (is_nan(got) && is_nan(want));
 }
 
 static int bad;
@@ -211,9 +193,7 @@ static void wrong(unsigned k, uint32_t got, uint32_t want)
    if (bad++ < SHOW)
       printf("vector %u: got %08lx want %08lx\\n", k, (unsigned long)got, (unsigned long)want);
 }
-""".replace("SHOW", str(SHOW)).replace("NEAR", NEAR if op == "f32_div" else "")
-                .replace("FINITE", FINITE if op == "f32_div" else "")
-                .replace("SAMEULP", "\n          || (finite(want) && finite(got) && (got ^ want) >> 31 == 0 && got - want + 1u <= 2u)" if op == "f32_div" else ""))
+""".replace("SHOW", str(SHOW)))
     if kind in ("binary", "sqrt", "rel"):
         if kind == "binary":
             calc = f"to_bits({C_BINARY[op]})"
@@ -315,7 +295,7 @@ def main(argv):
         parts = [rows[i:i + CHUNK] for i in range(0, len(rows), CHUNK)]
         for n, part in enumerate(parts, 1):
             name = f"cctest_tf_{op}" + (f"_{n}" if len(parts) > 1 else "")
-            path = (KNOWN if op in KNOWN_BAD else OUT) / f"{name}.c"
+            path = OUT / f"{name}.c"
             path.parent.mkdir(parents=True, exist_ok=True)
             text = driver(op, kind, part, alt_rows(op, kind, part))
             desc = f"Berkeley TestFloat {op} vectors" + (f", part {n} of {len(parts)}" if len(parts) > 1 else "")

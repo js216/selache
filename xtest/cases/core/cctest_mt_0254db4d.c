@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x5e4 */
+/* @exp_ticks 0x65b */
 /* @sim_err 587 */
 #include <math.h>
 

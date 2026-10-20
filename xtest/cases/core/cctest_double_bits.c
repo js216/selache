@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x69c02a09 */
-/* @exp_ticks 0x2a84 */
+/* @exp_ticks 0x2d0b */
 /* @sim_err 362 */
 
 union bits {

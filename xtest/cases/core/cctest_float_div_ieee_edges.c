@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x8df */
+/* @exp_ticks 0x992 */
 /* @sim_err 42 */
 
 // Run-time float division at the edges IEEE 754 defines: an infinite

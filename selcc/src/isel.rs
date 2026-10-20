@@ -1812,13 +1812,12 @@ pub fn select_with_name(
             IrOp::FDiv(dst, lhs, rhs) => {
                 // a / b: a RECIPS seed refined by two Newton-Raphson steps,
                 // y' = y * (2 - b*y), then q0 = a*y and the Markstein
-                // correction q = q0 + (a - b*q0) * y.  On the board, of
-                // 3000 random pairs of normal operands 2606 quotients are
-                // correctly rounded and 394 one ulp away: faithful, not
-                // correct, rounding (the residual is itself rounded; the
-                // part has no single-precision fused multiply-add).  The
-                // constant folder answers with the correctly rounded
-                // quotient.
+                // correction q = q0 + (a - b*q0) * y.  That q is faithful,
+                // not correctly rounded (of 3000 random pairs on the board
+                // 394 were an ulp off): the residual is itself rounded, the
+                // part having no single-precision fused multiply-add.  An
+                // exact integer test below settles the last bit, so the
+                // quotient is IEEE 754's, as the constant folder's is.
                 //
                 // The iteration runs on the operands scaled into [1, 2)
                 // by their exponents (LOGB, SCALB) and the quotient is
@@ -1868,6 +1867,17 @@ pub fn select_with_name(
                 let neg = |rn: u32, rx: u32| op(t, ComputeOp::Alu(AluOp::Neg { rn, rx }));
                 let sub = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Alu(AluOp::Sub { rn, rx, ry }));
                 let pass_if = |cond: u8, rn: u32, rx: u32| op(cond, ComputeOp::Alu(AluOp::Pass { rn, rx }));
+                let alu = |cond: u8, a: AluOp| op(cond, ComputeOp::Alu(a));
+                let lshift = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry }));
+                let imul = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Mul(MulOp::MulSsi { rn, rx, ry }));
+                let ishift = |shift_type: u8, imm: u8, data_hi: u8, rn: u32, rx: u32| MachInstr {
+                    instr: Instruction::ImmShift { shift_type, sub_op: 0, imm, rn, rx, data_hi, cond: t },
+                    reloc: None,
+                };
+                // FEXT Rx BY pos:len and LSHIFT Rx BY n.
+                let fext = |rn: u32, rx: u32, pos: u8, len: u8| ishift(1, pos | ((len & 3) << 6), len >> 2, rn, rx);
+                let lsh = |rn: u32, rx: u32, n: i8| ishift(0, n as u8, 0, rn, rx);
+                let (s_mb, s_k, s_frac, s_dz, s_dn, s_ma) = (s(8), s(9), s(10), s(11), s(12), s(13));
                 if *lhs as u32 != s_a {
                     instrs.push(MachInstr::compute_pass(s_a, *lhs as u32));
                 }
@@ -1883,6 +1893,7 @@ pub fn select_with_name(
                     scalb(s_a, s_a, s_t),
                     neg(s_t, s_y),
                     scalb(s_b, s_b, s_t),
+                    fext(s_mb, s_b, 0, 23),
                     sub(s_d, s_d, s_y),
                     imm(s_two, 0x4000_0000),
                     recips(s_y, s_b),
@@ -1901,6 +1912,77 @@ pub fn select_with_name(
                     fmul(s_t, s_t, s_y),
                     fadd(s_b, s_b, s_b),
                     fadd(s_q, s_q, s_t),
+                ]);
+                // q, the operands scaled into [1, 2), is within an ulp u
+                // of their quotient; which of q - u, q, q + u is the
+                // correctly rounded one an integer test of the midpoints
+                // settles.  With A and B the operands' mantissas as
+                // integers, Q q's, and k = 24 for q in [1, 2) or 25 below,
+                // the quotient is above q + u/2 when A 2^k - B (2Q + 1) >
+                // 0, below q - u/2 when A 2^k - B (2Q - 1) < 0, and below
+                // the midpoint under a power of two, half an ulp down,
+                // when 2 (A 2^k - 2QB) + B < 0 -- unless the result is
+                // FLT_MIN, whose neighbour below, a subnormal, is a whole
+                // ulp down (and flushes to zero).  q being faithful, each
+                // difference is under 3 B, so its low 32 bits are exact.
+                // q is moved by one in its bits, which carries into the
+                // exponent; only a q of exponent 126 or 127, the operands
+                // finite and not zero, is touched.
+                instrs.extend([
+                    fext(s_ma, s_a, 0, 23),
+                    fext(s_y, s_q, 23, 8),
+                    fext(s_frac, s_q, 0, 23),
+                    imm(s_k, 0x80_0000),
+                    alu(t, AluOp::Or { rn: s_ma, rx: s_ma, ry: s_k }),
+                    alu(t, AluOp::Or { rn: s_mb, rx: s_mb, ry: s_k }),
+                    alu(t, AluOp::Or { rn: s_dz, rx: s_frac, ry: s_k }),
+                    imm(s_k, 151),
+                    sub(s_k, s_k, s_y),
+                    lshift(s_t, s_ma, s_k),
+                    alu(t, AluOp::Add { rn: s_dz, rx: s_dz, ry: s_dz }),
+                    imul(s_dz, s_mb, s_dz),
+                    sub(s_dz, s_t, s_dz),
+                    sub(s_t, s_mb, s_dz),
+                    lsh(s_t, s_t, -31),
+                    alu(t, AluOp::Add { rn: s_dn, rx: s_dz, ry: s_mb }),
+                    alu(t, AluOp::Add { rn: s_two, rx: s_y, ry: s_d }),
+                    alu(t, AluOp::Dec { rn: s_two, rx: s_two }),
+                    alu(target::COND_EQ, AluOp::Sub { rn: s_dz, rx: s_dz, ry: s_dz }),
+                    alu(t, AluOp::Pass { rn: s_frac, rx: s_frac }),
+                    alu(target::COND_NE, AluOp::Sub { rn: s_dz, rx: s_dz, ry: s_dz }),
+                    alu(t, AluOp::Add { rn: s_dn, rx: s_dn, ry: s_dz }),
+                    lsh(s_dn, s_dn, -31),
+                    sub(s_t, s_t, s_dn),
+                    imm(s_k, 126),
+                    sub(s_y, s_y, s_k),
+                    lsh(s_y, s_y, -1),
+                    alu(target::COND_NOT_SZ, AluOp::Sub { rn: s_t, rx: s_t, ry: s_t }),
+                    alu(t, AluOp::Add { rn: s_q, rx: s_q, ry: s_t }),
+                ]);
+                // A quotient at the bottom of the normal range, the
+                // exponents 126 apart: SCALB rounds the scaled q onto the
+                // subnormal grid, where 1 - 2^-24 is a tie that goes to
+                // FLT_MIN, before it flushes.  IEEE 754 rounds the exact
+                // quotient there instead, so a q at that tie whose
+                // quotient lies below it, A 2^25 - 2 (2^24 - 1) B < 0, is
+                // stepped down to 1 - 2^-23, which SCALB flushes to a zero
+                // of its sign.
+                instrs.extend([
+                    lsh(s_ma, s_ma, 25),
+                    imm(s_k, 0x1FF_FFFE),
+                    imul(s_k, s_mb, s_k),
+                    sub(s_ma, s_ma, s_k),
+                    lsh(s_ma, s_ma, -31),
+                    fext(s_frac, s_q, 0, 31),
+                    imm(s_k, 0x3F7F_FFFF),
+                    alu(t, AluOp::Xor { rn: s_frac, rx: s_frac, ry: s_k }),
+                    imm(s_k, 126),
+                    alu(t, AluOp::Add { rn: s_k, rx: s_d, ry: s_k }),
+                    alu(t, AluOp::Or { rn: s_frac, rx: s_frac, ry: s_k }),
+                    alu(target::COND_NE, AluOp::Sub { rn: s_ma, rx: s_ma, ry: s_ma }),
+                    sub(s_q, s_q, s_ma),
+                ]);
+                instrs.extend([
                     op(t, ComputeOp::Falu(FaluOp::Comp { rx: s_q, ry: s_q })),
                     pass_if(target::COND_NE, s_q, s_b),
                     scalb(s_q, s_q, s_d),
