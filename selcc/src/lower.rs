@@ -7113,15 +7113,14 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         }
                         Ok(dst)
                     }
-                    LocalStorage::Reg(vreg) => {
-                        // Spill the register variable to a stack slot
-                        // so we can take its address.
-                        let slot = ctx.alloc_stack_slot();
-                        ctx.emit(IrOp::Store(vreg, 0, slot as i32));
-                        ctx.locals.insert(name.clone(), LocalStorage::Stack(slot));
-                        let dst = ctx.alloc_vreg_ptr();
-                        ctx.emit(IrOp::FrameAddr(dst, slot as i32));
-                        Ok(dst)
+                    LocalStorage::Reg(_) => {
+                        // A slot made here would be filled only on the
+                        // paths through this `&`, and read on every path
+                        // after it: an addressed variable gets its slot
+                        // where it is declared.
+                        Err(Error::Compile {
+                            msg: format!("internal: the address of `{name}`, which is held in a register"),
+                        })
                     }
                     LocalStorage::Static(ref sym) => {
                         // See note on globals below: the address vreg
