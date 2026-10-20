@@ -1310,6 +1310,16 @@ impl<'a> Parser<'a> {
     /// (`normalize_elided_initializers`), which then sizes it.
     fn sized_by_list(&self, elem: &Type, items: &[Expr]) -> Type {
         let ty = |n| Type::Array(Box::new(elem.clone()), n);
+        // A string in braces sizes a character array as it does bare
+        // (C99 6.7.8p14, p15): `char b[] = { "ab" }` has three elements.
+        let elem_bare = self.resolve_typedefs(elem).unqualified().clone();
+        match items {
+            [Expr::StringLit(s)] if matches!(&elem_bare, Type::Char) || matches!(&elem_bare, Type::Unsigned(b) if matches!(b.as_ref(), Type::Char)) => {
+                return ty(Some(crate::lex::literal_len(s) + 1));
+            }
+            [Expr::WideStringLit(w)] if elem_bare.is_integer() => return ty(Some(w.len() + 1)),
+            _ => {}
+        }
         let aggregate = matches!(self.resolve_typedefs(elem).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..));
         let whole = |e: &Expr| matches!(e, Expr::InitList(_) | Expr::ArrayDesignator { .. } | Expr::StringLit(_) | Expr::WideStringLit(_));
         if !aggregate || items.iter().all(whole) {
