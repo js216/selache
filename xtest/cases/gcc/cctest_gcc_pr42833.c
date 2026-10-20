@@ -9,8 +9,8 @@
 
 #include <stdint.h>
 
-typedef int_least8_t int8_t;
-typedef uint_least32_t uint32_t;
+/* gcc's int8_t and uint32_t typedefs are dropped: <stdint.h> declares
+   them, the same types, and C99 allows a typedef only once (6.7p3). */
 typedef int ssize_t;
 typedef struct { int8_t v1; int8_t v2; int8_t v3; int8_t v4; } neon_s8;
 

@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_postinc_struct.c --- 6.5.2.4p1: ++ after a structure
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+struct s { int a; };
+void f(struct s v) { v++; }

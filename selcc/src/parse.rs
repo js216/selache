@@ -29,6 +29,8 @@ struct ParamList {
     kr_entry: Vec<Stmt>,
     /// An identifier list, not a prototype.
     is_kr: bool,
+    /// `(void)`: a prototype of no parameters.
+    void_list: bool,
 }
 
 /// Whether the type specifiers of one declaration, in any order, are one
@@ -490,6 +492,8 @@ struct Parser<'a> {
     defining_tags: Vec<String>,
     /// Tags defined with an empty body (a GNU extension): complete.
     empty_struct_tags: std::collections::HashSet<String>,
+    /// Whether each tag seen names a structure (true) or a union.
+    tag_kinds: std::collections::HashMap<String, bool>,
     /// `noinline` seen in an attribute of the declaration being parsed.
     pending_noinline_attr: bool,
     /// Functions declared or defined `noinline`.
@@ -573,6 +577,7 @@ impl<'a> Parser<'a> {
             known_struct_packs: std::collections::HashMap::new(),
             defining_tags: Vec::new(),
             empty_struct_tags: std::collections::HashSet::new(),
+            tag_kinds: std::collections::HashMap::new(),
             pending_noinline_attr: false,
             noinline_names: std::collections::HashSet::new(),
             param_outer_size: None,
@@ -1474,12 +1479,12 @@ impl<'a> Parser<'a> {
             };
             self.skip_attributes()?;
             if self.block_depth == 0 {
-                self.declare_file_kind(&alias, OrdinaryKind::Typedef)?;
-                if let Some(old) = self.typedef_types.get(&alias) {
-                    if !self.same_type(old, &alias_ty) {
-                        return Err(self.err(format!("typedef `{alias}` redefined as another type (C99 6.7p3)")));
-                    }
+                // C99 has no repeated typedef, even of the same type: a
+                // typedef name has no linkage (6.7p3; C11 allows it).
+                if self.file_kinds.get(&alias) == Some(&OrdinaryKind::Typedef) {
+                    return Err(self.err(format!("typedef `{alias}` declared twice (C99 6.7p3)")));
                 }
+                self.declare_file_kind(&alias, OrdinaryKind::Typedef)?;
             }
             if vla_dim.is_none() {
                 self.vla_typedef_names.remove(&alias);
@@ -1634,6 +1639,12 @@ impl<'a> Parser<'a> {
     fn check_initializer(&self, name: &str, ty: &Type, init: &Expr) -> Result<(), Error> {
         self.check_designators(ty, init)?;
         let ty = self.resolve_typedefs(ty);
+        if let Type::Struct { name: Some(tag), fields, .. } | Type::Union { name: Some(tag), fields, .. } = &ty {
+            if fields.is_empty() && !self.known_struct_defs.contains_key(tag) && !self.empty_struct_tags.contains(tag) {
+                let shown = tag.split('`').next().unwrap_or(tag);
+                return Err(self.err(format!("{name}, of the incomplete type `{shown}`, initialized (C99 6.7.8p3)")));
+            }
+        }
         let char_like = |t: &Type| match self.resolve_typedefs(t) {
             Type::Char => true,
             Type::Unsigned(b) => matches!(b.as_ref(), Type::Char),
@@ -1685,6 +1696,13 @@ impl<'a> Parser<'a> {
     /// A `_Bool` bit-field has at most one bit (C99 6.7.2.1p3).
     /// A bit-field's width: no more bits than its type has, one for
     /// `_Bool`, and zero only unnamed (C99 6.7.2.1p3).
+    /// Whether `t` is a structure whose last member is a flexible array.
+    fn has_flexible_member(&self, t: &Type) -> bool {
+        let Type::Struct { fields, name, .. } = self.resolve_typedefs(t) else { return false };
+        let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
+        matches!(fields.last(), Some((_, Type::Array(_, None))))
+    }
+
     /// The first `static` object in `body` that is not const.
     fn modifiable_static(&self, body: &[Stmt]) -> Option<String> {
         body.iter().find_map(|stmt| match stmt {
@@ -2127,7 +2145,7 @@ impl<'a> Parser<'a> {
                 }
                 let is_inline = self.spec_inline;
                 let stars_before = self.vla_stars;
-                let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry, is_kr } =
+                let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry, is_kr, void_list } =
                     match preparsed.take() {
                         Some(p) => p,
                         None => {
@@ -2160,7 +2178,7 @@ impl<'a> Parser<'a> {
                     // wants.
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
-                    if !types.is_empty() {
+                    if !types.is_empty() || void_list {
                         self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
                     }
                     declared_param_types.insert(name.clone(), types);
@@ -2185,7 +2203,7 @@ impl<'a> Parser<'a> {
                     }
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
-                    if !is_kr && !types.is_empty() {
+                    if !is_kr && (!types.is_empty() || void_list) {
                         self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
                     }
                     if let Some((kind, n)) = types.iter().find_map(|t| self.incomplete_tag(t)) {
@@ -2597,6 +2615,13 @@ impl<'a> Parser<'a> {
             }
             None => None,
         };
+        // One tag, one kind (C99 6.7.2.3p2): `struct s; union s;` is not.
+        if let Some(n) = &name {
+            if *self.tag_kinds.entry(n.clone()).or_insert(is_struct) != is_struct {
+                let shown = n.split('`').next().unwrap_or(n);
+                return Err(self.err(format!("tag `{shown}` used as both a structure and a union (C99 6.7.2.3p2)")));
+            }
+        }
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
@@ -2662,6 +2687,11 @@ impl<'a> Parser<'a> {
                         decl_ty
                     };
                     self.check_member_complete(&field_name, &decl_ty)?;
+                    if is_struct && self.has_flexible_member(&decl_ty) {
+                        return Err(self.err(format!(
+                            "`{field_name}`, a struct with a flexible array member, as a member of a struct (C99 6.7.2.1p2)"
+                        )));
+                    }
                     fields.push((field_name, decl_ty));
                     if self.current == Token::Comma {
                         self.advance()?;
@@ -2816,6 +2846,7 @@ impl<'a> Parser<'a> {
                 let mut is_variadic = false;
                 let mut size_exprs = Vec::new();
                 let mut kr_entry = Vec::new();
+                let mut void_list = false;
                 // Check for K&R-style parameters: ident, ident, ...
                 // Detect by checking if first token is a non-type identifier.
                 let is_kr = if let Token::Ident(name) = &self.current {
@@ -2939,6 +2970,7 @@ impl<'a> Parser<'a> {
                                 && !is_variadic
                                 && self.current == Token::RParen
                             {
+                                void_list = true;
                                 break;
                             }
                             // Check for function pointer or pointer-to-array parameter
@@ -3032,7 +3064,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err(format!("parameter `{name}` declared twice (C99 6.7p3)")));
             }
         }
-        Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry, is_kr })
+        Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry, is_kr, void_list })
     }
 
     /// A block-scope function declarator from its `(`: `name` returning
@@ -3048,7 +3080,7 @@ impl<'a> Parser<'a> {
         if pl.params.iter().any(|(_, t)| t.is_complex()) {
             self.pending_block_complex_callees.insert(name.clone());
         }
-        if !pl.is_kr && !pl.params.is_empty() {
+        if !pl.is_kr && (!pl.params.is_empty() || pl.void_list) {
             self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
         }
         self.pending_block_param_types.insert(name.clone(), pl.params.into_iter().map(|(_, t)| t).collect());
@@ -3483,13 +3515,8 @@ impl<'a> Parser<'a> {
             return Err(self.err("an array of functions (C99 6.7.5.2p1)".to_string()));
         }
         self.check_element_complete(&base)?;
-        if self.current == Token::LBracket {
-            if let Type::Struct { fields, name, .. } = self.resolve_typedefs(&base) {
-                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
-                if matches!(fields.last(), Some((_, Type::Array(_, None)))) {
-                    return Err(self.err("an array of a struct with a flexible array member (C99 6.7.2.1p2)".to_string()));
-                }
-            }
+        if self.current == Token::LBracket && self.has_flexible_member(&base) {
+            return Err(self.err("an array of a struct with a flexible array member (C99 6.7.2.1p2)".to_string()));
         }
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
         while self.current == Token::LBracket {
@@ -5008,8 +5035,9 @@ impl<'a> Parser<'a> {
                         if matches!(
                             self.resolve_typedefs(&ty),
                             Type::Struct { .. } | Type::Union { .. } | Type::Array(..)
-                        ) {
-                            return Err(self.err("a cast to a struct, union or array type (C99 6.5.4p2)".to_string()));
+                        ) || self.is_function_type(&ty)
+                        {
+                            return Err(self.err("a cast to a struct, union, array or function type (C99 6.5.4p2)".to_string()));
                         }
                         Ok(Expr::Cast(ty, Box::new(operand)))
                     }
@@ -7814,6 +7842,9 @@ mod tests {
             "int *p = &nowhere;",
             "int f(void) { int y = 1; static int z = y; return z; }",
             "int f(void) { register int r = 1; int *p = &r; return *p; }",
+            // C11 allows it; in C99 a typedef name, which has no linkage,
+            // is declared once in a scope (6.7p3).
+            "typedef unsigned T; typedef unsigned T;",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }
@@ -7824,7 +7855,6 @@ mod tests {
             "int x; int x; int x = 1;",
             "extern int a[]; int a[3];",
             "int f(int); int f(int x) { return x; }",
-            "typedef unsigned T; typedef unsigned T;",
             "typedef int (*P)(void); P a[3];",
             "int *restrict p;",
             "static int s; static inline int f(void) { return s; }",

@@ -199,6 +199,7 @@ struct LowerCtx {
     /// The functions whose prototype gives their parameters, and where;
     /// see `TranslationUnit::prototyped`.
     prototyped: HashMap<String, usize>,
+    variadic_functions: HashSet<String>,
     /// The `Function::seq` of the function lowered.
     func_seq: usize,
     /// See `LowerUnitCtx::check_constraints`.
@@ -343,6 +344,7 @@ impl LowerCtx {
             function_return_types: HashMap::new(),
             function_param_types: HashMap::new(),
             prototyped: HashMap::new(),
+            variadic_functions: HashSet::new(),
             func_seq: 0,
             check_constraints: true,
             struct_ret_slot: None,
@@ -1995,6 +1997,7 @@ pub fn lower_function(
         function_return_types: &returns,
         function_param_types: &params,
         prototyped: &HashMap::new(),
+        variadic_functions: &HashSet::new(),
         check_constraints: true,
         struct_packs: &[],
         asm_specs: &[],
@@ -2022,6 +2025,8 @@ pub struct LowerUnitCtx<'a> {
     pub function_return_types: &'a HashMap<String, Type>,
     pub function_param_types: &'a HashMap<String, Vec<Type>>,
     pub prototyped: &'a HashMap<String, usize>,
+    /// The functions declared with `...`.
+    pub variadic_functions: &'a HashSet<String>,
     /// Whether the C99 constraints are checked: on the source, not on
     /// what the AST passes made of it.
     pub check_constraints: bool,
@@ -2095,6 +2100,24 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
                 }
             }
+            if let Expr::CompoundAssign { op, .. } = expr {
+                // C99 6.5.16.2p1, p2: += and -= take a pointer and an
+                // integer or two arithmetic operands; the others the
+                // operands their binary operator takes.
+                let aggregate = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::Struct { .. } | Type::Union { .. }));
+                let integer = |t: &Option<Type>| t.as_ref().is_some_and(|t| t.unqualified().is_integer());
+                let (lo, ro) = (operand_type(ctx, target).map(|t| resolve_type(&t, ctx)), operand_type(ctx, value).map(|t| resolve_type(&t, ctx)));
+                let known = lo.is_some() && ro.is_some();
+                let fits = match op {
+                    _ if aggregate(&lo) || aggregate(&ro) => false,
+                    BinaryOp::Add | BinaryOp::Sub => if is_ptr(&lo) { integer(&ro) } else { !is_ptr(&ro) },
+                    BinaryOp::Mul | BinaryOp::Div => !is_ptr(&lo) && !is_ptr(&ro),
+                    _ => integer(&lo) && integer(&ro),
+                };
+                if known && !fits {
+                    return bad("a compound assignment its operator does not take these operands for (C99 6.5.16.2p1, p2)");
+                }
+            }
         }
         Expr::PreInc(target) | Expr::PostInc(target) | Expr::PreDec(target) | Expr::PostDec(target) => {
             if !is_lvalue(target) {
@@ -2105,6 +2128,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
             if void_pointer(&ty(target)) {
                 return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
+            }
+            if matches!(ty(target).as_ref().map(Type::unqualified), Some(Type::Struct { .. } | Type::Union { .. })) {
+                return bad("increment or decrement of a structure or union (C99 6.5.2.4p1, 6.5.3.1p1)");
             }
         }
         Expr::AddrOf(inner) => {
@@ -2215,6 +2241,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 }
                 BinaryOp::Mod if is_flt(&lt) || is_flt(&rt) => return bad("% with a floating operand (C99 6.5.5p2)"),
                 BinaryOp::Add if is_ptr(&lt) && is_ptr(&rt) => return bad("pointer + pointer (C99 6.5.6p2)"),
+                BinaryOp::Sub if is_ptr(&rt) && !is_ptr(&lt) && lt.is_some() => return bad("a pointer subtracted from what is no pointer (C99 6.5.6p3)"),
                 BinaryOp::Add | BinaryOp::Sub if void_pointer(&lt) || (*op == BinaryOp::Add && void_pointer(&rt)) => {
                     return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
                 }
@@ -2227,6 +2254,17 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     }
                     if pointer_operands_mismatch(ctx, lhs, rhs) {
                         return bad("== or != of pointers to incompatible types (C99 6.5.9p2)");
+                    }
+                    // An object pointer, `void *` too, against a function
+                    // pointer, unless it is the null pointer constant.
+                    let object_vs_function = |a: &Expr, b: &Expr| {
+                        let (ta, tb) = (operand_type(ctx, a).map(|t| resolve_type(&t, ctx)), operand_type(ctx, b).map(|t| resolve_type(&t, ctx)));
+                        matches!(ta.as_ref().map(Type::unqualified), Some(Type::Pointer(p)) if !function_pointer(ctx, p))
+                            && matches!(tb.as_ref().map(Type::unqualified), Some(Type::FunctionPtr { .. }))
+                            && !null_pointer_constant(a)
+                    };
+                    if object_vs_function(lhs, rhs) || object_vs_function(rhs, lhs) {
+                        return bad("== or != of an object pointer and a function pointer (C99 6.5.9p2)");
                     }
                 }
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if pointer_operands_mismatch(ctx, lhs, rhs) => {
@@ -2255,6 +2293,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
             let target = Some(resolve_type(to, ctx));
             let from = operand_type(ctx, operand).map(|t| resolve_type(&t, ctx));
+            if is_void(&from) && !is_void(&target) {
+                return bad("a cast of a void value to a type that is not void (C99 6.5.4p2)");
+            }
             if (is_ptr(&target) && is_flt(&from)) || (is_flt(&target) && is_ptr(&from)) {
                 return bad("a cast between a pointer and a floating type (C99 6.5.4p4)");
             }
@@ -2271,11 +2312,29 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if tt.is_some() && et.is_some() && is_void(&tt) != is_void(&et) {
                 return bad("?: with one void operand and one not (C99 6.5.15p3)");
             }
+            let tag = |t: &Option<Type>| match t.as_ref().map(Type::unqualified) {
+                Some(Type::Struct { name, .. }) => Some((true, name.clone())),
+                Some(Type::Union { name, .. }) => Some((false, name.clone())),
+                _ => None,
+            };
+            if tt.is_some() && et.is_some() {
+                let mismatch = match (tag(&tt), tag(&et)) {
+                    (Some(a), Some(b)) => a.0 != b.0 || (a.1.is_some() && b.1.is_some() && a.1 != b.1),
+                    (Some(_), None) | (None, Some(_)) => true,
+                    (None, None) => false,
+                };
+                if mismatch {
+                    return bad("?: of different structure or union types (C99 6.5.15p3)");
+                }
+            }
             let pointer_and_integer = |p: &Option<Type>, i: &Option<Type>, ie: &Expr| {
                 is_ptr(p) && i.as_ref().is_some_and(Type::is_integer) && !null_pointer_constant(ie)
             };
             if pointer_and_integer(&tt, &et, else_expr) || pointer_and_integer(&et, &tt, then_expr) {
                 return bad("?: of a pointer and an integer other than 0 (C99 6.5.15p3)");
+            }
+            if (is_ptr(&tt) && is_flt(&et)) || (is_flt(&tt) && is_ptr(&et)) {
+                return bad("?: of a pointer and a floating value (C99 6.5.15p3)");
             }
             if let (Some(Type::Pointer(a)), Some(Type::Pointer(b))) =
                 (operand_type(ctx, then_expr).map(|t| t.unqualified().clone()), operand_type(ctx, else_expr).map(|t| t.unqualified().clone()))
@@ -2313,6 +2372,14 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             };
             if let Some(params) = params {
                 check_arguments(ctx, name, &params, args)?;
+                let variadic = match declared.map(|t| resolve_type_chain(t, ctx)) {
+                    Some(t) => matches!(t.unqualified(), Type::FunctionPtr { variadic: true, .. })
+                        || matches!(t.unqualified(), Type::Pointer(f) if matches!(resolve_type_chain(f, ctx).unqualified(), Type::FunctionPtr { variadic: true, .. })),
+                    None => ctx.variadic_functions.contains(name),
+                };
+                if !variadic && args.len() > params.len() {
+                    return bad(&format!("too many arguments to {name} (C99 6.5.2.2p2)"));
+                }
             }
             if let Some(why) = callee_return_type(ctx, name).and_then(|r| bad_return_type(ctx, &r)) {
                 return bad(why);
@@ -2424,6 +2491,9 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     }
     if integer(to_u) && pointer(from_u) {
         return Some("a pointer converted to an integer without a cast (C99 6.5.16.1p1)");
+    }
+    if (pointer(to_u) && from_u.is_float()) || (to_u.is_float() && pointer(from_u)) {
+        return Some("a pointer and a floating value (C99 6.5.16.1p1)");
     }
     let aggregate = |t: &Type| matches!(t, Type::Struct { .. } | Type::Union { .. });
     if (aggregate(to_u) || aggregate(from_u)) && !compatible_types(ctx, to_u, from_u) {
@@ -2713,6 +2783,7 @@ pub fn lower_function_with_known(
     ctx.function_return_types = unit.function_return_types.clone();
     ctx.function_param_types = unit.function_param_types.clone();
     ctx.prototyped = unit.prototyped.clone();
+    ctx.variadic_functions = unit.variadic_functions.clone();
     ctx.func_seq = func.seq;
     ctx.check_constraints = unit.check_constraints;
     for (name, val) in enum_constants {
@@ -17106,6 +17177,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -18853,6 +18925,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -19443,6 +19516,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -19999,6 +20073,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -20139,6 +20214,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -20259,6 +20335,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -20835,6 +20912,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -20883,6 +20961,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -20945,6 +21024,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -21003,6 +21083,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -21072,6 +21153,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -21123,6 +21205,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -21158,6 +21241,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -21197,6 +21281,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &[],
@@ -21242,6 +21327,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,
@@ -21485,6 +21571,7 @@ mod tests {
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::new(),
+            variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             asm_specs: &unit.asm_specs,

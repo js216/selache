@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_ptr_add_assign_ptr.c --- 6.5.16.2p1: a pointer += a pointer
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+void f(int *p, int *q) { p += q; }

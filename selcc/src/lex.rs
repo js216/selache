@@ -173,8 +173,19 @@ impl<'a> Lexer<'a> {
             if self.peek() == Some(b'.') {
                 return self.read_float_fraction();
             }
+            // `0` and digits: a decimal float if a `.` or an exponent
+            // follows them (`09.5`), else octal, where 8 and 9 are no
+            // digits (C99 6.4.4.1p1, 6.4.4.2p1).
+            let mut j = self.pos;
+            while self.src.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+            let float_follows = matches!(self.src.get(j), Some(b'.' | b'e' | b'E'));
+            if !float_follows && self.src[self.pos..j].iter().any(|&d| d >= b'8') {
+                self.bad_number = Some("an octal constant with the digit 8 or 9 (C99 6.4.4.1p1)");
+            }
             // Octal: 0...
-            if matches!(self.peek(), Some(b'0'..=b'7')) {
+            if !float_follows && matches!(self.peek(), Some(b'0'..=b'7')) {
                 let mut val: i64 = 0;
                 let mut mag: u128 = 0;
                 while let Some(ch) = self.peek() {
@@ -631,18 +642,23 @@ impl<'a> Lexer<'a> {
                 self.advance();
                 Ok('?')
             }
+            // Up to three octal digits; the value must fit the literal's
+            // character type (C99 6.4.4.4p9).
             Some(b'0'..=b'7') => {
-                let mut val: u8 = 0;
+                let mut val: u32 = 0;
                 for _ in 0..3 {
                     match self.peek() {
                         Some(ch @ b'0'..=b'7') => {
-                            val = val * 8 + (ch - b'0');
+                            val = val * 8 + u32::from(ch - b'0');
                             self.advance();
                         }
                         _ => break,
                     }
                 }
-                Ok(val as char)
+                if !wide && val > 0xFF {
+                    return Err(Error::Lex { line, col, msg: "octal escape sequence out of range (C99 6.4.4.4p9)".to_string() });
+                }
+                Ok(char::from_u32(val).unwrap_or('\0'))
             }
             // Every hex digit that follows (C99 6.4.4.4p7); the value must
             // fit the literal's character type (6.4.4.4p9).

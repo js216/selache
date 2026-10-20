@@ -260,6 +260,9 @@ impl Preprocessor {
                 // Conditional directives must always be processed (even in inactive sections).
                 if let Some(rest) = strip_directive(directive, "ifdef") {
                     let name = rest.trim();
+                    if active && !is_identifier(name) {
+                        return Err(directive_needs_name("#ifdef", &current_filename, current_line));
+                    }
                     if active {
                         let defined = self.defines.contains_key(name);
                         cond_stack.push(CondState {
@@ -281,6 +284,9 @@ impl Preprocessor {
                 }
                 if let Some(rest) = strip_directive(directive, "ifndef") {
                     let name = rest.trim();
+                    if active && !is_identifier(name) {
+                        return Err(directive_needs_name("#ifndef", &current_filename, current_line));
+                    }
                     if active {
                         let not_defined = !self.defines.contains_key(name);
                         cond_stack.push(CondState {
@@ -416,6 +422,9 @@ impl Preprocessor {
                 }
                 if let Some(rest) = strip_directive(directive, "undef") {
                     let name = rest.trim();
+                    if !is_identifier(name) {
+                        return Err(directive_needs_name("#undef", &current_filename, current_line));
+                    }
                     self.defines.remove(name);
                     output.push('\n');
                     continue;
@@ -514,6 +523,13 @@ impl Preprocessor {
             }
         }
 
+        if in_block_comment {
+            return Err(Error::Preprocess {
+                file: current_filename.clone(),
+                line: line_num.saturating_sub(1),
+                msg: "a comment not closed by the end of the file (C99 5.1.1.2p1, 6.4.9p1)".to_string(),
+            });
+        }
         if !cond_stack.is_empty() {
             return Err(Error::Preprocess {
                 file: current_filename.clone(),
@@ -1308,7 +1324,11 @@ impl Preprocessor {
 
     fn eval_expr(&self, expr: &str, filename: &str, line: u32) -> Result<i64> {
         // Handle defined(NAME) BEFORE macro expansion (so the name isn't replaced).
-        let with_defined = self.replace_defined_operator(expr);
+        let with_defined = self.replace_defined_operator(expr).map_err(|msg| Error::Preprocess {
+            file: filename.to_string(),
+            line,
+            msg: msg.to_string(),
+        })?;
 
         // Now expand macros in the expression.
         let empty_set = HashSet::new();
@@ -1320,7 +1340,9 @@ impl Preprocessor {
         eval_const_expr(&final_expr, filename, line)
     }
 
-    fn replace_defined_operator(&self, expr: &str) -> String {
+    /// Each `defined NAME` or `defined ( NAME )` replaced by 1 or 0; an
+    /// operator with no identifier is an error (C99 6.10.1p1).
+    fn replace_defined_operator(&self, expr: &str) -> std::result::Result<String, &'static str> {
         let mut result = String::new();
         let bytes = expr.as_bytes();
         let mut i = 0;
@@ -1355,9 +1377,10 @@ impl Preprocessor {
                         while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
                             j += 1;
                         }
-                        if j < bytes.len() && bytes[j] == b')' {
-                            j += 1;
+                        if name.is_empty() || name.as_bytes()[0].is_ascii_digit() || j >= bytes.len() || bytes[j] != b')' {
+                            return Err("`defined (` takes an identifier and a `)` (C99 6.10.1p1)");
                         }
+                        j += 1;
                         let val = if self.defines.contains_key(name) {
                             "1"
                         } else {
@@ -1385,6 +1408,8 @@ impl Preprocessor {
                         result.push_str(val);
                         i = j;
                         continue;
+                    } else {
+                        return Err("`defined` takes an identifier (C99 6.10.1p1)");
                     }
                 }
             }
@@ -1407,7 +1432,7 @@ impl Preprocessor {
             push_char_at(&mut result, bytes, &mut i);
         }
 
-        result
+        Ok(result)
     }
 }
 
@@ -1470,6 +1495,17 @@ fn join_line_continuations(source: &str) -> String {
         }
     }
     result
+}
+
+/// Whether `s` is one identifier and nothing else.
+fn is_identifier(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty() && (b[0].is_ascii_alphabetic() || b[0] == b'_') && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+/// A directive whose identifier is missing (C99 6.10p1, 6.10.1, 6.10.3.5).
+fn directive_needs_name(which: &str, file: &str, line: u32) -> Error {
+    Error::Preprocess { file: file.to_string(), line, msg: format!("{which} takes one identifier (C99 6.10p1)") }
 }
 
 /// Strip C and C++ comments from a line, preserving string literals.
