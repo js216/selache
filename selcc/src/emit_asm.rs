@@ -5500,11 +5500,11 @@ fn emit_function_with(
         ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
         ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
     }
-    let ir = ir_pass!(ir, "fold_constant_add_chains", ir_opt::fold_constant_add_chains);
-    let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+    ir = ir_pass!(ir, "fold_constant_add_chains", ir_opt::fold_constant_add_chains);
+    ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     // SELCC_NO=hwloops: no hardware loops, here or in counted_loops.
     let no_hw = crate::switches::off("hwloops");
-    let mut ir = if no_hw { ir } else { ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops) };
+    ir = if no_hw { ir } else { ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops) };
     ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     if !func.is_variadic {
@@ -5578,7 +5578,7 @@ fn emit_function_with(
     // on.  The graph-colouring allocator is what keeps them in registers;
     // the block-local one would flush them to memory at every label.
     let graph = graph_allocator_for(&func.name);
-    let ir = if run("promote_frame_slots") && graph {
+    ir = if run("promote_frame_slots") && graph {
         ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects, &lower_result.double_objects)
     } else {
         ir
@@ -5588,8 +5588,8 @@ fn emit_function_with(
     use crate::switches::off;
     // SELCC_NO=hoist: invariants stay in their loops.
     let hoist = run("hoist_invariants") && graph && !off("hoist");
-    let ir = if hoist { crate::loops::hoist_invariants(&ir) } else { ir };
-    let ir = if run("counted_loops") && graph && !no_hw { crate::loops::counted_loops(&ir) } else { ir };
+    ir = if hoist { crate::loops::hoist_invariants(&ir) } else { ir };
+    ir = if run("counted_loops") && graph && !no_hw { crate::loops::counted_loops(&ir) } else { ir };
     // SELCC_NO=remove_dead: dead counters and values stay.
     let dead = |ir: Vec<crate::ir::IrOp>| {
         if run("remove_dead") && graph && !off("remove_dead") { crate::loops::remove_dead(&ir) } else { ir }
@@ -5598,7 +5598,7 @@ fn emit_function_with(
     let fwd = |ir: Vec<crate::ir::IrOp>| {
         if run("forward_copies") && graph && !off("forward_copies") { crate::loops::forward_copies(&ir) } else { ir }
     };
-    let mut ir = fwd(dead(ir));
+    ir = fwd(dead(ir));
     // SELCC_NO=number_values: no value numbering.
     if run("number_values") && graph && !off("number_values") {
         // A value numbered makes its users equal in turn.
@@ -5611,24 +5611,24 @@ fn emit_function_with(
         }
     }
     // SELCC_NO=fold_bitfields: no FDEP.
-    let ir = if run("fold_bitfields") && graph && !off("fold_bitfields") { crate::loops::fold_bitfields(&ir) } else { ir };
+    ir = if run("fold_bitfields") && graph && !off("fold_bitfields") { crate::loops::fold_bitfields(&ir) } else { ir };
     // SELCC_NO=known_bits: masks of bits known zero stay.
-    let ir = if graph && !off("known_bits") { crate::loops::drop_known_masks(&ir) } else { ir };
-    let ir = dead(ir);
+    ir = if graph && !off("known_bits") { crate::loops::drop_known_masks(&ir) } else { ir };
+    ir = dead(ir);
     // The loop passes' zero-trip guards on counts now known.
-    let ir = if run("propagate_constants") && !func.is_variadic {
+    ir = if run("propagate_constants") && !func.is_variadic {
         ir_opt::remove_unreachable(&crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain))
     } else {
         ir
     };
-    let ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
-    let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
+    ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
     // SELCC_NO=branch_arith: a branch around one add, subtract or copy.
-    let ir = if run("branch_arith") && graph && !off("branch_arith") { crate::loops::branch_arith(&ir) } else { ir };
+    ir = if run("branch_arith") && graph && !off("branch_arith") { crate::loops::branch_arith(&ir) } else { ir };
     // Loads every path already made, reused before the loop passes see
     // them; values wait until after them (below), where a copy does not
     // stand in a pattern a loop pass looks for.  SELCC_NO=avail_loads.
-    let ir = if graph {
+    ir = if graph {
         let r = crate::avail::Reuse {
             values: false,
             loads: !off("avail_loads") && !lower_result.saw_volatile,
@@ -5639,47 +5639,47 @@ fn emit_function_with(
         ir
     };
     // SELCC_NO=promote_globals: a loop reads and writes globals in memory.
-    let ir = if graph && !off("promote_globals") { crate::loops::promote_globals(&ir, &plain) } else { ir };
+    ir = if graph && !off("promote_globals") { crate::loops::promote_globals(&ir, &plain) } else { ir };
     // SELCC_NO=index_walks: indexed accesses stay indexed.
-    let ir = if run("index_walks") && graph && !off("index_walks") {
+    ir = if run("index_walks") && graph && !off("index_walks") {
         dead(crate::loops::index_walks(&ir))
     } else {
         ir
     };
     // SELCC_NO=pair_lanes: no SIMD regions.
-    let ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
+    ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
     // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
     // are gated inside.
-    let ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };
+    ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };
     // SELCC_NO=schedule_loops: bodies keep their order.
-    let ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
+    ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.
-    let ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
+    ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
     // What the walks and schedules set up inside an outer loop, set up
     // before it.  SELCC_NO=dag_setup: DAG set-up stays in the loop.
-    let ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
-    let ir = if run("dag_walks") && graph && !off("dag_setup") { crate::loops::hoist_dag_setup(&ir) } else { ir };
+    ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    ir = if run("dag_walks") && graph && !off("dag_setup") { crate::loops::hoist_dag_setup(&ir) } else { ir };
     // SELCC_NO=unswitch: invariant tests stay in the loops around loops.
-    let ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir)) } else { ir };
+    ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir)) } else { ir };
     // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
-    let ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
+    ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
-    let ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
-    let ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+    ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
+    ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
     // Removing what nothing reads can have emptied a loop body.
-    let ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };
+    ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };
     // Not an optimisation: no instruction computes it.
-    let ir = ir_opt::expand_circptr(&ir);
+    ir = ir_opt::expand_circptr(&ir);
     // SELCC_NO=conditional_arith: branches around adds.
-    let ir = if run("conditional_arith") && graph && !off("conditional_arith") {
+    ir = if run("conditional_arith") && graph && !off("conditional_arith") {
         dead(crate::loops::conditional_arith(&ir))
     } else {
         ir
     };
     // SELCC_NO=flag_tests: zero tests compare.
-    let ir = if run("flag_tests") && graph && !off("flag_tests") {
+    ir = if run("flag_tests") && graph && !off("flag_tests") {
         dead(crate::loops::flag_tests(&ir))
     } else {
         ir
@@ -5688,7 +5688,7 @@ fn emit_function_with(
     // What every path already computed, reused: values, and loads in a
     // function with nothing volatile.  SELCC_NO=avail_values,
     // SELCC_NO=avail_loads: each kept as it is.
-    let ir = if graph {
+    ir = if graph {
         let r = crate::avail::Reuse {
             values: !crate::switches::off("avail_values"),
             loads: !crate::switches::off("avail_loads") && !lower_result.saw_volatile,
@@ -5698,9 +5698,9 @@ fn emit_function_with(
     } else {
         ir
     };
-    let ir = if graph { dead(ir) } else { ir };
+    ir = if graph { dead(ir) } else { ir };
     // SELCC_NO=field_offsets: a pointer plus a constant stays an add.
-    let ir = if graph && !off("field_offsets") { dead(crate::loops::fold_address_offsets(&ir)) } else { ir };
+    ir = if graph && !off("field_offsets") { dead(crate::loops::fold_address_offsets(&ir)) } else { ir };
 
     // Compress the live vreg set below bit 7 before instruction selection
     // truncates `VReg` (u32) to `u8`.  The ureg fields in `MachInstr`
@@ -5710,13 +5710,13 @@ fn emit_function_with(
     // I-register and `LoadImm { ureg }` prints `I0 = imm` instead of
     // allocating a data register.
     // SELCC_NO=frame_layout: frame objects stay in declaration order.
-    let ir = if graph && !off("frame_layout") {
+    ir = if graph && !off("frame_layout") {
         crate::frame_layout::hot_slots_first(&ir, &lower_result.frame_objects)
     } else {
         ir
     };
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
-    let ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
+    ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
 
     // SELCC_DUMP_IR names a function whose optimized IR is printed on
     // stderr.  Reading the IR is the only way to tell whether a sequence in
