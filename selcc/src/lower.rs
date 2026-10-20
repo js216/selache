@@ -1260,22 +1260,51 @@ fn assigned_in_stmts(stmts: &[Stmt]) -> HashSet<String> {
 }
 
 fn add_address_taken_roots_in_stmts(stmts: &[Stmt], set: &mut HashSet<String>) {
-    for stmt in stmts {
-        add_address_taken_roots_in_stmt(stmt, set);
-    }
+    address_roots_in_stmts(stmts, set, lvalue_root_ident);
 }
 
 fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
+    address_roots_in_stmt(stmt, set, lvalue_root_ident);
+}
+
+fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
+    address_roots_expr(expr, set, lvalue_root_ident);
+}
+
+/// Parameters whose own storage has its address taken: `&p` or
+/// `&p.f`, not `&p[i]` or `&p->f`, which only use p's value.
+fn address_taken_params(stmts: &[Stmt]) -> HashSet<String> {
+    fn storage_root(expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Ident(name) => Some(name),
+            Expr::Member(base, _) => storage_root(base),
+            _ => None,
+        }
+    }
+    let mut set = HashSet::new();
+    address_roots_in_stmts(stmts, &mut set, storage_root);
+    set
+}
+
+type Root = for<'e> fn(&'e Expr) -> Option<&'e str>;
+
+fn address_roots_in_stmts(stmts: &[Stmt], set: &mut HashSet<String>, root: Root) {
+    for stmt in stmts {
+        address_roots_in_stmt(stmt, set, root);
+    }
+}
+
+fn address_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>, root: Root) {
     match stmt {
         Stmt::Return(Some(expr)) | Stmt::Expr(expr) | Stmt::CaseLabel(expr) => {
-            add_address_taken_roots_expr(expr, set);
+            address_roots_expr(expr, set, root);
         }
         Stmt::VarDecl { init, vla_dim, .. } => {
             if let Some(expr) = init {
-                add_address_taken_roots_expr(expr, set);
+                address_roots_expr(expr, set, root);
             }
             if let Some(v) = vla_dim {
-                add_address_taken_roots_expr(&v.total, set);
+                address_roots_expr(&v.total, set, root);
             }
         }
         Stmt::If {
@@ -1283,15 +1312,15 @@ fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
             then_body,
             else_body,
         } => {
-            add_address_taken_roots_expr(cond, set);
-            add_address_taken_roots_in_stmts(then_body, set);
+            address_roots_expr(cond, set, root);
+            address_roots_in_stmts(then_body, set, root);
             if let Some(body) = else_body {
-                add_address_taken_roots_in_stmts(body, set);
+                address_roots_in_stmts(body, set, root);
             }
         }
         Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
-            add_address_taken_roots_expr(cond, set);
-            add_address_taken_roots_in_stmts(body, set);
+            address_roots_expr(cond, set, root);
+            address_roots_in_stmts(body, set, root);
         }
         Stmt::For {
             init,
@@ -1300,22 +1329,22 @@ fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
             body,
         } => {
             if let Some(stmt) = init {
-                add_address_taken_roots_in_stmt(stmt, set);
+                address_roots_in_stmt(stmt, set, root);
             }
             if let Some(expr) = cond {
-                add_address_taken_roots_expr(expr, set);
+                address_roots_expr(expr, set, root);
             }
             if let Some(expr) = step {
-                add_address_taken_roots_expr(expr, set);
+                address_roots_expr(expr, set, root);
             }
-            add_address_taken_roots_in_stmts(body, set);
+            address_roots_in_stmts(body, set, root);
         }
-        Stmt::Block(body) | Stmt::DeclGroup(body) => add_address_taken_roots_in_stmts(body, set),
+        Stmt::Block(body) | Stmt::DeclGroup(body) => address_roots_in_stmts(body, set, root),
         Stmt::Switch { expr, body } => {
-            add_address_taken_roots_expr(expr, set);
-            add_address_taken_roots_in_stmts(body, set);
+            address_roots_expr(expr, set, root);
+            address_roots_in_stmts(body, set, root);
         }
-        Stmt::Label(_, inner) => add_address_taken_roots_in_stmt(inner, set),
+        Stmt::Label(_, inner) => address_roots_in_stmt(inner, set, root),
         Stmt::Return(None)
         | Stmt::DefaultLabel
         | Stmt::Break
@@ -1326,13 +1355,13 @@ fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
     }
 }
 
-fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
+fn address_roots_expr(expr: &Expr, set: &mut HashSet<String>, root: Root) {
     match expr {
         Expr::AddrOf(inner) => {
-            if let Some(name) = lvalue_root_ident(inner) {
+            if let Some(name) = root(inner) {
                 set.insert(name.to_string());
             }
-            add_address_taken_roots_expr(inner, set);
+            address_roots_expr(inner, set, root);
         }
         Expr::Unary { operand, .. }
         | Expr::Deref(operand)
@@ -1342,7 +1371,7 @@ fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
         | Expr::PostInc(operand)
         | Expr::PostDec(operand)
         | Expr::Member(operand, _)
-        | Expr::Arrow(operand, _) => add_address_taken_roots_expr(operand, set),
+        | Expr::Arrow(operand, _) => address_roots_expr(operand, set, root),
         Expr::Binary { lhs, rhs, .. }
         | Expr::Assign {
             target: lhs,
@@ -1355,18 +1384,18 @@ fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
         }
         | Expr::Index(lhs, rhs)
         | Expr::Comma(lhs, rhs) => {
-            add_address_taken_roots_expr(lhs, set);
-            add_address_taken_roots_expr(rhs, set);
+            address_roots_expr(lhs, set, root);
+            address_roots_expr(rhs, set, root);
         }
         Expr::Call { args, .. } => {
             for arg in args {
-                add_address_taken_roots_expr(arg, set);
+                address_roots_expr(arg, set, root);
             }
         }
         Expr::CallIndirect { func_expr, args } => {
-            add_address_taken_roots_expr(func_expr, set);
+            address_roots_expr(func_expr, set, root);
             for arg in args {
-                add_address_taken_roots_expr(arg, set);
+                address_roots_expr(arg, set, root);
             }
         }
         Expr::Ternary {
@@ -1374,24 +1403,24 @@ fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
             then_expr,
             else_expr,
         } => {
-            add_address_taken_roots_expr(cond, set);
-            add_address_taken_roots_expr(then_expr, set);
-            add_address_taken_roots_expr(else_expr, set);
+            address_roots_expr(cond, set, root);
+            address_roots_expr(then_expr, set, root);
+            address_roots_expr(else_expr, set, root);
         }
         Expr::Sizeof(arg) => {
             if let SizeofArg::Expr(inner) = arg.as_ref() {
-                add_address_taken_roots_expr(inner, set);
+                address_roots_expr(inner, set, root);
             }
         }
         Expr::InitList(items) => {
             for item in items {
-                add_address_taken_roots_expr(item, set);
+                address_roots_expr(item, set, root);
             }
         }
-        Expr::DesignatedInit { value, .. } => add_address_taken_roots_expr(value, set),
+        Expr::DesignatedInit { value, .. } => address_roots_expr(value, set, root),
         Expr::ArrayDesignator { index, value } => {
-            add_address_taken_roots_expr(index, set);
-            add_address_taken_roots_expr(value, set);
+            address_roots_expr(index, set, root);
+            address_roots_expr(value, set, root);
         }
         Expr::IntLit(..)
         | Expr::CharLit(_)
@@ -2670,8 +2699,12 @@ pub fn lower_function_with_known(
 
     // Determine which parameters are reassigned in the function body.
     // Volatile parameters are always treated as reassigned to force stack
-    // allocation, ensuring every access goes through memory.
+    // allocation, ensuring every access goes through memory.  So is one
+    // whose address is taken: its slot is filled here, on every path, not
+    // where `&p` happens to be lowered, which may be an arm of `||` that
+    // does not run.
     let mut reassigned = assigned_vars(&func.body);
+    reassigned.extend(address_taken_params(&func.body));
     let mut restrict = Vec::new();
     for (name, ty) in &func.params {
         if ty.is_volatile() {
