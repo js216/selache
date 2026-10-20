@@ -401,7 +401,7 @@ def loops():
 def run_timing(seqs, prefix):
     names = [n for n in seqs if n.startswith(prefix)]
     groups = [names[i:i + 3] for i in range(0, len(names), 3)]
-    ins = regs2(V["pi"], V["e"]) + regs2(V["one"], V["tenth"]) + regs2(V["two"], V["three"]) + [5, 7, 3, 1, 0, 0]
+    ins = regs2(V["pi"], V["e"]) + regs2(V["one"], V["tenth"]) + regs2(V["two"], V["three"]) + [5, 7, 3, 1]
     pad = "NOP; NOP; NOP; NOP; "
 
     def probe(segs):

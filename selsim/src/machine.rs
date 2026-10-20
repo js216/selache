@@ -210,6 +210,10 @@ struct LoopExit {
     /// before the body's end one stalled at.
     dp: i64,
     dp_place: Option<u32>,
+    /// The first 64-bit stall of the first pass, its place and cycles,
+    /// and whether a second has been met.
+    dp_first: Option<(u32, i64)>,
+    dp_second: bool,
 }
 
 impl LoopExit {
@@ -233,6 +237,14 @@ impl LoopExit {
     /// stall puts the pass behind.
     fn dp_stall(&mut self, len: usize, at: u32, s: u64, late: u64) -> u64 {
         let s = s as i64;
+        match self.dp_first {
+            None => self.dp_first = Some((at, s)),
+            Some(first) if !self.dp_second => {
+                self.dp_second = true;
+                self.dp += Self::dp_pair(len, first, (at, s));
+            }
+            _ => {}
+        }
         let short = match (len, at, s) {
             (1, 0, 5) => Some(6),
             (1, 0, 2) => Some(3),
@@ -260,6 +272,25 @@ impl LoopExit {
             self.dp += extra;
             self.dp_place = Some(at);
             (s - extra) as u64
+        }
+    }
+
+    /// Two 64-bit stalls in one body cost what each does on its own and
+    /// this more once a loop (xtest/dp_probe.py loops pair_*: bodies of 2
+    /// to 6, every pair of places, a 5-cycle add or a 2-cycle FIX at each,
+    /// 1 to 3 passes; two_6_0f_5f, two_8_0f_7f).  A FIX first and a FIX
+    /// last cost one less at every length; the rest are bodies of two to
+    /// four.  What the exit does with the two is not established.
+    fn dp_pair(len: usize, (p1, s1): (u32, i64), (p2, s2): (u32, i64)) -> i64 {
+        if p1 == 0 && s1 == 2 && s2 == 2 && p2 as usize + 1 == len {
+            return -1;
+        }
+        match (len, p1, s1, p2, s2) {
+            (2, 0, 5, 1, 5) => -2,
+            (3, 0, 2, 1, _) | (3, 0, 5, 2, 2) | (3, 1, _, 2, 2) => 2,
+            (4, 1, _, 3, 2) => 2,
+            (4, 2, _, 3, 2) => 1,
+            _ => 0,
         }
     }
 
@@ -6072,6 +6103,35 @@ mod tests {
             assert_eq!(with(&[0, 2]), 10 * n + 7);
             assert_eq!(with(&[0, 7]), 10 * n + 1);
             assert_eq!(with(&[3, 7]), 10 * n - 4);
+        }
+    }
+
+    /// Two 64-bit stalls in one short body, as dp_probe.py loops times
+    /// them on the board (pair_<passes>_<len>_<places>): a FIX first and
+    /// a FIX last, two adds in a body of two, an add and a FIX in bodies
+    /// of three and four.
+    #[test]
+    fn two_64_bit_stalls_in_a_loop() {
+        let lp = |n: u32, body: &[&str]| {
+            let mut v = vec![format!("LCNTR = {n} , DO (PC, {}) UNTIL LCE", body.len())];
+            v.extend(body.iter().map(|s| s.to_string()));
+            let v: Vec<&str> = v.iter().map(String::as_str).collect();
+            cycles(&v) as i64
+        };
+        let (f, a, x) = ("R8 = FIX F1:0", "F5:4 = F1:0 + F3:2", "R11 = R12 + R13");
+        let cost = |n: u32, len: usize, at: &[(usize, &'static str)]| {
+            let mut b = vec![x; len];
+            for &(k, op) in at {
+                b[k] = op;
+            }
+            lp(n, &b) - lp(n, &vec![x; len])
+        };
+        for n in [1u32, 3] {
+            let k = i64::from(n);
+            assert_eq!(cost(n, 6, &[(0, f), (5, f)]), 4 * k - 1);
+            assert_eq!(cost(n, 2, &[(0, a), (1, a)]), 10 * k + 6);
+            assert_eq!(cost(n, 3, &[(0, f), (1, a)]), 7 * k + 7);
+            assert_eq!(cost(n, 4, &[(1, a), (3, f)]), 7 * k + 5);
         }
     }
 }
