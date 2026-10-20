@@ -1353,15 +1353,20 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `sizeof` of a block-scope `extern` array of unknown size: no
-    /// composite type completes it where the declaration before it is
-    /// hidden, or where there is none (C99 6.2.7p4).
+    /// `sizeof` of an array of unknown size: at file scope, no declaration
+    /// so far has given its size; at block scope, an `extern` one whose
+    /// composite type nothing completes, the declaration before it being
+    /// hidden or there being none (C99 6.2.7p4).
     fn check_sizeof_operand(&self, e: &Expr) -> Result<(), Error> {
         let Expr::Ident(n) = e else { return Ok(()) };
         let mut scopes = self.object_types.iter().enumerate().rev().filter_map(|(d, s)| s.get(n).map(|e| (d, e)));
-        let Some((d, (ty, Storage::Extern))) = scopes.next() else { return Ok(()) };
-        if d == 0 || !matches!(self.resolve_typedefs(ty).unqualified(), Type::Array(_, None)) {
-            return Ok(());
+        let no_size = |t: &Type| matches!(self.resolve_typedefs(t).unqualified(), Type::Array(_, None));
+        match scopes.next() {
+            Some((0, (ty, _))) if no_size(ty) && self.linked_types.get(n).is_none_or(|t| no_size(t)) => {
+                return Err(self.err(format!("sizeof of `{n}`, an array of unknown size here (C99 6.5.3.4p1)")));
+            }
+            Some((d, (ty, Storage::Extern))) if d > 0 && no_size(ty) => {}
+            _ => return Ok(()),
         }
         for (d, (ty, storage)) in scopes {
             if d > 0 && *storage != Storage::Extern {
@@ -1680,8 +1685,47 @@ impl<'a> Parser<'a> {
     /// A `_Bool` bit-field has at most one bit (C99 6.7.2.1p3).
     /// A bit-field's width: no more bits than its type has, one for
     /// `_Bool`, and zero only unnamed (C99 6.7.2.1p3).
+    /// The first `static` object in `body` that is not const.
+    fn modifiable_static(&self, body: &[Stmt]) -> Option<String> {
+        body.iter().find_map(|stmt| match stmt {
+            Stmt::VarDecl { name, ty, is_static: true, .. } => {
+                // const at any level a typedef or an array's elements give.
+                let mut t = ty.clone();
+                let constant = loop {
+                    if t.is_const() {
+                        break true;
+                    }
+                    t = match t {
+                        Type::Typedef(n) => match self.typedef_types.get(&n) {
+                            Some(target) => target.clone(),
+                            None => break false,
+                        },
+                        Type::Array(elem, _) | Type::Volatile(elem) | Type::Restrict(elem) => *elem,
+                        _ => break false,
+                    };
+                };
+                (!constant).then(|| name.clone())
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                self.modifiable_static(then_body).or_else(|| else_body.as_ref().and_then(|b| self.modifiable_static(b)))
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Block(body) | Stmt::DeclGroup(body) | Stmt::Switch { body, .. } => {
+                self.modifiable_static(body)
+            }
+            Stmt::For { init, body, .. } => init
+                .as_deref()
+                .and_then(|i| self.modifiable_static(std::slice::from_ref(i)))
+                .or_else(|| self.modifiable_static(body)),
+            Stmt::Label(_, inner) => self.modifiable_static(std::slice::from_ref(inner.as_ref())),
+            _ => None,
+        })
+    }
+
     fn check_bitfield_type(&self, ty: &Type, width: u8, named: bool) -> Result<(), Error> {
         let ty = self.resolve_typedefs(ty);
+        if !ty.unqualified().is_integer() {
+            return Err(self.err("a bit-field of no integer type (C99 6.7.2.1p4)".to_string()));
+        }
         if matches!(ty, Type::Bool) && width > 1 {
             return Err(self.err(format!("a _Bool bit-field of {width} bits (C99 6.7.2.1p3)")));
         }
@@ -2201,6 +2245,11 @@ impl<'a> Parser<'a> {
                         if let Some(n) = used.iter().find(|n| self.static_names.contains(*n) && !locals.contains(*n)) {
                             return Err(self.err(format!(
                                 "inline definition of `{name}` names `{n}`, which has internal linkage (C99 6.7.4p3)"
+                            )));
+                        }
+                        if let Some(n) = self.modifiable_static(&body) {
+                            return Err(self.err(format!(
+                                "inline definition of `{name}` defines `{n}`, a modifiable object of static storage duration (C99 6.7.4p3)"
                             )));
                         }
                     }

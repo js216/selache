@@ -2140,6 +2140,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 if matches!(ty(e).as_ref().map(Type::unqualified), Some(Type::Bitfield(..))) {
                     return bad("sizeof of a bit-field (C99 6.5.3.4p1)");
                 }
+                if is_void(&ty(e)) {
+                    return bad("sizeof of void (C99 6.5.3.4p1)");
+                }
                 if let Expr::Ident(name) = e {
                     // A prototype is among `globals` too.
                     if !ctx.local_types.contains_key(name) && is_function(name) {
@@ -2149,6 +2152,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
             crate::ast::SizeofArg::Type(t) => {
                 let t = resolve_type(t, ctx);
+                if matches!(t.unqualified(), Type::Void) {
+                    return bad("sizeof of void (C99 6.5.3.4p1)");
+                }
                 if matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. })
                     && resolve_struct_fields(&t, ctx).is_none_or(|f| f.is_empty())
                 {
@@ -2183,7 +2189,17 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             let not_arithmetic = |t: &Option<Type>| {
                 t.as_ref().is_some_and(|t| matches!(t.unqualified(), Type::Pointer(_) | Type::FunctionPtr { .. } | Type::Struct { .. } | Type::Union { .. }))
             };
+            let aggregate = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::Struct { .. } | Type::Union { .. }));
             match op {
+                BinaryOp::LogAnd | BinaryOp::LogOr if aggregate(&lo) || aggregate(&ro) => {
+                    return bad("&& or || with an operand of no scalar type (C99 6.5.13p2, 6.5.14p2)");
+                }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if aggregate(&lo) || aggregate(&ro) => {
+                    return bad("a relation of a structure or union (C99 6.5.8p2)");
+                }
+                BinaryOp::Eq | BinaryOp::Ne if aggregate(&lo) || aggregate(&ro) => {
+                    return bad("== or != of a structure or union (C99 6.5.9p2)");
+                }
                 BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Mod
                     if not_integer(&lo) || not_integer(&ro) =>
                 {
@@ -2227,11 +2243,20 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if bt.is_some() && it.is_some() && !is_ptr(&bt) && !is_ptr(&it) {
                 return bad("a subscript where neither operand is a pointer (C99 6.5.2.1p1)");
             }
+            let not_integer = |t: &Option<Type>| t.as_ref().is_some_and(|t| !t.unqualified().is_integer());
+            if (is_ptr(&bt) && not_integer(&it)) || (is_ptr(&it) && not_integer(&bt)) {
+                return bad("a subscript of no integer type (C99 6.5.2.1p1)");
+            }
         }
         Expr::Cast(to, operand) => {
             let aggregate = |t: &Type| matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. });
             if !matches!(resolve_type(to, ctx).unqualified(), Type::Void) && ty(operand).as_ref().is_some_and(aggregate) {
                 return bad("a cast of a structure or union value (C99 6.5.4p2)");
+            }
+            let target = Some(resolve_type(to, ctx));
+            let from = operand_type(ctx, operand).map(|t| resolve_type(&t, ctx));
+            if (is_ptr(&target) && is_flt(&from)) || (is_flt(&target) && is_ptr(&from)) {
+                return bad("a cast between a pointer and a floating type (C99 6.5.4p4)");
             }
         }
         Expr::Ternary { then_expr, else_expr, .. } => {
