@@ -16,7 +16,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::ir::{IrOp, VReg};
-use crate::ir_opt::dest_vregs;
+use crate::ir_opt::{dest_vregs, source_vregs};
 
 /// An operand as a key sees it: a constant by its value, anything else by
 /// the register holding it.
@@ -217,6 +217,35 @@ impl State {
 
     fn forget(&mut self) {
         self.bits.clear();
+    }
+
+    /// `v` is read and written in one block only, which is done: its
+    /// constant and what it copies are wanted no more, unless a fact
+    /// still holds `v` as a value, which could hand it on to a reader.
+    fn drop_local(&mut self, v: VReg, cx: &Facts) {
+        let handed_on = cx.touching.get(&v).into_iter().flatten().any(|&i| {
+            self.has(i)
+                && match &cx.list[i] {
+                    Fact::Have(_, x) => *x == v,
+                    Fact::Eq(d, x) => *x == v && *d != v,
+                    Fact::Const(..) => false,
+                }
+        });
+        if handed_on {
+            return;
+        }
+        for &i in cx.consts.get(&v).into_iter().flatten().chain(cx.eq.get(&v).into_iter().flatten()) {
+            self.clear(i);
+        }
+    }
+
+    /// Without the zero words at the end, and the room they took: a block's
+    /// state is kept until the pass ends.
+    fn compact(&mut self) {
+        while self.bits.last() == Some(&0) {
+            self.bits.pop();
+        }
+        self.bits.shrink_to_fit();
     }
 
     fn meet(&mut self, other: &State) {
@@ -438,11 +467,12 @@ pub fn reuse(ops: &[IrOp], r: &Reuse) -> Vec<IrOp> {
     settle(ops, r).0
 }
 
-/// `reuse`, and how many times a block was run to settle the states.
-fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize) {
+/// `reuse`, how many times a block was run to settle the states, and the
+/// words the states kept took.
+fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
     let n = ops.len();
     if n == 0 {
-        return (Vec::new(), 0);
+        return (Vec::new(), 0, 0);
     }
     let mut cx = Facts::default();
     let succ = crate::loops::successors(ops);
@@ -472,6 +502,30 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize) {
         b
     };
     let end = |b: usize| starts.get(b + 1).copied().unwrap_or(n);
+    // The registers read and written in one block only, never read there
+    // before it writes them: past that block their facts are dropped, so
+    // a chain of blocks does not carry every constant of the ones above.
+    let mut home: HashMap<VReg, Option<usize>> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        let b = block_of[i];
+        for v in source_vregs(op) {
+            if home.get(&v) != Some(&Some(b)) {
+                home.insert(v, None);
+            }
+        }
+        for v in dest_vregs(op) {
+            let h = home.entry(v).or_insert(Some(b));
+            if *h != Some(b) {
+                *h = None;
+            }
+        }
+    }
+    let mut local: Vec<Vec<VReg>> = vec![Vec::new(); starts.len()];
+    for (&v, &h) in &home {
+        if let Some(b) = h {
+            local[b].push(v);
+        }
+    }
     let block_succ = |b: usize| succ[end(b) - 1].iter().map(|&t| block_of[t]);
     // Blocks in reverse postorder from the entry: taken in that order, a
     // block comes after its predecessors except along back edges.  Taken
@@ -523,6 +577,10 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize) {
         for op in &ops[starts[b]..end(b)] {
             step(&mut st, op, r, &mut cx);
         }
+        for &v in &local[b] {
+            st.drop_local(v, &cx);
+        }
+        st.compact();
         if outs[b].as_ref() != Some(&st) {
             outs[b] = Some(st);
             for t in block_succ(b) {
@@ -542,7 +600,8 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize) {
             None => out.extend_from_slice(&ops[starts[b]..end(b)]),
         }
     }
-    (out, runs)
+    let kept = outs.iter().flatten().map(|o| o.bits.capacity()).sum();
+    (out, runs, kept)
 }
 
 #[cfg(test)]
@@ -612,11 +671,32 @@ mod tests {
         ops.push(IrOp::Add(4, 1, 2));
         ops.push(IrOp::Add(6, 1, 8));
         ops.push(IrOp::Ret(None));
-        let (out, runs) = settle(&ops, &all());
+        let (out, runs, _) = settle(&ops, &all());
         let tail = &out[out.len() - 3..];
         assert_eq!(tail[0], IrOp::Copy(4, 3), "{tail:?}");
         assert_eq!(tail[1], IrOp::Add(6, 1, 8), "{tail:?}");
         assert_eq!(runs, 601);
+    }
+
+    /// A switch's compare chain: each block loads a constant only it reads.
+    /// The states keep a word or so a block, not every constant above.
+    #[test]
+    fn a_compare_chain_keeps_little() {
+        let blocks = 2000u32;
+        let mut ops = Vec::new();
+        for k in 0..blocks {
+            let c = 100 + k;
+            ops.push(IrOp::LoadImm(c, i64::from(k) * 7));
+            ops.push(IrOp::Cmp(1, c));
+            ops.push(IrOp::BranchCond(Cond::Eq, k));
+        }
+        ops.push(IrOp::Ret(None));
+        for k in 0..blocks {
+            ops.push(IrOp::Label(k));
+            ops.push(IrOp::Ret(None));
+        }
+        let (_, _, kept) = settle(&ops, &all());
+        assert!(kept <= 2 * blocks as usize, "{kept} words for {blocks} blocks");
     }
 
     /// An operation on constants is a constant: loaded where it is wanted,

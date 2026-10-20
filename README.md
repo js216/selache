@@ -110,8 +110,8 @@ Example workflow:
 - Some syntax rule and constraint violations, extensions included, get no
   diagnostic (5.1.1.3), e.g. a static function never defined but named in
   the size of a variable-length array type under `sizeof` (6.9p3)
-- selcc takes about 15 KB of memory per case label of a switch: 591 MB
-  and 14 s for 40000
+- selcc takes about 7 KB of memory per case label of a switch: 276 MB
+  and 12 s for 40000
 - selsim's cycle count can be a few percent off the board's
 
 ### Legal
