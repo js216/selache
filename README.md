@@ -107,12 +107,21 @@ Example workflow:
 
 ### Known bugs
 
-- Some syntax rule and constraint violations, extensions included, get no
-  diagnostic (5.1.1.3), e.g. a static function never defined but named in
-  the size of a variable-length array type under `sizeof` (6.9p3)
+- Not every syntax rule and constraint of C99 has been checked against
+  selcc's diagnostics (5.1.1.3): a violation not yet checked may compile
+  without one
 - selcc takes about 7 KB of memory per case label of a switch: 276 MB
   and 12 s for 40000
-- selsim's cycle count can be a few percent off the board's
+- selsim starts every register at zero, where on the board each holds
+  what the boot left: a program that reads a register it never wrote can
+  pass in selsim and fail on the board
+- selsim's cycle count can be a few percent off the board's, in these
+  cases (xtest/known_bugs/README.md):
+  - a loop of one L2 load at four passes, run after another
+  - PM-bus accesses against the instruction fetch
+  - code fetched from L2, by the order of 16- and 48-bit instructions
+  - a cycle or two between characters printed
+  - FIR0 at soft lengths, and long loads
 
 ### Legal
 
