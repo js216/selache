@@ -729,7 +729,6 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
-    let words = sites.len().div_ceil(64).max(1);
     let mut site_index: HashMap<(usize, VReg), usize> = HashMap::new();
     for (d, ks) in &sites_of_vreg {
         for &k in ks {
@@ -773,49 +772,85 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
-    // GEN and KILL of each block, as bit sets over the sites.
-    let set = |v: &mut Vec<u64>, k: usize| v[k / 64] |= 1u64 << (k % 64);
-    let mut gen = vec![vec![0u64; words]; nb];
-    let mut kill = vec![vec![0u64; words]; nb];
+    // What each block does to the sites reaching through it, per vreg
+    // defined more than once: the sites it leaves at its end, and whether
+    // it kills those coming in (a conditional move adds without killing).
+    let mut transfer: Vec<HashMap<VReg, (bool, Vec<usize>)>> = vec![HashMap::new(); nb];
     for b in 0..nb {
         for i in range(b) {
             for d in dest_vregs(&ops[i]) {
                 if !sites_of_vreg.contains_key(&d) {
                     continue;
                 }
+                let e = transfer[b].entry(d).or_default();
                 if kills(&ops[i]) {
-                    for &k in &sites_of_vreg[&d] {
-                        set(&mut kill[b], k);
-                        gen[b][k / 64] &= !(1u64 << (k % 64));
-                    }
+                    *e = (true, Vec::new());
                 }
-                set(&mut gen[b], site_at(i, d));
+                e.1.push(site_at(i, d));
             }
         }
     }
-    // Reaching definitions at each block's entry.
-    // Blocks in program order first, which is nearly the order the facts
-    // flow in, then again only where a predecessor's changed; one buffer
-    // for the output, as allocating per visit dominated a long function.
-    let mut inn = vec![vec![0u64; words]; nb];
-    let mut out: Vec<Vec<u64>> = gen.clone();
-    let mut work: Vec<usize> = (0..nb).rev().collect();
-    let mut queued = vec![true; nb];
-    let mut o = vec![0u64; words];
-    while let Some(b) = work.pop() {
-        queued[b] = false;
-        let i_b = &mut inn[b];
-        i_b.fill(0);
-        for &p in &bpred[b] {
-            for (a, x) in i_b.iter_mut().zip(&out[p]) {
-                *a |= *x;
+    // Reaching definitions at each block's entry, as a few sites per vreg
+    // or all of them: a set kept per site was as wide as the function in
+    // every block, and a switch of 100000 cases, a definition of the
+    // result in each, took gigabytes.  Past REACH_CAP sites a vreg counts
+    // as reached by every definition, which keeps them all, as a
+    // conservative answer does.
+    const REACH_CAP: usize = 256;
+    #[derive(Clone, PartialEq, Default)]
+    enum Reach {
+        #[default]
+        None,
+        Sites(Vec<usize>),
+        All,
+    }
+    let join = |into: &mut Reach, from: &Reach| match (&mut *into, from) {
+        (_, Reach::None) | (Reach::All, _) => {}
+        (_, Reach::All) => *into = Reach::All,
+        (Reach::None, f) => *into = f.clone(),
+        (Reach::Sites(a), Reach::Sites(f)) => {
+            for &k in f {
+                if let Err(at) = a.binary_search(&k) {
+                    a.insert(at, k);
+                }
+            }
+            if a.len() > REACH_CAP {
+                *into = Reach::All;
             }
         }
-        for w in 0..words {
-            o[w] = gen[b][w] | (i_b[w] & !kill[b][w]);
+    };
+    let apply = |b: usize, inn: &HashMap<VReg, Reach>| -> HashMap<VReg, Reach> {
+        let mut out = inn.clone();
+        for (v, (killed, gen)) in &transfer[b] {
+            let mut g: Vec<usize> = gen.clone();
+            g.sort_unstable();
+            let gen_reach = if g.len() > REACH_CAP { Reach::All } else { Reach::Sites(g) };
+            if *killed {
+                out.insert(*v, gen_reach);
+            } else {
+                join(out.entry(*v).or_default(), &gen_reach);
+            }
         }
+        out
+    };
+    // Blocks in program order first, which is nearly the order the facts
+    // flow in, then again only where a predecessor's changed.
+    let mut inn: Vec<HashMap<VReg, Reach>> = vec![HashMap::new(); nb];
+    let mut out: Vec<HashMap<VReg, Reach>> = (0..nb).map(|b| apply(b, &HashMap::new())).collect();
+    let mut work: Vec<usize> = (0..nb).rev().collect();
+    let mut queued = vec![true; nb];
+    while let Some(b) = work.pop() {
+        queued[b] = false;
+        let mut i_b: HashMap<VReg, Reach> = HashMap::new();
+        for &p in &bpred[b] {
+            for (v, r) in &out[p] {
+                join(i_b.entry(*v).or_default(), r);
+            }
+        }
+        let o = apply(b, &i_b);
+        inn[b] = i_b;
         if o != out[b] {
-            std::mem::swap(&mut out[b], &mut o);
+            out[b] = o;
             for &t in &bsucc[b] {
                 if !queued[t] {
                     queued[t] = true;
@@ -824,6 +859,14 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
+    // Whether site k of v reaches block b's entry.  Of a vreg reached by
+    // all its sites, one in b itself reaches only round a loop, which the
+    // reader settles.
+    let reaches_site = |b: usize, v: VReg, k: usize| match inn[b].get(&v) {
+        Some(Reach::All) => block_of[sites[k]] != b,
+        Some(Reach::Sites(ks)) => ks.binary_search(&k).is_ok(),
+        _ => false,
+    };
     // Mark from what is observable back through the definitions each
     // read can see.
     // Reading an S or I register back has no effect but its result.
@@ -856,30 +899,62 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
-    // The blocks each block reaches, by one edge or more: a vreg defined
-    // once is read from that definition only where its block reaches the
-    // reader's.  Assuming it always did kept what the old dataflow knew
-    // was dead, and a definition of vreg 0 so kept took every frame
-    // access for a reader of it.
-    let bwords = nb.div_ceil(64).max(1);
-    let mut reaches = vec![vec![0u64; bwords]; nb];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b in (0..nb).rev() {
-            let mut r = reaches[b].clone();
-            for &t in &bsucc[b] {
-                r[t / 64] |= 1u64 << (t % 64);
-                for (a, x) in r.iter_mut().zip(&reaches[t]) {
-                    *a |= *x;
-                }
-            }
-            if r != reaches[b] {
-                reaches[b] = r;
-                changed = true;
-            }
+    // Whether block `from` reaches block `to` by one edge or more: a vreg
+    // defined once is read from that definition only where its block
+    // reaches the reader's.  Assuming it always did kept what the old
+    // dataflow knew was dead, and a definition of vreg 0 so kept took
+    // every frame access for a reader of it.  A block dominating another
+    // reaches it; otherwise a search from it settles it, once per pair
+    // asked.  (A matrix of every pair was the square of the blocks.)
+    let idom = immediate_dominators(nb, &bsucc, &bpred);
+    // Pre- and postorder numbers of the dominator tree: a dominates b
+    // when b's interval lies in a's.
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for b in 1..nb {
+        if let Some(p) = idom[b] {
+            kids[p].push(b);
         }
     }
+    let (mut pre, mut post) = (vec![usize::MAX; nb], vec![0usize; nb]);
+    let mut clock = 0;
+    let mut walk: Vec<(usize, usize)> = vec![(0, 0)];
+    pre[0] = 0;
+    while let Some((b, k)) = walk.pop() {
+        if k < kids[b].len() {
+            walk.push((b, k + 1));
+            let c = kids[b][k];
+            clock += 1;
+            pre[c] = clock;
+            walk.push((c, 0));
+        } else {
+            clock += 1;
+            post[b] = clock;
+        }
+    }
+    let dominates = |a: usize, b: usize| pre[a] != usize::MAX && pre[b] != usize::MAX && pre[a] <= pre[b] && post[b] <= post[a];
+    let mut asked: HashMap<(usize, usize), bool> = HashMap::new();
+    let mut reaches = |from: usize, to: usize| -> bool {
+        if from != to && dominates(from, to) {
+            return true;
+        }
+        // Code the entry does not reach is left to remove_unreachable.
+        if pre[from] == usize::MAX || pre[to] == usize::MAX {
+            return true;
+        }
+        *asked.entry((from, to)).or_insert_with(|| {
+            let mut seen = vec![false; nb];
+            let mut todo: Vec<usize> = bsucc[from].clone();
+            while let Some(x) = todo.pop() {
+                if x == to {
+                    return true;
+                }
+                if !std::mem::replace(&mut seen[x], true) {
+                    todo.extend(bsucc[x].iter().copied());
+                }
+            }
+            false
+        })
+    };
     let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
     while let Some(i) = stack.pop() {
         let b = block_of[i];
@@ -895,12 +970,13 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
             if !covered {
                 if let Some(&j) = only_def.get(&v) {
-                    if reaches[block_of[j]][b / 64] >> (b % 64) & 1 == 1 {
+                    if reaches(block_of[j], b) {
                         reach(j, &mut live, &mut stack);
                     }
                 }
                 for &k in sites_of_vreg.get(&v).map(|x| x.as_slice()).unwrap_or(&[]) {
-                    if inn[b][k / 64] >> (k % 64) & 1 == 1 {
+                    let all = matches!(inn[b].get(&v), Some(Reach::All));
+                    if reaches_site(b, v, k) || (all && block_of[sites[k]] == b && reaches(b, b)) {
                         reach(sites[k], &mut live, &mut stack);
                     }
                 }
@@ -912,6 +988,91 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         .filter(|(i, _)| live[*i])
         .map(|(_, op)| op.clone())
         .collect()
+}
+
+/// Each block's immediate dominator, block 0 the entry, by Lengauer and
+/// Tarjan's algorithm: None for a block the entry does not reach, Some(0)
+/// for the entry.  It takes near-linear time, where the iterative one
+/// takes the square of a switch's cases.
+fn immediate_dominators(nb: usize, succ: &[Vec<usize>], pred: &[Vec<usize>]) -> Vec<Option<usize>> {
+    const NONE: usize = usize::MAX;
+    // Depth-first numbering from the entry.
+    let mut num = vec![NONE; nb];
+    let mut vertex: Vec<usize> = Vec::with_capacity(nb);
+    let mut parent = vec![NONE; nb];
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    num[0] = 0;
+    vertex.push(0);
+    while let Some((b, k)) = stack.pop() {
+        if k < succ[b].len() {
+            stack.push((b, k + 1));
+            let t = succ[b][k];
+            if num[t] == NONE {
+                num[t] = vertex.len();
+                vertex.push(t);
+                parent[t] = b;
+                stack.push((t, 0));
+            }
+        }
+    }
+    let n = vertex.len();
+    // Indexed by depth-first number from here on.
+    let mut semi: Vec<usize> = (0..n).collect();
+    let mut idom = vec![NONE; n];
+    let mut ancestor = vec![NONE; n];
+    let mut label: Vec<usize> = (0..n).collect();
+    let mut bucket: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // The vertex of least semidominator on the path up from v, compressing
+    // the path as it goes.
+    let eval = |v: usize, ancestor: &mut Vec<usize>, label: &mut Vec<usize>, semi: &Vec<usize>| -> usize {
+        if ancestor[v] == NONE {
+            return v;
+        }
+        let mut path = Vec::new();
+        let mut x = v;
+        while ancestor[ancestor[x]] != NONE {
+            path.push(x);
+            x = ancestor[x];
+        }
+        while let Some(y) = path.pop() {
+            let a = ancestor[y];
+            if semi[label[a]] < semi[label[y]] {
+                label[y] = label[a];
+            }
+            ancestor[y] = ancestor[a];
+        }
+        label[v]
+    };
+    for w in (1..n).rev() {
+        for &pb in &pred[vertex[w]] {
+            let v = num[pb];
+            if v == NONE {
+                continue;
+            }
+            let u = eval(v, &mut ancestor, &mut label, &semi);
+            if semi[u] < semi[w] {
+                semi[w] = semi[u];
+            }
+        }
+        bucket[semi[w]].push(w);
+        let p = num[parent[vertex[w]]];
+        ancestor[w] = p;
+        for v in std::mem::take(&mut bucket[p]) {
+            let u = eval(v, &mut ancestor, &mut label, &semi);
+            idom[v] = if semi[u] < semi[v] { u } else { p };
+        }
+    }
+    for w in 1..n {
+        if idom[w] != semi[w] {
+            idom[w] = idom[idom[w]];
+        }
+    }
+    let mut out: Vec<Option<usize>> = vec![None; nb];
+    out[0] = Some(0);
+    for w in 1..n {
+        out[vertex[w]] = Some(vertex[idom[w]]);
+    }
+    out
 }
 
 /// Compute a pure operation once where a straight run of code does it
@@ -3934,6 +4095,92 @@ mod tests {
             IrOp::Branch(1),
         ];
         assert_eq!(remove_dead(&looped), looped);
+    }
+
+    /// A vreg defined in each of many blocks, read where they all join:
+    /// every definition stays, as many as the reaching sets hold and past
+    /// that; one made after the join and read by nothing goes.
+    #[test]
+    fn many_definitions_reaching_a_join() {
+        for cases in [10u32, 400] {
+            let mut ops = vec![IrOp::LoadImm(2, 0)];
+            for k in 0..cases {
+                ops.push(IrOp::BranchCond(Cond::Eq, 1000 + k));
+            }
+            ops.push(IrOp::Branch(999));
+            for k in 0..cases {
+                ops.push(IrOp::Label(1000 + k));
+                ops.push(IrOp::LoadImm(5, k as i64));
+                ops.push(IrOp::Branch(999));
+            }
+            ops.extend([IrOp::Label(999), IrOp::StoreGlobal(5, "g".into()), IrOp::LoadImm(5, 7), IrOp::Ret(None)]);
+            let out = remove_dead(&ops);
+            let kept = out.iter().filter(|op| matches!(op, IrOp::LoadImm(5, _))).count();
+            assert_eq!(kept, cases as usize, "{cases}");
+        }
+    }
+
+    /// The immediate dominators against the definition, on small graphs
+    /// drawn at random: b's dominators are the blocks every path from the
+    /// entry passes, found by removing each and searching again.
+    #[test]
+    fn immediate_dominators_match_the_definition() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        for _ in 0..300 {
+            let nb = 2 + rnd(12);
+            let mut succ = vec![Vec::new(); nb];
+            for (b, s) in succ.iter_mut().enumerate() {
+                for _ in 0..rnd(3) {
+                    s.push(rnd(nb));
+                }
+                if b + 1 < nb && rnd(2) == 0 {
+                    s.push(b + 1);
+                }
+            }
+            let mut pred = vec![Vec::new(); nb];
+            for (b, s) in succ.iter().enumerate() {
+                for &t in s {
+                    pred[t].push(b);
+                }
+            }
+            let reach = |skip: usize| {
+                let mut seen = vec![false; nb];
+                let mut todo = vec![0usize];
+                while let Some(x) = todo.pop() {
+                    if x == skip || std::mem::replace(&mut seen[x], true) {
+                        continue;
+                    }
+                    todo.extend(succ[x].iter().copied());
+                }
+                seen
+            };
+            let all = reach(usize::MAX);
+            let idom = immediate_dominators(nb, &succ, &pred);
+            for b in 0..nb {
+                if !all[b] {
+                    assert_eq!(idom[b], None);
+                    continue;
+                }
+                if b == 0 {
+                    continue;
+                }
+                let doms: Vec<usize> = (0..nb)
+                    .filter(|&d| d != b && all[d] && (d == 0 || !reach(d)[b]))
+                    .collect();
+                let got = idom[b].expect("reached");
+                assert!(doms.contains(&got), "{b}: {got} of {doms:?}");
+                for &e in &doms {
+                    // Every other dominator of b also dominates its idom.
+                    assert!(e == got || e == 0 || !reach(e)[got], "{b}: {e} not over {got}");
+                }
+            }
+        }
     }
 
     /// A counter the hardware loop took over is read before the loop, for
