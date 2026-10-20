@@ -20,6 +20,15 @@ loop) is 3 to 11 cycles slower on the board over the 64 runs, one
 EMUCLK tick being 8; n1 and n2 are within a tick.  What the four-pass
 exit leaves for the next run's load is not established.
 
+A probe of 2026-10-19 (a loop of one load of one L2 word, M5, stamped
+alone and run twice back to back) shows more: alone, 1 to 6 passes take
+39, 40, 42, 44, 62 and 64 cycles on the board, selsim 42 at four
+passes; twice in a row 76, 82, 86, 102, 124 and 130, selsim 76, 80, 82,
+84, 124 and 128.  So a second loop pays for reads the first left under
+way, most at four passes, and selsim, which lets a read of the word
+just read go at once (set 2), charges little of it.  set 107's ol_ld_l2
+is the same at 3 and 4 passes.
+
 ## selsim: PM-bus accesses and the instruction fetch
 
 selsim models the instruction-conflict cache (ConflictCache: 48-bit
