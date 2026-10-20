@@ -1649,6 +1649,11 @@ impl<'a> Parser<'a> {
                     Ok(())
                 }
             }
+            (Type::Array(elem, _), Expr::StringLit(_))
+                if scalar(elem) && !char_like(elem) && !matches!(self.resolve_typedefs(elem), Type::Pointer(_) | Type::FunctionPtr { .. }) =>
+            {
+                Err(self.err(format!("a string literal for {name}, an array of no character type (C99 6.7.8p14, 6.5.16.1p1)")))
+            }
             (Type::Array(elem, Some(n)), Expr::InitList(items)) if scalar(elem) => {
                 if let [Expr::StringLit(_)] = items.as_slice() {
                     return self.check_initializer(name, &ty, &items[0]);

@@ -481,6 +481,7 @@ impl<'a> Lexer<'a> {
         let col = self.col;
         self.advance(); // skip opening quote
         let mut val: i64 = 0;
+        let mut chars = 0;
         loop {
             match self.peek() {
                 None | Some(b'\n') => {
@@ -504,6 +505,10 @@ impl<'a> Lexer<'a> {
                     val = (val << 8) | (ch as i64 & 0xFF);
                 }
             }
+            chars += 1;
+        }
+        if chars == 0 {
+            return Err(Error::Lex { line, col, msg: "an empty character constant (C99 6.4.4.4p1)".to_string() });
         }
         Ok(Token::CharLit(val))
     }

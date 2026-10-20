@@ -2161,7 +2161,12 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if is_void(&ot) {
                 return bad("a void value as an operand (C99 6.5.3.3p1)");
             }
+            let aggregate = matches!(ot.as_ref().map(Type::unqualified), Some(Type::Struct { .. } | Type::Union { .. }));
             match op {
+                UnaryOp::LogNot if aggregate => return bad("! of a structure or union (C99 6.5.3.3p1)"),
+                UnaryOp::BitNot | UnaryOp::Neg | UnaryOp::Plus if aggregate => {
+                    return bad("a unary arithmetic operator on a structure or union (C99 6.5.3.3p1)")
+                }
                 UnaryOp::BitNot if is_flt(&ot) => return bad("~ of a floating operand (C99 6.5.3.3p1)"),
                 UnaryOp::Neg if is_ptr(&ot) => return bad("unary - of a pointer (C99 6.5.3.3p1)"),
                 UnaryOp::Plus if is_ptr(&ot) => return bad("unary + of a pointer (C99 6.5.3.3p1)"),
@@ -2215,6 +2220,12 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad("a difference of pointers to incompatible types (C99 6.5.6p3)");
                 }
                 _ => {}
+            }
+        }
+        Expr::Index(base, index) => {
+            let (bt, it) = (operand_type(ctx, base).map(|t| resolve_type(&t, ctx)), operand_type(ctx, index).map(|t| resolve_type(&t, ctx)));
+            if bt.is_some() && it.is_some() && !is_ptr(&bt) && !is_ptr(&it) {
+                return bad("a subscript where neither operand is a pointer (C99 6.5.2.1p1)");
             }
         }
         Expr::Cast(to, operand) => {
@@ -3850,6 +3861,14 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         {
             return Err(Error::Compile {
                 msg: format!("a value returned from '{}', which returns void (C99 6.8.6.4p1)", ctx.func_name),
+            });
+        }
+        Stmt::Return(Some(e))
+            if !matches!(resolve_type_chain(&ctx.return_type, ctx).unqualified(), Type::Void)
+                && matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void)) =>
+        {
+            return Err(Error::Compile {
+                msg: format!("a void value returned from '{}' (C99 6.8.6.4p3, 6.5.16.1p1)", ctx.func_name),
             });
         }
         Stmt::Return(None)
@@ -12477,6 +12496,9 @@ fn collect_case_labels(stmts: &[Stmt], out: &mut Vec<CaseKind>) {
 }
 
 fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
+    if expr_type(expr, ctx).is_some_and(|t| !resolve_type(&t, ctx).unqualified().is_integer()) {
+        return Err(Error::Compile { msg: "a switch on a value of no integer type (C99 6.8.4.2p1)".into() });
+    }
     let switch_val = lower_expr(ctx, expr)?;
     let break_label = ctx.alloc_label();
     // Only some arms run, so what an arm assigns is not known afterwards.
