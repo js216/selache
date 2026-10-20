@@ -110,6 +110,9 @@ Example workflow:
 - Not every syntax rule and constraint of C99 has been checked against
   selcc's diagnostics (5.1.1.3): a violation not yet checked may compile
   without one
+- A call through a pointer to a function of `(void)` takes arguments
+  with no diagnostic (6.5.2.2p2): selcc's type of the pointer does not
+  tell `(void)` from `()`
 - selcc takes about 7 KB of memory per case label of a switch: 276 MB
   and 12 s for 40000
 - selsim starts every register at zero, where on the board each holds
