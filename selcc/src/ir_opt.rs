@@ -579,6 +579,27 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 }
             }
 
+            // A divisor of ±2^k whose reciprocal is a normal float: the
+            // product is the same value, rounded and flushed the same way
+            // on the part (0x00FFFFFF / 2 and * 0.5 both give FLT_MIN),
+            // for a multiply instead of the division's expansion.
+            IrOp::FDiv(dst, lhs, rhs)
+                if !crate::switches::off("fold_div_pow2")
+                    && !known.contains_key(lhs)
+                    && known.get(rhs).is_some_and(|&v| {
+                        let e = (v as u32 >> 23) & 0xFF;
+                        v as u32 & 0x7F_FFFF == 0 && (1..=253).contains(&e)
+                    }) =>
+            {
+                let b = known[rhs] as u32;
+                let recip = (b & 0x8000_0000) | (254 - ((b >> 23) & 0xFF)) << 23;
+                let imm = ctx_fresh(&mut next_vreg);
+                result.push(IrOp::LoadImm(imm, recip as i64));
+                result.push(IrOp::FMul(*dst, *lhs, imm));
+                affine.remove(dst);
+                mark_consumed(&use_counts, &mut consumed, *rhs);
+            }
+
             IrOp::FAdd(dst, lhs, rhs)
             | IrOp::FSub(dst, lhs, rhs)
             | IrOp::FMul(dst, lhs, rhs)
@@ -4724,6 +4745,28 @@ mod tests {
         let folded = constant_fold(&ops);
         let has_folded = folded.iter().any(|op| matches!(op, IrOp::LoadImm(2, 42)));
         assert!(has_folded, "expected LoadImm(2, 42), got: {folded:?}");
+    }
+
+    /// A division by ±2^k becomes a product with ±2^-k while that is a
+    /// normal float; by 3, or by 2^127, it stays a division.
+    #[test]
+    fn a_division_by_a_power_of_two_is_a_product() {
+        let div = |b: f32| {
+            constant_fold(&[
+                IrOp::ReadGlobal(0, "x".into()),
+                IrOp::LoadImm(1, b.to_bits() as i32 as i64),
+                IrOp::FDiv(2, 0, 1),
+                IrOp::Ret(Some(2)),
+            ])
+        };
+        for (b, r) in [(4.0f32, 0.25f32), (-0.5, -2.0), (2f32.powi(-126), 2f32.powi(126)), (2f32.powi(126), 2f32.powi(-126))] {
+            let ops = div(b);
+            assert!(!ops.iter().any(|op| matches!(op, IrOp::FDiv(..))), "{b}: {ops:?}");
+            assert!(ops.iter().any(|op| matches!(op, IrOp::LoadImm(_, v) if *v as u32 == r.to_bits())), "{b}: {ops:?}");
+        }
+        for b in [3.0f32, 2f32.powi(127), 0.0, f32::INFINITY] {
+            assert!(div(b).iter().any(|op| matches!(op, IrOp::FDiv(..))), "{b}");
+        }
     }
 
     #[test]

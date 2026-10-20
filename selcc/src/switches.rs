@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 61] = [
+pub const SWITCHES: [(&str, &str); 62] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -35,6 +35,7 @@ pub const SWITCHES: [(&str, &str); 61] = [
     ("fixed_bases", "an offset added to an argument outside a loop is not folded into the loop's accesses, each offset holding a register"),
     ("flag_tests", "a zero test is a compare, not the flags of the compute before"),
     ("fold_bitfields", "bit-field inserts are masks and shifts, not FDEP"),
+    ("fold_div_pow2", "a float divided by a constant power of two is divided, not multiplied by its reciprocal"),
     ("fold_int_float", "an integer constant converted to float is loaded and converted at run time"),
     ("forward_copies", "copies are not forwarded to their readers in the IR"),
     ("frame_blocks", "a frame address is known only in the block that took it"),
