@@ -4046,6 +4046,9 @@ impl<'p> Machine<'p> {
                 data_hi,
                 cond,
             } => {
+                // As a shift by register: it sets the flags, and is late
+                // when the instruction before set its condition (set 113).
+                let late = self.cond_set_just_before(cond);
                 if self.cond(cond)? {
                     let p = self.producers[(rx & 15) as usize];
                     if p.late_for_compute() && self.late_pending(rx) {
@@ -4053,6 +4056,18 @@ impl<'p> Machine<'p> {
                         self.compute_held += 1;
                     }
                     self.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi)?;
+                    self.flags_instret = self.instret;
+                    self.flags_cycle = self.cycles;
+                    if late {
+                        self.mark_cond_late();
+                    }
+                } else if late {
+                    self.producers[(rn & 15) as usize] = Producer {
+                        at: self.instret,
+                        cond: true,
+                        compute: true,
+                        ..Producer::default()
+                    };
                 }
             }
             ImmShiftMem { .. } => return Err("Type 6a is not modelled".into()),
@@ -4707,6 +4722,25 @@ mod tests {
         let base = with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R4 + R1"]);
         assert_eq!(with(&["COMP(R1, R4)", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
         assert_eq!(with(&["COMP(R1, R4)", "NOP", "IF NE R3 = R1 + R4", "R0 = R3 + R1"]), base + 1);
+    }
+
+    /// A shift by an immediate sets the flags as one by a register does:
+    /// a conditional compute right after it is late, and so is such a
+    /// shift itself, made conditional on flags set just before, whether
+    /// its condition holds or not (xtest/simcal_mb.py set 113).
+    #[test]
+    fn an_immediate_shift_sets_the_flags() {
+        let with = |tail: &[&str]| {
+            let mut v = vec!["R3 = 2", "R5 = 1", "R4 = 3"];
+            v.extend_from_slice(tail);
+            cycles(&v)
+        };
+        let base = with(&["R3 = LSHIFT R3 BY -1", "IF NOT SZ R4 = R4 - R4", "R0 = R0 + R5"]);
+        assert_eq!(with(&["R3 = LSHIFT R3 BY -1", "IF NOT SZ R4 = R4 - R4", "R0 = R0 + R4"]), base + 1);
+        assert_eq!(with(&["R3 = FEXT R3 BY 0:8", "IF NOT SZ R4 = R4 - R4", "R0 = R0 + R4"]), base + 1);
+        assert_eq!(with(&["R3 = R3 - R5", "IF NE R4 = LSHIFT R4 BY 1", "R0 = R0 + R4"]), base + 1);
+        assert_eq!(with(&["R3 = R3 - R5", "IF EQ R4 = LSHIFT R4 BY 1", "R0 = R0 + R4"]), base + 1);
+        assert_eq!(with(&["R3 = R3 - R5", "IF NE R4 = LSHIFT R4 BY 1", "R0 = R0 + R5"]), base);
     }
 
     /// A shift waits for such a result as an add does (xtest/simcal_mb.py
