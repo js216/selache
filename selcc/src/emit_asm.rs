@@ -5771,7 +5771,7 @@ fn emit_function_with(
     let num_saved = used_callee_saved.len() as i8;
 
     let local_slots_pre = count_local_slots(&allocated);
-    let (adjusted, adjust_map) = adjust_frame_offsets(&allocated, num_saved, local_slots_pre);
+    let (mut adjusted, adjust_map) = adjust_frame_offsets(&allocated, num_saved, local_slots_pre);
 
     let mut label_map: HashMap<Label, usize> = HashMap::new();
     for &(label, old_idx) in &isel_result.label_positions {
@@ -5782,6 +5782,7 @@ fn emit_function_with(
         let adj_idx = adjust_map.get(alloc_idx).copied().unwrap_or(adjusted.len());
         label_map.insert(label, adj_idx);
     }
+    drop((ir, isel_result, allocated, alloc_map));
 
     // The peepholes below never rewrite or reach across an instruction a
     // label lands on, so each `asm` instruction, and the one after the
@@ -5806,26 +5807,34 @@ fn emit_function_with(
     // default path is exactly what it was.
     let skip = std::env::var("SELCC_SKIP_PEEPHOLE").unwrap_or_default();
     let skipping = |name: &str| skip == "all" || skip == name;
-    let adjusted = if skipping("fallthrough_frame_reload") {
+    adjusted = if skipping("fallthrough_frame_reload") {
         adjusted
     } else {
         eliminate_fallthrough_frame_reload(&adjusted, &mut label_map)
     };
-    let adjusted = if skipping("dead_adjacent_load_imms") {
+    adjusted = if skipping("dead_adjacent_load_imms") {
         adjusted
     } else {
         eliminate_dead_adjacent_load_imms(&adjusted, &mut label_map)
     };
-    let adjusted = if skipping("frameaddr_spill_to_hidden_arg") {
+    adjusted = if skipping("frameaddr_spill_to_hidden_arg") {
         adjusted
     } else {
         forward_frameaddr_spill_to_hidden_arg(&adjusted, &mut label_map)
     };
+    let debug_fn = std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str());
+    if debug_fn {
+        eprintln!("=== {} after adjust ===", func.name);
+        for (i, mi) in adjusted.iter().enumerate() {
+            eprintln!("  [{i}] {:?}", mi.instr);
+        }
+    }
     // SELCC_NO=pass_elision: copies stay.
-    let optimized = if skipping("copies") || crate::switches::off("pass_elision") {
-        adjusted.clone()
+    let mut optimized = if skipping("copies") || crate::switches::off("pass_elision") {
+        adjusted
     } else {
         let mut o = eliminate_copies(&adjusted, &mut label_map);
+        drop(adjusted);
         loop {
             let before = o.len();
             o = eliminate_dead_copies(&o, &mut label_map);
@@ -5837,19 +5846,19 @@ fn emit_function_with(
         o
     };
     // SELCC_NO=index_reuse: I4 set again before each access.
-    let optimized = if crate::switches::off("index_reuse") {
+    optimized = if crate::switches::off("index_reuse") {
         optimized
     } else {
         reuse_scratch_index(&optimized, &mut label_map)
     };
     // SELCC_NO=early_index: I4 set right before the access through it.
-    let optimized = if crate::switches::off("early_index") {
+    optimized = if crate::switches::off("early_index") {
         optimized
     } else {
         early_scratch_index(&optimized, &label_map)
     };
     // SELCC_NO=fuse: nothing merged; multifunction is gated in `pack`.
-    let optimized = if crate::switches::off("fuse") {
+    optimized = if crate::switches::off("fuse") {
         optimized
     } else if skipping("pack") {
         pack_multifunction(&optimized, &mut label_map)
@@ -5862,16 +5871,12 @@ fn emit_function_with(
     let cost = estimate_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
     let steered = crate::gra::took_steering();
     // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
-    let optimized = if crate::switches::off("simd_edges") {
+    optimized = if crate::switches::off("simd_edges") {
         optimized
     } else {
         crate::simd::fill_mode_slots(&optimized, &mut label_map)
     };
-    if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
-        eprintln!("=== {} after adjust ===", func.name);
-        for (i, mi) in adjusted.iter().enumerate() {
-            eprintln!("  [{i}] {:?}", mi.instr);
-        }
+    if debug_fn {
         eprintln!("=== {} after eliminate_copies ===", func.name);
         for (i, mi) in optimized.iter().enumerate() {
             eprintln!("  [{i}] {:?}", mi.instr);
@@ -5909,10 +5914,11 @@ fn emit_function_with(
     // own return address to a deeper stack position.
 
     let prologue_len = prologue.len();
-    let (resolved, mut label_insertions) =
+    let (mut resolved, mut label_insertions) =
         resolve_branches(&optimized, &label_map, prologue_len, &func.name)?;
+    drop(optimized);
 
-    let resolved = expand_large_frame_offsets(&resolved);
+    resolved = expand_large_frame_offsets(&resolved);
 
     // isel's IrOp::Ret handler emits the 4-instruction SHARC+ C-ABI
     // leaf-return sequence at every `return` statement in the source.
