@@ -137,9 +137,17 @@ every pass on the board when an unconditional jump back follows it 1 or
 2 instructions on (tj_d1, tj_d2), or 3 on with a conditional jump that
 waits for its flags between (k1_xj); 3 or more plain instructions on it
 does not, and before a taken conditional jump back it never does.
-selsim's key for it is past the jump and cached, so it hits.  Which
-fetch the access meets, and why only the unconditional jump flushes it,
-is not established.
+selsim's key for it is past the jump and cached, so it hits.  Set 120
+(every sequence of up to three of a NOP, an AND, a conditional jump not
+taken and a product between a PM write and the jump back; the set built
+with its functions global, simcal_mb120g.log, to read the addresses):
+only none, M, AA and NA miss; selsim's key lies 9 to 17 short words
+past the jump in every variant, misses and hits alike, so the board's
+fetch does not run on past an unconditional jump as selsim's engine
+does (the branch target buffer, on in the harness, sends it to the
+target).  A and M have the same addresses and the same key, and A hits
+where M misses, so the miss turns on timing, not on placement alone.
+Which fetch the access meets is not established.
 
 The top byte of ASTAT (the CACC bits COMP shifts in) reads differently
 on the board and in selsim (set 119: 0x08 against 0x0C after the same
