@@ -5733,7 +5733,7 @@ fn emit_function_with(
         }
     }
 
-    let isel_result = isel::select_with_name(
+    let mut isel_result = isel::select_with_name(
         &ir,
         &func.name,
         unit.variadic_callees,
@@ -5748,6 +5748,7 @@ fn emit_function_with(
             eprintln!("  [{i}] {:?}", mi.instr);
         }
     }
+    drop(ir);
     // The global graph-colouring allocator; SELCC_REGALLOC=linear keeps
     // the linear one.
     let allocator: fn(&[MachInstr], u32, bool, &[(u32, usize)]) -> (Vec<MachInstr>, u32, Vec<usize>) =
@@ -5757,7 +5758,7 @@ fn emit_function_with(
             regalloc::allocate
         };
     let (allocated, _spill_count, alloc_map) = if graph_allocator_for(&func.name) {
-        crate::gra::try_allocate(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
+        crate::gra::try_allocate(std::mem::take(&mut isel_result.instrs), num_params, reserves_r1, &isel_result.label_positions)
             .ok_or(Error::SimdRetry)?
     } else {
         allocator(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
@@ -5785,7 +5786,7 @@ fn emit_function_with(
         let adj_idx = adjust_map.get(alloc_idx).copied().unwrap_or(adjusted.len());
         label_map.insert(label, adj_idx);
     }
-    drop((ir, isel_result, allocated, alloc_map));
+    drop((isel_result, allocated, alloc_map));
 
     // The peepholes below never rewrite or reach across an instruction a
     // label lands on, so each `asm` instruction, and the one after the

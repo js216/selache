@@ -1662,15 +1662,16 @@ pub fn allocate(
     reserves_r1: bool,
     label_positions: &[(u32, usize)],
 ) -> (Vec<MachInstr>, u32, Vec<usize>) {
-    try_allocate(instrs, num_params, reserves_r1, label_positions)
+    try_allocate(instrs.to_vec(), num_params, reserves_r1, label_positions)
         .expect("regalloc: a SIMD pair would have to be spilled")
 }
 
 /// `allocate`, or `None` where a vreg a SIMD pair lives in would have to be
 /// spilled: its S register goes with its R register, and a spill keeps
-/// only the R register's half.
+/// only the R register's half.  It takes `instrs` to build on, not a
+/// copy.
 pub fn try_allocate(
-    instrs: &[MachInstr],
+    instrs: Vec<MachInstr>,
     num_params: u32,
     _reserves_r1: bool,
     label_positions: &[(u32, usize)],
@@ -1708,9 +1709,10 @@ pub fn try_allocate(
         }
     }
     let entry = stream.len();
-    stream.extend_from_slice(instrs);
+    let n = instrs.len();
+    stream.extend(instrs);
     // Position of each input instruction in `stream`.
-    let mut index: Vec<usize> = (0..instrs.len()).map(|i| i + entry).collect();
+    let mut index: Vec<usize> = (0..n).map(|i| i + entry).collect();
     let label_of = |index: &[usize]| -> BTreeMap<u32, usize> {
         label_positions
             .iter()

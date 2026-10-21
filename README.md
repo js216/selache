@@ -110,7 +110,7 @@ Example workflow:
 - Not every syntax rule and constraint of C99 has been checked against
   selcc's diagnostics (5.1.1.3): a violation not yet checked may compile
   without one
-- selcc takes about 7 KB of memory per case label of a switch: 276 MB
+- selcc takes about 5.6 KB of memory per case label of a switch: 223 MB
   and 12 s for 40000
 - selsim starts every register at zero, where on the board each holds
   what the boot left: a program that reads a register it never wrote can
