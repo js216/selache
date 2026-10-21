@@ -1,0 +1,463 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sh_lshift_0_0 9
+tv sh_lshift_0_0 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_1 9
+tv sh_lshift_0_1 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_2 9
+tv sh_lshift_0_2 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_m1 9
+tv sh_lshift_0_m1 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_m2 9
+tv sh_lshift_0_m2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_31 9
+tv sh_lshift_0_31 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_32 9
+tv sh_lshift_0_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_33 9
+tv sh_lshift_0_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_m31 9
+tv sh_lshift_0_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_m32 9
+tv sh_lshift_0_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_0_m33 9
+tv sh_lshift_0_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_0 9
+tv sh_lshift_1_0 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_1 9
+tv sh_lshift_1_1 8000809 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_2 9
+tv sh_lshift_1_2 8000809 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_m1 9
+tv sh_lshift_1_m1 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_m2 9
+tv sh_lshift_1_m2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_31 9
+tv sh_lshift_1_31 8000809 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_32 9
+tv sh_lshift_1_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_33 9
+tv sh_lshift_1_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_m31 9
+tv sh_lshift_1_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_m32 9
+tv sh_lshift_1_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_1_m33 9
+tv sh_lshift_1_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_0 9
+tv sh_lshift_2_0 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_1 9
+tv sh_lshift_2_1 8000809 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_2 9
+tv sh_lshift_2_2 8000809 8 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_m1 9
+tv sh_lshift_2_m1 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_m2 9
+tv sh_lshift_2_m2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_31 9
+tv sh_lshift_2_31 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_32 9
+tv sh_lshift_2_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_33 9
+tv sh_lshift_2_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_m31 9
+tv sh_lshift_2_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_m32 9
+tv sh_lshift_2_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_2_m33 9
+tv sh_lshift_2_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_0 9
+tv sh_lshift_40000000_0 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_1 9
+tv sh_lshift_40000000_1 8000809 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_2 9
+tv sh_lshift_40000000_2 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_m1 9
+tv sh_lshift_40000000_m1 8000009 20000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_m2 9
+tv sh_lshift_40000000_m2 8000009 10000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_31 9
+tv sh_lshift_40000000_31 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_32 9
+tv sh_lshift_40000000_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_33 9
+tv sh_lshift_40000000_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_m31 9
+tv sh_lshift_40000000_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_m32 9
+tv sh_lshift_40000000_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_40000000_m33 9
+tv sh_lshift_40000000_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_0 9
+tv sh_lshift_80000000_0 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_1 9
+tv sh_lshift_80000000_1 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_2 9
+tv sh_lshift_80000000_2 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_m1 9
+tv sh_lshift_80000000_m1 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_m2 9
+tv sh_lshift_80000000_m2 8000009 20000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_31 9
+tv sh_lshift_80000000_31 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_32 9
+tv sh_lshift_80000000_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_33 9
+tv sh_lshift_80000000_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_m31 9
+tv sh_lshift_80000000_m31 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_m32 9
+tv sh_lshift_80000000_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_80000000_m33 9
+tv sh_lshift_80000000_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_0 9
+tv sh_lshift_ffffffff_0 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_1 9
+tv sh_lshift_ffffffff_1 8000809 fffffffe 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_2 9
+tv sh_lshift_ffffffff_2 8000809 fffffffc 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_m1 9
+tv sh_lshift_ffffffff_m1 8000009 7fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_m2 9
+tv sh_lshift_ffffffff_m2 8000009 3fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_31 9
+tv sh_lshift_ffffffff_31 8000809 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_32 9
+tv sh_lshift_ffffffff_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_33 9
+tv sh_lshift_ffffffff_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_m31 9
+tv sh_lshift_ffffffff_m31 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_m32 9
+tv sh_lshift_ffffffff_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_ffffffff_m33 9
+tv sh_lshift_ffffffff_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_0 9
+tv sh_lshift_7fffffff_0 8000009 7fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_1 9
+tv sh_lshift_7fffffff_1 8000809 fffffffe 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_2 9
+tv sh_lshift_7fffffff_2 8000809 fffffffc 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_m1 9
+tv sh_lshift_7fffffff_m1 8000009 3fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_m2 9
+tv sh_lshift_7fffffff_m2 8000009 1fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_31 9
+tv sh_lshift_7fffffff_31 8000809 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_32 9
+tv sh_lshift_7fffffff_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_33 9
+tv sh_lshift_7fffffff_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_m31 9
+tv sh_lshift_7fffffff_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_m32 9
+tv sh_lshift_7fffffff_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_lshift_7fffffff_m33 9
+tv sh_lshift_7fffffff_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_0 9
+tv sh_ashift_0_0 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_1 9
+tv sh_ashift_0_1 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_2 9
+tv sh_ashift_0_2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_m1 9
+tv sh_ashift_0_m1 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_m2 9
+tv sh_ashift_0_m2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_31 9
+tv sh_ashift_0_31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_32 9
+tv sh_ashift_0_32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_33 9
+tv sh_ashift_0_33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_m31 9
+tv sh_ashift_0_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_m32 9
+tv sh_ashift_0_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_0_m33 9
+tv sh_ashift_0_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_0 9
+tv sh_ashift_1_0 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_1 9
+tv sh_ashift_1_1 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_2 9
+tv sh_ashift_1_2 8000009 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_m1 9
+tv sh_ashift_1_m1 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_m2 9
+tv sh_ashift_1_m2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_31 9
+tv sh_ashift_1_31 8000809 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_32 9
+tv sh_ashift_1_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_33 9
+tv sh_ashift_1_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_m31 9
+tv sh_ashift_1_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_m32 9
+tv sh_ashift_1_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_1_m33 9
+tv sh_ashift_1_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_0 9
+tv sh_ashift_2_0 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_1 9
+tv sh_ashift_2_1 8000009 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_2 9
+tv sh_ashift_2_2 8000009 8 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_m1 9
+tv sh_ashift_2_m1 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_m2 9
+tv sh_ashift_2_m2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_31 9
+tv sh_ashift_2_31 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_32 9
+tv sh_ashift_2_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_33 9
+tv sh_ashift_2_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_m31 9
+tv sh_ashift_2_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_m32 9
+tv sh_ashift_2_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_2_m33 9
+tv sh_ashift_2_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_0 9
+tv sh_ashift_40000000_0 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_1 9
+tv sh_ashift_40000000_1 8000809 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_2 9
+tv sh_ashift_40000000_2 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_m1 9
+tv sh_ashift_40000000_m1 8000009 20000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_m2 9
+tv sh_ashift_40000000_m2 8000009 10000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_31 9
+tv sh_ashift_40000000_31 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_32 9
+tv sh_ashift_40000000_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_33 9
+tv sh_ashift_40000000_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_m31 9
+tv sh_ashift_40000000_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_m32 9
+tv sh_ashift_40000000_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_40000000_m33 9
+tv sh_ashift_40000000_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_0 9
+tv sh_ashift_80000000_0 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_1 9
+tv sh_ashift_80000000_1 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_2 9
+tv sh_ashift_80000000_2 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_m1 9
+tv sh_ashift_80000000_m1 8000009 c0000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_m2 9
+tv sh_ashift_80000000_m2 8000009 e0000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_31 9
+tv sh_ashift_80000000_31 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_32 9
+tv sh_ashift_80000000_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_33 9
+tv sh_ashift_80000000_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_m31 9
+tv sh_ashift_80000000_m31 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_m32 9
+tv sh_ashift_80000000_m32 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_80000000_m33 9
+tv sh_ashift_80000000_m33 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_0 9
+tv sh_ashift_ffffffff_0 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_1 9
+tv sh_ashift_ffffffff_1 8000009 fffffffe 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_2 9
+tv sh_ashift_ffffffff_2 8000009 fffffffc 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_m1 9
+tv sh_ashift_ffffffff_m1 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_m2 9
+tv sh_ashift_ffffffff_m2 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_31 9
+tv sh_ashift_ffffffff_31 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_32 9
+tv sh_ashift_ffffffff_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_33 9
+tv sh_ashift_ffffffff_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_m31 9
+tv sh_ashift_ffffffff_m31 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_m32 9
+tv sh_ashift_ffffffff_m32 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_ffffffff_m33 9
+tv sh_ashift_ffffffff_m33 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_0 9
+tv sh_ashift_7fffffff_0 8000009 7fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_1 9
+tv sh_ashift_7fffffff_1 8000809 fffffffe 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_2 9
+tv sh_ashift_7fffffff_2 8000809 fffffffc 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_m1 9
+tv sh_ashift_7fffffff_m1 8000009 3fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_m2 9
+tv sh_ashift_7fffffff_m2 8000009 1fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_31 9
+tv sh_ashift_7fffffff_31 8000809 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_32 9
+tv sh_ashift_7fffffff_32 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_33 9
+tv sh_ashift_7fffffff_33 8001809 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_m31 9
+tv sh_ashift_7fffffff_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_m32 9
+tv sh_ashift_7fffffff_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_ashift_7fffffff_m33 9
+tv sh_ashift_7fffffff_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_0 9
+tv sh_rot_0_0 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_1 9
+tv sh_rot_0_1 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_2 9
+tv sh_rot_0_2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_m1 9
+tv sh_rot_0_m1 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_m2 9
+tv sh_rot_0_m2 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_31 9
+tv sh_rot_0_31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_32 9
+tv sh_rot_0_32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_33 9
+tv sh_rot_0_33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_m31 9
+tv sh_rot_0_m31 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_m32 9
+tv sh_rot_0_m32 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_0_m33 9
+tv sh_rot_0_m33 8001009 0 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_0 9
+tv sh_rot_1_0 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_1 9
+tv sh_rot_1_1 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_2 9
+tv sh_rot_1_2 8000009 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_m1 9
+tv sh_rot_1_m1 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_m2 9
+tv sh_rot_1_m2 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_31 9
+tv sh_rot_1_31 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_32 9
+tv sh_rot_1_32 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_33 9
+tv sh_rot_1_33 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_m31 9
+tv sh_rot_1_m31 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_m32 9
+tv sh_rot_1_m32 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_1_m33 9
+tv sh_rot_1_m33 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_0 9
+tv sh_rot_2_0 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_1 9
+tv sh_rot_2_1 8000009 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_2 9
+tv sh_rot_2_2 8000009 8 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_m1 9
+tv sh_rot_2_m1 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_m2 9
+tv sh_rot_2_m2 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_31 9
+tv sh_rot_2_31 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_32 9
+tv sh_rot_2_32 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_33 9
+tv sh_rot_2_33 8000009 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_m31 9
+tv sh_rot_2_m31 8000009 4 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_m32 9
+tv sh_rot_2_m32 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_2_m33 9
+tv sh_rot_2_m33 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_0 9
+tv sh_rot_40000000_0 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_1 9
+tv sh_rot_40000000_1 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_2 9
+tv sh_rot_40000000_2 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_m1 9
+tv sh_rot_40000000_m1 8000009 20000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_m2 9
+tv sh_rot_40000000_m2 8000009 10000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_31 9
+tv sh_rot_40000000_31 8000009 20000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_32 9
+tv sh_rot_40000000_32 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_33 9
+tv sh_rot_40000000_33 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_m31 9
+tv sh_rot_40000000_m31 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_m32 9
+tv sh_rot_40000000_m32 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_40000000_m33 9
+tv sh_rot_40000000_m33 8000009 20000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_0 9
+tv sh_rot_80000000_0 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_1 9
+tv sh_rot_80000000_1 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_2 9
+tv sh_rot_80000000_2 8000009 2 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_m1 9
+tv sh_rot_80000000_m1 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_m2 9
+tv sh_rot_80000000_m2 8000009 20000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_31 9
+tv sh_rot_80000000_31 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_32 9
+tv sh_rot_80000000_32 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_33 9
+tv sh_rot_80000000_33 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_m31 9
+tv sh_rot_80000000_m31 8000009 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_m32 9
+tv sh_rot_80000000_m32 8000009 80000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_80000000_m33 9
+tv sh_rot_80000000_m33 8000009 40000000 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_0 9
+tv sh_rot_ffffffff_0 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_1 9
+tv sh_rot_ffffffff_1 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_2 9
+tv sh_rot_ffffffff_2 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_m1 9
+tv sh_rot_ffffffff_m1 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_m2 9
+tv sh_rot_ffffffff_m2 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_31 9
+tv sh_rot_ffffffff_31 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_32 9
+tv sh_rot_ffffffff_32 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_33 9
+tv sh_rot_ffffffff_33 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_m31 9
+tv sh_rot_ffffffff_m31 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_m32 9
+tv sh_rot_ffffffff_m32 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_ffffffff_m33 9
+tv sh_rot_ffffffff_m33 8000009 ffffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_0 9
+tv sh_rot_7fffffff_0 8000009 7fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_1 9
+tv sh_rot_7fffffff_1 8000009 fffffffe 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_2 9
+tv sh_rot_7fffffff_2 8000009 fffffffd 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_m1 9
+tv sh_rot_7fffffff_m1 8000009 bfffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_m2 9
+tv sh_rot_7fffffff_m2 8000009 dfffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_31 9
+tv sh_rot_7fffffff_31 8000009 bfffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_32 9
+tv sh_rot_7fffffff_32 8000009 7fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_33 9
+tv sh_rot_7fffffff_33 8000009 fffffffe 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_m31 9
+tv sh_rot_7fffffff_m31 8000009 fffffffe 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_m32 9
+tv sh_rot_7fffffff_m32 8000009 7fffffff 2 3 4 5 6 7 8 9 a b c d e f
+mb sh_rot_7fffffff_m33 9
+tv sh_rot_7fffffff_m33 8000009 bfffffff 2 3 4 5 6 7 8 9 a b c d e f

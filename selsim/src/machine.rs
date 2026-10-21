@@ -381,6 +381,11 @@ impl ConflictCache {
     }
 }
 
+/// Which unit's flags, in `flags_instret` and `flags_cycle`.
+const FLAGS_ALU: usize = 0;
+const FLAGS_MUL: usize = 1;
+const FLAGS_SHIFT: usize = 2;
+
 /// `data_blocks` bits beside the L1 blocks' 0 to 3: data in L2, and a
 /// store.
 const DATA_IN_L2: u8 = 0x80;
@@ -572,12 +577,14 @@ pub struct Machine<'p> {
     /// Sixteenths of a cycle code fetched from L2 has cost and not yet
     /// been charged.
     l2_fetch_part: u64,
-    /// Instruction count of the last compute, which sets the flags.
-    flags_instret: u64,
-    /// Cycle count at the last compute, and at the last compute before
-    /// the running instruction.
-    flags_cycle: u64,
-    flags_before: u64,
+    /// Instruction count of the last operation to set each unit's flags
+    /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
+    /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
+    flags_instret: [u64; 3],
+    /// Cycle count at the same, and at the same before the running
+    /// instruction.
+    flags_cycle: [u64; 3],
+    flags_before: [u64; 3],
     /// The running instruction's encoded Ry field (`load::ry_field`).
     ry: Option<u32>,
     /// The instruction count of the last 64-bit compute that ran, and
@@ -703,9 +710,9 @@ impl<'p> Machine<'p> {
             frame_ready: [0; 2],
             data_blocks: 0,
             dual_one_block: false,
-            flags_instret: 0,
-            flags_cycle: 0,
-            flags_before: 0,
+            flags_instret: [0; 3],
+            flags_cycle: [0; 3],
+            flags_before: [0; 3],
             ry: None,
             dp_ran: 0,
             dp_imposed: 0,
@@ -845,7 +852,9 @@ impl<'p> Machine<'p> {
                     // after it as without the wait: `R2 = R2 - 1; R0 =
                     // DM(UART0_STAT); IF NE JUMP` still waits four cycles
                     // for R2's flags (set 92, dec_n0_mm to dec_n3_mm).
-                    self.flags_cycle += held;
+                    for f in &mut self.flags_cycle {
+                        *f += held;
+                    }
                     // The whole pipeline waited: the instructions behind
                     // make their memory requests after it, not before
                     // (set 39, mm_l2_*: an L2 load right after waits its
@@ -2069,15 +2078,19 @@ impl<'p> Machine<'p> {
         };
     }
 
+    /// The shifted value and SV, which an LSHIFT sets for any shift to the
+    /// left by more than 0, whatever bits it loses (Programming Reference,
+    /// LSHIFT; on the board `1 << 1` and `0 << 32` set it too, xtest/
+    /// simcal_mb.py set 119).
     fn lshift(x: u32, n: i32) -> (u32, bool) {
-        if n >= 32 || n <= -32 {
-            (0, x != 0 && n > 0)
+        let v = if n >= 32 || n <= -32 {
+            0
         } else if n >= 0 {
-            let v = x << n;
-            (v, (x as u64) << n >> 32 != 0)
+            x << n
         } else {
-            (x >> (-n), false)
-        }
+            x >> (-n)
+        };
+        (v, n > 0)
     }
 
     fn ashift(x: u32, n: i32) -> (u32, bool) {
@@ -2517,7 +2530,7 @@ impl<'p> Machine<'p> {
     /// its result a cycle late for the next compute (on the board too:
     /// xtest/simcal_mb.py set 3, c0_j_ifadd_use against c0_j_comp_ifadd).
     fn cond_set_just_before(&self, cond: u8) -> bool {
-        cond != 31 && self.flags_instret + 1 == self.instret
+        cond != 31 && Self::cond_flags(cond).iter().any(|&g| self.flags_instret[g] + 1 == self.instret)
     }
 
     fn mark_dp_late(&mut self, ureg: u32) {
@@ -2556,8 +2569,7 @@ impl<'p> Machine<'p> {
         let stall = self.operand_wait(op);
         self.cycles += stall;
         self.compute_held += stall;
-        self.flags_instret = self.instret;
-        self.flags_cycle = self.cycles;
+        self.set_flags(Self::op_flags(op));
         match op {
             ComputeOp::Alu(a) => self.alu(a),
             ComputeOp::Falu(f) => self.falu(f),
@@ -2599,6 +2611,36 @@ impl<'p> Machine<'p> {
 
     /// Whether a compute is an ALU operation of one operand, whose
     /// encoding still has an Ry field.
+    /// The units whose flags an operation sets.
+    fn op_flags(op: &ComputeOp) -> &'static [usize] {
+        match op {
+            ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_) | ComputeOp::Multi(MultiOp::DualAddSub { .. }) => &[FLAGS_ALU],
+            ComputeOp::Mul(_) | ComputeOp::Dmul(_) => &[FLAGS_MUL],
+            ComputeOp::Shift(_) => &[FLAGS_SHIFT],
+            ComputeOp::Multi(_) => &[FLAGS_ALU, FLAGS_MUL],
+        }
+    }
+
+    /// The units whose flags condition `c` tests: the ALU's for EQ, LT,
+    /// LE, AC and AV, the multiplier's for MV and MS, the shifter's for
+    /// SV, SZ and TF; for the others, which no measurement has placed,
+    /// every unit.
+    fn cond_flags(c: u8) -> &'static [usize] {
+        match c & 15 {
+            0..=4 => &[FLAGS_ALU],
+            5 | 6 => &[FLAGS_MUL],
+            7 | 8 | 13 => &[FLAGS_SHIFT],
+            _ => &[FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT],
+        }
+    }
+
+    fn set_flags(&mut self, units: &[usize]) {
+        for &g in units {
+            self.flags_instret[g] = self.instret;
+            self.flags_cycle[g] = self.cycles;
+        }
+    }
+
     fn one_operand_alu(op: &ComputeOp) -> bool {
         match *op {
             ComputeOp::Alu(a) => {
@@ -2709,8 +2751,7 @@ impl<'p> Machine<'p> {
         }
         self.cycles += Self::dp_stall(op);
         self.dp_imposed = Self::dp_stall(op);
-        self.flags_instret = now;
-        self.flags_cycle = self.cycles;
+        self.set_flags(Self::op_flags(op));
         self.dp_ran = now;
         Ok(())
     }
@@ -3090,7 +3131,8 @@ impl<'p> Machine<'p> {
         if cond == 31 || cond == 15 {
             return;
         }
-        let since = self.cycles.saturating_sub(self.flags_before + 1);
+        let set = Self::cond_flags(cond).iter().map(|&g| self.flags_before[g]).max().unwrap_or(0);
+        let since = self.cycles.saturating_sub(set + 1);
         self.cycles += 5u64.saturating_sub(since);
     }
 
@@ -4056,8 +4098,7 @@ impl<'p> Machine<'p> {
                         self.compute_held += 1;
                     }
                     self.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi)?;
-                    self.flags_instret = self.instret;
-                    self.flags_cycle = self.cycles;
+                    self.set_flags(&[FLAGS_SHIFT]);
                     if late {
                         self.mark_cond_late();
                     }
@@ -4741,6 +4782,37 @@ mod tests {
         assert_eq!(with(&["R3 = R3 - R5", "IF NE R4 = LSHIFT R4 BY 1", "R0 = R0 + R4"]), base + 1);
         assert_eq!(with(&["R3 = R3 - R5", "IF EQ R4 = LSHIFT R4 BY 1", "R0 = R0 + R4"]), base + 1);
         assert_eq!(with(&["R3 = R3 - R5", "IF NE R4 = LSHIFT R4 BY 1", "R0 = R0 + R5"]), base);
+    }
+
+    /// A condition waits only for the unit whose flags it tests
+    /// (xtest/simcal_mb.py set 118): a product or a shift right before
+    /// `IF EQ JUMP` costs what a NOP does, an add five cycles more; a
+    /// product before `IF MV JUMP` costs those five.
+    #[test]
+    fn a_condition_waits_only_for_its_unit() {
+        let with = |setter: &str, cond: &str| {
+            let jump = format!("IF {cond} JUMP (PC, 2)");
+            cycles(&["R1 = 1", "R2 = 2", "NOP", "NOP", "NOP", "NOP", "NOP", setter, &jump, "NOP", "NOP"])
+        };
+        let base = with("NOP", "EQ");
+        assert_eq!(with("R0 = R1 * R2 (SSI)", "EQ"), base);
+        assert_eq!(with("R0 = LSHIFT R1 BY 1", "EQ"), base);
+        assert_eq!(with("F0 = F1 * F2", "LT"), base);
+        assert_eq!(with("R0 = R1 + R2", "EQ"), base + 5);
+        assert_eq!(with("R0 = R1 * R2 (SSI)", "MV"), base + 5);
+        assert_eq!(with("R0 = R1 + R2", "MV"), base);
+    }
+
+    /// LSHIFT sets SV for any shift to the left, whatever bits it loses
+    /// (xtest/simcal_mb.py set 119); a shift right, or by 0, clears it.
+    #[test]
+    fn a_left_lshift_sets_sv() {
+        let sv = |lines: &[&str]| run(lines).astat.sv;
+        assert!(sv(&["R1 = 1", "R0 = LSHIFT R1 BY 1"]));
+        assert!(sv(&["R1 = 0", "R2 = 32", "R0 = LSHIFT R1 BY R2"]));
+        assert!(!sv(&["R1 = 1", "R0 = LSHIFT R1 BY 0"]));
+        assert!(!sv(&["R1 = 2", "R0 = LSHIFT R1 BY -1"]));
+        assert!(!sv(&["R1 = 1", "R0 = ASHIFT R1 BY 1"]));
     }
 
     /// A shift waits for such a result as an add does (xtest/simcal_mb.py

@@ -89,10 +89,22 @@ instruction, moved by 0 to 7 NOPs, 16 to 96 of them; set 112 a missed
 PM read's cycle against a DAG wait of the instruction it falls on, in
 line, past a jump and in a loop; set 113 a shift or field extract by
 an immediate as a setter of the flags, before a conditional compute or
-jump, and made conditional itself.
+jump, and made conditional itself; set 114 a product or an ALU result
+read by an ALU operation whose flags a conditional jump tests next, NOPs
+between, taken or not; set 115 a PM write alone or in an instruction
+with a product or an ALU operation, in a jump loop, after a PM read or
+not, the conflict cache on and off; set 116 a PM or DM access 1 to 4
+instructions before a loop's end, which is a conditional jump out and a
+jump back or one conditional jump back; set 117 a PM write d = 1 to 5
+instructions before the taken jump that ends a pass, for four endings;
+set 118 which units' operations a condition waits for: an ALU,
+multiplier or shifter operation, fixed or float, right before a jump or
+a conditional compute testing ALU, multiplier or shifter flags; set 119
+the values and SV and SZ of LSHIFT, ASHIFT and ROT over operands and
+shifts left and right, past 32 too.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|113 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|119 <case.c>
 """
 
 import sys
@@ -2726,13 +2738,157 @@ def set113():
     for tag, body in shapes.items():
         v(f"sf_{tag}", B0, "trace", q("R3 = 2; R5 = 1; R4 = 3; R0 = 0; NOP; NOP; NOP; NOP; " + T + " " + body + " " + T + " " + T))
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113"):
+
+def set114():
+    # cctest_gcc_dgt_pr100499_1's loop end: R0 = R3 * R4 (SSI), then
+    # R0 = R0 AND R5, then IF EQ JUMP and a JUMP back, the product made an
+    # ALU result instead, NOPs after the producer or the AND, the jump
+    # taken (R5 = 0) or not, and the AND followed by a compute instead.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    br = "IF EQ JUMP {L}a; JUMP {L}b; {L}a: NOP; {L}b: NOP;"
+    for prod, ptag in (("R0 = R3 * R4 (SSI);", "m"), ("R0 = R3 + R4;", "a")):
+        for gap, gtag in (("", ""), ("NOP;", "n")):
+            for gap2, g2tag in (("", ""), ("NOP;", "n")):
+                for r5, ttag in (("R5 = 0xFFFF;", "nt"), ("R5 = 0;", "tk")):
+                    name = f"pb_{ptag}{gtag}_and{g2tag}_{ttag}"
+                    body = f"{prod} {gap} R0 = R0 AND R5; {gap2} {br}"
+                    v(name, B0, "trace", q(f"R3 = 7; R4 = 3; {r5} NOP; NOP; NOP; NOP; " + T + " " + body + " " + T + " " + T))
+        v(f"pb_{ptag}_and_add", B0, "trace", q(f"R3 = 7; R4 = 3; R5 = 0xFFFF; NOP; NOP; NOP; NOP; {T} {prod} R0 = R0 AND R5; R1 = R1 + R1; {T} {T}"))
+
+
+def set115():
+    # cctest_gcc_dgt_pr100499_1 ends its loop with
+    # `R0 = R13 * R4 (SSI), PM (I12,M13) = R0`, which costs the board a
+    # cycle a pass a DM write would not.  A 64-pass jump loop of eight
+    # instructions: a PM write alone, with a product, or with an ALU
+    # operation, or a DM write with a product; to the code's block (I9,
+    # block 0) or block 2 (I10); a PM read three before or not; the
+    # conflict cache on (MODE2.CADIS clear) or off.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    on, off = "BIT SET MODE2 0x10; NOP; NOP; NOP; NOP; NOP; ", " BIT CLR MODE2 0x10; NOP;"
+    for ireg, btag in (("I9", "b0"), ("I10", "b2")):
+        stores = {
+            "pw": f"PM({ireg}, M13) = R1; R2 = R3 * R4 (SSI);",
+            "mpw": f"R2 = R3 * R4 (SSI), PM({ireg}, M13) = R1; NOP;",
+            "apw": f"R2 = R3 + R4, PM({ireg}, M13) = R1; NOP;",
+            "mdw": "R2 = R3 * R4 (SSI), DM(I3, M5) = R1; NOP;",
+        }
+        for tag, st in stores.items():
+            for rd, rtag in ((f"R1 = PM({ireg}, M13);", "r"), ("NOP;", "n")):
+                for cadis in (0, 1):
+                    body = f"{rd} NOP; NOP; {st} R0 = R0 + R1; R5 = R5 - 1; IF NE JUMP {{L}}t;"
+                    text = ("R3 = 7; R4 = 3; R1 = 5; R0 = 0; R5 = 64; " + (on if cadis else "") + T + " {L}t: " + body + " " + T + " " + T + (off if cadis else ""))
+                    v(f"pq_{btag}_{tag}_{rtag}_c{cadis}", B0, "trace", q(text))
+
+
+def set116():
+    # cctest_gcc_dgt_pr100499_1's loop ends `R0 = R13 * R4 (SSI),
+    # PM (I12,M13) = R0; R0 = R0 AND R15; IF EQ JUMP out; JUMP top`.
+    # A 64-pass loop whose PM write (or read, or the same over the DM bus)
+    # comes k = 1 to 4 instructions before the conditional jump, the loop
+    # ending in that exit and a jump back, or in one IF NE JUMP back.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    accesses = {"pw": "PM(I10, M13) = R1", "pr": "R1 = PM(I10, M13)", "dw": "DM(I3, M5) = R1"}
+    for atag, acc in accesses.items():
+        for k in (1, 2, 3, 4):
+            filler = ["NOP;"] * (k - 1)
+            for end, etag in (("R0 = R5 AND R5; IF EQ JUMP {L}x; JUMP {L}t; {L}x: NOP;", "xj"), ("R0 = R5 AND R5; IF NE JUMP {L}t;", "nj")):
+                pre = "R5 = R5 - 1; NOP; NOP; NOP;"
+                core = f"R2 = R3 * R4 (SSI), {acc};"
+                # k counts instructions from the access to the jump: the
+                # AND is the last of them.
+                body = f"{pre} {core} {' '.join(filler)} {end}"
+                text = "R3 = 7; R4 = 3; R1 = 5; R0 = 0; R5 = 64; NOP; " + T + " {L}t: " + body + " " + T + " " + T
+                v(f"pe_{atag}_k{k}_{etag}", B0, "trace", q(text))
+
+
+def set117():
+    # Which loop endings make a PM access before them miss the conflict
+    # cache every pass (set 116: `IF EQ JUMP out; JUMP back` 3 after the
+    # access does, `IF NE JUMP back` 2 after does not).  The counter is
+    # decremented at the top; the taken jump comes d = 1 to 5 instructions
+    # after the PM write: a conditional jump back (cj), the same delayed
+    # (cjdb, two NOPs in its slots after it), a jump back right after a
+    # conditional jump out not taken (xj), or a jump back with the
+    # conditional jump out at the top of the pass (tj); the PM write made
+    # a plain product, or a NOP.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for acc, atag in (("R2 = R3 * R4 (SSI), PM(I10, M13) = R1;", "pm"), ("R2 = R3 * R4 (SSI);", "mul"), ("NOP;", "nop")):
+     for d in (1, 2, 3, 4, 5):
+         endings = {
+             "cj": (["NOP;"] * (d - 1), "IF NE JUMP {L}t;"),
+             "cjdb": (["NOP;"] * (d - 1), "IF NE JUMP {L}t (DB); NOP; NOP;"),
+         }
+         if d >= 2:
+             endings["xj"] = (["NOP;"] * (d - 2) + ["IF EQ JUMP {L}x;"], "JUMP {L}t;")
+         endings["tj"] = (["NOP;"] * (d - 1), "JUMP {L}t;")
+         for etag, (fill, jump) in endings.items():
+             top = "R5 = R5 - 1; IF EQ JUMP {L}x; NOP; NOP;" if etag == "tj" else "R5 = R5 - 1; NOP; NOP; NOP;"
+             body = f"{top} {acc} {' '.join(fill)} {jump} {{L}}x: NOP;"
+             text = "R3 = 7; R4 = 3; R1 = 5; R0 = 0; R5 = 64; NOP; " + T + " {L}t: " + body + " " + T + " " + T
+             v(f"pd_{atag}_{etag}_d{d}", B0, "trace", q(text))
+
+
+def set118():
+    # set 117: a product before `IF NE JUMP` costs the board nothing more
+    # than a NOP does.  Each setter right before a conditional jump (not
+    # taken) or a conditional compute whose result is read next, testing
+    # an ALU flag (EQ, LT), a multiplier flag (MV, MS) or a shifter flag
+    # (SZ, SV); against a NOP in its place.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    setters = {
+        "nop": "NOP;",
+        "alu": "R0 = R1 + R2;",
+        "mul": "R0 = R1 * R2 (SSI);",
+        "sh": "R0 = LSHIFT R1 BY 1;",
+        "falu": "F0 = F1 + F2;",
+        "fmul": "F0 = F1 * F2;",
+    }
+    # Each condition false with R1 = 1, R2 = 2: no zero, no overflow,
+    # positive, a nonzero shift.
+    conds = {"eq": "EQ", "lt": "LT", "mv": "MV", "ms": "MS", "sz": "SZ", "sv": "SV"}
+    for stag, st in setters.items():
+        for ctag, c in conds.items():
+            v(f"pf_{stag}_{ctag}_j", B0, "trace", q(f"R1 = 1; R2 = 2; R4 = 3; NOP; NOP; NOP; NOP; NOP; {T} {st} IF {c} JUMP {{L}}a; NOP; {{L}}a: NOP; {T} {T}"))
+            v(f"pf_{stag}_{ctag}_c", B0, "trace", q(f"R1 = 1; R2 = 2; R4 = 3; NOP; NOP; NOP; NOP; NOP; {T} {st} IF {c} R4 = R4 + R4; R5 = R4 + R4; {T} {T}"))
+
+
+def set119():
+    # ASTAT's SV and SZ (bits 11 and 12, of `R3 = ASTATX`) and the value
+    # of each shift, by register, after a zero result has cleared them.
+    def q(text):
+        return '"' + text + ' "'
+
+    vals = (0, 1, 2, 0x40000000, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFF)
+    shifts = (0, 1, 2, -1, -2, 31, 32, 33, -31, -32, -33)
+    for op in ("LSHIFT", "ASHIFT", "ROT"):
+        for x in vals:
+            for n in shifts:
+                tag = f"{x:x}_{'m' if n < 0 else ''}{abs(n)}"
+                v(f"sh_{op.lower()}_{tag}", B0, "vals", q(f"R1 = {x:#x}; R2 = {n}; R0 = R0 - R0; R0 = {op} R1 BY R2; R3 = ASTATX; DM(I0, M6) = R3; DM(I0, M6) = R0;"))
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
