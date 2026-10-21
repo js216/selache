@@ -45,6 +45,7 @@ Example workflow:
 - `__attribute__((aligned(N), noinline))`; others ignored
 - `aligned` places a file-scope object
 - `asm volatile ("insn" : out : in : clobbers)`: GNU inline assembly
+- `_Static_assert(expr, "msg")`: C11's, at file and block scope
 - `__builtin_offsetof`: as in GNU C
 - `__builtin_circptr(p, inc, base, len)`: step `p` in a circular buffer
 - `__builtin_clipf`: the ALU's CLIP instruction
@@ -107,9 +108,9 @@ Example workflow:
 
 ### Known bugs
 
-- Not every syntax rule and constraint of C99 has been checked against
-  selcc's diagnostics (5.1.1.3): a violation not yet checked may compile
-  without one
+- Each C99 constraint has a case selcc must refuse, in
+  xtest/cases/core-reject, but not every form of each: one that no case
+  covers may compile with no diagnostic (5.1.1.3)
 - selcc takes about 5.6 KB of memory per case label of a switch: 223 MB
   and 12 s for 40000
 - selsim starts every register at zero, where on the board each holds

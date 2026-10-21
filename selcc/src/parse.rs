@@ -1696,6 +1696,16 @@ impl<'a> Parser<'a> {
     /// A `_Bool` bit-field has at most one bit (C99 6.7.2.1p3).
     /// A bit-field's width: no more bits than its type has, one for
     /// `_Bool`, and zero only unnamed (C99 6.7.2.1p3).
+    /// Whether `stmt`, as parsed, is a declaration: a label cannot take
+    /// one.
+    fn is_declaration(stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::VarDecl { .. } | Stmt::Typedef { .. } | Stmt::EnumDecl(_) => true,
+            Stmt::DeclGroup(items) => items.first().is_some_and(Self::is_declaration),
+            _ => false,
+        }
+    }
+
     /// Whether `t` is a structure whose last member is a flexible array.
     fn has_flexible_member(&self, t: &Type) -> bool {
         let Type::Struct { fields, name, .. } = self.resolve_typedefs(t) else { return false };
@@ -2255,6 +2265,9 @@ impl<'a> Parser<'a> {
                     bind_block_externs(&mut params, &mut body);
                     if functions.iter().any(|f: &Function| f.name == name) {
                         return Err(self.err(format!("function `{name}` defined twice (C99 6.9p3)")));
+                    }
+                    if !is_kr && params.iter().any(|(n, _)| n.starts_with("__param")) {
+                        return Err(self.err(format!("a parameter of `{name}`'s definition with no identifier (C99 6.9.1p5)")));
                     }
                     if is_inline && !is_static && !declared_functions.contains(&name) {
                         let mut used = std::collections::HashSet::new();
@@ -3746,14 +3759,20 @@ impl<'a> Parser<'a> {
     }
 
     /// An integer division by a constant zero in what must be a constant
-    /// expression (C99 6.6p4); a floating one is how INFINITY is spelled.
+    /// expression (C99 6.6p4), a floating one being how INFINITY is
+    /// spelled, or a comma operator (6.6p3); not inside `sizeof`, whose
+    /// operand is not evaluated.
     fn check_constant_division(&self, e: &Expr) -> Result<(), Error> {
         if let Expr::Binary { op: crate::ast::BinaryOp::Div | crate::ast::BinaryOp::Mod, rhs, .. } = e {
             if self.try_const_eval_with_enums(rhs) == Some(0) {
                 return Err(self.err("an integer division by zero in a constant expression (C99 6.6p4)".to_string()));
             }
         }
-        expr_children(e).into_iter().try_for_each(|c| self.check_constant_division(c))
+        match e {
+            Expr::Sizeof(_) => Ok(()),
+            Expr::Comma(..) => Err(self.err("a comma operator in a constant expression (C99 6.6p3)".to_string())),
+            _ => expr_children(e).into_iter().try_for_each(|c| self.check_constant_division(c)),
+        }
     }
 
     /// A file-scope initializer names only what is declared above it
@@ -4001,6 +4020,9 @@ impl<'a> Parser<'a> {
                 };
                 self.expect(&Token::Colon)?;
                 let inner = self.parse_stmt()?;
+                if Self::is_declaration(&inner) {
+                    return Err(self.err(format!("label {label} on a declaration, which is no statement (C99 6.8.1p1)")));
+                }
                 Ok(Stmt::Label(label, Box::new(inner)))
             }
             Token::Typedef => {
@@ -5034,6 +5056,7 @@ impl<'a> Parser<'a> {
                         }
                         // Compound literal: (type){initializer-list}
                         let init = self.parse_init_list()?;
+                        self.check_initializer("the compound literal", &ty, &init)?;
                         Ok(Expr::Cast(ty, Box::new(init)))
                     } else {
                         let operand = self.parse_unary()?;

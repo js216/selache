@@ -657,22 +657,32 @@ impl Preprocessor {
             let close = after_name.find(')');
             if let Some(close_idx) = close {
                 let params_str = &after_name[1..close_idx];
-                let mut params: Vec<String> = params_str
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                // Detect variadic: last param is "..." or ends with "..."
-                let variadic = params
-                    .last()
-                    .is_some_and(|p| p == "..." || p.ends_with("..."));
-                if variadic {
-                    let last = params.last_mut().unwrap();
-                    if *last == "..." {
-                        params.pop();
-                    } else if let Some(stripped) = last.strip_suffix("...") {
-                        *last = stripped.trim().to_string();
+                let mut params: Vec<String> = if params_str.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    params_str.split(',').map(|s| s.trim().to_string()).collect()
+                };
+                // An identifier list, `...` only last (C99 6.10.3p1, the
+                // syntax), and `__VA_ARGS__` no parameter (6.10.3p5).
+                let bad = |msg: String| Error::Preprocess { file: filename.to_string(), line, msg };
+                let n = params.len();
+                for (k, p) in params.iter().enumerate() {
+                    if p == "..." && k + 1 == n {
+                        continue;
                     }
+                    if p == "..." {
+                        return Err(bad(format!("`...` not last among the parameters of macro {name} (C99 6.10.3p1)")));
+                    }
+                    if p == "__VA_ARGS__" {
+                        return Err(bad(format!("__VA_ARGS__ as a parameter of macro {name} (C99 6.10.3p5)")));
+                    }
+                    if !is_identifier(p) {
+                        return Err(bad(format!("`{p}` among the parameters of macro {name}, which is no identifier (C99 6.10.3p1)")));
+                    }
+                }
+                let variadic = params.last().is_some_and(|p| p == "...");
+                if variadic {
+                    params.pop();
                 }
                 let body = after_name[close_idx + 1..].trim().to_string();
                 let def = MacroDef::Function(params, body, variadic);
@@ -2568,7 +2578,14 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 }
                 tokens.push(ExprToken::Num(val, false));
             }
-            _ => i += 1,
+            b'\r' | b'\x0b' | b'\x0c' => i += 1,
+            // Anything else, a string literal among them, is no token of
+            // an integer constant expression (C99 6.10.1p1): the parser
+            // refuses it.
+            _ => {
+                tokens.push(ExprToken::Op((bytes[i] as char).to_string()));
+                i += 1;
+            }
         }
     }
 

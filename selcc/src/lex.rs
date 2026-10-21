@@ -336,7 +336,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn read_ident_or_keyword(&mut self) -> Token {
+    fn read_ident_or_keyword(&mut self) -> Result<Token, Error> {
         let start = self.pos;
         let mut has_ucn = false;
         // Check if the first char is a UCN (\u or \U).
@@ -367,7 +367,7 @@ impl<'a> Lexer<'a> {
         }
 
         let word = std::str::from_utf8(&self.src[start..self.pos]).unwrap();
-        match word {
+        Ok(match word {
             "int" => Token::Int,
             "void" => Token::Void,
             "char" => Token::Char,
@@ -406,12 +406,13 @@ impl<'a> Lexer<'a> {
             "_Complex" => Token::Complex,
             "_Imaginary" => Token::Imaginary,
             _ => Token::Ident(word.to_string()),
-        }
+        })
     }
 
     /// Continue reading an identifier that contains universal character names.
     /// `prefix` is the ASCII portion already consumed before the first \u/\U.
-    fn read_ident_with_ucn(&mut self, prefix: String) -> Token {
+    fn read_ident_with_ucn(&mut self, prefix: String) -> Result<Token, Error> {
+        let (line, col) = (self.line, self.col);
         let mut name = prefix;
         loop {
             if self.peek() == Some(b'\\') && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U'))
@@ -419,15 +420,7 @@ impl<'a> Lexer<'a> {
                 self.advance(); // consume '\'
                 let count = if self.peek() == Some(b'u') { 4 } else { 8 };
                 self.advance(); // consume 'u' or 'U'
-                let mut val: u32 = 0;
-                for _ in 0..count {
-                    if let Some(d) = self.peek().and_then(hex_digit) {
-                        val = val * 16 + d as u32;
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
+                let val = self.read_ucn_digits(count, line, col)?;
                 if let Some(ch) = char::from_u32(val) {
                     name.push(ch);
                 }
@@ -441,7 +434,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        Token::Ident(name)
+        Ok(Token::Ident(name))
     }
 
     fn read_string(&mut self) -> Result<Token, Error> {
@@ -732,6 +725,11 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
+        // C99 6.4.3p2: none below U+00A0 but $, @ and `, and none in
+        // U+D800 to U+DFFF.
+        if (val < 0xA0 && ![0x24, 0x40, 0x60].contains(&val)) || (0xD800..=0xDFFF).contains(&val) {
+            return Err(Error::Lex { line, col, msg: format!("a universal character name for U+{val:04X} (C99 6.4.3p2)") });
+        }
         Ok(val)
     }
 
@@ -789,7 +787,7 @@ impl<'a> Lexer<'a> {
             || ch == b'_'
             || (ch == b'\\' && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')))
         {
-            return Ok(self.read_ident_or_keyword());
+            return self.read_ident_or_keyword();
         }
 
         // String literal
@@ -1899,8 +1897,13 @@ mod tests {
 
     #[test]
     fn lex_ucn_in_char_literal() {
-        let tokens = tokenize(r"'\u0041'").unwrap();
-        assert_eq!(tokens, vec![Token::CharLit(0x41)]);
+        let tokens = tokenize(r"'\u00E9'").unwrap();
+        assert_eq!(tokens, vec![Token::CharLit(0xE9)]);
+        // C99 6.4.3p2: no basic character but $, @ and `, no surrogate.
+        assert!(tokenize(r"'\u0041'").is_err());
+        assert!(tokenize(r"int a\uD800b;").is_err());
+        assert!(tokenize(r"int a\u12;").is_err());
+        assert!(tokenize(r"int \u0024x;").is_ok());
     }
 
     #[test]
