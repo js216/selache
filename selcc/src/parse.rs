@@ -397,7 +397,7 @@ struct Parser<'a> {
     /// The parameters of a nested declarator's own name, `(void)` in
     /// `int (*(*pg)(void))(int)`, with its stars: `parse_paren_ptr_decl`
     /// leaves them for `finish_paren_ptr_type` to wrap the rest in.
-    inner_fn: Option<(Stars, Vec<Type>, bool)>,
+    inner_fn: Option<(Stars, Vec<Type>, bool, bool)>,
     /// `[*]` array parameters parsed so far, of unspecified size: only a
     /// prototype may have them (C99 6.7.5.2p4).
     vla_stars: u32,
@@ -1464,9 +1464,9 @@ impl<'a> Parser<'a> {
                 let alias = self.expect_declarator_name()?;
                 self.skip_attributes()?;
                 if self.current == Token::LParen {
-                    let (params, variadic) = self.parse_fnptr_params()?;
+                    let (params, variadic, void_list) = self.parse_fnptr_params()?;
                     self.function_typedefs.insert(alias.clone());
-                    (alias, Type::FunctionPtr { return_type: Box::new(base), params, variadic }, None)
+                    (alias, Type::FunctionPtr { return_type: Box::new(base), params, variadic, void_list }, None)
                 } else if self.current == Token::LBracket {
                     let (arr_ty, vla_dim) = self.parse_array_dimensions(base)?;
                     if vla_dim.is_some() {
@@ -2997,8 +2997,8 @@ impl<'a> Parser<'a> {
                                 // An unnamed parameter of function type,
                                 // `int (int)`: a pointer to such a function
                                 // (C99 6.7.5.3p8, p11).
-                                let (fparams, variadic) = self.parse_fnptr_params()?;
-                                let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic };
+                                let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
+                                let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic, void_list };
                                 params.push((format!("__param{}", params.len()), Self::decay_parameter_type(fty)));
                                 param_vla_dims.push(None);
                             } else if self.current == Token::LBracket {
@@ -3027,11 +3027,12 @@ impl<'a> Parser<'a> {
                                 let pty = if self.current == Token::LParen {
                                     // `int f(int)`: a parameter of function
                                     // type is a pointer to it (C99 6.7.5.3p8).
-                                    let (fparams, variadic) = self.parse_fnptr_params()?;
+                                    let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
                                     Self::decay_parameter_type(Type::FunctionPtr {
                                         return_type: Box::new(pty),
                                         params: fparams,
                                         variadic,
+                                        void_list,
                                     })
                                 } else if self.current == Token::LBracket {
                                     let (arr_param_ty, arr_vla_dim) =
@@ -3274,8 +3275,8 @@ impl<'a> Parser<'a> {
             // `(*(*pg)(void))`: pg's own parameters; what the outer
             // declarator makes is what pg's function returns.
             if self.current == Token::LParen && !inner_stars.is_empty() {
-                let (params, variadic) = self.parse_fnptr_params()?;
-                self.inner_fn = Some((inner_stars, params, variadic));
+                let (params, variadic, void_list) = self.parse_fnptr_params()?;
+                self.inner_fn = Some((inner_stars, params, variadic, void_list));
             } else {
                 stars.extend(inner_stars);
             }
@@ -3349,12 +3350,12 @@ impl<'a> Parser<'a> {
     ) -> Result<Type, Error> {
         let inner = self.inner_fn.take();
         let ty = self.finish_paren_ptr_type_outer(base_ty, stars, has_brackets, array_dim)?;
-        let Some((inner_stars, params, variadic)) = inner else {
+        let Some((inner_stars, params, variadic, void_list)) = inner else {
             return Ok(ty);
         };
         let mut quals = inner_stars.iter().copied();
         let mut ty = Self::qualify_pointer(
-            Type::FunctionPtr { return_type: Box::new(ty), params, variadic },
+            Type::FunctionPtr { return_type: Box::new(ty), params, variadic, void_list },
             quals.next().unwrap_or_default(),
         );
         for q in quals {
@@ -3377,11 +3378,12 @@ impl<'a> Parser<'a> {
             if stars.first().is_some_and(|q| q.2) {
                 return Err(self.err("restrict on a pointer to a function (C99 6.7.3p2)".to_string()));
             }
-            let (fp_params, fp_variadic) = self.parse_fnptr_params()?;
+            let (fp_params, fp_variadic, fp_void) = self.parse_fnptr_params()?;
             let fnptr_ty = Type::FunctionPtr {
                 return_type: Box::new(base_ty),
                 params: fp_params,
                 variadic: fp_variadic,
+                void_list: fp_void,
             };
             // Wrap in extra pointer indirection for **, ***, etc.
             let mut ty = Self::qualify_pointer(fnptr_ty, quals.next().unwrap_or_default());
@@ -3449,7 +3451,9 @@ impl<'a> Parser<'a> {
     /// ended in `...`.  The variadic call ABI differs from the ordinary
     /// one, and an indirect call has nothing but this type to tell it
     /// which convention the callee was compiled for.
-    fn parse_fnptr_params(&mut self) -> Result<(Vec<Type>, bool), Error> {
+    /// The parameter types, whether the list ends in `...`, and whether
+    /// it is `(void)`.
+    fn parse_fnptr_params(&mut self) -> Result<(Vec<Type>, bool, bool), Error> {
         // A `[*]` here is in the pointer's own prototype, where it may be.
         let stars = self.vla_stars;
         let params = self.parse_fnptr_params_list();
@@ -3457,10 +3461,11 @@ impl<'a> Parser<'a> {
         params
     }
 
-    fn parse_fnptr_params_list(&mut self) -> Result<(Vec<Type>, bool), Error> {
+    fn parse_fnptr_params_list(&mut self) -> Result<(Vec<Type>, bool, bool), Error> {
         self.expect(&Token::LParen)?;
         let mut params = Vec::new();
         let mut variadic = false;
+        let mut void_list = false;
         if self.current != Token::RParen {
             loop {
                 if self.current == Token::Ellipsis {
@@ -3474,6 +3479,7 @@ impl<'a> Parser<'a> {
                 let pty = self.parse_type()?;
                 let pty = self.parse_pointer_type(pty);
                 if matches!(pty, Type::Void) && params.is_empty() && self.current == Token::RParen {
+                    void_list = true;
                     break;
                 }
                 // Skip const/volatile/__restrict qualifiers before optional parameter name.
@@ -3499,7 +3505,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&Token::RParen)?;
-        Ok((params, variadic))
+        Ok((params, variadic, void_list))
     }
 
     /// Parse zero or more `[N]` array dimensions after a declarator name.
@@ -3817,10 +3823,11 @@ impl<'a> Parser<'a> {
             Type::Volatile(x) => Type::Volatile(b(x)),
             Type::Unsigned(x) => Type::Unsigned(b(x)),
             Type::Array(x, n) => Type::Array(b(x), *n),
-            Type::FunctionPtr { return_type, params, variadic } => Type::FunctionPtr {
+            Type::FunctionPtr { return_type, params, variadic, void_list } => Type::FunctionPtr {
                 return_type: b(return_type),
                 params: params.iter().map(|p| self.untypedef(p)).collect(),
                 variadic: *variadic,
+                void_list: *void_list,
             },
             _ => t.clone(),
         }
@@ -7311,7 +7318,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let fnptr = Type::FunctionPtr { return_type: Box::new(Type::Int), params: vec![], variadic: false };
+        let fnptr = Type::FunctionPtr { return_type: Box::new(Type::Int), params: vec![], variadic: false, void_list: true };
         assert_eq!(*tys[0], Type::Volatile(Box::new(fnptr.clone())));
         assert_eq!(*tys[1], Type::Volatile(Box::new(Type::Pointer(Box::new(Type::Int)))));
         assert_eq!(

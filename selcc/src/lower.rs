@@ -2434,7 +2434,8 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
             let declared = ctx.declared_functions.contains(n).then(|| ctx.globals.get(n)).flatten();
             if let Some(ret) = ctx.function_return_types.get(n).or(declared) {
                 let params = ctx.function_param_types.get(n).cloned().unwrap_or_default();
-                return Some(Type::FunctionPtr { return_type: Box::new(ret.clone()), params, variadic: false });
+                let void_list = params.is_empty() && ctx.prototyped.contains_key(n);
+                return Some(Type::FunctionPtr { return_type: Box::new(ret.clone()), params, variadic: false, void_list });
             }
             if ctx.declared_functions.contains(n) || (ctx.known_functions.contains(n) && !ctx.globals.contains_key(n)) {
                 return None;
@@ -2673,9 +2674,9 @@ fn function_pointer(ctx: &LowerCtx, t: &Type) -> bool {
 /// declaration was a prototype with parameters.
 fn prototype_params(t: &Type, ctx: &LowerCtx) -> Option<Vec<Type>> {
     match resolve_type_chain(t, ctx).unqualified() {
-        Type::FunctionPtr { params, .. } if !params.is_empty() => Some(params.clone()),
+        Type::FunctionPtr { params, void_list, .. } if !params.is_empty() || *void_list => Some(params.clone()),
         Type::Pointer(inner) => match resolve_type_chain(inner, ctx).unqualified() {
-            Type::FunctionPtr { params, .. } if !params.is_empty() => Some(params.clone()),
+            Type::FunctionPtr { params, void_list, .. } if !params.is_empty() || *void_list => Some(params.clone()),
             _ => None,
         },
         _ => None,
@@ -5486,6 +5487,7 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             return_type,
             params,
             variadic,
+            void_list,
         } => Type::FunctionPtr {
             return_type: Box::new(materialize_in(return_type, ctx, open)),
             params: params
@@ -5493,6 +5495,7 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
                 .map(|p| materialize_in(p, ctx, open))
                 .collect(),
             variadic: *variadic,
+            void_list: *void_list,
         },
         Type::Complex(inner) => {
             Type::Complex(Box::new(materialize_in(inner, ctx, open)))
@@ -20029,6 +20032,7 @@ mod tests {
                 return_type: Box::new(Type::Void),
                 params: vec![Type::ULongLong],
                 variadic: false,
+                void_list: false,
             },
         );
         let ops = lower_function(

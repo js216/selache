@@ -58,6 +58,9 @@ pub enum Type {
         /// them in registers, and an indirect call has only this type to
         /// tell it which convention the callee is compiled for.
         variadic: bool,
+        /// `(void)`: a prototype of no parameters, which `params` being
+        /// empty does not tell from `()`.
+        void_list: bool,
     },
     Bool,
     Complex(Box<Type>),

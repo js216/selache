@@ -12844,6 +12844,7 @@ fn resolve_optimizer_typedefs(
             return_type,
             params,
             variadic,
+            void_list,
         } => Type::FunctionPtr {
             return_type: Box::new(resolve_optimizer_typedefs(return_type, typedefs)),
             params: params
@@ -12851,6 +12852,7 @@ fn resolve_optimizer_typedefs(
                 .map(|param| resolve_optimizer_typedefs(param, typedefs))
                 .collect(),
             variadic: *variadic,
+            void_list: *void_list,
         },
         Type::Complex(inner) => {
             Type::Complex(Box::new(resolve_optimizer_typedefs(inner, typedefs)))
