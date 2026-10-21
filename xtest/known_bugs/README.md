@@ -147,7 +147,14 @@ fetch does not run on past an unconditional jump as selsim's engine
 does (the branch target buffer, on in the harness, sends it to the
 target).  A and M have the same addresses and the same key, and A hits
 where M misses, so the miss turns on timing, not on placement alone.
-Which fetch the access meets is not established.
+Which fetch the access meets is not established.  A rule charging a
+miss to every PM access right before an unconditional jump (tried
+2026-10-20) makes cctest_llvm_2020_01_06_coverage_004 exact (its
+`PM (I12,M13) = R0; JUMP` loop, -53512 to 0) and 29 cases closer, but
+cctest_csmith_d31ee96d, whose 54-instruction loop ends in the same pair
+after two PM reads, goes from -40 to +3752, and 95a80f5f and f69328e8
+grow by 976 and 600: there the board hits.  So the pair alone does not
+decide the miss, and the rule is not in selsim.
 
 The top byte of ASTAT (the CACC bits COMP shifts in) reads differently
 on the board and in selsim (set 119: 0x08 against 0x0C after the same
