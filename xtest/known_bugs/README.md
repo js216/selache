@@ -128,6 +128,23 @@ the board by 5152.  Neither a cache that ignores the upper address bits
 nor one that skips the conflict while the fetch engine waits fits sets
 2 and 28.
 
+cctest_gcc_dgt_pr100499_1 (-1.35 %, a cycle a pass of a 27765-pass
+loop) is a PM write fused with a product, `R0 = R13 * R4 (SSI), PM
+(I12,M13) = R0`, three instructions before the loop's `IF EQ JUMP out;
+JUMP back`: made a DM write, the board runs it exactly as selsim does.
+Sets 116 and 117 (2026-10-20): a PM read or write misses the cache
+every pass on the board when an unconditional jump back follows it 1 or
+2 instructions on (tj_d1, tj_d2), or 3 on with a conditional jump that
+waits for its flags between (k1_xj); 3 or more plain instructions on it
+does not, and before a taken conditional jump back it never does.
+selsim's key for it is past the jump and cached, so it hits.  Which
+fetch the access meets, and why only the unconditional jump flushes it,
+is not established.
+
+The top byte of ASTAT (the CACC bits COMP shifts in) reads differently
+on the board and in selsim (set 119: 0x08 against 0x0C after the same
+code); no case reads it.
+
 ## selsim: code fetched from L2, the order of 16- and 48-bit instructions
 
 selsim charges each instruction fetched from L2 by its length (the L1
