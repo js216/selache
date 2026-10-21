@@ -154,7 +154,13 @@ miss to every PM access right before an unconditional jump (tried
 cctest_csmith_d31ee96d, whose 54-instruction loop ends in the same pair
 after two PM reads, goes from -40 to +3752, and 95a80f5f and f69328e8
 grow by 976 and 600: there the board hits.  So the pair alone does not
-decide the miss, and the rule is not in selsim.
+decide the miss, and the rule is not in selsim.  It moves with
+placement: one instruction added near the top of d31ee96d's loop
+(`I3 = R14` beside `I12 = R14`) turns its -40 into +3008, the board
+then missing every pass.  The writes before the jump that miss sit at
+short-word addresses 0x1214cf, 0x120a84 and 0x120252 (3, 0 and 2 mod
+4), the one that hits at 0x1214cd (1 mod 4); mod 3 does not part them
+either.
 
 The top byte of ASTAT (the CACC bits COMP shifts in) reads differently
 on the board and in selsim (set 119: 0x08 against 0x0C after the same
