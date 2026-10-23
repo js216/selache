@@ -40,7 +40,7 @@ fn with_slot(op: &IrOp, s: i32) -> IrOp {
 }
 
 /// How deep in loops each operation sits: back edges and hardware loops.
-fn loop_depth(ops: &[IrOp]) -> Vec<u32> {
+pub(crate) fn loop_depth(ops: &[IrOp]) -> Vec<u32> {
     let labels = crate::loops::label_positions(ops);
     let mut mark = vec![0i64; ops.len() + 1];
     for (i, op) in ops.iter().enumerate() {

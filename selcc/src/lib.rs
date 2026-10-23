@@ -22479,6 +22479,30 @@ mod tests {
         );
     }
 
+    /// A float division outside a loop calls libsel's one copy of the
+    /// sequence; every copy in place had grown the firmware DSP image
+    /// past L2.  One in a loop keeps it in place.
+    #[test]
+    fn a_float_division_outside_a_loop_is_a_call() {
+        let src = "float f(float a, float b, float c) { return a / b + b / c; }
+                   float g(float *p, float b, int n) {
+                       float s = 0;
+                       for (int i = 0; i < n; i++) s += p[i] / b;
+                       return s;
+                   }";
+        let asm = crate::compile_to_asm(src, "fdiv-call.c", &Default::default()).expect("compile divisions");
+        let body = |name: &str| {
+            asm.split_once(&format!("{name}.:"))
+                .and_then(|(_, t)| t.split_once("RFRAME"))
+                .map(|(b, _)| b.to_string())
+                .expect("function emitted")
+        };
+        let (f, g) = (body("f"), body("g"));
+        assert_eq!(f.matches("CJUMP ___fdiv.").count(), 2, "{f}");
+        assert!(!f.contains("RECIPS"), "{f}");
+        assert!(g.contains("RECIPS") && !g.contains("___fdiv"), "{g}");
+    }
+
     #[test]
     fn struct_return_copies_the_objects_size_not_whole_words() {
         // Returning a 17-byte packed struct through the hidden pointer used to

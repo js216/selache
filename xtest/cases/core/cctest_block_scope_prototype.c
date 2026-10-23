@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x54663 */
-/* @exp_ticks 0xd4 */
+/* @exp_ticks 0xd9 */
 /* @sim_err 10 */
 /* @sources block_scope_prototype_defs.c */
 

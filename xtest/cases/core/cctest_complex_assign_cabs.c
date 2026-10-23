@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x280 */
+/* @exp_ticks 0x29e */
 /* @sim_err 268 */
 
 /* Two bugs, one of which hid the other.

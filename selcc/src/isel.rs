@@ -29,6 +29,9 @@ pub struct IselResult {
     pub call_return_labels: Vec<(usize, String)>,
 }
 
+/// libsel's float division, `float ___fdiv(float, float)` (support/fdiv.c).
+pub const FDIV_HELPER: &str = "___fdiv";
+
 /// Select instructions for a list of IR ops.
 ///
 /// Virtual register numbers are preserved as physical register indices;
@@ -108,6 +111,7 @@ pub fn select_with_name(
     // id (e.g. the false arm of a `?:`), producing bogus control flow
     // for any 64-bit comparison.
     let mut next_fresh_label: Label = max_ir_label(ir).saturating_add(1);
+    let loop_depth = crate::frame_layout::loop_depth(ir);
 
     for (ir_idx, op) in ir.iter().enumerate() {
         match op {
@@ -1809,6 +1813,17 @@ pub fn select_with_name(
                 });
             }
 
+            // A division outside a loop calls libsel's one copy of the
+            // sequence below, some 70 instructions; one in a loop, and the
+            // copy itself, have it in place.
+            IrOp::FDiv(dst, lhs, rhs) if loop_depth[ir_idx] == 0 && func_name != FDIV_HELPER => {
+                let mut ctx = CallSiteCtx {
+                    func_name,
+                    counter: &mut call_site_counter,
+                    return_labels: &mut call_return_labels,
+                };
+                emit_runtime_call_32_divmod(&mut instrs, FDIV_HELPER, *dst, *lhs, *rhs, &mut ctx);
+            }
             IrOp::FDiv(dst, lhs, rhs) => {
                 // a / b: a RECIPS seed refined by two Newton-Raphson steps,
                 // y' = y * (2 - b*y), then q0 = a*y and the Markstein

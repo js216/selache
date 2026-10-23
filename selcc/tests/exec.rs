@@ -50,11 +50,14 @@ fn run(src: &str) -> Run {
         ..Default::default()
     };
     let asm = selcc::compile_to_asm(src, "t.c", &opts).unwrap_or_else(|e| panic!("selcc: {e}"));
+    let fdiv = std::fs::read_to_string(root().join("libsel/src/support/fdiv.c")).unwrap();
+    let fdiv_asm = selcc::compile_to_asm(&fdiv, "fdiv.c", &opts).unwrap_or_else(|e| panic!("selcc fdiv.c: {e}"));
     let mut objs = Vec::new();
     for (name, text) in [
         ("t", asm.clone()),
         ("startup", std::fs::read_to_string(root().join("libsel/src/support/startup.s")).unwrap()),
         ("runtime", std::fs::read_to_string(root().join("libsel/src/support/runtime.s")).unwrap()),
+        ("fdiv", fdiv_asm.clone()),
     ] {
         let p = dir.join(format!("{name}.doj"));
         std::fs::write(&p, assemble(&text)).unwrap();
