@@ -1455,6 +1455,17 @@ fn colour(
         .collect())
 }
 
+/// The next spill temporary's number.  The return pseudo-vregs are
+/// physical R0 and R1 to `classify`, so a temporary given one of their
+/// numbers would be put in that register whatever else lives there.
+fn fresh(next: &mut u32) -> u32 {
+    while *next == target::RETURN_REG_VREG || *next == target::RETURN_REG_HI_VREG {
+        *next += 1;
+    }
+    *next += 1;
+    *next - 1
+}
+
 fn reload(slot: u32, reg: u32) -> Vec<MachInstr> {
     let mut v = Vec::new();
     crate::regalloc::emit_spill_access_pub(&mut v, slot, reg, false);
@@ -1549,8 +1560,7 @@ fn spill(
                     dropped[i] = true;
                     continue;
                 }
-                let t = *next_vreg;
-                *next_vreg += 1;
+                let t = fresh(next_vreg);
                 temps.push(t);
                 rename.insert(v, t);
                 before[a].push(MachInstr {
@@ -1565,8 +1575,7 @@ fn spill(
                 .filter(|&&(end, _)| reuse && end + 1 == a && !labels.contains(&a) && e.vuses.contains(&v))
                 .map(|&(_, t)| t);
             let t = held.unwrap_or_else(|| {
-                let t = *next_vreg;
-                *next_vreg += 1;
+                let t = fresh(next_vreg);
                 temps.push(t);
                 t
             });
@@ -1721,12 +1730,6 @@ pub fn try_allocate(
     };
 
     let mut next_vreg = used.iter().next_back().map_or(0, |&v| v + 1).max(num_params);
-    // Keep clear of the pseudo-vregs.
-    let bump = |v: &mut u32| {
-        while *v == target::RETURN_REG_VREG || *v == target::RETURN_REG_HI_VREG {
-            *v += 1;
-        }
-    };
     let mut unspillable: BTreeSet<u32> = paired.clone();
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
     let map = loop {
@@ -1752,7 +1755,6 @@ pub fn try_allocate(
                     slots.insert(v, s);
                     new_spills.insert(v, s);
                 }
-                bump(&mut next_vreg);
                 let labels: BTreeSet<usize> = label_at.values().copied().collect();
                 let (out, moved, temps) = spill(&stream, &new_spills, &labels, &mut next_vreg);
                 for t in temps {
@@ -1762,7 +1764,6 @@ pub fn try_allocate(
                     *x = moved.get(*x).copied().unwrap_or(out.len());
                 }
                 stream = out;
-                bump(&mut next_vreg);
             }
         }
     };
@@ -2019,6 +2020,22 @@ mod tests {
     /// A spilled value read in the very next instruction keeps the
     /// register it was made in: a store and no reload, unless a label
     /// lets another path in before the read.
+    /// Spill temporaries numbered 254 and 255 were the return pseudo-vregs,
+    /// so a reload went to R1 or R0 over a struct a call had just returned
+    /// there.
+    #[test]
+    fn spill_temporaries_skip_the_return_pseudo_vregs() {
+        let instrs = vec![add(5, 1, 2), add(6, 5, 3), add(7, 6, 5), add(8, 7, 5), add(9, 8, 5)];
+        let spilled: BTreeMap<u32, u32> = [(5, 0)].into_iter().collect();
+        let mut next = target::RETURN_REG_HI_VREG - 1;
+        let (_, _, temps) = spill(&instrs, &spilled, &BTreeSet::new(), &mut next);
+        assert!(temps.len() >= 3, "temporaries {temps:?}");
+        assert!(
+            temps.iter().all(|&t| t != target::RETURN_REG_VREG && t != target::RETURN_REG_HI_VREG),
+            "temporaries {temps:?}"
+        );
+    }
+
     #[test]
     fn a_read_right_after_a_spilled_definition_needs_no_reload() {
         let instrs = vec![add(5, 1, 2), add(6, 5, 3), add(7, 6, 5)];
