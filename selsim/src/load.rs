@@ -57,6 +57,9 @@ pub struct Program {
     pub data: Vec<DataImage>,
     /// Zero-filled (NOBITS) ranges: start byte address and length.
     pub zero: Vec<(u32, u32)>,
+    /// The bytes VISA code occupies, as sorted start and end byte
+    /// addresses, end exclusive.
+    pub code_bytes: Vec<(u32, u32)>,
     pub symbols: HashMap<String, u32>,
     /// Program-memory address -> symbol, for traces.
     pub names: BTreeMap<u32, String>,
@@ -89,6 +92,17 @@ fn is_visa(sec: &Elf32Shdr) -> bool {
     // the vendor linker marks VISA code align 2 and 48-bit code align 1,
     // both entsize 1.
     sec.sh_addralign == 2 || (sec.sh_entsize == 1 && sec.sh_addralign != 1)
+}
+
+/// The byte address a VISA code address names: L2's executable alias at
+/// 0x00b80000 is L2 at 0x20000000, and L1 code is at twice its address
+/// (seld layout.rs, sw_pm_address).
+fn visa_byte_address(addr: u32) -> u32 {
+    if (0x00b8_0000..0x00c0_0000).contains(&addr) {
+        0x2000_0000 + (addr - 0x00b8_0000) * 2
+    } else {
+        addr * 2
+    }
 }
 
 fn decode_text(text: &str) -> Result<Instruction, String> {
@@ -138,6 +152,8 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
             continue;
         }
         if is_visa(sec) {
+            let start = visa_byte_address(sec.sh_addr);
+            prog.code_bytes.push((start, start + sec.sh_size));
             let lines = selinstr::visa::disassemble_visa(
                 body,
                 sec.sh_addr,
@@ -170,6 +186,8 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
         }
     }
 
+    prog.code_bytes.sort_unstable();
+
     for sec in &sections {
         if sec.sh_type != SHT_SYMTAB {
             continue;
@@ -198,6 +216,14 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visa_code_addresses_name_their_bytes() {
+        assert_eq!(visa_byte_address(0x0012_0000), 0x0024_0000);
+        assert_eq!(visa_byte_address(0x001c_0000), 0x0038_0000);
+        assert_eq!(visa_byte_address(0x00b8_0000), 0x2000_0000);
+        assert_eq!(visa_byte_address(0x00b8_1344), 0x2000_2688);
+    }
 
     /// Code in L2 past the last name there is not named after a function in
     /// L1, nor L1 code after one in L2.

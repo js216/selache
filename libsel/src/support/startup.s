@@ -100,16 +100,18 @@ start:
       L8 = 0;  L9 = 0;  L10 = 0; L11 = 0;
       L12 = 0; L13 = 0; L14 = 0; L15 = 0;
 
-      // Stack pointer (I7) and frame pointer (I6). the SHARC+ C compiler uses
-      // I7 as SP (post-decrement push via M7) and I6 as FP, both
-      // in word addressing. ldf_stack_space / ldf_stack_length
-      // are byte symbols from link.ldf, so we set the byte values
-      // first and B2W() converts in place. L7 stays in bytes --
-      // the the SHARC+ C compiler stack DAG circular wrap operates on the literal
-      // L value the compiler picked, not on a word/byte conversion.
+      // Stack pointer (I7) and frame pointer (I6), byte addresses from
+      // link.ldf.  A push writes at I7 and then moves it, so both start
+      // at the reserve's last double word: the reserve ends where L1
+      // block 0 does.  L counts words in byte space (on the board,
+      // 2026-10-23), so the circular buffer is the reserve.
+      L7 = 0;
       B7 = ldf_stack_space;
       I7 = ldf_stack_space + ldf_stack_length;
-      L7 = ldf_stack_length;
+      I7 = MODIFY(I7, -2) (NW);
+      R0 = ldf_stack_length;
+      R0 = LSHIFT R0 BY -2;
+      L7 = R0;
       B6 = B7;  I6 = I7;  L6 = L7;
 
       // MODE1: enable circular buffer addressing (CBUFEN), the

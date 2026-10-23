@@ -92,6 +92,9 @@ fn main() {
     print!("{}", String::from_utf8_lossy(&m.uart));
     if stats {
         eprintln!("selsim: {} instructions, {} cycles", m.instret, m.cycles);
+        if let Some(d) = m.stack_depth() {
+            eprintln!("selsim: stack {d} bytes");
+        }
     }
     if profile {
         let end = m.cycles;

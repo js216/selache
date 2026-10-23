@@ -599,6 +599,10 @@ pub struct Machine<'p> {
     pub watch_store: Option<u32>,
     /// Report every store on stderr.
     pub log_stores: bool,
+    /// I7 wrapped in this instruction.
+    stack_wrapped: bool,
+    /// The lowest I7 inside the stack's buffer.
+    stack_low: u32,
 }
 
 /// The value unwritten memory reads as.  Not zero, so a program that
@@ -737,6 +741,8 @@ impl<'p> Machine<'p> {
             watch: None,
             watch_store: None,
             log_stores: false,
+            stack_wrapped: false,
+            stack_low: u32::MAX,
         };
         for img in &prog.data {
             for (k, &b) in img.bytes.iter().enumerate() {
@@ -783,15 +789,35 @@ impl<'p> Machine<'p> {
             }
             // SISD normal-word accesses have no alignment restriction
             // (Programming Reference table 6-13).
-            return Ok(Some(a));
+            return Self::memory(a).map(Some);
         }
         if (0x0003_0000..0x0004_0000).contains(&a) {
             return Ok(None);
         }
         if (0x0009_0000..0x0010_0000).contains(&a) {
-            return Ok(Some(a * 4));
+            return Self::memory(a * 4).map(Some);
         }
         Err(format!("access to unmapped address 0x{a:08x}"))
+    }
+
+    /// A byte address the part has memory at: the four L1 blocks, L2 and
+    /// the boot ROM after it (ADSP-2156x data sheet tables 2 and 3, the
+    /// 1 MB of L2 the ADSP-21565 has).  The L1 windows are larger than
+    /// the blocks in them.
+    fn memory(p: u32) -> Result<u32, String> {
+        const RAM: [(u32, u32); 6] = [
+            (0x0024_0000, 0x0027_0000),
+            (0x002C_0000, 0x002F_0000),
+            (0x0030_0000, 0x0032_0000),
+            (0x0038_0000, 0x003A_0000),
+            (0x2000_0000, 0x2010_0000),
+            (0x2010_0000, 0x2011_8000),
+        ];
+        if RAM.iter().any(|&(lo, hi)| (lo..hi).contains(&p)) {
+            Ok(p)
+        } else {
+            Err(format!("access to 0x{p:08x}, where the part has no memory"))
+        }
     }
 
     pub fn read32(&mut self, a: u32) -> Result<u32, String> {
@@ -1019,6 +1045,7 @@ impl<'p> Machine<'p> {
         }
         match self.phys(a)? {
             Some(p) => {
+                self.check_code_store(p, 4)?;
                 self.note_block(p);
                 self.data_blocks |= DATA_WRITTEN;
                 if is_l2(p) {
@@ -1372,18 +1399,30 @@ impl<'p> Machine<'p> {
     }
 
     /// Circular wrap of `next` into [B, B + len) when L is non-zero.
-    fn wrap(&self, n: usize, next: i64, len: i64) -> u32 {
+    /// I7 wrapping is the stack run past its reserve: on the part it
+    /// lands on the other end of the stack and the program carries on.
+    fn wrap(&mut self, n: usize, next: i64, len: i64) -> u32 {
         if len == 0 {
             return next as u32;
         }
         let base = self.b[n] as i64;
-        if next >= base + len {
-            (next - len) as u32
+        let wrapped = if next >= base + len {
+            next - len
         } else if next < base {
-            (next + len) as u32
+            next + len
         } else {
-            next as u32
+            return next as u32;
+        };
+        if n == 7 {
+            self.stack_wrapped = true;
         }
+        wrapped as u32
+    }
+
+    /// The most the stack has held, in bytes below the top of its
+    /// reserve, once startup has set B7 and L7.
+    pub fn stack_depth(&self) -> Option<u32> {
+        (self.stack_low != u32::MAX).then(|| (self.b[7] + self.l[7] * 4).wrapping_sub(self.stack_low))
     }
 
     /// Post-modify: the address is I; I moves by the scaled modifier and
@@ -1436,6 +1475,18 @@ impl<'p> Machine<'p> {
         Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
     }
 
+    /// A store over the program's own code: the part would run what it
+    /// wrote, and selsim runs the instructions it decoded at load, so the
+    /// two part ways.  A stack run past its reserve does this.
+    fn check_code_store(&self, p: u32, k: u32) -> Result<(), String> {
+        let code = &self.prog.code_bytes;
+        let i = code.partition_point(|&(_, end)| end <= p);
+        match code.get(i) {
+            Some(&(start, _)) if start < p + k => Err(format!("store to 0x{p:08x}, which holds code")),
+            _ => Ok(()),
+        }
+    }
+
     fn write_sub_word(&mut self, a: u32, v: u32, k: u32) -> Result<(), String> {
         if self.log_stores {
             eprintln!("store {a:08x} {v:08x} ({k} bytes) pc {:x}", self.pc);
@@ -1448,6 +1499,7 @@ impl<'p> Machine<'p> {
         let p = self
             .phys(a)?
             .ok_or_else(|| format!("byte or short-word write of the register at 0x{a:08x} is not modelled"))?;
+        self.check_code_store(p, k)?;
         self.note_block(p);
         if is_l2(p) {
             self.l2_write(p);
@@ -3282,6 +3334,17 @@ impl<'p> Machine<'p> {
         if simd && !halted {
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        }
+        if std::mem::take(&mut self.stack_wrapped) {
+            return Err(Self::stop(format!(
+                "the stack ran past its reserve at 0x{pc:x} ({}): {}",
+                self.prog.locate(pc),
+                dec.text
+            )));
+        }
+        let top = self.b[7] + self.l[7] * 4;
+        if self.l[7] != 0 && (self.b[7]..=top).contains(&self.i[7]) {
+            self.stack_low = self.stack_low.min(self.i[7]);
         }
         // The L1 blocks are single-ported and a data access takes the
         // block from the instruction fetch (Programming Reference, Memory
@@ -5599,6 +5662,22 @@ mod tests {
     }
 
     /// A byte or short-word access needs an address in byte space.
+    /// A store over the program's code faults: the part would run what was
+    /// written and selsim the code it loaded.  A stack past its reserve
+    /// wrote block 0's code on the board and passed here.
+    #[test]
+    fn a_store_into_code_is_a_fault() {
+        let run = |store: &str| {
+            let mut p = program(&["I0 = 0x2C0010", "M4 = 0", "R1 = 7", store]);
+            p.code_bytes = vec![(0x2C_0000, 0x2C_0010)];
+            let p = Box::leak(Box::new(p));
+            Machine::new(p).run(100)
+        };
+        assert!(matches!(run("DM(-0x4, I0) = R1"), Stop::Fault(_)));
+        assert!(matches!(run("DM(-0x1, I0) = R1 (BW)"), Stop::Fault(_)));
+        assert!(matches!(run("DM(I0, M4) = R1"), Stop::Halted));
+    }
+
     #[test]
     fn a_byte_access_outside_byte_space_is_a_fault() {
         let p = Box::leak(Box::new(program(&["I0 = 0x90000", "M4 = 1", "R1 = DM(I0, M4) (BW)"])));
