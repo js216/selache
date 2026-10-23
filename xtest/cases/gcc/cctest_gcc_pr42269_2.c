@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1c */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Make sure that language + abi extensions in passing S interoperate.  */
 

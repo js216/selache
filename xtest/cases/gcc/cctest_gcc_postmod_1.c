@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x52 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 #define DECLARE_ARRAY(A) array##A[0x10]
 #define DECLARE_COUNTER(A) counter##A = 0

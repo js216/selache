@@ -4,7 +4,7 @@
 
 /* @expect 0x3b8aa8a0 */
 /* @exp_ticks 0x24 */
-/* @sim_err 30 */
+/* @sim_err 8 */
 struct t0 {
    unsigned short m0;
    unsigned char m1;

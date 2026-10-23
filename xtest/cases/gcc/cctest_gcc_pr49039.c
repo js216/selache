@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1d */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* PR tree-optimization/49039 */
 extern void abort (void);

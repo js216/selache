@@ -4,7 +4,7 @@
 
 /* @expect 0x5 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 #define D0 0
 #define D1 1

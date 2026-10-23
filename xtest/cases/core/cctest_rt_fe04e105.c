@@ -4,7 +4,7 @@
 
 /* @expect 0x3d02b9d0 */
 /* @exp_ticks 0x10b */
-/* @sim_err 117 */
+/* @sim_err 8 */
 static volatile int gv[6] = {20, -44, 62, 85, -23, 13};
 
 static unsigned callee0(int k)

@@ -4,7 +4,7 @@
 
 /* @expect 0xb */
 /* @exp_ticks 0xf */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 int eeeeeeeeeeeeeeeeeeeeeeeeeeeeeea = 5, eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeb = 6;
 int test_main(void)

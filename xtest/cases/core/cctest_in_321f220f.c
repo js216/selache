@@ -4,7 +4,7 @@
 
 /* @expect 0x2b551d24 */
 /* @exp_ticks 0x21 */
-/* @sim_err 25 */
+/* @sim_err 8 */
 
 
 static long sv[3] = {87, 33, 51};

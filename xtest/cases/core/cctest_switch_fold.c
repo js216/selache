@@ -4,7 +4,7 @@
 
 /* @expect 0xd000 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 static unsigned int pick(unsigned int x)
 {

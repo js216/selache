@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2b */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Tests that the may_alias attribute works as expected.
    Author: Osku Salerma <osku@iki.fi> Apr 2002.  */

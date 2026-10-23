@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* PR c/10320
    The function temp was not being emitted in a prerelease of 3.4 20030406. 

@@ -4,7 +4,7 @@
 
 /* @expect 0x2A */
 /* @exp_ticks 0x1b */
-/* @sim_err 21 */
+/* @sim_err 8 */
 
 /* A function declared above its use and defined below it, named as a
  * value, is its code address, as for a function defined above the use;

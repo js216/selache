@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x13d44 */
-/* @sim_err 33137 */
+/* @sim_err 16 */
 
 /* The transform the SR835's FFT mode runs, as plain C: radix-2 stages in
  * place on bit-reversed input, the longer of a group's butterflies or a

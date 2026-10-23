@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xe7bcbec */
-/* @exp_ticks 0x2e */
-/* @sim_err 33 */
+/* @exp_ticks 0x2c */
+/* @sim_err 8 */
 
 
 static long sv[3][2][2] = {90, 77, 35, 81, 27, 38, 1, 78, 7, 84, 16, 28};

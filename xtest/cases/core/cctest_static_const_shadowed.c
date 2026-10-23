@@ -4,7 +4,7 @@
 
 /* @expect 0x2b5 */
 /* @exp_ticks 0x12 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Three objects named v in one function: the file's table, a block's
  * static const table and a block's int.  Each read is of the v in scope;

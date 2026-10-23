@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x121dd */
-/* @sim_err 184 */
+/* @exp_ticks 0x121db */
+/* @sim_err 8 */
 /* @expect_out */
 
 /* This testcase tests a problem that occurred due to the way call nodes are 

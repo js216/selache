@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2a */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 /* Checks that pure functions are not treated as const.  */
 

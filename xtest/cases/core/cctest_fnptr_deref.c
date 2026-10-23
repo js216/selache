@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x93 */
-/* @sim_err 87 */
+/* @sim_err 8 */
 
 /* `(*fp)(x)` -- the spelling that predates the sugar -- read memory at
    the callee's entry and jumped to whatever instruction word was there.

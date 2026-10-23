@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1799b1b */
-/* @exp_ticks 0x8e */
-/* @sim_err 57 */
+/* @exp_ticks 0x8b */
+/* @sim_err 8 */
 struct S { int a; char c[4]; short s; };
 struct Q { int x; volatile int v; int y; };
 static volatile struct S vs;

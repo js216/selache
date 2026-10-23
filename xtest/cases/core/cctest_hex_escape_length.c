@@ -4,7 +4,7 @@
 
 /* @expect 0x2023 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* `\x` takes every hex digit after it: "\x0002" is one character, 2, and
    "\x041" one character, 'A'. */

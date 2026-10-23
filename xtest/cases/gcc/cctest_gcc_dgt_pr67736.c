@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2e */
-/* @sim_err 17 */
+/* @sim_err 8 */
 
 /* { dg-do run { target { stdint_types } } } */
 

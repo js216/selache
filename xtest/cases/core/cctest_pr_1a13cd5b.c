@@ -4,7 +4,7 @@
 
 /* @expect 0x21ead */
 /* @exp_ticks 0x1a */
-/* @sim_err 20 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static unsigned short v0 = 51406;

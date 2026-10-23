@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 void f(int);
 int do_layer3(int single)

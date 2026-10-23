@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x121da */
-/* @sim_err 138 */
+/* @sim_err 8 */
 /* @expect_out */
 
 /* This test checks to make sure that LLI and the JIT both implement at_exit 

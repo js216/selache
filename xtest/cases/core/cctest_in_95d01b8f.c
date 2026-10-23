@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb303520 */
-/* @exp_ticks 0x75 */
-/* @sim_err 61 */
+/* @exp_ticks 0x71 */
+/* @sim_err 8 */
 
 
 static short sv[2][2][3] = {74, 9, 25, 39, 12, 77, 21, 44, 16, 61, 47, 53};

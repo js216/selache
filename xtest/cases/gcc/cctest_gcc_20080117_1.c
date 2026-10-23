@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x12 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 typedef struct gs_imager_state_s {
   struct {

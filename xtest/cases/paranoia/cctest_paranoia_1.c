@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x97d4e */
-/* @sim_err 238 */
+/* @exp_ticks 0x2c1b9 */
+/* @sim_err 8 */
 /* @sources paranoia.c */
 
 /* Kahan's paranoia (paranoia.c beside this, its sites numbered by

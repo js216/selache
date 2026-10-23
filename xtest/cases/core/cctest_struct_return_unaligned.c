@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7 */
-/* @exp_ticks 0x4e */
-/* @sim_err 10 */
+/* @exp_ticks 0x4c */
+/* @sim_err 8 */
 
 /* A struct returned in registers was read a whole word at a time from
    wherever it lay.  A one-byte struct at byte 6 of an array, or a

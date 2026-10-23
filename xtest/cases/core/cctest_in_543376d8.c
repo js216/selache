@@ -4,7 +4,7 @@
 
 /* @expect 0x154505dc */
 /* @exp_ticks 0x25 */
-/* @sim_err 25 */
+/* @sim_err 8 */
 
 
 static signed char sv[2] = {67, 72};

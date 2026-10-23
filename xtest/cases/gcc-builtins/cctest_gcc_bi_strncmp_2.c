@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x501 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 /* @sources gcc_builtins_lib_strncmp.c */
 
 #include <stddef.h>

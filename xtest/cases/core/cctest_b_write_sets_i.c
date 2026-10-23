@@ -4,7 +4,7 @@
 
 /* @expect 0x7 */
 /* @exp_ticks 0x13 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* On the part, writing Bn also sets In to the value; writing Ln does not.
  * selsim left In alone, so longjmp, which restores B registers, ran in

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* PR middle-end/44843 */
 /* Verify that we don't use the alignment of struct S for inner accesses.  */

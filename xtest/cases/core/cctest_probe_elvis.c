@@ -4,6 +4,6 @@
 
 /* @expect 0x86 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 int test_main(void){ int x=134; return x ? x : 1; }

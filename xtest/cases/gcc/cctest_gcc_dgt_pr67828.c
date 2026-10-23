@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2802b */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* Check that we don't misoptimize the final value of d.  We used to
    apply loop unswitching on if(j), introducing undefined behavior

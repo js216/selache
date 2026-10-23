@@ -4,7 +4,7 @@
 
 /* @expect 0x148 */
 /* @exp_ticks 0x16 */
-/* @sim_err 18 */
+/* @sim_err 8 */
 
 struct H { int tag; const char *s; };
 

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x20d */
+/* @exp_ticks 0x20b */
 /* @sim_err 9 */
 /* @sources gcc_builtins_lib_memmove.c */
 

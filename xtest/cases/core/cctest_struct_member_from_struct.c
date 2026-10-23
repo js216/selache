@@ -4,7 +4,7 @@
 
 /* @expect 0x932 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* A struct value initializing a struct member, in a declaration and in a
    compound literal, is copied whole, as an assignment would copy it. */

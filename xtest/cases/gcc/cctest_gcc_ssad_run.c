@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x179c */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 extern void abort ();
 extern int abs (int __x) __attribute__ ((__nothrow__, __leaf__)) __attribute__ ((__const__));

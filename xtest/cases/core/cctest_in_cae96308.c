@@ -4,7 +4,7 @@
 
 /* @expect 0x3de21f60 */
 /* @exp_ticks 0x37 */
-/* @sim_err 39 */
+/* @sim_err 8 */
 
 
 static signed char sv[2][3] = {49, 24, 12, 44, 83, 72};

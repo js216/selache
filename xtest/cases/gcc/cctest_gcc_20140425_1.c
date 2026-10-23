@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x15 */
-/* @sim_err 17 */
+/* @sim_err 8 */
 
 /* PR target/60941 */
 /* Reported by Martin Husemann <martin@netbsd.org> */

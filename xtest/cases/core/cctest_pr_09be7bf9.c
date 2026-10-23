@@ -4,7 +4,7 @@
 
 /* @expect 0x699 */
 /* @exp_ticks 0x14 */
-/* @sim_err 19 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static int16_t v0 = -6772;

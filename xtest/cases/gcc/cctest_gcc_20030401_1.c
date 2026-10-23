@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* Testcase for PR fortran/9974.  This was a miscompilation of the g77
    front-end caused by the jump bypassing optimizations not handling

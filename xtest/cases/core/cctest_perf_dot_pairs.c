@@ -4,7 +4,7 @@
 
 /* @expect 0xb086ac00 */
 /* @exp_ticks 0x92b */
-/* @sim_err 1019 */
+/* @sim_err 16 */
 /* @max_ticks 20708 */
 /* @slow_without dag2,dag_walks,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,pipeline */
 

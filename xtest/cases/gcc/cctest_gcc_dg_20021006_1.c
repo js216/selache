@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x14 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* PR target/7559
    This testcase was miscompiled on x86-64 due to wrong access to the struct

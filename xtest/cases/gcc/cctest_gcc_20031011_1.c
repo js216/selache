@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* Check that MAX_EXPR and MIN_EXPR are working properly.  */
 

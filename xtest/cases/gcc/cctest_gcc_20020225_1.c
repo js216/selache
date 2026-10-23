@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* This testcase failed at -O2 on powerpc64 due to andsi3 writing
    nonzero bits to the high 32 bits of a 64 bit register.  */

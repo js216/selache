@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1cf */
-/* @sim_err 9 */
+/* @sim_err 8 */
 /* @sources gcc_builtins_lib_memchr.c */
 
 #include <stddef.h>

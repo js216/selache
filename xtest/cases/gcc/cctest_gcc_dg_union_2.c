@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x15 */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* This used to segfault on SPARC 64-bit at runtime because
    the stack pointer was clobbered by the function call.   */

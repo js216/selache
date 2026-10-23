@@ -4,7 +4,7 @@
 
 /* @expect 0xffffffff */
 /* @exp_ticks 0x30 */
-/* @sim_err 23 */
+/* @sim_err 8 */
 
 /* A 64-bit parameter past the three argument registers arrives half in R12
    and half on the caller's stack, so both halves are live across the counted

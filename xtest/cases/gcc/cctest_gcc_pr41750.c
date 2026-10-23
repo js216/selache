@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x23 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 /* PR 41750 - IPA-SRA used to pass hash->sgot by value rather than by
    reference.  */

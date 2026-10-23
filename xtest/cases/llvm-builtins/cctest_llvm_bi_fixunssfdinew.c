@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-project ca7570a)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3f1 */
-/* @sim_err 21 */
+/* @exp_ticks 0x3ec */
+/* @sim_err 8 */
 
 #include "int_lib.h"
 #include <inttypes.h>

@@ -4,7 +4,7 @@
 
 /* @expect 0x1237 */
 /* @exp_ticks 0x29 */
-/* @sim_err 27 */
+/* @sim_err 8 */
 struct S {
    signed int f0 : 1;
    unsigned int f1 : 9;

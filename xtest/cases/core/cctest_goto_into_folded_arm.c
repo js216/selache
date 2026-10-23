@@ -4,7 +4,7 @@
 
 /* @expect 0x2a */
 /* @exp_ticks 0x2b */
-/* @sim_err 23 */
+/* @sim_err 8 */
 
 /* Every label below sits in code a fold can prove unreachable -- the untaken
  * arm of a constant `if`, a loop whose condition is false at entry, and a

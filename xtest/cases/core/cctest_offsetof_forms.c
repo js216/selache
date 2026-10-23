@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3f */
-/* @exp_ticks 0x11 */
-/* @sim_err 10 */
+/* @exp_ticks 0x10 */
+/* @sim_err 8 */
 
 /* offsetof(type, member-designator) is an integer constant (C99 7.17p3):
  * usable for an enumerator and in an address constant, through a typedef,

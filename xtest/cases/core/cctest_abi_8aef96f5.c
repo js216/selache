@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x235c0a84 */
-/* @exp_ticks 0x50 */
-/* @sim_err 52 */
+/* @exp_ticks 0x4f */
+/* @sim_err 8 */
 
 
 static unsigned wide(unsigned short p0, long p1, unsigned char p2, unsigned long p3, signed char p4, short p5)

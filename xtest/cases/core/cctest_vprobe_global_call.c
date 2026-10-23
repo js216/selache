@@ -4,7 +4,7 @@
 
 /* @expect 0xb */
 /* @exp_ticks 0xf */
-/* @sim_err 17 */
+/* @sim_err 8 */
 
 int gg = 10;
 

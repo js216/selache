@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* Extracted from gas.  Incorrectly generated non-pic code at -O0 for
    IA-64, which produces linker errors on some operating systems.  */

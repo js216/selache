@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x786eff2c */
-/* @exp_ticks 0x1f3 */
-/* @sim_err 206 */
+/* @exp_ticks 0x1f2 */
+/* @sim_err 8 */
 #include <string.h>
 
 static unsigned char b0[40] = {205,90,0,246,247,114,176,54,229,3,65,160,145,56,219,139,127,63,225,29,108,124,36,166,202,106,65,248,236,226,92,169,164,178,66,228,227,111,49,0};

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x80 */
-/* @sim_err 89 */
+/* @exp_ticks 0x77 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static uint8_t td_v0 = 111;

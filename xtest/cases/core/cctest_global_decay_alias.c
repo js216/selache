@@ -4,7 +4,7 @@
 
 /* @expect 0x23e1 */
 /* @exp_ticks 0x19 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 struct E { unsigned char a; unsigned short b; };
 

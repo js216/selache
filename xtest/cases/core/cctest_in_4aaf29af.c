@@ -4,7 +4,7 @@
 
 /* @expect 0x28d39400 */
 /* @exp_ticks 0x1d */
-/* @sim_err 22 */
+/* @sim_err 8 */
 
 
 static long sv[3] = {58};

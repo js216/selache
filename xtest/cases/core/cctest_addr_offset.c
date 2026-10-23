@@ -4,7 +4,7 @@
 
 /* @expect 0xd26 */
 /* @exp_ticks 0x15 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 struct S { int a; int b; };
 

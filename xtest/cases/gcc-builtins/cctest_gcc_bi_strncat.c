@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x179c */
-/* @sim_err 43 */
+/* @exp_ticks 0x174b */
+/* @sim_err 8 */
 /* @sources gcc_builtins_lib_strncat.c */
 
 #include <stddef.h>

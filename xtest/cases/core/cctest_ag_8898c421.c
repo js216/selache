@@ -4,7 +4,7 @@
 
 /* @expect 0xf4b9590 */
 /* @exp_ticks 0xb1 */
-/* @sim_err 89 */
+/* @sim_err 16 */
 struct s0 {
    unsigned char m0[3];
    unsigned int m1;

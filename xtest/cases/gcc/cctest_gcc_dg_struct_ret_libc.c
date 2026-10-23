@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x23 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Test evolved from source from Simona Perri <perri@mat.unical.it>
    and Gerald Pfeifer<pfeifer@dbai.tuwien.ac.at>.

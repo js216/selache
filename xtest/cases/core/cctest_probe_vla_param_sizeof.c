@@ -4,7 +4,7 @@
 
 /* @expect 0x23 */
 /* @exp_ticks 0x10 */
-/* @sim_err 17 */
+/* @sim_err 8 */
 
 static int bytes(int n, int a[n])
 {

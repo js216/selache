@@ -4,7 +4,7 @@
 
 /* @expect 0x81ff11c */
 /* @exp_ticks 0x98 */
-/* @sim_err 67 */
+/* @sim_err 8 */
 static unsigned dispatch(unsigned short k)
 {
    unsigned acc = 0u;

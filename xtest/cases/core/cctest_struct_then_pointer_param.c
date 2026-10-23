@@ -4,7 +4,7 @@
 
 /* @expect 0x5 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* A two-word struct named by a typedef takes two argument registers: the
    pointer after it is in the third. */

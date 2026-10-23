@@ -4,7 +4,7 @@
 
 /* @expect 0x15 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* An automatic struct with long long members and a pointer to its own
    type, initialized from a list. */

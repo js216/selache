@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 #if defined (__ia64__) && defined (__hpux__)
 #define FLOAT __float80

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* PR c/6677 */
 /* Verify that GCC doesn't perform illegal simplifications

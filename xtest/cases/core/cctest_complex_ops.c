@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1c8 */
-/* @sim_err 286 */
+/* @sim_err 8 */
 
 /* Four bugs, found by enumerating the operations rather than sampling
    them.  The complex path had only ever been exercised through a local

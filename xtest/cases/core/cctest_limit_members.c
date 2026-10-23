@@ -4,7 +4,7 @@
 
 /* @expect 0x3 */
 /* @exp_ticks 0x12 */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 static struct big {
    int m0;

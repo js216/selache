@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x38 */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* Ensure that we create VUSE operands also for noreturn functions.  */
 

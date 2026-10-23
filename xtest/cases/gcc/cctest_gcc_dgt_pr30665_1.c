@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2f */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 /* PR target/30665: bug in cris.md peephole2 condition.
    Testcase for trunk.  */

@@ -4,7 +4,7 @@
 
 /* @expect 0x7 */
 /* @exp_ticks 0x11 */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 static unsigned char big[65535];
 static int object(void)

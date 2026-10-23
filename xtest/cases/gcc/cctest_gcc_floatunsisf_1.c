@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x29 */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* The fp-bit.c function __floatunsisf had a latent bug where guard bits
    could be lost leading to incorrect rounding.  */

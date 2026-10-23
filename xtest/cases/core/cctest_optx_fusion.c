@@ -4,7 +4,7 @@
 
 /* @expect 0x3980 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 int test_main(void){unsigned a[64];unsigned acc=0;
  for(unsigned r=0;r<200u;++r){

@@ -4,7 +4,7 @@
 
 /* @expect 0x300 */
 /* @exp_ticks 0x1c */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 /* `int a[]; int a[32];` is one object of the composite type int[32]
    (C99 6.9.2p2, 6.2.7p3), whichever declaration comes first. */

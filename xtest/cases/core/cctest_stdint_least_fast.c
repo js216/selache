@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7ff */
-/* @exp_ticks 0x61f */
-/* @sim_err 36 */
+/* @exp_ticks 0x61d */
+/* @sim_err 8 */
 
 #include <limits.h>
 

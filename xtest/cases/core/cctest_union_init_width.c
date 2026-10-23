@@ -4,7 +4,7 @@
 
 /* @expect 0x7f */
 /* @exp_ticks 0x27 */
-/* @sim_err 18 */
+/* @sim_err 8 */
 
 /* C99 6.3.1.3: an initializer converts to the object's type, so only that
  * object's bytes are written; C99 6.7.9p21 zeroes the rest of the

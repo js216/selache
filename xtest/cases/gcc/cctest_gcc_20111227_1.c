@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x20 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 /* PR rtl-optimization/51667 */
 /* Testcase by Uros Bizjak <ubizjak@gmail.com> */

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1efb */
-/* @sim_err 2975 */
+/* @sim_err 8 */
 
 /* powf was `expf(y * logf(x))`, and the rounding of logf is multiplied
    by y before it is exponentiated: the answer carries a relative error

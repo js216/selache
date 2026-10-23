@@ -4,7 +4,7 @@
 
 /* @expect 0xdfc3f375 */
 /* @exp_ticks 0x8e8 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 /* @max_ticks 18243 */
 /* @slow_without frame_layout */
 

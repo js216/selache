@@ -4,7 +4,7 @@
 
 /* @expect 0x95 */
 /* @exp_ticks 0xf */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 /* Declaration specifiers come in any order: `struct a {...} static g`
    is a static g, `int static h` a static h. */

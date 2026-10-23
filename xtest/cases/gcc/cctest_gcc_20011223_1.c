@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x23 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Origin: Joseph Myers <jsm28@cam.ac.uk>.  */
 /* Case labels in a switch statement are converted to the promoted

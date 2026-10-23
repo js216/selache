@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x12e1 */
-/* @exp_ticks 0x15 */
-/* @sim_err 11 */
+/* @exp_ticks 0x14 */
+/* @sim_err 8 */
 /* C99 6.6: sizeof applied to a type name is a constant expression, so it
    may initialize an object with static storage duration -- through a
    designator just as positionally.  The designated path evaluated its

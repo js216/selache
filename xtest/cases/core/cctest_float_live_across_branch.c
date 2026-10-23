@@ -4,7 +4,7 @@
 
 /* @expect 0x1c */
 /* @exp_ticks 0x23 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 /* An integer kept in a register across a short-circuit branch, with a
    float conversion in between.  `Fn` and `Rn` are the same register, and
    the list of destinations the post-allocation passes consulted reported

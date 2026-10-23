@@ -4,7 +4,7 @@
 
 /* @expect 0x7e */
 /* @exp_ticks 0x17 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 /* A struct of one signed char comes back in a register, as a scalar
    does; a call of it may be inlined. */

@@ -4,7 +4,7 @@
 
 /* @expect 0x21128ba1 */
 /* @exp_ticks 0x1a */
-/* @sim_err 14 */
+/* @sim_err 8 */
 struct s0 {
    unsigned long m0[3];
    short m1[2];

@@ -4,7 +4,7 @@
 
 /* @expect 0xfff */
 /* @exp_ticks 0x41 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 /* `<`, `<=`, `>`, `>=` and `==` are false and `!=` true when an operand
    is a NaN, for doubles as for floats.  A double's `>` and `>=` were

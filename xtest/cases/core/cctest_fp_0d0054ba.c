@@ -4,7 +4,7 @@
 
 /* @expect 0x125e27a8 */
 /* @exp_ticks 0x5b */
-/* @sim_err 62 */
+/* @sim_err 8 */
 static unsigned f0(long p0, unsigned long long p1, unsigned int p2)
 {
    unsigned acc = 0u;

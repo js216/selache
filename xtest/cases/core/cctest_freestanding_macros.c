@@ -4,7 +4,7 @@
 
 /* @expect 0x3 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Two macros C99 requires of the freestanding headers: <limits.h>'s
    MB_LEN_MAX (5.2.4.2.1, at least 1) and <stdbool.h>'s

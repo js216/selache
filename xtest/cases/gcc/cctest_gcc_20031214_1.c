@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1a */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 /* PR optimization/10312 */
 /* Originator: Peter van Hoof <p dot van-hoof at qub dot ac dot uk> */

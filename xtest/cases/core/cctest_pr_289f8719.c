@@ -4,7 +4,7 @@
 
 /* @expect 0x1128d7 */
 /* @exp_ticks 0x1d */
-/* @sim_err 16 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static signed char v0 = -85;

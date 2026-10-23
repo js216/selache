@@ -4,7 +4,7 @@
 
 /* @expect 0x2a5 */
 /* @exp_ticks 0x16 */
-/* @sim_err 17 */
+/* @sim_err 8 */
 
 static const int tbl[4] = { 1, 2, 3, 4 };
 static int arr[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };

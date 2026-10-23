@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* On h8300 port, the following used to be broken with -mh or -ms.  */
 

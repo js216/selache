@@ -4,7 +4,7 @@
 
 /* @expect 0x1a020 */
 /* @exp_ticks 0x1c */
-/* @sim_err 21 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static uint16_t v0 = 30212;

@@ -4,7 +4,7 @@
 
 /* @expect 0x796100 */
 /* @exp_ticks 0x18 */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* `(char[]){"xyz"}` is four chars from one string (C99 6.7.8p14); read at
  * constant indices, its elements are the string's bytes. */

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1e */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 struct X { int *p; } x;
 

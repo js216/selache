@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1ff */
-/* @exp_ticks 0x1c */
-/* @sim_err 15 */
+/* @exp_ticks 0xf */
+/* @sim_err 8 */
 
 /* `offsetof` expands to `&((T *)0)->member`, an address chain rooted at
  * a constant rather than at a named global.  The initializer evaluator

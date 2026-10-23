@@ -4,7 +4,7 @@
 
 /* @expect 0x530 */
 /* @exp_ticks 0x1d */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* A local whose address was stored away may be written by any call: its
    value is read again after one, through a struct argument too.  An array

@@ -4,7 +4,7 @@
 
 /* @expect 0x5ace */
 /* @exp_ticks 0x10 */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 /* A case label takes the statement it labels (C99 6.8.1): in `switch (c)
  * case 1: if (d) case 2: case 3: f();` the call is the if's body and the

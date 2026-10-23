@@ -4,7 +4,7 @@
 
 /* @expect 0x3ff */
 /* @exp_ticks 0x17 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 /* A declarator's name may sit in any number of parentheses and
    declares what the bare name would (C99 6.7.5p6): a local, a

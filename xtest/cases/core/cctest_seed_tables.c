@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x19b80 */
-/* @sim_err 14 */
+/* @exp_ticks 0x19a00 */
+/* @sim_err 8 */
 
 /* The seed fraction RECIPS gives depends on the top seven fraction bits of
  * its operand, RSQRTS's on the top six and the exponent's parity: read off

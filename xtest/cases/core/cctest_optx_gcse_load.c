@@ -4,7 +4,7 @@
 
 /* @expect 0x930 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 static unsigned g[4]={11u,22u,33u,44u};
 int test_main(void){unsigned acc=0;

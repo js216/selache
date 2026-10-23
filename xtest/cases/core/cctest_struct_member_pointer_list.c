@@ -4,7 +4,7 @@
 
 /* @expect 0x75 */
 /* @exp_ticks 0x12 */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 /* Each declarator of a member declaration has its own pointers:
    `struct A *x, *y;` makes two pointers, `int *p, q;` a pointer and an

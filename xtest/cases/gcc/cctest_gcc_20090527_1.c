@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x17 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 typedef enum { POSITION_ASIS, POSITION_UNSPECIFIED } unit_position;
 

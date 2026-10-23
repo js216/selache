@@ -4,7 +4,7 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x10 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 #include <float.h>
 static volatile float big = 16777216.0f, three = 3.0f;

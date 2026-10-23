@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x7eddc */
-/* @sim_err 233 */
+/* @sim_err 8 */
 /* @expect_out */
 
 #ifndef __STDC_LIMIT_MACROS

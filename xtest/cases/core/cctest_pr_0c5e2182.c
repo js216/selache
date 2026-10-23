@@ -4,7 +4,7 @@
 
 /* @expect 0xfffff506 */
 /* @exp_ticks 0x20 */
-/* @sim_err 16 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static unsigned char v0 = 213;

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1d14ce5c */
-/* @exp_ticks 0x76 */
-/* @sim_err 60 */
+/* @exp_ticks 0x73 */
+/* @sim_err 8 */
 
 
 static signed char sv[3][3][3] = {6, 21, 29, 60, 1, 13, 43, 32, 51, 34, 78, 44, 11, 63, 16, 82, 33, 19, 10, 11, 16, 62, 66, 63, 31, 36, 35};

@@ -4,7 +4,7 @@
 
 /* @expect 0 */
 /* @exp_ticks 0x1e */
-/* @sim_err 21 */
+/* @sim_err 8 */
 /* A bitfield assigned inside a conditionally evaluated region.  The
  * constant tracker keys bitfields on the base name and the field, but the
  * set of names a conditional region invalidates was built from plain

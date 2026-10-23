@@ -4,6 +4,6 @@
 
 /* @expect 0x2e */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 typedef int * restrict ip; int test_main(void){int x=46; ip p=&x; return *p;}

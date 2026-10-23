@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2b */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* Copyright (C) 2000  Free Software Foundation  */
 /* by Alexandre Oliva <aoliva@redhat.com> */

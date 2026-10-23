@@ -4,7 +4,7 @@
 
 /* @expect 0x29 */
 /* @exp_ticks 0x14 */
-/* @sim_err 16 */
+/* @sim_err 8 */
 
 struct U {
    char d[4];

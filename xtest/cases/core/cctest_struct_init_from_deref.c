@@ -4,7 +4,7 @@
 
 /* @expect 0x7a7a7a */
 /* @exp_ticks 0x12 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 /* A one-word struct initialized from `*&g`, `*p` or `*d()` is a copy of
    the struct, whose pointer member reads through. */

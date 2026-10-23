@@ -4,7 +4,7 @@
 
 /* @expect 0xa */
 /* @exp_ticks 0x21 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 static int ten(void) { return 10; }
 static int (**********tab[1])(void);

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2d1 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 char a;
 short b, d = 5, h;

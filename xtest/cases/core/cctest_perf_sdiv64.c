@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x332e8d58 */
-/* @exp_ticks 0x27da */
-/* @sim_err 5851 */
+/* @exp_ticks 0x26a2 */
+/* @sim_err 8 */
 
 /* Signed 64-bit / and % over operands of every size: both halves full,
    one small, negatives.  They run through libsel's ___div64 and ___mod64,

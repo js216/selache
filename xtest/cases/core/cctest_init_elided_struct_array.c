@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7 */
-/* @exp_ticks 0x17 */
-/* @sim_err 14 */
+/* @exp_ticks 0x16 */
+/* @sim_err 8 */
 
 /* `{ { 1, 2, 3, 4 } }` for an array of `struct S { unsigned u[4]; }`: each
  * inner list fills u, its braces elided (C99 6.7.8p20), at file scope, in

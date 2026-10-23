@@ -4,7 +4,7 @@
 
 /* @expect 0x331b950a */
 /* @exp_ticks 0x5c */
-/* @sim_err 87 */
+/* @sim_err 8 */
 #include <stdarg.h>
 
 static unsigned drain(va_list ap)

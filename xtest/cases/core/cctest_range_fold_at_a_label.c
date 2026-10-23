@@ -4,7 +4,7 @@
 
 /* @expect 0x9 */
 /* @exp_ticks 0x14 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 volatile unsigned k = 1;
 int test_main(void)
 {

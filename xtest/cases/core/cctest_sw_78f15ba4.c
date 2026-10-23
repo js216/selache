@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x832f594 */
-/* @exp_ticks 0xe6 */
-/* @sim_err 102 */
+/* @exp_ticks 0xe4 */
+/* @sim_err 8 */
 static unsigned dispatch(signed char k)
 {
    unsigned acc = 0u;

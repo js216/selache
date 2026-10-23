@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* Origin: PR c/1540 from Mattias Lampe <lampe@tu-harburg.de>,
    adapted to a testcase by Joseph Myers <jsm28@cam.ac.uk>.

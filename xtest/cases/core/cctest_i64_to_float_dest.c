@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x364887e0 */
-/* @exp_ticks 0x284 */
-/* @sim_err 197 */
+/* @exp_ticks 0x283 */
+/* @sim_err 8 */
 
 /* A 64-bit integer reaching a float destination that is not a cast or an
    arithmetic operand: an assignment, a return, an argument, a float

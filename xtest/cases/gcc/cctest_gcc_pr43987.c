@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x14 */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 char B[256 * sizeof(void *)];
 typedef void *FILE;

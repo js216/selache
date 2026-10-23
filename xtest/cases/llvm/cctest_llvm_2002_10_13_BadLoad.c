@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xd959 */
-/* @sim_err 219 */
+/* @exp_ticks 0xd957 */
+/* @sim_err 8 */
 /* @expect_out */
 
 unsigned long window_size = 0x10000;

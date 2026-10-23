@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x17a */
-/* @sim_err 10 */
+/* @sim_err 8 */
 /* @sources gcc_builtins_lib_abs.c */
 
 #include <stdlib.h>

@@ -4,7 +4,7 @@
 
 /* @expect 0x30a */
 /* @exp_ticks 0x29 */
-/* @sim_err 19 */
+/* @sim_err 8 */
 struct S {
    unsigned int f0 : 8;
    unsigned int f1 : 5;

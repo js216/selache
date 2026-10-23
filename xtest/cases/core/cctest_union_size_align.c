@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x56 */
-/* @exp_ticks 0x42 */
-/* @sim_err 30 */
+/* @exp_ticks 0x40 */
+/* @sim_err 8 */
 
 /* A union's size is the widest member rounded up to the union's own
  * alignment, so an array of them keeps every element aligned -- the same

@@ -4,7 +4,7 @@
 
 /* @expect 0x1f */
 /* @exp_ticks 0x19 */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* Unary + yields its operand promoted (C99 6.5.3.3p2): `sizeof(+c)` of
    a char is sizeof(int).  The parser dropped the +, so sizeof read the

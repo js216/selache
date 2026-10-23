@@ -4,7 +4,7 @@
 
 /* @expect 0x1ff */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* An integer constant expression computes in its operands' common type
    (C99 6.3.1.8), as the same expression does at run time. */

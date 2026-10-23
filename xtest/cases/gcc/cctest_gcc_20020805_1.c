@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x25 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 /* This testcase was miscompiled on IA-32, because fold-const
    assumed associate_trees is always done on PLUS_EXPR.  */

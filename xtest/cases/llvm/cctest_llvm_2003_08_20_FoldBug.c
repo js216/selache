@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xfd9d */
-/* @sim_err 219 */
+/* @sim_err 80 */
 /* @expect_out */
 
 /* This testcase checks for a bug in the GCC front-end to make sure it's not 

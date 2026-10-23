@@ -4,7 +4,7 @@
 
 /* @expect 0x377c3cb2 */
 /* @exp_ticks 0x38 */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 static volatile int v_big = 70000, v_three = 3;
 static volatile float v_two = 2.0f, v_half = 0.5f;

@@ -4,7 +4,7 @@
 
 /* @expect 0x3f */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* An item of a struct's own type initializes a whole element or member,
  * with no brace elision into its fields (C99 6.7.8p13): `{ mk(1), mk(5) }`

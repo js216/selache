@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* C source is bytes: one of 0x80 or more in a literal is that byte, through
    a macro and `#` too.  The preprocessor once turned each into a two-byte

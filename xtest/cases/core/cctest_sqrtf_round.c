@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x532 */
-/* @sim_err 48 */
+/* @exp_ticks 0x52d */
+/* @sim_err 8 */
 
 /* sqrtf of each operand against IEEE 754's correctly rounded root.  The
  * old Newton iteration on sqrt was a unit in the last place off for these,

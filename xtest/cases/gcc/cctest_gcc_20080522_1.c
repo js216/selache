@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x32 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* This testcase is to make sure we have i in referenced vars and that we
    properly compute aliasing for the loads and stores.  */

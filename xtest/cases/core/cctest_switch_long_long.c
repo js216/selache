@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x5f */
-/* @sim_err 42 */
+/* @sim_err 8 */
 
 /* A `switch` on a 64-bit value compared only its low word, so every
    case label whose low half matched was taken: 2^32 landed on

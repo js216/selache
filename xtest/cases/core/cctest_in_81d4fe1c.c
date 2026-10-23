@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x25f3cf6c */
-/* @exp_ticks 0x23 */
-/* @sim_err 22 */
+/* @exp_ticks 0x22 */
+/* @sim_err 8 */
 
 
 static unsigned int sv[3][2] = {23, 1};

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x19 */
-/* @sim_err 16 */
+/* @sim_err 8 */
 
 /* PR target/12654
    The Alpha backend tried to do a >= 1024 as (a - 1024) >= 0, which fails

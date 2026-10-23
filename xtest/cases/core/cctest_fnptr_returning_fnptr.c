@@ -4,7 +4,7 @@
 
 /* @expect 0x2c */
 /* @exp_ticks 0x1f */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* `int (*(*pg)(void))(int)`: pg points to a function taking nothing that
  * returns a pointer to a function from int to int (C99 6.7.5). */

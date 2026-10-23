@@ -4,7 +4,7 @@
 
 /* @expect 0x355 */
 /* @exp_ticks 0x12 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 /* A designated bit-field of a static object takes its own bits, after an
    unnamed bit-field, and a later designator for a neighbour keeps them. */

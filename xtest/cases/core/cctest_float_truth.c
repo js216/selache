@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb44c700 */
-/* @exp_ticks 0x9a */
-/* @sim_err 67 */
+/* @exp_ticks 0x96 */
+/* @sim_err 8 */
 /* Every context that asks a float whether it is zero.  -0.0f is equal to
    zero in C but its bit pattern is not, so a fixed-point test on the
    word gets it backwards; and the result of each of these is an int,

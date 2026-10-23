@@ -4,7 +4,7 @@
 
 /* @expect 0x79 */
 /* @exp_ticks 0x12 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* A block-scope static initialized with the address of another
    block-scope static points at that object. */

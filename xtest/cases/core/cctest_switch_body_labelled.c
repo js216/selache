@@ -4,7 +4,7 @@
 
 /* @expect 0x5 */
 /* @exp_ticks 0x1b */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 static volatile int v[3] = {4, 5, 6};
 

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* Used to be miscompiled at -O0 due to incorrect choice of sign extension
    vs. zero extension.  __attribute__ ((noinline)) added to try to make it

@@ -4,7 +4,7 @@
 
 /* @expect 0x1239 */
 /* @exp_ticks 0xf */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 /* Every word of a typedef-named struct parameter arrives in its own
    argument register, forwarded and returned as a struct too. */

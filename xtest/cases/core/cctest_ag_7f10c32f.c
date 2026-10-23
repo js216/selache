@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x27d5a300 */
-/* @exp_ticks 0x47 */
-/* @sim_err 30 */
+/* @exp_ticks 0x46 */
+/* @sim_err 8 */
 struct s0 {
    short m0;
 };

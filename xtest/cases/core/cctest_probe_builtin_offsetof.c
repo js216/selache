@@ -4,6 +4,6 @@
 
 /* @expect 0x04 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 struct S{char c; int x;}; int test_main(void){ return __builtin_offsetof(struct S, x); }

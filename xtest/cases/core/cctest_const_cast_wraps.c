@@ -4,7 +4,7 @@
 
 /* @expect 0x1d5 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* A cast in an integer constant expression converts as at run time: a
    value out of range of a signed type wraps modulo 2^N. */

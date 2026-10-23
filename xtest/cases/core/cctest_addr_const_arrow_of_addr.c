@@ -4,7 +4,7 @@
 
 /* @expect 0x2a */
 /* @exp_ticks 0x11 */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 struct pt {
    int x, y;

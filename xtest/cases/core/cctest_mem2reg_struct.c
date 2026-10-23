@@ -4,7 +4,7 @@
 
 /* @expect 0xf800 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 struct Pair {
    unsigned int a;

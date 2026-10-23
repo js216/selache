@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x22 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* This testcase failed on IA-32 at -O and above, because combine attached
    a REG_LABEL note to jump instruction already using JUMP_LABEL.  */

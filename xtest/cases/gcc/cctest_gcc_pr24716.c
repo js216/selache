@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x27 */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* PR24716, scalar evolution returning the wrong result
    for pdest.  */

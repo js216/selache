@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3b */
-/* @sim_err 16 */
+/* @sim_err 8 */
 
 int f (int **, int *, int *, int **, int **) __attribute__ ((__noinline__));
 int

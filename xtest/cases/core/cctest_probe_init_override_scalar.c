@@ -4,7 +4,7 @@
 
 /* @expect 0x5e */
 /* @exp_ticks 0x10 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 static struct rec {
    int a;

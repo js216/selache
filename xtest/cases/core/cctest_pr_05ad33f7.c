@@ -4,7 +4,7 @@
 
 /* @expect 0xf8d */
 /* @exp_ticks 0x13 */
-/* @sim_err 16 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static short v0 = -28457;

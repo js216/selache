@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x12 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 extern void abort(void);
 typedef long GLint;

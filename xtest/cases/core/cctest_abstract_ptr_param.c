@@ -4,7 +4,7 @@
 
 /* @expect 0x7 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 static int call(int (*)(void *), void *);
 static int seven(void *p) { return *(int *)p; }

@@ -4,7 +4,7 @@
 
 /* @expect 0xf */
 /* @exp_ticks 0x13 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* `sizeof (T)` of a variably modified typedef is evaluated at run time
    (C99 6.5.3.4p2), so an array dimension made of it makes a variably

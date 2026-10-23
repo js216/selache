@@ -4,7 +4,7 @@
 
 /* @expect 0xf */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 #ifndef LEVEL
 #define LEVEL 0

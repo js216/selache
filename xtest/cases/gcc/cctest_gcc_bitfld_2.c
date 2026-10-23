@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x23 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Test whether bit field boundaries aren't advanced if bit field type
    has alignment large enough.  */

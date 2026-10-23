@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x203 */
-/* @exp_ticks 0x2d */
-/* @sim_err 11 */
+/* @exp_ticks 0x2c */
+/* @sim_err 8 */
 
 /* Two different array elements may hold equal values: a compare between
    them is decided at run time, in a loop, after a call writes one, and

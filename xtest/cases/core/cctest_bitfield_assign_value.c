@@ -4,7 +4,7 @@
 
 /* @expect 0x11 */
 /* @exp_ticks 0x15 */
-/* @sim_err 10 */
+/* @sim_err 8 */
 
 /* An assignment's value is the left operand's after the store: a
    bit-field's, cut to its width and, signed, sign-extended from it. */

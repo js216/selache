@@ -4,7 +4,7 @@
 
 /* @expect 0x33 */
 /* @exp_ticks 0x12 */
-/* @sim_err 18 */
+/* @sim_err 8 */
 
 static int update(int n, int (*row)[n])
 {

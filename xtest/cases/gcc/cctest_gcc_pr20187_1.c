@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x12 */
-/* @sim_err 13 */
+/* @sim_err 8 */
 
 int a = 0x101;
 int b = 0x100;

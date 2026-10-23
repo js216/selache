@@ -4,6 +4,6 @@
 
 /* @expect 0x7b */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 __attribute__((noinline)) static int f(void){return 123;} int test_main(void){return f();}

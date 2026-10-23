@@ -4,7 +4,7 @@
 
 /* @expect 0x214 */
 /* @exp_ticks 0x2b */
-/* @sim_err 16 */
+/* @sim_err 8 */
 
 /* A load through p that a null check guards must not run with p null. */
 struct n { struct n *next; int d; };

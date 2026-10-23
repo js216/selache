@@ -4,6 +4,6 @@
 
 /* @expect 0x8d */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 int test_main(void){ goto L; return 0; L: return 141; }

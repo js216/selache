@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1b */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 struct barstruct { char const* some_string; } x;
 extern void abort (void);

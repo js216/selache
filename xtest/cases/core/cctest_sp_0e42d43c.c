@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x24 */
-/* @sim_err 23 */
+/* @sim_err 8 */
 #include <stdint.h>
 
 static int16_t td_v0 = 31897;

@@ -4,7 +4,7 @@
 
 /* @expect 0x3ff */
 /* @exp_ticks 0x35 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 /* A pointer to a variable length array, declared through a typedef or
    directly, is variably modified (C99 6.7.5.2): what it points at has

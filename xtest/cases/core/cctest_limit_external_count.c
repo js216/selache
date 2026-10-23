@@ -4,7 +4,7 @@
 
 /* @expect 0x15 */
 /* @exp_ticks 0x11 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 int x0 = 0;
 int x1 = 1;

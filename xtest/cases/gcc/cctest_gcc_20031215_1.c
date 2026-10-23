@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1d */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* PR middle-end/13400 */
 /* The following test used to fail at run-time with a write to read-only

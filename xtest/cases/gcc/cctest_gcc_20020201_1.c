@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x6d */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* Test whether division by constant works properly.  */
 

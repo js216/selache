@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x13 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 unsigned short a = 41461;
 unsigned short b = 3419;

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xa0f6 */
-/* @sim_err 293 */
+/* @sim_err 8 */
 
 /* libsel's double divide refines a float reciprocal with a product into R0
    just before a RECIPS and a difference into R0 just before a conditional

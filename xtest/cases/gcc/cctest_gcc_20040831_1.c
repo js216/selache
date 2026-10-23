@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2e */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* This testcase was being miscompiled, because operand_equal_p
    returned that (unsigned long) d and (long) d are equal.  */

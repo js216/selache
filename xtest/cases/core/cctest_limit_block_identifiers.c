@@ -4,7 +4,7 @@
 
 /* @expect 0x3fc */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 static int block_ids(void)
 {

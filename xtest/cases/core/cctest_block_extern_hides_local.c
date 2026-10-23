@@ -4,7 +4,7 @@
 
 /* @expect 0x3546 */
 /* @exp_ticks 0x10 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 /* `extern int v;` in a block names the file-scope v there, hiding the
    enclosing local v, which is back after the block. */

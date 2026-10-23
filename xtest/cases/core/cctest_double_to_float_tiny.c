@@ -4,7 +4,7 @@
 
 /* @expect 0xf */
 /* @exp_ticks 0x1f */
-/* @sim_err 16 */
+/* @sim_err 8 */
 /* @board_only */
 
 /* The part's double-to-float conversion gives zero for a value below

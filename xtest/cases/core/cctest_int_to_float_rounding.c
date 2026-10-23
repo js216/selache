@@ -4,7 +4,7 @@
 
 /* @expect 0x4f000000 */
 /* @exp_ticks 0x10 */
-/* @sim_err 14 */
+/* @sim_err 8 */
 
 #include <stdint.h>
 static volatile int32_t zz;

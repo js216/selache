@@ -4,7 +4,7 @@
 
 /* @expect 0x2a */
 /* @exp_ticks 0x18 */
-/* @sim_err 16 */
+/* @sim_err 8 */
 
 /* `p = c; return p(n);`: the call reads p, so the store to it stays.  It
  * used to be pruned as dead and the call went through whatever register

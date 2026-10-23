@@ -4,7 +4,7 @@
 
 /* @expect 0xfff */
 /* @exp_ticks 0x492 */
-/* @sim_err 35 */
+/* @sim_err 8 */
 
 /* Quotients within an ulp of IEEE 754's where the iteration's own
    products left the normal range (Berkeley TestFloat f32_div): FLT_MIN

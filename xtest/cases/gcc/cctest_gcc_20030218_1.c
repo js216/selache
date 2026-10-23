@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2a */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /*  On H8, the predicate general_operand_src(op,mode) used to ignore
     mode when op is a (mem (post_inc ...)).  As a result, the pattern

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x31 */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* PR18191 Struct member is not getting default-initialized.
    Origin: Grigory Zagorodnev  <grigory.zagorodnev@intel.com>  */

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x4c3 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 #include <stdlib.h>
 

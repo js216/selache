@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf26a1 */
-/* @sim_err 146 */
+/* @sim_err 48 */
 /* @expect_out */
 
 /*===- test/Regression/Transforms/Scalar/DecomposeMultiDimRefs.cpp     -----=*

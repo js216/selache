@@ -4,7 +4,7 @@
 
 /* @expect 0xff */
 /* @exp_ticks 0x17 */
-/* @sim_err 12 */
+/* @sim_err 8 */
 
 /* The size of an array declared without one comes from its initializer
    (C99 6.7.8p22): the highest element a designator or the position

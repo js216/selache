@@ -4,7 +4,7 @@
 
 /* @expect 0x88800 */
 /* @exp_ticks 0x4f */
-/* @sim_err 34 */
+/* @sim_err 8 */
 struct s0 {
    int m0;
 };

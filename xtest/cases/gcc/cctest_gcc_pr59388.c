@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x11 */
-/* @sim_err 9 */
+/* @sim_err 8 */
 
 /* PR tree-optimization/59388 */
 

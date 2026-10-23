@@ -4,7 +4,7 @@
 
 /* @expect 0x2 */
 /* @exp_ticks 0x2c */
-/* @sim_err 16 */
+/* @sim_err 8 */
 
 /* `c` is set late in each iteration and read, behind the `b` guard, early
    in the next: there it is the last iteration's `d`, never this one's. */

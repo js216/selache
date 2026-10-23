@@ -4,7 +4,7 @@
 
 /* @expect 0x3f */
 /* @exp_ticks 0x10 */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 static struct s0 {
 struct s1 {

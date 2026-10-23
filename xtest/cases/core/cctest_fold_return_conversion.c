@@ -4,7 +4,7 @@
 
 /* @expect 0x1f */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 /* A function whose body selcc evaluates to a constant still converts
    the returned value to its return type (C99 6.8.6.4p3).  The fold left

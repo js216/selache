@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x39c91449 */
-/* @exp_ticks 0x111 */
-/* @sim_err 157 */
+/* @exp_ticks 0x10f */
+/* @sim_err 8 */
 struct w5 {
    int f0;
    int f1;

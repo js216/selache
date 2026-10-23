@@ -4,7 +4,7 @@
 
 /* @expect 0x3ff */
 /* @exp_ticks 0x1f5 */
-/* @sim_err 23 */
+/* @sim_err 8 */
 
 /* Each bit of the answer is one function setting errno as C99 7.12.1
  * says on an error, or leaving it alone on a good argument. */

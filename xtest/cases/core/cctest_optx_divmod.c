@@ -4,7 +4,7 @@
 
 /* @expect 0x4d60 */
 /* @exp_ticks 0xf */
-/* @sim_err 11 */
+/* @sim_err 8 */
 
 int test_main(void){
    unsigned int acc = 0;

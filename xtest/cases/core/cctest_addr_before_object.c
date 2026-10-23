@@ -4,7 +4,7 @@
 
 /* @expect 0xf */
 /* @exp_ticks 0x14 */
-/* @sim_err 15 */
+/* @sim_err 8 */
 
 // `arr - 1` in a static initializer points one element below `arr`.
 // C99 6.5.6p8 leaves the address undefined, but gcc and cc21k fold it,
