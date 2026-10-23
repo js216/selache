@@ -975,7 +975,10 @@ fn split_label_addend(expr: &str) -> Option<(&str, i64)> {
         if (c == '-' || c == '+') && i > 0 {
             let label = expr[..i].trim();
             let num_str = &expr[i..];
-            if has_label_ident(label) {
+            // One identifier: `a + b - 8` is no label and an offset, and
+            // taken as one it became a relocation to a symbol of that name.
+            let ident = label.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+            if ident && has_label_ident(label) {
                 if let Some(v) = parse_signed_number(num_str) {
                     return Some((label, v));
                 }
@@ -5809,6 +5812,17 @@ mod tests {
             "round-trip mismatch for '{}': orig={:?} reparsed={:?}",
             text, instr, parsed
         );
+    }
+
+    /// `a + b - 8` has no relocation that computes it.  It used to be
+    /// taken as `label - 8` for a symbol named `a + b`, which assembled and
+    /// left the linker an unresolved symbol.
+    #[test]
+    fn a_sum_of_labels_with_an_offset_is_refused() {
+        assert!(parse_instruction_at_line("I7 = top + len - 8", 1).is_err());
+        let (_, label, _) = parse_instruction_at_line("I7 = top - 8", 1).unwrap();
+        assert!(label.is_some_and(|l| l.eq_ignore_ascii_case("top")));
+        assert!(parse_instruction_at_line("I7 = top + len", 1).is_ok());
     }
 
     // The universal-register codes easm21k emits.  USTAT1 used to be
