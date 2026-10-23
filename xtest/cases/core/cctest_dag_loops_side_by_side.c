@@ -4,7 +4,7 @@
 
 /* @expect 0xF1F4380 */
 /* @exp_ticks 0x3e0 */
-/* @sim_err 16 */
+/* @sim_err 8 */
 
 /* Three loops one after another, each reading four arrays: twelve pointer
  * walks where the DAGs have nine index registers.  A walk's register is
