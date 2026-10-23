@@ -47,7 +47,7 @@ def simulate(dxe):
     """selsim's (got, cycles) for the case, or None and the SIMFAIL fields;
     and what it sent on UART0."""
     try:
-        p = subprocess.run([str(SIM), "-max", str(SIM_MAX_INSTR), str(dxe)], capture_output=True, text=True,
+        p = subprocess.run([str(SIM), "-max", str(SIM_MAX_INSTR), str(dxe)], capture_output=True, text=True, errors="replace",
                            timeout=SIM_WALL_S)
         out = p.stdout + p.stderr
     except subprocess.TimeoutExpired:

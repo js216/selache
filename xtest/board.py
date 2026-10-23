@@ -43,7 +43,7 @@ class Board:
                 "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", "ControlMaster=auto",
                 "-o", f"ControlPath={self.ctl}", "-o", "ControlPersist=120"]
         p = subprocess.run(["sshpass", "-e", "ssh", *opts, f"root@{self.host}", cmd],
-                           stdin=stdin, capture_output=True, text=True, env=self.env)
+                           stdin=stdin, capture_output=True, text=True, errors="replace", env=self.env)
         return p.stdout.strip()
 
     def serving(self):
