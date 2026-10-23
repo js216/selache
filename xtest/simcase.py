@@ -19,13 +19,15 @@ verdict:
 Exit status 0 for SIMOK, and for an answer checked with no board ticks
 to judge the error by.
 """
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SIM = ROOT / "target" / "release" / "selsim"
+# The tools run.py builds with, where CARGO_TARGET_DIR puts them.
+SIM = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / "selsim"
 CCLK_PER_SCLK = 8
 SIM_ERR = re.compile(r"@sim_err\s+([0-9]+)(?![0-9.])")
 
