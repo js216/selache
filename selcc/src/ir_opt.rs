@@ -1674,10 +1674,6 @@ impl FrameMemLoc {
         }
     }
 
-    fn with_ir_byte_offset(self, offset_bytes: i32) -> Self {
-        self.with_byte_offset(offset_bytes)
-    }
-
     fn with_ir_word_offset(self, offset_words: i32) -> Self {
         self.with_byte_offset(offset_words * 4)
     }
@@ -1732,6 +1728,17 @@ impl FrameFacts {
         self.constants.remove(&dst);
         self.addrs.remove(&dst);
         self.origins.remove(&dst);
+    }
+
+    /// The frame location an access `offset` bytes past `base` reaches,
+    /// while it stays in the object `base` points into: between that
+    /// object's `FrameAddr` slot, element 0's, and slot 0.  Past it the
+    /// access is out of bounds, in code that never runs; named as a slot
+    /// it would size the frame to reach it.
+    fn reach(&self, base: VReg, offset: i32) -> Option<FrameMemLoc> {
+        let loc = self.addrs.get(&base)?.with_byte_offset(offset);
+        let origin = *self.origins.get(&base)?;
+        (0..=origin).contains(&loc.slot).then_some(loc)
     }
 
     fn update_after(&mut self, op: &IrOp) {
@@ -1800,11 +1807,7 @@ fn frame_load_loc(op: &IrOp, facts: &FrameFacts) -> Option<FrameMemLoc> {
             slot: *slot,
             byte_offset: 0,
         }),
-        IrOp::Load(_, base, offset) => facts
-            .addrs
-            .get(base)
-            .copied()
-            .map(|loc| loc.with_ir_byte_offset(*offset)),
+        IrOp::Load(_, base, offset) => facts.reach(*base, *offset),
         _ => None,
     }
 }
@@ -1815,11 +1818,7 @@ fn frame_store_loc(op: &IrOp, facts: &FrameFacts) -> Option<FrameMemLoc> {
             slot: *slot,
             byte_offset: 0,
         }),
-        IrOp::Store(_, base, offset) => facts
-            .addrs
-            .get(base)
-            .copied()
-            .map(|loc| loc.with_ir_byte_offset(*offset)),
+        IrOp::Store(_, base, offset) => facts.reach(*base, *offset),
         _ => None,
     }
 }
@@ -6045,6 +6044,29 @@ mod tests {
             result.iter().any(|op| matches!(op, IrOp::Branch(0))),
             "outer software loop back-edge should remain: {result:?}"
         );
+    }
+
+    /// `a[65535]` of a one-element array, in code that never runs (csmith
+    /// guards it): named as slot 2 - 65535 it made the frame 512 KB and
+    /// the program ran off the stack.  An access outside the object stays
+    /// an access through its address; one inside still names its slot.
+    #[test]
+    fn a_frame_access_outside_its_object_keeps_its_address() {
+        let ops = vec![
+            IrOp::FrameAddr(10, 2),
+            IrOp::LoadImm(11, 262140),
+            IrOp::Add(12, 10, 11),
+            IrOp::Load(13, 12, 0),
+            IrOp::LoadImm(14, 4),
+            IrOp::Add(15, 10, 14),
+            IrOp::Load(16, 15, 0),
+            IrOp::Ret(None),
+        ];
+        let out = canonicalize_frame_indirect_accesses(&ops);
+        assert!(out.contains(&IrOp::Load(13, 12, 0)), "{out:?}");
+        assert!(out.contains(&IrOp::Load(16, 0, 1)), "{out:?}");
+        let out = forward_stack_loads(&ops);
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Load(_, 0, s) if *s < 0)), "{out:?}");
     }
 
     #[test]
