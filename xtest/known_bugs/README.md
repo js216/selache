@@ -251,5 +251,8 @@ cctest_csmith_408867f9 (selsim now 104 under the board),
 cctest_csmith_4582e9cb (48), cctest_csmith_c241eea5 (120) and
 cctest_csmith_d31ee96d (120); their @sim_err were raised to match, as
 approved.  The board charges something by the address a stack access
-reaches that selsim does not model.  The cause is not established; a
-board probe of the same frame accesses at shifted offsets is next.
+reaches that selsim does not model, or something that moves with it.
+Plain stack accesses are not it: loads and stores through the stack at
+word offsets 0 to 7, alone, in pairs, after a store and beside a
+compute, code in block 0 or 1, match selsim to the cycle (simcal_mb.py
+set 121).  The cause is not established.
