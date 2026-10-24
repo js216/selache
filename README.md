@@ -113,6 +113,16 @@ Example workflow:
   covers may compile with no diagnostic (5.1.1.3)
 - selcc takes about 5.6 KB of memory per case label of a switch: 223 MB
   and 12 s for 40000
+- selcc's C runs the firmware's ten DSP kernels 2.4 to 12 times slower
+  than their hand assembly (dsp/*.s): pointers stepped in a loop stay in
+  data registers, not DAG registers with post-modify; two-lane sums are
+  not paired into SIMD; multiply-accumulate loops are neither modulo
+  scheduled nor packed into multifunction instructions; `?:` and `max`
+  inside a hardware loop become jumps; a loop-invariant stride is
+  reloaded from the stack each pass
+- selcc's frames are larger than gcc's: blocks in a loop, and scalars and
+  temporaries, keep slots of their own (csmith func_1: 40 KB, gcc -O0
+  8.7 KB)
 - selsim starts every register at zero, where on the board each holds
   what the boot left: a program that reads a register it never wrote can
   pass in selsim and fail on the board
@@ -123,6 +133,8 @@ Example workflow:
   - code fetched from L2, by the order of 16- and 48-bit instructions
   - a cycle or two between characters printed
   - FIR0 at soft lengths, and long loads
+  - where stack data falls: four cases slower on the board, not in selsim,
+    when frame objects moved
 
 ### Legal
 
