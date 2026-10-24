@@ -1686,3 +1686,38 @@ fn sizeof_a_compound_literal_is_its_type_size() {
         int main(void) { return sizeof (struct s){ 1, 2 } * 100 + sizeof (int[]){ 1, 2, 3 }; }";
     assert_eq!(exec(src), 812);
 }
+
+/// An object lives while its block runs (C99 6.2.4p5), from before its
+/// declaration: `b` is alive when the jump back runs the inner block
+/// again, so the inner block's array must not take `b`'s slot.
+#[test]
+fn an_object_declared_after_a_block_keeps_its_slot_through_a_jump_back() {
+    let src = "int main(void) {
+                 int n = 0, t = 0; int *p = 0;
+               L: { volatile int a[16]; for (int i = 0; i < 16; i++) a[i] = 7; n += a[0]; }
+                 if (p) return *p * 100 + n;
+                 int b = 5; p = &b; t++;
+                 if (t < 3) goto L;
+                 return -1; }";
+    let run = run(src);
+    assert_eq!(run.r0, 514, "{}", run.asm);
+}
+
+/// Blocks never alive at once share their frame: two 64-word arrays one
+/// after the other take 64 words, not 128.
+#[test]
+fn blocks_never_alive_at_once_share_their_slots() {
+    let src = "int main(void) {
+                 int r = 0;
+                 { volatile int a[64]; for (int i = 0; i < 64; i++) a[i] = i; r += a[5]; }
+                 { volatile int b[64]; for (int i = 0; i < 64; i++) b[i] = 2 * i; r += b[7]; }
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 19, "{}", run.asm);
+    let frame: u32 = run
+        .asm
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("I7=MODIFY (I7,-0x")?.strip_suffix(")(NW);").and_then(|h| u32::from_str_radix(h, 16).ok()))
+        .expect("a frame");
+    assert!(frame < 100, "frame of {frame} words:\n{}", run.asm);
+}

@@ -105,6 +105,12 @@ struct LowerCtx {
     frame_size: u32,
     /// Every frame object as its first and last slot.
     frame_objects: Vec<(u32, u32)>,
+    /// The scope each frame object was made in, by `frame_objects` index.
+    object_scopes: Vec<usize>,
+    /// Each scope's enclosing one; scope 0 is the function's.
+    scope_parents: Vec<usize>,
+    /// The scope being lowered.
+    scope: usize,
     /// Whether any expression lowered has a type that is or reaches a
     /// volatile object: IrOp::Load carries no qualifier, so a pass that
     /// reuses a load has to know there is none to keep.
@@ -269,6 +275,8 @@ struct ScopeSnapshot {
     gotos_lowered: usize,
     /// `live_vlas.len()` at scope entry; the scope's VLAs end with it.
     live_vlas_len: usize,
+    /// The scope to go back to.
+    scope: usize,
 }
 
 /// A static local variable collected during lowering.
@@ -316,6 +324,9 @@ impl LowerCtx {
             double_objects: Vec::new(),
             frame_size: 0,
             frame_objects: Vec::new(),
+            object_scopes: Vec::new(),
+            scope_parents: vec![0],
+            scope: 0,
             saw_volatile: false,
             globals: HashMap::new(),
             strings: Vec::new(),
@@ -454,7 +465,16 @@ impl LowerCtx {
     /// its layout is fixed at lowering time. Struct / union tag
     /// definitions (C99 6.2.3) live in `struct_defs` and are
     /// intentionally not part of this snapshot.
-    fn snapshot_scope(&self) -> ScopeSnapshot {
+    fn snapshot_scope(&mut self) -> ScopeSnapshot {
+        // Blocks inside a loop keep their objects with the scope around
+        // the loop: sharing slots with a sibling there would write over
+        // them each pass, and what the loop leaves invariant, an array's
+        // initial contents, could no longer be hoisted out of it.
+        let outer = self.scope;
+        if !self.loop_stack.iter().any(|l| l.continue_label.is_some()) {
+            self.scope = self.scope_parents.len();
+            self.scope_parents.push(outer);
+        }
         ScopeSnapshot {
             locals: self.locals.clone(),
             local_types: self.local_types.clone(),
@@ -475,6 +495,7 @@ impl LowerCtx {
             labels_lowered: self.labels_lowered.len(),
             gotos_lowered: self.gotos_lowered.len(),
             live_vlas_len: self.live_vlas.len(),
+            scope: outer,
         }
     }
 
@@ -514,6 +535,7 @@ impl LowerCtx {
             clear_all_const_locals(self);
         }
         self.live_vlas.truncate(snap.live_vlas_len);
+        self.scope = snap.scope;
     }
 
     fn emit(&mut self, op: IrOp) {
@@ -568,6 +590,7 @@ impl LowerCtx {
         self.frame_size = offset + words;
         if words > 0 {
             self.frame_objects.push((offset, offset + words - 1));
+            self.object_scopes.push(self.scope);
         }
         offset
     }
@@ -1975,6 +1998,11 @@ pub struct LowerResult {
     /// pointers: the argument register's vreg, or the one a stack argument
     /// is loaded into.
     pub restrict: Vec<VReg>,
+    /// The scope each of `frame_objects` was made in, and each scope's
+    /// enclosing one (scope 0 the function's): frame_layout's
+    /// share_scope_slots gives scopes never alive at once the same slots.
+    pub object_scopes: Vec<usize>,
+    pub scope_parents: Vec<usize>,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -3383,6 +3411,8 @@ pub fn lower_function_with_known(
         floating_vararg: ctx.floating_vararg,
         double_objects: ctx.double_objects,
         restrict,
+        object_scopes: ctx.object_scopes,
+        scope_parents: ctx.scope_parents,
     })
 }
 

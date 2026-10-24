@@ -5713,8 +5713,21 @@ fn emit_function_with(
     // I-register and `LoadImm { ureg }` prints `I0 = imm` instead of
     // allocating a data register.
     // SELCC_NO=frame_layout: frame objects stay in declaration order.
+    // SELCC_NO=frame_reuse: every frame object keeps slots of its own.
+    let mut frame_objects = lower_result.frame_objects.clone();
+    if !off("frame_reuse") {
+        if let Some((shared, objects)) = crate::frame_layout::share_scope_slots(
+            &ir,
+            &frame_objects,
+            &lower_result.object_scopes,
+            &lower_result.scope_parents,
+        ) {
+            ir = shared;
+            frame_objects = objects;
+        }
+    }
     ir = if graph && !off("frame_layout") {
-        crate::frame_layout::hot_slots_first(&ir, &lower_result.frame_objects)
+        crate::frame_layout::hot_slots_first(&ir, &frame_objects)
     } else {
         ir
     };

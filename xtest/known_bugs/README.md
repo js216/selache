@@ -241,3 +241,15 @@ phase: 1008 cycles at 1025 taps, 2608 at 1100, 3328 at 1536; 2048 taps
 matches to the cycle.  Loads also cost 208 more cycles every 256 words
 past 216 words; selsim charges that as measured.  The cause of neither
 is established.
+
+## selsim: where stack data falls
+
+Frame reuse (2026-10-24) moved frame objects to new offsets and left
+the code otherwise as it was.  Four cases then ran 32 to 112 cycles
+slower on the board, while selsim's count did not move:
+cctest_csmith_408867f9 (selsim now 104 under the board),
+cctest_csmith_4582e9cb (48), cctest_csmith_c241eea5 (120) and
+cctest_csmith_d31ee96d (120); their @sim_err were raised to match, as
+approved.  The board charges something by the address a stack access
+reaches that selsim does not model.  The cause is not established; a
+board probe of the same frame accesses at shifted offsets is next.

@@ -15,7 +15,9 @@ ticks are printed; any miss fails the run.  With ALL=1 every switch is
 tried and printed, those a case does not name marked `(not named)`.
 
 `@max_ticks` is not `@exp_ticks`: that one is the board's budget, kept by
-budgets.py.
+budgets.py.  A case may carry `/* @max_stack N */` in its place, the most
+bytes of stack selsim's -stats may report, for an optimization that saves
+stack rather than time; its switches must each push the stack past N.
 
 Run over every case (no regex), each switch in selcc/src/switches.rs has
 to be named by at least one case.
@@ -50,11 +52,13 @@ def cases(pattern):
         f = p.name
         with open(p, errors="replace") as fh:
             text = fh.read()
-        budget = tag(text, "max_ticks")
+        budget, kind = tag(text, "max_ticks"), "ticks"
+        if budget is None:
+            budget, kind = tag(text, "max_stack"), "stack"
         if budget is None or (pattern and not re.search(pattern, f)):
             continue
         slow = [s.strip() for s in (tag(text, "slow_without") or "").split(",") if s.strip()]
-        out.append((f[:-2], int(tag(text, "expect"), 0) & 0xFFFFFFFF, int(budget, 0), slow))
+        out.append((f[:-2], int(tag(text, "expect"), 0) & 0xFFFFFFFF, (int(budget, 0), kind), slow))
     return out
 
 
@@ -91,12 +95,13 @@ def build_and_run(args):
             return name, switch, None, None, f"{os.path.basename(cmd[0])}: {p.stderr.strip()[:300]}"
         if "SELCC_NO" in p.stderr:
             return name, switch, None, None, p.stderr.strip()[:300]
-    p = subprocess.run([os.path.join(TOOLS, "selsim"), "-max", "400000000", stem + ".dxe"],
+    p = subprocess.run([os.path.join(TOOLS, "selsim"), "-max", "400000000", "-stats", stem + ".dxe"],
                        capture_output=True, text=True, timeout=600)
     m = re.search(r"got ([0-9a-f]+) ticks ([0-9a-f]+)", p.stdout)
-    if p.returncode != 0 or not m:
+    st = re.search(r"selsim: stack (\d+) bytes", p.stderr)
+    if p.returncode != 0 or not m or not st:
         return name, switch, None, None, f"selsim: {p.stderr.strip()[:300]}"
-    return name, switch, int(m.group(1), 16), int(m.group(2), 16), ""
+    return name, switch, int(m.group(1), 16), {"ticks": int(m.group(2), 16), "stack": int(st.group(1))}, ""
 
 
 def main():
@@ -128,10 +133,11 @@ def main():
         res = pool.map(build_and_run, jobs)
     got = {(n, s): (g, t, msg) for n, s, g, t, msg in res}
     bad = 0
-    for name, expect, budget, slow in todo:
+    for name, expect, (budget, kind), slow in todo:
         cols = []
         for s in [None] + tried[name]:
             g, t, msg = got[(name, s)]
+            t = t and t[kind]
             label = s or "optimized"
             if msg:
                 cols.append(f"{label} ERROR {msg}")
@@ -144,7 +150,7 @@ def main():
             ok = g == expect and (t <= budget if s is None else t > budget)
             cols.append(f"{label} {t}" + ("" if ok else (" WRONG" if g != expect else " MISS")))
             bad += not ok
-        print(f"{name} budget {budget}: " + ", ".join(cols))
+        print(f"{name} {kind} budget {budget}: " + ", ".join(cols))
     # Run over the whole corpus, every switch must be proven by a case.
     if len(sys.argv) == 2:
         named = {s for _, _, _, slow in todo for s in slow}

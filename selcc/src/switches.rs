@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 62] = [
+pub const SWITCHES: [(&str, &str); 63] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -40,6 +40,7 @@ pub const SWITCHES: [(&str, &str); 62] = [
     ("forward_copies", "copies are not forwarded to their readers in the IR"),
     ("frame_blocks", "a frame address is known only in the block that took it"),
     ("frame_layout", "frame objects keep the order they were declared in, however often a loop reaches them"),
+    ("frame_reuse", "the objects of blocks that are never alive at once each keep slots of their own"),
     ("fuse", "no two instructions are merged into one"),
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),

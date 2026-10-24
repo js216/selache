@@ -74,15 +74,88 @@ pub(crate) fn loop_depth(ops: &[IrOp]) -> Vec<u32> {
         .collect()
 }
 
+/// Give the objects of scopes never alive at once the same slots (C99
+/// 6.2.4p5: an automatic object lives while its block runs).  A scope's
+/// own objects come first and its inner scopes after them, all at the
+/// same place, so an object stays clear of every one alive with it: those of
+/// its own and of enclosing scopes, for the whole of their blocks, a jump
+/// back into one included.  It runs after the IR passes, which see every
+/// object apart; lowering keeps the blocks inside a loop with the scope
+/// around it, so no pass moved an access across blocks that now share.
+/// `scopes` names each object's scope, `parents` each scope's enclosing
+/// one; an object past `scopes`, an inlined callee's, is the function's
+/// own.  `None` when the frame names a slot no object covers.
+pub fn share_scope_slots(
+    ops: &[IrOp],
+    objects: &[(u32, u32)],
+    scopes: &[usize],
+    parents: &[usize],
+) -> Option<(Vec<IrOp>, Vec<(u32, u32)>)> {
+    let n = parents.len();
+    if n < 2 {
+        return None;
+    }
+    let words = |&(lo, hi): &(u32, u32)| hi - lo + 1;
+    let scope = |k: usize| scopes.get(k).copied().unwrap_or(0);
+    let mut own = vec![0u32; n];
+    for (k, o) in objects.iter().enumerate() {
+        own[scope(k)] += words(o);
+    }
+    // An inner scope is made after the one around it, so a pass from the
+    // last scope back sizes each before its parent.
+    let mut size = own.clone();
+    let mut inner = vec![0u32; n];
+    for sc in (1..n).rev() {
+        let p = parents[sc];
+        inner[p] = inner[p].max(size[sc]);
+        size[p] = own[p] + inner[p];
+    }
+    let mut base = vec![0u32; n];
+    for sc in 1..n {
+        let p = parents[sc];
+        base[sc] = base[p] + own[p];
+    }
+    let mut next = base;
+    let end = objects.iter().map(|&(_, hi)| hi as usize + 1).max().unwrap_or(0);
+    let mut map = vec![u32::MAX; end];
+    let mut moved = Vec::with_capacity(objects.len());
+    for (k, o) in objects.iter().enumerate() {
+        let sc = scope(k);
+        let at = next[sc];
+        next[sc] += words(o);
+        for w in 0..words(o) {
+            map[(o.0 + w) as usize] = at + w;
+        }
+        moved.push((at, at + words(o) - 1));
+    }
+    let new_slot = |s: i32| map.get(usize::try_from(s).ok()?).copied().filter(|&m| m != u32::MAX);
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        out.push(match direct_slot(op) {
+            Some(s) => with_slot(op, new_slot(s)? as i32),
+            None => op.clone(),
+        });
+    }
+    Some((out, moved))
+}
+
 /// `objects` lists each frame object as its first and last slot.  The
 /// operations come back with every directly named slot moved with its
-/// object; a frame that names a slot outside every object, or objects
-/// that overlap, is left as it is.
+/// object, overlapping objects together; a frame that names a slot
+/// outside every object is left as it is.
 pub fn hot_slots_first(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
-    let mut objs: Vec<(u32, u32)> = objects.iter().copied().filter(|&(a, b)| a <= b).collect();
-    objs.sort_unstable();
-    objs.dedup();
-    if objs.len() < 2 || objs.windows(2).any(|w| w[1].0 <= w[0].1) {
+    let mut sorted: Vec<(u32, u32)> = objects.iter().copied().filter(|&(a, b)| a <= b).collect();
+    sorted.sort_unstable();
+    // Objects of blocks never alive at once share slots; each run of
+    // overlapping ones moves as one.
+    let mut objs: Vec<(u32, u32)> = Vec::with_capacity(sorted.len());
+    for (a, b) in sorted {
+        match objs.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => objs.push((a, b)),
+        }
+    }
+    if objs.len() < 2 {
         return ops.to_vec();
     }
     let object_of = |s: i32| -> Option<usize> {

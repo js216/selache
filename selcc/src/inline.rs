@@ -619,6 +619,8 @@ mod tests {
             floating_vararg: false,
             double_objects: Vec::new(),
             restrict: Vec::new(),
+            object_scopes: Vec::new(),
+            scope_parents: Vec::new(),
         }
     }
 
