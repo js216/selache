@@ -242,7 +242,7 @@ matches to the cycle.  Loads also cost 208 more cycles every 256 words
 past 216 words; selsim charges that as measured.  The cause of neither
 is established.
 
-## selsim: where stack data falls
+## selsim: the conflict cache after a taken jump
 
 Frame reuse (2026-10-24) moved frame objects to new offsets and left
 the code otherwise as it was.  Four cases then ran 32 to 112 cycles
@@ -250,9 +250,38 @@ slower on the board, while selsim's count did not move:
 cctest_csmith_408867f9 (selsim now 104 under the board),
 cctest_csmith_4582e9cb (48), cctest_csmith_c241eea5 (120) and
 cctest_csmith_d31ee96d (120); their @sim_err were raised to match, as
-approved.  The board charges something by the address a stack access
-reaches that selsim does not model, or something that moves with it.
-Plain stack accesses are not it: loads and stores through the stack at
-word offsets 0 to 7, alone, in pairs, after a store and beside a
-compute, code in block 0 or 1, match selsim to the cycle (simcal_mb.py
-set 121).  The cause is not established.
+approved.  Plain stack accesses are not it: loads and stores through the
+stack at word offsets 0 to 7, alone, in pairs, after a store and beside
+a compute, code in block 0 or 1, match selsim to the cycle (simcal_mb.py
+set 121).
+
+cctest_csmith_95a80f5f shows what is (2026-10-25): leaving out one
+unused frame word ran func_1 963 cycles longer on the board, selsim's
+count unchanged.  Moving its whole frame by 1 to 4 words, or the whole
+function by 2 or 6 short words, changes nothing on the board; the new
+offsets made four instructions shorter, which moved the code after them
+in func_1's hot loop.  With MODE2.CADIS set in func_1 both builds take
+376075 cycles; the conflict cache saves 1308 of them in the old layout
+and 345 in the new one, where selsim's saves 2303 in both.  The loop
+writes PM twice before a taken jump; the fetches those writes put off
+fall in the jump's refill, and selsim's cache, keyed by the fetch
+address, holds both.  Set 124 rebuilds the shape: with the jump target
+moved 0 to 5 short words, the board loses one cycle a pass at some
+places and not others, and which depends on whether one or two writes
+come before the jump, on their block and on the code's; selsim loses
+none.  Which fetch the board's cache misses there is not established.
+
+## selsim: an I register set first in a loop and used last
+
+cctest_gcc_pr91137's inner loop sets I4 first in a body of three, loads
+through I0 and stores through I4 last; the board takes a cycle a run of
+the loop more than selsim, whatever its count (2026-10-25, about 5100
+cycles over the case).  simcal_mb.py set 126 rebuilds it: the cycle
+comes with a load through I0 or I8, or a load at an offset, between the
+two, code in block 0; not with a compute or NOPs there, nor in line in a
+jump loop.  With code in block 1 a load that conflicts with the fetch
+there takes it, and a MODIFY of I0 between costs it in block 0 but not
+in block 1.  So it is a first pass's, or the loop's exit's, and depends
+on the DAG operation between; starting the store's wait a place later
+after a DAG operation fits only some of the variants.  Not established.
+

@@ -133,8 +133,10 @@ Example workflow:
   - code fetched from L2, by the order of 16- and 48-bit instructions
   - a cycle or two between characters printed
   - FIR0 at soft lengths, and long loads
-  - where stack data falls: four cases slower on the board, not in selsim,
-    when frame objects moved
+  - the conflict cache after a taken jump: PM writes just before it miss
+    on the board at some jump targets, a cycle a pass
+  - an I register set first in a loop and used last, a DAG operation
+    between: a cycle a run of the loop
 
 ### Legal
 

@@ -106,10 +106,17 @@ sequence of up to three of a NOP, an ALU operation, a conditional jump
 not taken and a product before a jump back, against a DM write; set 121
 loads and stores through the stack at word offsets 0 to 7, alone, in
 pairs and beside a compute, code in block 0 or 1; set 122 byte and short
-loads and stores, alone, after their I register is set and back to back.
+loads and stores, alone, after their I register is set and back to back;
+set 123 MODE1's PEYEN and broadcast bits set and cleared, and broadcast
+loads through I9 in a SIMD region; set 124 cctest_csmith_95a80f5f's
+loop: two PM writes before a taken jump, its target moved 0 to 5 short
+words; set 125 cctest_perf_fixed_counts's pipelined dot: a product read
+across the wrap of a two-instruction hardware loop, the count an
+immediate or a register; set 126 cctest_gcc_pr91137's inner loop: I4
+set first in a body of three and used last, 1 to 70 passes.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|122 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|126 <case.c>
 """
 
 import sys
@@ -2950,13 +2957,126 @@ def set122():
             v(f"sw_{tag}_{wt}_set_i4_n1", sec, "j", f"I4 = R3; NOP; R0 = DM(I4, M5) ({w});")
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122"):
+def set123():
+    # Broadcast loads: cctest_perf_broadcast_loads ran 10 cycles a SIMD
+    # region longer on the board than in selsim.  A region's switch on
+    # and off with PEYEN alone, with BDCST9 too and BDCST9 alone, empty,
+    # with a PM load through I9 (the stack) in it, and a NOP or a move
+    # of an S register in the slot after the switch; code in block 0 or 1.
+    for sec, tag in ((B0, "c0"), (B1, "c1")):
+        for bits, bt in (("0x200000", "y"), ("0x600000", "yb"), ("0x400000", "b")):
+            on, off = f"BIT SET MODE1 {bits}; ", f"BIT CLR MODE1 {bits}; "
+            v(f"bc_{tag}_{bt}_empty", sec, "j", on + N + off + N)
+            v(f"bc_{tag}_{bt}_s", sec, "j", on + "S9 = R0; " + off + N + "R0 = S9;")
+            v(f"bc_{tag}_{bt}_ld", sec, "j", on + N + "R0 = PM(I9, M13); " + off + N)
+            v(f"bc_{tag}_{bt}_ld2", sec, "j", on + N + "R0 = PM(I9, M13); R1 = R0 + R1; " + off + N)
+            v(f"bc_{tag}_{bt}_cld", sec, "j", on + N + "R1 = R0 + R1, R0 = PM(I9, M13); " + off + N)
+            # A second set, or clear, that changes nothing.
+            v(f"bc_{tag}_{bt}_set2", sec, "j", on + N + on + N + off + N)
+            v(f"bc_{tag}_{bt}_clr2", sec, "j", on + N + off + N + off + N)
+            v(f"bc_{tag}_{bt}_nonop", sec, "j", on + off)
+            v(f"bc_{tag}_{bt}_n3", sec, "j", on + N + N + N + off + N + N + N)
+            # Writes in a row, a NOP or a compute after each run.
+            v(f"bc_{tag}_{bt}_pair_n", sec, "j", on + off + N)
+            v(f"bc_{tag}_{bt}_pair_a", sec, "j", on + off + A)
+            v(f"bc_{tag}_{bt}_three_n", sec, "j", on + on + off + N)
+            v(f"bc_{tag}_{bt}_four_n", sec, "j", on + off + on + off + N)
+        # One switch with BDCST9 among PEYEN-only ones: which edge waits.
+        v(f"bc_{tag}_set_b_clr_y", sec, "j", "BIT SET MODE1 0x600000; NOP; BIT CLR MODE1 0x200000; NOP; BIT CLR MODE1 0x400000; NOP;")
+        v(f"bc_{tag}_set_y_clr_b", sec, "j", "BIT SET MODE1 0x400000; NOP; BIT SET MODE1 0x200000; NOP; BIT CLR MODE1 0x600000; NOP;")
+        v(f"bc_{tag}_other_bit", sec, "j", "BIT SET MODE1 0x2000; NOP; BIT CLR MODE1 0x2000; NOP;")
+
+
+def set124():
+    # cctest_csmith_95a80f5f: one word moved among func_1's frame objects
+    # shortened two instructions, which moved a jump target in its hot
+    # loop 3 short words back, and the board took 963 cycles more, all of
+    # them the conflict cache's (MODE2.CADIS set: the same cycles either
+    # way); selsim took the same.  The loop's shape: two PM writes, the
+    # second beside a DM write, before a taken jump; at the target stack
+    # loads and stores.  k dead NOPs after the jump move the target; the
+    # PM writes go to the stack (the code's block 0) or block 1.
+    for sec, tag in ((B0, "c0"), (B1, "c1")):
+        for dst, dt in (("R4", "s"), ("R3", "b1")):
+            for k in range(6):
+                for shape, body in (
+                        ("two", "PM(I12, M13) = R0; I12 = {d}; DM(I4, M5) = R12, PM(I12, M13) = R11; JUMP {L}a; "),
+                        ("one", "PM(I12, M13) = R0; I12 = {d}; DM(I4, M5) = R12; JUMP {L}a; "),
+                        ("nojump", "PM(I12, M13) = R0; I12 = {d}; DM(I4, M5) = R12, PM(I12, M13) = R11; "),
+                ):
+                    if shape == "nojump" and k:
+                        continue
+                    text = ("R2 = 256; R4 = I3; {L}t: R0 = DM(1, I3); I12 = {d}; R0 = R0 + R1; "
+                            + body + N * k + "{L}a: R0 = DM(2, I3); DM(3, I3) = R0; R0 = DM(4, I3); "
+                            "DM(5, I3) = R0; R0 = DM(6, I3); DM(7, I3) = R0; R2 = R2 - 1; IF NE JUMP {L}t;")
+                    v(f"pj_{tag}_{dt}_{shape}_k{k}", sec, "raw", '"' + text.replace("{d}", dst) + '"')
+
+
+def set125():
+    # cctest_perf_fixed_counts: selsim 5 cycles a call over the board.
+    # dot8's kernel: an add of last pass's product, then the next product
+    # beside a DM and a PM load; prologue and epilogue around it.  Counts
+    # 6 and 62 as an immediate and from R5.
+    pro = "R4 = DM(I0, M6), R3 = PM(I8, M14); F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14); "
+    epi = "F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14); F0 = F0 + F1; F1 = F4 * F3; F0 = F0 + F1; "
+    for sec, tag in ((B0, "c0"), (B1, "c1")):
+        for n in (6, 62):
+            for cnt, ct in ((f"LCNTR = {n}, DO {{L}}e UNTIL LCE; ", "imm"), (f"R5 = {n}; LCNTR = R5, DO {{L}}e UNTIL LCE; ", "reg")):
+                kern = cnt + "F0 = F0 + F1; {L}e: F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14); "
+                text = "R2 = 64; {L}t: I0 = DM(0, I5); I8 = DM(0, I5); " + pro + kern + epi + "R2 = R2 - 1; IF NE JUMP {L}t;"
+                v(f"fc_{tag}_{ct}_{n}", sec, "raw", '"' + text + '"')
+                v(f"fc_{tag}_{ct}_{n}_k", sec, "raw", '"' + "R2 = 64; {L}t: I0 = DM(0, I5); I8 = DM(0, I5); " + cnt
+                  + "F0 = F0 + F1; {L}e: F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14); R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+        # The kernel's parts: the moves beside the product one by one,
+        # and an add that does not read the product.
+        for last, lt in (("F1 = F4 * F3;", "none"), ("F1 = F4 * F3, R4 = DM(I0, M6);", "dm"),
+                         ("F1 = F4 * F3, R3 = PM(I8, M14);", "pm"), ("F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14);", "dual")):
+            for first, ft in (("F0 = F0 + F1;", "use"), ("F0 = F0 + F2;", "free")):
+                v(f"fk_{tag}_{lt}_{ft}", sec, "raw", '"' + "R2 = 64; {L}t: I0 = DM(0, I5); I8 = DM(0, I5); LCNTR = 62, DO {L}e UNTIL LCE; "
+                  + first + " {L}e: " + last + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+
+
+def set126():
+    # cctest_gcc_pr91137: selsim about a cycle a run of its inner loop
+    # under the board.  The loop: I4 = R5 first (pr91137's R6), a load through I0 with
+    # M0, the store through I4 last; the same with a NOP for I4 = R5, and
+    # with a NOP for the store.  Inner counts 1 to 4 and 70.
+    for sec, tag in ((B0, "c0"), (B1, "c1")):
+        for n in (1, 2, 3, 4, 70):
+            pre = "R2 = 32; R5 = I4; M0 = 1; {L}t: I0 = DM(0, I5); "
+            for body, bt in (("I4 = R5; R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;", "set"),
+                             ("NOP; R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;", "nop"),
+                             ("I4 = R5; R4 = DM(I0, M0); {L}e: NOP;", "nouse")):
+                v(f"ip_{tag}_{bt}_{n}", sec, "raw", '"' + pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body
+                  + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+        # What lies between the write of I4 and the store: a load through
+        # I0 post-modified by M0 or M6, PM through I8 by M14, at an offset
+        # from I0, a compute, or a MODIFY of I0.
+        for mid, mt in (("R4 = DM(I0, M0);", "ldm0"), ("R4 = DM(I0, M6);", "ldm6"), ("R4 = PM(I8, M14);", "ld8"),
+                        ("R4 = DM(1, I0);", "ldoff"), ("R1 = R1 + R1;", "alu"), ("MODIFY(I0, M0);", "mod")):
+            for n in (1, 2, 70):
+                v(f"im_{tag}_{mt}_{n}", sec, "raw", '"' + pre + "I8 = I0; " + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; I4 = R5; "
+                  + mid + " {L}e: DM(I4, M5) = R4; R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+        # The same three in line, 64 copies a pass of a jump loop.
+        for mid, mt in (("R4 = DM(I0, M6);", "ldm6"), ("MODIFY(I0, M6);", "mod"), ("R1 = R1 + R1;", "alu"), ("NOP;", "nop")):
+            v(f"il_{tag}_{mt}", sec, "j", "I4 = R3; " + mid + " DM(I4, M5) = R4;")
+        # I4 = R5 first, g NOPs, the store through I4, a NOPs after it.
+        for g in range(3):
+            for a in range(3):
+                for n in (1, 2, 70):
+                    body = ["I4 = R5;"] + ["NOP;"] * g + ["DM(I4, M5) = R4;"] + ["NOP;"] * a
+                    text = (pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+                            + " R2 = R2 - 1; IF NE JUMP {L}t;")
+                    v(f"iq_{tag}_g{g}_a{a}_{n}", sec, "raw", '"' + text + '"')
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

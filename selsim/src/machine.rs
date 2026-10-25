@@ -26,6 +26,8 @@ const MODE1_ALUSAT: u32 = 1 << 13;
 const MODE1_TRUNCATE: u32 = 1 << 15;
 const MODE1_RND32: u32 = 1 << 16;
 const MODE1_PEYEN: u32 = 1 << 21;
+const MODE1_BDCST9: u32 = 1 << 22;
+const MODE1_BDCST1: u32 = 1 << 23;
 const MODE2_CADIS: u32 = 1 << 4;
 const MMR_GRID: u64 = 8;
 const L2_WBUF: usize = 8;
@@ -461,6 +463,9 @@ pub struct Machine<'p> {
     /// of MODE1 takes effect an instruction late (Programming Reference,
     /// Alternate Data Registers).
     peyen_lag: bool,
+    /// The instruction count after the last BIT SET or CLR of MODE1 that
+    /// waited (see `BitOp`), 0 before any.
+    mode1_waited: u64,
     /// Whether the instruction executing runs in SIMD mode.
     simd: bool,
     pub i: [u32; 16],
@@ -540,6 +545,8 @@ pub struct Machine<'p> {
     /// The running instruction is a dual move with both halves in one L1
     /// block.
     dual_one_block: bool,
+    /// The same, both halves loads.
+    dual_reads_one_block: bool,
     /// Cycle counts at which the last three instructions entered the
     /// stage where they execute, most recent first, and whether a flush
     /// emptied the pipeline behind the last one.
@@ -667,6 +674,7 @@ impl<'p> Machine<'p> {
             producers_y: [Producer::default(); 16],
             pey: false,
             peyen_lag: false,
+            mode1_waited: 0,
             simd: false,
             i: [0; 16],
             m: [0; 16],
@@ -714,6 +722,7 @@ impl<'p> Machine<'p> {
             frame_ready: [0; 2],
             data_blocks: 0,
             dual_one_block: false,
+            dual_reads_one_block: false,
             flags_instret: [0; 3],
             flags_cycle: [0; 3],
             flags_before: [0; 3],
@@ -1590,6 +1599,29 @@ impl<'p> Machine<'p> {
             self.dag_held += wait;
             self.dag_waited_on = self.dag_waited_on.max(self.dag_written_at[k]);
         }
+    }
+
+    /// A load through index register `n`.  With MODE1's BDCST1 (for I1) or
+    /// BDCST9 (for I9) set, a data or S register takes the word and so
+    /// does its complement, in SISD as in SIMD, where PEy's half reads the
+    /// named word too, not the next, and writes the complement in its own
+    /// turn (Programming Reference, Broadcast Load Mode; on the board,
+    /// xtest/cases probe 2026-10-25).
+    fn load_via(&mut self, n: usize, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
+        let broadcast = (n == 1 && self.mode1 & MODE1_BDCST1 != 0) || (n == 9 && self.mode1 & MODE1_BDCST9 != 0);
+        if !broadcast || lw || !is_complemented(ureg) {
+            return self.load_ureg(ureg, addr, lw);
+        }
+        let pey = std::mem::replace(&mut self.pey, false);
+        let w = self.read32(addr);
+        self.pey = pey;
+        let w = w?;
+        self.set_ureg(ureg, w)?;
+        if !self.simd {
+            let other = if ureg < 0x10 { 0x50 | ureg } else { ureg & 0xF };
+            self.set_ureg(other, w)?;
+        }
+        Ok(())
     }
 
     fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
@@ -3280,6 +3312,7 @@ impl<'p> Machine<'p> {
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         self.data_blocks = 0;
         self.dual_one_block = false;
+        self.dual_reads_one_block = false;
         self.flags_before = self.flags_cycle;
         self.ry = dec.ry;
         self.flag_wait(&instr);
@@ -3384,12 +3417,19 @@ impl<'p> Machine<'p> {
             pc == lp.end && !lp.f1 && lp.term == 15 && self.pending.is_none() && self.pc == next
                 && self.curlcntr.last() == Some(&1)
         });
+        // A dual load in one block takes its second cycle as a conflict
+        // would: the result made beside it is ready for the next
+        // instruction, and a conflict of the same instruction falls in
+        // that cycle (xtest/simcal_mb.py set 125, fk_*_dual_*: a loop of
+        // an add and a product beside a DM and a PM load from block 1, a
+        // cycle a pass less than selsim had, code in block 0 or 1).  A
+        // dual store into the code's block pays both (cctest_csmith_95a80f5f).
         for r in 0..16 {
             if self.producers[r].at == self.instret {
-                self.produced_settled[r] = conflict || last_of_loop;
+                self.produced_settled[r] = conflict || last_of_loop || self.dual_reads_one_block;
             }
         }
-        if conflict && !last_of_loop {
+        if conflict && !last_of_loop && !self.dual_reads_one_block {
             self.cycles += 1;
         }
         // A dual move in one block last in a body of two takes no cycle
@@ -3845,7 +3885,7 @@ impl<'p> Machine<'p> {
                         if let Some(c) = compute {
                             self.compute(&c)?;
                         }
-                        self.load_ureg(dreg, addr, false)?;
+                        self.load_via(n, dreg, addr, false)?;
                         if late {
                             self.mark_dp_late(dreg);
                         }
@@ -3901,14 +3941,14 @@ impl<'p> Machine<'p> {
                 }
                 match dm_val {
                     Some(v) => self.write32(dm_addr, v)?,
-                    None => self.load_ureg(dm.dreg, dm_addr, false)?,
+                    None => self.load_via((dm.i_reg & 7) as usize, dm.dreg, dm_addr, false)?,
                 }
                 // The PM half takes no block from the fetch (the conflict
                 // cache settles it); keep only the DM half's blocks.
                 let dm_blocks = self.data_blocks;
                 match pm_val {
                     Some(v) => self.write32(pm_addr, v)?,
-                    None => self.load_ureg(pm.dreg, pm_addr, false)?,
+                    None => self.load_via(8 + (pm.i_reg & 7) as usize, pm.dreg, pm_addr, false)?,
                 }
                 self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN));
                 // Both in one L1 block: the block serves one, then the
@@ -3922,6 +3962,7 @@ impl<'p> Machine<'p> {
                         if a == b {
                             self.cycles += 1;
                             self.dual_one_block = true;
+                            self.dual_reads_one_block = dm_val.is_none() && pm_val.is_none();
                         }
                     }
                 }
@@ -3979,6 +4020,15 @@ impl<'p> Machine<'p> {
                 }
             }
             BitOp { op, sreg, data } => {
+                // A BIT SET or CLR of MODE1 naming any bit but PEYEN waits
+                // six cycles, whatever it changes, five right after
+                // another (xtest/simcal_mb.py set 123: PEYEN alone none,
+                // BDCST9 or TRUNC six, two in a row eleven, four 21).
+                if sreg == 0x02 && op <= 1 && data & !MODE1_PEYEN != 0 {
+                    let in_a_row = self.mode1_waited != 0 && self.mode1_waited + 1 == self.instret;
+                    self.cycles += if in_a_row { 5 } else { 6 };
+                    self.mode1_waited = self.instret;
+                }
                 let u = 0x70 | sreg as u32;
                 let cur = self.ureg(u)?;
                 match op {
@@ -4053,7 +4103,7 @@ impl<'p> Machine<'p> {
                             }
                         }
                         None => {
-                            self.load_ureg(ureg, addr, lw)?;
+                            self.load_via(n, ureg, addr, lw)?;
                             if late {
                                 self.mark_dp_late(ureg);
                             }
@@ -4139,7 +4189,7 @@ impl<'p> Machine<'p> {
                         self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
                     }
                 } else {
-                    self.load_ureg(ureg, addr, lw)?;
+                    self.load_via(n, ureg, addr, lw)?;
                 }
             }
             ImmShift {
@@ -5662,6 +5712,90 @@ mod tests {
     }
 
     /// A byte or short-word access needs an address in byte space.
+    /// BDCST1 set, a load through I1 fills the S register with the same
+    /// word, and in SIMD PEy's half reads it too, not the next word (on
+    /// the board: 0x11 each way where a plain SIMD load takes 0x22).
+    #[test]
+    fn a_broadcast_load_fills_both_registers_with_one_word() {
+        let setup = ["R1 = 0x11", "R2 = 0x22", "I0 = 0x2C0000", "M4 = 1", "DM(I0, M4) = R1", "DM(I0, M4) = R2", "I1 = 0x2C0000", "M5 = 0"];
+        let with = |mode: &str| {
+            let mut v: Vec<&str> = setup.to_vec();
+            v.extend([mode, "NOP", "NOP", "R0 = DM(I1, M5)", "NOP", "NOP"]);
+            run(&v).s[0] >> 8
+        };
+        assert_eq!(with("BIT SET MODE1 0x800000"), 0x11);
+        assert_eq!(with("BIT SET MODE1 0xA00000"), 0x11);
+        assert_eq!(with("BIT SET MODE1 0x200000"), 0x22);
+        assert_eq!(with("NOP"), 0);
+    }
+
+    /// A product made beside a dual move in one block is ready for the
+    /// next instruction: the move's second cycle gives it its time (set
+    /// 125, fk_c0_dual_use against fk_c0_dual_free).
+    #[test]
+    fn a_dual_move_in_one_block_gives_the_product_beside_it_its_time() {
+        let pass = |first: &str| {
+            let (lc, last) = ("LCNTR = 8 , DO (PC, 2) UNTIL LCE", "F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14)");
+            cycles(&["I0 = 0x2C0000", "I8 = 0x2C0010", "M6 = 1", "M14 = 1", "NOP", lc, first, last])
+        };
+        assert_eq!(pass("F0 = F0 + F1"), pass("F0 = F0 + F2"));
+    }
+
+    /// A dual move into the code's block takes its block conflict in its
+    /// own second cycle: a pass costs no more than with the DM half alone
+    /// (set 125, fk_c1_dual_free against fk_c1_dm_free, code in block 1).
+    #[test]
+    fn a_dual_move_in_the_code_block_conflicts_once() {
+        let at = |passes: u32, last: &str| {
+            let lc = format!("LCNTR = {passes} , DO (PC, 2) UNTIL LCE");
+            let lines = ["I0 = 0x2C0100", "I8 = 0x2C0200", "M6 = 1", "M14 = 1", "NOP", &lc, "F0 = F0 + F2", last];
+            let p = Box::leak(Box::new(program_at(0x16_0000, &lines)));
+            let mut m = Machine::new(p);
+            assert_eq!(m.run(1000), Stop::Halted);
+            m.cycles
+        };
+        let per8 = |last: &str| at(16, last) - at(8, last);
+        assert_eq!(per8("F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14)"), per8("F1 = F4 * F3, R4 = DM(I0, M6)"));
+    }
+
+    /// A MODE1 switch of more than PEYEN waits: six cycles, five right
+    /// after another (set 123 on the board).
+    #[test]
+    fn a_mode1_switch_past_peyen_waits() {
+        let gap = |bits: &str| {
+            let (on, off) = (format!("BIT SET MODE1 {bits}"), format!("BIT CLR MODE1 {bits}"));
+            cycles(&[&on, "R1 = R1 + R1", &off, "R1 = R1 + R1"])
+        };
+        let base = gap("0x200000");
+        assert_eq!(gap("0x600000"), base + 12);
+        assert_eq!(gap("0x2000"), base + 12);
+        let pair = cycles(&["BIT SET MODE1 0x200000", "BIT CLR MODE1 0x200000"]);
+        assert_eq!(cycles(&["BIT SET MODE1 0x400000", "BIT CLR MODE1 0x400000"]), pair + 11);
+    }
+
+    /// In SIMD mode PEy's half of a broadcast load writes its S register in
+    /// its own turn: a compute in the same instruction reads the old value
+    /// there as on PEx.
+    #[test]
+    fn a_simd_broadcast_load_writes_s_after_the_compute_reads_it() {
+        let m = run(&[
+            "R1 = 0x11",
+            "I0 = 0x2C0000",
+            "M4 = 0",
+            "DM(I0, M4) = R1",
+            "I1 = 0x2C0000",
+            "M5 = 0",
+            "R0 = 3",
+            "S0 = 5",
+            "BIT SET MODE1 0xA00000",
+            "NOP",
+            "R3 = R0 + R0, R0 = DM(I1, M5)",
+            "BIT CLR MODE1 0xA00000",
+            "NOP",
+        ]);
+        assert_eq!((m.r[3] >> 8, m.s[3] >> 8, m.r[0] >> 8, m.s[0] >> 8), (6, 10, 0x11, 0x11));
+    }
+
     /// A store over the program's code faults: the part would run what was
     /// written and selsim the code it loaded.  A stack past its reserve
     /// wrote block 0's code on the board and passed here.
