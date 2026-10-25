@@ -112,6 +112,8 @@ pub fn select_with_name(
     // for any 64-bit comparison.
     let mut next_fresh_label: Label = max_ir_label(ir).saturating_add(1);
     let loop_depth = crate::frame_layout::loop_depth(ir);
+    let mut region_bits = target::MODE1_PEYEN;
+    let mut held_bits = 0u32;
 
     for (ir_idx, op) in ir.iter().enumerate() {
         match op {
@@ -120,19 +122,44 @@ pub fn select_with_name(
 
             IrOp::Dag(d) => select_dag(&mut instrs, d),
 
+            IrOp::LoadBcast(..) => panic!("a broadcast load past settle_broadcasts: {op:?}"),
+
             // A mode change takes effect an instruction late
             // (Programming Reference, Alternate Data Registers).
+            // The region's broadcast loads switch broadcasting on and off
+            // with it, unless it is held around the region already.
             IrOp::Simd(on) => {
+                if *on {
+                    region_bits = target::MODE1_PEYEN;
+                    for op in ir[ir_idx + 1..].iter().take_while(|op| **op != IrOp::Simd(false)) {
+                        if let IrOp::Dag(crate::ir::DagOp::Load { i, bcast: true, .. }) = op {
+                            region_bits |= if *i == 1 { target::MODE1_BDCST1 } else { target::MODE1_BDCST9 };
+                        }
+                    }
+                    region_bits &= !held_bits;
+                }
                 instrs.push(MachInstr {
                     instr: Instruction::BitOp {
                         op: if *on { 0 } else { 1 },
                         sreg: 0x02,
-                        data: target::MODE1_PEYEN,
+                        data: region_bits,
                     },
                     reloc: None,
                 });
                 instrs.push(MachInstr {
                     instr: Instruction::Nop,
+                    reloc: None,
+                });
+            }
+
+            IrOp::Mode1(on, bits) => {
+                if *on {
+                    held_bits |= bits;
+                } else {
+                    held_bits &= !bits;
+                }
+                instrs.push(MachInstr {
+                    instr: Instruction::BitOp { op: if *on { 0 } else { 1 }, sreg: 0x02, data: *bits },
                     reloc: None,
                 });
             }
@@ -4659,7 +4686,7 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                 bump(*c);
             }
             IrOp::Test(v) => bump(*v),
-            IrOp::Simd(_) => {}
+            IrOp::Simd(_) | IrOp::Mode1(..) => {}
             IrOp::SetTwin(a, b) | IrOp::GetTwin(a, b) => {
                 bump(*a);
                 bump(*b);
@@ -4799,7 +4826,7 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                     bump(*b);
                 }
             }
-            IrOp::LoadSub(a, b, _, _) | IrOp::StoreSub(a, b, _, _) => {
+            IrOp::LoadSub(a, b, _, _) | IrOp::StoreSub(a, b, _, _) | IrOp::LoadBcast(a, b, _) => {
                 bump(*a);
                 bump(*b);
             }
@@ -5478,7 +5505,7 @@ fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
         DagOp::SetM { m, value } => {
             instrs.push(plain(Instruction::URegMove { dest: fixed(0x20, m), src: value }));
         }
-        DagOp::Load { dst, i, m, off } => instrs.push(plain(access(false, dst, i, m, off))),
+        DagOp::Load { dst, i, m, off, .. } => instrs.push(plain(access(false, dst, i, m, off))),
         DagOp::Store { src, i, m, off } => instrs.push(plain(access(true, src, i, m, off))),
         DagOp::Modify { i, m: Some(m), .. } => instrs.push(plain(Instruction::DagModify {
             pm: i >= 8,

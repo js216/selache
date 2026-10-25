@@ -186,6 +186,15 @@ pub enum IrOp {
     Load(VReg, VReg, i32),
     /// mem[base + offset] = src
     Store(VReg, VReg, i32),
+    /// dst = mem[base + offset] into both PEx and PEy, in a SIMD region:
+    /// the word itself, not the next one, in the S register (MODE1
+    /// BDCST1, Programming Reference, Broadcast Load Mode).  Only
+    /// `simd::pair_lanes` makes it, and `simd::settle_broadcasts` turns
+    /// what `loops::dag_walks` left of it into DAG operations.
+    LoadBcast(VReg, VReg, i32),
+    /// `BIT SET MODE1 bits` (true) or `BIT CLR MODE1 bits`: broadcast
+    /// held around a loop of SIMD regions (`simd::hoist_broadcast_mode`).
+    Mode1(bool, u32),
     /// dst = the byte or half-word at base + offset, zero- or
     /// sign-extended: the part's (BW), (BWSE), (SW) and (SWSE) moves.  A
     /// half-word's address is even.
@@ -427,8 +436,9 @@ pub enum DagOp {
     Init { i: u8, addr: VReg, circ: Option<(VReg, VReg)> },
     /// `Mm = value`, in words.
     SetM { m: u8, value: VReg },
-    /// `dst = DM(Ii, Mm)` with `m`, else `dst = DM(off, Ii)`.
-    Load { dst: VReg, i: u8, m: Option<u8>, off: i32 },
+    /// `dst = DM(Ii, Mm)` with `m`, else `dst = DM(off, Ii)`; with
+    /// `bcast`, a broadcast load, `i` 1 or 9 (`IrOp::LoadBcast`).
+    Load { dst: VReg, i: u8, m: Option<u8>, off: i32, bcast: bool },
     /// `DM(Ii, Mm) = src` with `m`, else `DM(off, Ii) = src`.
     Store { src: VReg, i: u8, m: Option<u8>, off: i32 },
     /// `MODIFY(Ii, Mm)` with `m`, else `MODIFY(Ii, words)`.
@@ -471,7 +481,7 @@ impl DagOp {
                 circ: circ.map(|(b, l)| (f(b), f(l))),
             },
             DagOp::SetM { m, value } => DagOp::SetM { m, value: f(value) },
-            DagOp::Load { dst, i, m, off } => DagOp::Load { dst: f(dst), i, m, off },
+            DagOp::Load { dst, i, m, off, bcast } => DagOp::Load { dst: f(dst), i, m, off, bcast },
             DagOp::Store { src, i, m, off } => DagOp::Store { src: f(src), i, m, off },
             DagOp::Get { dst, i } => DagOp::Get { dst: f(dst), i },
             other => other,
@@ -583,6 +593,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             | IrOp::FCmp(a, b)
             | IrOp::StackAlloc(a, b)
             | IrOp::Load(a, b, _)
+            | IrOp::LoadBcast(a, b, _)
             | IrOp::Store(a, b, _)
             | IrOp::LoadSub(a, b, _, _)
             | IrOp::StoreSub(a, b, _, _) => {
@@ -677,7 +688,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
                 record_used(*c, &mut used);
             }
             IrOp::Test(v) => record_used(*v, &mut used),
-            IrOp::Simd(_) => {}
+            IrOp::Simd(_) | IrOp::Mode1(..) => {}
             IrOp::SetTwin(a, b) | IrOp::GetTwin(a, b) => {
                 record_used(*a, &mut used);
                 record_used(*b, &mut used);
@@ -1001,6 +1012,7 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::CondMove(a, b, c) => IrOp::CondMove(apply(*a), apply(*b), *c),
         IrOp::Label(l) => IrOp::Label(*l),
         IrOp::Load(d, b, off) => IrOp::Load(apply(*d), apply(*b), *off),
+        IrOp::LoadBcast(d, b, off) => IrOp::LoadBcast(apply(*d), apply(*b), *off),
         IrOp::Store(s, b, off) => IrOp::Store(apply(*s), apply(*b), *off),
         IrOp::LoadSub(d, b, off, w) => IrOp::LoadSub(apply(*d), apply(*b), *off, *w),
         IrOp::StoreSub(s, b, off, w) => IrOp::StoreSub(apply(*s), apply(*b), *off, *w),
@@ -1038,6 +1050,7 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::Falu2(f, a, b, c) => IrOp::Falu2(*f, apply(*a), apply(*b), apply(*c)),
         IrOp::Test(v) => IrOp::Test(apply(*v)),
         IrOp::Simd(on) => IrOp::Simd(*on),
+        IrOp::Mode1(on, bits) => IrOp::Mode1(*on, *bits),
         IrOp::SetTwin(a, b) => IrOp::SetTwin(apply(*a), apply(*b)),
         IrOp::GetTwin(a, b) => IrOp::GetTwin(apply(*a), apply(*b)),
         IrOp::CondArith { dst, a, b, cond, sub } => IrOp::CondArith {

@@ -5654,6 +5654,7 @@ fn emit_function_with(
     // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
     // are gated inside.
     ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };
+    ir = crate::simd::settle_broadcasts(&ir);
     // SELCC_NO=schedule_loops: bodies keep their order.
     ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.
@@ -5731,6 +5732,7 @@ fn emit_function_with(
     } else {
         ir
     };
+    ir = crate::simd::hoist_broadcast_mode(&ir);
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
     ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
 

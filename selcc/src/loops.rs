@@ -1900,7 +1900,7 @@ fn trace_walk(
                             && top[u - lo]
                             && match op {
                                 IrOp::Copy(n, _) | IrOp::Add(n, ..) | IrOp::Sub(n, ..) => followed(ops, lo, hi, top, p, *n, depth + 1),
-                                IrOp::Load(_, a, _) => *a == d,
+                                IrOp::Load(_, a, _) | IrOp::LoadBcast(_, a, _) => *a == d,
                                 IrOp::Store(v, a, _) => *a == d && *v != d,
                                 IrOp::Call(n, name, args) => {
                                     name == crate::lower::CIRCPTR && args[0] == d && followed(ops, lo, hi, top, p, *n, depth + 1)
@@ -1989,7 +1989,7 @@ fn trace_walk(
                 at.insert(*d, o);
                 w.dropped.push(i);
             }
-            IrOp::Load(_, a, k) if reads == [*a] && *a != 0 && !writes_alias => {
+            IrOp::Load(_, a, k) | IrOp::LoadBcast(_, a, k) if reads == [*a] && *a != 0 && !writes_alias => {
                 w.accesses.push((i, at[a].plus(Offset { bytes: *k as i64, steps: 0 })));
             }
             IrOp::Store(v, a, k) if reads == [*a] && *a != 0 && *v != *a => {
@@ -2025,7 +2025,10 @@ fn trace_walk(
     if let Some(fd) = first_def {
         if (fd + 1..hi).any(|i| {
             source_vregs(&ops[i]).contains(&p)
-                && !matches!(ops[i], IrOp::Copy(..) | IrOp::Add(..) | IrOp::Sub(..) | IrOp::Load(..) | IrOp::Store(..))
+                && !matches!(
+                    ops[i],
+                    IrOp::Copy(..) | IrOp::Add(..) | IrOp::Sub(..) | IrOp::Load(..) | IrOp::LoadBcast(..) | IrOp::Store(..)
+                )
         }) {
             return None;
         }
@@ -2200,14 +2203,24 @@ fn walk_loop(
         next - 1
     };
     let mut walks: Vec<(Walk, u8)> = Vec::new();
+    // A broadcast load broadcasts by its register, I1 or I9: a walk of
+    // broadcast loads only takes one of those, and no other walk of the
+    // loop does.
+    let bcast = |k: usize| matches!(ops[k], IrOp::LoadBcast(..));
+    let any_bcast = (lo..hi).any(bcast);
     for p in cands {
         let Some(w) = trace_walk(ops, &defs, lo, hi, &top, p) else { continue };
         if walks.iter().any(|(o, _)| o.dropped.iter().any(|d| w.dropped.contains(d))) {
             continue;
         }
-        let Some(i) = i_free.first().copied() else { break };
-        i_free.remove(0);
-        walks.push((w, i));
+        let on_bcast = w.accesses.iter().filter(|&&(at, _)| bcast(at)).count();
+        let k = match on_bcast {
+            0 => i_free.iter().position(|&i| !any_bcast || (i != 1 && i != 9)),
+            n if n == w.accesses.len() => i_free.iter().position(|&i| i == 1).or_else(|| i_free.iter().position(|&i| i == 9)),
+            _ => None,
+        };
+        let Some(k) = k else { continue };
+        walks.push((w, i_free.remove(k)));
     }
     if walks.is_empty() {
         return None;
@@ -2278,7 +2291,8 @@ fn walk_loop(
                     let post = (carrier == Some(k)).then_some(m);
                     let off = (rel.bytes / 4) as i32;
                     let op = match ops[at] {
-                        IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off },
+                        IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off, bcast: false },
+                        IrOp::LoadBcast(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: post, off, bcast: true },
                         IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: post, off },
                         _ => unreachable!(),
                     };
@@ -2296,7 +2310,10 @@ fn walk_loop(
                     return None;
                 }
                 let op = match ops[at] {
-                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: None, off: (rel.bytes / 4) as i32 },
+                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m: None, off: (rel.bytes / 4) as i32, bcast: false },
+                    IrOp::LoadBcast(d, ..) => {
+                        crate::ir::DagOp::Load { dst: d, i, m: None, off: (rel.bytes / 4) as i32, bcast: true }
+                    }
                     IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m: None, off: (rel.bytes / 4) as i32 },
                     _ => unreachable!(),
                 };
@@ -2324,7 +2341,8 @@ fn walk_loop(
                 }
                 let off = (rel.bytes / 4) as i32;
                 let op = match ops[at] {
-                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m, off },
+                    IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m, off, bcast: false },
+                    IrOp::LoadBcast(d, ..) => crate::ir::DagOp::Load { dst: d, i, m, off, bcast: true },
                     IrOp::Store(v, ..) => crate::ir::DagOp::Store { src: v, i, m, off },
                     _ => unreachable!(),
                 };
@@ -3148,18 +3166,31 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
     };
     let mem = |op: &IrOp| -> Option<bool> {
         match op {
-            IrOp::Load(..) | IrOp::Load64(..) | IrOp::LoadSub(..) | IrOp::ReadGlobal(..) | IrOp::ReadGlobal64(..) => Some(false),
+            IrOp::Load(..) | IrOp::LoadBcast(..) | IrOp::Load64(..) | IrOp::LoadSub(..) | IrOp::ReadGlobal(..) | IrOp::ReadGlobal64(..) => Some(false),
             IrOp::Store(..) | IrOp::Store64(..) | IrOp::StoreSub(..) | IrOp::StoreGlobal(..) | IrOp::WriteGlobal64(..) => Some(true),
             IrOp::Dag(crate::ir::DagOp::Load { .. }) => Some(false),
             IrOp::Dag(crate::ir::DagOp::Store { .. }) => Some(true),
             _ => None,
         }
     };
-    let dag_reg = |op: &IrOp| match op {
-        IrOp::Dag(crate::ir::DagOp::Load { i, .. } | crate::ir::DagOp::Store { i, .. } | crate::ir::DagOp::Modify { i, .. }) => {
-            Some(*i)
+    // The I and M registers a DAG operation reads and those it sets, M as
+    // 16 + m.  An access through I counts as setting it, so a DAG
+    // register's accesses keep their order.
+    let dag_regs = |op: &IrOp| -> (Vec<u8>, Vec<u8>) {
+        use crate::ir::DagOp;
+        let IrOp::Dag(d) = op else { return (Vec::new(), Vec::new()) };
+        match *d {
+            DagOp::Load { i, m, .. } | DagOp::Store { i, m, .. } | DagOp::Modify { i, m, .. } => {
+                (std::iter::once(i).chain(m.map(|m| 16 + m)).collect(), vec![i])
+            }
+            DagOp::Get { i, .. } => (vec![i], Vec::new()),
+            DagOp::Init { i, .. } | DagOp::End { i } => (Vec::new(), vec![i]),
+            DagOp::SetM { m, .. } => (Vec::new(), vec![16 + m]),
         }
-        _ => None,
+    };
+    let dag_dep = |a: &IrOp, b: &IrOp| {
+        let ((ra, wa), (rb, wb)) = (dag_regs(a), dag_regs(b));
+        wa.iter().any(|r| rb.contains(r) || wb.contains(r)) || ra.iter().any(|r| wb.contains(r))
     };
     // Predecessors, each with the cycles the successor waits.
     let mut preds: Vec<Vec<(usize, u32)>> = vec![Vec::new(); n];
@@ -3173,7 +3204,7 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
                 // Loads too: one may be of a volatile object, which the
                 // IR does not mark, and volatile accesses keep their order.
                 || (mem(body[i]).is_some() && mem(body[j]).is_some())
-                || matches!((dag_reg(body[i]), dag_reg(body[j])), (Some(a), Some(b)) if a == b)
+                || dag_dep(body[i], body[j])
                 || matches!(body[j], IrOp::Nop);
             if raw {
                 preds[j].push((i, if float(body[i]) { 2 } else { 1 }));
@@ -3816,6 +3847,30 @@ mod tests {
         assert!(!out[..h].iter().any(|op| matches!(op, IrOp::Copy(..))), "{out:?}");
     }
 
+    /// Setting I and reading it back keep their places among the accesses
+    /// through it: a load scheduled ahead of `I1 = base` read through what
+    /// I1 held before.
+    #[test]
+    fn a_dag_register_set_in_the_body_keeps_its_order() {
+        use crate::ir::DagOp;
+        let ops = vec![
+            IrOp::LoadImm(1, 0x2C0000),
+            IrOp::HardwareLoop { count: 4, end_label: 8 },
+            IrOp::Dag(DagOp::Get { dst: 2, i: 1 }),
+            IrOp::Dag(DagOp::Init { i: 1, addr: 1, circ: None }),
+            IrOp::Dag(DagOp::Load { dst: 3, i: 1, m: None, off: 0, bcast: true }),
+            IrOp::Dag(DagOp::Init { i: 1, addr: 2, circ: None }),
+            IrOp::FMul(4, 3, 3),
+            IrOp::FMul(5, 4, 4),
+            IrOp::Label(8),
+            IrOp::Ret(Some(5)),
+        ];
+        let out = schedule_loops(&ops);
+        let at = |want: &IrOp| out.iter().position(|op| op == want).expect("kept");
+        let order: Vec<usize> = ops[2..6].iter().map(at).collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{out:?}");
+    }
+
     /// A loop whose top is also reached by a jump from outside has no
     /// preheader: whatever went before the top would be skipped.
     #[test]
@@ -4141,7 +4196,7 @@ mod tests {
             IrOp::Dag(DagOp::SetM { m: 0, value: 1 }),
             IrOp::Dag(DagOp::Init { i: 0, addr: 4, circ: Some((5, 6)) }),
             IrOp::HardwareLoop { count: 2, end_label: 9 },
-            IrOp::Dag(DagOp::Load { dst: 7, i: 0, m: Some(0), off: 0 }),
+            IrOp::Dag(DagOp::Load { dst: 7, i: 0, m: Some(0), off: 0, bcast: false }),
             IrOp::Label(9),
             IrOp::Dag(DagOp::End { i: 0 }),
             IrOp::StoreGlobal(7, "g".into()),

@@ -12,12 +12,14 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 66] = [
+pub const SWITCHES: [(&str, &str); 68] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
     ("branch_arith", "a branch around one add, subtract or copy stays a branch, not a conditional compute"),
+    ("broadcast_hoist", "a SIMD region switches broadcasting on and off itself, each pass of the loops around it"),
+    ("broadcast_loads", "a word both SIMD lanes read, loaded in the body, stops the pairing"),
     ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),

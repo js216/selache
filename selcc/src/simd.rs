@@ -15,7 +15,9 @@
 //! `SetTwin` puts it there before the loop and `GetTwin` reads it back
 //! after.  Work done once, not twice -- pointers, the counter -- runs as it
 //! is, its S-register copy unused.  A store the pairing did not make is
-//! refused: in SIMD mode it would write the next word too.
+//! refused: in SIMD mode it would write the next word too.  A word both
+//! halves read, loaded in the body -- `c[j]` in `s0 += c[j] * a[0]; s1 +=
+//! c[j] * a[1]` -- is a broadcast load, into both registers.
 
 use std::collections::{HashMap, HashSet};
 
@@ -96,6 +98,9 @@ struct Pairing<'a> {
     in_pair: HashSet<usize>,
     /// Values used alike by both halves, invariant in the loop.
     broadcast: HashSet<VReg>,
+    /// Values used alike by both halves, each loaded once in the body: the
+    /// load's position.
+    loaded: HashMap<VReg, usize>,
     work: Vec<(VReg, VReg)>,
 }
 
@@ -147,6 +152,37 @@ impl Pairing<'_> {
         !self.defs(v).is_empty()
     }
 
+    /// Where `v` is loaded, if a broadcast load can load it for both
+    /// halves: one word-aligned load through a pointer, its only
+    /// definition in the body, read only after it.  SELCC_NO=broadcast_loads:
+    /// none can.
+    fn broadcast_load(&self, v: VReg) -> Option<usize> {
+        if crate::switches::off("broadcast_loads") {
+            return None;
+        }
+        match self.defs(v)[..] {
+            [k] if !self.in_pair.contains(&k) && self.users(v).iter().all(|&u| u > k) => match self.ops[k] {
+                IrOp::Load(_, b, off) if b != 0 && off % 4 == 0 => Some(k),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The vreg `v` copies, through copies the body makes once each, each
+    /// after what it copies is set and read only after it.
+    fn copied(&self, v: VReg) -> VReg {
+        let mut v = v;
+        loop {
+            let [k] = self.defs(v)[..] else { return v };
+            let IrOp::Copy(_, s) = self.ops[k] else { return v };
+            if !self.users(v).iter().all(|&u| u > k) || !self.defs(s).iter().all(|&d| d < k) {
+                return v;
+            }
+            v = s;
+        }
+    }
+
     fn pair(&mut self, a: VReg, b: VReg) -> bool {
         if self.twin.get(&a) == Some(&b) {
             return true;
@@ -154,7 +190,7 @@ impl Pairing<'_> {
         if a == b || self.twin.contains_key(&a) || self.first.contains_key(&a) || self.twin.contains_key(&b) || self.first.contains_key(&b) {
             return false;
         }
-        if self.broadcast.contains(&a) || self.broadcast.contains(&b) {
+        if self.broadcast.contains(&a) || self.broadcast.contains(&b) || self.loaded.contains_key(&a) || self.loaded.contains_key(&b) {
             return false;
         }
         self.twin.insert(a, b);
@@ -224,9 +260,26 @@ impl Pairing<'_> {
                     }
                 }
                 for (x, y) in sa.into_iter().zip(sb) {
+                    let r = self.copied(x);
+                    if x != y && r == self.copied(y) && self.defined_in_body(r) {
+                        // One loaded word, under two names.
+                        let Some(k) = self.broadcast_load(r) else { return false };
+                        for v in [r, x, y] {
+                            if self.twin.contains_key(&v) || self.first.contains_key(&v) {
+                                return false;
+                            }
+                            self.loaded.insert(v, k);
+                        }
+                        continue;
+                    }
                     if x == y {
-                        if self.defined_in_body(x) || self.twin.contains_key(&x) || self.first.contains_key(&x) {
+                        if self.twin.contains_key(&x) || self.first.contains_key(&x) {
                             return false;
+                        }
+                        if self.defined_in_body(x) {
+                            let Some(k) = self.broadcast_load(x) else { return false };
+                            self.loaded.insert(x, k);
+                            continue;
                         }
                         self.broadcast.insert(x);
                     } else if !self.pair(x, y) {
@@ -285,6 +338,7 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
         op_twin: HashMap::new(),
         in_pair: HashSet::new(),
         broadcast: HashSet::new(),
+        loaded: HashMap::new(),
         work: Vec::new(),
     };
     // Seeds: loads of neighbouring words.
@@ -302,21 +356,30 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
             continue;
         };
         // Try the seed and all it leads to; undo it if that fails.
-        let saved = (p.twin.clone(), p.first.clone(), p.op_twin.clone(), p.in_pair.clone(), p.broadcast.clone());
+        let saved =
+            (p.twin.clone(), p.first.clone(), p.op_twin.clone(), p.in_pair.clone(), p.broadcast.clone(), p.loaded.clone());
         if p.match_ops(i, j) && p.grow() {
             seeded = true;
         } else {
-            (p.twin, p.first, p.op_twin, p.in_pair, p.broadcast) = saved;
+            (p.twin, p.first, p.op_twin, p.in_pair, p.broadcast, p.loaded) = saved;
             p.work.clear();
         }
     }
     if !seeded || p.op_twin.len() < 2 {
         return None;
     }
+    // A broadcast load reads its word where the body did: no pair of
+    // stores moves its second half past it.
+    let bcasts: HashSet<usize> = p.loaded.values().copied().collect();
+    if p.op_twin.iter().any(|(&a, &b)| {
+        matches!(ops[a], IrOp::Store(..)) && bcasts.iter().any(|&k| (a.min(b)..a.max(b)).contains(&k))
+    }) {
+        return None;
+    }
     // Everything else runs once: it may read a first half, never write
     // one or touch a second.
     for (k, op) in ops.iter().enumerate().take(hi).skip(lo) {
-        if p.in_pair.contains(&k) {
+        if p.in_pair.contains(&k) || bcasts.contains(&k) {
             continue;
         }
         if !scalar_ok(op)
@@ -368,7 +431,10 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
     out.push(IrOp::Simd(true));
     out.extend(inside);
     out.push(ops[h].clone());
-    out.extend((lo..hi).filter(|k| !seconds.contains(k)).map(|k| ops[k].clone()));
+    out.extend((lo..hi).filter(|k| !seconds.contains(k)).map(|k| match ops[k] {
+        IrOp::Load(d, b, off) if bcasts.contains(&k) => IrOp::LoadBcast(d, b, off),
+        _ => ops[k].clone(),
+    }));
     out.push(ops[e].clone());
     out.push(IrOp::Simd(false));
     out.extend(after);
@@ -405,6 +471,164 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
         out.insert(resume, IrOp::Label(past));
     }
     Some(out)
+}
+
+/// The broadcast loads `loops::dag_walks` did not walk, each through I1
+/// for itself, I1 kept: `t = I1; I1 = base; d = DM(off, I1); I1 = t`.
+/// The loop's walks keep off I1 (`loops::walk_loop`).
+pub fn settle_broadcasts(ops: &[IrOp]) -> Vec<IrOp> {
+    if !ops.iter().any(|op| matches!(op, IrOp::LoadBcast(..))) {
+        return ops.to_vec();
+    }
+    let mut next = crate::ir_opt::fresh_vreg(ops);
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let IrOp::LoadBcast(d, b, off) = *op else {
+            out.push(op.clone());
+            continue;
+        };
+        let t = next;
+        next += 1;
+        out.push(IrOp::Dag(DagOp::Get { dst: t, i: 1 }));
+        out.push(IrOp::Dag(DagOp::Init { i: 1, addr: b, circ: None }));
+        out.push(IrOp::Dag(DagOp::Load { dst: d, i: 1, m: None, off: off / 4, bcast: true }));
+        out.push(IrOp::Dag(DagOp::Init { i: 1, addr: t, circ: None }));
+    }
+    out
+}
+
+/// A SIMD region's broadcast held around the loops it runs in, set once
+/// before the outermost it can be and cleared once after: the region's own
+/// switch of MODE1 waits six cycles each way where it names a broadcast
+/// bit and none where it names PEYEN alone (xtest/simcal_mb.py set 123).
+/// A loop it is held around runs only operations that stay in line -- no
+/// call, no `asm`, no division -- is left only by its end, and loads
+/// through the broadcasting register only in regions that broadcast it;
+/// outside a region a load through it broadcasts into an S register,
+/// which holds nothing there.  SELCC_NO=broadcast_hoist: each region
+/// switches its own.
+pub fn hoist_broadcast_mode(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("broadcast_hoist") || !ops.iter().any(|op| matches!(op, IrOp::Dag(DagOp::Load { bcast: true, .. }))) {
+        return ops.to_vec();
+    }
+    let labels = label_positions(ops);
+    let reg_bit = |i: u8| if i == 1 { crate::target::MODE1_BDCST1 } else { crate::target::MODE1_BDCST9 };
+    // Each region: where it starts and ends, and the bits it broadcasts.
+    let mut regions: Vec<(usize, usize, u32)> = Vec::new();
+    let mut k = 0;
+    while k < ops.len() {
+        if ops[k] == IrOp::Simd(true) {
+            let Some(e) = (k + 1..ops.len()).find(|&j| ops[j] == IrOp::Simd(false)) else { return ops.to_vec() };
+            let bits = ops[k..e]
+                .iter()
+                .filter_map(|op| match op {
+                    IrOp::Dag(DagOp::Load { i, bcast: true, .. }) => Some(reg_bit(*i)),
+                    _ => None,
+                })
+                .fold(0, |a, b| a | b);
+            regions.push((k, e, bits));
+            k = e;
+        }
+        k += 1;
+    }
+    let in_line = |op: &IrOp| {
+        crate::loops::is_pure(op)
+            || matches!(
+                op,
+                IrOp::Load(..)
+                    | IrOp::Store(..)
+                    | IrOp::LoadSub(..)
+                    | IrOp::StoreSub(..)
+                    | IrOp::ReadGlobal(..)
+                    | IrOp::StoreGlobal(..)
+                    | IrOp::Dag(_)
+                    | IrOp::Simd(_)
+                    | IrOp::SetTwin(..)
+                    | IrOp::GetTwin(..)
+                    | IrOp::Label(_)
+                    | IrOp::Branch(_)
+                    | IrOp::BranchCond(..)
+                    | IrOp::Cmp(..)
+                    | IrOp::UCmp(..)
+                    | IrOp::FCmp(..)
+                    | IrOp::Test(_)
+                    | IrOp::CondMove(..)
+                    | IrOp::CondArith { .. }
+                    | IrOp::HardwareLoop { .. }
+                    | IrOp::HardwareLoopReg { .. }
+                    | IrOp::KeepAlive(_)
+                    | IrOp::Nop
+            )
+    };
+    // Whether broadcasting `bits` may be held over `h..=e`, a loop.
+    let safe = |h: usize, e: usize, bits: u32| {
+        let inside = |p: usize| (h..=e).contains(&p);
+        (h..=e).all(|k| {
+            let op = &ops[k];
+            let leaves = matches!(op, IrOp::Branch(l) | IrOp::BranchCond(_, l) if labels.get(l).is_none_or(|&p| !inside(p)));
+            // Another region loading through the register without
+            // broadcasting.
+            let plain_there = matches!(op, IrOp::Dag(DagOp::Load { i, bcast: false, .. }) if (*i == 1 || *i == 9) && reg_bit(*i) & bits != 0)
+                && regions.iter().any(|&(s, re, _)| (s..re).contains(&k));
+            in_line(op) && !leaves && !plain_there
+        }) && !ops.iter().enumerate().any(|(k, op)| {
+            // Entered past its start: only at its end, where the clear is.
+            !inside(k) && matches!(op, IrOp::Branch(l) | IrOp::BranchCond(_, l) if labels.get(l).is_some_and(|&p| inside(p) && p != e))
+        })
+    };
+    let loops: Vec<(usize, usize)> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(h, op)| match op {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => labels.get(end_label).map(|&e| (h, e)),
+            _ => None,
+        })
+        .collect();
+    let mut spans: Vec<(usize, usize, u32)> = Vec::new();
+    for &(s, e, bits) in &regions {
+        if bits == 0 {
+            continue;
+        }
+        let mut around: Vec<(usize, usize)> = loops.iter().copied().filter(|&(h, le)| h < s && le > e).collect();
+        around.sort_by_key(|&(h, le)| le - h);
+        let mut best = None;
+        for (h, le) in around {
+            if !safe(h, le, bits) {
+                break;
+            }
+            best = Some((h, le));
+        }
+        if let Some((h, le)) = best {
+            match spans.iter_mut().find(|sp| sp.0 == h && sp.1 == le) {
+                Some(sp) => sp.2 |= bits,
+                None => spans.push((h, le, bits)),
+            }
+        }
+    }
+    // Loops nest: a span inside another holds only what that one does not.
+    let outer: Vec<(usize, usize, u32)> = spans.clone();
+    for sp in spans.iter_mut() {
+        for o in &outer {
+            if (o.0, o.1) != (sp.0, sp.1) && o.0 <= sp.0 && sp.1 <= o.1 {
+                sp.2 &= !o.2;
+            }
+        }
+    }
+    spans.retain(|sp| sp.2 != 0);
+    if spans.is_empty() {
+        return ops.to_vec();
+    }
+    let mut out = Vec::with_capacity(ops.len() + 2 * spans.len());
+    for (k, op) in ops.iter().enumerate() {
+        for sp in spans.iter().filter(|sp| sp.0 == k) {
+            out.push(IrOp::Mode1(true, sp.2));
+        }
+        out.push(op.clone());
+        for sp in spans.iter().filter(|sp| sp.1 == k) {
+            out.push(IrOp::Mode1(false, sp.2));
+        }
+    }
+    out
 }
 
 /// Two operations right after a SIMD region, the same operation on the

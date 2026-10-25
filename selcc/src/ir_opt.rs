@@ -2262,6 +2262,7 @@ pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
             | IrOp::Store(_, _, _)
             | IrOp::Store64(_, _, _)
             | IrOp::LoadSub(..)
+            | IrOp::LoadBcast(..)
             | IrOp::StoreSub(..)
             | IrOp::LoadImm(_, _)
             | IrOp::LoadImm64(_, _)
@@ -2276,6 +2277,7 @@ pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
             | IrOp::KeepAlive(_)
             | IrOp::Dag(_)
             | IrOp::Simd(_)
+            | IrOp::Mode1(..)
             | IrOp::SetTwin(..)
             | IrOp::GetTwin(..)
     )
@@ -4298,7 +4300,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Falu2(_, d, _, _) => vec![*d],
         IrOp::CondArith { dst, .. } => vec![*dst],
         IrOp::Test(_) => Vec::new(),
-        IrOp::Simd(_) | IrOp::SetTwin(..) => Vec::new(),
+        IrOp::Simd(_) | IrOp::Mode1(..) | IrOp::SetTwin(..) => Vec::new(),
         IrOp::GetTwin(b, _) => vec![*b],
         IrOp::KeepAlive(_) => Vec::new(),
         IrOp::AsmOut(d, _) => vec![*d],
@@ -4324,6 +4326,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::Neg(d, _)
         | IrOp::BitNot(d, _)
         | IrOp::Load(d, _, _)
+        | IrOp::LoadBcast(d, _, _)
         | IrOp::LoadSub(d, _, _, _)
         | IrOp::LoadGlobal(d, _)
         | IrOp::ReadGlobal(d, _)
@@ -4409,7 +4412,7 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Falu2(_, _, a, b) => vec![*a, *b],
         IrOp::CondArith { dst, a, b, .. } => vec![*dst, *a, *b],
         IrOp::Test(v) => vec![*v],
-        IrOp::Simd(_) => Vec::new(),
+        IrOp::Simd(_) | IrOp::Mode1(..) => Vec::new(),
         IrOp::SetTwin(a, b) => vec![*a, *b],
         IrOp::GetTwin(_, a) => vec![*a],
         IrOp::KeepAlive(v) => vec![*v],
@@ -4492,7 +4495,7 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
             v
         }
         IrOp::LoadStructRetPtr(_) => Vec::new(),
-        IrOp::Load(_, base, _) => vec![*base],
+        IrOp::Load(_, base, _) | IrOp::LoadBcast(_, base, _) => vec![*base],
         IrOp::Store(val, base, _) => vec![*val, *base],
         IrOp::LoadSub(_, base, _, _) => vec![*base],
         IrOp::StoreSub(val, base, _, _) => vec![*val, *base],
@@ -4552,7 +4555,7 @@ fn has_side_effects(op: &IrOp) -> bool {
             // register until it does.
             | IrOp::AsmOut(..)
     ) || matches!(op, IrOp::Dag(d) if !matches!(d, crate::ir::DagOp::Get { .. }))
-        || matches!(op, IrOp::Simd(_) | IrOp::SetTwin(..))
+        || matches!(op, IrOp::Simd(_) | IrOp::Mode1(..) | IrOp::SetTwin(..))
 }
 
 // ---------------------------------------------------------------------------

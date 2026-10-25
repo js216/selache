@@ -164,6 +164,11 @@ pub const TWIN_TAG: u32 = 0xE000_0000;
 /// MODE1's PEYEN bit: SIMD mode (Programming Reference, MODE1 register).
 pub const MODE1_PEYEN: u32 = 0x0020_0000;
 
+/// MODE1's BDCST9 and BDCST1 bits: a load through I9 or I1 broadcasts
+/// its word to PEx and PEy.
+pub const MODE1_BDCST9: u32 = 0x0040_0000;
+pub const MODE1_BDCST1: u32 = 0x0080_0000;
+
 /// Pre-regalloc form of an I-register reference: the machine encoding
 /// 0x10..0x1F OR'd with `UREG_FIXED_TAG`.
 pub const fn ureg_i_pre(index: u8) -> Ureg {
