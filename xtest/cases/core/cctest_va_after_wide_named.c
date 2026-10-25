@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4324 */
-/* @exp_ticks 0x4b */
+/* @exp_ticks 0x3d */
 /* @sim_err 8 */
 
 /* A variadic function's named struct or long long parameter takes a word

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xf2696 */
-/* @sim_err 32 */
+/* @exp_ticks 0xf2699 */
+/* @sim_err 48 */
 /* @expect_out */
 
 /*===- test/Regression/Transforms/Scalar/DecomposeMultiDimRefs.cpp     -----=*

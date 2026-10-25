@@ -113,15 +113,18 @@ Example workflow:
   covers may compile with no diagnostic (5.1.1.3)
 - selcc takes about 5.6 KB of memory per case label of a switch: 223 MB
   and 12 s for 40000
-- selcc's C runs the firmware's ten DSP kernels 2.4 to 12 times slower
-  than their hand assembly (dsp/*.s): pointers stepped in a loop stay in
-  data registers, not DAG registers with post-modify; two-lane sums are
-  not paired into SIMD; multiply-accumulate loops are neither modulo
-  scheduled nor packed into multifunction instructions; `?:` and `max`
-  inside a hardware loop become jumps; a loop-invariant stride is
-  reloaded from the stack each pass
+- selcc's C runs the firmware's ten DSP kernels 1.8 to 7 times slower
+  than their hand assembly (dsp/*.s): a float sum stays one chain, two
+  cycles a term, where the assembly keeps several (C fixes the order); a
+  loaded value read again late in a pipelined loop lengthens the kernel
+  to fit one register; a load through a computed address waits four
+  cycles for I4, set just before it; a pointer both loaded and stored
+  through is loaded at an offset, which takes an instruction's whole
+  data move, and the loop is not pipelined; a function that touches a
+  volatile object, other than a scalar global by its name, reuses no
+  loads
 - selcc's frames are larger than gcc's: blocks in a loop, and scalars and
-  temporaries, keep slots of their own (csmith func_1: 40 KB, gcc -O0
+  temporaries, keep slots of their own (csmith func_1: 34 KB, gcc -O0
   8.7 KB)
 - selsim starts every register at zero, where on the board each holds
   what the boot left: a program that reads a register it never wrote can

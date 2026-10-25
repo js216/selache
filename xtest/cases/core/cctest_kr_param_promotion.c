@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x377c3cb2 */
-/* @exp_ticks 0x38 */
+/* @exp_ticks 0x35 */
 /* @sim_err 8 */
 
 static volatile int v_big = 70000, v_three = 3;

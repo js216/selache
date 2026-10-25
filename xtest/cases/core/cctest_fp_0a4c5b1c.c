@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x340d3933 */
-/* @exp_ticks 0x5e */
+/* @exp_ticks 0x56 */
 /* @sim_err 8 */
 static unsigned f0(unsigned char p0, long p1, int p2, unsigned char p3, unsigned char p4)
 {

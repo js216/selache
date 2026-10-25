@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xF1F4380 */
-/* @exp_ticks 0x3e0 */
+/* @exp_ticks 0x3df */
 /* @sim_err 8 */
 
 /* Three loops one after another, each reading four arrays: twelve pointer

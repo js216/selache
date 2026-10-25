@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x97973e9 */
-/* @exp_ticks 0x68 */
+/* @exp_ticks 0x5d */
 /* @sim_err 8 */
 static unsigned f0(int p0, short p1, short p2, int p3, short p4, int p5)
 {

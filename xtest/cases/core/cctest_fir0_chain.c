@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf4309cab */
-/* @exp_ticks 0x623 */
+/* @exp_ticks 0x622 */
 /* @sim_err 270 */
 
 // Two TCBs chained from one start: a decimation by five reading a ring part

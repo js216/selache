@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x137c29f7 */
-/* @exp_ticks 0x171 */
+/* @exp_ticks 0x115 */
 /* @sim_err 8 */
 struct w2 {
    int f0;

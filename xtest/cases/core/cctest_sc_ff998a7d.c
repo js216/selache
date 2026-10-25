@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x11422cc0 */
-/* @exp_ticks 0x67 */
+/* @exp_ticks 0x58 */
 /* @sim_err 8 */
 static volatile long long gv[7] = {1060674334LL, 230LL, 2501719152LL, -1992625369LL, -10748LL, 371666045LL, 3902961086LL};
 

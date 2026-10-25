@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1c8 */
+/* @exp_ticks 0x181 */
 /* @sim_err 8 */
 
 /* Four bugs, found by enumerating the operations rather than sampling

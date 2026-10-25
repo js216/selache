@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x332e8d58 */
-/* @exp_ticks 0x26a2 */
+/* @exp_ticks 0x2642 */
 /* @sim_err 8 */
 
 /* Signed 64-bit / and % over operands of every size: both halves full,

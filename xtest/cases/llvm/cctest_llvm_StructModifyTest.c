@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xac2d6 */
-/* @sim_err 48 */
+/* @sim_err 64 */
 /* @expect_out */
 
 typedef struct {

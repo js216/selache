@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf3 */
-/* @exp_ticks 0x43 */
+/* @exp_ticks 0x44 */
 /* @sim_err 8 */
 /* A VLA is indexed like any other pointer, in the element's byte size,
    but its stack reservation counted elements in words: `int a[n]` got a

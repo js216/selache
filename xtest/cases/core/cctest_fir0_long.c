@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5f11cf9d */
-/* @exp_ticks 0x4a08 */
+/* @exp_ticks 0x4a07 */
 /* @sim_err 3652 */
 
 // The accelerator holds 1024 taps, so a 2048-tap pass runs as two blocks of

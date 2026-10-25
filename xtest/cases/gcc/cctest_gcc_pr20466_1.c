@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3b */
+/* @exp_ticks 0x39 */
 /* @sim_err 8 */
 
 int f (int **, int *, int *, int **, int **) __attribute__ ((__noinline__));
