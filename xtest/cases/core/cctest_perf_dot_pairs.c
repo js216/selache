@@ -6,7 +6,7 @@
 /* @exp_ticks 0x92b */
 /* @sim_err 16 */
 /* @max_ticks 20708 */
-/* @slow_without dag2,dag_walks,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,pipeline */
+/* @slow_without dag_walks,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,pipeline */
 
 // A float dot product as two sums, even and odd terms.
 

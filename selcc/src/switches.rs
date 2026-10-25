@@ -12,8 +12,9 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 69] = [
+pub const SWITCHES: [(&str, &str); 72] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
+    ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
@@ -36,6 +37,7 @@ pub const SWITCHES: [(&str, &str); 69] = [
     ("far_exits", "a loop that exits past what follows its back edge, as one in the first arm of an if, stays a compare-and-branch loop"),
     ("field_offsets", "a pointer plus a constant offset is added up before each access"),
     ("fixed_bases", "an offset added to an argument outside a loop is not folded into the loop's accesses, each offset holding a register"),
+    ("fixed_counts", "a loop whose count is a constant is not modulo scheduled"),
     ("flag_tests", "a zero test is a compare, not the flags of the compute before"),
     ("fold_bitfields", "bit-field inserts are masks and shifts, not FDEP"),
     ("fold_div_pow2", "a float divided by a constant power of two is divided, not multiplied by its reciprocal"),
@@ -60,6 +62,7 @@ pub const SWITCHES: [(&str, &str); 69] = [
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
+    ("near_loads", "a pipelined load stays two cycles ahead of its reader even where that lengthens the kernel"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("offset_chains", "an access folds the one constant add that makes its address into its offset, not a chain of them"),
     ("offset_walks", "an address that adds a value the loop does not change to its counter is computed afresh each pass"),

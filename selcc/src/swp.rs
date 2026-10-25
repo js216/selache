@@ -24,6 +24,21 @@ use crate::ir::{DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, fresh_vreg, source_vregs};
 use crate::loops::{each_hardware_loop, is_pure, label_positions};
 
+/// The value `v` holds wherever it is read, worked out of constants by
+/// copies, adds and subtracts, each the only definition of its vreg.
+fn known(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: usize) -> Option<i64> {
+    if depth > 8 || defs.get(&v) != Some(&1) {
+        return None;
+    }
+    match *ops.iter().find(|op| dest_vregs(op).contains(&v))? {
+        IrOp::LoadImm(_, c) => Some(c),
+        IrOp::Copy(_, s) => known(ops, defs, s, depth + 1),
+        IrOp::Add(_, a, b) => known(ops, defs, a, depth + 1)?.checked_add(known(ops, defs, b, depth + 1)?),
+        IrOp::Sub(_, a, b) => known(ops, defs, a, depth + 1)?.checked_sub(known(ops, defs, b, depth + 1)?),
+        _ => None,
+    }
+}
+
 /// Modulo-schedule the hardware loops of `ops` where that shortens them.
 /// `restrict` holds the incoming values of the function's `restrict`
 /// pointer parameters (LowerResult::restrict).
@@ -108,21 +123,22 @@ fn slots(op: &IrOp) -> Option<Vec<usize>> {
 /// then shares an instruction with an older iteration's arithmetic, and
 /// requests to L2, whose data take some twenty cycles, overlap more
 /// (selsim, board-timed).  A loop of few iterations pays for the extra
-/// stage.
-fn latency(from: &IrOp, to: &IrOp) -> i64 {
+/// stage.  Without `ahead` a load is a cycle from its reader, as it
+/// really is: where the cycle ahead makes a loaded value outlive `ii`.
+fn latency(from: &IrOp, to: &IrOp, ahead: bool) -> i64 {
     let to_compute = !matches!(to, IrOp::Dag(_) | IrOp::Copy(..));
-    let slow = matches!(
-        from,
-        IrOp::Dag(DagOp::Load { .. })
-            | IrOp::Mul(..)
-            | IrOp::FMul(..)
-            | IrOp::FAdd(..)
-            | IrOp::FSub(..)
-            | IrOp::FNeg(..)
-            | IrOp::Falu2(..)
-            | IrOp::IntToFloat(..)
-            | IrOp::FloatToInt(..)
-    );
+    let slow = (ahead && matches!(from, IrOp::Dag(DagOp::Load { .. })))
+        || matches!(
+            from,
+            IrOp::Mul(..)
+                | IrOp::FMul(..)
+                | IrOp::FAdd(..)
+                | IrOp::FSub(..)
+                | IrOp::FNeg(..)
+                | IrOp::Falu2(..)
+                | IrOp::IntToFloat(..)
+                | IrOp::FloatToInt(..)
+        );
     if matches!(from, IrOp::Copy(..)) {
         0
     } else if slow && to_compute {
@@ -199,8 +215,8 @@ struct Schedule {
 }
 
 /// The dependences of `body`, `alias(a, b)` whether two of its memory
-/// accesses may touch the same word.
-fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> bool) -> Option<Vec<Edge>> {
+/// accesses may touch the same word, `ahead` as for `latency`.
+fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> bool, ahead: bool) -> Option<Vec<Edge>> {
     let n = body.len();
     let mut es = Vec::new();
     let mut def: HashMap<VReg, usize> = HashMap::new();
@@ -215,7 +231,7 @@ fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> bool) -> Option<Vec<Edge
         for v in source_vregs(op) {
             let Some(&d) = def.get(&v) else { continue };
             let dist = if d < u { 0 } else { 1 };
-            es.push(Edge { from: d, to: u, lat: latency(&body[d], op), dist });
+            es.push(Edge { from: d, to: u, lat: latency(&body[d], op, ahead), dist });
             // The next definition waits for this read.
             es.push(Edge { from: u, to: d, lat: 0, dist: 1 - dist });
         }
@@ -252,18 +268,45 @@ fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> bool) -> Option<Vec<Edge
 }
 
 /// About how many cycles one iteration of the body takes run as it is:
-/// the longest chain of its own dependences, a stall where a float result
-/// is read at once, or the busiest slot, whichever is more.  A load feeds
-/// its reader the next instruction at no cost.
-fn cycles_alone(body: &[IrOp], es: &[Edge], busy: &[i64; 4]) -> i64 {
-    let mut t = vec![0i64; body.len()];
-    for _ in 0..body.len() {
-        for e in es.iter().filter(|e| e.dist == 0 && e.from != e.to) {
-            let lat = if matches!(body[e.from], IrOp::Dag(DagOp::Load { .. })) { e.lat.min(1) } else { e.lat };
-            t[e.to] = t[e.to].max(t[e.from] + lat);
+/// each operation in order as early as its own dependences and a free
+/// slot let it go, a stall where a float result is read at once.  Its
+/// chain and its busiest slot each bound it, together more: two integer
+/// products and their two sums, each a whole compute, take four cycles
+/// after their loads, not the four of either.  A load feeds its reader
+/// the next instruction at no cost.  SELCC_NO=alone_schedule: the
+/// longer of the chain and the busiest compute slot.
+fn cycles_alone(body: &[IrOp], es: &[Edge], busy: &[i64; 4]) -> Option<i64> {
+    if crate::switches::off("alone_schedule") {
+        let mut t = vec![0i64; body.len()];
+        for _ in 0..body.len() {
+            for e in es.iter().filter(|e| e.dist == 0 && e.from != e.to) {
+                let lat = if matches!(body[e.from], IrOp::Dag(DagOp::Load { .. })) { e.lat.min(1) } else { e.lat };
+                t[e.to] = t[e.to].max(t[e.from] + lat);
+            }
         }
+        return Some((t.iter().max().copied().unwrap_or(0) + 1).max(busy[MUL].max(busy[ALU])));
     }
-    (t.iter().max().copied().unwrap_or(0) + 1).max(busy[MUL].max(busy[ALU]))
+    let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
+    let mut t = vec![0i64; body.len()];
+    let mut table: Vec<[bool; 4]> = Vec::new();
+    for k in 0..body.len() {
+        let mut at = 0;
+        for e in es.iter().filter(|e| e.dist == 0 && e.to == k && e.from != k) {
+            let lat = if matches!(body[e.from], IrOp::Dag(DagOp::Load { .. })) { e.lat.min(1) } else { e.lat };
+            at = at.max(t[e.from] + lat);
+        }
+        while table.get(at as usize).is_some_and(|row| res[k].iter().any(|&r| row[r])) {
+            at += 1;
+        }
+        if table.len() <= at as usize {
+            table.resize(at as usize + 1, [false; 4]);
+        }
+        for &r in &res[k] {
+            table[at as usize][r] = true;
+        }
+        t[k] = at;
+    }
+    Some(t.iter().max().copied().unwrap_or(0) + 1)
 }
 
 fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Schedule> {
@@ -353,7 +396,15 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
 }
 
 fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]) -> Option<Vec<IrOp>> {
-    let IrOp::HardwareLoopReg { count, .. } = ops[h] else { return None };
+    // A count in a register, or a constant one, in a register or not.
+    // SELCC_NO=fixed_counts: a register, tested where the loop runs.
+    let fixed = !crate::switches::off("fixed_counts");
+    let count = match ops[h] {
+        IrOp::HardwareLoopReg { count, .. } if fixed => known(ops, &crate::loops::def_counts(ops), count, 0).ok_or(count).map_or_else(Ok, Err),
+        IrOp::HardwareLoopReg { count, .. } => Ok(count),
+        IrOp::HardwareLoop { count, .. } if fixed => Err(count),
+        _ => return None,
+    };
     let (lo, hi) = (h + 1, e);
     if hi <= lo + 2 {
         return None;
@@ -405,7 +456,10 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         _ => u8::MAX,
     };
     let alias = |a: usize, b: usize| reg(a) == reg(b) || may_alias(&walks[&reg(a)], &walks[&reg(b)], restrict);
-    let es = edges(&body, &alias)?;
+    // A load a cycle ahead of its reader, and where that makes the kernel
+    // longer one a cycle from it.  SELCC_NO=near_loads: always ahead.
+    let es = edges(&body, &alias, true)?;
+    let near = edges(&body, &alias, false)?;
     let n = body.len();
     // Lower bounds on ii: the busiest slot, and each recurrence.
     let mut busy = [0i64; 4];
@@ -415,7 +469,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         }
     }
     let mut mii = busy.iter().copied().max().unwrap_or(1).max(1);
-    for e in &es {
+    for e in &near {
         if e.from == e.to && e.dist > 0 {
             mii = mii.max((e.lat + e.dist - 1) / e.dist);
         }
@@ -430,10 +484,11 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     // rest placed first can leave a walk's chain of accesses, a cycle
     // each, no room before their readers.
     let orders: &[bool] = if crate::switches::off("late_loads") { &[false] } else { &[true, false] };
+    let lats: &[&[Edge]] = if crate::switches::off("near_loads") { &[&es] } else { &[&es, &near] };
     let sched = (mii..plain)
-        .flat_map(|ii| orders.iter().map(move |&late| (ii, late)))
-        .find_map(|(ii, late)| schedule(&body, &es, ii, late))?;
-    let alone = cycles_alone(&body, &es, &busy);
+        .flat_map(|ii| lats.iter().flat_map(move |&l| orders.iter().map(move |&late| (ii, l, late))))
+        .find_map(|(ii, l, late)| schedule(&body, l, ii, late))?;
+    let alone = cycles_alone(&body, &es, &busy)?;
     let stages = sched.t.iter().max().copied().unwrap_or(0) / sched.ii + 1;
     if stages < 2 {
         return None;
@@ -479,6 +534,26 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         return None;
     }
     let threshold = stages.max((stages - 1) * ii / gain + 1);
+    // A constant count decides here: the kernel's count is known, and
+    // the plain body is not kept.
+    let count = match count {
+        Ok(v) => v,
+        Err(n) if n >= threshold => {
+            let mut out = ops[..h].to_vec();
+            for p in 0..stages - 1 {
+                out.extend(block(&|s| s <= p));
+            }
+            out.push(IrOp::HardwareLoop { count: n - (stages - 1), end_label: kend });
+            out.extend(block(&|_| true));
+            out.push(IrOp::Label(kend));
+            for q in 1..stages {
+                out.extend(block(&|s| s >= q));
+            }
+            out.extend_from_slice(&ops[e + 1..]);
+            return Some(out);
+        }
+        Err(_) => return None,
+    };
     // The test and the kernel's count run before a SIMD region around the
     // loop starts; each path enters the region on its own.
     let p0 = crate::simd::region_start(ops, h);

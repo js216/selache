@@ -5,7 +5,7 @@
 /* @expect 0xeb4b8500 */
 /* @exp_ticks 0xf53 */
 /* @sim_err 8 */
-/* @max_ticks 34582 */
+/* @max_ticks 31700 */
 /* @slow_without dag_walks,fuse,graph,hoist,hwloops,index_walks,pipeline,remove_dead */
 
 // A float dot product, one sum.
