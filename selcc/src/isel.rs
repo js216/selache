@@ -2301,51 +2301,65 @@ pub fn select_with_name(
                 // stack-passed region ends up one word above I6 and
                 // higher-indexed args step further up.
                 //
-                // `adjust_frame_offsets` rewrites every FRAME_PTR access,
-                // mangling positive offsets into spill-slot negatives, so
-                // route through SCRATCH_I to keep the positive-offset
-                // access intact through the emit pipeline.
+                // `adjust_frame_offsets` rewrites the FRAME_PTR accesses of
+                // the compute-and-move form, positive offsets into
+                // spill-slot negatives; the plain move it leaves as it
+                // is.  SELCC_NO=stack_args: by way of SCRATCH_I.
                 let offset = (*k as i32) + 1;
-                instrs.push(MachInstr {
-                    instr: Instruction::URegMove {
-                        dest: target::ureg_i_pre(target::SCRATCH_I),
-                        src: target::ureg_i_pre(target::FRAME_PTR),
-                    },
-                    reloc: None,
-                });
-                // Word-scaled (NW) modify: stack-arg addresses are in
-                // the same word-stepped frame world as `DM(±N, I6)`.
-                if offset != 0 {
+                if !crate::switches::off("stack_args") {
                     instrs.push(MachInstr {
-                        instr: Instruction::Modify {
+                        instr: Instruction::UregMemAccess {
+                            pm: false,
+                            i_reg: target::FRAME_PTR,
+                            write: false,
+                            lw: false,
+                            ureg: *dst as u32,
+                            offset,
+                        },
+                        reloc: None,
+                    });
+                } else {
+                    instrs.push(MachInstr {
+                        instr: Instruction::URegMove {
+                            dest: target::ureg_i_pre(target::SCRATCH_I),
+                            src: target::ureg_i_pre(target::FRAME_PTR),
+                        },
+                        reloc: None,
+                    });
+                    // Word-scaled (NW) modify: stack-arg addresses are in
+                    // the same word-stepped frame world as `DM(±N, I6)`.
+                    if offset != 0 {
+                        instrs.push(MachInstr {
+                            instr: Instruction::Modify {
+                                i_reg: target::SCRATCH_I,
+                                dst: target::SCRATCH_I,
+                                value: offset,
+                                width: MemWidth::Nw,
+                                bitrev: false,
+                            },
+                            reloc: None,
+                        });
+                    }
+                    // Read at DM(I4, 0). Use a zero-offset post-modify via
+                    // M5 (= 0 at startup, same convention as
+                    // `emit_indirect_access`) so the instruction encodes
+                    // as a Type-3 post-modify form that tolerates
+                    // byte-addressable data memory.
+                    instrs.push(MachInstr {
+                        instr: Instruction::UregDagMove {
+                            pm: false,
+                            write: false,
+                            ureg: *dst as u32,
                             i_reg: target::SCRATCH_I,
-                            dst: target::SCRATCH_I,
-                            value: offset,
-                            width: MemWidth::Nw,
-                            bitrev: false,
+                            m_reg: 5,
+                            cond: target::COND_TRUE,
+                            compute: None,
+                            post_modify: true,
+                            lw: false,
                         },
                         reloc: None,
                     });
                 }
-                // Read at DM(I4, 0). Use a zero-offset post-modify via
-                // M5 (= 0 at startup, same convention as
-                // `emit_indirect_access`) so the instruction encodes
-                // as a Type-3 post-modify form that tolerates
-                // byte-addressable data memory.
-                instrs.push(MachInstr {
-                    instr: Instruction::UregDagMove {
-                        pm: false,
-                        write: false,
-                        ureg: *dst as u32,
-                        i_reg: target::SCRATCH_I,
-                        m_reg: 5,
-                        cond: target::COND_TRUE,
-                        compute: None,
-                        post_modify: true,
-                        lw: false,
-                    },
-                    reloc: None,
-                });
             }
 
             // ---- 64-bit instruction selection ----

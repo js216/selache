@@ -6421,6 +6421,23 @@ fn build_prologue(
     }
     for (i, &reg) in callee_saved.iter().enumerate() {
         let slot_offset = -(i as i8) - 1 - (FRAME_SKIP as i8);
+        // A DAG2 register is stored through I6 itself: the Ureg may not be
+        // of the address's own DAG (Programming Reference, Type 15a), and
+        // I6 is DAG1's.  SELCC_NO=dag2_saves: by way of R0 too.
+        if reg >= 0x10 && reg & 0xF >= 8 && !crate::switches::off("dag2_saves") {
+            instrs.push(MachInstr {
+                instr: Instruction::UregMemAccess {
+                    pm: false,
+                    i_reg: target::FRAME_PTR,
+                    write: true,
+                    lw: false,
+                    ureg: reg,
+                    offset: slot_offset as i32,
+                },
+                reloc: None,
+            });
+            continue;
+        }
         let dreg = if reg >= 0x10 {
             // A DAG1 register cannot be stored through I6, in the same
             // DAG, so it goes by way of R0, which holds nothing on entry.
@@ -12157,12 +12174,9 @@ mod tests {
         let text = round_trip_disasm(src);
         // Expect a frame-relative DM load (the 4th arg from the stack).
         // The ABI frame link slot is immediately below I6, so the first
-        // stack-passed argument is reached by modifying I6 upward.
+        // stack-passed argument is one word above it.
         let has_frame_load = text.iter().any(|t| {
-            (t.contains("DM (-0x") && t.contains(",I6)")
-                || t.contains("I4=I6")
-                || t.contains("I4=MODIFY (I4,0x1)(NW)"))
-                && !t.contains("=R") // it's a READ, not a callee-save store
+            t.contains("DM (0x1,I6)") && !t.contains("=R") // it's a READ, not a callee-save store
         });
         assert!(
             has_frame_load,
@@ -12174,7 +12188,7 @@ mod tests {
     fn rt_first_stack_arg_skips_frame_link_slot() {
         let asm = compile("int f(int a, int b, int c, int d) { return d; }").text;
         assert!(
-            asm.contains("I4=MODIFY (I4,0x1)(NW);"),
+            asm.contains("=DM (0x1,I6);"),
             "first stack-passed argument must live at I6 + 1, got:\n{asm}"
         );
     }

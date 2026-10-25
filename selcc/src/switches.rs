@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 72] = [
+pub const SWITCHES: [(&str, &str); 74] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
@@ -26,6 +26,7 @@ pub const SWITCHES: [(&str, &str); 72] = [
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
     ("dag2", "pointer walks use DAG1 only"),
+    ("dag2_saves", "a DAG2 register the function keeps for its caller is saved by way of R0, not stored through I6"),
     ("dag_reuse", "each DAG register to one pointer walk a function"),
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
@@ -78,6 +79,7 @@ pub const SWITCHES: [(&str, &str); 72] = [
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
+    ("stack_args", "an argument passed on the stack is read by way of I4, set from I6 and moved to it, not at its offset from I6"),
     ("sub_word", "a char or short in memory is read as its word and the lane taken out, and written by a read-modify-write of the word"),
     ("thread_jumps", "a jump to a jump is taken twice, and a jump to the next op is kept"),
     ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
