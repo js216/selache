@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa9cd300 */
-/* @exp_ticks 0x2a */
-/* @sim_err 16 */
+/* @exp_ticks 0x27 */
+/* @sim_err 8 */
 struct t0 {
    short m0;
    unsigned short m1;

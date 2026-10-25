@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1b2 */
-/* @exp_ticks 0x19 */
+/* @exp_ticks 0x16 */
 /* @sim_err 8 */
 /* C99 6.5.2.5p5-6: a compound literal at file scope denotes an object with
    static storage duration.  An array one decays to a pointer to its first

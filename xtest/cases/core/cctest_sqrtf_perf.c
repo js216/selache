@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x471 */
-/* @exp_ticks 0x6a2a */
+/* @exp_ticks 0x5912 */
 /* @sim_err 8 */
 
 /* 512 square roots of 64 values spread over the exponent range; the answer

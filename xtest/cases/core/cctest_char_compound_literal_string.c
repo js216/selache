@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x796100 */
-/* @exp_ticks 0x18 */
+/* @exp_ticks 0x14 */
 /* @sim_err 8 */
 
 /* `(char[]){"xyz"}` is four chars from one string (C99 6.7.8p14); read at

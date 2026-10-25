@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfff */
-/* @exp_ticks 0x492 */
+/* @exp_ticks 0x37f */
 /* @sim_err 8 */
 
 /* Quotients within an ulp of IEEE 754's where the iteration's own

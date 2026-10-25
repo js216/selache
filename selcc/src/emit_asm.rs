@@ -25,7 +25,7 @@ use crate::mach::{MachInstr, Reloc, RelocKind};
 use crate::regalloc;
 use crate::target;
 
-use selinstr::encode::{self, AluOp, BranchTarget, ComputeOp, Instruction, MemAccess, MemWidth};
+use selinstr::encode::{self, AluOp, BranchTarget, ComputeOp, Instruction, MemAccess, MemWidth, SubAddr};
 
 /// A fully-emitted asm module: the text ready to be handed to selas.
 pub struct AsmModule {
@@ -6197,6 +6197,7 @@ fn instr_writes_reg(instr: &Instruction, reg: u32) -> bool {
                 || compute.is_some_and(|c| compute_writes_reg(&c, reg))
         }
         Instruction::RegisterSwap { dreg, cdreg, .. } => dreg == reg || cdreg == reg,
+        Instruction::SubWordMove { write, ureg, .. } => !write && ureg_is_data_reg(ureg, reg),
         Instruction::UregTransfer {
             dst_ureg, compute, ..
         } => {
@@ -7910,6 +7911,9 @@ pub(crate) fn scratch_access(instr: &Instruction, pm: bool) -> bool {
         Instruction::DualMove { dm, pm: p, .. } => (if pm { p.i_reg } else { dm.i_reg }) == s,
         Instruction::ImmStore { pm: p, i_reg, .. } => p == pm && i_reg == s,
         Instruction::ImmShiftMem { i_reg, .. } => !pm && i_reg == s,
+        Instruction::SubWordMove { addr: SubAddr::Dag { pm: p, i_reg, .. } | SubAddr::Imm { pm: p, i_reg, .. }, .. } => {
+            p == pm && i_reg == s
+        }
         _ => false,
     }
 }
@@ -8772,6 +8776,9 @@ fn source_regs(instr: &Instruction) -> Vec<u32> {
         } => {
             compute_source_regs(&c, &mut regs);
         }
+        // A byte or short store reads its register (calloc's zero, a
+        // constant folded into the copy beside it, was stored unset).
+        Instruction::SubWordMove { write: true, ureg, .. } if ureg < 0x10 => regs.push(ureg & 0xF),
         // The rest of the forms that can read a data register.  Under-
         // reporting one is how a pushed argument lost its definition:
         // eliminate_copies counts uses from here, and a reader it cannot

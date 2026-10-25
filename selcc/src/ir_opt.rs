@@ -854,6 +854,7 @@ pub fn strength_reduce_nonnegative_divisions(ops: &[IrOp]) -> Vec<IrOp> {
             }
             IrOp::Store(..)
             | IrOp::Store64(..)
+            | IrOp::StoreSub(..)
             | IrOp::StoreGlobal(..)
             | IrOp::Call(..)
             | IrOp::CallIndirect(..)
@@ -1305,6 +1306,7 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
                         op,
                         IrOp::Store(..)
                             | IrOp::Store64(..)
+                            | IrOp::StoreSub(..)
                             | IrOp::StoreGlobal(..)
                             | IrOp::WriteGlobal64(..)
                     ) {
@@ -2167,6 +2169,7 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
             | IrOp::StackRestore(_)
             | IrOp::StackAlloc(..)
             | IrOp::Store64(_, _, _)
+            | IrOp::StoreSub(..)
             | IrOp::StoreGlobal(..)
             | IrOp::WriteGlobal64(..) => {
                 slot_values.clear();
@@ -2258,6 +2261,8 @@ pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
             | IrOp::Load64(_, _, _)
             | IrOp::Store(_, _, _)
             | IrOp::Store64(_, _, _)
+            | IrOp::LoadSub(..)
+            | IrOp::StoreSub(..)
             | IrOp::LoadImm(_, _)
             | IrOp::LoadImm64(_, _)
             | IrOp::LoadGlobal(_, _)
@@ -2640,6 +2645,17 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
             IrOp::Store(val, base, slot) => {
                 let base = resolve_pointer_base(&mut aliases, &mut out, *base);
                 out.push(IrOp::Store(resolve(&aliases, *val), base, *slot));
+                at_block_start = false;
+            }
+            IrOp::LoadSub(dst, base, off, w) => {
+                kill(&mut aliases, &mut out, *dst);
+                let base = resolve_pointer_base(&mut aliases, &mut out, *base);
+                out.push(IrOp::LoadSub(*dst, base, *off, *w));
+                at_block_start = false;
+            }
+            IrOp::StoreSub(val, base, off, w) => {
+                let base = resolve_pointer_base(&mut aliases, &mut out, *base);
+                out.push(IrOp::StoreSub(resolve(&aliases, *val), base, *off, *w));
                 at_block_start = false;
             }
             IrOp::Call(dst, name, args) => {
@@ -3544,6 +3560,8 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                 | IrOp::Store(_, _, slot)
                 | IrOp::Load64(_, _, slot)
                 | IrOp::Store64(_, _, slot)
+                | IrOp::LoadSub(_, _, slot, _)
+                | IrOp::StoreSub(_, _, slot, _)
                 | IrOp::FrameAddr(_, slot) => *slot == info.counter_slot,
                 _ => false,
             };
@@ -3934,7 +3952,7 @@ fn hoistable_loop_bound_op(op: &IrOp, counter_vreg: VReg, defined: &HashSet<VReg
 
 fn loop_body_allows_hoisted_bound_loads(body: &[IrOp]) -> bool {
     !body.iter().any(|op| match op {
-        IrOp::Store(_, base, _) | IrOp::Store64(_, base, _) => *base != 0,
+        IrOp::Store(_, base, _) | IrOp::Store64(_, base, _) | IrOp::StoreSub(_, base, _, _) => *base != 0,
         IrOp::Call(..)
         | IrOp::CallIndirect(..)
         | IrOp::CallStruct { .. }
@@ -4306,6 +4324,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::Neg(d, _)
         | IrOp::BitNot(d, _)
         | IrOp::Load(d, _, _)
+        | IrOp::LoadSub(d, _, _, _)
         | IrOp::LoadGlobal(d, _)
         | IrOp::ReadGlobal(d, _)
         | IrOp::LoadString(d, _)
@@ -4372,6 +4391,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::BranchCond(..)
         | IrOp::Label(_)
         | IrOp::Store(..)
+        | IrOp::StoreSub(..)
         | IrOp::Store64(..)
         | IrOp::StoreGlobal(..)
         | IrOp::WriteGlobal64(..)
@@ -4474,6 +4494,8 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::LoadStructRetPtr(_) => Vec::new(),
         IrOp::Load(_, base, _) => vec![*base],
         IrOp::Store(val, base, _) => vec![*val, *base],
+        IrOp::LoadSub(_, base, _, _) => vec![*base],
+        IrOp::StoreSub(val, base, _, _) => vec![*val, *base],
         IrOp::LoadGlobal(..)
         | IrOp::ReadGlobal(..)
         | IrOp::ReadGlobal64(..)

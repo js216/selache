@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7 */
-/* @exp_ticks 0x4c */
+/* @exp_ticks 0x35 */
 /* @sim_err 8 */
 
 /* A struct returned in registers was read a whole word at a time from

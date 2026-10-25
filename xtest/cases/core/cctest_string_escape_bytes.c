@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3ff */
-/* @exp_ticks 0x2a */
+/* @exp_ticks 0x2e */
 /* @sim_err 8 */
 
 /* C99 6.4.4.4: an octal or hex escape in a string literal stands for the

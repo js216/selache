@@ -3,9 +3,9 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb2e8fc54 */
-/* @exp_ticks 0x11e4 */
+/* @exp_ticks 0xcff */
 /* @sim_err 8 */
-/* @max_ticks 38866 */
+/* @max_ticks 27624 */
 /* @slow_without early_index */
 
 // Two table reads a turn, each at an index loaded the turn before.

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xdede748 */
-/* @exp_ticks 0x2d */
-/* @sim_err 16 */
+/* @exp_ticks 0x29 */
+/* @sim_err 8 */
 
 
 static short sv[2] = {50};

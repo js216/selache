@@ -14,7 +14,7 @@ use crate::target;
 
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, MemAccess, MemWidth, MulOp,
-    ShiftOp,
+    ShiftOp, SubAddr, SubWord,
 };
 
 /// Result of instruction selection for one function.
@@ -1608,6 +1608,17 @@ pub fn select_with_name(
                 }
             }
 
+            IrOp::LoadSub(reg, base, offset, w) | IrOp::StoreSub(reg, base, offset, w) => {
+                let write = matches!(op, IrOp::StoreSub(..));
+                let width = match (w.bytes, w.signed && !write) {
+                    (1, false) => SubWord::Bw,
+                    (1, true) => SubWord::Bwse,
+                    (_, false) => SubWord::Sw,
+                    (_, true) => SubWord::Swse,
+                };
+                emit_sub_word_access(&mut instrs, *base as u32, *reg as u32, *offset, width, write);
+            }
+
             IrOp::LoadGlobal(dst, name) => {
                 // Load the address of a global symbol into a register.
                 // This emits a LoadImm with a relocation against the symbol.
@@ -3091,6 +3102,50 @@ fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write:
 /// Emit an indirect memory access through a pointer held in a data register.
 /// Transfers the pointer to I4 (scratch index register), then accesses
 /// DM(I4, offset).
+/// A byte or half-word access through the pointer in `base`: I4 set to
+/// it and moved by `offset` bytes around the access, as a word access
+/// does, then `DM(I4, M5)` with the width's suffix.
+fn emit_sub_word_access(instrs: &mut Vec<MachInstr>, base: u32, reg: u32, offset: i32, width: SubWord, write: bool) {
+    instrs.push(MachInstr {
+        instr: Instruction::URegMove { dest: target::ureg_i_pre(target::SCRATCH_I), src: base },
+        reloc: None,
+    });
+    let modify = |value: i32| MachInstr {
+        instr: Instruction::Modify {
+            i_reg: target::SCRATCH_I,
+            dst: target::SCRATCH_I,
+            value,
+            width: MemWidth::Normal,
+            bitrev: false,
+        },
+        reloc: None,
+    };
+    // `DM(k, I4)` counts k in the access's own units, bytes or shorts (on
+    // the board, xtest/cases probe 2026-10-24), six bits signed; an offset
+    // that is not one moves I4 there and back.
+    let unit = if matches!(width, SubWord::Bw | SubWord::Bwse) { 1 } else { 2 };
+    let near = (offset % unit == 0 && (-32..32).contains(&(offset / unit))).then(|| (offset / unit) as i8);
+    if near.is_none() {
+        instrs.push(modify(offset));
+    }
+    instrs.push(MachInstr {
+        instr: Instruction::SubWordMove {
+            width,
+            write,
+            ureg: reg,
+            addr: match near {
+                Some(k) => SubAddr::Imm { pm: false, i_reg: target::SCRATCH_I as u8, offset: k, post_modify: false },
+                None => SubAddr::Dag { pm: false, i_reg: target::SCRATCH_I as u8, m_reg: 5, post_modify: true },
+            },
+            cond: target::COND_TRUE,
+        },
+        reloc: None,
+    });
+    if near.is_none() {
+        instrs.push(modify(-offset));
+    }
+}
+
 fn emit_indirect_access(
     instrs: &mut Vec<MachInstr>,
     base: u32,
@@ -4743,6 +4798,10 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
                 if *b != 0 {
                     bump(*b);
                 }
+            }
+            IrOp::LoadSub(a, b, _, _) | IrOp::StoreSub(a, b, _, _) => {
+                bump(*a);
+                bump(*b);
             }
             IrOp::Call(dst, _, args)
             | IrOp::CallStruct {

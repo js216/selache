@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1ab */
-/* @exp_ticks 0x14 */
+/* @exp_ticks 0x12 */
 /* @sim_err 8 */
 
 struct Inner { int t; int *p; };

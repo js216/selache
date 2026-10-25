@@ -22507,9 +22507,8 @@ mod tests {
     fn struct_return_copies_the_objects_size_not_whole_words() {
         // Returning a 17-byte packed struct through the hidden pointer used to
         // copy ceil(17/4) = 5 whole words, writing 3 bytes past the caller's
-        // object and corrupting whatever followed it.  Every field here is
-        // word-aligned, so the only read-modify-write in the function is the
-        // copy's tail byte -- the thing that keeps those 3 bytes intact.
+        // object and corrupting whatever followed it.  The tail byte must go
+        // through I4 as a byte store after the four word stores.
         let src = "#pragma pack(push)
                    #pragma pack(1)
                    struct S0 { unsigned int a, b, c, d; unsigned char e; };
@@ -22523,9 +22522,12 @@ mod tests {
             .and_then(|(_, t)| t.split_once("RFRAME"))
             .map(|(b, _)| b.to_string())
             .expect("mk is emitted");
+        let to_i4 = |l: &&str| l.contains("I4") && l.contains(")=R");
+        let words = mk.lines().filter(to_i4).filter(|l| !l.contains("(BW)")).count();
+        let bytes = mk.lines().filter(to_i4).filter(|l| l.contains("(BW)")).count();
         assert!(
-            mk.contains("NOT R"),
-            "the 17th byte must be stored read-modify-write so the copy does not \
+            words == 4 && bytes == 1,
+            "the 17th byte must be stored alone so the copy does not \
              write past the object:\n{mk}"
         );
     }

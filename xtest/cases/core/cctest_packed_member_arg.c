@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3 */
-/* @exp_ticks 0x4c */
-/* @sim_err 16 */
+/* @exp_ticks 0x30 */
+/* @sim_err 8 */
 
 /* A one-word struct of alignment 1 at byte 10 of a by-value parameter,
    passed on: inlined, the word load of it read a frame slot nothing had

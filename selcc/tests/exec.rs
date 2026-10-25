@@ -1721,3 +1721,16 @@ fn blocks_never_alive_at_once_share_their_slots() {
         .expect("a frame");
     assert!(frame < 100, "frame of {frame} words:\n{}", run.asm);
 }
+
+/// A byte store reads its register: the constant 3, the loop's first
+/// index and the byte stored, came from one load the copy beside it
+/// took over, and the store wrote a register nothing had set (calloc
+/// stored garbage).
+#[test]
+fn a_byte_store_keeps_the_constant_it_stores() {
+    let src = "static unsigned char b[8];
+               static void fill(unsigned char *p, int n) { for (int i = 3; i < n; i++) p[i] = 3; }
+               int main(void) { fill(b, 8); return b[3] + b[7]; }";
+    let run = run(src);
+    assert_eq!(run.r0, 6, "{}", run.asm);
+}

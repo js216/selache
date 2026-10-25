@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x148 */
-/* @exp_ticks 0x16 */
+/* @exp_ticks 0x13 */
 /* @sim_err 8 */
 
 struct H { int tag; const char *s; };

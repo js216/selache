@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb62 */
-/* @exp_ticks 0x1c */
+/* @exp_ticks 0x1f */
 /* @sim_err 8 */
 /* C99 6.7.8: a string literal may initialize a character array through a
    designator, exactly as it may positionally.  The designated path used

@@ -33,8 +33,9 @@ enum Key {
     Op(u8, Vec<Operand>, Vec<i64>),
     /// A frame slot's contents.
     Frame(i32),
-    /// The word at an address plus an offset.
-    Load(Operand, i32),
+    /// The word at an address plus an offset, or the byte or short there
+    /// as a sub-word load extends it.
+    Load(Operand, i32, Option<crate::ir::SubWidth>),
     /// A global's value.
     Global(String),
 }
@@ -47,7 +48,7 @@ impl Key {
     fn reads(&self, v: VReg) -> bool {
         match self {
             Key::Op(_, ops, _) => ops.contains(&Operand::Reg(v)),
-            Key::Load(b, _) => *b == Operand::Reg(v),
+            Key::Load(b, _, _) => *b == Operand::Reg(v),
             _ => false,
         }
     }
@@ -111,7 +112,7 @@ impl Facts {
                             }
                         }
                     }
-                    Key::Load(Operand::Reg(r), _) if r != v => touch(*r),
+                    Key::Load(Operand::Reg(r), _, _) if r != v => touch(*r),
                     _ => {}
                 }
                 if k.memory() {
@@ -327,6 +328,7 @@ fn writes_memory(op: &IrOp) -> bool {
         | IrOp::CallIndirectStruct { .. }
         | IrOp::Store(..)
         | IrOp::Store64(..)
+        | IrOp::StoreSub(..)
         | IrOp::StoreGlobal(..)
         | IrOp::WriteGlobal64(..)
         | IrOp::StackSave(_)
@@ -402,7 +404,11 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
             return op.clone();
         }
         IrOp::Load(d, b, k) if r.loads => {
-            let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k) };
+            let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k, None) };
+            return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
+        }
+        IrOp::LoadSub(d, b, k, w) if r.loads => {
+            let key = Key::Load(st.operand(*b, cx), *k, Some(*w));
             return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
         IrOp::ReadGlobal(d, n) if (r.plain)(n) => {
@@ -411,7 +417,7 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
         IrOp::Store(v, b, k) => {
             st.kill_memory(cx);
             if r.loads && v != b {
-                let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k) };
+                let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k, None) };
                 st.learn(Fact::Have(key, *v), cx);
             }
             return op.clone();
@@ -633,6 +639,21 @@ mod tests {
         ];
         let out = reuse(&ops, &all());
         assert_eq!(out[5], IrOp::Copy(6, 3), "{out:?}");
+    }
+
+    /// A byte read twice through the same pointer is read once, as a word
+    /// is; one of another width, or after a store, is read again.
+    #[test]
+    fn a_sub_word_load_is_reused_like_a_word() {
+        use crate::ir::SubWidth;
+        let b = SubWidth { bytes: 1, signed: false };
+        let h = SubWidth { bytes: 2, signed: true };
+        let twice = vec![IrOp::LoadSub(3, 1, 0, b), IrOp::LoadSub(4, 1, 0, b), IrOp::Ret(None)];
+        assert_eq!(reuse(&twice, &all())[1], IrOp::Copy(4, 3));
+        let widths = vec![IrOp::LoadSub(3, 1, 0, b), IrOp::LoadSub(4, 1, 0, h), IrOp::Ret(None)];
+        assert_eq!(reuse(&widths, &all()), widths);
+        let stored = vec![IrOp::LoadSub(3, 1, 0, b), IrOp::StoreSub(8, 7, 0, b), IrOp::LoadSub(4, 1, 0, b), IrOp::Ret(None)];
+        assert_eq!(reuse(&stored, &all()), stored);
     }
 
     /// A store between, a join from a path that did not load, or the

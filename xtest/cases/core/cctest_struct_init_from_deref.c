@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7a7a7a */
-/* @exp_ticks 0x12 */
+/* @exp_ticks 0x11 */
 /* @sim_err 8 */
 
 /* A one-word struct initialized from `*&g`, `*p` or `*d()` is a copy of

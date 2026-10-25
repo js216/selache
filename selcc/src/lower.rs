@@ -5641,6 +5641,13 @@ fn narrow_normalize_load(ctx: &mut LowerCtx, val: VReg, ty: &Type) -> VReg {
 /// the DM DAG fetches whole 32-bit parcels, so the software
 /// byte-extract is what makes a `char *` deref satisfy C99 6.3.2.3 p7.
 fn emit_byte_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VReg {
+    // The part's (BW) and (BWSE) moves read the byte itself.
+    // SELCC_NO=sub_word: the word read and the lane taken out of it.
+    if !crate::switches::off("sub_word") {
+        let dst = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadSub(dst, addr, 0, crate::ir::SubWidth { bytes: 1, signed }));
+        return dst;
+    }
     // word_addr = addr & ~3
     let mask_word = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(mask_word, !3i64 & 0xFFFFFFFF));
@@ -5843,6 +5850,11 @@ fn emit_64bit_byte_extract(ctx: &mut LowerCtx, value: VReg, byte_index: VReg) ->
 ///   new       = cleared | placed
 ///   store(word_addr, 0) = new
 fn emit_byte_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
+    // (BW) writes the byte alone; SELCC_NO=sub_word: the read-modify-write.
+    if !crate::switches::off("sub_word") {
+        ctx.emit(IrOp::StoreSub(val, addr, 0, crate::ir::SubWidth { bytes: 1, signed: false }));
+        return;
+    }
     let mask_word = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(mask_word, !3i64 & 0xFFFFFFFF));
     let word_addr = ctx.alloc_vreg();
@@ -5887,6 +5899,11 @@ fn emit_byte_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
 ///
 /// Odd packed-struct fields must use `emit_unaligned_short_load` instead.
 fn emit_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VReg {
+    if !crate::switches::off("sub_word") {
+        let dst = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadSub(dst, addr, 0, crate::ir::SubWidth { bytes: 2, signed }));
+        return dst;
+    }
     let mask_word = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(mask_word, !3i64 & 0xFFFFFFFF));
     let word_addr = ctx.alloc_vreg();
@@ -5930,6 +5947,10 @@ fn emit_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VReg {
 ///
 /// Odd packed-struct fields must use `emit_unaligned_short_store` instead.
 fn emit_short_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
+    if !crate::switches::off("sub_word") {
+        ctx.emit(IrOp::StoreSub(val, addr, 0, crate::ir::SubWidth { bytes: 2, signed: false }));
+        return;
+    }
     let mask_word = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(mask_word, !3i64 & 0xFFFFFFFF));
     let word_addr = ctx.alloc_vreg();
@@ -17128,6 +17149,7 @@ fn lower_to_bool(ctx: &mut LowerCtx, val: VReg) -> VReg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::SubWidth;
     use crate::parse;
 
     /// A void function whose last block is reached only by jumps -- the
@@ -18104,9 +18126,11 @@ mod tests {
         )
         .unwrap()
         .ops;
-        assert!(ops.iter().any(|op| matches!(op, IrOp::BitNot(..))));
-        assert!(ops.iter().any(|op| matches!(op, IrOp::BitOr(..))));
-        assert!(ops.iter().any(|op| matches!(op, IrOp::Store(..))));
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            IrOp::StoreSub(_, _, _, SubWidth { bytes: 1, .. })
+        )));
+        assert!(!ops.iter().any(|op| matches!(op, IrOp::Store(..))));
     }
 
     #[test]
@@ -18669,7 +18693,7 @@ mod tests {
         let ops = lower_first_function_with_unit_packs(src);
         let stores = ops
             .iter()
-            .filter(|op| matches!(op, IrOp::Store(..)))
+            .filter(|op| matches!(op, IrOp::StoreSub(_, _, _, SubWidth { bytes: 1, .. })))
             .count();
         assert!(
             stores >= 2,
@@ -18731,7 +18755,7 @@ mod tests {
         let ops = lower_first_function_with_unit_packs(src);
         let stores = ops
             .iter()
-            .filter(|op| matches!(op, IrOp::Store(..)))
+            .filter(|op| matches!(op, IrOp::StoreSub(_, _, _, SubWidth { bytes: 1, .. })))
             .count();
         assert!(
             stores >= 2,
@@ -18813,10 +18837,13 @@ mod tests {
             bitors >= 1,
             "expected odd-offset word load to combine split word loads; got ops: {ops:?}"
         );
-        let loads = ops.iter().filter(|op| matches!(op, IrOp::Load(..))).count();
+        let loads = ops
+            .iter()
+            .filter(|op| matches!(op, IrOp::LoadSub(_, _, _, SubWidth { bytes: 1, .. })))
+            .count();
         assert!(
-            loads >= 2,
-            "expected odd-offset word load to read two storage words; got ops: {ops:?}"
+            loads == 4,
+            "expected odd-offset word load to read four bytes; got ops: {ops:?}"
         );
     }
 
@@ -18882,8 +18909,8 @@ mod tests {
                    void f(void) { struct s a = {0x1234U}; struct s g[5]; g[3] = a; }";
         let ops = lower_first_function_with_unit_packs(src);
         assert!(
-            ops.iter().any(|op| matches!(op, IrOp::BitNot(..))),
-            "expected packed struct assignment to use preserving stores; got ops: {ops:?}"
+            ops.iter().any(|op| matches!(op, IrOp::StoreSub(..))),
+            "expected packed struct assignment to use byte stores; got ops: {ops:?}"
         );
         assert!(
             ops.iter().any(|op| matches!(op, IrOp::LoadImm(_, -8))),
@@ -18999,13 +19026,14 @@ mod tests {
         )
         .unwrap()
         .ops;
-        let mask_count = ops
-            .iter()
-            .filter(|op| matches!(op, IrOp::BitAnd(..)))
-            .count();
+        let narrow = |bytes| {
+            ops.iter().any(|op| {
+                matches!(op, IrOp::LoadSub(_, _, 0, w) if *w == SubWidth { bytes, signed: true })
+            })
+        };
         assert!(
-            mask_count >= 2,
-            "expected byte and short union member loads to mask: {ops:?}"
+            narrow(1) && narrow(2),
+            "expected byte and short union member loads to be narrow: {ops:?}"
         );
     }
 

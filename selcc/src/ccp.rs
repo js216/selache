@@ -316,7 +316,7 @@ fn mem_loc(op: &IrOp, cx: &Ctx) -> Option<(Loc, VReg, bool)> {
 /// a location `mem_loc` names.
 fn may_write_globals(op: &IrOp, cx: &Ctx) -> bool {
     match op {
-        IrOp::Store(_, base, _) | IrOp::Store64(_, base, _) => *base != 0,
+        IrOp::Store(_, base, _) | IrOp::Store64(_, base, _) | IrOp::StoreSub(_, base, _, _) => *base != 0,
         IrOp::StoreGlobal(_, n) => !(cx.plain)(n),
         IrOp::Call(..)
         | IrOp::CallIndirect(..)

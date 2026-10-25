@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
-/* @exp_ticks 0x30 */
+/* @exp_ticks 0x23 */
 /* @sim_err 8 */
 
 /* A 64-bit parameter past the three argument registers arrives half in R12

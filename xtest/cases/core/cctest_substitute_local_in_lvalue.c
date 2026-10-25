@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1f */
-/* @exp_ticks 0x43 */
+/* @exp_ticks 0x39 */
 /* @sim_err 8 */
 
 /* A local initialized by a constant and never written is replaced by

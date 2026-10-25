@@ -2779,6 +2779,7 @@ fn may_write_memory(op: &IrOp) -> bool {
         | IrOp::CallIndirectStruct { .. }
         | IrOp::Store(..)
         | IrOp::Store64(..)
+        | IrOp::StoreSub(..)
         | IrOp::StoreGlobal(..)
         | IrOp::WriteGlobal64(..)
         | IrOp::StackSave(_)
@@ -3139,8 +3140,8 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
     };
     let mem = |op: &IrOp| -> Option<bool> {
         match op {
-            IrOp::Load(..) | IrOp::Load64(..) | IrOp::ReadGlobal(..) | IrOp::ReadGlobal64(..) => Some(false),
-            IrOp::Store(..) | IrOp::Store64(..) | IrOp::StoreGlobal(..) | IrOp::WriteGlobal64(..) => Some(true),
+            IrOp::Load(..) | IrOp::Load64(..) | IrOp::LoadSub(..) | IrOp::ReadGlobal(..) | IrOp::ReadGlobal64(..) => Some(false),
+            IrOp::Store(..) | IrOp::Store64(..) | IrOp::StoreSub(..) | IrOp::StoreGlobal(..) | IrOp::WriteGlobal64(..) => Some(true),
             IrOp::Dag(crate::ir::DagOp::Load { .. }) => Some(false),
             IrOp::Dag(crate::ir::DagOp::Store { .. }) => Some(true),
             _ => None,

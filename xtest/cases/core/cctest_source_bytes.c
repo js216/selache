@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x22 */
+/* @exp_ticks 0x1e */
 /* @sim_err 8 */
 
 /* C source is bytes: one of 0x80 or more in a literal is that byte, through

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1e1a */
-/* @exp_ticks 0x11 */
+/* @exp_ticks 0x10 */
 /* @sim_err 8 */
 
 struct S0 { unsigned long long f0; short f1; unsigned short f2; const short f3; };

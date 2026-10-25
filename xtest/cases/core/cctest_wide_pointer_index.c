@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x24d5f5e */
-/* @exp_ticks 0x138 */
+/* @exp_ticks 0xf0 */
 /* @sim_err 8 */
 
 /* `p + n` is a pointer, which is one word on this target however wide

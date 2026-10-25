@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x69d */
+/* @exp_ticks 0x5e5 */
 /* @sim_err 8 */
 
 /* powf(x, n) for an integer n against the correctly rounded power.

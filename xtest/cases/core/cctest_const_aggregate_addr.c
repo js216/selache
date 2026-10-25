@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a5 */
-/* @exp_ticks 0x16 */
+/* @exp_ticks 0x15 */
 /* @sim_err 8 */
 
 static const int tbl[4] = { 1, 2, 3, 4 };

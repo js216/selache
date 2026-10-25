@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x919 */
-/* @exp_ticks 0x26 */
+/* @exp_ticks 0x24 */
 /* @sim_err 8 */
 /* A pointer bound to an array compound literal is folded to its values
  * when every later use is a constant-index read.  A store through it is

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x39b */
+/* @exp_ticks 0x286 */
 /* @sim_err 8 */
 
 /* The part rounds a result below 2^-126 as IEEE 754 does, to the subnormal

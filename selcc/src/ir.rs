@@ -52,6 +52,14 @@ pub struct AsmBlock {
     pub targets: Vec<Option<String>>,
 }
 
+/// How many bytes a `LoadSub` or `StoreSub` moves, and whether a load
+/// sign-extends them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SubWidth {
+    pub bytes: u8,
+    pub signed: bool,
+}
+
 /// A single IR operation in three-address code form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IrOp {
@@ -178,6 +186,13 @@ pub enum IrOp {
     Load(VReg, VReg, i32),
     /// mem[base + offset] = src
     Store(VReg, VReg, i32),
+    /// dst = the byte or half-word at base + offset, zero- or
+    /// sign-extended: the part's (BW), (BWSE), (SW) and (SWSE) moves.  A
+    /// half-word's address is even.
+    LoadSub(VReg, VReg, i32, SubWidth),
+    /// The low byte or half-word of src to base + offset, the rest of
+    /// the word it lies in untouched.
+    StoreSub(VReg, VReg, i32, SubWidth),
     /// dst = address of global symbol
     LoadGlobal(VReg, String),
     /// dst = value at global symbol (32-bit scalar read)
@@ -568,7 +583,9 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             | IrOp::FCmp(a, b)
             | IrOp::StackAlloc(a, b)
             | IrOp::Load(a, b, _)
-            | IrOp::Store(a, b, _) => {
+            | IrOp::Store(a, b, _)
+            | IrOp::LoadSub(a, b, _, _)
+            | IrOp::StoreSub(a, b, _, _) => {
                 record_used(*a, &mut used);
                 record_used(*b, &mut used);
             }
@@ -985,6 +1002,8 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::Label(l) => IrOp::Label(*l),
         IrOp::Load(d, b, off) => IrOp::Load(apply(*d), apply(*b), *off),
         IrOp::Store(s, b, off) => IrOp::Store(apply(*s), apply(*b), *off),
+        IrOp::LoadSub(d, b, off, w) => IrOp::LoadSub(apply(*d), apply(*b), *off, *w),
+        IrOp::StoreSub(s, b, off, w) => IrOp::StoreSub(apply(*s), apply(*b), *off, *w),
         IrOp::LoadGlobal(d, n) => IrOp::LoadGlobal(apply(*d), n.clone()),
         IrOp::ReadGlobal(d, n) => IrOp::ReadGlobal(apply(*d), n.clone()),
         IrOp::StoreGlobal(s, n) => IrOp::StoreGlobal(apply(*s), n.clone()),
