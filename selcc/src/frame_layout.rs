@@ -84,7 +84,8 @@ pub(crate) fn loop_depth(ops: &[IrOp]) -> Vec<u32> {
 /// around it, so no pass moved an access across blocks that now share.
 /// `scopes` names each object's scope, `parents` each scope's enclosing
 /// one; an object past `scopes`, an inlined callee's, is the function's
-/// own.  `None` when the frame names a slot no object covers.
+/// own.  The objects come back as placed, those with no access left out.
+/// `None` when the frame names a slot no object covers.
 pub fn share_scope_slots(
     ops: &[IrOp],
     objects: &[(u32, u32)],
@@ -95,10 +96,23 @@ pub fn share_scope_slots(
     if n < 2 {
         return None;
     }
+    // An object the passes left no access to, a scalar now in a register,
+    // takes no slots.  A pair access names its deeper word and reaches the
+    // one below it.
+    let mut named = std::collections::HashSet::new();
+    for op in ops {
+        if let Some(s) = direct_slot(op) {
+            named.insert(s);
+            if matches!(op, IrOp::Load64(..) | IrOp::Store64(..)) {
+                named.insert(s - 1);
+            }
+        }
+    }
+    let used: Vec<bool> = objects.iter().map(|&(lo, hi)| (lo as i32..=hi as i32).any(|s| named.contains(&s))).collect();
     let words = |&(lo, hi): &(u32, u32)| hi - lo + 1;
     let scope = |k: usize| scopes.get(k).copied().unwrap_or(0);
     let mut own = vec![0u32; n];
-    for (k, o) in objects.iter().enumerate() {
+    for (k, o) in objects.iter().enumerate().filter(|&(k, _)| used[k]) {
         own[scope(k)] += words(o);
     }
     // An inner scope is made after the one around it, so a pass from the
@@ -119,7 +133,7 @@ pub fn share_scope_slots(
     let end = objects.iter().map(|&(_, hi)| hi as usize + 1).max().unwrap_or(0);
     let mut map = vec![u32::MAX; end];
     let mut moved = Vec::with_capacity(objects.len());
-    for (k, o) in objects.iter().enumerate() {
+    for (k, o) in objects.iter().enumerate().filter(|&(k, _)| used[k]) {
         let sc = scope(k);
         let at = next[sc];
         next[sc] += words(o);
