@@ -1916,11 +1916,13 @@ fn trace_walk(
         if let Some(c) = constant(ops, defs, v) {
             return Some(Offset { bytes: sign * c, steps: 0 });
         }
-        if !invariant(v) || sign < 0 || w.stride.is_some_and(|s| s != v) {
+        // SELCC_NO=down_walks: a pointer stepped down by a stride passed
+        // in stays in an R register.
+        if !invariant(v) || (sign < 0 && crate::switches::off("down_walks")) || w.stride.is_some_and(|s| s != v) {
             return None;
         }
         w.stride = Some(v);
-        Some(Offset { bytes: 0, steps: 1 })
+        Some(Offset { bytes: 0, steps: sign })
     };
     for i in lo..hi {
         let op = &ops[i];
@@ -2242,6 +2244,12 @@ fn walk_loop(
                     v
                 }
                 (0, 1) => words_of(ops, &defs, w.stride?, pre, &mut fresh)?,
+                (0, -1) => {
+                    let up = words_of(ops, &defs, w.stride?, pre, &mut fresh)?;
+                    let v = fresh();
+                    pre.push(IrOp::Neg(v, up));
+                    v
+                }
                 _ => return None,
             };
             let k = m_free.iter().position(|&m| (m >= 8) == dag2)?;
@@ -3339,6 +3347,10 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             None => base,
         }
     };
+    // The sums already walked: one a constant is added to, `p + 1` for
+    // the second byte at p, is an access's offset from that walk, not a
+    // walk of its own, and so is a constant added to that.
+    let mut walked: HashSet<VReg> = HashSet::new();
     for j in lo..hi {
         let IrOp::Add(a, x, y) = ops[j] else { continue };
         if defs.get(&a) != Some(&1) || !top[j - lo] {
@@ -3350,10 +3362,14 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             if defined_in.contains(&base) || !defined_in.contains(&t) {
                 continue;
             }
+            if walked.contains(&root(t, j).0) && constant(ops, &defs, base).is_some() {
+                walked.insert(a);
+                break;
+            }
             let Some(f) = affine(ops, &defs, &defined_in, &top, lo, t, j, 0) else { continue };
             // A counter added unscaled is its own update, or a pointer's
             // step: left as it is.
-            if f.a == 1 && f.inv.is_none() && f.b == 0 {
+            if f.a == 1 && f.inv.is_none() && f.b == 0 && f.add.is_none() {
                 continue;
             }
             // Unscaled, the walk saves no multiply: it pays only where
@@ -3372,11 +3388,12 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             if f.inv.is_some() && crate::switches::off("derived_walks") {
                 continue;
             }
-            let key = IndexWalk { base: same_address(base, dag_addresses(ops, &defined_in, a, 0)), k: f.k, a: f.a, inv: f.inv, b: f.b };
+            let key = IndexWalk { base: same_address(base, dag_addresses(ops, &defined_in, a, 0)), k: f.k, a: f.a, inv: f.inv, b: f.b, add: f.add };
             match groups.iter_mut().find(|(g, _)| *g == key) {
                 Some((_, v)) => v.push(j),
                 None => groups.push((key, vec![j])),
             }
+            walked.insert(a);
             break;
         }
     }
@@ -3408,12 +3425,27 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             }
             None => pre.extend([IrOp::Mul(o, w.k, f), IrOp::LoadImm(c, w.a * step)]),
         }
-        if w.b == 0 {
-            pre.push(IrOp::Add(p, w.base, o));
-        } else {
-            let (q, bv) = (fresh(), fresh());
-            pre.extend([IrOp::Add(q, w.base, o), IrOp::LoadImm(bv, w.b), IrOp::Add(p, q, bv)]);
+        // The start: base + a k inv, then b and m add, the last sum into
+        // p itself.
+        let mut terms = Vec::new();
+        if w.b != 0 {
+            let bv = fresh();
+            pre.push(IrOp::LoadImm(bv, w.b));
+            terms.push(bv);
         }
+        if let Some((v, m)) = w.add {
+            let (mv, t) = (fresh(), fresh());
+            pre.extend([IrOp::LoadImm(mv, m), IrOp::Mul(t, v, mv)]);
+            terms.push(t);
+        }
+        let mut at = w.base;
+        let mut x = o;
+        for t in terms {
+            let q = fresh();
+            pre.push(IrOp::Add(q, at, x));
+            (at, x) = (q, t);
+        }
+        pre.push(IrOp::Add(p, at, x));
         for &j in adds {
             let IrOp::Add(a, ..) = ops[j] else { unreachable!() };
             replace.insert(j, IrOp::Copy(a, p));
@@ -3473,14 +3505,17 @@ struct IndexWalk {
     a: i64,
     inv: Option<VReg>,
     b: i64,
+    add: Option<(VReg, i64)>,
 }
 
-/// What affine finds a value to be: `a k inv + b`, `k` read at `read`.
+/// What affine finds a value to be: `a k inv + b + m add`, `k` read at
+/// `read`, `add` a vreg the loop does not change (`ar[j + h]`).
 struct Affine {
     k: VReg,
     a: i64,
     inv: Option<VReg>,
     b: i64,
+    add: Option<(VReg, i64)>,
     read: usize,
 }
 
@@ -3503,11 +3538,17 @@ fn affine(
         return None;
     }
     let Some(d) = (lo..at).rev().find(|&i| dest_vregs(&ops[i]).contains(&v)).filter(|&d| top[d - lo]) else {
-        return Some(Affine { k: v, a: 1, inv: None, b: 0, read: at });
+        return Some(Affine { k: v, a: 1, inv: None, b: 0, add: None, read: at });
     };
     let konst = |x: VReg| constant(ops, defs, x);
     let inner = |x: VReg| affine(ops, defs, defined_in, top, lo, x, d, depth + 1);
-    let scaled = |f: Affine, m: i64| Some(Affine { a: f.a.checked_mul(m)?, b: f.b.checked_mul(m)?, ..f });
+    let scaled = |f: Affine, m: i64| {
+        let add = match f.add {
+            Some((v, c)) => Some((v, c.checked_mul(m)?)),
+            None => None,
+        };
+        Some(Affine { a: f.a.checked_mul(m)?, b: f.b.checked_mul(m)?, add, ..f })
+    };
     match ops[d] {
         IrOp::Copy(_, s) => {
             let f = inner(s)?;
@@ -3521,11 +3562,11 @@ fn affine(
         IrOp::Mul(_, x, m) | IrOp::Mul(_, m, x) if konst(m).is_some_and(|m| m > 0 && m <= 64) => scaled(inner(x)?, konst(m)?),
         IrOp::Mul(_, x, m) if !defined_in.contains(&m) => {
             let f = inner(x)?;
-            (f.inv.is_none() && f.b == 0).then_some(Affine { inv: Some(m), ..f })
+            (f.inv.is_none() && f.b == 0 && f.add.is_none()).then_some(Affine { inv: Some(m), ..f })
         }
         IrOp::Mul(_, m, x) if !defined_in.contains(&m) => {
             let f = inner(x)?;
-            (f.inv.is_none() && f.b == 0).then_some(Affine { inv: Some(m), ..f })
+            (f.inv.is_none() && f.b == 0 && f.add.is_none()).then_some(Affine { inv: Some(m), ..f })
         }
         IrOp::Add(_, x, c) | IrOp::Add(_, c, x) if konst(c).is_some() => {
             let f = inner(x)?;
@@ -3535,7 +3576,16 @@ fn affine(
             let f = inner(x)?;
             Some(Affine { b: f.b.checked_sub(konst(c)?)?, ..f })
         }
-        _ => Some(Affine { k: v, a: 1, inv: None, b: 0, read: at }),
+        // A value the loop does not change, added once: `j + h`.  The
+        // counter is the side the loop defines.
+        // SELCC_NO=offset_walks: computed afresh each pass.
+        IrOp::Add(_, x, y) | IrOp::Add(_, y, x)
+            if defined_in.contains(&x) && !defined_in.contains(&y) && !crate::switches::off("offset_walks") =>
+        {
+            let f = inner(x)?;
+            (f.add.is_none()).then_some(Affine { add: Some((y, 1)), ..f })
+        }
+        _ => Some(Affine { k: v, a: 1, inv: None, b: 0, add: None, read: at }),
     }
 }
 
@@ -3733,6 +3783,37 @@ mod tests {
             !ops.iter().any(|op| matches!(op, IrOp::HardwareLoop { .. })),
             "{ops:?}"
         );
+    }
+
+    /// The byte after one an index walk reaches, `p + 1`, is an offset
+    /// from that walk: one pointer, not a second one for `b + 2 i + 1`.
+    /// The pointer is the sum itself, no copy of it.
+    #[test]
+    fn the_next_byte_of_a_walk_walks_with_it() {
+        let byte = crate::ir::SubWidth { bytes: 1, signed: false };
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadGlobal(2, "b".into()),
+            IrOp::LoadImm(3, 1),
+            IrOp::LoadImm(4, 1),
+            IrOp::HardwareLoop { count: 8, end_label: 9 },
+            IrOp::Shl(5, 1, 4),
+            IrOp::Add(6, 2, 5),
+            IrOp::LoadSub(7, 6, 0, byte),
+            IrOp::Add(8, 6, 3),
+            IrOp::LoadSub(10, 8, 0, byte),
+            IrOp::Add(11, 7, 10),
+            IrOp::StoreGlobal(11, "s".into()),
+            IrOp::Add(13, 1, 3),
+            IrOp::Copy(1, 13),
+            IrOp::Label(9),
+            IrOp::Ret(None),
+        ];
+        let out = index_walks(&ops);
+        let h = out.iter().position(|op| matches!(op, IrOp::HardwareLoop { .. })).expect("the loop");
+        let muls = out[..h].iter().filter(|op| matches!(op, IrOp::Mul(..))).count();
+        assert_eq!(muls, 1, "{out:?}");
+        assert!(!out[..h].iter().any(|op| matches!(op, IrOp::Copy(..))), "{out:?}");
     }
 
     /// A loop whose top is also reached by a jump from outside has no

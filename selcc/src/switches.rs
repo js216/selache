@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 64] = [
+pub const SWITCHES: [(&str, &str); 66] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -27,6 +27,7 @@ pub const SWITCHES: [(&str, &str); 64] = [
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
     ("derived_walks", "an index scaled by a stride the loop does not change is not walked"),
+    ("down_walks", "a pointer stepped down by a stride passed in stays in an R register"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
     ("falu_builtins", "clipf is compares and moves; copysignf is always bit operations"),
@@ -59,6 +60,7 @@ pub const SWITCHES: [(&str, &str); 64] = [
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("offset_chains", "an access folds the one constant add that makes its address into its offset, not a chain of them"),
+    ("offset_walks", "an address that adds a value the loop does not change to its counter is computed afresh each pass"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
     ("outer_walks", "pointers in a loop with a loop inside are not walked in DAG registers"),
     ("pair_lanes", "no SIMD: neighbouring loop halves are not paired onto PEx and PEy"),
