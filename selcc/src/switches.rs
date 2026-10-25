@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 68] = [
+pub const SWITCHES: [(&str, &str); 69] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -80,6 +80,7 @@ pub const SWITCHES: [(&str, &str); 68] = [
     ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
     ("unreachable", "code no path reaches is compiled and emitted"),
     ("unswitch", "an invariant test in a loop around a loop stays in it"),
+    ("volatile_names", "a volatile global read or written by its name keeps every load of the function as it is"),
     ("zero_init", "an all-zero aggregate initializer copies a template of zeros"),
 ];
 

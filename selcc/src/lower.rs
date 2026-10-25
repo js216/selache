@@ -5154,6 +5154,26 @@ fn pointee_type_resolved<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a Type
 /// `typedef int (*P)[3]` and friends.
 /// Whether `ty` is volatile, points to or holds something volatile, or
 /// is an aggregate with a volatile member, a few levels down.
+/// Whether `expr` reads or writes a scalar global by its name, which
+/// `ReadGlobal` and `StoreGlobal` do and load reuse keeps apart by the
+/// global's type, not through `saw_volatile`.  SELCC_NO=volatile_names:
+/// a volatile one keeps every load of the function too.
+fn names_scalar_global(expr: &Expr, ctx: &LowerCtx) -> bool {
+    if crate::switches::off("volatile_names") {
+        return false;
+    }
+    let target = match expr {
+        Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => target,
+        Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => t,
+        e => e,
+    };
+    let Expr::Ident(name) = target else { return false };
+    !ctx.locals.contains_key(name)
+        && ctx.globals.get(name).is_some_and(|t| {
+            !matches!(resolve_type_chain(t, ctx).unqualified(), Type::Array(..) | Type::Struct { .. } | Type::Union { .. })
+        })
+}
+
 fn mentions_volatile(ty: &Type, ctx: &LowerCtx, depth: u32) -> bool {
     if depth > 6 {
         return false;
@@ -7517,7 +7537,10 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     check_constraints(ctx, expr)?;
     mark_escapes(ctx, expr);
-    if !ctx.saw_volatile && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0)) {
+    if !ctx.saw_volatile
+        && !names_scalar_global(expr, ctx)
+        && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0))
+    {
         ctx.saw_volatile = true;
     }
     match expr {
