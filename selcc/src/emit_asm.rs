@@ -8405,13 +8405,17 @@ fn simd_regions_clean(instrs: &[MachInstr]) -> bool {
         Instruction::BitOp { op, sreg: 0x02, data } if data & target::MODE1_PEYEN != 0 => Some(op == 0),
         _ => None,
     };
+    // A region an `asm` statement opens is its author's: its own
+    // instructions are not checked, compiled code after it is.
     let mut inside = false;
+    let mut by_asm = false;
     for mi in instrs {
         if let Some(on) = mode(mi) {
             inside = on;
+            by_asm = on && mi.is_asm();
             continue;
         }
-        if !inside {
+        if !inside || (by_asm && mi.is_asm()) {
             continue;
         }
         // A load also fills the S register of what it loads: harmless, as

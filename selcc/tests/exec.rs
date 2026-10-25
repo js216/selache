@@ -1734,3 +1734,21 @@ fn a_byte_store_keeps_the_constant_it_stores() {
     let run = run(src);
     assert_eq!(run.r0, 6, "{}", run.asm);
 }
+
+/// An `asm` statement that turns SIMD on and off itself owns that region:
+/// its own instructions are not taken for compiled code inside one.
+#[test]
+fn an_asm_statement_may_run_simd_itself() {
+    let src = "static unsigned buf[2] = {0x11111111u, 0x22222222u};
+               static unsigned res[1];
+               int main(void) {
+                 asm volatile(\"R8 = I2; I2 = %0; NOP; NOP; NOP; NOP;\"
+                              \"BIT SET MODE1 0x200000; NOP; NOP;\"
+                              \"R0 = DM(I2, M5); NOP; NOP;\"
+                              \"BIT CLR MODE1 0x200000; NOP; NOP;\"
+                              \"R1 = S0; I2 = %1; DM(0, I2) = R1; I2 = R8;\"
+                              : : \"r\"(buf), \"r\"(res) : \"r0\", \"r1\", \"r8\", \"memory\");
+                 return (int)(res[0] >> 24); }";
+    let run = run(src);
+    assert_eq!(run.r0, 0x22, "{}", run.asm);
+}
