@@ -82,6 +82,38 @@ impl<'a> crate::types::TypeCtx for UnitTypeCtx<'a> {
 /// 6.5.2.2p1), where a body moved into a function further down would read
 /// its names in that function's scope.  Any other error is left to the
 /// lowering proper.
+/// The globals and functions in scope at a point of a translation unit,
+/// grown as the point moves down.
+#[derive(Default)]
+struct Scope {
+    types: HashMap<String, crate::types::Type>,
+    known: HashSet<String>,
+    globals_taken: usize,
+}
+
+impl Scope {
+    /// The globals before `upto` taken in: each name its type at its first
+    /// declaration's place, an extern one known.
+    fn take_globals(
+        &mut self,
+        unit: &TranslationUnit,
+        global_types: &HashMap<String, crate::types::Type>,
+        first_decl: &HashMap<&str, usize>,
+        upto: usize,
+    ) {
+        while self.globals_taken < upto {
+            let g = &unit.globals[self.globals_taken];
+            if first_decl.get(g.name.as_str()) == Some(&self.globals_taken) {
+                self.types.insert(g.name.clone(), global_types[&g.name].clone());
+            }
+            if g.is_extern {
+                self.known.insert(g.name.clone());
+            }
+            self.globals_taken += 1;
+        }
+    }
+}
+
 pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
     let global_types: HashMap<String, crate::types::Type> = unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect();
     let mut first_decl: HashMap<&str, usize> = HashMap::new();
@@ -92,21 +124,22 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
         unit.functions.iter().map(|f| (f.name.clone(), f.return_type.clone())).collect();
     let mut function_param_types: HashMap<String, Vec<crate::types::Type>> = unit.declared_param_types.clone();
     function_param_types.extend(unit.functions.iter().map(|f| (f.name.clone(), f.params.iter().map(|(_, t)| t.clone()).collect())));
-    for (i, func) in unit.functions.iter().enumerate() {
-        let seen = func.globals_before;
-        let in_scope: HashMap<String, crate::types::Type> = global_types
-            .iter()
-            .filter(|(n, _)| first_decl.get(n.as_str()).is_none_or(|&k| k < seen) || func.block_externs.contains(n))
-            .map(|(n, t)| (n.clone(), t.clone()))
-            .collect();
-        // The functions defined above it and itself, and those declared
-        // above it or in its body.
-        let known: HashSet<String> = unit.functions[..=i]
-            .iter()
-            .map(|f| f.name.clone())
-            .chain(unit.globals[..seen.min(unit.globals.len())].iter().filter(|g| g.is_extern).map(|g| g.name.clone()))
-            .chain(func.block_externs.iter().cloned())
-            .collect();
+    // What is in scope grows from one function to the next, kept as it
+    // goes rather than made again for each: the globals declared above
+    // it, the functions defined above it and itself, and those declared
+    // above it; its body's own declarations on a copy.
+    let mut scope = Scope::default();
+    for func in &unit.functions {
+        let seen = func.globals_before.min(unit.globals.len());
+        scope.take_globals(unit, &global_types, &first_decl, seen);
+        scope.known.insert(func.name.clone());
+        let (mut in_scope, mut known) = (std::borrow::Cow::Borrowed(&scope.types), std::borrow::Cow::Borrowed(&scope.known));
+        for n in &func.block_externs {
+            if let Some(t) = global_types.get(n) {
+                in_scope.to_mut().insert(n.clone(), t.clone());
+            }
+            known.to_mut().insert(n.clone());
+        }
         let lower_unit = lower::LowerUnitCtx {
             known_functions: &known,
             declared_functions: &unit.declared_functions,
@@ -132,23 +165,26 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
     }
     // A file-scope object's initializer meets the constraints of an
     // assignment to it (C99 6.7.8p11): checked as a local's would be.
+    let mut scope = Scope::default();
+    let mut by_place: Vec<&crate::ast::Function> = unit.functions.iter().collect();
+    by_place.sort_by_key(|f| f.globals_before);
+    let mut next_fn = 0;
     for (i, g) in unit.globals.iter().enumerate() {
+        // The globals declared up to it, itself included, the functions
+        // defined above it and the globals declared extern above it.
+        scope.take_globals(unit, &global_types, &first_decl, i);
+        while let Some(f) = by_place.get(next_fn).filter(|f| f.globals_before <= i) {
+            scope.known.insert(f.name.clone());
+            next_fn += 1;
+        }
+        if first_decl.get(g.name.as_str()) == Some(&i) {
+            scope.types.insert(g.name.clone(), global_types[&g.name].clone());
+        }
         let Some(init) = &g.init else { continue };
         if matches!(init, Expr::StringLit(_) | Expr::WideStringLit(_)) {
             continue;
         }
-        let in_scope: HashMap<String, crate::types::Type> = global_types
-            .iter()
-            .filter(|(n, _)| first_decl.get(n.as_str()).is_none_or(|&k| k <= i))
-            .map(|(n, t)| (n.clone(), t.clone()))
-            .collect();
-        let known: HashSet<String> = unit
-            .functions
-            .iter()
-            .filter(|f| f.globals_before <= i)
-            .map(|f| f.name.clone())
-            .chain(unit.globals[..i].iter().filter(|g| g.is_extern).map(|g| g.name.clone()))
-            .collect();
+        let (in_scope, known) = (&scope.types, &scope.known);
         let probe = crate::ast::Function {
             name: g.name.clone(),
             return_type: crate::types::Type::Void,
@@ -362,16 +398,18 @@ pub fn emit_module_sections(
     for (i, g) in unit.globals.iter().enumerate() {
         first_decl.entry(g.name.as_str()).or_insert(i);
     }
+    // What each function sees, grown as they go rather than made again
+    // for each: the globals declared above it and every static local
+    // lowered so far; its body's extern declarations on a copy.
+    let mut scope = Scope::default();
     for func in &unit.functions {
-        let seen = func.globals_before;
-        let in_scope: HashMap<String, crate::types::Type> = lowered_types
-            .iter()
-            .filter(|(n, _)| {
-                first_decl.get(n.as_str()).is_none_or(|&k| k < seen)
-                    || func.block_externs.contains(n)
-            })
-            .map(|(n, t)| (n.clone(), t.clone()))
-            .collect();
+        scope.take_globals(unit, &global_types, &first_decl, func.globals_before.min(unit.globals.len()));
+        let mut in_scope = std::borrow::Cow::Borrowed(&scope.types);
+        for n in &func.block_externs {
+            if let Some(t) = lowered_types.get(n) {
+                in_scope.to_mut().insert(n.clone(), t.clone());
+            }
+        }
         match lower::lower_function_with_known(
             func,
             &in_scope,
@@ -383,6 +421,7 @@ pub fn emit_module_sections(
             Ok(ir) => {
                 for sl in &ir.static_locals {
                     lowered_types.insert(sl.symbol.clone(), sl.ty.clone());
+                    scope.types.insert(sl.symbol.clone(), sl.ty.clone());
                 }
                 let complex = func.params.iter().any(|(_, t)| t.is_complex());
                 let vla = func.param_vla_dims.iter().any(Option::is_some);

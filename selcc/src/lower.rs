@@ -36,8 +36,32 @@ struct LoopContext {
     continue_label: Option<Label>,
 }
 
+/// The empty unit-wide tables of a context not lowering a unit's function.
+mod empty {
+    use super::{HashMap, HashSet, Type};
+    use std::sync::LazyLock;
+
+    static SET: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
+    static TYPES: LazyLock<HashMap<String, Type>> = LazyLock::new(HashMap::new);
+    static PARAMS: LazyLock<HashMap<String, Vec<Type>>> = LazyLock::new(HashMap::new);
+    static PROTO: LazyLock<HashMap<String, usize>> = LazyLock::new(HashMap::new);
+
+    pub(super) fn set() -> &'static HashSet<String> {
+        &SET
+    }
+    pub(super) fn types() -> &'static HashMap<String, Type> {
+        &TYPES
+    }
+    pub(super) fn params() -> &'static HashMap<String, Vec<Type>> {
+        &PARAMS
+    }
+    pub(super) fn proto() -> &'static HashMap<String, usize> {
+        &PROTO
+    }
+}
+
 /// State maintained while lowering a single function.
-struct LowerCtx {
+struct LowerCtx<'u> {
     ops: Vec<IrOp>,
     asm_specs: Vec<crate::ast::AsmSpec>,
     asm_blocks: Vec<crate::ir::AsmBlock>,
@@ -125,7 +149,7 @@ struct LowerCtx {
     /// above it.
     switch_assigned: Vec<HashSet<String>>,
     /// Names of global variables visible to this function.
-    globals: HashMap<String, Type>,
+    globals: std::borrow::Cow<'u, HashMap<String, Type>>,
     /// String literals collected during lowering (shared across functions).
     strings: Vec<String>,
     /// Wide string literals collected during lowering.
@@ -177,10 +201,10 @@ struct LowerCtx {
     /// striding a variable declared from it.
     vla_typedef_dims: HashMap<String, Vec<VReg>>,
     /// Set of known function names (from declarations and definitions).
-    known_functions: HashSet<String>,
+    known_functions: &'u HashSet<String>,
     /// The functions declared by a prototype.  `globals` keeps each under
     /// its name with its return type, which is not an object to read.
-    declared_functions: HashSet<String>,
+    declared_functions: &'u HashSet<String>,
     /// Return type of the current function (for implicit return warning).
     return_type: Type,
     /// Stack of IR labels for CaseLabel/DefaultLabel statements in nested
@@ -195,7 +219,7 @@ struct LowerCtx {
     /// the callee returns a struct by value (and how many words) so that
     /// the caller can route the result through the R0:R1 / hidden-pointer
     /// ABI. Populated by `emit_module` before lowering each function.
-    function_return_types: HashMap<String, Type>,
+    function_return_types: &'u HashMap<String, Type>,
     /// Parameter types of every function defined or declared in this
     /// translation unit, keyed by function name. Used at call sites to
     /// implement C99 6.5.2.2p7's "implicitly converted, as if by
@@ -206,11 +230,11 @@ struct LowerCtx {
     /// the high word from a stale register and the value silently
     /// loses sign / zero extension. Populated by `emit_module`
     /// alongside `function_return_types`.
-    function_param_types: HashMap<String, Vec<Type>>,
+    function_param_types: &'u HashMap<String, Vec<Type>>,
     /// The functions whose prototype gives their parameters, and where;
     /// see `TranslationUnit::prototyped`.
-    prototyped: HashMap<String, usize>,
-    variadic_functions: HashSet<String>,
+    prototyped: &'u HashMap<String, usize>,
+    variadic_functions: &'u HashSet<String>,
     /// The `Function::seq` of the function lowered.
     func_seq: usize,
     /// See `LowerUnitCtx::check_constraints`.
@@ -295,7 +319,7 @@ pub struct StaticLocal {
     pub init: Option<Expr>,
 }
 
-impl LowerCtx {
+impl LowerCtx<'_> {
     fn new() -> Self {
         Self {
             ops: Vec::new(),
@@ -335,7 +359,7 @@ impl LowerCtx {
             saw_volatile: false,
             volatile_loads: Vec::new(),
             inner_spans: Vec::new(),
-            globals: HashMap::new(),
+            globals: std::borrow::Cow::Owned(HashMap::new()),
             strings: Vec::new(),
             wide_strings: Vec::new(),
             loop_stack: Vec::new(),
@@ -353,16 +377,16 @@ impl LowerCtx {
             vla_dim_vregs: HashMap::new(),
             vla_typedefs: HashMap::new(),
             vla_typedef_dims: HashMap::new(),
-            known_functions: HashSet::new(),
-            declared_functions: HashSet::new(),
+            known_functions: empty::set(),
+            declared_functions: empty::set(),
             return_type: Type::Void,
             switch_labels: Vec::new(),
             switch_assigned: Vec::new(),
             switch_label_idx: 0,
-            function_return_types: HashMap::new(),
-            function_param_types: HashMap::new(),
-            prototyped: HashMap::new(),
-            variadic_functions: HashSet::new(),
+            function_return_types: empty::types(),
+            function_param_types: empty::params(),
+            prototyped: empty::proto(),
+            variadic_functions: empty::set(),
             func_seq: 0,
             check_constraints: true,
             struct_ret_slot: None,
@@ -609,7 +633,7 @@ impl LowerCtx {
     }
 }
 
-impl TypeCtx for LowerCtx {
+impl TypeCtx for LowerCtx<'_> {
     fn resolve_tag(&self, name: &str) -> Option<&[(String, Type)]> {
         for (def_name, def_fields) in &self.struct_defs {
             if def_name == name && !def_fields.is_empty() {
@@ -2810,19 +2834,19 @@ pub fn lower_function_with_known(
     unit: &LowerUnitCtx<'_>,
 ) -> Result<LowerResult> {
     let mut ctx = LowerCtx::new();
-    ctx.globals = global_types.clone();
+    ctx.globals = std::borrow::Cow::Borrowed(global_types);
     ctx.struct_defs = struct_defs.to_vec();
     ctx.struct_packs = unit.struct_packs.to_vec();
     ctx.typedefs = typedefs.to_vec();
     ctx.func_name = func.name.clone();
     ctx.return_type = func.return_type.clone();
-    ctx.known_functions = unit.known_functions.clone();
-    ctx.declared_functions = unit.declared_functions.clone();
+    ctx.known_functions = unit.known_functions;
+    ctx.declared_functions = unit.declared_functions;
     ctx.asm_specs = unit.asm_specs.to_vec();
-    ctx.function_return_types = unit.function_return_types.clone();
-    ctx.function_param_types = unit.function_param_types.clone();
-    ctx.prototyped = unit.prototyped.clone();
-    ctx.variadic_functions = unit.variadic_functions.clone();
+    ctx.function_return_types = unit.function_return_types;
+    ctx.function_param_types = unit.function_param_types;
+    ctx.prototyped = unit.prototyped;
+    ctx.variadic_functions = unit.variadic_functions;
     ctx.func_seq = func.seq;
     ctx.check_constraints = unit.check_constraints;
     for (name, val) in enum_constants {
@@ -4179,7 +4203,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Type already collected by collect_local_struct_defs.
             } else if *is_static {
                 let mangled = format!("_{}_{}", ctx.func_name, name);
-                ctx.globals.insert(mangled.clone(), ty.clone());
+                ctx.globals.to_mut().insert(mangled.clone(), ty.clone());
                 ctx.local_types.insert(name.clone(), ty.clone());
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Static(mangled.clone()));
@@ -4486,7 +4510,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         const_aggregate_template_type(ctx, items, ty, num_words, is_aggregate)
                     {
                         let symbol = ctx.next_const_template_symbol();
-                        ctx.globals.insert(symbol.clone(), template_ty.clone());
+                        ctx.globals.to_mut().insert(symbol.clone(), template_ty.clone());
                         ctx.static_locals.push(StaticLocal {
                             symbol: symbol.clone(),
                             ty: template_ty,
