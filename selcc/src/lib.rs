@@ -2182,15 +2182,18 @@ fn source_forms(e: &mut ast::Expr, f: &mut dyn FnMut(&mut ast::Expr)) {
 
 fn float_classification_as_macros(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
-    let file: HashMap<String, types::Type> =
-        unit.globals.iter().filter(|g| !unit.declared_functions.contains(&g.name)).map(|g| (g.name.clone(), g.ty.clone())).collect();
+    let file: std::rc::Rc<HashMap<String, types::Type>> = std::rc::Rc::new(
+        unit.globals.iter().filter(|g| !unit.declared_functions.contains(&g.name)).map(|g| (g.name.clone(), g.ty.clone())).collect(),
+    );
     for f in &mut unit.functions {
-        let mut scopes = vec![file.clone(), f.params.iter().cloned().collect::<HashMap<_, _>>()];
+        let mut scopes = vec![file.clone(), std::rc::Rc::new(f.params.iter().cloned().collect::<HashMap<_, _>>())];
         float_class_stmts(&mut f.body, &mut scopes, &typedefs);
     }
 }
 
-type FloatScopes = Vec<HashMap<String, types::Type>>;
+/// The names in scope, innermost last; the file's shared by every
+/// function, not copied for each.
+type FloatScopes = Vec<std::rc::Rc<HashMap<String, types::Type>>>;
 
 fn float_class_stmts(stmts: &mut [ast::Stmt], scopes: &mut FloatScopes, typedefs: &HashMap<String, types::Type>) {
     for s in stmts {
@@ -2199,7 +2202,7 @@ fn float_class_stmts(stmts: &mut [ast::Stmt], scopes: &mut FloatScopes, typedefs
 }
 
 fn float_class_scoped(stmts: &mut [ast::Stmt], scopes: &mut FloatScopes, typedefs: &HashMap<String, types::Type>) {
-    scopes.push(HashMap::new());
+    scopes.push(std::rc::Rc::default());
     float_class_stmts(stmts, scopes, typedefs);
     scopes.pop();
 }
@@ -2219,7 +2222,7 @@ fn float_class_stmt(stmt: &mut ast::Stmt, scopes: &mut FloatScopes, typedefs: &H
                 e(x, scopes);
             }
             if let Some(scope) = scopes.last_mut() {
-                scope.insert(name.clone(), ty.clone());
+                std::rc::Rc::make_mut(scope).insert(name.clone(), ty.clone());
             }
         }
         Stmt::If { cond, then_body, else_body } => {
@@ -2234,7 +2237,7 @@ fn float_class_stmt(stmt: &mut ast::Stmt, scopes: &mut FloatScopes, typedefs: &H
             float_class_scoped(body, scopes, typedefs);
         }
         Stmt::For { init, cond, step, body } => {
-            scopes.push(HashMap::new());
+            scopes.push(std::rc::Rc::default());
             if let Some(i) = init {
                 float_class_stmt(i, scopes, typedefs);
             }

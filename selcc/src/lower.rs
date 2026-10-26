@@ -60,6 +60,28 @@ mod empty {
     }
 }
 
+/// The unit's globals as a function sees them, and the ones the function
+/// makes itself (its static locals, its compound literals' templates):
+/// those kept apart, so that the unit's are not copied for each function.
+struct Globals<'u> {
+    unit: &'u HashMap<String, Type>,
+    own: HashMap<String, Type>,
+}
+
+impl Globals<'_> {
+    fn get(&self, name: &str) -> Option<&Type> {
+        self.own.get(name).or_else(|| self.unit.get(name))
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.own.contains_key(name) || self.unit.contains_key(name)
+    }
+
+    fn insert(&mut self, name: String, ty: Type) {
+        self.own.insert(name, ty);
+    }
+}
+
 /// State maintained while lowering a single function.
 struct LowerCtx<'u> {
     ops: Vec<IrOp>,
@@ -149,7 +171,7 @@ struct LowerCtx<'u> {
     /// above it.
     switch_assigned: Vec<HashSet<String>>,
     /// Names of global variables visible to this function.
-    globals: std::borrow::Cow<'u, HashMap<String, Type>>,
+    globals: Globals<'u>,
     /// String literals collected during lowering (shared across functions).
     strings: Vec<String>,
     /// Wide string literals collected during lowering.
@@ -359,7 +381,7 @@ impl LowerCtx<'_> {
             saw_volatile: false,
             volatile_loads: Vec::new(),
             inner_spans: Vec::new(),
-            globals: std::borrow::Cow::Owned(HashMap::new()),
+            globals: Globals { unit: empty::types(), own: HashMap::new() },
             strings: Vec::new(),
             wide_strings: Vec::new(),
             loop_stack: Vec::new(),
@@ -2834,7 +2856,7 @@ pub fn lower_function_with_known(
     unit: &LowerUnitCtx<'_>,
 ) -> Result<LowerResult> {
     let mut ctx = LowerCtx::new();
-    ctx.globals = std::borrow::Cow::Borrowed(global_types);
+    ctx.globals = Globals { unit: global_types, own: HashMap::new() };
     ctx.struct_defs = struct_defs.to_vec();
     ctx.struct_packs = unit.struct_packs.to_vec();
     ctx.typedefs = typedefs.to_vec();
@@ -4203,7 +4225,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // Type already collected by collect_local_struct_defs.
             } else if *is_static {
                 let mangled = format!("_{}_{}", ctx.func_name, name);
-                ctx.globals.to_mut().insert(mangled.clone(), ty.clone());
+                ctx.globals.insert(mangled.clone(), ty.clone());
                 ctx.local_types.insert(name.clone(), ty.clone());
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Static(mangled.clone()));
@@ -4510,7 +4532,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         const_aggregate_template_type(ctx, items, ty, num_words, is_aggregate)
                     {
                         let symbol = ctx.next_const_template_symbol();
-                        ctx.globals.to_mut().insert(symbol.clone(), template_ty.clone());
+                        ctx.globals.insert(symbol.clone(), template_ty.clone());
                         ctx.static_locals.push(StaticLocal {
                             symbol: symbol.clone(),
                             ty: template_ty,

@@ -513,16 +513,20 @@ pub fn emit_module_sections(
     // that names this symbol; a floating argument to `...` is the sign
     // that it prints one.
     let floating_vararg = lowered.values().any(|r| r.floating_vararg);
+    // The globals and every static local so far, grown as the functions
+    // go rather than copied for each.
+    let mut func_global_types = global_types.clone();
+    let mut typed = 0;
     for func in &unit.functions {
         let Some(lowered_fn) = lowered.get(&func.name) else { continue };
         if func.is_static && !named.contains(&func.name) {
             all_static_locals.extend(lowered_fn.static_locals.iter().cloned());
             continue;
         }
-        let mut func_global_types = global_types.clone();
-        for sl in &all_static_locals {
+        for sl in &all_static_locals[typed..] {
             func_global_types.insert(sl.symbol.clone(), sl.ty.clone());
         }
+        typed = all_static_locals.len();
         let fr = match emit_function_instrs(func, lowered_fn, &func_global_types, &unit_ctx) {
             Ok(fr) => fr,
             Err(e) => {
