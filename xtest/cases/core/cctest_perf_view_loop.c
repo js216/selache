@@ -3,10 +3,11 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x735dc401 */
-/* @exp_ticks 0xb7d */
+/* @exp_ticks 0xa7d */
 /* @sim_err 8 */
 /* @max_ticks 28004 */
 /* @slow_without frame_blocks,inline_calls */
+/* @also_off address_regs */
 
 /* Inlined, the helper's pointer to the view is the caller's frame address,
    taken before the loop and read inside it; known there, the length is a

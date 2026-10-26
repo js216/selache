@@ -3,10 +3,11 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x71d45ce8 */
-/* @exp_ticks 0x19b2c */
+/* @exp_ticks 0x17331 */
 /* @sim_err 8 */
 /* @max_ticks 905736 */
 /* @slow_without fixed_bases */
+/* @also_off address_regs */
 
 // Twelve running figures of a struct passed by pointer, each updated in a
 // loop: each field's address is the argument plus a constant, hoisted out

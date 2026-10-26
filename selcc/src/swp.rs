@@ -26,7 +26,7 @@ use crate::loops::{each_hardware_loop, is_pure, label_positions};
 
 /// The value `v` holds wherever it is read, worked out of constants by
 /// copies, adds and subtracts, each the only definition of its vreg.
-fn known(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: usize) -> Option<i64> {
+pub(crate) fn known(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: usize) -> Option<i64> {
     if depth > 8 || defs.get(&v) != Some(&1) {
         return None;
     }

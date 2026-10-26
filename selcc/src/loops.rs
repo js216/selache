@@ -2451,6 +2451,201 @@ fn walk_loop(
     Some(out)
 }
 
+/// Loads and stores in a hardware loop through an address the body
+/// computes, or one fixed for the loop, each through an I register of its
+/// own that holds nothing there: set where the address is made, or before
+/// the loop, where isel set I4 right before the access, which then waited
+/// for it.  Accesses at one address share it.  Not in a SIMD region.
+/// SELCC_NO=address_regs.
+pub fn address_regs(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("address_regs") {
+        return ops.to_vec();
+    }
+    each_hardware_loop(ops, &mut |ops, h, e, _| {
+        let mut free = free_dag_regs(ops, h, e);
+        address_loop(ops, h, e, &mut free)
+    })
+}
+
+/// The I registers nothing holds over the loop `h..=e`: none named in the
+/// outermost loop around it, nor both before and after that one.  DAG1's
+/// first: a PM-bus access meets the fetch.  Not I1 and I9 where anything
+/// broadcasts.  One the function names elsewhere, which it saves already,
+/// first; where the loops around run it fewer than four times in all,
+/// only such a one: saving another costs more than those passes gain
+/// (cctest_double_init).
+fn free_dag_regs(ops: &[IrOp], h: usize, e: usize) -> Vec<u8> {
+    let labels = label_positions(ops);
+    let (mut oh, mut oe) = (h, e);
+    let mut passes = Some(1i64);
+    let defs = def_counts(ops);
+    for (k, op) in ops.iter().enumerate() {
+        if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
+            if let Some(&end) = labels.get(end_label) {
+                if k <= h && end >= e {
+                    let count = match op {
+                        IrOp::HardwareLoop { count, .. } => Some(*count),
+                        IrOp::HardwareLoopReg { count, .. } => crate::swp::known(ops, &defs, *count, 0).or_else(|| value_at(ops, *count, k, 0)),
+                        _ => None,
+                    };
+                    passes = passes.zip(count).map(|(p, c)| p.saturating_mul(c));
+                }
+                if k < oh && end > oe {
+                    (oh, oe) = (k, end);
+                }
+            }
+        }
+    }
+    let few = passes.is_some_and(|p| p < 4);
+    let dag_i = |op: &IrOp| match op {
+        IrOp::Dag(
+            DagOp::Init { i, .. } | DagOp::Load { i, .. } | DagOp::Store { i, .. } | DagOp::Modify { i, .. } | DagOp::Get { i, .. } | DagOp::End { i },
+        ) => Some(*i),
+        _ => None,
+    };
+    let bcast = ops.iter().any(|op| matches!(op, IrOp::Mode1(..) | IrOp::LoadBcast(..) | IrOp::Dag(DagOp::Load { bcast: true, .. })));
+    let mut free: Vec<(u8, bool)> = [0u8, 1, 2, 3, 5, 8, 9, 10, 11]
+        .into_iter()
+        .filter(|&r| !(bcast && (r == 1 || r == 9)))
+        .filter_map(|r| {
+            let at: Vec<usize> = ops.iter().enumerate().filter(|(_, op)| dag_i(op) == Some(r)).map(|(k, _)| k).collect();
+            let held = at.iter().any(|&k| (oh..=oe).contains(&k)) || (at.iter().any(|&k| k < oh) && at.iter().any(|&k| k > oe));
+            (!held && !(few && at.is_empty())).then_some((r, at.is_empty()))
+        })
+        .collect();
+    // One the function saves already first.
+    free.sort_by_key(|&(_, unsaved)| unsaved);
+    free.into_iter().map(|(r, _)| r).collect()
+}
+
+/// The constant `v` holds at `at`, made by copies, adds and subtracts in
+/// the straight run of code before it.
+fn value_at(ops: &[IrOp], v: VReg, at: usize, depth: usize) -> Option<i64> {
+    if depth > 8 {
+        return None;
+    }
+    for k in (0..at).rev() {
+        if matches!(ops[k], IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }) {
+            return None;
+        }
+        if dest_vregs(&ops[k]).contains(&v) {
+            return match ops[k] {
+                IrOp::LoadImm(_, c) => Some(c),
+                IrOp::Copy(_, s) => value_at(ops, s, k, depth + 1),
+                IrOp::Add(_, a, b) => value_at(ops, a, k, depth + 1)?.checked_add(value_at(ops, b, k, depth + 1)?),
+                IrOp::Sub(_, a, b) => value_at(ops, a, k, depth + 1)?.checked_sub(value_at(ops, b, k, depth + 1)?),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+fn address_loop(ops: &[IrOp], h: usize, e: usize, free: &mut Vec<u8>) -> Option<Vec<IrOp>> {
+    let (lo, hi) = (h + 1, e);
+    if hi <= lo || free.is_empty() {
+        return None;
+    }
+    let plain = (lo..hi).all(|k| match &ops[k] {
+        IrOp::Label(_)
+        | IrOp::Branch(_)
+        | IrOp::BranchCond(..)
+        | IrOp::HardwareLoop { .. }
+        | IrOp::HardwareLoopReg { .. }
+        | IrOp::Ret(_)
+        | IrOp::RetStruct { .. }
+        | IrOp::Call(..)
+        | IrOp::CallIndirect(..)
+        | IrOp::CallStruct { .. }
+        | IrOp::CallIndirectStruct { .. }
+        | IrOp::AsmOut(..)
+        | IrOp::Simd(_)
+        | IrOp::Mode1(..) => false,
+        op => !matches!(op, IrOp::Div(..) | IrOp::UDiv(..) | IrOp::Mod(..) | IrOp::UMod(..) | IrOp::FDiv(..)) && !op_is_runtime_call(op),
+    });
+    let in_region = ops[..h].iter().rev().find_map(|op| match op {
+        IrOp::Simd(on) => Some(*on),
+        _ => None,
+    }) == Some(true);
+    if !plain || in_region {
+        return None;
+    }
+    let defs_in = |v: VReg| (lo..hi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
+    let defs = def_counts(ops);
+    // An address a constant from another, defined once: that one, the
+    // constant in the offset, so that fields of one base share a register.
+    let base_of = |mut b: VReg, mut off: i64| {
+        for _ in 0..4 {
+            let Some(d) = ops.iter().position(|op| dest_vregs(op).contains(&b)).filter(|_| defs.get(&b) == Some(&1)) else { break };
+            match ops[d] {
+                IrOp::Add(_, x, c) | IrOp::Add(_, c, x) if constant(ops, &defs, c).is_some() && constant(ops, &defs, x).is_none() => {
+                    off += constant(ops, &defs, c).unwrap_or(0);
+                    b = x;
+                }
+                _ => break,
+            }
+        }
+        (b, off)
+    };
+    // Each address: where its I register is set (None: before the loop)
+    // and the register; each access: its new form.
+    let mut groups: Vec<(VReg, Option<usize>, u8)> = Vec::new();
+    let mut new_op: HashMap<usize, IrOp> = HashMap::new();
+    for k in lo..hi {
+        let (b, off, store) = match ops[k] {
+            IrOp::Load(_, b, off) => (b, off, None),
+            IrOp::Store(v, b, off) if v != b => (b, off, Some(v)),
+            _ => continue,
+        };
+        if b == 0 {
+            continue;
+        }
+        let (b, off) = base_of(b, off as i64);
+        if b == 0 || off % 4 != 0 || !(-(1 << 20)..(1 << 20)).contains(&off) {
+            continue;
+        }
+        let off = off as i32;
+        let at = match defs_in(b)[..] {
+            [] => None,
+            [p] if p < k => Some(p),
+            _ => continue,
+        };
+        let i = match groups.iter().find(|g| g.0 == b && g.1 == at) {
+            Some(g) => g.2,
+            None => {
+                if free.is_empty() {
+                    break;
+                }
+                let i = free.remove(0);
+                groups.push((b, at, i));
+                i
+            }
+        };
+        let off = off / 4;
+        new_op.insert(
+            k,
+            IrOp::Dag(match (ops[k].clone(), store) {
+                (IrOp::Load(d, ..), _) => DagOp::Load { dst: d, i, m: None, off, bcast: false },
+                (_, Some(v)) => DagOp::Store { src: v, i, m: None, off },
+                _ => unreachable!(),
+            }),
+        );
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let init = |b: VReg, i: u8| IrOp::Dag(DagOp::Init { i, addr: b, circ: None });
+    let mut out = ops[..h].to_vec();
+    out.extend(groups.iter().filter(|g| g.1.is_none()).map(|g| init(g.0, g.2)));
+    out.push(ops[h].clone());
+    for k in lo..hi {
+        out.push(new_op.remove(&k).unwrap_or_else(|| ops[k].clone()));
+        out.extend(groups.iter().filter(|g| g.1 == Some(k)).map(|g| init(g.0, g.2)));
+    }
+    out.extend_from_slice(&ops[hi..]);
+    Some(out)
+}
+
 /// Which of a loop body's operations every iteration runs: not those in
 /// a loop inside, nor those a branch forward can jump past.  `None` where
 /// a branch leaves the body or goes back.
@@ -3206,7 +3401,13 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
                 || (mem(body[i]).is_some() && mem(body[j]).is_some())
                 || dag_dep(body[i], body[j])
                 || matches!(body[j], IrOp::Nop);
-            if raw {
+            // An access waits four cycles after its I register is set
+            // (Programming Reference table 4-40, as selsim has it).
+            let set_i = matches!(body[i], IrOp::Dag(crate::ir::DagOp::Init { i: r, .. })
+                if matches!(body[j], IrOp::Dag(crate::ir::DagOp::Load { i: s, .. } | crate::ir::DagOp::Store { i: s, .. }) if *s == *r));
+            if set_i {
+                preds[j].push((i, 4));
+            } else if raw {
                 preds[j].push((i, if float(body[i]) { 2 } else { 1 }));
             } else if other {
                 preds[j].push((i, 1));

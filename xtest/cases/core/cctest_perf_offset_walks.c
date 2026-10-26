@@ -7,6 +7,7 @@
 /* @sim_err 8 */
 /* @max_ticks 37956 */
 /* @slow_without offset_walks */
+/* @also_off address_regs */
 
 /* ar[j + h] with h fixed for the loop walks a DAG register of its own,
    as ar[j] does, instead of adding h, scaling and moving the sum each

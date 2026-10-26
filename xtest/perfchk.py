@@ -18,6 +18,9 @@ tried and printed, those a case does not name marked `(not named)`.
 budgets.py.  A case may carry `/* @max_stack N */` in its place, the most
 bytes of stack selsim's -stats may report, for an optimization that saves
 stack rather than time; its switches must each push the stack past N.
+`/* @also_off a,b */` turns those switches off in every build of the case,
+for an optimization that matters where a later one cannot act and that
+one would otherwise take its place.
 
 Run over every case (no regex), each switch in selcc/src/switches.rs has
 to be named by at least one case.
@@ -58,8 +61,13 @@ def cases(pattern):
         if budget is None or (pattern and not re.search(pattern, f)):
             continue
         slow = [s.strip() for s in (tag(text, "slow_without") or "").split(",") if s.strip()]
+        also[f[:-2]] = [s.strip() for s in (tag(text, "also_off") or "").split(",") if s.strip()]
         out.append((f[:-2], int(tag(text, "expect"), 0) & 0xFFFFFFFF, (int(budget, 0), kind), slow))
     return out
+
+
+# Each case's @also_off switches.
+also = {}
 
 
 def all_switches():
@@ -77,8 +85,9 @@ def build_and_run(args):
     stem = os.path.join(build, "perf", name + ("." + switch if switch else ""))
     env = dict(os.environ)
     env.pop("SELCC_NO", None)
-    if switch:
-        env["SELCC_NO"] = switch
+    off = also.get(name, []) + ([switch] if switch else [])
+    if off:
+        env["SELCC_NO"] = ",".join(off)
     steps = [
         ([os.path.join(TOOLS, "selcc"), "-proc", PROC, "-char-size-8",
           f"-DBOARD_BAUD_DIV={BAUD_DIV}U", "-I" + XTEST,
