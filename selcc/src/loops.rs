@@ -2339,6 +2339,11 @@ fn walk_loop(
                 if m.is_some() {
                     cur = next;
                 }
+                // An access at the pointer that moves it nowhere: a
+                // post-modify by M5 or M13, which hold 0, a move a dual
+                // access can carry, where one at an offset takes the whole
+                // data-move part.  SELCC_NO=zero_modify: at offset 0.
+                let m = m.or((rel == Offset::ZERO && !crate::switches::off("zero_modify")).then_some(if dag2 { 13 } else { 5 }));
                 let off = (rel.bytes / 4) as i32;
                 let op = match ops[at] {
                     IrOp::Load(d, ..) => crate::ir::DagOp::Load { dst: d, i, m, off, bcast: false },
