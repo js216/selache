@@ -2649,8 +2649,11 @@ impl<'p> Machine<'p> {
         // made counts as both).  A one-operand ALU operation waits for
         // the register its unused Ry field names too (set 82: after a float
         // result in R0, `F1 = RECIPS F3`, encoded with Ry 0, waits a cycle;
-        // after one in R1 it does not).
-        let stall = self.operand_wait(op);
+        // after one in R1 it does not).  Cycles the instruction already
+        // waited for a DAG register count against it
+        // (cctest_const_array: a product read beside a load through I1
+        // set three instructions before, one cycle a pass on the board).
+        let stall = self.operand_wait(op).saturating_sub(self.dag_held);
         self.cycles += stall;
         self.compute_held += stall;
         self.set_flags(Self::op_flags(op));
