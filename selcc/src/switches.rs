@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 76] = [
+pub const SWITCHES: [(&str, &str); 78] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -77,6 +77,7 @@ pub const SWITCHES: [(&str, &str); 76] = [
     ("remat", "a spilled constant is stored to the frame and reloaded, not loaded again"),
     ("remove_dead", "dead loop counters and other dead values are left in"),
     ("restrict_alias", "a restrict pointer's accesses keep their order with every other walk's"),
+    ("restrict_loads", "a store through any pointer ends every load reuse can see, restrict or not"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
@@ -86,6 +87,7 @@ pub const SWITCHES: [(&str, &str); 76] = [
     ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
     ("unreachable", "code no path reaches is compiled and emitted"),
     ("unswitch", "an invariant test in a loop around a loop stays in it"),
+    ("volatile_loads", "a function that touches any volatile object reuses no loads, rather than keeping only the loads of its volatile accesses as they are"),
     ("volatile_names", "a volatile global read or written by its name keeps every load of the function as it is"),
     ("zero_init", "an all-zero aggregate initializer copies a template of zeros"),
     ("zero_modify", "an access at a walked pointer that leaves it where it is takes an offset of 0, not a post-modify by M5"),

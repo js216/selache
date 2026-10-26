@@ -5414,6 +5414,21 @@ fn estimate_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> f64
     instrs.iter().enumerate().map(|(i, _)| 10f64.powi(depth[i].min(6))).sum()
 }
 
+/// Whether each register `volatile` names is still what a load loads
+/// into: a pass that renamed one would leave a volatile load that load
+/// reuse cannot tell, so then the function reuses none.
+fn volatile_loads_known(ir: &[crate::ir::IrOp], volatile: &HashSet<crate::ir::VReg>) -> bool {
+    let loaded: HashSet<crate::ir::VReg> = ir
+        .iter()
+        .filter_map(|op| match op {
+            crate::ir::IrOp::Load(d, ..) | crate::ir::IrOp::LoadSub(d, ..) | crate::ir::IrOp::Load64(d, ..) => Some(*d),
+            crate::ir::IrOp::Dag(crate::ir::DagOp::Load { dst, .. }) => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    volatile.iter().all(|v| loaded.contains(v))
+}
+
 /// `emit_function_instrs`, with SIMD regions allowed or not.
 fn emit_function_with(
     func: &Function,
@@ -5581,6 +5596,7 @@ fn emit_function_with(
     // on.  The graph-colouring allocator is what keeps them in registers;
     // the block-local one would flush them to memory at every label.
     let graph = graph_allocator_for(&func.name);
+    let volatile: HashSet<crate::ir::VReg> = lower_result.volatile_loads.iter().copied().collect();
     ir = if run("promote_frame_slots") && graph {
         ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects, &lower_result.double_objects)
     } else {
@@ -5630,12 +5646,15 @@ fn emit_function_with(
     ir = if run("branch_arith") && graph && !off("branch_arith") { crate::loops::branch_arith(&ir) } else { ir };
     // Loads every path already made, reused before the loop passes see
     // them; values wait until after them (below), where a copy does not
-    // stand in a pattern a loop pass looks for.  SELCC_NO=avail_loads.
+    // stand in a pattern a loop pass looks for.  SELCC_NO=avail_loads;
+    // SELCC_NO=restrict_loads: any store ends every load.
     ir = if graph {
         let r = crate::avail::Reuse {
             values: false,
-            loads: !off("avail_loads") && !lower_result.saw_volatile,
+            loads: !off("avail_loads") && !lower_result.saw_volatile && volatile_loads_known(&ir, &volatile),
             plain: &|n: &str| !off("avail_loads") && plain(n),
+            restrict: if off("restrict_loads") { &[] } else { &lower_result.restrict },
+            volatile: &volatile,
         };
         crate::avail::reuse(&ir, &r)
     } else {
@@ -5696,8 +5715,10 @@ fn emit_function_with(
     ir = if graph {
         let r = crate::avail::Reuse {
             values: !crate::switches::off("avail_values"),
-            loads: !crate::switches::off("avail_loads") && !lower_result.saw_volatile,
+            loads: !crate::switches::off("avail_loads") && !lower_result.saw_volatile && volatile_loads_known(&ir, &volatile),
             plain: &plain,
+            restrict: if off("restrict_loads") { &[] } else { &lower_result.restrict },
+            volatile: &volatile,
         };
         crate::avail::reuse(&ir, &r)
     } else {

@@ -115,6 +115,8 @@ struct LowerCtx {
     /// volatile object: IrOp::Load carries no qualifier, so a pass that
     /// reuses a load has to know there is none to keep.
     saw_volatile: bool,
+    /// See `LowerResult::volatile_loads`.
+    volatile_loads: Vec<VReg>,
     /// Names a switch body assigns, per open switch, so each arm label can
     /// forget them: an arm is reached from the dispatch, not from the arm
     /// above it.
@@ -328,6 +330,7 @@ impl LowerCtx {
             scope_parents: vec![0],
             scope: 0,
             saw_volatile: false,
+            volatile_loads: Vec::new(),
             globals: HashMap::new(),
             strings: Vec::new(),
             wide_strings: Vec::new(),
@@ -1985,6 +1988,9 @@ pub struct LowerResult {
     /// Whether the function touches a volatile object anywhere: its loads
     /// then all stay as they are.
     pub saw_volatile: bool,
+    /// The registers loads of volatile objects load into: load reuse
+    /// leaves those be.
+    pub volatile_loads: Vec<VReg>,
     /// Frame slots allocated: every frame slot the body names is below it.
     pub frame_size: u32,
     /// Whether the function passes a floating argument where no
@@ -3407,6 +3413,7 @@ pub fn lower_function_with_known(
         asm_blocks: ctx.asm_blocks,
         frame_objects: ctx.frame_objects,
         saw_volatile: ctx.saw_volatile,
+        volatile_loads: ctx.volatile_loads,
         frame_size: ctx.frame_size,
         floating_vararg: ctx.floating_vararg,
         double_objects: ctx.double_objects,
@@ -7533,16 +7540,86 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     }
 }
 
-/// Lower an expression, returning the vreg that holds the result.
+/// Lower an expression, returning the vreg that holds the result.  The
+/// loads of one that names a volatile object are noted (volatile_loads),
+/// for load reuse to leave be; one of a frame slot that holds a volatile
+/// local marks the whole function (saw_volatile).
+/// SELCC_NO=volatile_loads: any volatile object marks it.
 fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     check_constraints(ctx, expr)?;
     mark_escapes(ctx, expr);
-    if !ctx.saw_volatile
-        && !names_scalar_global(expr, ctx)
-        && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0))
-    {
+    let vol = !names_scalar_global(expr, ctx) && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0));
+    if vol && crate::switches::off("volatile_loads") {
         ctx.saw_volatile = true;
     }
+    let object = vol && !crate::switches::off("volatile_loads") && expr_type(expr, ctx).is_some_and(|ty| volatile_object(&ty, ctx, 0));
+    let start = ctx.ops.len();
+    let r = lower_expr_inner(ctx, expr);
+    if object {
+        note_volatile_loads(ctx, start);
+    }
+    r
+}
+
+/// Whether an object of type `ty` is volatile or holds a volatile member:
+/// what `mentions_volatile` finds, short of a pointer's target.
+fn volatile_object(ty: &Type, ctx: &LowerCtx, depth: u32) -> bool {
+    if depth > 6 {
+        return false;
+    }
+    let t = resolve_type_chain(ty, ctx);
+    if t.is_volatile() {
+        return true;
+    }
+    match t.unqualified() {
+        Type::Array(inner, _) => volatile_object(inner, ctx, depth + 1),
+        Type::Struct { .. } | Type::Union { .. } => resolve_struct_fields(t.unqualified(), ctx)
+            .is_some_and(|fields| fields.iter().any(|(_, f)| volatile_object(f, ctx, depth + 1))),
+        _ => false,
+    }
+}
+
+/// Whether a frame access at a slot (Load/Store/Load64/Store64 with base
+/// 0) reaches a volatile local: a parameter or other local the volatile
+/// expression reads is not one.  A slot no local covers counts as one.
+fn frame_slot_volatile(ctx: &LowerCtx, op: &IrOp) -> bool {
+    let (IrOp::Load(_, 0, s) | IrOp::Store(_, 0, s) | IrOp::Load64(_, 0, s) | IrOp::Store64(_, 0, s)) = *op else {
+        return true;
+    };
+    let wide = matches!(op, IrOp::Load64(..) | IrOp::Store64(..));
+    let (lo, hi) = (if wide { s - 1 } else { s }, s);
+    let mut covered = false;
+    for (name, storage) in &ctx.locals {
+        let LocalStorage::Stack(off) = *storage else { continue };
+        let Some(&(a, b)) = ctx.frame_objects.iter().find(|&&(a, _)| a == off) else { continue };
+        if (a as i32) <= hi && lo <= b as i32 {
+            covered |= (a as i32) <= lo && hi <= b as i32;
+            if ctx.local_types.get(name).is_none_or(|ty| volatile_object(ty, ctx, 0)) {
+                return true;
+            }
+        }
+    }
+    !covered
+}
+
+/// Each load lowered since `start`, noted as volatile.
+fn note_volatile_loads(ctx: &mut LowerCtx, start: usize) {
+    for k in start..ctx.ops.len() {
+        let op = &ctx.ops[k];
+        match *op {
+            IrOp::Load(_, 0, _) | IrOp::Store(_, 0, _) | IrOp::Load64(_, 0, _) | IrOp::Store64(_, 0, _) => {
+                if frame_slot_volatile(ctx, op) {
+                    ctx.saw_volatile = true;
+                }
+            }
+            IrOp::LoadSub(_, 0, ..) | IrOp::StoreSub(_, 0, ..) => ctx.saw_volatile = true,
+            IrOp::Load(d, ..) | IrOp::LoadSub(d, ..) | IrOp::Load64(d, ..) => ctx.volatile_loads.push(d),
+            _ => {}
+        }
+    }
+}
+
+fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     match expr {
         Expr::IntLit(val, suffix) => {
             // A literal is 64-bit when either its value exceeds the 32-bit

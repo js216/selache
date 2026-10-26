@@ -7,13 +7,15 @@
 //! register (available expressions, a forward data flow meeting by
 //! intersection).  Pure arithmetic is available until an operand is
 //! written.  A load is available until anything may write memory, and a
-//! store makes the value it stores available at its address.  Only
-//! functions with nothing volatile in them reuse loads: `IrOp::Load`
-//! carries no qualifier.
+//! store makes the value it stores available at its address.  A store
+//! through a pointer leaves a load be where one of the two is based on a
+//! `restrict` parameter the other is not based on (C99 6.7.3.1).
+//! `IrOp::Load` carries no qualifier: a load of a volatile object is
+//! known by the register it loads into.
 //!
 //! `*fmt` read in each of several tests reads the same byte once.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ir::{IrOp, VReg};
 use crate::ir_opt::{dest_vregs, source_vregs};
@@ -216,6 +218,24 @@ impl State {
         }
     }
 
+    /// A store through `base`, a pointer, or a frame slot or global for
+    /// `None`: what it may write is known no more.
+    fn kill_stored(&mut self, base: Option<VReg>, cx: &Facts, al: &mut Alias) {
+        if al.restrict.is_empty() {
+            return self.kill_memory(cx);
+        }
+        let to = al.bases(base);
+        for &i in &cx.memory {
+            let at = match &cx.list[i] {
+                Fact::Have(Key::Load(Operand::Reg(x), ..), _) => Some(*x),
+                _ => None,
+            };
+            if self.has(i) && Alias::may_alias(al.bases(at), to) {
+                self.clear(i);
+            }
+        }
+    }
+
     fn forget(&mut self) {
         self.bits.clear();
     }
@@ -259,11 +279,46 @@ impl State {
 }
 
 /// What to reuse: pure values, loads, and which globals are plain (not
-/// volatile, one word).
+/// volatile, one word).  `restrict` holds the incoming values of the
+/// function's `restrict` pointer parameters (LowerResult::restrict),
+/// `volatile` the registers loads of volatile objects load into
+/// (LowerResult::volatile_loads).
 pub struct Reuse<'a> {
     pub values: bool,
     pub loads: bool,
     pub plain: &'a dyn Fn(&str) -> bool,
+    pub restrict: &'a [VReg],
+    pub volatile: &'a HashSet<VReg>,
+}
+
+/// Which `restrict` parameters the pointers stores and loads go through
+/// are based on, as a mask over `restrict`, and whether anything else, a
+/// load or a call, went into one.  A frame slot or a global is based on
+/// none of them.
+struct Alias<'a> {
+    ops: &'a [IrOp],
+    defs: HashMap<VReg, Vec<usize>>,
+    restrict: &'a [VReg],
+    known: HashMap<VReg, (u64, bool)>,
+}
+
+impl Alias<'_> {
+    fn bases(&mut self, v: Option<VReg>) -> (u64, bool) {
+        let Some(v) = v else { return (0, false) };
+        if let Some(&k) = self.known.get(&v) {
+            return k;
+        }
+        let mut roots = crate::swp::Roots::default();
+        crate::swp::roots_of(v, &self.defs, self.ops, &mut HashSet::new(), &mut roots);
+        let mask = self.restrict.iter().enumerate().filter(|(_, p)| roots.incoming.contains(p)).fold(0, |m, (k, _)| m | 1 << k);
+        self.known.insert(v, (mask, roots.unknown));
+        (mask, roots.unknown)
+    }
+
+    fn may_alias(a: (u64, bool), b: (u64, bool)) -> bool {
+        let apart = |x: (u64, bool), y: (u64, bool)| !y.1 && x.0 & !y.0 != 0;
+        !(apart(a, b) || apart(b, a))
+    }
 }
 
 /// `dst` and the key of the value a pure operation computes.
@@ -342,7 +397,7 @@ fn writes_memory(op: &IrOp) -> bool {
 }
 
 /// The state after `op`, and what `op` becomes.
-fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
+fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) -> IrOp {
     // A value computed before: a copy of where it is.
     let known = |st: &mut State, cx: &mut Facts, d: VReg, key: Key| -> Option<IrOp> {
         match st.have(&key, cx) {
@@ -403,11 +458,11 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
             }
             return op.clone();
         }
-        IrOp::Load(d, b, k) if r.loads => {
+        IrOp::Load(d, b, k) if r.loads && !r.volatile.contains(d) => {
             let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k, None) };
             return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
-        IrOp::LoadSub(d, b, k, w) if r.loads => {
+        IrOp::LoadSub(d, b, k, w) if r.loads && !r.volatile.contains(d) => {
             let key = Key::Load(st.operand(*b, cx), *k, Some(*w));
             return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
@@ -415,7 +470,7 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
             return known(st, cx, *d, Key::Global(n.clone())).unwrap_or_else(|| op.clone());
         }
         IrOp::Store(v, b, k) => {
-            st.kill_memory(cx);
+            st.kill_stored((*b != 0).then_some(*b), cx, al);
             if r.loads && v != b {
                 let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k, None) };
                 st.learn(Fact::Have(key, *v), cx);
@@ -423,7 +478,7 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
             return op.clone();
         }
         IrOp::StoreGlobal(v, n) => {
-            st.kill_memory(cx);
+            st.kill_stored(None, cx, al);
             if (r.plain)(n) {
                 st.learn(Fact::Have(Key::Global(n.clone()), *v), cx);
             }
@@ -445,7 +500,7 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts) -> IrOp {
                     _ => None,
                 };
                 if let Some(x) = same {
-                    return step(st, &IrOp::Copy(d, x), r, cx);
+                    return step(st, &IrOp::Copy(d, x), r, cx, al);
                 }
                 if imms.is_empty() && ops.iter().all(|o| !matches!(o, Operand::Reg(_))) {
                     st.kill(d, cx);
@@ -481,6 +536,12 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         return (Vec::new(), 0, 0);
     }
     let mut cx = Facts::default();
+    let mut al = Alias { ops, defs: HashMap::new(), restrict: if r.restrict.len() <= 64 { r.restrict } else { &[] }, known: HashMap::new() };
+    for (i, op) in ops.iter().enumerate() {
+        for d in dest_vregs(op) {
+            al.defs.entry(d).or_default().push(i);
+        }
+    }
     let succ = crate::loops::successors(ops);
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, s) in succ.iter().enumerate() {
@@ -581,7 +642,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         runs += 1;
         let Some(mut st) = entry(b, &outs) else { continue };
         for op in &ops[starts[b]..end(b)] {
-            step(&mut st, op, r, &mut cx);
+            step(&mut st, op, r, &mut cx, &mut al);
         }
         for &v in &local[b] {
             st.drop_local(v, &cx);
@@ -599,7 +660,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         match entry(b, &outs).filter(|_| rpo_of[b] != usize::MAX) {
             Some(mut st) => {
                 for op in &ops[starts[b]..end(b)] {
-                    out.push(step(&mut st, op, r, &mut cx));
+                    out.push(step(&mut st, op, r, &mut cx, &mut al));
                 }
             }
             // Reached by no path: leave it be.
@@ -620,6 +681,8 @@ mod tests {
             values: true,
             loads: true,
             plain: &|_| true,
+            restrict: &[],
+            volatile: Box::leak(Box::default()),
         }
     }
 
@@ -672,9 +735,28 @@ mod tests {
         assert_eq!(reuse(&join, &all()), join);
         let moved = vec![IrOp::Load(3, 1, 0), IrOp::Add(1, 1, 9), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
         assert_eq!(reuse(&moved, &all()), moved);
-        let no_loads = Reuse { values: true, loads: false, plain: &|_| true };
+        let no_loads = Reuse { values: true, loads: false, plain: &|_| true, restrict: &[], volatile: &HashSet::new() };
         let plain = vec![IrOp::Load(3, 1, 0), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
         assert_eq!(reuse(&plain, &no_loads), plain);
+    }
+
+    /// A load through a restrict parameter outlives a store through another
+    /// parameter, a global or a frame slot, in either order; not a store
+    /// through a pointer loaded from memory, or with no restrict at all.
+    #[test]
+    fn restrict_keeps_a_load_past_a_store() {
+        let r = Reuse { values: true, loads: true, plain: &|_| true, restrict: &[1], volatile: &HashSet::new() };
+        for store in [IrOp::Store(8, 7, 0), IrOp::Store(8, 0, 2), IrOp::StoreGlobal(8, "g".into())] {
+            let ops = vec![IrOp::Load(3, 1, 0), store.clone(), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
+            assert_eq!(reuse(&ops, &r)[2], IrOp::Copy(4, 3), "{store:?}");
+            assert_eq!(reuse(&ops, &all()), ops);
+        }
+        let other = vec![IrOp::Load(3, 7, 0), IrOp::Store(8, 1, 0), IrOp::Load(4, 7, 0), IrOp::Ret(None)];
+        assert_eq!(reuse(&other, &r)[2], IrOp::Copy(4, 3));
+        let loaded = vec![IrOp::Load(7, 9, 0), IrOp::Load(3, 1, 0), IrOp::Store(8, 7, 0), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
+        assert_eq!(reuse(&loaded, &r), loaded);
+        let derived = vec![IrOp::Add(5, 1, 9), IrOp::Load(3, 5, 0), IrOp::Store(8, 1, 0), IrOp::Load(4, 5, 0), IrOp::Ret(None)];
+        assert_eq!(reuse(&derived, &r), derived);
     }
 
     /// A long run of branches around blocks that each overwrite a known

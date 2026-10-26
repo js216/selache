@@ -7,6 +7,7 @@
 /* @sim_err 8 */
 /* @max_ticks 168000 */
 /* @slow_without volatile_names */
+/* @also_off volatile_loads */
 
 /* The volatile counter is read and written by its name, so the loads
    through pointers stay free to reuse: each a[i] is loaded once for the

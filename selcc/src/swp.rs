@@ -53,12 +53,12 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
 /// whether anything else went into it -- a load, a call -- which could
 /// hold any pointer.
 #[derive(Default)]
-struct Roots {
-    incoming: HashSet<VReg>,
-    unknown: bool,
+pub(crate) struct Roots {
+    pub(crate) incoming: HashSet<VReg>,
+    pub(crate) unknown: bool,
 }
 
-fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], seen: &mut HashSet<VReg>, out: &mut Roots) {
+pub(crate) fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], seen: &mut HashSet<VReg>, out: &mut Roots) {
     if !seen.insert(v) {
         return;
     }

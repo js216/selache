@@ -22639,6 +22639,19 @@ mod tests {
     }
 
     #[test]
+    fn a_volatile_load_is_not_reused() {
+        // Load reuse leaves the loads of volatile objects be, though the
+        // function's other loads are reused: both reads of *p happen.
+        let asm = crate::compile_to_asm(
+            "int f(volatile int *p, int c){ int a = *p; if (c > 2) a += 3; return a + *p; }",
+            "volatile-reuse.c",
+            &Default::default(),
+        )
+        .expect("compile volatile reads");
+        assert_eq!(asm.matches("DM (I4,M5)").count(), 2, "*p must be read twice:\n{asm}");
+    }
+
+    #[test]
     fn volatile_reads_are_performed_and_never_folded() {
         // Read-to-clear peripheral registers depend on a discarded volatile
         // read actually happening (C99 5.1.2.3).
