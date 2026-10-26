@@ -129,9 +129,6 @@ Example workflow:
 - selcc's frames are larger than gcc's: blocks in a loop, and scalars and
   temporaries, keep slots of their own (csmith func_1: 34 KB, gcc -O0
   8.7 KB)
-- selsim starts every register at zero, where on the board each holds
-  what the boot left: a program that reads a register it never wrote can
-  pass in selsim and fail on the board
 - selsim's cycle count can be a few percent off the board's, in these
   cases (xtest/known_bugs/README.md):
   - a loop of one L2 load at four passes, run after another

@@ -53,6 +53,25 @@ const UART0_CLK: u32 = 0x3100_3010;
 /// it too: a tick of xtest's timer is eight cycles).
 const CCLK_PER_SCLK0: u64 = 8;
 const TIMER0_TMR0_CNT: u32 = 0x3101_8064;
+/// The registers as the boot ROM leaves them when it jumps to the
+/// program: the same on every boot and whatever ran before (on the
+/// board, 2026-10-26, a startup that stores each first thing), in the
+/// order R, I, M, L, B, S, 0 to 15 each.  A program that reads one it
+/// never wrote reads this here as it does there.
+const BOOT_REGS: [u32; 96] = [
+    0x3108c02c, 0x01000000, 0x200fff34, 0x00010000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x04009001, 0x00000002, 0x00000000, 0x200ffff4, 0x04008001, 0x00000200, 0x00000000, 0x200ffcc4,
+    0x00000000, 0x00000000, 0x00000000, 0x200fff84, 0x3108c02c, 0x200ffcc4, 0x200ffcac, 0x200ffca4,
+    0x00500004, 0x00000000, 0x00000000, 0x00000000, 0x001201f8, 0x00b01fa1, 0x00b217c0, 0x200fe820,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000036, 0x00000000, 0x00000001, 0xffffffff,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00b01f41, 0x00000000, 0x00000001, 0xffffffff,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x000002ff, 0x000002ff,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x200ff400, 0x200ff400,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0xc0400000, 0x40e00000, 0x8a38bfba, 0x41700000, 0x40c00000, 0x40800000, 0xc1300000, 0x40800000,
+    0xc1f00000, 0xc2c00000, 0x1200c680, 0x0208e658, 0xc2480000, 0xc2300000, 0x90102010, 0x00638000,
+];
 const PORTA_FER: u32 = 0x3100_4000;
 const PORTA_MUX: u32 = 0x3100_4030;
 const SHBTB_CFG: u32 = 0x0003_1400;
@@ -666,20 +685,21 @@ fn l1_block(byte: u32) -> Option<u32> {
 
 impl<'p> Machine<'p> {
     pub fn new(prog: &'p Program) -> Self {
+        let boot = |k: usize| -> [u32; 16] { std::array::from_fn(|n| BOOT_REGS[16 * k + n]) };
         let mut m = Machine {
             prog,
-            r: [0; 16],
-            s: [0; 16],
+            r: boot(0).map(|v| u64::from(v) << 8),
+            s: boot(5).map(|v| u64::from(v) << 8),
             astat_y: Astat::default(),
             producers_y: [Producer::default(); 16],
             pey: false,
             peyen_lag: false,
             mode1_waited: 0,
             simd: false,
-            i: [0; 16],
-            m: [0; 16],
-            b: [0; 16],
-            l: [0; 16],
+            i: boot(1),
+            m: boot(2),
+            b: boot(4),
+            l: boot(3),
             mrf: 0,
             mrb: 0,
             astat: Astat::default(),
@@ -4486,7 +4506,7 @@ mod tests {
     #[test]
     fn a_b_write_sets_its_i_register() {
         let p = Box::leak(Box::new(program(&["R1 = 0x1234", "I0 = 5", "B0 = R1", "R0 = I0", "I1 = 3", "L1 = R1", "R2 = I1", "L1 = 0"])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(1000), Stop::Halted));
         assert_eq!(m.rf(0), 0x1234);
         assert_eq!(m.rf(2), 3);
@@ -4518,6 +4538,25 @@ mod tests {
                 assert_eq!(got, rsqrt, "RSQRTS {x:08x}");
             }
         }
+    }
+
+    /// A register no instruction wrote holds what the boot left in it:
+    /// R9 0x00000002, I3 0x200fff84, S15 0x00638000 (on the board).
+    #[test]
+    fn registers_start_as_the_boot_leaves_them() {
+        let p = Box::leak(Box::new(program(&["R0 = R9", "R1 = I3", "R2 = S15"])));
+        let mut m = Machine::new(p);
+        assert_eq!(m.run(10_000), Stop::Halted);
+        assert_eq!((m.rf(0), m.rf(1), m.rf(2)), (0x0000_0002, 0x200f_ff84, 0x0063_8000));
+    }
+
+    /// A machine as these tests' programs expect the core: every register
+    /// zero, not as the boot leaves it (BOOT_REGS), for which a program's
+    /// startup sets up what it uses.
+    fn zeroed(p: &Program) -> Machine<'_> {
+        let mut m = Machine::new(p);
+        (m.r, m.s, m.i, m.m, m.b, m.l) = ([0; 16], [0; 16], [0; 16], [0; 16], [0; 16], [0; 16]);
+        m
     }
 
     /// A program of 48-bit instructions at consecutive addresses from
@@ -4588,7 +4627,7 @@ mod tests {
 
     fn run(lines: &[&str]) -> Machine<'static> {
         let p = Box::leak(Box::new(program(lines)));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         m.mode1 = MODE1_CBUFEN | MODE1_RND32;
         assert_eq!(m.run(10_000), Stop::Halted);
         m
@@ -4603,7 +4642,7 @@ mod tests {
     #[test]
     fn a_core_access_to_the_l1_alias_faults() {
         let p = Box::leak(Box::new(program(&["R0 = DM (0x28240010)"])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("L1 system alias")));
     }
 
@@ -4613,7 +4652,7 @@ mod tests {
     #[test]
     fn an_unmodelled_mmr_read_faults() {
         let p = Box::leak(Box::new(program(&["R0 = DM (0x31004010)"])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("0x31004010")));
         let m = run(&["R0 = DM (0x31004000)", "R1 = 0x40", "DM (0x31004000) = R1", "R2 = DM (0x31004000)"]);
         assert_eq!((m.r[0] >> 8, m.r[2] >> 8), (0, 0x40));
@@ -4713,7 +4752,7 @@ mod tests {
     #[test]
     fn uart0_sends_at_its_baud_rate() {
         let p = Box::leak(Box::new(program(&[])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         m.write32(UART0_CLK, 0x8000_0000 | 928).unwrap();
         m.write32(UART0_CTL, 3 << 8 | 1).unwrap();
         assert_eq!(m.uart_stat(m.cycles), UART_STAT_THRE | UART_STAT_TEMT);
@@ -4777,7 +4816,7 @@ mod tests {
         src.push(t.to_owned());
         let src: Vec<&str> = src.iter().map(String::as_str).collect();
         let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(100_000), Stop::Halted));
         m.cycles
     }
@@ -5028,7 +5067,7 @@ mod tests {
     fn data_in_the_code_block_costs_a_cycle() {
         let at = |lines: &[&str]| {
             let p = Box::leak(Box::new(program_at(0x12_0000, lines)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert_eq!(m.run(100), Stop::Halted);
             m.cycles
         };
@@ -5099,7 +5138,7 @@ mod tests {
             let i4 = format!("I4 = {:#x}", frame + 0x10);
             let src = [i6.as_str(), i4.as_str(), saved.as_str(), "DM(I6, M5) = R0", "M5 = 0", "M7 = -1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "JUMP (PC, 3) (DB)", "RFRAME", "NOP", tail];
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -5116,7 +5155,7 @@ mod tests {
             let i2 = format!("I2 = {data:#x}");
             let src = [i2.as_str(), "M5 = 0", "R8 = 0x40400000", "R5 = 1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R1 = TRUNC F8, R3 = DM(I2, M5)", next];
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -5139,7 +5178,7 @@ mod tests {
         let at = |next: &str| {
             let src = ["R8 = 0x40400000", "R5 = 1", "R1 = TRUNC F8", next];
             let p = Box::leak(Box::new(program_at(0xB8_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -5354,7 +5393,7 @@ mod tests {
             "NOP",
             "NOP",
         ])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(100), Stop::Fault(_)));
     }
 
@@ -5372,7 +5411,7 @@ mod tests {
                 "R1 = R0 + R0",
                 "R0 = R1 + R0",
             ])));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted), "{count} {f1}");
             (m.r[0], m.cycles)
         };
@@ -5390,7 +5429,7 @@ mod tests {
         let cycles = |base: u32| {
             let nops = vec!["NOP"; 32];
             let p = Box::leak(Box::new(program_at(base, &nops)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -5412,7 +5451,7 @@ mod tests {
             src.extend(body.iter().map(|s| (*s).to_owned()));
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program(&src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted), "{at}");
             m.cycles
         };
@@ -5437,7 +5476,7 @@ mod tests {
         src.extend(body.iter().map(|s| (*s).to_owned()));
         let src: Vec<&str> = src.iter().map(String::as_str).collect();
         let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(1000), Stop::Halted));
         m.cycles
     }
@@ -5496,7 +5535,7 @@ mod tests {
             src.extend((0..7).map(|_| "NOP".to_owned()));
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -5513,7 +5552,7 @@ mod tests {
         let jump = format!("JUMP (PC, {skip})");
         let p = Box::leak(Box::new(program_laid_out(0x12_0000, &[jump.as_str(), "NOP", "NOP", "NOP", "DM (I0, M6) = FADDR", "R1 = 0x12345678", "R1 = 0x12345678", "R1 = 0x12345678", "R1 = 0x12345678"])));
         let target = 0x12_0000 + skip;
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         m.i[0] = 0x2c0000;
         m.m[6] = 1;
         assert!(matches!(m.run(100), Stop::Halted));
@@ -5535,7 +5574,7 @@ mod tests {
             src.push(back);
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(10000), Stop::Halted));
             m.cycles
         };
@@ -5554,7 +5593,7 @@ mod tests {
             let idle = program_at(target, &[]);
             p.code.extend(idle.code);
             let p = Box::leak(Box::new(p));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(100), Stop::Halted));
             m.cycles
         };
@@ -5621,7 +5660,7 @@ mod tests {
             let src = [format!("I3 = {data}"), "M5 = 0".to_owned(), format!("LCNTR = {n} , DO (PC, 1) UNTIL LCE"), ins.to_owned(), "NOP".to_owned()];
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -5643,7 +5682,7 @@ mod tests {
             "NOP",
             "NOP",
         ])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(1000), Stop::Fault(_)));
     }
 
@@ -5753,7 +5792,7 @@ mod tests {
             let lc = format!("LCNTR = {passes} , DO (PC, 2) UNTIL LCE");
             let lines = ["I0 = 0x2C0100", "I8 = 0x2C0200", "M6 = 1", "M14 = 1", "NOP", &lc, "F0 = F0 + F2", last];
             let p = Box::leak(Box::new(program_at(0x16_0000, &lines)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert_eq!(m.run(1000), Stop::Halted);
             m.cycles
         };
@@ -5808,7 +5847,7 @@ mod tests {
             let mut p = program(&["I0 = 0x2C0010", "M4 = 0", "R1 = 7", store]);
             p.code_bytes = vec![(0x2C_0000, 0x2C_0010)];
             let p = Box::leak(Box::new(p));
-            Machine::new(p).run(100)
+            zeroed(p).run(100)
         };
         assert!(matches!(run("DM(-0x4, I0) = R1"), Stop::Fault(_)));
         assert!(matches!(run("DM(-0x1, I0) = R1 (BW)"), Stop::Fault(_)));
@@ -5818,7 +5857,7 @@ mod tests {
     #[test]
     fn a_byte_access_outside_byte_space_is_a_fault() {
         let p = Box::leak(Box::new(program(&["I0 = 0x90000", "M4 = 1", "R1 = DM(I0, M4) (BW)"])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(matches!(m.run(100), Stop::Fault(_)));
     }
 
@@ -5948,7 +5987,7 @@ mod tests {
                 "R2 = PM (I8, M13)", "NOP", "NOP", "NOP", if write { "I4 = R1" } else { "NOP" }, "R3 = DM (I4, M5)", "NOP",
             ];
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -5988,7 +6027,7 @@ mod tests {
             src.extend(["LCNTR = 8 , DO (PC, 3) UNTIL LCE", "R4 = DM(I0, M0), R3 = PM(I8, M8)", "R1 = R3 XOR R4", last, "NOP"].map(str::to_owned));
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -6010,7 +6049,7 @@ mod tests {
             src.extend(["LCNTR = 1 , DO (PC, 1) UNTIL LCE", "DM (I4, M5) = R3", "R0 = R0 + R1", "NOP"].map(str::to_owned));
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
@@ -6047,7 +6086,7 @@ mod tests {
     /// ..., outputs to -1.  Channel k writes at fir_out(k).
     fn fir_setup(chans: u32, taps: u32, window: u32) -> Machine<'static> {
         let p = Box::leak(Box::new(program(&[])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         for k in 0..taps {
             m.write32(FIR_COEF + 4 * k, (16f32.powi(k as i32 % 8)).to_bits()).unwrap();
         }
@@ -6214,7 +6253,7 @@ mod tests {
     #[test]
     fn fir0_registers_are_quick_to_read() {
         let p = Box::leak(Box::new(program(&[])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         m.cycles = 100;
         let t = m.cycles;
         m.read32(FIR0_DMASTAT).unwrap();
@@ -6225,7 +6264,7 @@ mod tests {
     #[test]
     fn fir0_modes_not_modelled_are_faults() {
         let p = Box::leak(Box::new(program(&[])));
-        let mut m = Machine::new(p);
+        let mut m = zeroed(p);
         assert!(m.write32(FIR0_CTL1, FIR_GO | 1 << 12).is_err());
         assert!(m.write32(FIR0_CTL1, 0x101).is_err());
         assert!(m.read32(0x310C_3008).is_err());
@@ -6331,7 +6370,7 @@ mod tests {
             if ry0 {
                 p.code.get_mut(&0x104).unwrap().ry = Some(0);
             }
-            let mut m = Machine::new(p);
+            let mut m = zeroed(p);
             assert_eq!(m.run(10_000), Stop::Halted);
             m.cycles
         };
