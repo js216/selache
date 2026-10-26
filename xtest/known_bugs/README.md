@@ -204,7 +204,12 @@ cost is neither per word, per 48-bit unit nor per instruction alone.
 libsel's float conversions run from L2 (format.c's conv_float): set
 5's c0/c1_snp_a, snprintf of a double as %a, is 5368 cycles slower in
 selsim over 256 calls, where every other variant of set 5 is within a
-tick; cctest_gcc_struct_ret_1 is 5952 fast.
+tick; cctest_gcc_struct_ret_1 is 5952 fast.  cctest_printf_float
+(2026-10-26), its format code in L2 as built 2026-10-25: 349945040
+cycles on the board, 349407024 with the code after the exponent
+printer moved by its two new instructions, and 349407280, 350041248
+and 350173224 with the old code moved by 1, 2 and 3 NOPs instead;
+selsim within 300 cycles of 349955800 for all five.
 
 ## selsim: a cycle or two off between printed characters
 

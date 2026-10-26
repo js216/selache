@@ -7546,9 +7546,8 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 
 /// Lower an expression, returning the vreg that holds the result.  The
 /// loads of one that names a volatile object are noted (volatile_loads),
-/// for load reuse to leave be; one of a frame slot that holds a volatile
-/// local marks the whole function (saw_volatile).
-/// SELCC_NO=volatile_loads: any volatile object marks it.
+/// for load reuse to leave be.  SELCC_NO=volatile_loads: any volatile
+/// object marks the whole function (saw_volatile).
 fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     check_constraints(ctx, expr)?;
     mark_escapes(ctx, expr);
@@ -7589,29 +7588,6 @@ fn volatile_object(ty: &Type, ctx: &LowerCtx, depth: u32) -> bool {
     }
 }
 
-/// Whether a frame access at a slot (Load/Store/Load64/Store64 with base
-/// 0) reaches a volatile local: a parameter or other local the volatile
-/// expression reads is not one.  A slot no local covers counts as one.
-fn frame_slot_volatile(ctx: &LowerCtx, op: &IrOp) -> bool {
-    let (IrOp::Load(_, 0, s) | IrOp::Store(_, 0, s) | IrOp::Load64(_, 0, s) | IrOp::Store64(_, 0, s)) = *op else {
-        return true;
-    };
-    let wide = matches!(op, IrOp::Load64(..) | IrOp::Store64(..));
-    let (lo, hi) = (if wide { s - 1 } else { s }, s);
-    let mut covered = false;
-    for (name, storage) in &ctx.locals {
-        let LocalStorage::Stack(off) = *storage else { continue };
-        let Some(&(a, b)) = ctx.frame_objects.iter().find(|&&(a, _)| a == off) else { continue };
-        if (a as i32) <= hi && lo <= b as i32 {
-            covered |= (a as i32) <= lo && hi <= b as i32;
-            if ctx.local_types.get(name).is_none_or(|ty| volatile_object(ty, ctx, 0)) {
-                return true;
-            }
-        }
-    }
-    !covered
-}
-
 /// Each load lowered since `start`, but for those of the expressions
 /// inside it, `inner`, noted as volatile: one of those that is a volatile
 /// access was noted as its own.
@@ -7620,16 +7596,8 @@ fn note_volatile_loads(ctx: &mut LowerCtx, start: usize, inner: &[(usize, usize)
         if inner.iter().any(|&(a, b)| (a..b).contains(&k)) {
             continue;
         }
-        let op = &ctx.ops[k];
-        match *op {
-            IrOp::Load(_, 0, _) | IrOp::Store(_, 0, _) | IrOp::Load64(_, 0, _) | IrOp::Store64(_, 0, _) => {
-                if frame_slot_volatile(ctx, op) {
-                    ctx.saw_volatile = true;
-                }
-            }
-            IrOp::LoadSub(_, 0, ..) | IrOp::StoreSub(_, 0, ..) => ctx.saw_volatile = true,
-            IrOp::Load(d, ..) | IrOp::LoadSub(d, ..) | IrOp::Load64(d, ..) => ctx.volatile_loads.push(d),
-            _ => {}
+        if let IrOp::Load(d, ..) | IrOp::LoadSub(d, ..) | IrOp::Load64(d, ..) = ctx.ops[k] {
+            ctx.volatile_loads.push(d);
         }
     }
 }
@@ -17377,6 +17345,26 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn a_volatile_locals_loads_are_noted() {
+        // Load reuse leaves the volatile local's loads (slot 0) be by their
+        // registers; the function's other loads stay free to reuse.
+        let unit = parse::parse("int f(int c) { volatile int x = c; int a = x; return a + x; }").unwrap();
+        let r = lower_function(&unit.functions[0], &HashMap::new(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+            .unwrap();
+        let loads: Vec<VReg> = r
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                IrOp::Load(d, 0, 0) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(loads.len(), 2, "{:?}", r.ops);
+        assert!(loads.iter().all(|d| r.volatile_loads.contains(d)), "{:?} {:?}", r.ops, r.volatile_loads);
+        assert!(!r.saw_volatile);
     }
 
     #[test]

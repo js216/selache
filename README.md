@@ -123,7 +123,9 @@ Example workflow:
   two pointers into an array at an unknown distance not at all;
   `restrict` on the parameters of a function inlined into another tells
   nothing apart
-- a function with a volatile local in its frame reuses no loads
+- load reuse counts no registers: a load it saves can cost a spill, a
+  register the function then saves, or a copy where the load shared an
+  instruction (cctest_rp_107a06d4, cctest_llvm_bi_floatdisf)
 - selcc's frames are larger than gcc's: blocks in a loop, and scalars and
   temporaries, keep slots of their own (csmith func_1: 34 KB, gcc -O0
   8.7 KB)
