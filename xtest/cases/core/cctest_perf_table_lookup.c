@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x60bf8e5 */
-/* @exp_ticks 0xc95 */
+/* @exp_ticks 0xb95 */
 /* @sim_err 8 */
 
 /* A 256-word static table built at run time and then read at data-dependent

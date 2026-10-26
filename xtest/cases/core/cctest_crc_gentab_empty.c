@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
-/* @exp_ticks 0x28 */
+/* @exp_ticks 0x27 */
 /* @sim_err 8 */
 
 /* The generator is called, but its body builds nothing -- so the table
