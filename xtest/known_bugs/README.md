@@ -10,6 +10,30 @@ Each entry records the attribution so it does not have to be re-derived.
 `xtest/ir_bisect.sh` to an IR pass; both drive the board a case at a
 time and take the board lock.
 
+## board: an L1 instruction parity interrupt in a CRC loop
+
+cctest_csmith_3f635368.c here (fuzz m=1686533838 n=4794, 2026-10-26)
+answers right in selsim and on the board with SELCC_NO=address_regs,
+and stops the board with ~SYS_FAULT otherwise.  With every core
+exception vectored to a reporter (SYSCTL.IIVT set, SEC0_FDLY at its
+most) it is PARI, the L1 parity interrupt, CMMR_GPERR_STAT 0x200 and SEC
+fault source 0x20, raised in test_main's CRC table loop.  MODE1 comes from
+the boot ROM with SPERREN, DPERREN and IPERREN set; clearing IPERREN
+(instruction parity) alone, and only it, makes the case pass with the
+right answer, so no value goes wrong.
+
+address_regs only renames: the loop loads the table word into R1 and
+shifts into R0 (`I4=R0; R1=DM(I4,M5); R0=LSHIFT R6 BY R11; R6=R0 XOR R1`)
+where it otherwise loads into R0 and shifts into R1, and the board takes
+that alone, in the first of the case's two such loops, as the fault.
+The same four lines in a probe, in a loop of 8 inside a loop of 4, code
+in block 0 or 1, run clean.  The point it faults moves with timing:
+printing between runs of the loop moves it from the 8th run to the 5th.
+Zeroing the free L1 in blocks 0 to 3, or rewriting the code words from
+the core, does not stop it; leaving the conflict cache off does not
+either.  Which fetch reads a bad parity, and why only under this code, is
+not established.
+
 ## selsim: a loop of one L2 load at four passes, between runs
 
 A loop holding an L2 load now ends as on the board at every EMUCLK
