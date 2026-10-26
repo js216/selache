@@ -45,7 +45,205 @@ pub(crate) fn known(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: u
 pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
     // SELCC_NO=restrict_alias: restrict tells nothing apart.
     let restrict = if crate::switches::off("restrict_alias") { &[] } else { restrict };
-    each_hardware_loop(ops, &mut |ops, h, e, end| pipeline_loop(ops, h, e, end, restrict))
+    each_hardware_loop(ops, &mut |ops, h, e, end| {
+        pipeline_loop(ops, h, e, end, restrict, usize::MAX).or_else(|| {
+            let (mut split, mut h, mut e) = split_walk(ops, h, e)?;
+            while let Some(more) = split_walk(&split, h, e) {
+                (split, h, e) = more;
+            }
+            pipeline_loop(&split, h, e, end, restrict, SPLIT_HELD)
+        })
+    })
+}
+
+/// What a kernel the split walks make may hold, about: past it the
+/// allocator spills and the kernel runs slower than the loop did
+/// (in-place radix-4 butterflies, about 14 at ii 16).  The estimate is
+/// rough; a loop with no split is pipelined whatever it holds.
+const SPLIT_HELD: usize = 12;
+
+/// What M register `m` holds at the loop at `h`: M5-M7 and M13-M15 their
+/// fixed 0, 1 and -1, another what its last setting before the loop, with
+/// no label between, set it to, worked out of constants.
+fn m_value(ops: &[IrOp], defs: &HashMap<VReg, usize>, h: usize, m: u8) -> Option<i64> {
+    match m % 8 {
+        5 => return Some(0),
+        6 => return Some(1),
+        7 => return Some(-1),
+        _ => {}
+    }
+    for op in ops[..h].iter().rev() {
+        match op {
+            IrOp::Dag(DagOp::SetM { m: n, value }) if *n == m => return known(ops, defs, *value, 0),
+            IrOp::Label(_) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The address I register `i` is set to before the loop at `h`, and the
+/// words it has moved from there when the loop starts: only MODIFYs
+/// between, no label and no access, and no circular buffer.
+fn walk_start(ops: &[IrOp], h: usize, i: u8, mval: &dyn Fn(u8) -> Option<i64>) -> Option<(VReg, i64)> {
+    let mut moved = 0;
+    for op in ops[..h].iter().rev() {
+        match op {
+            IrOp::Dag(DagOp::Init { i: j, addr, circ }) if *j == i => return circ.is_none().then_some((*addr, moved)),
+            IrOp::Dag(DagOp::Modify { i: j, m, words }) if *j == i => {
+                moved += match m {
+                    Some(m) => mval(*m)?,
+                    None => *words as i64,
+                }
+            }
+            IrOp::Dag(DagOp::Load { i: j, .. } | DagOp::Store { i: j, .. } | DagOp::Get { i: j, .. } | DagOp::End { i: j })
+                if *j == i =>
+            {
+                return None
+            }
+            IrOp::Label(_) => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Each access of `body` through I register `i`, by its index, with the
+/// words it is from where I stands at the top of an iteration; and the
+/// words I moves an iteration.  None where an M register's value is not
+/// known, or `body` reads or sets I another way.
+fn positions(body: &[IrOp], i: u8, mval: &dyn Fn(u8) -> Option<i64>) -> Option<(Vec<(usize, i64)>, i64)> {
+    let mut at = Vec::new();
+    let mut run = 0;
+    for (k, op) in body.iter().enumerate() {
+        match op {
+            IrOp::Dag(DagOp::Load { i: j, m, off, .. } | DagOp::Store { i: j, m, off, .. }) if *j == i => match m {
+                Some(m) => {
+                    at.push((k, run));
+                    run += mval(*m)?;
+                }
+                None => at.push((k, run + *off as i64)),
+            },
+            IrOp::Dag(DagOp::Modify { i: j, m, words }) if *j == i => {
+                run += match m {
+                    Some(m) => mval(*m)?,
+                    None => *words as i64,
+                }
+            }
+            IrOp::Dag(DagOp::Init { i: j, .. } | DagOp::Get { i: j, .. } | DagOp::End { i: j }) if *j == i => return None,
+            _ => {}
+        }
+    }
+    Some((at, run))
+}
+
+/// The loop at `h..=e` with the first walk it both loads and stores
+/// through made two, its loads on one I register and its stores on another set from
+/// the same address: on one register every access waits for the one
+/// before, the next iteration's first load for this one's last store,
+/// and no iterations overlap.  Each walk's accesses post-modify it to the
+/// next one where an M register holds the step, and are at an offset
+/// otherwise; the last one, or a MODIFY, takes it on to the next
+/// iteration's first.  The loop, its DO and its end where they are now.
+/// SELCC_NO=split_walks.
+fn split_walk(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, usize, usize)> {
+    if crate::switches::off("split_walks") {
+        return None;
+    }
+    let (lo, hi) = (h + 1, e);
+    let in_region = ops[..h].iter().rev().find_map(|op| match op {
+        IrOp::Simd(on) => Some(*on),
+        _ => None,
+    }) == Some(true);
+    if in_region {
+        return None;
+    }
+    let defs = crate::loops::def_counts(ops);
+    let mval = |m: u8| m_value(ops, &defs, h, m);
+    let body = &ops[lo..hi];
+    let walked = |store: bool| -> HashSet<u8> {
+        body.iter()
+            .filter_map(|op| match op {
+                IrOp::Dag(DagOp::Load { i, bcast: false, .. }) if !store => Some(*i),
+                IrOp::Dag(DagOp::Store { i, .. }) if store => Some(*i),
+                _ => None,
+            })
+            .collect()
+    };
+    let (loaded, stored) = (walked(false), walked(true));
+    let mut both: Vec<u8> = loaded.intersection(&stored).copied().collect();
+    both.sort();
+    for i in both {
+        if body.iter().any(|op| matches!(op, IrOp::Dag(DagOp::Load { i: j, bcast: true, .. }) if *j == i)) {
+            continue;
+        }
+        let Some((addr, 0)) = walk_start(ops, h, i, &mval) else { continue };
+        let Some((at, step)) = positions(body, i, &mval) else { continue };
+        if step == 0 {
+            continue;
+        }
+        let is_store = |k: usize| matches!(body[k], IrOp::Dag(DagOp::Store { .. }));
+        let loads: Vec<(usize, i64)> = at.iter().copied().filter(|&(k, _)| !is_store(k)).collect();
+        let stores: Vec<(usize, i64)> = at.iter().copied().filter(|&(k, _)| is_store(k)).collect();
+        // Where I is read after the loop it has to stand where it would.
+        if loads[0].1 != 0 {
+            continue;
+        }
+        let free = crate::loops::free_dag_regs(ops, h, e);
+        let Some(&j) = free.iter().find(|&&r| r != i && (r >= 8) != (i >= 8)).or_else(|| free.iter().find(|&&r| r != i)) else {
+            return None;
+        };
+        // An M register of `r`'s DAG that holds `d`.
+        let m_of = |r: u8, d: i64| -> Option<u8> {
+            let base = if r >= 8 { 8 } else { 0 };
+            (base..base + 8).filter(|&m| m != base + 4).find(|&m| mval(m) == Some(d))
+        };
+        let mut new_body: Vec<Option<IrOp>> = body.iter().cloned().map(Some).collect();
+        for (k, op) in body.iter().enumerate() {
+            if matches!(op, IrOp::Dag(DagOp::Modify { i: r, .. }) if *r == i) {
+                new_body[k] = None;
+            }
+        }
+        let mut closing: Vec<IrOp> = Vec::new();
+        for (r, list, start) in [(i, &loads, 0), (j, &stores, stores[0].1)] {
+            let mut run = start;
+            for (t, &(k, p)) in list.iter().enumerate() {
+                let next = list.get(t + 1).map_or(step + list[0].1, |&(_, q)| q);
+                let m = (p == run).then(|| m_of(r, next - p)).flatten();
+                let off = i32::try_from(p - run).ok()?;
+                if m.is_some() {
+                    run = next;
+                }
+                new_body[k] = Some(match body[k] {
+                    IrOp::Dag(DagOp::Load { dst, bcast, .. }) => IrOp::Dag(DagOp::Load { dst, i: r, m, off, bcast }),
+                    IrOp::Dag(DagOp::Store { src, .. }) => IrOp::Dag(DagOp::Store { src, i: r, m, off }),
+                    _ => unreachable!(),
+                });
+            }
+            let end = step + list[0].1;
+            if run != end {
+                closing.push(IrOp::Dag(match m_of(r, end - run) {
+                    Some(m) => DagOp::Modify { i: r, m: Some(m), words: 0 },
+                    None => DagOp::Modify { i: r, m: None, words: i32::try_from(end - run).ok()? },
+                }));
+            }
+        }
+        let init = ops[..h].iter().rposition(|op| matches!(op, IrOp::Dag(DagOp::Init { i: r, .. }) if *r == i))?;
+        let mut out = Vec::with_capacity(ops.len() + 4);
+        out.extend_from_slice(&ops[..=init]);
+        out.push(IrOp::Dag(DagOp::Init { i: j, addr, circ: None }));
+        if stores[0].1 != 0 {
+            out.push(IrOp::Dag(DagOp::Modify { i: j, m: None, words: i32::try_from(stores[0].1).ok()? }));
+        }
+        let shift = out.len() - (init + 1);
+        out.extend_from_slice(&ops[init + 1..=h]);
+        out.extend(new_body.into_iter().flatten());
+        out.extend(closing);
+        let e2 = out.len();
+        out.extend_from_slice(&ops[e..]);
+        return Some((out, h + shift, e2));
+    }
+    None
 }
 
 /// What a value is made of, as far as telling pointers apart goes: the
@@ -214,9 +412,11 @@ struct Schedule {
     t: Vec<i64>,
 }
 
-/// The dependences of `body`, `alias(a, b)` whether two of its memory
-/// accesses may touch the same word, `ahead` as for `latency`.
-fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> bool, ahead: bool) -> Option<Vec<Edge>> {
+/// The dependences of `body`, `ahead` as for `latency`.  `alias(a, b)`
+/// for two of its memory accesses, `a` first: `None` where they never
+/// touch the same word, `Some(Some(t))` where `b` touches what `a` did
+/// `t` iterations later only, `Some(None)` where they may at any.
+fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> Option<Option<i64>>, ahead: bool) -> Option<Vec<Edge>> {
     let n = body.len();
     let mut es = Vec::new();
     let mut def: HashMap<VReg, usize> = HashMap::new();
@@ -250,9 +450,17 @@ fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> bool, ahead: bool) -> Op
     let store = |k: usize| matches!(body[k], IrOp::Dag(DagOp::Store { .. }));
     for a in (0..n).filter(|&k| access(k)) {
         for b in (a + 1..n).filter(|&k| access(k)) {
-            if (store(a) || store(b)) && alias(a, b) {
-                es.push(Edge { from: a, to: b, lat: 1, dist: 0 });
-                es.push(Edge { from: b, to: a, lat: 1, dist: 1 });
+            if !(store(a) || store(b)) {
+                continue;
+            }
+            match alias(a, b) {
+                None => {}
+                Some(None) => {
+                    es.push(Edge { from: a, to: b, lat: 1, dist: 0 });
+                    es.push(Edge { from: b, to: a, lat: 1, dist: 1 });
+                }
+                Some(Some(t)) if t >= 0 => es.push(Edge { from: a, to: b, lat: 1, dist: t }),
+                Some(Some(t)) => es.push(Edge { from: b, to: a, lat: 1, dist: -t }),
             }
         }
     }
@@ -307,6 +515,45 @@ fn cycles_alone(body: &[IrOp], es: &[Edge], busy: &[i64; 4]) -> Option<i64> {
         t[k] = at;
     }
     Some(t.iter().max().copied().unwrap_or(0) + 1)
+}
+
+/// The most data registers the kernel of `s` holds in one cycle, about:
+/// each value from the cycle after it is made to its last read, wrapped
+/// onto the kernel's cycles, and each value the loop reads and does not
+/// make, all the way.
+fn held(body: &[IrOp], s: &Schedule) -> usize {
+    let ii = s.ii;
+    let mut made: HashMap<VReg, usize> = HashMap::new();
+    for (k, op) in body.iter().enumerate() {
+        for d in dest_vregs(op) {
+            made.insert(d, k);
+        }
+    }
+    let mut outside: HashSet<VReg> = HashSet::new();
+    let mut end: HashMap<VReg, i64> = HashMap::new();
+    for (u, op) in body.iter().enumerate() {
+        for v in source_vregs(op) {
+            match made.get(&v) {
+                Some(&d) => {
+                    let t = s.t[u] + if d < u { 0 } else { ii };
+                    let e = end.entry(v).or_insert(s.t[d]);
+                    *e = (*e).max(t);
+                }
+                None => {
+                    outside.insert(v);
+                }
+            }
+        }
+    }
+    let mut at = vec![0usize; ii as usize];
+    for (&v, &d) in &made {
+        let from = s.t[d];
+        let to = end.get(&v).copied().unwrap_or(from);
+        for t in from + 1..=to.min(from + ii) {
+            at[t.rem_euclid(ii) as usize] += 1;
+        }
+    }
+    at.into_iter().max().unwrap_or(0) + outside.len()
 }
 
 fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Schedule> {
@@ -395,7 +642,8 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
     })
 }
 
-fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]) -> Option<Vec<IrOp>> {
+/// `most`: the data registers the kernel may hold at once, about.
+fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg], most: usize) -> Option<Vec<IrOp>> {
     // A count in a register, or a constant one, in a register or not.
     // SELCC_NO=fixed_counts: a register, tested where the loop runs.
     let fixed = !crate::switches::off("fixed_counts");
@@ -455,7 +703,41 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         IrOp::Dag(DagOp::Load { i, .. } | DagOp::Store { i, .. }) => i,
         _ => u8::MAX,
     };
-    let alias = |a: usize, b: usize| reg(a) == reg(b) || may_alias(&walks[&reg(a)], &walks[&reg(b)], restrict);
+    // Two walks set from one address that each move a known, equal step
+    // an iteration: where each access is, so which iteration of the one
+    // touches what the other did.  SELCC_NO=split_walks: any two walks of
+    // a pointer may touch the same word in any iterations.
+    let defs1 = crate::loops::def_counts(ops);
+    let mval = |m: u8| m_value(ops, &defs1, h, m);
+    let placed: HashMap<u8, (VReg, i64, HashMap<usize, i64>, i64)> = if crate::switches::off("split_walks") {
+        HashMap::new()
+    } else {
+        walks
+            .keys()
+            .filter_map(|&i| {
+                let (addr, base) = walk_start(ops, h, i, &mval)?;
+                let (at, step) = positions(&body, i, &mval)?;
+                Some((i, (addr, base, at.into_iter().collect(), step)))
+            })
+            .collect()
+    };
+    let exact = |a: usize, b: usize| -> Option<Option<i64>> {
+        let (pa, pb) = (placed.get(&reg(a))?, placed.get(&reg(b))?);
+        if pa.0 != pb.0 || pa.3 != pb.3 || pa.3 == 0 {
+            return None;
+        }
+        let d = (pa.1 + pa.2[&a]) - (pb.1 + pb.2[&b]);
+        Some(if d % pa.3 == 0 { Some(d / pa.3) } else { None })
+    };
+    let alias = |a: usize, b: usize| -> Option<Option<i64>> {
+        if reg(a) == reg(b) {
+            return Some(None);
+        }
+        if let Some(x) = exact(a, b) {
+            return x.map(Some);
+        }
+        may_alias(&walks[&reg(a)], &walks[&reg(b)], restrict).then_some(None)
+    };
     // A load a cycle ahead of its reader, and where that makes the kernel
     // longer one a cycle from it.  SELCC_NO=near_loads: always ahead.
     let es = edges(&body, &alias, true)?;
@@ -487,7 +769,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     let lats: &[&[Edge]] = if crate::switches::off("near_loads") { &[&es] } else { &[&es, &near] };
     let sched = (mii..plain)
         .flat_map(|ii| lats.iter().flat_map(move |&l| orders.iter().map(move |&late| (ii, l, late))))
-        .find_map(|(ii, l, late)| schedule(&body, l, ii, late))?;
+        .find_map(|(ii, l, late)| schedule(&body, l, ii, late).filter(|s| held(&body, s) <= most))?;
     let alone = cycles_alone(&body, &es, &busy)?;
     let stages = sched.t.iter().max().copied().unwrap_or(0) / sched.ii + 1;
     if stages < 2 {

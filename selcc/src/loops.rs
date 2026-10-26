@@ -2479,7 +2479,7 @@ pub fn address_regs(ops: &[IrOp]) -> Vec<IrOp> {
 /// first; where the loops around run it fewer than four times in all,
 /// only such a one: saving another costs more than those passes gain
 /// (cctest_double_init).
-fn free_dag_regs(ops: &[IrOp], h: usize, e: usize) -> Vec<u8> {
+pub(crate) fn free_dag_regs(ops: &[IrOp], h: usize, e: usize) -> Vec<u8> {
     let labels = label_positions(ops);
     let (mut oh, mut oe) = (h, e);
     let mut passes = Some(1i64);
