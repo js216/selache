@@ -22652,6 +22652,19 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_load_beside_a_volatile_store_is_reused() {
+        // Only the volatile access of `*d = c[0] + a` is left be: c[0] is
+        // read once.
+        let asm = crate::compile_to_asm(
+            "void f(volatile int *d, int *c, int k){ int a = c[0]; if (k > 2) a += 3; *d = c[0] + a; }",
+            "volatile-beside.c",
+            &Default::default(),
+        )
+        .expect("compile volatile store");
+        assert_eq!(asm.matches("=DM (I4,M5)").count(), 1, "c[0] must be read once:\n{asm}");
+    }
+
+    #[test]
     fn volatile_reads_are_performed_and_never_folded() {
         // Read-to-clear peripheral registers depend on a discarded volatile
         // read actually happening (C99 5.1.2.3).

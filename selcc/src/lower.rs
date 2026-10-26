@@ -117,6 +117,9 @@ struct LowerCtx {
     saw_volatile: bool,
     /// See `LowerResult::volatile_loads`.
     volatile_loads: Vec<VReg>,
+    /// The ops each expression being lowered made through `lower_expr`
+    /// for the expressions inside it, by position, innermost last.
+    inner_spans: Vec<Vec<(usize, usize)>>,
     /// Names a switch body assigns, per open switch, so each arm label can
     /// forget them: an arm is reached from the dispatch, not from the arm
     /// above it.
@@ -331,6 +334,7 @@ impl LowerCtx {
             scope: 0,
             saw_volatile: false,
             volatile_loads: Vec::new(),
+            inner_spans: Vec::new(),
             globals: HashMap::new(),
             strings: Vec::new(),
             wide_strings: Vec::new(),
@@ -7554,9 +7558,15 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     }
     let object = vol && !crate::switches::off("volatile_loads") && expr_type(expr, ctx).is_some_and(|ty| volatile_object(&ty, ctx, 0));
     let start = ctx.ops.len();
+    ctx.inner_spans.push(Vec::new());
     let r = lower_expr_inner(ctx, expr);
+    let inner = ctx.inner_spans.pop().unwrap_or_default();
     if object {
-        note_volatile_loads(ctx, start);
+        note_volatile_loads(ctx, start, &inner);
+    }
+    let end = ctx.ops.len();
+    if let Some(outer) = ctx.inner_spans.last_mut() {
+        outer.push((start, end));
     }
     r
 }
@@ -7602,9 +7612,14 @@ fn frame_slot_volatile(ctx: &LowerCtx, op: &IrOp) -> bool {
     !covered
 }
 
-/// Each load lowered since `start`, noted as volatile.
-fn note_volatile_loads(ctx: &mut LowerCtx, start: usize) {
+/// Each load lowered since `start`, but for those of the expressions
+/// inside it, `inner`, noted as volatile: one of those that is a volatile
+/// access was noted as its own.
+fn note_volatile_loads(ctx: &mut LowerCtx, start: usize, inner: &[(usize, usize)]) {
     for k in start..ctx.ops.len() {
+        if inner.iter().any(|&(a, b)| (a..b).contains(&k)) {
+            continue;
+        }
         let op = &ctx.ops[k];
         match *op {
             IrOp::Load(_, 0, _) | IrOp::Store(_, 0, _) | IrOp::Load64(_, 0, _) | IrOp::Store64(_, 0, _) => {

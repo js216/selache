@@ -123,8 +123,7 @@ Example workflow:
   two pointers into an array at an unknown distance not at all;
   `restrict` on the parameters of a function inlined into another tells
   nothing apart
-- the other loads of an expression that accesses a volatile object, and
-  every load of a function with a volatile local, are not reused
+- a function with a volatile local in its frame reuses no loads
 - selcc's frames are larger than gcc's: blocks in a loop, and scalars and
   temporaries, keep slots of their own (csmith func_1: 34 KB, gcc -O0
   8.7 KB)
