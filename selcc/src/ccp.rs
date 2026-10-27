@@ -77,7 +77,32 @@ struct State {
     ne: HashMap<Loc, Values>,
 }
 
+/// A block's entry state as it waits for its turn: the same facts, in
+/// the least memory (a switch of 40000 cases has as many blocks).
+#[derive(Clone, Debug, Default)]
+struct Frozen {
+    known: Box<[(Loc, Values)]>,
+    ne: Box<[(Loc, Values)]>,
+}
+
+impl Frozen {
+    fn thaw(&self) -> State {
+        State {
+            known: self.known.iter().cloned().collect(),
+            ne: self.ne.iter().cloned().collect(),
+            ..State::default()
+        }
+    }
+}
+
 impl State {
+    fn freeze(&self) -> Frozen {
+        Frozen {
+            known: self.known.iter().map(|(l, v)| (l.clone(), v.clone())).collect(),
+            ne: self.ne.iter().map(|(l, v)| (l.clone(), v.clone())).collect(),
+        }
+    }
+
     fn ne_of(&self, loc: &Loc) -> Values {
         self.ne.get(loc).cloned().unwrap_or_default()
     }
@@ -674,29 +699,47 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
             succ
         })
         .collect();
-    let mut uses: Vec<HashSet<Loc>> = vec![HashSet::new(); nb];
-    let mut defs: Vec<HashSet<Loc>> = vec![HashSet::new(); nb];
+    // Each block's sets as sorted numbers of locations, a few words a
+    // block where a set of its own cost hundreds of bytes.
+    let mut ids: HashMap<Loc, u32> = HashMap::new();
+    let mut uses: Vec<Vec<u32>> = Vec::with_capacity(nb);
+    let mut defs: Vec<Vec<u32>> = Vec::with_capacity(nb);
+    let mut def_here: HashSet<u32> = HashSet::new();
     for b in 0..nb {
+        let mut used = Vec::new();
+        def_here.clear();
         for op in &ops[starts[b]..end(b)] {
-            let read = |loc: Loc, defs: &HashSet<Loc>, uses: &mut HashSet<Loc>| {
-                if !defs.contains(&loc) {
-                    uses.insert(loc);
-                }
+            let mut id = |loc: Loc| {
+                let n = ids.len() as u32;
+                *ids.entry(loc).or_insert(n)
             };
             for v in crate::ir_opt::source_vregs(op) {
-                read(Loc::Reg(v), &defs[b], &mut uses[b]);
-            }
-            if let Some((loc @ Loc::Slot(_), _, is_load)) = mem_loc(op, &cx) {
-                if is_load {
-                    read(loc, &defs[b], &mut uses[b]);
-                } else {
-                    defs[b].insert(loc);
+                let i = id(Loc::Reg(v));
+                if !def_here.contains(&i) {
+                    used.push(i);
                 }
             }
-            defs[b].extend(dest_vregs(op).into_iter().map(Loc::Reg));
+            if let Some((loc @ Loc::Slot(_), _, is_load)) = mem_loc(op, &cx) {
+                let i = id(loc);
+                if !is_load {
+                    def_here.insert(i);
+                } else if !def_here.contains(&i) {
+                    used.push(i);
+                }
+            }
+            for d in dest_vregs(op) {
+                def_here.insert(id(Loc::Reg(d)));
+            }
         }
+        used.sort_unstable();
+        used.dedup();
+        used.shrink_to_fit();
+        let mut defined: Vec<u32> = def_here.iter().copied().collect();
+        defined.sort_unstable();
+        uses.push(used);
+        defs.push(defined);
     }
-    let mut live_in: Vec<HashSet<Loc>> = uses.clone();
+    let mut live_in: Vec<Vec<u32>> = uses;
     let mut changed = true;
     while changed {
         changed = false;
@@ -705,29 +748,36 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
                 if s == b {
                     continue;
                 }
-                let add: Vec<Loc> =
-                    live_in[s].iter().filter(|v| !defs[b].contains(v) && !live_in[b].contains(v)).cloned().collect();
+                let add: Vec<u32> = live_in[s]
+                    .iter()
+                    .copied()
+                    .filter(|v| defs[b].binary_search(v).is_err() && live_in[b].binary_search(v).is_err())
+                    .collect();
                 if !add.is_empty() {
                     live_in[b].extend(add);
+                    live_in[b].sort_unstable();
                     changed = true;
                 }
             }
         }
     }
+    drop(defs);
     let keep_live = |st: &mut State, s: usize| {
-        let live = |l: &Loc| matches!(l, Loc::Global(_)) || live_in[s].contains(l);
+        let live = |l: &Loc| {
+            matches!(l, Loc::Global(_)) || ids.get(l).is_some_and(|i| live_in[s].binary_search(i).is_ok())
+        };
         st.known.retain(|l, _| live(l));
         st.ne.retain(|l, _| live(l));
     };
 
-    let mut entry: Vec<Option<State>> = vec![None; starts.len()];
-    entry[0] = Some(State::default());
+    let mut entry: Vec<Option<Frozen>> = vec![None; starts.len()];
+    entry[0] = Some(Frozen::default());
     let mut work: Vec<usize> = vec![0];
     let mut queued: Vec<bool> = vec![false; starts.len()];
     queued[0] = true;
     while let Some(b) = work.pop() {
         queued[b] = false;
-        let mut st = entry[b].clone().unwrap_or_default();
+        let mut st = entry[b].as_ref().map(Frozen::thaw).unwrap_or_default();
         st.flags = None;
         st.same.clear();
         for (i, op) in ops[starts[b]..end(b)].iter().enumerate() {
@@ -742,9 +792,16 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
             out.same.clear();
             keep_live(&mut out, s);
             let changed = match &mut entry[s] {
-                Some(e) => e.meet(&out),
+                Some(e) => {
+                    let mut met = e.thaw();
+                    let changed = met.meet(&out);
+                    if changed {
+                        *e = met.freeze();
+                    }
+                    changed
+                }
                 slot @ None => {
-                    *slot = Some(out);
+                    *slot = Some(out.freeze());
                     true
                 }
             };
@@ -761,9 +818,7 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
             out.extend_from_slice(&ops[start..end(b)]);
             continue;
         };
-        let mut st = e.clone();
-        st.flags = None;
-        st.same.clear();
+        let mut st = e.thaw();
         for (i, op) in ops[start..end(b)].iter().enumerate() {
             let decided = st.flags.as_ref();
             let new = match op {
