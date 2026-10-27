@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xac2d6 */
-/* @sim_err 64 */
+/* @exp_ticks 0xac2d3 */
+/* @sim_err 16 */
 /* @expect_out */
 
 typedef struct {

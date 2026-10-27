@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x29575f8c */
-/* @exp_ticks 0x15a0 */
-/* @sim_err 8 */
+/* @exp_ticks 0x15ba */
+/* @sim_err 24 */
 #include <stdio.h>
 
 static char buf[80];

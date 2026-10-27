@@ -12807,8 +12807,24 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
         Ok(if wide && !ctx.is_64bit_vreg(v) { widen_to_64(ctx, v, e) } else { v })
     };
 
+    // Many constant cases: a binary search on the value, O(log n)
+    // compares where the chain takes O(n).  SELCC_NO=switch_search.
+    let searched = !wide && !crate::switches::off("switch_search") && {
+        let unsigned = expr_type(expr, ctx)
+            .is_some_and(|t| resolve_type(&t, ctx).unqualified().integer_promoted().is_unsigned());
+        match switch_constants(ctx, &labels_info, unsigned)? {
+            Some(cases) if cases.len() > SWITCH_CHAIN_MAX => {
+                let default = default_idx.map_or(break_label, |di| ir_labels[di]);
+                let cases: Vec<(i64, Label)> = cases.into_iter().map(|(k, i)| (k, ir_labels[i])).collect();
+                emit_switch_search(ctx, switch_val, unsigned, &cases, default);
+                true
+            }
+            _ => false,
+        }
+    };
+
     // Emit the comparison chain.
-    for (i, kind) in labels_info.iter().enumerate() {
+    for (i, kind) in labels_info.iter().enumerate().filter(|_| !searched) {
         match kind {
             CaseKind::Value(val_expr) => {
                 let case_vreg = case_value(ctx, val_expr)?;
@@ -12820,7 +12836,8 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     }
 
     // After all comparisons: jump to default if present, otherwise break.
-    if let Some(di) = default_idx {
+    if searched {
+    } else if let Some(di) = default_idx {
         ctx.emit(IrOp::Branch(ir_labels[di]));
     } else {
         ctx.emit(IrOp::Branch(break_label));
@@ -12850,6 +12867,63 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     ctx.emit(IrOp::Label(break_label));
     invalidate_const_locals(ctx, &assigned);
     Ok(())
+}
+
+/// Up to how many value cases a switch tests one after another; a leaf
+/// of the binary search tests as many.
+const SWITCH_CHAIN_MAX: usize = 8;
+
+/// Each value case's constant, in the promoted controlling type, with the
+/// index of its label, sorted by value: None unless every one lowers to a
+/// single constant.  Nothing is left emitted.
+fn switch_constants(ctx: &mut LowerCtx, labels: &[CaseKind], unsigned: bool) -> Result<Option<Vec<(i64, usize)>>> {
+    let mark = ctx.ops.len();
+    let mut cases = Vec::new();
+    let mut all = true;
+    for (i, kind) in labels.iter().enumerate() {
+        let CaseKind::Value(e) = kind else { continue };
+        let at = ctx.ops.len();
+        let v = lower_expr(ctx, e)?;
+        match ctx.ops[at..] {
+            [IrOp::LoadImm(d, k)] if d == v => {
+                cases.push((if unsigned { i64::from(k as u32) } else { i64::from(k as i32) }, i));
+            }
+            _ => all = false,
+        }
+    }
+    ctx.ops.truncate(mark);
+    if !all {
+        return Ok(None);
+    }
+    cases.sort_unstable();
+    Ok(Some(cases))
+}
+
+/// Branch to the label of the case `x` equals, or to `default`: halves
+/// of the sorted `cases` split on a less-than, the last few compared in
+/// turn.
+fn emit_switch_search(ctx: &mut LowerCtx, x: VReg, unsigned: bool, cases: &[(i64, Label)], default: Label) {
+    let compare = |ctx: &mut LowerCtx, k: i64| {
+        let kv = ctx.alloc_vreg();
+        ctx.emit(IrOp::LoadImm(kv, k));
+        ctx.emit(if unsigned { IrOp::UCmp(x, kv) } else { IrOp::Cmp(x, kv) });
+    };
+    if cases.len() <= SWITCH_CHAIN_MAX {
+        for &(k, l) in cases {
+            compare(ctx, k);
+            ctx.emit(IrOp::BranchCond(Cond::Eq, l));
+        }
+        ctx.emit(IrOp::Branch(default));
+        return;
+    }
+    let mid = cases.len() / 2;
+    let below = ctx.alloc_label();
+    // After an unsigned compare LT is the unsigned less-than.
+    compare(ctx, cases[mid].0);
+    ctx.emit(IrOp::BranchCond(Cond::Lt, below));
+    emit_switch_search(ctx, x, unsigned, &cases[mid..], default);
+    ctx.emit(IrOp::Label(below));
+    emit_switch_search(ctx, x, unsigned, &cases[..mid], default);
 }
 
 fn lower_float_comparison(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg) -> Result<VReg> {
