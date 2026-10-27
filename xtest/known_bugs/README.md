@@ -34,6 +34,18 @@ the core, does not stop it; leaving the conflict cache off does not
 either.  Which fetch reads a bad parity, and why only under this code, is
 not established.
 
+2026-10-27: it is none of the documented sources.  CMMR_GPERR_STAT reads
+0x200, bit 9, which the Programming Reference leaves reserved; the
+documented instruction bits (31 PARE_IC, 7 PARE_ICPM, 2 PARE_ICIC) stay
+clear.  Invalidating the branch target buffer at start-up (SHBTB_CFG.INVAL
+with DIS) does not stop it.  One to four NOPs at the top of test_main move
+the reported PC by one short word each, the same instruction every time
+(the second after `I4 = R0; R4 = DM(0x0,I4) (BW)`, inside the 8-pass
+loop), so it follows the code, not an address.  The part fitted is the
+1000 MHz ADSP-21565KSWZ10 and CCLK is about 855 MHz, inside its rating.
+The silicon anomaly list for the ADSP-2156x is not in the repository
+and has not been checked.
+
 ## selsim: a loop of one L2 load at four passes, between runs
 
 A loop holding an L2 load now ends as on the board at every EMUCLK
