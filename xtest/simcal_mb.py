@@ -113,10 +113,14 @@ loop: two PM writes before a taken jump, its target moved 0 to 5 short
 words; set 125 cctest_perf_fixed_counts's pipelined dot: a product read
 across the wrap of a two-instruction hardware loop, the count an
 immediate or a register; set 126 cctest_gcc_pr91137's inner loop: I4
-set first in a body of three and used last, 1 to 70 passes.
+set first in a body of three and used last, 1 to 70 passes; set 127
+the same with a NOP or a DAG operation before the DO or after the
+loop, a load last, or a second DAG access between, and with I0 loaded
+once or followed by 2 to 4 NOPs; set 128 I0 loaded in the body so that
+its use waits 0 to 4 cycles, I4 written before the wait and used after.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|126 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|128 <case.c>
 """
 
 import sys
@@ -3070,13 +3074,65 @@ def set126():
                     v(f"iq_{tag}_g{g}_a{a}_{n}", sec, "raw", '"' + text + '"')
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126"):
+def set127():
+    # Set 126's extra cycle a run of the loop (I4 = R5 first, a DAG
+    # access, the store through I4 last): at the loop's entry or its
+    # exit.  A NOP or a DAG operation just before the DO or just after
+    # the loop; the last access a load; a second DAG access between.
+    for sec, tag in ((B0, "c0"), (B1, "c1")):
+        for n in (1, 2, 70):
+            pre = "R2 = 32; R5 = I4; M0 = 1; {L}t: I0 = DM(0, I5); "
+            body = "I4 = R5; R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;"
+            for ext, et in (("", "base"), ("NOP; ", "prenop"), ("MODIFY(I2, M5); ", "predag")):
+                v(f"ie_{tag}_{et}_{n}", sec, "raw", '"' + pre + ext + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body
+                  + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+            for ext, et in (("NOP; ", "postnop"), ("MODIFY(I2, M5); ", "postdag")):
+                v(f"ie_{tag}_{et}_{n}", sec, "raw", '"' + pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body
+                  + " " + ext + "R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+            for b, bt in (("I4 = R5; R4 = DM(I0, M0); {L}e: R1 = DM(I4, M5);", "lastld"),
+                          ("I4 = R5; R4 = DM(I0, M0); R3 = DM(I0, M0); {L}e: DM(I4, M5) = R4;", "two")):
+                v(f"ie_{tag}_{bt}_{n}", sec, "raw", '"' + pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + b
+                  + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+            # I0 loaded once, before the jump loop, not each run.
+            pre1 = "R2 = 32; R5 = I4; M0 = 1; I0 = DM(0, I5); {L}t: "
+            for k in range(4):
+                v(f"ie_{tag}_once{k}_{n}", sec, "raw", '"' + pre1 + "NOP; " * k + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body
+                  + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+            # I0 reloaded each run, then 2 or 3 NOPs before the DO.
+            for k in (2, 3, 4):
+                v(f"ie_{tag}_pre{k}_{n}", sec, "raw", '"' + pre + "NOP; " * k + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body
+                  + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+
+
+def set128():
+    # Set 127's rule: an I register written before an access that waits
+    # for a DAG register load and used after it.  The load of I0 in the
+    # body at distances that make the wait 0 to 4 cycles, I4 written before
+    # or after it, the use of I4 one or two instructions after the wait.
+    pre = "R2 = 32; R5 = I4; M0 = 1; {L}t: "
+    bodies = (
+        ("w0", "I0 = DM(0, I5); NOP; NOP; NOP; NOP; I4 = R5; R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;"),
+        ("w1", "I0 = DM(0, I5); NOP; NOP; I4 = R5; R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;"),
+        ("w2", "I0 = DM(0, I5); NOP; I4 = R5; R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;"),
+        ("w3", "I0 = DM(0, I5); I4 = R5; R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;"),
+        ("w4", "I4 = R5; I0 = DM(0, I5); R4 = DM(I0, M0); {L}e: DM(I4, M5) = R4;"),
+        ("w3n", "I0 = DM(0, I5); I4 = R5; R4 = DM(I0, M0); NOP; {L}e: DM(I4, M5) = R4;"),
+        ("w3x", "I0 = DM(0, I5); I4 = R5; R4 = DM(I0, M0); {L}e: R3 = R4 + R4;"),
+    )
+    for sec, tag in ((B0, "c0"), (B1, "c1")):
+        for n in (1, 2, 8):
+            for bt, b in bodies:
+                v(f"iw_{tag}_{bt}_{n}", sec, "raw", '"' + pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + b
+                  + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

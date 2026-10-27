@@ -314,3 +314,17 @@ in block 1.  So it is a first pass's, or the loop's exit's, and depends
 on the DAG operation between; starting the store's wait a place later
 after a DAG operation fits only some of the variants.  Not established.
 
+Sets 127 and 128 (2026-10-26) narrow it.  The cycle is the I0 load
+just before the DO: with I0 loaded once, before the jump loop, or with
+two NOPs or more between its load and the DO, set 126's shape matches
+selsim to the cycle in both blocks, and so do I0 loads inside the body
+that make its use wait 0 to 4 cycles with I4 written before the wait
+and used after (set 128, all but c1_w2, which selsim has a cycle slow).
+With the load just before the DO the board takes the cycle with code
+in block 0 at no NOP or one, in block 1 at none; a NOP or a DAG
+operation after the loop leaves it, as does a load through I4 last
+instead of the store.  selsim's I0 wait there is two cycles (one in
+block 1 after one NOP), and a wait for a DAG register written before
+the DO adds nothing later in its pass (set 24), which these shapes do
+not bear out once I4 is written before the wait and used after it.
+
