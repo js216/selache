@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 79] = [
+pub const SWITCHES: [(&str, &str); 80] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -64,6 +64,7 @@ pub const SWITCHES: [(&str, &str); 79] = [
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
+    ("mve", "a pipelined value lives at most ii cycles, in one register, the kernel not unrolled"),
     ("near_loads", "a pipelined load stays two cycles ahead of its reader even where that lengthens the kernel"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("offset_chains", "an access folds the one constant add that makes its address into its offset, not a chain of them"),

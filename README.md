@@ -116,8 +116,9 @@ Example workflow:
 - selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
   than their hand assembly (dsp/*.s): a float sum stays one chain, two
   cycles a term, where the assembly keeps several (C fixes the order); a
-  loaded value read again late in a pipelined loop lengthens the kernel
-  to fit one register; pipelining counts no registers, so a loop that
+  loaded value read again late in a pipelined loop whose count is known
+  only at run time lengthens the kernel to fit one register; pipelining
+  counts no registers, so a loop that
   loads and stores through one pointer is pipelined only where its
   kernel holds few values (in-place butterflies spill), and one through
   two pointers into an array at an unknown distance not at all;

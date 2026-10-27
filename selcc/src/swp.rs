@@ -416,7 +416,16 @@ struct Schedule {
 /// for two of its memory accesses, `a` first: `None` where they never
 /// touch the same word, `Some(Some(t))` where `b` touches what `a` did
 /// `t` iterations later only, `Some(None)` where they may at any.
-fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> Option<Option<i64>>, ahead: bool) -> Option<Vec<Edge>> {
+///
+/// A value of `spread` may live past its next definition: its next
+/// definition waits for its reads `SPREAD` iterations on, the kernel
+/// unrolled to give each of those iterations a register of its own.
+fn edges(
+    body: &[IrOp],
+    alias: &dyn Fn(usize, usize) -> Option<Option<i64>>,
+    ahead: bool,
+    spread: &HashSet<VReg>,
+) -> Option<Vec<Edge>> {
     let n = body.len();
     let mut es = Vec::new();
     let mut def: HashMap<VReg, usize> = HashMap::new();
@@ -433,7 +442,8 @@ fn edges(body: &[IrOp], alias: &dyn Fn(usize, usize) -> Option<Option<i64>>, ahe
             let dist = if d < u { 0 } else { 1 };
             es.push(Edge { from: d, to: u, lat: latency(&body[d], op, ahead), dist });
             // The next definition waits for this read.
-            es.push(Edge { from: u, to: d, lat: 0, dist: 1 - dist });
+            let again = if dist == 0 && spread.contains(&v) { SPREAD } else { 1 - dist };
+            es.push(Edge { from: u, to: d, lat: 0, dist: again });
         }
     }
     // Each DAG register's accesses keep their order; so does memory
@@ -740,8 +750,8 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     };
     // A load a cycle ahead of its reader, and where that makes the kernel
     // longer one a cycle from it.  SELCC_NO=near_loads: always ahead.
-    let es = edges(&body, &alias, true)?;
-    let near = edges(&body, &alias, false)?;
+    let es = edges(&body, &alias, true, &HashSet::new())?;
+    let near = edges(&body, &alias, false, &HashSet::new())?;
     let n = body.len();
     // Lower bounds on ii: the busiest slot, and each recurrence.
     let mut busy = [0i64; 4];
@@ -767,9 +777,35 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     // each, no room before their readers.
     let orders: &[bool] = if crate::switches::off("late_loads") { &[false] } else { &[true, false] };
     let lats: &[&[Edge]] = if crate::switches::off("near_loads") { &[&es] } else { &[&es, &near] };
-    let sched = (mii..plain)
-        .flat_map(|ii| lats.iter().flat_map(move |&l| orders.iter().map(move |&late| (ii, l, late))))
-        .find_map(|(ii, l, late)| schedule(&body, l, ii, late).filter(|s| held(&body, s) <= most))?;
+    let find = |lats: &[&[Edge]]| {
+        (mii..plain)
+            .flat_map(|ii| lats.iter().flat_map(move |&l| orders.iter().map(move |&late| (ii, l, late))))
+            .find_map(|(ii, l, late)| schedule(&body, l, ii, late).filter(|s| held(&body, s) <= most))
+    };
+    let base = find(lats);
+    // Modulo variable expansion: values made and read in one iteration
+    // only may outlive ii, each of up to SPREAD iterations in flight in a
+    // register of its own, the kernel unrolled as many times.  Taken where
+    // it gives the shorter kernel and the count is a constant: with one
+    // known only at run time, the test and loop for the iterations past
+    // whole kernels cost more than a short loop gains: 16% slower at 7
+    // iterations in cctest_perf_broadcast_loads.  SELCC_NO=mve.
+    let spread = if crate::switches::off("mve") || count.is_ok() { HashSet::new() } else { expandable(&body, &outside) };
+    let spread_sched = if spread.is_empty() {
+        None
+    } else {
+        let es_x = edges(&body, &alias, true, &spread)?;
+        let near_x = edges(&body, &alias, false, &spread)?;
+        let lats_x: &[&[Edge]] = if crate::switches::off("near_loads") { &[&es_x] } else { &[&es_x, &near_x] };
+        find(lats_x).filter(|x| base.as_ref().is_none_or(|b| x.ii < b.ii))
+    };
+    let (sched, unroll, names) = match spread_sched {
+        Some(x) => {
+            let (u, names) = expansion(&body, &x, &spread, &mut fresh_vreg(ops))?;
+            (x, u, names)
+        }
+        None => (base?, 1, HashMap::new()),
+    };
     let alone = cycles_alone(&body, &es, &busy)?;
     let stages = sched.t.iter().max().copied().unwrap_or(0) / sched.ii + 1;
     if stages < 2 {
@@ -777,14 +813,22 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     }
     let ii = sched.ii;
     let stage = |k: usize| sched.t[k] / ii;
+    // The registers of iteration `m - stage` of the kernel's `m`th pass.
+    let named = |op: &IrOp, m: i64, st: i64| -> IrOp {
+        if unroll == 1 {
+            return op.clone();
+        }
+        let at = (m - st).rem_euclid(unroll as i64) as usize;
+        crate::ir::map_vregs(op, &|v| names.get(&v).map_or(v, |n: &Vec<VReg>| n[at]))
+    };
     // A kernel cycle's operations, older iterations first: they read
-    // what the younger ones then overwrite.
-    let block = |keep: &dyn Fn(i64) -> bool| -> Vec<IrOp> {
+    // what the younger ones then overwrite.  `m` numbers the pass.
+    let block = |keep: &dyn Fn(i64) -> bool, m: i64| -> Vec<IrOp> {
         let mut out = Vec::new();
         for c in 0..ii {
             let mut here: Vec<usize> = (0..n).filter(|&k| sched.t[k] % ii == c && keep(stage(k))).collect();
             here.sort_by_key(|&k| (-stage(k), k));
-            out.extend(here.into_iter().map(|k| body[k].clone()));
+            out.extend(here.into_iter().map(|k| named(&body[k], m, stage(k))));
         }
         out
     };
@@ -802,7 +846,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         next_label - 1
     };
     let (small, join, kend) = (label(), label(), label());
-    let mut nv = fresh_vreg(ops);
+    let mut nv = fresh_vreg(ops) + names.values().map(|n| n.len() as VReg).sum::<VReg>() + 1;
     let mut fresh = || {
         nv += 1;
         nv - 1
@@ -815,22 +859,41 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     if gain <= 0 {
         return None;
     }
-    let threshold = stages.max((stages - 1) * ii / gain + 1);
+    // Unrolled, up to unroll - 1 iterations run first as they are.
+    let threshold = stages.max((stages - 1) * ii / gain + 1) + unroll as i64 - 1;
+    let u = unroll as i64;
+    // The kernel's passes, the unrolled kernel each `u` of them.
+    let kernel = |out: &mut Vec<IrOp>| {
+        for j in 0..u {
+            out.extend(block(&|_| true, stages - 1 + j));
+        }
+    };
+    let epilogue = |out: &mut Vec<IrOp>| {
+        for q in 1..stages {
+            out.extend(block(&|s| s >= q, stages - 1 + q - 1));
+        }
+    };
+    let prologue = |out: &mut Vec<IrOp>| {
+        for p in 0..stages - 1 {
+            out.extend(block(&|s| s <= p, p));
+        }
+    };
+    let body_ops = &ops[lo..hi];
     // A constant count decides here: the kernel's count is known, and
     // the plain body is not kept.
     let count = match count {
         Ok(v) => v,
-        Err(n) if n >= threshold => {
+        Err(cn) if cn >= threshold => {
+            let r = (cn - (stages - 1)) % u;
             let mut out = ops[..h].to_vec();
-            for p in 0..stages - 1 {
-                out.extend(block(&|s| s <= p));
+            for _ in 0..r {
+                out.extend_from_slice(body_ops);
             }
-            out.push(IrOp::HardwareLoop { count: n - (stages - 1), end_label: kend });
-            out.extend(block(&|_| true));
+            prologue(&mut out);
+            out.push(IrOp::HardwareLoop { count: (cn - r - (stages - 1)) / u, end_label: kend });
+            kernel(&mut out);
             out.push(IrOp::Label(kend));
-            for q in 1..stages {
-                out.extend(block(&|s| s >= q));
-            }
+            epilogue(&mut out);
             out.extend_from_slice(&ops[e + 1..]);
             return Some(out);
         }
@@ -848,21 +911,89 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     out.push(IrOp::LoadImm(k1, stages - 1));
     out.push(IrOp::Sub(kc, count, k1));
     out.extend_from_slice(&ops[p0..h]);
-    for p in 0..stages - 1 {
-        out.extend(block(&|s| s <= p));
-    }
+    prologue(&mut out);
     out.push(IrOp::HardwareLoopReg { count: kc, end_label: kend });
-    out.extend(block(&|_| true));
+    kernel(&mut out);
     out.push(IrOp::Label(kend));
-    for q in 1..stages {
-        out.extend(block(&|s| s >= q));
-    }
+    epilogue(&mut out);
     out.push(IrOp::Branch(join));
     out.push(IrOp::Label(small));
     out.extend_from_slice(&ops[p0..=e]);
     out.push(IrOp::Label(join));
     out.extend_from_slice(&ops[e + 1..]);
     Some(out)
+}
+
+/// Up to how many iterations' values of one register a kernel holds at
+/// once under modulo variable expansion.
+const SPREAD: i64 = 4;
+
+/// The values of `body` that modulo variable expansion may give more
+/// than one register: made by one operation, read only after it in the
+/// same iteration, and not read after the loop.
+fn expandable(body: &[IrOp], outside: &HashSet<VReg>) -> HashSet<VReg> {
+    let mut made: HashMap<VReg, usize> = HashMap::new();
+    let mut twice = HashSet::new();
+    for (k, op) in body.iter().enumerate() {
+        for d in dest_vregs(op) {
+            if made.insert(d, k).is_some() {
+                twice.insert(d);
+            }
+        }
+    }
+    let mut early = HashSet::new();
+    for (u, op) in body.iter().enumerate() {
+        for v in source_vregs(op) {
+            if made.get(&v).is_some_and(|&d| d >= u) {
+                early.insert(v);
+            }
+        }
+    }
+    made.keys()
+        .copied()
+        .filter(|v| !twice.contains(v) && !early.contains(v) && !outside.contains(v))
+        .collect()
+}
+
+/// How many times to unroll the kernel of `s`, a power of two, and the
+/// registers each value of `spread` that outlives ii takes, its own first:
+/// None where one would want more than SPREAD.
+fn expansion(body: &[IrOp], s: &Schedule, spread: &HashSet<VReg>, next: &mut VReg) -> Option<(usize, HashMap<VReg, Vec<VReg>>)> {
+    let mut life: HashMap<VReg, (i64, i64)> = HashMap::new();
+    for (k, op) in body.iter().enumerate() {
+        for d in dest_vregs(op) {
+            if spread.contains(&d) {
+                life.insert(d, (s.t[k], s.t[k]));
+            }
+        }
+    }
+    for (k, op) in body.iter().enumerate() {
+        for v in source_vregs(op) {
+            if let Some(l) = life.get_mut(&v) {
+                l.1 = l.1.max(s.t[k]);
+            }
+        }
+    }
+    let need = |(from, to): (i64, i64)| ((to - from + s.ii - 1) / s.ii).max(1);
+    let most = life.values().map(|&l| need(l)).max().unwrap_or(1);
+    if most > SPREAD {
+        return None;
+    }
+    let unroll = (most as usize).next_power_of_two();
+    let mut names = HashMap::new();
+    if unroll > 1 {
+        for (&v, &l) in &life {
+            if need(l) > 1 {
+                let mut n = vec![v];
+                for _ in 1..unroll {
+                    n.push(*next);
+                    *next += 1;
+                }
+                names.insert(v, n);
+            }
+        }
+    }
+    Some((unroll, names))
 }
 
 #[cfg(test)]
