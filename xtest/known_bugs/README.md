@@ -272,6 +272,16 @@ waits as a read of it does; TIMER0's count moves on the 8-cycle grid, so
 selsim's window is a whole number of ticks as the board's is (4328 of
 4903 corpus cases exact).
 
+2026-10-27, simcal_mb.py sets 134 and 135: a character written to an idle
+UART0 starts on SCLK0's grid, the first edge at least 6 cycles after the
+write, and UART0_STAT shows it sent 14 cycles after its last bit; selsim
+started it at the write and showed it 18 cycles on.  Both sets now match
+to the cycle (448 reads), and of the seven corpus cases the change moved
+six came closer to the board, four exact.  Printing without a pause,
+selsim's poll still catches THRE a poll (72 cycles) early now and then,
+a character or a few in fifty, and catches up after; what its read does
+there that the board's does not is not established.
+
 ## selsim: FIR0 soft lengths and long loads
 
 selsim's FIR0 model matches the board within 3 % on 90 % of 218 measured

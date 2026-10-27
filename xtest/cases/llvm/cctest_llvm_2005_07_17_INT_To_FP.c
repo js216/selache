@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x59d415a */
-/* @sim_err 64 */
+/* @sim_err 24 */
 /* @expect_out */
 
 // Test the various SINT-TO-FP and UINT-TO-FP conversions.

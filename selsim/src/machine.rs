@@ -951,8 +951,8 @@ impl<'p> Machine<'p> {
     const SMMR_WRITE_SPACING: u64 = 41;
 
     /// UART0_STAT shows a character sent this many cycles after its last
-    /// bit's time is up (sets 90 and 94 agree from 15 to 22).
-    const UART_STAT_LAG: u64 = 18;
+    /// bit's time is up (xtest/simcal_mb.py set 134).
+    const UART_STAT_LAG: u64 = 14;
 
     /// FIR0's registers sit on the core's own bus, not the system
     /// fabric: on the board a loop of DMASTAT reads takes 13.4 cycles a
@@ -1108,7 +1108,11 @@ impl<'p> Machine<'p> {
                 if a == UART0_THR {
                     self.uart.push(v as u8);
                     let char_cycles = self.uart_char_cycles();
-                    let start = self.uart_tx.last().copied().unwrap_or(0).max(self.cycles);
+                    // From idle the character starts on SCLK0's grid, the
+                    // first edge at least 6 cycles after the write: the
+                    // first read to see it sent moves by a grid step as the
+                    // write moves 8 cycles, and not between (set 134).
+                    let start = self.uart_tx.last().copied().unwrap_or(0).max((self.cycles + 6).div_ceil(MMR_GRID) * MMR_GRID);
                     self.uart_tx.push(start + char_cycles);
                 }
                 self.mmr.insert(a, v);
@@ -4770,8 +4774,30 @@ mod tests {
 
     /// UART0 takes two characters at once and the third when the first is
     /// out, 10 bits of 928 SCLK0 cycles later at xtest's 8N1 and EDBO
-    /// (xtest/simcal_mb.py set 5, c0_uart*), which its status shows
-    /// UART_STAT_LAG cycles on (sets 90 and 94).
+    /// (xtest/simcal_mb.py set 5, c0_uart*), the first from the grid edge
+    /// 8 cycles after a write at 0, which its status shows UART_STAT_LAG
+    /// cycles on (sets 90, 94 and 134).
+    /// From idle a character starts on the grid edge at least 6 cycles
+    /// after its write: the cycle its status first shows it sent moves 8
+    /// at a time as the write moves 1 (xtest/simcal_mb.py set 134).
+    #[test]
+    fn a_character_from_idle_starts_on_the_grid() {
+        let seen = |at: u64| {
+            let p = Box::leak(Box::new(program(&[])));
+            let mut m = zeroed(p);
+            m.write32(UART0_CLK, 0x8000_0000 | 928).unwrap();
+            m.write32(UART0_CTL, 3 << 8 | 1).unwrap();
+            m.cycles = at;
+            m.write32(UART0_THR, u32::from(b'a')).unwrap();
+            (at..).find(|&t| m.uart_stat(t) & UART_STAT_TEMT != 0).unwrap()
+        };
+        let first: Vec<u64> = (16..32).map(seen).collect();
+        assert!(first[..3].iter().all(|&t| t == first[0]), "{first:?}");
+        assert!(first[3..11].iter().all(|&t| t == first[0] + 8), "{first:?}");
+        assert!(first[11..].iter().all(|&t| t == first[0] + 16), "{first:?}");
+        assert_eq!(first[0], 24 + 10 * 928 * 8 + Machine::UART_STAT_LAG);
+    }
+
     #[test]
     fn uart0_sends_at_its_baud_rate() {
         let p = Box::leak(Box::new(program(&[])));
@@ -4783,7 +4809,7 @@ mod tests {
         assert_eq!(m.uart_stat(m.cycles), UART_STAT_THRE);
         m.write32(UART0_THR, u32::from(b'b')).unwrap();
         assert_eq!(m.uart_stat(m.cycles), 0);
-        m.cycles += 10 * 928 * 8 + Machine::UART_STAT_LAG - 1;
+        m.cycles += 8 + 10 * 928 * 8 + Machine::UART_STAT_LAG - 1;
         assert_eq!(m.uart_stat(m.cycles), 0);
         m.cycles += 1;
         assert_eq!(m.uart_stat(m.cycles), UART_STAT_THRE);
