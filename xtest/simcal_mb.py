@@ -117,10 +117,15 @@ set first in a body of three and used last, 1 to 70 passes; set 127
 the same with a NOP or a DAG operation before the DO or after the
 loop, a load last, or a second DAG access between, and with I0 loaded
 once or followed by 2 to 4 NOPs; set 128 I0 loaded in the body so that
-its use waits 0 to 4 cycles, I4 written before the wait and used after.
+its use waits 0 to 4 cycles, I4 written before the wait and used after;
+set 129 cctest_perf_far_exit's loop unrolled by modulo variable expansion;
+set 130 its kernel alone, with its load pairs, fewer or none; set 131
+that kernel with NOPs before the DO or after the loop; set 132 its two
+load pairs moved apart, together, rotated, or one to two blocks; set
+133 one or two load pairs to one block at each place of NOP bodies.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|128 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|133 <case.c>
 """
 
 import sys
@@ -3126,13 +3131,117 @@ def set128():
                   + " R2 = R2 - 1; IF NE JUMP {L}t;" + '"')
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128"):
+def set129():
+    # cctest_perf_far_exit's inner loop as modulo variable expansion
+    # unrolls it, entered 32 times: two I registers written, two loads
+    # and a product before the DO, a kernel of two products and two
+    # sums with a load pair each, three instructions after; both loads
+    # in block 2.  Against it the loop as one pass a kernel, and the
+    # unrolled one without its products, its epilogue or its prologue.
+    ld = "R5 = DM(I0, M6), R1 = PM(I8, M14)"
+    pre = "R2 = 32; R3 = I4; M0 = R3; {L}t: I0 = M0; I8 = M0; "
+    tail = " R2 = R2 - 1; IF NE JUMP {L}t;"
+    for n in (1, 7, 127):
+        shapes = (
+            ("mve", f"{ld}; R4 = R5 * R1 (SSI), {ld}; LCNTR = {n}, DO {{L}}e UNTIL LCE; R3 = R5 * R1 (SSI); "
+             f"R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld}; "
+             "R3 = R5 * R1 (SSI); R0 = R0 + R4; R0 = R0 + R3;"),
+            ("one", f"{ld}; R3 = R5 * R1 (SSI); LCNTR = {2 * n + 1}, DO {{L}}e UNTIL LCE; R0 = R0 + R3, {ld}; "
+             "{L}e: R3 = R5 * R1 (SSI); R0 = R0 + R3;"),
+            ("nomul", f"{ld}; R4 = PASS R5, {ld}; LCNTR = {n}, DO {{L}}e UNTIL LCE; R3 = PASS R5; "
+             f"R0 = R0 + R4, {ld}; R4 = PASS R5; {{L}}e: R0 = R0 + R3, {ld}; "
+             "R3 = PASS R5; R0 = R0 + R4; R0 = R0 + R3;"),
+            ("noepi", f"{ld}; R4 = R5 * R1 (SSI), {ld}; LCNTR = {n}, DO {{L}}e UNTIL LCE; R3 = R5 * R1 (SSI); "
+             f"R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld};"),
+            ("nopro", f"LCNTR = {n}, DO {{L}}e UNTIL LCE; R3 = R5 * R1 (SSI); "
+             f"R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld}; "
+             "R3 = R5 * R1 (SSI); R0 = R0 + R4; R0 = R0 + R3;"),
+        )
+        for st, body in shapes:
+            v(f"fx_{st}_{n}", B0, "raw", '"' + pre + body + tail + '"')
+
+def set130():
+    # Set 129's extra cycle a run: its kernel of four alone, entered 32
+    # times, 1 to 8 passes.  Load pairs (to one block) at its second and
+    # last places, at one of them, single loads there, or none.
+    ld = "R5 = DM(I0, M6), R1 = PM(I8, M14)"
+    sl = "R5 = DM(I0, M6)"
+    pre = "R2 = 32; R3 = I4; M0 = R3; {L}t: I0 = M0; I8 = M0; "
+    tail = " R2 = R2 - 1; IF NE JUMP {L}t;"
+    kernels = (
+        ("dd", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld};"),
+        ("d1", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3;"),
+        ("d3", f"R3 = R5 * R1 (SSI); R0 = R0 + R4; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld};"),
+        ("ss", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {sl}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {sl};"),
+        ("nn", "R3 = R5 * R1 (SSI); R0 = R0 + R4; R4 = R5 * R1 (SSI); {L}e: R0 = R0 + R3;"),
+        ("da", f"R3 = R5 + R1; R0 = R0 + R4, {ld}; R4 = R5 + R1; {{L}}e: R0 = R0 + R3, {ld};"),
+    )
+    for n in (1, 2, 3, 4, 8):
+        for kt, k in kernels:
+            v(f"k4_{kt}_{n}", B0, "raw", '"' + pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + k + tail + '"')
+
+def set131():
+    # Set 130's cycle (two load pairs to one block in a kernel of four):
+    # the I registers written 0 to 4 NOPs before the DO, or once before
+    # the jump loop; a NOP after the loop.
+    ld = "R5 = DM(I0, M6), R1 = PM(I8, M14)"
+    k = f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld};"
+    k1 = "R3 = R5 * R1 (SSI); R0 = R0 + R4, " + ld + "; R4 = R5 * R1 (SSI); {L}e: R0 = R0 + R3;"
+    tail = " R2 = R2 - 1; IF NE JUMP {L}t;"
+    for n in (2, 8):
+        for kt, kk in (("dd", k), ("d1", k1)):
+            for w in range(5):
+                v(f"kw_{kt}_n{w}_{n}", B0, "raw", '"R2 = 32; R3 = I4; M0 = R3; {L}t: I0 = M0; I8 = M0; ' + "NOP; " * w
+                  + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + kk + tail + '"')
+            v(f"kw_{kt}_once_{n}", B0, "raw", '"R2 = 32; R3 = I4; M0 = R3; I0 = M0; I8 = M0; NOP; NOP; NOP; NOP; {L}t: '
+              + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + kk + tail + '"')
+            v(f"kw_{kt}_post_{n}", B0, "raw", '"R2 = 32; R3 = I4; M0 = R3; {L}t: I0 = M0; I8 = M0; '
+              + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + kk + " NOP;" + tail + '"')
+
+def set132():
+    # Set 130's two load pairs to one block: which place's wait the
+    # second pass leaves out.  The pairs a NOP further apart, adjacent,
+    # first and third, and one of them to two blocks (I9 on block 1).
+    ld = "R5 = DM(I0, M6), R1 = PM(I8, M14)"
+    lx = "R5 = DM(I0, M6), R1 = PM(I9, M14)"
+    pre = "R2 = 32; R3 = I4; M0 = R3; R3 = I0; M1 = R3; {L}t: I0 = M0; I8 = M0; I9 = M1; NOP; NOP; NOP; NOP; "
+    tail = " R2 = R2 - 1; IF NE JUMP {L}t;"
+    kernels = (
+        ("base", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld};"),
+        ("gap", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {ld}; NOP; R4 = R5 * R1 (SSI); NOP; {{L}}e: R0 = R0 + R3, {ld};"),
+        ("adj", f"R3 = R5 * R1 (SSI); R4 = R5 * R1 (SSI); R0 = R0 + R4, {ld}; {{L}}e: R0 = R0 + R3, {ld};"),
+        ("rot", f"R0 = R0 + R4, {ld}; R3 = R5 * R1 (SSI); R0 = R0 + R3, {ld}; {{L}}e: R4 = R5 * R1 (SSI);"),
+        ("x1", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {lx}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {ld};"),
+        ("x3", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {ld}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {lx};"),
+        ("xx", f"R3 = R5 * R1 (SSI); R0 = R0 + R4, {lx}; R4 = R5 * R1 (SSI); {{L}}e: R0 = R0 + R3, {lx};"),
+    )
+    for n in (1, 2, 3, 8):
+        for kt, k in kernels:
+            v(f"kp_{kt}_{n}", B0, "raw", '"' + pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + k + tail + '"')
+
+def set133():
+    # Set 132's waits with nothing else in the loop: bodies of 3 to 6,
+    # NOPs but for a load pair to one block at each place of one or two,
+    # 1, 2 and 4 passes, entered 32 times.
+    ld = "R5 = DM(I0, M6), R1 = PM(I8, M14);"
+    pre = "R2 = 32; R3 = I4; M0 = R3; {L}t: I0 = M0; I8 = M0; NOP; NOP; NOP; NOP; "
+    tail = " R2 = R2 - 1; IF NE JUMP {L}t;"
+    for size in (3, 4, 5, 6):
+        places = [(a,) for a in range(size)] + [(a, b) for a in range(size) for b in range(a + 1, size)]
+        for at in places:
+            body = [ld if k in at else "NOP;" for k in range(size)]
+            body[-1] = "{L}e: " + body[-1]
+            for n in (1, 2, 4):
+                name = f"kq{size}_" + "".join(str(a) for a in at) + f"_{n}"
+                v(name, B0, "raw", '"' + pre + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body) + tail + '"')
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

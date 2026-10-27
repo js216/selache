@@ -204,6 +204,9 @@ struct LoopExit {
     left: u64,
     /// A wait of the first pass held time 3.
     held_3: bool,
+    /// The last instruction is two loads from one block, and on the first
+    /// pass it fell past time 4.
+    late_last_dual: bool,
     /// Instructions in the body, counted on the first pass.
     len: u32,
     /// The body is one instruction that reaches the code's block over the
@@ -354,9 +357,14 @@ impl LoopExit {
         // dw_*, 2 and 8 passes; set 108, 2 to 128 passes), none when the
         // last instruction's conflict ends the loop (set 108, dr_s_xd_*).
         let dual = if self.dual_first && self.len <= 3 && !last_conflict { 1 + u64::from(self.dual_wait) } else { 0 };
+        // Two loads from one block last in a body of 3 or 4 take their
+        // cycle only by time 4: one put off past it by an earlier conflict
+        // ends the loop as in a longer body (set 133, kq4_03_* and kq4_13_*
+        // against kq4_3_*; set 130, k4_dd_*).
+        let short_body = matches!(self.len, 3 | 4) && !self.late_last_dual;
         one + l2 + short + dual + match last_conflict {
             false => self.extra,
-            true if self.held_3 || matches!(self.len, 3 | 4) => self.extra + 1,
+            true if self.held_3 || short_body => self.extra + 1,
             true => self.left,
         }
     }
@@ -3440,6 +3448,15 @@ impl<'p> Machine<'p> {
             pc == lp.end && !lp.f1 && lp.term == 15 && self.pending.is_none() && self.pc == next
                 && self.curlcntr.last() == Some(&1)
         });
+        // Two loads from one block take a cycle the way a conflict with the
+        // fetch does, the first pass's and the exit's share of it with it
+        // (xtest/simcal_mb.py set 133: one or two of them at each place of
+        // bodies of 3 to 6, 1 to 4 passes; set 129, cctest_perf_far_exit's
+        // loop).  A loop of one such instruction takes the cycle every pass
+        // (set 105, d_b1p0s*).
+        let alone = self.loops.last().is_some_and(|lp| lp.start == pc && lp.end == pc);
+        let dual_conflict = self.dual_reads_one_block && !alone;
+        let blocked = conflict || dual_conflict;
         // A dual load in one block takes its second cycle as a conflict
         // would: the result made beside it is ready for the next
         // instruction, and a conflict of the same instruction falls in
@@ -3452,13 +3469,13 @@ impl<'p> Machine<'p> {
                 self.produced_settled[r] = conflict || last_of_loop || self.dual_reads_one_block;
             }
         }
-        if conflict && !last_of_loop && !self.dual_reads_one_block {
+        if blocked && !last_of_loop || self.dual_reads_one_block && alone {
             self.cycles += 1;
         }
         // A dual move in one block last in a body of two takes no cycle
         // for it on the last pass (set 105, d_b2p1: one a pass less one a
         // loop; not in bodies of 1, 3 or 4).
-        if self.dual_one_block && last_of_loop {
+        if self.dual_one_block && !self.dual_reads_one_block && last_of_loop {
             let lp = self.loops.last().expect("last_of_loop is in a loop");
             if self.loop_body(lp.start, lp.end).map_err(Self::stop)?.len() == 2 {
                 self.cycles -= 1;
@@ -3500,13 +3517,15 @@ impl<'p> Machine<'p> {
                     fp.late += held - extra;
                 }
                 // The last instruction's conflict costs no extra (set 21,
-                // np_last).
-                if conflict && pc != lp.end {
-                    let t = at + 1 + held - extra;
+                // np_last).  A dual load's starts a place later whatever the
+                // instruction waited (set 130, k4_d1_*: a DAG wait there).
+                let t = if conflict { at + 1 + held - extra } else { at + 1 };
+                if blocked && pc != lp.end {
                     let conflict_extra = first_pass_extra(t, 1);
                     lp.exit.wait(t, 1, conflict_extra);
                     fp.late += 1 - conflict_extra;
                 }
+                lp.exit.late_last_dual = pc == lp.end && !conflict && dual_conflict && t > 4;
                 lp.exit.l2_read |= fp.place < 5 && self.data_blocks & DATA_L2_READ != 0;
                 lp.exit.l2_write |= self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN) == DATA_IN_L2 | DATA_WRITTEN;
                 lp.exit.l2_first |= fp.place == 0 && self.data_blocks & DATA_L2_READ != 0;
@@ -3582,7 +3601,7 @@ impl<'p> Machine<'p> {
                 };
                 if done {
                     self.loops.pop();
-                    self.cycles += lp.exit.cost(conflict && last_of_loop);
+                    self.cycles += lp.exit.cost(blocked && last_of_loop);
                     self.cycles = self.cycles.wrapping_add_signed(lp.exit.dp);
                     // A loop whose last L2 store was the second of a
                     // back-to-back pair ends a cycle later, the port's turn
@@ -3983,9 +4002,13 @@ impl<'p> Machine<'p> {
                     let block = |m: &Self, a: u32| m.phys(a).ok().flatten().and_then(l1_block);
                     if let (Some(a), Some(b)) = (block(self, dm_addr), block(self, pm_addr)) {
                         if a == b {
-                            self.cycles += 1;
                             self.dual_one_block = true;
                             self.dual_reads_one_block = dm_val.is_none() && pm_val.is_none();
+                            // Two loads wait as a block conflict does, on
+                            // the first pass and at the exit too (step).
+                            if !self.dual_reads_one_block {
+                                self.cycles += 1;
+                            }
                         }
                     }
                 }
@@ -6035,6 +6058,29 @@ mod tests {
         assert_eq!(dual(one, false, "NOP"), dual(two, false, "NOP") + 9);
         assert_eq!(dual(one, true, "NOP"), dual(two, true, "NOP") + 8);
         assert_eq!(dual(one, false, "DM (I3, M0) = R1"), dual(two, false, "DM (I3, M0) = R1") + 8);
+    }
+
+    /// Two loads from one block wait as a fetch conflict does: a cycle a
+    /// pass, the first pass's share charged by its time, the last
+    /// instruction's left to the exit (simcal_mb.py set 133, kq4_13_4,
+    /// kq4_1_4, kq5_0_4, kq5_3_4, kq5_4_4).
+    #[test]
+    fn two_loads_from_one_block_wait_as_a_fetch_conflict_does() {
+        // One run of the loop, entered again and again as in the
+        // micro-benchmarks: its cost a third time round.
+        let run_of = |size: usize, at: &[usize], runs: u32| {
+            let mut src = vec![format!("R2 = {runs}"), "I0 = 0x300000".to_owned(), "I8 = 0x300100".to_owned(), "M0 = 0".to_owned(), "M8 = 0".to_owned()];
+            src.extend(["NOP"; 4].map(str::to_owned));
+            src.push(format!("LCNTR = 4 , DO (PC, {size}) UNTIL LCE"));
+            src.extend((0..size).map(|k| if at.contains(&k) { "R4 = DM(I0, M0), R3 = PM(I8, M8)" } else { "NOP" }.to_owned()));
+            src.extend(["R2 = R2 - 1".to_owned(), format!("IF NE JUMP (PC, -{})", size + 2), "NOP".to_owned()]);
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            cycles(&src)
+        };
+        let body = |size: usize, at: &[usize]| run_of(size, at, 3) - run_of(size, at, 2);
+        assert_eq!(body(4, &[1, 3]), body(4, &[1]) + 3);
+        assert_eq!(body(5, &[3]), body(5, &[0]) + 1);
+        assert_eq!(body(5, &[4]) + 1, body(5, &[0]));
     }
 
     /// A store in a loop nested in a loop's first pass, waiting for the

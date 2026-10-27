@@ -328,3 +328,19 @@ block 1 after one NOP), and a wait for a DAG register written before
 the DO adds nothing later in its pass (set 24), which these shapes do
 not bear out once I4 is written before the wait and used after it.
 
+## selsim: two loads from one block in short loops
+
+A DM and a PM load from one L1 block take a second cycle.  On the
+board that cycle falls as a conflict with the fetch does: on a loop's
+first pass it costs one more at times 4 and 5, and as the last
+instruction of the last pass it ends with the loop's exit.  selsim
+charged it in place on every pass, a cycle a run off for two of them
+in cctest_perf_far_exit's unrolled kernel (simcal_mb.py sets 129 to
+132).  Since 2026-10-27 it times them as conflicts, which matches set
+133 (one or two at each place of NOP bodies of 3 to 6, 1 to 4 passes)
+but for bodies of 3 with them at places 0 and 1 (selsim a cycle a run
+slow), bodies of 4 at places 2 and 3 (a cycle fast), and loops of one
+pass whose instructions also wait for a product or a DAG register (set
+129 fx_mve_1, set 130 k4_dd_1, set 132 kp_base_1 and kp_adj_1, a cycle
+fast).  A loop of one such instruction keeps the cycle every pass (set
+105).  Not established.

@@ -143,6 +143,8 @@ Example workflow:
     on the board at some jump targets, a cycle a pass
   - an I register set first in a loop and used last, a DAG operation
     between: a cycle a run of the loop
+  - two loads from one block in short loops: a cycle a run at some
+    places in bodies of 3 and 4, and in loops of one pass beside waits
 
 ### Legal
 
