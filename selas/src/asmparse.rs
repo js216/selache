@@ -1817,9 +1817,13 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     // Counter is either a number or a register name
     let counter_str = counter_str.trim();
     if let Some(val) = parse_number(counter_str) {
+        let val = u16::try_from(val).map_err(|_| Error::Parse {
+            line,
+            msg: format!("loop count {val} does not fit LCNTR's 16 bits"),
+        })?;
         Ok((
             Instruction::DoLoop {
-                counter: LoopCounter::Immediate(val as u16),
+                counter: LoopCounter::Immediate(val),
                 end_pc,
             },
             label_ref,
@@ -5979,6 +5983,15 @@ mod tests {
         assert!(parse_instruction("IF EQ JUMP lbl , ELSE R0=R1+R2").is_err());
         assert!(parse_instruction("IF EQ JUMP (PC,64) , ELSE R0=R1+R2").is_err());
         assert!(parse_instruction("IF EQ JUMP (PC,-33) , ELSE R0=R1+R2").is_err());
+    }
+
+    /// LCNTR takes 16 bits from the instruction; a larger count is refused,
+    /// not cut to its low half.
+    #[test]
+    fn a_loop_count_past_16_bits_is_refused() {
+        assert!(parse_instruction_at_line("LCNTR = 0xFFFF , DO (PC,0x10)UNTIL LCE", 1).is_ok());
+        assert!(parse_instruction_at_line("LCNTR = 0x10000 , DO (PC,0x10)UNTIL LCE", 1).is_err());
+        assert!(parse_instruction_at_line("LCNTR = 74240, DO (PC,0x10)UNTIL LCE", 1).is_err());
     }
 
     #[test]

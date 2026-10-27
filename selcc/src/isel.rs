@@ -2095,7 +2095,9 @@ pub fn select_with_name(
                 // resolved to an absolute address during the fixup pass.
                 instrs.push(MachInstr {
                     instr: Instruction::DoLoop {
-                        counter: selinstr::encode::LoopCounter::Immediate(*count as u16),
+                        counter: selinstr::encode::LoopCounter::Immediate(
+                            u16::try_from(*count).unwrap_or_else(|_| panic!("a loop count past LCNTR's 16 bits: {count}")),
+                        ),
                         end_pc: *end_label,
                     },
                     reloc: None,

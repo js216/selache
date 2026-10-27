@@ -658,7 +658,11 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     // SELCC_NO=fixed_counts: a register, tested where the loop runs.
     let fixed = !crate::switches::off("fixed_counts");
     let count = match ops[h] {
-        IrOp::HardwareLoopReg { count, .. } if fixed => known(ops, &crate::loops::def_counts(ops), count, 0).ok_or(count).map_or_else(Ok, Err),
+        // A known count only as an immediate fits LCNTR's 16 bits.
+        IrOp::HardwareLoopReg { count, .. } if fixed => known(ops, &crate::loops::def_counts(ops), count, 0)
+            .filter(|&n| n <= i64::from(u16::MAX))
+            .ok_or(count)
+            .map_or_else(Ok, Err),
         IrOp::HardwareLoopReg { count, .. } => Ok(count),
         IrOp::HardwareLoop { count, .. } if fixed => Err(count),
         _ => return None,

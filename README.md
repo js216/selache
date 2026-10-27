@@ -146,6 +146,8 @@ Example workflow:
     between: a cycle a run of the loop
   - two loads from one block in short loops: a cycle a run at some
     places in bodies of 3 and 4, and in loops of one pass beside waits
+  - a DM and a PM load from L2 in one instruction, in a loop of two
+    instructions: 17 cycles a pass on the board, 15 in selsim
 
 ### Legal
 
