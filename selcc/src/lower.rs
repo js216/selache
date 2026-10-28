@@ -157,6 +157,10 @@ struct LowerCtx<'u> {
     scope_parents: Vec<usize>,
     /// The scope being lowered.
     scope: usize,
+    /// The scope of the statement being lowered, for its temporaries: they
+    /// end with it (C99 6.5.2.2p5), so another statement's may take their
+    /// slots.  None inside a loop, as for blocks there.
+    temp_scope: Option<usize>,
     /// Whether any expression lowered has a type that is or reaches a
     /// volatile object: IrOp::Load carries no qualifier, so a pass that
     /// reuses a load has to know there is none to keep.
@@ -377,6 +381,7 @@ impl LowerCtx<'_> {
             frame_objects: Vec::new(),
             object_scopes: Vec::new(),
             scope_parents: vec![0],
+            temp_scope: None,
             scope: 0,
             saw_volatile: false,
             volatile_loads: Vec::new(),
@@ -639,11 +644,22 @@ impl LowerCtx<'_> {
     /// the first.  Each object's slots are recorded, so a later pass knows
     /// which slots an address of one of them can reach.
     fn alloc_frame(&mut self, words: u32) -> u32 {
+        let scope = self.temp_scope.unwrap_or(self.scope);
+        self.alloc_frame_in(words, scope)
+    }
+
+    /// The same for an object that lives as long as its block: a declared
+    /// one, or a compound literal (C99 6.5.2.5p6).
+    fn alloc_block_frame(&mut self, words: u32) -> u32 {
+        self.alloc_frame_in(words, self.scope)
+    }
+
+    fn alloc_frame_in(&mut self, words: u32, scope: usize) -> u32 {
         let offset = self.frame_size;
         self.frame_size = offset + words;
         if words > 0 {
             self.frame_objects.push((offset, offset + words - 1));
-            self.object_scopes.push(self.scope);
+            self.object_scopes.push(scope);
         }
         offset
     }
@@ -2059,6 +2075,10 @@ pub struct LowerResult {
     /// share_scope_slots gives scopes never alive at once the same slots.
     pub object_scopes: Vec<usize>,
     pub scope_parents: Vec<usize>,
+    /// Scopes laid out after the rest of their parent's, never sharing
+    /// with its other inner scopes: the one the inlined calls' objects sit
+    /// under, whose calls run while any block of the function may be live.
+    pub separate_scopes: Vec<usize>,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -3491,6 +3511,7 @@ pub fn lower_function_with_known(
         restrict,
         object_scopes: ctx.object_scopes,
         scope_parents: ctx.scope_parents,
+        separate_scopes: Vec::new(),
     })
 }
 
@@ -4385,7 +4406,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
 
                 // Store the pointer in a regular stack slot so the VLA
                 // variable can be addressed like any other local.
-                let slot_offset = ctx.alloc_stack_slot();
+                let slot_offset = ctx.alloc_block_frame(1);
                 ctx.emit(IrOp::Store(ptr_vreg, 0, slot_offset as i32));
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Stack(slot_offset));
@@ -4424,7 +4445,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // from `ctx.struct_defs` rather than carried inline on the
                 // AST type — reserves the correct number of stack slots.
                 let num_words = type_size_words(ty, ctx).max(1);
-                let slot_offset = ctx.alloc_frame(num_words);
+                let slot_offset = ctx.alloc_block_frame(num_words);
                 // For any multi-word aggregate (array, struct, union) the
                 // recorded storage slot is the *last* word of the
                 // contiguous block, because the SHARC stack grows downward
@@ -7551,7 +7572,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 other => other,
             };
             let num_words = crate::types::size_words_ctx(&resolved_ty, ctx).max(1);
-            let slot = ctx.alloc_frame(num_words);
+            let slot = ctx.alloc_block_frame(num_words);
             // See note in Stmt::Decl: aggregate compound literals
             // (array, struct, union) must place element / field 0 at
             // the deepest slot so that `+i` or `+offsetof(...)` walks
@@ -11244,7 +11265,21 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             forget_derefs(ctx, &[cond]);
         }
     }
-    lower_stmt_inner(ctx, stmt)?;
+    // An expression, a return or a declaration outside a loop holds its
+    // temporaries in a scope of its own.
+    let temps = ctx.temp_scope.is_none()
+        && matches!(stmt, Stmt::Expr(_) | Stmt::Return(_) | Stmt::VarDecl { .. })
+        && !ctx.loop_stack.iter().any(|l| l.continue_label.is_some())
+        && !crate::switches::off("statement_temps");
+    if temps {
+        ctx.temp_scope = Some(ctx.scope_parents.len());
+        ctx.scope_parents.push(ctx.scope);
+    }
+    let lowered = lower_stmt_inner(ctx, stmt);
+    if temps {
+        ctx.temp_scope = None;
+    }
+    lowered?;
     if !straight {
         ctx.deref_facts.clear();
         return Ok(());
@@ -15680,7 +15715,7 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
         other => other,
     };
     let num_words = crate::types::size_words_ctx(&resolved_ty, ctx).max(1);
-    let slot = ctx.alloc_frame(num_words);
+    let slot = ctx.alloc_block_frame(num_words);
 
     let is_aggregate = matches!(
         resolved_ty,

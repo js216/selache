@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 81] = [
+pub const SWITCHES: [(&str, &str); 83] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -61,6 +61,7 @@ pub const SWITCHES: [(&str, &str); 81] = [
     ("inline_fabs", "fabsf is a call to libsel's, not an AND that clears the sign bit"),
     ("inline_float_class", "isnan, isinf, isfinite, isnormal, signbit and fpclassify of a float call libsel, not test its bits"),
     ("inline_fminmax", "copysignf, fminf and fmaxf are calls to libsel's, not compiled in line"),
+    ("inline_scopes", "an inlined call's objects are the function's own, never sharing slots with another call's"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
@@ -84,6 +85,7 @@ pub const SWITCHES: [(&str, &str); 81] = [
     ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
     ("split_walks", "a walk a loop both loads and stores through stays on one I register, and two walks of a pointer may touch the same word in any iterations"),
     ("stack_args", "an argument passed on the stack is read by way of I4, set from I6 and moved to it, not at its offset from I6"),
+    ("statement_temps", "a statement's temporaries keep slots of their own, never shared with another's"),
     ("sub_word", "a char or short in memory is read as its word and the lane taken out, and written by a read-modify-write of the word"),
     ("switch_search", "a switch on many constant cases tests them one after another, never halving them"),
     ("thread_jumps", "a jump to a jump is taken twice, and a jump to the next op is kept"),

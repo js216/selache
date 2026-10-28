@@ -91,6 +91,7 @@ pub fn share_scope_slots(
     objects: &[(u32, u32)],
     scopes: &[usize],
     parents: &[usize],
+    separate: &[usize],
 ) -> Option<(Vec<IrOp>, Vec<(u32, u32)>)> {
     let n = parents.len();
     if n < 2 {
@@ -116,18 +117,32 @@ pub fn share_scope_slots(
         own[scope(k)] += words(o);
     }
     // An inner scope is made after the one around it, so a pass from the
-    // last scope back sizes each before its parent.
+    // last scope back sizes each before its parent.  A separate scope goes
+    // after all of its parent's other inner ones.
+    let apart: std::collections::HashSet<usize> = separate.iter().copied().collect();
     let mut size = own.clone();
     let mut inner = vec![0u32; n];
+    let mut after = vec![0u32; n];
     for sc in (1..n).rev() {
         let p = parents[sc];
-        inner[p] = inner[p].max(size[sc]);
-        size[p] = own[p] + inner[p];
+        if apart.contains(&sc) {
+            after[p] += size[sc];
+        } else {
+            inner[p] = inner[p].max(size[sc]);
+        }
+        size[p] = own[p] + inner[p] + after[p];
     }
     let mut base = vec![0u32; n];
+    let mut next_apart = vec![0u32; n];
     for sc in 1..n {
         let p = parents[sc];
-        base[sc] = base[p] + own[p];
+        base[sc] = if apart.contains(&sc) {
+            let at = base[p] + own[p] + inner[p] + next_apart[p];
+            next_apart[p] += size[sc];
+            at
+        } else {
+            base[p] + own[p]
+        };
     }
     let mut next = base;
     let end = objects.iter().map(|&(_, hi)| hi as usize + 1).max().unwrap_or(0);

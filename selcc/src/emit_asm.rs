@@ -5784,6 +5784,7 @@ fn emit_function_with(
             &frame_objects,
             &lower_result.object_scopes,
             &lower_result.scope_parents,
+            &lower_result.separate_scopes,
         ) {
             ir = shared;
             frame_objects = objects;

@@ -293,6 +293,36 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
     out.push(IrOp::Label(end));
 }
 
+/// Give the next call inlined into `caller` a scope of its own, under the
+/// scope all its inlined calls share, and `callee`'s scopes under that:
+/// the scope of each of `callee`'s objects as the caller numbers it.
+fn instance_scopes(caller: &mut LowerResult, callee: &LowerResult) -> Vec<usize> {
+    // The caller's objects so far with no scope are its function's.
+    let have = caller.frame_objects.len();
+    caller.object_scopes.resize(have, 0);
+    if caller.scope_parents.is_empty() {
+        caller.scope_parents.push(0);
+    }
+    let calls = match caller.separate_scopes.iter().copied().find(|&s| caller.scope_parents[s] == 0) {
+        Some(s) => s,
+        None => {
+            caller.scope_parents.push(0);
+            let s = caller.scope_parents.len() - 1;
+            caller.separate_scopes.push(s);
+            s
+        }
+    };
+    caller.scope_parents.push(calls);
+    let own = caller.scope_parents.len() - 1;
+    let base = caller.scope_parents.len();
+    let map = |s: usize| if s == 0 { own } else { base + s - 1 };
+    for s in 1..callee.scope_parents.len() {
+        caller.scope_parents.push(map(callee.scope_parents[s]));
+    }
+    caller.separate_scopes.extend(callee.separate_scopes.iter().map(|&s| map(s)));
+    (0..callee.frame_objects.len()).map(|k| map(callee.object_scopes.get(k).copied().unwrap_or(0))).collect()
+}
+
 /// What the early passes make of `ops`: the ones every function is given
 /// first, so that what is measured is what will be compiled.  `objects`
 /// are its frame objects.  Globals are left to the full pipeline, which
@@ -488,12 +518,20 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                     pinned,
                 };
                 expand(callee, &site, &mut out);
+                // A call outside a loop keeps its callee's scopes, under a
+                // scope of the call's own beside the other calls'.  In a
+                // loop its objects stay the function's, as a block's do.
+                let scopes = (!looped[i] && !crate::switches::off("inline_scopes"))
+                    .then(|| instance_scopes(caller, callee));
                 caller.frame_objects.extend(
                     callee
                         .frame_objects
                         .iter()
                         .map(|(a, b)| (a + site.fbase, b + site.fbase)),
                 );
+                if let Some(mapped) = scopes {
+                    caller.object_scopes.extend(mapped);
+                }
                 caller.double_objects.extend(callee.double_objects.iter().map(|s| s + site.fbase));
                 caller.floating_vararg |= callee.floating_vararg;
                 caller.frame_size += callee.frame_size;
@@ -623,6 +661,7 @@ mod tests {
             restrict: Vec::new(),
             object_scopes: Vec::new(),
             scope_parents: Vec::new(),
+            separate_scopes: Vec::new(),
         }
     }
 

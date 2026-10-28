@@ -127,9 +127,9 @@ Example workflow:
 - load reuse counts no registers: a load it saves can cost a spill, a
   register the function then saves, or a copy where the load shared an
   instruction (cctest_rp_107a06d4, cctest_llvm_bi_floatdisf)
-- selcc's frames are larger than gcc's: blocks in a loop, and scalars and
-  temporaries, keep slots of their own (csmith func_1: 34 KB, gcc -O0
-  8.7 KB)
+- selcc's frames are larger than gcc's: inside a loop the blocks, the
+  statements' temporaries and the calls inlined keep slots of their own
+  (csmith func_1: 34 KB, gcc -O0 8.7 KB)
 - one csmith case (xtest/known_bugs, 2026-10-26) stops the board with an
   L1 instruction parity interrupt in a loop address registers rename;
   the cause is not established
