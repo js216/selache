@@ -4304,6 +4304,9 @@ impl<'a> Parser<'a> {
             (name, self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?, None)
         } else {
             let name = self.expect_declarator_name()?;
+            if name == "__func__" {
+                return Err(self.err("a declaration of __func__, which the function body declares itself (C99 6.4.2.2p1, 6.7p3)".to_string()));
+            }
             self.skip_attributes()?;
             if self.current == Token::LParen {
                 if is_static {
@@ -5107,6 +5110,9 @@ impl<'a> Parser<'a> {
                     if self.current == Token::LBrace {
                         if self.variable_length(vla_dim.as_ref()) || self.names_vla_typedef(&ty) {
                             return Err(self.err(VARIABLE_COMPOUND_LITERAL.to_string()));
+                        }
+                        if matches!(self.resolve_typedefs(&ty).unqualified(), Type::Void) {
+                            return Err(self.err("a compound literal of void type (C99 6.5.2.5p1)".to_string()));
                         }
                         // Compound literal: (type){initializer-list}
                         let init = self.parse_init_list()?;

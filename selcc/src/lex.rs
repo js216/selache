@@ -422,6 +422,13 @@ impl<'a> Lexer<'a> {
                 self.advance(); // consume 'u' or 'U'
                 let val = self.read_ucn_digits(count, line, col)?;
                 if let Some(ch) = char::from_u32(val) {
+                    if name.is_empty() && ch.is_numeric() {
+                        return Err(Error::Lex {
+                            line,
+                            col,
+                            msg: format!("an identifier starting with \\u{val:04X}, a digit (C99 6.4.2.1p3)"),
+                        });
+                    }
                     name.push(ch);
                 }
             } else {

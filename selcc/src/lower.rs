@@ -2142,6 +2142,8 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     let is_void = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::Void));
     let is_ptr = |t: &Option<Type>| t.as_ref().is_some_and(|t| t.is_pointer() || matches!(t.unqualified(), Type::Array(..)));
     let is_flt = |t: &Option<Type>| t.as_ref().is_some_and(Type::is_float);
+    // A complex or imaginary type is a floating type too (C99 6.2.5p11).
+    let floating = |t: &Option<Type>| is_flt(t) || matches!(t.as_ref().map(Type::unqualified), Some(Type::Complex(_) | Type::Imaginary(_)));
     let void_pointer = |t: &Option<Type>| {
         matches!(t.as_ref().map(Type::unqualified), Some(Type::Pointer(p)) if matches!(resolve_type(p, ctx).unqualified(), Type::Void))
     };
@@ -2335,7 +2337,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad("a relation of a pointer and an integer (C99 6.5.8p2)");
                 }
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Ne
-                    if (is_ptr(&lt) && is_flt(&rt)) || (is_ptr(&rt) && is_flt(&lt)) =>
+                    if (is_ptr(&lt) && floating(&rt)) || (is_ptr(&rt) && floating(&lt)) =>
                 {
                     return bad("a pointer compared with a floating value (C99 6.5.8p2, 6.5.9p2)");
                 }
@@ -2396,7 +2398,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if is_void(&from) && !is_void(&target) {
                 return bad("a cast of a void value to a type that is not void (C99 6.5.4p2)");
             }
-            if (is_ptr(&target) && is_flt(&from)) || (is_flt(&target) && is_ptr(&from)) {
+            if (is_ptr(&target) && floating(&from)) || (floating(&target) && is_ptr(&from)) {
                 return bad("a cast between a pointer and a floating type (C99 6.5.4p4)");
             }
         }
