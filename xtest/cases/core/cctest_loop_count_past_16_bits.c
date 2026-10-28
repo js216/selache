@@ -4,7 +4,7 @@
 
 /* @expect 0xba9091d0 */
 /* @exp_ticks 0x48a3d */
-/* @sim_err 308044 */
+/* @sim_err 154044 */
 
 /* LCNTR takes a count of 16 bits from the instruction.  A known count
    past that, unrolled by two or not, was cut to its low half, and the

@@ -603,6 +603,8 @@ pub struct Machine<'p> {
     l2_read_word: (u32, u64),
     /// The load under way goes over the PM bus (DAG2).
     l2_pm: bool,
+    /// When the last PM load of the word the DM half had just read had its data.
+    l2_pm_same: u64,
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
     /// When the address registers the instruction running now uses were
@@ -773,6 +775,7 @@ impl<'p> Machine<'p> {
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             l2_pm: false,
+            l2_pm_same: 0,
             dag_held: 0,
             addr_ready: 0,
             compute_held: 0,
@@ -978,6 +981,8 @@ impl<'p> Machine<'p> {
     const L2_READ_LATENCY: u64 = 22;
     const L2_WRITE_LATENCY: u64 = 22;
     const L2_READ_INTERVAL: u64 = 2;
+    const L2_PM_SAME_WAIT: u64 = 2;
+    const L2_PM_SAME_INTERVAL: u64 = 11;
 
     /// A read of an L2 word waits for a write of that word still under
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
@@ -1000,18 +1005,27 @@ impl<'p> Machine<'p> {
         // executes, not three: a loop of one PM load from L2 takes 22
         // cycles a pass, 24, 24 and 26 with 1 to 3 NOPs, where one of a DM
         // load takes 6 (xtest/simcal_mb.py set 136).  The word the DM half
-        // just read is another matter (set 136, l2_same_*): left as it was.
+        // just read is another matter, below.
         let early = if self.l2_pm && word != self.l2_read_word.0 {
             self.cycles.saturating_sub(1).max(self.cur_x + self.dag_held)
         } else {
             self.cur_x + self.dag_held
         };
         let mut request = early.max(pending).max(self.addr_ready.saturating_sub(3));
+        let same_pm = self.l2_pm && word == self.l2_read_word.0;
         if word != self.l2_read_word.0 {
             request = request.max(self.l2_read_word.1 + Self::L2_READ_INTERVAL);
         }
         self.l2_read_word = (word, request);
-        let data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP);
+        let mut data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP);
+        // A PM load of the word the DM half just read has it two cycles
+        // after the DM half could, and one such load every 11 cycles at most
+        // (set 136, l2_same_*: 11, 13, 14 and 26 cycles a pass in loops of
+        // 1 to 4 instructions, where the DM load alone takes 6, 12, 13, 24).
+        if same_pm {
+            data = (data.max(self.cycles) + Self::L2_PM_SAME_WAIT).max(self.l2_pm_same + Self::L2_PM_SAME_INTERVAL);
+            self.l2_pm_same = data;
+        }
         self.l2_read_early = data <= self.cycles;
         self.l2_read_issue = self.y_hist[0];
         self.cycles = self.cycles.max(data);
@@ -4811,6 +4825,8 @@ mod tests {
         };
         assert_eq!(pass("R3 = PM(I10, M14)"), 22);
         assert_eq!(pass("R4 = DM(I2, M6)"), 6);
+        // Both halves reading one word: 11 a pass.
+        assert_eq!(pass("R4 = DM(I2, M6), R3 = PM(I10, M14)"), 11);
     }
 
     /// From idle a character starts on the grid edge at least 6 cycles
