@@ -2241,6 +2241,11 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if matches!(ty(target).as_ref().map(Type::unqualified), Some(Type::Struct { .. } | Type::Union { .. })) {
                 return bad("increment or decrement of a structure or union (C99 6.5.2.4p1, 6.5.3.1p1)");
             }
+            match operand_type(ctx, target).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified) {
+                Some(Type::FunctionPtr { .. }) => return bad("increment or decrement of a pointer to a function (C99 6.5.2.4p1, 6.5.6p2)"),
+                Some(Type::Complex(_) | Type::Imaginary(_)) => return bad("increment or decrement of a complex value (C99 6.5.2.4p1)"),
+                _ => {}
+            }
         }
         Expr::AddrOf(inner) => {
             if matches!(ty(inner).as_ref().map(Type::unqualified), Some(Type::Bitfield(..))) {
@@ -2340,6 +2345,11 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if aggregate(&lo) || aggregate(&ro) => {
                     return bad("a relation of a structure or union (C99 6.5.8p2)");
                 }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    if [&lo, &ro].iter().any(|t| matches!(t.as_ref().map(Type::unqualified), Some(Type::FunctionPtr { .. }))) =>
+                {
+                    return bad("a relation of pointers to functions (C99 6.5.8p2)");
+                }
                 BinaryOp::Eq | BinaryOp::Ne if aggregate(&lo) || aggregate(&ro) => {
                     return bad("== or != of a structure or union (C99 6.5.9p2)");
                 }
@@ -2400,6 +2410,10 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         }
         Expr::Index(base, index) => {
             let (bt, it) = (operand_type(ctx, base).map(|t| resolve_type(&t, ctx)), operand_type(ctx, index).map(|t| resolve_type(&t, ctx)));
+            let function = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::FunctionPtr { .. }));
+            if function(&bt) || function(&it) {
+                return bad("a subscript of a pointer to a function (C99 6.5.2.1p1)");
+            }
             if bt.is_some() && it.is_some() && !is_ptr(&bt) && !is_ptr(&it) {
                 return bad("a subscript where neither operand is a pointer (C99 6.5.2.1p1)");
             }
@@ -2552,6 +2566,21 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
             return operand_type(ctx, inner);
         }
     }
+    // A function designator in either arm or after a comma becomes a
+    // pointer to it (C99 6.3.2.1p4); the result has that pointer type.
+    match value {
+        Expr::Ternary { then_expr, else_expr, .. } => {
+            for arm in [then_expr, else_expr] {
+                if let t @ Some(Type::FunctionPtr { .. }) = operand_type(ctx, arm) {
+                    return t;
+                }
+            }
+        }
+        Expr::Comma(_, rhs) if matches!(rhs.as_ref(), Expr::Ident(n) if names_function(ctx, n)) => {
+            return operand_type(ctx, rhs);
+        }
+        _ => {}
+    }
     // A prototype's entry among `globals` is its return type.  A function
     // known no other way has no type here.
     if let Expr::Ident(n) = value {
@@ -2560,7 +2589,8 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
             if let Some(ret) = ctx.function_return_types.get(n).or(declared) {
                 let params = ctx.function_param_types.get(n).cloned().unwrap_or_default();
                 let void_list = params.is_empty() && ctx.prototyped.contains_key(n);
-                return Some(Type::FunctionPtr { return_type: Box::new(ret.clone()), params, variadic: false, void_list });
+                let variadic = ctx.variadic_functions.contains(n);
+                return Some(Type::FunctionPtr { return_type: Box::new(ret.clone()), params, variadic, void_list });
             }
             if ctx.declared_functions.contains(n) || (ctx.known_functions.contains(n) && !ctx.globals.contains_key(n)) {
                 return None;
@@ -2595,9 +2625,31 @@ fn compatible_types(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
         (Type::Struct { name: n, .. }, Type::Struct { name: m, .. }) | (Type::Union { name: n, .. }, Type::Union { name: m, .. }) => {
             n.is_none() || m.is_none() || n == m
         }
-        (Type::FunctionPtr { return_type: r, params: p, .. }, Type::FunctionPtr { return_type: q, params: o, .. }) => {
+        // C99 6.7.5.3p15: two prototypes agree in their parameters and
+        // `...`; against a type with no prototype, a prototype has no
+        // `...` and no parameter the default promotions would change.
+        (
+            Type::FunctionPtr { return_type: r, params: p, variadic: pv, void_list: pl },
+            Type::FunctionPtr { return_type: q, params: o, variadic: ov, void_list: ol },
+        ) => {
+            let prototyped = |params: &[Type], void_list: bool| !params.is_empty() || void_list;
+            let unchanged_by_promotion = |params: &[Type], variadic: bool| {
+                !variadic
+                    && params.iter().all(|t| {
+                        let t = resolve_type_chain(t, ctx);
+                        !matches!(t.unqualified(), Type::Char | Type::Short | Type::Bool | Type::Float)
+                            && !matches!(t.unqualified(), Type::Unsigned(b) if matches!(b.as_ref(), Type::Char | Type::Short))
+                    })
+            };
             compatible_types(ctx, r, q)
-                && (p.is_empty() || o.is_empty() || (p.len() == o.len() && p.iter().zip(o).all(|(x, y)| compatible_types(ctx, x.unqualified(), y.unqualified()))))
+                && match (prototyped(p, *pl), prototyped(o, *ol)) {
+                    (true, true) => {
+                        pv == ov && p.len() == o.len() && p.iter().zip(o).all(|(x, y)| compatible_types(ctx, x.unqualified(), y.unqualified()))
+                    }
+                    (true, false) => unchanged_by_promotion(p, *pv),
+                    (false, true) => unchanged_by_promotion(o, *ov),
+                    (false, false) => true,
+                }
         }
         (Type::Unsigned(x), Type::Unsigned(y)) => word(x) == word(y),
         (x, y) => word(x) == word(y),
@@ -4081,12 +4133,15 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         }
     }
     match stmt {
+        // Not even a void one in the source: `return f();` is GNU C.  The
+        // AST passes may make one, as an inlined call's tail.
         Stmt::Return(Some(e))
             if matches!(resolve_type_chain(&ctx.return_type, ctx).unqualified(), Type::Void)
-                && !matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void)) =>
+                && (ctx.check_constraints
+                    || !matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void))) =>
         {
             return Err(Error::Compile {
-                msg: format!("a value returned from '{}', which returns void (C99 6.8.6.4p1)", ctx.func_name),
+                msg: format!("an expression returned from '{}', which returns void (C99 6.8.6.4p1)", ctx.func_name),
             });
         }
         Stmt::Return(Some(e))
@@ -7449,6 +7504,9 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // Address of *ptr is just ptr.
             lower_expr(ctx, inner)
         }
+        // A string literal is an lvalue, its array's (C99 6.5.1p4), and
+        // its value is that address.
+        Expr::StringLit(_) | Expr::WideStringLit(_) => lower_expr(ctx, expr),
         Expr::Index(a, b) => {
             // C99 6.5.2.1: `base[idx]` is `*(base + idx)`, where the
             // addition scales the integer index by `sizeof(*base)`.
@@ -14601,81 +14659,64 @@ fn emit_frame_slot_load_indirect(ctx: &mut LowerCtx, dst: VReg, slot: u32) {
     ctx.emit(IrOp::Load(dst, addr, 0));
 }
 
-/// Count how many items from a flat init list belong to a single
-/// instance of `ty` under C99 brace-elision rules.  A brace-enclosed
-/// item (or `(T){...}` compound literal) always consumes exactly one
-/// outer slot; bare positional items recurse into nested aggregates,
-/// each consuming one leaf scalar slot.  Stops once the aggregate is
-/// full or items run out.  Designators inside the run terminate it
-/// (a designator re-targets an outer slot, ending brace elision for
-/// this inner aggregate).
+/// How many items from the front of a flat init list initialize one
+/// object of type `ty` whose braces are elided (C99 6.7.8p20): each of
+/// its subobjects in turn takes one braced item, one string for a
+/// character array, one expression of a structure or union type, or
+/// else as many items as its own subobjects take.  A designator ends
+/// the run: it names a subobject of the list it stands in.
 fn count_flat_items_for(ty: &Type, items: &[Expr], ctx: &mut LowerCtx) -> usize {
-    // Compute the number of leaf scalar slots in `ty`.
-    fn leaves(ty: &Type, ctx: &mut LowerCtx) -> usize {
+    fn walk(ty: &Type, items: &[Expr], at: &mut usize, ctx: &mut LowerCtx) {
         let resolved = resolve_type(ty, ctx);
-        match resolved.unqualified() {
+        let subs: Vec<Type> = match resolved.unqualified() {
             Type::Array(elem, n) => {
-                let per = leaves(elem, ctx);
-                let count = n.unwrap_or(1);
-                per.saturating_mul(count).max(1)
+                let count = n.unwrap_or(0).min(items.len() - *at);
+                vec![(**elem).clone(); count]
             }
-            Type::Struct { .. } => {
-                if let Some(fields) = resolve_struct_fields(&resolved, ctx) {
-                    let fields: Vec<_> = fields.to_vec();
-                    let mut n = 0usize;
-                    for field in &fields {
-                        if is_anonymous_bitfield_field(field, ctx) {
-                            continue;
-                        }
-                        n = n.saturating_add(leaves(&field.1, ctx));
-                    }
-                    n.max(1)
-                } else {
-                    1
-                }
-            }
-            Type::Union { .. } => 1,
-            _ => 1,
-        }
-    }
-    let need = leaves(ty, ctx);
-    let mut consumed = 0usize;
-    let mut filled = 0usize;
-    while consumed < items.len() && filled < need {
-        match &items[consumed] {
-            Expr::ArrayDesignator { .. } | Expr::DesignatedInit { .. } => break,
-            Expr::InitList(_) => {
-                // A brace-enclosed item fills one nested aggregate slot
-                // entirely; conservatively count it as one leaf's worth
-                // for the purpose of advancing through the inner type.
-                // For our use (rectangular nested arrays), this matches
-                // the brace-per-row idiom precisely.
-                consumed += 1;
-                // Advance by leaves of one inner element of the
-                // outermost array dimension if applicable.
-                let resolved = resolve_type(ty, ctx);
-                let step = match resolved.unqualified() {
-                    Type::Array(elem, _) => leaves(elem, ctx),
-                    _ => 1,
-                };
-                filled += step.max(1);
-            }
-            Expr::Cast(_, boxed) if matches!(boxed.as_ref(), Expr::InitList(_)) => {
-                consumed += 1;
-                let resolved = resolve_type(ty, ctx);
-                let step = match resolved.unqualified() {
-                    Type::Array(elem, _) => leaves(elem, ctx),
-                    _ => 1,
-                };
-                filled += step.max(1);
+            Type::Struct { .. } | Type::Union { .. } => {
+                let fields = resolve_struct_fields(&resolved, ctx).map(<[_]>::to_vec).unwrap_or_default();
+                let named = fields.into_iter().filter(|f| !is_anonymous_bitfield_field(f, ctx)).map(|(_, t)| t);
+                if is_union_type(&resolved, ctx) { named.take(1).collect() } else { named.collect() }
             }
             _ => {
-                consumed += 1;
-                filled += 1;
+                *at += 1;
+                return;
+            }
+        };
+        for sub in subs {
+            let Some(item) = items.get(*at) else { return };
+            let sub_ty = resolve_type(&sub, ctx);
+            let elem_bytes = match sub_ty.unqualified() {
+                Type::Array(elem, _) if resolve_type(elem, ctx).unqualified().is_integer() => {
+                    Some(crate::types::size_bytes_ctx(&resolve_type(elem, ctx), ctx))
+                }
+                _ => None,
+            };
+            let whole = match item {
+                Expr::ArrayDesignator { .. } | Expr::DesignatedInit { .. } => return,
+                Expr::InitList(_) => true,
+                Expr::Cast(_, boxed) => matches!(boxed.as_ref(), Expr::InitList(_)),
+                Expr::StringLit(_) => elem_bytes == Some(1),
+                Expr::WideStringLit(_) => elem_bytes.is_some(),
+                // C99 6.7.8p13: an expression of the structure or union
+                // type itself, not of its first member's.
+                _ => expr_type(item, ctx).is_some_and(|t| match (resolve_type(&t, ctx).unqualified(), sub_ty.unqualified()) {
+                    (Type::Struct { name: Some(a), .. }, Type::Struct { name: Some(b), .. })
+                    | (Type::Union { name: Some(a), .. }, Type::Union { name: Some(b), .. }) => a == b,
+                    (t @ (Type::Struct { .. } | Type::Union { .. }), sub) => t == sub,
+                    _ => false,
+                }),
+            };
+            if whole || !is_aggregate_type(&sub_ty, ctx) {
+                *at += 1;
+            } else {
+                walk(&sub, items, at, ctx);
             }
         }
     }
-    consumed.max(1)
+    let mut at = 0;
+    walk(ty, items, &mut at, ctx);
+    at.max(1)
 }
 
 /// Walk the leaf scalar of a (possibly multi-dimensional) array type
@@ -19186,7 +19227,7 @@ mod tests {
                    #pragma pack(1)
                    struct s { const uint8_t f0; signed char f1; };
                    #pragma pack(pop)
-                   int f(void) { struct s a[1] = {{{0UL, 0x5EL}}}; return a[0].f1; }";
+                   int f(void) { struct s a[1] = {{0UL, 0x5EL}}; return a[0].f1; }";
         let ops = lower_first_function_with_unit_packs(src);
         assert!(
             ops.iter().any(|op| matches!(op, IrOp::Store(..))),

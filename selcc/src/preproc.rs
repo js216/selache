@@ -173,6 +173,13 @@ impl Preprocessor {
 
         // Normalize line endings and join line continuations.
         let source = source.replace("\r\n", "\n").replace('\r', "\n");
+        if source.ends_with("\\\n") || source.ends_with('\\') {
+            return Err(Error::Preprocess {
+                file: filename.to_string(),
+                line: 0,
+                msg: "a backslash before the file's last new-line (C99 5.1.1.2p1)".to_string(),
+            });
+        }
         let source = join_line_continuations(&source);
 
         let mut output = String::new();
@@ -425,11 +432,11 @@ impl Preprocessor {
                     if !is_identifier(name) {
                         return Err(directive_needs_name("#undef", &current_filename, current_line));
                     }
-                    if name == "defined" {
+                    if is_reserved_macro_name(name) {
                         return Err(Error::Preprocess {
                             file: current_filename.clone(),
                             line: current_line,
-                            msg: "#undef defined (C99 6.10.8p4)".to_string(),
+                            msg: format!("#undef {name} (C99 6.10.8p4)"),
                         });
                     }
                     self.defines.remove(name);
@@ -460,8 +467,22 @@ impl Preprocessor {
                     continue;
                 }
                 if let Some(rest) = strip_directive(directive, "line") {
-                    // Parse #line NUMBER ["FILENAME"]
-                    let rest = rest.trim();
+                    // Parse #line NUMBER ["FILENAME"], after macro
+                    // replacement when it is not in that form (C99 6.10.4p5).
+                    let expanded;
+                    let rest = if rest.trim_start().starts_with(|c: char| c.is_ascii_digit()) {
+                        rest.trim()
+                    } else {
+                        expanded = self.expand_macros(rest, &current_filename, current_line)?;
+                        expanded.trim()
+                    };
+                    if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+                        return Err(Error::Preprocess {
+                            file: current_filename.clone(),
+                            line: current_line,
+                            msg: format!("#line {rest}: no digit sequence (C99 6.10.4p3)"),
+                        });
+                    }
                     let (num_str, after_num) = match rest.find(|c: char| !c.is_ascii_digit()) {
                         Some(pos) => (&rest[..pos], rest[pos..].trim()),
                         None => (rest, ""),
@@ -483,15 +504,32 @@ impl Preprocessor {
                             msg: format!("#line {num_str}: past 2147483647 (C99 6.10.4p3)"),
                         });
                     }
-                    if let Some(stripped) = after_num.strip_prefix('"') {
-                        if let Some(end) = stripped.find('"') {
-                            current_filename = stripped[..end].to_string();
+                    if !after_num.is_empty() {
+                        // A string literal, and the line ends (C99 6.10.4p4).
+                        let name = after_num.strip_prefix('"').and_then(|r| r.find('"').map(|end| (&r[..end], &r[end + 1..])));
+                        match name {
+                            Some((name, after)) if after.trim().is_empty() => current_filename = name.to_string(),
+                            _ => {
+                                return Err(Error::Preprocess {
+                                    file: current_filename.clone(),
+                                    line: current_line,
+                                    msg: format!("#line {num_str} {after_num}: no string literal alone after the number (C99 6.10.4p4)"),
+                                });
+                            }
                         }
                     }
                     output.push_str(&line_marker(line_num, &current_filename));
                     continue;
                 }
-                // Unknown directive in active section -- ignore with blank line.
+                // The null directive does nothing (C99 6.10.7); a
+                // non-directive is given no meaning (C99 6.10p1, 4p2).
+                if !directive.is_empty() {
+                    return Err(Error::Preprocess {
+                        file: current_filename.clone(),
+                        line: current_line,
+                        msg: format!("#{directive}: no such directive (C99 6.10)"),
+                    });
+                }
                 output.push('\n');
                 continue;
             }
@@ -671,8 +709,11 @@ impl Preprocessor {
             .unwrap_or(rest.len());
         let name = &rest[..name_end];
         let after_name = &rest[name_end..];
-        if name == "defined" {
-            return Err(Error::Preprocess { file: filename.to_string(), line, msg: "#define defined (C99 6.10.8p4)".to_string() });
+        if !is_identifier(name) {
+            return Err(directive_needs_name("#define", filename, line));
+        }
+        if is_reserved_macro_name(name) {
+            return Err(Error::Preprocess { file: filename.to_string(), line, msg: format!("#define {name} (C99 6.10.8p4)") });
         }
 
         // Function-like macro: name immediately followed by '('.
@@ -787,6 +828,7 @@ impl Preprocessor {
     ) -> Result<String> {
         let (inc_file, search_local) = if let Some(after_quote) = rest.strip_prefix('"') {
             if let Some(end_idx) = after_quote.find('"') {
+                only_header_name(&after_quote[end_idx + 1..], filename, line)?;
                 (after_quote[..end_idx].to_string(), true)
             } else {
                 return Err(Error::Preprocess {
@@ -797,6 +839,7 @@ impl Preprocessor {
             }
         } else if rest.starts_with('<') {
             if let Some(end_idx) = rest.find('>') {
+                only_header_name(&rest[end_idx + 1..], filename, line)?;
                 (rest[1..end_idx].to_string(), false)
             } else {
                 return Err(Error::Preprocess {
@@ -811,6 +854,7 @@ impl Preprocessor {
             let expanded = expanded_owned.trim();
             if let Some(after_quote) = expanded.strip_prefix('"') {
                 if let Some(end_idx) = after_quote.find('"') {
+                    only_header_name(&after_quote[end_idx + 1..], filename, line)?;
                     (after_quote[..end_idx].to_string(), true)
                 } else {
                     return Err(Error::Preprocess {
@@ -821,6 +865,7 @@ impl Preprocessor {
                 }
             } else if expanded.starts_with('<') {
                 if let Some(end_idx) = expanded.find('>') {
+                    only_header_name(&expanded[end_idx + 1..], filename, line)?;
                     (expanded[1..end_idx].to_string(), false)
                 } else {
                     return Err(Error::Preprocess {
@@ -1173,17 +1218,28 @@ impl Preprocessor {
                     while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
                         j += 1;
                     }
-                    if j < bytes.len() && bytes[j] == b'(' {
+                    let operand = if j < bytes.len() && bytes[j] == b'(' {
                         let (args, end) = collect_macro_args(text, j)?;
                         i = end;
-                        if let Some(rest) = args.first().and_then(|a| destringize(a)) {
-                            result.push(PRAGMA_OPEN);
-                            for b in rest.bytes() {
-                                result.push_str(&format!("{b:02x}"));
-                            }
-                            result.push(PRAGMA_CLOSE);
+                        match args.as_slice() {
+                            [one] => destringize(one),
+                            _ => None,
                         }
+                    } else {
+                        None
+                    };
+                    let Some(rest) = operand else {
+                        return Err(Error::Preprocess {
+                            file: filename.to_string(),
+                            line: line_num,
+                            msg: "_Pragma takes one string literal in parentheses (C99 6.10.9p1)".to_string(),
+                        });
+                    };
+                    result.push(PRAGMA_OPEN);
+                    for b in rest.bytes() {
+                        result.push_str(&format!("{b:02x}"));
                     }
+                    result.push(PRAGMA_CLOSE);
                     continue;
                 }
 
@@ -1537,6 +1593,16 @@ fn is_identifier(s: &str) -> bool {
 }
 
 /// A directive whose identifier is missing (C99 6.10p1, 6.10.1, 6.10.3.5).
+/// Nothing follows an `#include`'s header name but white space (C99
+/// 6.10.2p2-p4).
+fn only_header_name(after: &str, file: &str, line: u32) -> Result<()> {
+    if after.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Preprocess { file: file.to_string(), line, msg: format!("`{}` after an #include's header name (C99 6.10.2)", after.trim()) })
+    }
+}
+
 fn directive_needs_name(which: &str, file: &str, line: u32) -> Error {
     Error::Preprocess { file: file.to_string(), line, msg: format!("{which} takes one identifier (C99 6.10p1)") }
 }
@@ -1806,6 +1872,24 @@ fn is_c_keyword_or_type(ident: &str) -> bool {
             | "return"
             | "sizeof"
             | "FILE"
+    )
+}
+
+/// C99 6.10.8p4: `defined` and the predefined macro names of 6.10.8.
+fn is_reserved_macro_name(name: &str) -> bool {
+    matches!(
+        name,
+        "defined"
+            | "__DATE__"
+            | "__FILE__"
+            | "__LINE__"
+            | "__STDC__"
+            | "__STDC_HOSTED__"
+            | "__STDC_VERSION__"
+            | "__TIME__"
+            | "__STDC_IEC_559__"
+            | "__STDC_IEC_559_COMPLEX__"
+            | "__STDC_ISO_10646__"
     )
 }
 
@@ -3560,8 +3644,10 @@ mod tests {
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int b;") && !result.contains("int a;") && !result.contains("int c;"), "got: {result}");
         let mut pp = Preprocessor::new();
-        let result = pp.process("#if 1\n#iffy\nint d;\n#endif\n", "test.c").unwrap();
+        let result = pp.process("#if 0\n#iffy\n#endif\nint d;\n", "test.c").unwrap();
         assert!(result.contains("int d;"), "got: {result}");
+        let mut pp = Preprocessor::new();
+        assert!(pp.process("#if 1\n#iffy\n#endif\n", "test.c").is_err());
     }
 
     #[test]

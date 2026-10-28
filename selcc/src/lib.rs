@@ -1719,6 +1719,20 @@ fn fold_stmt_constants(stmt: &mut ast::Stmt, tu_functions: &HashSet<String>) {
     }
 }
 
+/// Fold what the lvalue `expr` computes from, leaving the object it
+/// designates in place.
+fn fold_lvalue_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
+    use ast::Expr::*;
+    match expr {
+        Index(base, idx) => {
+            fold_expr_constants(base, tu_functions);
+            fold_expr_constants(idx, tu_functions);
+        }
+        Member(base, _) => fold_lvalue_constants(base, tu_functions),
+        _ => fold_expr_constants(expr, tu_functions),
+    }
+}
+
 fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
     use ast::Expr::*;
     match expr {
@@ -1727,35 +1741,21 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
         // `&'l'`, and `const char *off = &"hello"[2];` came out a null
         // pointer.  The subscript is a value and is still worth folding;
         // the lvalue it indexes is not.
-        AddrOf(operand) => {
-            if let Index(base, idx) = operand.as_mut() {
-                fold_expr_constants(base, tu_functions);
-                fold_expr_constants(idx, tu_functions);
-            } else {
-                fold_expr_constants(operand, tu_functions);
-            }
+        // So do an assignment and `++` or `--`: `"ab"[0] = 1` stores
+        // into the literal (undefined, but no constraint is broken).
+        AddrOf(operand) | PreInc(operand) | PreDec(operand) | PostInc(operand) | PostDec(operand) => {
+            fold_lvalue_constants(operand, tu_functions);
             return;
         }
-        Unary { operand, .. }
-        | Deref(operand)
-        | Cast(_, operand)
-        | PreInc(operand)
-        | PreDec(operand)
-        | PostInc(operand)
-        | PostDec(operand) => fold_expr_constants(operand, tu_functions),
-        Binary { lhs, rhs, .. }
-        | Assign {
-            target: lhs,
-            value: rhs,
+        Assign { target, value } | CompoundAssign { target, value, .. } => {
+            fold_lvalue_constants(target, tu_functions);
+            fold_expr_constants(value, tu_functions);
+            return;
         }
-        | Index(lhs, rhs)
-        | Comma(lhs, rhs) => {
+        Unary { operand, .. } | Deref(operand) | Cast(_, operand) => fold_expr_constants(operand, tu_functions),
+        Binary { lhs, rhs, .. } | Index(lhs, rhs) | Comma(lhs, rhs) => {
             fold_expr_constants(lhs, tu_functions);
             fold_expr_constants(rhs, tu_functions);
-        }
-        CompoundAssign { target, value, .. } => {
-            fold_expr_constants(target, tu_functions);
-            fold_expr_constants(value, tu_functions);
         }
         Call { args, .. } => {
             for a in args {
@@ -1944,33 +1944,78 @@ impl InitTypeEnv {
         }
     }
 
-    /// Number of scalar initializers `ty` takes from a flat list, or None
-    /// when that cannot be answered: a bitfield, an array of unknown
-    /// length, or a tag this unit does not define.
-    fn scalar_leaves(&self, ty: &types::Type) -> Option<usize> {
-        match self.resolve(ty) {
-            types::Type::Array(elem, Some(n)) => {
-                self.scalar_leaves(elem)?.checked_mul(*n)
+    /// The members a positional initializer reaches, in order: an
+    /// unnamed bit-field is none (C99 6.7.8p9), and a union has its first.
+    fn positional_members<'a>(&'a self, ty: &'a types::Type) -> Option<Vec<&'a (String, types::Type)>> {
+        let named = self.fields(ty)?.iter().filter(|(n, t)| {
+            !(n.starts_with("__anon") && matches!(self.resolve(t), types::Type::Bitfield(..)))
+        });
+        Some(match self.resolve(ty) {
+            types::Type::Union { .. } => named.take(1).collect(),
+            _ => named.collect(),
+        })
+    }
+
+    /// How many items from the front of the flat list `items` initialize
+    /// one `ty` whose braces are elided (C99 6.7.8p20), or None where
+    /// this pass cannot see the type's members.
+    /// The list is `first` and then `rest`.
+    fn elided_items(&self, ty: &types::Type, first: &ast::Expr, rest: &[ast::Expr]) -> Option<usize> {
+        let item = |k: usize| if k == 0 { Some(first) } else { rest.get(k - 1) };
+        let mut at = 0;
+        self.walk_elided(ty, &item, rest.len() + 1, &mut at)?;
+        Some(at)
+    }
+
+    fn walk_elided<'e>(
+        &self,
+        ty: &types::Type,
+        items: &dyn Fn(usize) -> Option<&'e ast::Expr>,
+        len: usize,
+        at: &mut usize,
+    ) -> Option<()> {
+        let subs: Vec<&types::Type> = match self.resolve(ty) {
+            types::Type::Array(elem, Some(n)) => vec![elem.as_ref(); (*n).min(len - *at)],
+            types::Type::Array(_, None) => return None,
+            types::Type::Struct { .. } | types::Type::Union { .. } => {
+                self.positional_members(ty)?.into_iter().map(|(_, t)| t).collect()
             }
-            types::Type::Array(_, None) => None,
-            types::Type::Struct { .. } => {
-                let fields = self.fields(ty)?;
-                let mut total = 0usize;
-                for (_, fty) in fields {
-                    if matches!(fty, types::Type::Bitfield(..)) {
-                        return None;
-                    }
-                    total = total.checked_add(self.scalar_leaves(fty)?)?;
-                }
-                Some(total)
+            _ => {
+                *at += 1;
+                return Some(());
             }
-            // A union takes only its first member's initializer.
-            types::Type::Union { .. } => {
-                let fields = self.fields(ty)?;
-                self.scalar_leaves(&fields.first()?.1)
+        };
+        for sub in subs {
+            // A designator ends the run: it names a subobject of the
+            // list the run stands in.
+            let Some(item) = items(*at).filter(|e| !is_designator(e)) else { break };
+            if self.is_aggregate(sub) && !self.fills_whole(item, sub) {
+                self.walk_elided(sub, items, len, at)?;
+            } else {
+                *at += 1;
             }
-            types::Type::Bitfield(..) => None,
-            _ => Some(1),
+        }
+        Some(())
+    }
+
+    /// Whether `item` initializes the aggregate `slot` by itself: a brace
+    /// list, a string for a character array (C99 6.7.8p14, p15), or a
+    /// value of the slot's own structure or union type (p13).
+    fn fills_whole(&self, item: &ast::Expr, slot: &types::Type) -> bool {
+        let elem = match self.resolve(slot) {
+            types::Type::Array(elem, _) => Some(self.resolve(elem)),
+            _ => None,
+        };
+        let narrow = |t: &types::Type| match t {
+            types::Type::Char => true,
+            types::Type::Unsigned(b) => matches!(b.as_ref(), types::Type::Char),
+            _ => false,
+        };
+        match item {
+            ast::Expr::InitList(_) => true,
+            ast::Expr::StringLit(_) => elem.is_some_and(narrow),
+            ast::Expr::WideStringLit(_) => elem.is_some_and(|t| t.is_integer() && !narrow(t)),
+            _ => self.initializes_whole(item, slot),
         }
     }
 
@@ -2452,24 +2497,18 @@ fn size_by_initializer(ty: &mut types::Type, init: &ast::Expr) {
     }
 }
 
+fn is_designator(e: &ast::Expr) -> bool {
+    matches!(e, ast::Expr::DesignatedInit { .. } | ast::Expr::ArrayDesignator { .. })
+}
+
 fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
     let ast::Expr::InitList(items) = init else {
         return;
     };
-    // A designator moves the positional cursor in ways this pass does not
-    // model, so a list holding one is left exactly as it was.
-    if items.iter().any(|item| {
-        matches!(
-            item,
-            ast::Expr::DesignatedInit { .. } | ast::Expr::ArrayDesignator { .. }
-        )
-    }) {
-        return;
-    }
-    let slot_types: Vec<types::Type> = match env.resolve(ty) {
-        types::Type::Array(elem, _) => vec![(**elem).clone(); items.len().max(1)],
-        types::Type::Struct { .. } | types::Type::Union { .. } => match env.fields(ty) {
-            Some(fields) => fields.iter().map(|(_, fty)| fty.clone()).collect(),
+    let (elem, members) = match env.resolve(ty) {
+        types::Type::Array(elem, _) => (Some((**elem).clone()), Vec::new()),
+        types::Type::Struct { .. } | types::Type::Union { .. } => match env.positional_members(ty) {
+            Some(members) => (None, members.into_iter().cloned().collect()),
             None => return,
         },
         _ => return,
@@ -2478,42 +2517,49 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     let mut i = 0usize;
     let mut slot = 0usize;
     while i < items.len() {
-        let Some(slot_ty) = slot_types.get(slot) else {
-            return;
+        // A designator moves the cursor to the subobject it names, and its
+        // value starts there as a positional item would (C99 6.7.8p17).
+        let (slot_ty, value) = match (&items[i], &elem) {
+            (ast::Expr::ArrayDesignator { value, .. }, Some(elem)) => (elem.clone(), value.as_ref()),
+            (ast::Expr::DesignatedInit { field, value }, None) => {
+                // A member of an unnamed one is not modelled here.
+                let Some(k) = members.iter().position(|(n, _)| n == field) else {
+                    return;
+                };
+                slot = k;
+                (members[k].1.clone(), value.as_ref())
+            }
+            (item, _) if is_designator(item) => return,
+            (item, Some(elem)) => (elem.clone(), item),
+            (item, None) => match members.get(slot) {
+                Some((_, t)) => (t.clone(), item),
+                None => return,
+            },
         };
-        // A brace list, a string for a char array, or a scalar slot is
-        // already in the shape the emitter expects; recurse into the
-        // brace list so nested elision is handled too.
-        if !env.is_aggregate(slot_ty)
-            || matches!(items[i], ast::Expr::InitList(_) | ast::Expr::StringLit(_))
-            || env.initializes_whole(&items[i], slot_ty)
-        {
-            let mut item = items[i].clone();
-            normalize_elided_init_expr(&mut item, slot_ty, env);
-            out.push(item);
-            i += 1;
-            slot += 1;
-            continue;
-        }
-        let Some(want) = env.scalar_leaves(slot_ty) else {
-            return;
+        let (value, take) = if is_designator(value) {
+            // A designator chain names a subobject further in.
+            (value.clone(), 1)
+        } else if !env.is_aggregate(&slot_ty) || env.fills_whole(value, &slot_ty) {
+            // Already in the shape the emitter expects; recurse into a
+            // brace list so nested elision is handled too.
+            let mut v = value.clone();
+            normalize_elided_init_expr(&mut v, &slot_ty, env);
+            (v, 1)
+        } else {
+            let rest = &items[i + 1..];
+            let Some(take) = env.elided_items(&slot_ty, value, rest).filter(|&n| n > 0) else {
+                return;
+            };
+            let run = std::iter::once(value).chain(&rest[..take - 1]).cloned().collect();
+            let mut grouped = ast::Expr::InitList(run);
+            normalize_elided_init_expr(&mut grouped, &slot_ty, env);
+            (grouped, take)
         };
-        if want == 0 {
-            return;
-        }
-        let take = want.min(items.len() - i);
-        // A struct value among the items fills a member whole, not one
-        // leaf: the count above does not hold.
-        if items[i..i + take].iter().any(|e| {
-            env.item_type(e).is_some_and(|t| {
-                matches!(env.resolve(&t), types::Type::Struct { .. } | types::Type::Union { .. })
-            })
-        }) {
-            return;
-        }
-        let mut grouped = ast::Expr::InitList(items[i..i + take].to_vec());
-        normalize_elided_init_expr(&mut grouped, slot_ty, env);
-        out.push(grouped);
+        out.push(match &items[i] {
+            ast::Expr::ArrayDesignator { index, .. } => ast::Expr::ArrayDesignator { index: index.clone(), value: Box::new(value) },
+            ast::Expr::DesignatedInit { field, .. } => ast::Expr::DesignatedInit { field: field.clone(), value: Box::new(value) },
+            _ => value,
+        });
         i += take;
         slot += 1;
     }

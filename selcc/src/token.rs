@@ -57,6 +57,8 @@ pub enum Token {
     Bool,
     Complex,
     Imaginary,
+    Inline,
+    Restrict,
 
     // Keywords -- control flow
     Return,

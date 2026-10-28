@@ -426,15 +426,25 @@ struct Parser<'a> {
     decl_seq: usize,
     /// The enum tags whose enumerator lists have been read.
     enum_tags: std::collections::HashSet<String>,
+    /// The enumeration tags each open scope has defined, the file's first.
+    enum_scopes: Vec<std::collections::HashSet<String>>,
     /// What each file-scope ordinary identifier declared so far names.
     file_kinds: std::collections::HashMap<String, OrdinaryKind>,
     /// The composite type of each object with linkage, from every
     /// declaration of it so far, file-scope and block-scope `extern`.
     linked_types: std::collections::HashMap<String, Type>,
+    /// Whether each file-scope name declared so far has internal linkage.
+    file_linkage: std::collections::HashMap<String, bool>,
+    /// The return type each function was first declared with.
+    fn_returns: std::collections::HashMap<String, Type>,
     /// The block-scope declaration being parsed is `register`.
     decl_register: bool,
     /// Inside a `for` clause's declaration, which declares objects only.
     in_for_init: bool,
+    /// Set as `sizeof` starts its operand: `Some(true)` for `sizeof
+    /// (...)`, `Some(false)` for a bare one.  The operand's first name
+    /// takes it.
+    sizeof_operand: Option<bool>,
     /// The index in `object_types` of the function body's outermost block,
     /// the scope its parameters share (C99 6.2.1p4).
     body_scope: usize,
@@ -553,12 +563,16 @@ impl<'a> Parser<'a> {
             object_types: vec![std::collections::HashMap::new()],
             file_kinds: std::collections::HashMap::new(),
             enum_tags: std::collections::HashSet::new(),
+            enum_scopes: vec![std::collections::HashSet::new()],
             prototyped: std::collections::HashMap::new(),
             decl_seq: 0,
             linked_types: std::collections::HashMap::new(),
+            file_linkage: std::collections::HashMap::new(),
+            fn_returns: std::collections::HashMap::new(),
             body_scope: 0,
             decl_register: false,
             in_for_init: false,
+            sizeof_operand: None,
             initialized_globals: std::collections::HashSet::new(),
             function_typedefs: std::collections::HashSet::new(),
             vla_typedef_names: std::collections::HashSet::new(),
@@ -635,7 +649,7 @@ impl<'a> Parser<'a> {
     }
 
     fn is_restrict_ident_token(tok: &Token) -> bool {
-        matches!(tok, Token::Ident(name) if name == "restrict")
+        matches!(tok, Token::Restrict)
     }
 
     fn skip_attribute(&mut self) -> Result<bool, Error> {
@@ -751,12 +765,9 @@ impl<'a> Parser<'a> {
                 }
                 *storage = Some(self.current.clone());
                 self.advance()?;
-            } else if matches!(&self.current, Token::Ident(name) if matches!(name.as_str(), "inline" | "restrict"))
-            {
-                if let Token::Ident(name) = &self.current {
-                    self.spec_inline |= name.contains("inline");
-                    self.spec_restrict |= name.contains("restrict");
-                }
+            } else if matches!(self.current, Token::Inline | Token::Restrict) {
+                self.spec_inline |= self.current == Token::Inline;
+                self.spec_restrict |= self.current == Token::Restrict;
                 self.advance()?;
             } else if Self::is_attr_ident_token(&self.current) {
                 self.skip_attribute()?;
@@ -853,8 +864,12 @@ impl<'a> Parser<'a> {
                     has_volatile = true;
                     self.advance()?;
                 }
-                Token::Ident(n) if n == "restrict" => {
+                Token::Restrict => {
                     self.spec_restrict = true;
+                    self.advance()?;
+                }
+                Token::Inline => {
+                    self.spec_inline = true;
                     self.advance()?;
                 }
                 // A storage class among the specifiers: `unsigned typedef
@@ -942,6 +957,15 @@ impl<'a> Parser<'a> {
                     None
                 };
                 if self.current == Token::LBrace {
+                    if self.in_for_init {
+                        return Err(self.err("enumerators declared in a for clause (C99 6.8.5p3)".to_string()));
+                    }
+                    if let Some(n) = &name {
+                        let scope = self.enum_scopes.last_mut().expect("the file scope");
+                        if !scope.insert(n.clone()) {
+                            return Err(self.err(format!("tag `{n}` defined twice in one scope (C99 6.7.2.3p1)")));
+                        }
+                    }
                     self.advance()?;
                     if self.current == Token::RBrace {
                         return Err(self.err("an enum with no enumerators (C99 6.7.2.2p1)".to_string()));
@@ -1018,7 +1042,8 @@ impl<'a> Parser<'a> {
             match &self.current {
                 Token::Const => has_const = true,
                 Token::Volatile => has_volatile = true,
-                Token::Ident(n) if n == "restrict" => self.spec_restrict = true,
+                Token::Restrict => self.spec_restrict = true,
+                Token::Inline => self.spec_inline = true,
                 _ => break,
             }
             self.advance()?;
@@ -1655,7 +1680,7 @@ impl<'a> Parser<'a> {
     /// or designators past its end.  Brace elision makes the item count of
     /// an array of aggregates a matter for the lowering.
     fn check_initializer(&self, name: &str, ty: &Type, init: &Expr) -> Result<(), Error> {
-        self.check_designators(ty, init)?;
+        self.check_designators(name, ty, init)?;
         let ty = self.resolve_typedefs(ty);
         if let Type::Struct { name: Some(tag), fields, .. } | Type::Union { name: Some(tag), fields, .. } = &ty {
             if fields.is_empty() && !self.known_struct_defs.contains_key(tag) && !self.empty_struct_tags.contains(tag) {
@@ -1802,9 +1827,11 @@ impl<'a> Parser<'a> {
 
     /// Each designator in the braced lists of `init` names a member of
     /// the structure or union, or an element of the array, it is applied
-    /// to (C99 6.7.8p6, p7).  An item whose braces are elided stops the
-    /// walk: which subobject it starts is the emitter's to work out.
-    fn check_designators(&self, ty: &Type, init: &Expr) -> Result<(), Error> {
+    /// to (C99 6.7.8p6, p7), and each list and string it reaches keeps
+    /// to `check_initializer`'s limits.  An item whose braces are elided
+    /// stops the walk: which subobject it starts is the emitter's to
+    /// work out.
+    fn check_designators(&self, name: &str, ty: &Type, init: &Expr) -> Result<(), Error> {
         let Expr::InitList(items) = init else {
             return Ok(());
         };
@@ -1849,10 +1876,15 @@ impl<'a> Parser<'a> {
                         target = members[k].1.clone();
                         value = v;
                     }
-                    Expr::ArrayDesignator { value: v, .. } => {
-                        let Type::Array(elem, _) = self.resolve_typedefs(&target).unqualified().clone() else {
+                    Expr::ArrayDesignator { index, value: v } => {
+                        let Type::Array(elem, size) = self.resolve_typedefs(&target).unqualified().clone() else {
                             return Err(self.err("an array designator for what is no array (C99 6.7.8p6)".to_string()));
                         };
+                        if let (Some(n), Some(k)) = (size, self.try_const_eval_with_enums(index)) {
+                            if k < 0 || k >= n as i64 {
+                                return Err(self.err(format!("a designator [{k}] past an array of {n} elements (C99 6.7.8p6)")));
+                            }
+                        }
                         target = *elem;
                         value = v;
                     }
@@ -1873,11 +1905,17 @@ impl<'a> Parser<'a> {
                     },
                 };
             }
-            if matches!(value, Expr::InitList(_)) {
-                self.check_designators(&target, value)?;
-            } else if matches!(self.resolve_typedefs(&target).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..))
-                && !matches!(value, Expr::StringLit(_) | Expr::WideStringLit(_))
-            {
+            let char_array = match self.resolve_typedefs(&target).unqualified() {
+                Type::Array(elem, _) => match self.resolve_typedefs(elem).unqualified() {
+                    Type::Char => true,
+                    Type::Unsigned(b) => matches!(b.as_ref(), Type::Char),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if matches!(value, Expr::InitList(_)) || (char_array && matches!(value, Expr::StringLit(_))) {
+                self.check_initializer(name, &target, value)?;
+            } else if matches!(self.resolve_typedefs(&target).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..)) {
                 return Ok(());
             }
             at += 1;
@@ -1890,10 +1928,13 @@ impl<'a> Parser<'a> {
         Type::Array(Box::new(Type::Const(Box::new(Type::Char))), Some(name.len() + 1))
     }
 
-    /// A member list's names are distinct (C99 6.7p3), and a flexible array
-    /// member is a struct's last of more than one named member (C99
-    /// 6.7.2.1p2).
+    /// A member list names a member (C99 6.7.2.1p7), its names are
+    /// distinct (C99 6.7p3), and a flexible array member is a struct's
+    /// last of more than one named member (C99 6.7.2.1p2).
     fn check_members(&self, is_struct: bool, fields: &[(String, Type)]) -> Result<(), Error> {
+        if fields.iter().all(|(n, t)| n.starts_with("__anon") && matches!(t, Type::Bitfield(..))) {
+            return Err(self.err("a struct or union with no named member (C99 6.7.2.1p7)".to_string()));
+        }
         for (k, (name, ty)) in fields.iter().enumerate() {
             if !name.starts_with("__anon") && fields[..k].iter().any(|(n, _)| n == name) {
                 return Err(self.err(format!("member `{name}` declared twice (C99 6.7p3)")));
@@ -2024,9 +2065,8 @@ impl<'a> Parser<'a> {
                 p
             } else {
                 self.spec_inline = false;
-                while matches!(&self.current, Token::Ident(name) if name == "inline")
-                {
-                    self.spec_inline |= matches!(&self.current, Token::Ident(name) if name.contains("inline"));
+                while self.current == Token::Inline {
+                    self.spec_inline = true;
                     self.advance()?;
                     self.skip_attributes()?;
                 }
@@ -2109,6 +2149,9 @@ impl<'a> Parser<'a> {
             // Handle pointer types at top level.
             let ty = self.parse_pointer_type(ty);
 
+            if self.current == Token::Semicolon && self.spec_inline {
+                return Err(self.err("inline in a declaration of no function (C99 6.7.4p1)".to_string()));
+            }
             // Standalone struct/union definition: `struct foo { ... };`
             if self.current == Token::Semicolon
                 && matches!(
@@ -2179,6 +2222,8 @@ impl<'a> Parser<'a> {
             if preparsed.is_some() || self.current == Token::LParen {
                 // Function definition.
                 self.declare_file_kind(&name, OrdinaryKind::Function)?;
+                self.note_linkage(&name, is_static, is_extern, true)?;
+                self.note_return_type(&name, &ty)?;
                 if self.is_function_type(&ty) || matches!(self.resolve_typedefs(&ty).unqualified(), Type::Array(..)) {
                     return Err(self.err(format!("`{name}` returns a function or an array (C99 6.7.5.3p1)")));
                 }
@@ -2374,6 +2419,14 @@ impl<'a> Parser<'a> {
                 if let Some(e) = &init {
                     self.check_file_scope_initializer(e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
                 }
+                if !is_extern && matches!(self.resolve_typedefs(&decl_ty).unqualified(), Type::Void) {
+                    return Err(self.err(format!("`{name}`, an object of type void, defined (C99 6.2.5p19, 6.9.2p2)")));
+                }
+                if self.qualified_function(&decl_ty) {
+                    return Err(self.err(format!("`{name}` has a qualified function type (C99 6.7.3p8)")));
+                }
+                let function = self.is_function_type(&decl_ty);
+                self.note_linkage(&name, is_static, is_extern, function)?;
                 self.declare_global(&name, &decl_ty, is_static, init.is_some())?;
                 globals.push(GlobalDecl {
                     name,
@@ -2638,6 +2691,9 @@ impl<'a> Parser<'a> {
         // every other (a backtick is in no identifier); a reference is to
         // the innermost tag of its name.
         let defining = self.current == Token::LBrace;
+        if let (Some(n), true, true) = (&name, defining, self.in_for_init) {
+            return Err(self.err(format!("tag `{n}` declared in a for clause (C99 6.8.5p3)")));
+        }
         let name = match name {
             Some(n) if defining && !self.block_tags.is_empty() => {
                 let scope = self.block_tags.last_mut().expect("a block");
@@ -2650,7 +2706,7 @@ impl<'a> Parser<'a> {
                 Some(unique)
             }
             Some(n) => {
-                if defining && self.known_struct_defs.contains_key(&n) {
+                if defining && (self.known_struct_defs.contains_key(&n) || self.defining_tags.contains(&n)) {
                     return Err(self.err(format!("tag `{n}` defined twice in one scope (C99 6.7.2.3p1)")));
                 }
                 Some(self.block_tags.iter().rev().find_map(|scope| scope.get(&n).cloned()).unwrap_or(n))
@@ -2932,7 +2988,11 @@ impl<'a> Parser<'a> {
                         if matches!(self.current, Token::Register | Token::Auto) {
                             self.advance()?;
                         }
+                        let outer_inline = std::mem::take(&mut self.spec_inline);
                         let kr_base = self.parse_type()?;
+                        if std::mem::replace(&mut self.spec_inline, outer_inline) {
+                            return Err(self.err("inline on a parameter (C99 6.7.4p1)".to_string()));
+                        }
                         // `int a, *b;`: the specifiers once, each declarator
                         // its own pointers.
                         loop {
@@ -3010,7 +3070,11 @@ impl<'a> Parser<'a> {
                             if self.current == Token::Register {
                                 self.advance()?;
                             }
+                            let outer_inline = std::mem::take(&mut self.spec_inline);
                             let pty = self.parse_type()?;
+                            if std::mem::replace(&mut self.spec_inline, outer_inline) {
+                                return Err(self.err("inline on a parameter (C99 6.7.4p1)".to_string()));
+                            }
                             if self.type_storage.take().is_some_and(|c| c != Token::Register) {
                                 return Err(self.err("a parameter's only storage class is register (C99 6.7.5.3p2)".to_string()));
                             }
@@ -3025,6 +3089,17 @@ impl<'a> Parser<'a> {
                                 && !is_variadic
                                 && self.current == Token::RParen
                             {
+                                // Plain void, not a qualified one.
+                                let mut t = &pty;
+                                while let Type::Typedef(n) = t {
+                                    match self.typedef_types.get(n) {
+                                        Some(target) => t = target,
+                                        None => break,
+                                    }
+                                }
+                                if t.is_const() || t.is_volatile() {
+                                    return Err(self.err("a qualified void as the parameter list (C99 6.7.5.3p10)".to_string()));
+                                }
                                 void_list = true;
                                 break;
                             }
@@ -3103,7 +3178,7 @@ impl<'a> Parser<'a> {
                             }
                             // Otherwise a parameter of type void is none
                             // (C99 6.7.5.3p10, 6.9.1p5).
-                            if params.last().is_some_and(|(_, t)| matches!(self.resolve_typedefs(t), Type::Void)) {
+                            if params.last().is_some_and(|(_, t)| matches!(self.resolve_typedefs(t).unqualified(), Type::Void)) {
                                 return Err(self.err("a parameter of type void (C99 6.7.5.3p10)".to_string()));
                             }
                             if self.current == Token::Comma {
@@ -3531,26 +3606,66 @@ impl<'a> Parser<'a> {
                 if matches!(self.current, Token::Register | Token::Auto) {
                     self.advance()?;
                 }
+                let outer_inline = std::mem::take(&mut self.spec_inline);
                 let pty = self.parse_type()?;
+                if std::mem::replace(&mut self.spec_inline, outer_inline) {
+                    return Err(self.err("inline on a parameter (C99 6.7.4p1)".to_string()));
+                }
                 let pty = self.parse_pointer_type(pty);
-                if matches!(pty, Type::Void) && params.is_empty() && self.current == Token::RParen {
+                if matches!(self.resolve_typedefs(&pty).unqualified(), Type::Void) {
+                    // `(void)` as the list says there are none; a void
+                    // parameter is none to have (C99 6.7.5.3p10).
+                    if !params.is_empty() || self.current != Token::RParen {
+                        return Err(self.err("a parameter of type void (C99 6.7.5.3p10)".to_string()));
+                    }
+                    let mut t = &pty;
+                    while let Type::Typedef(n) = t {
+                        match self.typedef_types.get(n) {
+                            Some(target) => t = target,
+                            None => break,
+                        }
+                    }
+                    if t.is_const() || t.is_volatile() {
+                        return Err(self.err("a qualified void as the parameter list (C99 6.7.5.3p10)".to_string()));
+                    }
                     void_list = true;
                     break;
                 }
                 // Skip const/volatile/__restrict qualifiers before optional parameter name.
                 self.skip_qualifiers_and_attrs()?;
-                // Skip optional parameter name.
-                if let Token::Ident(name) = &self.current {
-                    if !self.typedef_names.contains(name) {
-                        self.advance()?;
-                    }
-                }
-                // Skip array parameter decay: name[N]
-                if self.current == Token::LBracket {
-                    let (decayed, _) = self.parse_param_array_decay(pty.clone())?;
-                    params.push(decayed);
+                // A parameter that is a pointer to a function or an array,
+                // named or not: `int (*)(void)`, `int (*f)(void)`.
+                if self.current == Token::LParen && self.is_abstract_paren_ptr() {
+                    let param_ty = self.parse_paren_abstract_declarator(pty)?;
+                    params.push(Self::decay_parameter_type(param_ty));
+                } else if self.current == Token::LParen && self.is_fnptr_declarator() {
+                    self.advance()?;
+                    let (stars, _, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
+                    let param_ty = self.finish_paren_ptr_type(pty, stars, has_brackets, array_dim)?;
+                    params.push(Self::decay_parameter_type(param_ty));
                 } else {
-                    params.push(pty);
+                    // Skip optional parameter name.
+                    if let Token::Ident(name) = &self.current {
+                        if !self.typedef_names.contains(name) {
+                            self.advance()?;
+                        }
+                    }
+                    // A parameter of function type is a pointer to it (C99
+                    // 6.7.5.3p8): `int g(void)`.
+                    if self.current == Token::LParen {
+                        let (fparams, fvariadic, fvoid_list) = self.parse_fnptr_params()?;
+                        params.push(Self::decay_parameter_type(Type::FunctionPtr {
+                            return_type: Box::new(pty),
+                            params: fparams,
+                            variadic: fvariadic,
+                            void_list: fvoid_list,
+                        }));
+                    } else if self.current == Token::LBracket {
+                        let (decayed, _) = self.parse_param_array_decay(pty.clone())?;
+                        params.push(decayed);
+                    } else {
+                        params.push(pty);
+                    }
                 }
                 if self.current == Token::Comma {
                     self.advance()?;
@@ -3585,7 +3700,7 @@ impl<'a> Parser<'a> {
             // Only a parameter's bound may hold static or a qualifier
             // (C99 6.7.5.2p1); `parse_param_array_decay` reads those.
             if matches!(self.current, Token::Static | Token::Const | Token::Volatile)
-                || matches!(&self.current, Token::Ident(n) if n == "restrict")
+                || self.current == Token::Restrict
             {
                 return Err(self.err("static or a qualifier in an array bound outside a parameter (C99 6.7.5.2p1)".to_string()));
             }
@@ -3843,6 +3958,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether `t`, or what a chain of pointers in it leads to, is a
+    /// qualified function type, which C99 6.7.3p8 leaves undefined.
+    fn qualified_function(&self, t: &Type) -> bool {
+        match t {
+            Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => {
+                self.is_function_type(inner) || self.qualified_function(inner)
+            }
+            Type::Pointer(inner) => self.qualified_function(inner),
+            _ => false,
+        }
+    }
+
     /// Record what the file-scope identifier `name` names: an object,
     /// a function and a typedef name are never the same entity, so
     /// declaring one as another breaks C99 6.7p3 or 6.7p4.
@@ -3850,6 +3977,41 @@ impl<'a> Parser<'a> {
         match self.file_kinds.insert(name.to_string(), kind) {
             Some(old) if old != kind => Err(self.err(format!("`{name}` redeclared as a different kind of symbol (C99 6.7p3, 6.7p4)"))),
             _ => Ok(()),
+        }
+    }
+
+    /// The linkage a file-scope declaration gives `name`: `static`
+    /// internal, `extern` (or a function with none) what an earlier one
+    /// gave, else external.  One name with both is undefined (C99
+    /// 6.2.2p7).
+    fn note_linkage(&mut self, name: &str, is_static: bool, is_extern: bool, function: bool) -> Result<(), Error> {
+        let earlier = self.file_linkage.get(name).copied();
+        let internal = if is_static {
+            true
+        } else if is_extern || function {
+            earlier.unwrap_or(false)
+        } else {
+            false
+        };
+        if earlier.is_some_and(|e| e != internal) {
+            return Err(self.err(format!("`{name}` declared with both internal and external linkage (C99 6.2.2p7)")));
+        }
+        self.file_linkage.insert(name.to_string(), internal);
+        Ok(())
+    }
+
+    /// A function's declarations agree on its return type (C99 6.7p4,
+    /// 6.7.5.3p15).
+    fn note_return_type(&mut self, name: &str, ty: &Type) -> Result<(), Error> {
+        match self.fn_returns.get(name) {
+            Some(old) if !self.same_type(old, ty) => {
+                Err(self.err(format!("conflicting types for `{name}`: its return type differs from an earlier declaration's (C99 6.7p4)")))
+            }
+            Some(_) => Ok(()),
+            None => {
+                self.fn_returns.insert(name.to_string(), ty.clone());
+                Ok(())
+            }
         }
     }
 
@@ -3931,6 +4093,7 @@ impl<'a> Parser<'a> {
         self.block_depth += 1;
         self.block_enums.push(Vec::new());
         self.block_tags.push(std::collections::HashMap::new());
+        self.enum_scopes.push(std::collections::HashSet::new());
         self.object_types.push(std::collections::HashMap::new());
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
@@ -3940,6 +4103,7 @@ impl<'a> Parser<'a> {
         self.block_depth -= 1;
         self.block_enums.pop();
         self.block_tags.pop();
+        self.enum_scopes.pop();
         self.object_types.pop();
         Ok(stmts)
     }
@@ -4032,6 +4196,12 @@ impl<'a> Parser<'a> {
             Token::Case | Token::Default => {
                 let mut group = Vec::new();
                 self.parse_case_label(&mut group)?;
+                if self.starts_declaration() {
+                    return Err(self.err("a case or default label on a declaration, which is no statement (C99 6.8.1p1)".to_string()));
+                }
+                if self.current == Token::RBrace {
+                    return Err(self.err("a case or default label on no statement (C99 6.8.1p1)".to_string()));
+                }
                 Ok(if group.len() == 1 { group.pop().expect("one label") } else { Stmt::DeclGroup(group) })
             }
             Token::Break => {
@@ -4148,7 +4318,7 @@ impl<'a> Parser<'a> {
                 self.decl_register = false;
                 decl
             }
-            t if is_type_start(t) => self.parse_var_decl_static(false),
+            t if is_type_start(t) || *t == Token::Inline => self.parse_var_decl_static(false),
             Token::Ident(name) if self.typedef_names.contains(name) => {
                 self.parse_var_decl_static(false)
             }
@@ -4171,6 +4341,7 @@ impl<'a> Parser<'a> {
     /// A block-scope declaration; `classed` if a storage class came before
     /// it, `is_static` if that one was static.
     fn parse_var_decl_classed(&mut self, is_static: bool, classed: bool) -> Result<Stmt, Error> {
+        self.spec_inline = false;
         // Consume optional const/volatile qualifiers.
         let is_const = self.current == Token::Const;
         if is_const {
@@ -4227,6 +4398,9 @@ impl<'a> Parser<'a> {
         // Preserve the type in a VarDecl so collect_local_struct_defs can
         // extract the struct/union definition for later use.
         if self.current == Token::Semicolon {
+            if self.spec_inline {
+                return Err(self.err("inline in a declaration of no function (C99 6.7.4p1)".to_string()));
+            }
             self.advance()?;
             match &base_ty {
                 Type::Struct {
@@ -4260,6 +4434,9 @@ impl<'a> Parser<'a> {
                     // ends (C99 6.2.1).
                     if let Some(enum_decl) = leading_enum_decl {
                         return Ok(enum_decl);
+                    }
+                    if !matches!(self.resolve_typedefs(&base_ty).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Enum { .. }) {
+                        return Err(self.err("a declaration that declares nothing (C99 6.7p2)".to_string()));
                     }
                     return Ok(Stmt::Block(Vec::new()));
                 }
@@ -4301,6 +4478,9 @@ impl<'a> Parser<'a> {
         let (name, ty, vla_dim) = if self.current == Token::LParen && self.is_fnptr_declarator() {
             self.advance()?; // (
             let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
+            if self.spec_inline {
+                return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
+            }
             (name, self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?, None)
         } else {
             let name = self.expect_declarator_name()?;
@@ -4317,6 +4497,9 @@ impl<'a> Parser<'a> {
                 }
                 self.parse_block_fn_declarator(name, ty)?;
                 return Ok(None);
+            }
+            if self.spec_inline {
+                return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
             }
             let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
             if is_static && self.variable_length(vla_dim.as_ref()) {
@@ -4349,6 +4532,22 @@ impl<'a> Parser<'a> {
             }
             _ => (ty, vla_dim),
         };
+        if self.qualified_function(&ty) {
+            return Err(self.err(format!("`{name}` has a qualified function type (C99 6.7.3p8)")));
+        }
+        // An object with no linkage is complete by the end of its
+        // declarator (C99 6.7p7).
+        if init.is_none()
+            && vla_dim.is_none()
+            && !self.names_vla_typedef(&ty)
+            && matches!(self.resolve_typedefs(&ty).unqualified(), Type::Array(_, None))
+        {
+            return Err(self.err(format!("`{name}`, an array of unknown size, given none (C99 6.7p7)")));
+        }
+        if let Some((tag, n)) = self.incomplete_tag(&ty) {
+            let shown = n.split('`').next().unwrap_or(n);
+            return Err(self.err(format!("`{name}` has `{tag} {shown}`, an incomplete type (C99 6.7p7)")));
+        }
         if is_static && init.as_ref().is_some_and(|e| self.reads_automatic(e)) {
             return Err(self.err(format!("`{name}`, a static object, initialized from an automatic one (C99 6.7.8p4)")));
         }
@@ -4657,12 +4856,16 @@ impl<'a> Parser<'a> {
             stmts.extend(self.parse_body()?);
             return Ok(stmts);
         }
-        let declares = (self.is_type_token() && !self.is_label_stmt())
-            || matches!(self.current, Token::Static | Token::Extern | Token::Register | Token::Auto | Token::Typedef);
-        if declares {
+        if self.starts_declaration() {
             return Err(self.err("a declaration is not a statement (C99 6.8)".to_string()));
         }
         Ok(vec![self.parse_stmt()?])
+    }
+
+    /// Whether a declaration, not a statement, starts here.
+    fn starts_declaration(&self) -> bool {
+        (self.is_type_token() && !self.is_label_stmt())
+            || matches!(self.current, Token::Static | Token::Extern | Token::Register | Token::Auto | Token::Typedef | Token::Inline)
     }
 
     fn parse_do_while(&mut self) -> Result<Stmt, Error> {
@@ -4954,6 +5157,21 @@ impl<'a> Parser<'a> {
                 let Token::Ident(name) = self.advance()? else {
                     unreachable!()
                 };
+                // A register array is the operand of sizeof or nothing:
+                // anywhere else it would become a pointer (C99 6.3.2.1p3).
+                let whole_operand = match self.sizeof_operand.take() {
+                    Some(true) => self.current == Token::RParen,
+                    Some(false) => !matches!(self.current, Token::LBracket | Token::LParen | Token::Dot | Token::Arrow | Token::PlusPlus | Token::MinusMinus),
+                    None => false,
+                };
+                if !whole_operand {
+                    let register_array = self.object_types.iter().rev().find_map(|s| s.get(&name)).is_some_and(|(t, st)| {
+                        *st == Storage::Register && matches!(self.resolve_typedefs(t).unqualified(), Type::Array(..))
+                    });
+                    if register_array {
+                        return Err(self.err(format!("`{name}`, a register array, used other than by sizeof (C99 6.3.2.1p3)")));
+                    }
+                }
                 // C99 6.4.2.2: each function body declares `static const
                 // char __func__[] = "name";` ahead of the rest.
                 if name == "__func__" && !self.current_function.is_empty() {
@@ -5077,14 +5295,20 @@ impl<'a> Parser<'a> {
                         }
                         Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty))))
                     } else {
-                        let expr = self.parse_expr()?;
+                        self.sizeof_operand = Some(true);
+                        let expr = self.parse_expr();
+                        self.sizeof_operand = None;
+                        let expr = expr?;
                         self.expect(&Token::RParen)?;
                         self.check_sizeof_operand(&expr)?;
                         Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))))
                     }
                 } else {
                     // sizeof without parens: sizeof unary-expression
-                    let expr = self.parse_unary()?;
+                    self.sizeof_operand = Some(false);
+                    let expr = self.parse_unary();
+                    self.sizeof_operand = None;
+                    let expr = expr?;
                     self.check_sizeof_operand(&expr)?;
                     Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))))
                 }
@@ -5113,6 +5337,9 @@ impl<'a> Parser<'a> {
                         }
                         if matches!(self.resolve_typedefs(&ty).unqualified(), Type::Void) {
                             return Err(self.err("a compound literal of void type (C99 6.5.2.5p1)".to_string()));
+                        }
+                        if self.is_function_type(&ty) {
+                            return Err(self.err("a compound literal of function type (C99 6.5.2.5p1)".to_string()));
                         }
                         // Compound literal: (type){initializer-list}
                         let init = self.parse_init_list()?;

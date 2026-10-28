@@ -4363,7 +4363,8 @@ fn const_address_plus_offset(
     // which is not the lvalue the chain reached: an array name decays to
     // its element, and a cast says so outright.  Taking the chain's leaf
     // scaled `arr + 2` by the whole array and `(char *)arr + 8` by an
-    // int.
+    // int.  An address cast to an integer counts in address units, the
+    // size of a char: `(int)&a[0] + 1` is one byte on, not one int.
     let pointee = match base_expr {
         Expr::AddrOf(_) => leaf_ty,
         other => match static_expr_type(other, tctx, globals)
@@ -4372,6 +4373,7 @@ fn const_address_plus_offset(
         {
             Some(crate::types::Type::Pointer(inner)) => (**inner).clone(),
             Some(crate::types::Type::Array(elem, _)) => (**elem).clone(),
+            Some(t) if t.is_integer() => crate::types::Type::Char,
             _ => leaf_ty,
         },
     };
