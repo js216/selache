@@ -263,6 +263,15 @@ impl Preprocessor {
                 .strip_prefix('#')
                 .or_else(|| trimmed.strip_prefix("%:"))
             {
+                // Between its tokens a directive has spaces and tabs only
+                // (C99 6.10p5).
+                if line.trim_start_matches([' ', '\t', '\x0b', '\x0c']).contains(['\x0b', '\x0c']) {
+                    return Err(Error::Preprocess {
+                        file: current_filename.clone(),
+                        line: current_line,
+                        msg: "a vertical tab or form feed inside a directive (C99 6.10p5)".to_string(),
+                    });
+                }
                 let directive = directive.trim();
                 // Conditional directives must always be processed (even in inactive sections).
                 if let Some(rest) = strip_directive(directive, "ifdef") {
@@ -1311,20 +1320,18 @@ impl Preprocessor {
                                 i = end;
                                 // C99 6.10.3p4: the argument count has
                                 // to match, and for a variadic macro
-                                // exceed the named parameters -- both
-                                // cc21k and gcc accept exactly the
-                                // named count with `__VA_ARGS__` empty.
+                                // exceed the named parameters.
                                 // `collect_macro_args` reports `F()` as
-                                // no arguments; for a one-parameter
-                                // macro that is the one empty argument
-                                // C99 says it is.
-                                let given = if args.is_empty() && params.len() == 1 {
+                                // no arguments; for a macro with a
+                                // parameter, `...` too, that is the one
+                                // empty argument C99 says it is.
+                                let given = if args.is_empty() && (params.len() == 1 || (variadic && params.is_empty())) {
                                     1
                                 } else {
                                     args.len()
                                 };
                                 let arity_ok = if variadic {
-                                    given >= params.len()
+                                    given > params.len()
                                 } else {
                                     given == params.len()
                                 };
@@ -2378,22 +2385,6 @@ fn substitute_params(
             if empty_right {
                 i += 1;
             }
-            // GNU extension: if left side ends with comma and right side is
-            // empty (variadic args were empty), elide the comma.
-            if result.ends_with(',') {
-                let rest_start = i;
-                let mut j = i;
-                while j < sb.len() && (sb[j].is_ascii_alphanumeric() || sb[j] == b'_') {
-                    j += 1;
-                }
-                let right_token = &subst[rest_start..j];
-                if empty_right || right_token.is_empty() {
-                    result.pop();
-                    while result.ends_with(' ') || result.ends_with('\t') {
-                        result.pop();
-                    }
-                }
-            }
         } else {
             push_char_at(&mut result, sb, &mut i);
         }
@@ -2504,7 +2495,7 @@ fn pp_err(filename: &str, line: u32, msg: String) -> Error {
 fn eval_const_expr(expr: &str, filename: &str, line: u32) -> Result<i64> {
     let tokens = tokenize_expr(expr);
     let mut pos = 0;
-    let result = parse_conditional(&tokens, &mut pos, filename, line)?;
+    let result = parse_comma(&tokens, &mut pos, filename, line)?;
     if pos != tokens.len() {
         return Err(pp_err(
             filename,
@@ -2518,31 +2509,35 @@ fn eval_const_expr(expr: &str, filename: &str, line: u32) -> Result<i64> {
 #[derive(Debug, Clone)]
 enum ExprToken {
     Num(i64, bool),
+    /// A preprocessing number that is no integer constant.
+    Bad(String),
     Op(String),
     LParen,
     RParen,
 }
 
-/// The value and signedness of a preprocessor integer literal.  A `u`
-/// suffix makes it unsigned, and so does a value too large for
+/// The value and signedness of a preprocessor integer literal, or
+/// nothing for a preprocessing number that is no integer constant.  A
+/// `u` suffix makes it unsigned, and so does a value too large for
 /// `intmax_t` (C99 6.4.4.1p5).  A leading `0` means octal: parsing
 /// `0755` as decimal made it 755 where C says 493.
-fn pp_number(text: &str) -> (i64, bool) {
-    let digits = text.trim_end_matches(['L', 'l', 'U', 'u']);
-    let suffix = &text[digits.len()..];
-    let unsigned_suffix = suffix.contains('u') || suffix.contains('U');
-    let parsed = if let Some(hex) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        u64::from_str_radix(hex, 16)
-    } else if digits.len() > 1 && digits.starts_with('0') {
-        u64::from_str_radix(&digits[1..], 8)
-    } else {
-        digits.parse::<u64>()
+fn pp_number(text: &str) -> Option<(i64, bool)> {
+    let (body, radix) = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => (hex, 16),
+        None if text.len() > 1 && text.starts_with('0') => (&text[1..], 8),
+        None => (text, 10),
     };
-    let value = parsed.unwrap_or(0);
-    (value as i64, unsigned_suffix || value > i64::MAX as u64)
+    let ndigits = body.chars().take_while(|c| c.is_digit(radix)).count();
+    let (digits, suffix) = body.split_at(ndigits);
+    if digits.is_empty() && radix != 8 {
+        return None;
+    }
+    let unsigned = matches!(suffix, "u" | "U" | "ul" | "uL" | "Ul" | "UL" | "lu" | "lU" | "Lu" | "LU" | "ull" | "uLL" | "Ull" | "ULL" | "llu" | "llU" | "LLu" | "LLU");
+    if !(unsigned || matches!(suffix, "" | "l" | "L" | "ll" | "LL")) {
+        return None;
+    }
+    let value = if digits.is_empty() { 0 } else { u64::from_str_radix(digits, radix).ok()? };
+    Some((value as i64, unsigned || value > i64::MAX as u64))
 }
 
 fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
@@ -2553,28 +2548,16 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
     while i < bytes.len() {
         match bytes[i] {
             b' ' | b'\t' => i += 1,
+            // The whole preprocessing number, which has to be an integer
+            // constant (C99 6.10.1p2, 6.4.4.1).
             b'0'..=b'9' => {
                 let start = i;
-                if bytes[i] == b'0'
-                    && i + 1 < bytes.len()
-                    && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
-                {
-                    i += 2;
-                    while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
-                        i += 1;
-                    }
-                } else {
-                    while i < bytes.len() && bytes[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-                while i < bytes.len()
-                    && (bytes[i] == b'L' || bytes[i] == b'l' || bytes[i] == b'U' || bytes[i] == b'u')
-                {
-                    i += 1;
-                }
-                let (val, uns) = pp_number(&expr[start..i]);
-                tokens.push(ExprToken::Num(val, uns));
+                i += pp_number_len(bytes, i).expect("a digit starts one");
+                let text = &expr[start..i];
+                tokens.push(match pp_number(text) {
+                    Some((val, uns)) => ExprToken::Num(val, uns),
+                    None => ExprToken::Bad(text.to_string()),
+                });
             }
             // An identifier that survived `replace_remaining_idents` is
             // an undefined macro, which C99 6.10.1p4 makes 0.
@@ -2625,7 +2608,7 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 i += 2;
             }
             b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'!' | b'~' | b'&' | b'|' | b'^'
-            | b'?' | b':' => {
+            | b'?' | b':' | b',' => {
                 tokens.push(ExprToken::Op((bytes[i] as char).to_string()));
                 i += 1;
             }
@@ -2724,6 +2707,20 @@ fn pp_evaluated() -> bool {
 
 fn peek_op(tokens: &[ExprToken], pos: usize, want: &str) -> bool {
     matches!(tokens.get(pos), Some(ExprToken::Op(op)) if op == want)
+}
+
+/// A comma expression, whose commas may stand only where they are not
+/// evaluated (C99 6.6p3).
+fn parse_comma(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
+    let mut val = parse_conditional(tokens, pos, filename, line)?;
+    while peek_op(tokens, *pos, ",") {
+        if pp_evaluated() {
+            return Err(pp_err(filename, line, "a comma operator evaluated in #if (C99 6.6p3, 6.10.1p1)".to_string()));
+        }
+        *pos += 1;
+        val = parse_conditional(tokens, pos, filename, line)?;
+    }
+    Ok(val)
 }
 
 fn parse_conditional(
@@ -2992,9 +2989,14 @@ fn parse_primary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u3
             *pos += 1;
             Ok(val)
         }
+        Some(ExprToken::Bad(text)) => Err(pp_err(
+            filename,
+            line,
+            format!("`{text}` in #if, which is no integer constant (C99 6.10.1p2)"),
+        )),
         Some(ExprToken::LParen) => {
             *pos += 1;
-            let val = parse_conditional(tokens, pos, filename, line)?;
+            let val = parse_comma(tokens, pos, filename, line)?;
             if !matches!(tokens.get(*pos), Some(ExprToken::RParen)) {
                 return Err(pp_err(
                     filename,
@@ -3586,9 +3588,14 @@ mod tests {
     #[test]
     fn test_variadic_macro_gnu_comma_elision() {
         let mut pp = Preprocessor::new();
-        let src = "#define LOG(fmt, ...) printf(fmt, ##__VA_ARGS__)\nLOG(\"hello\");\n";
+        // GNU C's comma elision is not C99's: `, ## <empty>` keeps the
+        // comma (6.10.3.3p2), and a variadic macro takes an argument past
+        // its named ones (6.10.3p4).
+        let src = "#define LOG(fmt, ...) printf(fmt, ##__VA_ARGS__)\nLOG(\"hello\",);\n";
         let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("printf(\"hello\")"), "got: {result}");
+        assert!(result.contains("printf(\"hello\",)"), "got: {result}");
+        let mut pp = Preprocessor::new();
+        assert!(pp.process("#define LOG(fmt, ...) printf(fmt, ##__VA_ARGS__)\nLOG(\"hello\");\n", "test.c").is_err());
     }
 
     #[test]
@@ -3620,9 +3627,9 @@ mod tests {
     #[test]
     fn an_empty_paste_operand_is_a_placemarker() {
         let mut pp = Preprocessor::new();
-        let src = "#define P(E) struct D##E T##E[]\nP();\n#define W(a,b) a##b##c\nW(,);\n#define V(f, ...) f(1, ## __VA_ARGS__)\nV(g);\n";
+        let src = "#define P(E) struct D##E T##E[]\nP();\n#define W(a,b) a##b##c\nW(,);\n#define V(f, ...) f(1, ## __VA_ARGS__)\nV(g,);\n";
         let result = pp.process(src, "test.c").unwrap();
-        assert!(result.contains("struct D T[];") && result.contains("c;") && result.contains("g(1);"), "got: {result}");
+        assert!(result.contains("struct D T[];") && result.contains("c;") && result.contains("g(1,);"), "got: {result}");
     }
 
     /// A character beyond ASCII passes through as itself, in a macro and

@@ -3,9 +3,8 @@
 // Copyright (C) Free Software Foundation, Inc.
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
-/* @expect 0x0 */
-/* @exp_ticks 0x26 */
-/* @sim_err 8 */
+/* @rejects */
+/* long double is double here, and X past its range (C99 6.4.4p2). */
 
 #include <stdlib.h>
 

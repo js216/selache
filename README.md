@@ -108,12 +108,17 @@ Example workflow:
 
 ### Known bugs
 
-- Each C99 constraint has a case selcc must refuse, in
+1. Each C99 constraint has a case selcc must refuse, in
   xtest/cases/core-reject, but not every form of each: one that no case
-  covers may compile with no diagnostic (5.1.1.3)
-- selcc takes about 6 KB of memory per case label of a switch: 243 MB
+  covers may compile with no diagnostic (5.1.1.3).  core-reject/
+  COVERAGE.md lists the forms of the clauses checked; these are not:
+  1f. 6.7 declarations: the forms are not checked one by one
+  1g. 6.5 expressions: the forms are not checked one by one
+  1h. syntax rules, which 5.1.1.3 holds to a diagnostic too: not
+      checked one by one
+2. selcc takes about 6 KB of memory per case label of a switch: 243 MB
   and 15 s for 40000 (gcc -O2 102 MB, -O0 173 MB; clang -O2 312 MB)
-- selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
+3. selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
   than their hand assembly (dsp/*.s): a float sum stays one chain, two
   cycles a term, where the assembly keeps several (C fixes the order); a
   loaded value read again late in a pipelined loop whose count is known
@@ -124,16 +129,16 @@ Example workflow:
   two pointers into an array at an unknown distance not at all;
   `restrict` on the parameters of a function inlined into another tells
   nothing apart
-- load reuse counts no registers: a load it saves can cost a spill, a
+4. load reuse counts no registers: a load it saves can cost a spill, a
   register the function then saves, or a copy where the load shared an
   instruction (cctest_rp_107a06d4, cctest_llvm_bi_floatdisf)
-- selcc's frames are larger than gcc's: inside a loop the blocks, the
+5. selcc's frames are larger than gcc's: inside a loop the blocks, the
   statements' temporaries and the calls inlined keep slots of their own
   (csmith func_1: 34 KB, gcc -O0 8.7 KB)
-- one csmith case (xtest/known_bugs, 2026-10-26) stops the board with an
-  L1 instruction parity interrupt in a loop address registers rename;
-  the cause is not established
-- selsim's cycle count can be a few percent off the board's, in these
+6. two csmith cases (xtest/known_bugs, 2026-10-26 and 10-28) stop the
+  board with an L1 instruction parity interrupt in a CRC loop, after a
+  byte load; the cause is not established
+7. selsim's cycle count can be a few percent off the board's, in these
   cases (xtest/known_bugs/README.md):
   - a loop of one L2 load at four passes, run after another
   - PM-bus accesses against the instruction fetch

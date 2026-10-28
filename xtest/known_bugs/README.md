@@ -46,6 +46,13 @@ loop), so it follows the code, not an address.  The part fitted is the
 The silicon anomaly list for the ADSP-2156x is not in the repository
 and has not been checked.
 
+2026-10-28: a second case, cctest_csmith_d6b10c82.c here (fuzz
+m=1846353528 n=10026, 67 lines), faults the same way: GPERR 0x200, SEC
+fault source 0x20, LCNTR 8, and the reported PC the instruction after
+`i4=r0; r4=dm(0x0,i4) (bwse)` in the inlined 8-pass CRC loop.  The
+anomaly list (analog.com, revision J of 2026-01-29) still could not be
+fetched: the analog.com host times out, a mirror answers 403.
+
 ## selsim: a loop of one L2 load at four passes, between runs
 
 A loop holding an L2 load now ends as on the board at every EMUCLK

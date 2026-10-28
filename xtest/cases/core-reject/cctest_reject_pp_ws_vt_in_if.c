@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_pp_ws_vt_in_if.c --- 6.10p5: ws vt in if
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+#if 1
+#endif
+int v;
+
+int test_main(void)
+{
+    return 0;
+}

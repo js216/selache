@@ -441,6 +441,9 @@ struct Parser<'a> {
     decl_register: bool,
     /// Inside a `for` clause's declaration, which declares objects only.
     in_for_init: bool,
+    /// Set when a constant expression evaluated out of its type's range
+    /// (C99 6.6p4).
+    const_overflow: std::cell::Cell<bool>,
     /// Set as `sizeof` starts its operand: `Some(true)` for `sizeof
     /// (...)`, `Some(false)` for a bare one.  The operand's first name
     /// takes it.
@@ -572,6 +575,7 @@ impl<'a> Parser<'a> {
             body_scope: 0,
             decl_register: false,
             in_for_init: false,
+            const_overflow: std::cell::Cell::new(false),
             sizeof_operand: None,
             initialized_globals: std::collections::HashSet::new(),
             function_typedefs: std::collections::HashSet::new(),
@@ -976,7 +980,7 @@ impl<'a> Parser<'a> {
                         if self.current == Token::Assign {
                             self.advance()?;
                             let val_expr = self.parse_assign()?;
-                            let Some(v) = self.try_const_eval_with_enums(&val_expr) else {
+                            let Some(v) = self.integer_constant(&val_expr) else {
                                 return Err(self.err(format!(
                                     "enumerator {const_name} is not an integer constant expression"
                                 )));
@@ -1056,6 +1060,17 @@ impl<'a> Parser<'a> {
             ty = Type::Const(Box::new(ty));
         }
         Ok(ty)
+    }
+
+    /// An array bound: its element count when it is an integer constant
+    /// expression the parser can evaluate, else the expression for
+    /// lowering to, which `variable_length` tells a constant (sizeof)
+    /// from a variable length.
+    fn array_bound(&self, expr: Expr) -> Result<(Option<usize>, Option<Expr>), Error> {
+        if let Some(v) = self.integer_constant(&expr) {
+            return Ok((Some(self.array_dim_from_const(v)?), None));
+        }
+        Ok((None, Some(expr)))
     }
 
     /// Turn a constant array dimension into an element count.
@@ -1197,6 +1212,23 @@ impl<'a> Parser<'a> {
     /// The value of an integer constant expression with its promoted type.
     /// The arithmetic is done in that type, as the generated code does it
     /// (C99 6.3.1.8), so `-1 < 0u` is 0 and `0xFFFFFFFFu + 1` is 0.
+    /// `v` as a constant of the signed type `ty`, or nothing, and the
+    /// overflow noted, when it is out of that type's range.
+    fn in_range(&self, v: i128, ty: ConstTy) -> Option<(i64, ConstTy)> {
+        if ty.unsigned {
+            return Some((ty.wrap(v as i64), ty));
+        }
+        match i64::try_from(v) {
+            Ok(v) if ty.wrap(v) == v => Some((v, ty)),
+            _ => self.overflowed(),
+        }
+    }
+
+    fn overflowed<T>(&self) -> Option<T> {
+        self.const_overflow.set(true);
+        None
+    }
+
     fn const_eval_typed(&self, expr: &Expr) -> Option<(i64, ConstTy)> {
         if let Expr::Ident(name) = expr {
             if let Some((_, v)) = self
@@ -1225,7 +1257,7 @@ impl<'a> Parser<'a> {
                 let (v, ty) = self.const_eval_typed(operand)?;
                 match op {
                     UnaryOp::Plus => Some((v, ty)),
-                    UnaryOp::Neg => Some((ty.wrap(v.wrapping_neg()), ty)),
+                    UnaryOp::Neg => self.in_range(-i128::from(v), ty),
                     UnaryOp::BitNot => Some((ty.wrap(!v), ty)),
                     UnaryOp::LogNot => bool_int(v == 0),
                 }
@@ -1250,10 +1282,16 @@ impl<'a> Parser<'a> {
                 let (r, rt) = self.const_eval_typed(rhs)?;
                 // C99 6.5.7p3: a shift has its left operand's type.
                 if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    // A count past the width is undefined (C99 6.5.7p3).
                     if r < 0 || r >= i64::from(lt.bits) {
-                        return None;
+                        return self.overflowed();
                     }
                     let v = match op {
+                        // E1 x 2^E2 for a signed E1, which has to be
+                        // representable (C99 6.5.7p4).
+                        BinaryOp::Shl if !lt.unsigned => {
+                            return if l < 0 { self.overflowed() } else { self.in_range(i128::from(l) << r, lt) };
+                        }
                         BinaryOp::Shl => l.wrapping_shl(r as u32),
                         _ if lt.unsigned => ((l as u64) >> r) as i64,
                         _ => l >> r,
@@ -1263,11 +1301,27 @@ impl<'a> Parser<'a> {
                 let ty = ConstTy::common(lt, rt);
                 let (l, r) = (ty.wrap(l), ty.wrap(r));
                 let (ul, ur) = (l as u64, r as u64);
+                // A signed result has to be representable (C99 6.6p4).
+                if !ty.unsigned {
+                    let (l, r) = (i128::from(l), i128::from(r));
+                    match op {
+                        BinaryOp::Add => return self.in_range(l + r, ty),
+                        BinaryOp::Sub => return self.in_range(l - r, ty),
+                        BinaryOp::Mul => return self.in_range(l * r, ty),
+                        BinaryOp::Div if r != 0 => return self.in_range(l / r, ty),
+                        // The quotient has to be representable for `%` too
+                        // (C99 6.5.5p6): INT_MIN % -1.
+                        BinaryOp::Mod if r != 0 => {
+                            return if self.in_range(l / r, ty).is_some() { self.in_range(l % r, ty) } else { None };
+                        }
+                        _ => {}
+                    }
+                }
                 let v = match op {
                     BinaryOp::Add => l.wrapping_add(r),
                     BinaryOp::Sub => l.wrapping_sub(r),
                     BinaryOp::Mul => l.wrapping_mul(r),
-                    BinaryOp::Div | BinaryOp::Mod if r == 0 => return None,
+                    BinaryOp::Div | BinaryOp::Mod if r == 0 => return self.overflowed(),
                     BinaryOp::Div if ty.unsigned => (ul / ur) as i64,
                     BinaryOp::Mod if ty.unsigned => (ul % ur) as i64,
                     BinaryOp::Div => l.wrapping_div(r),
@@ -1302,11 +1356,14 @@ impl<'a> Parser<'a> {
                     (else_expr, then_expr)
                 };
                 let (v, ty) = self.const_eval_typed(taken)?;
-                // C99 6.5.15p5: the result has the arms' common type.
+                // C99 6.5.15p5: the result has the arms' common type.  The
+                // arm not taken is not evaluated, so it overflows nothing.
+                let overflow = self.const_overflow.get();
                 let ty = match self.const_eval_typed(other) {
                     Some((_, other_ty)) => ConstTy::common(ty, other_ty),
                     None => ty,
                 };
+                self.const_overflow.set(overflow);
                 Some((ty.wrap(v), ty))
             }
             // The conversion the generated code makes: to a narrower or
@@ -1700,10 +1757,21 @@ impl<'a> Parser<'a> {
             (_, Expr::InitList(items)) if scalar(&ty) && items.len() > 1 => {
                 Err(self.err(format!("{} initializers for the scalar {name} (C99 6.7.8p11)", items.len())))
             }
+            // One expression, braced once at most (C99 6.7.8p11).
+            (_, Expr::InitList(items)) if scalar(&ty) && matches!(items.as_slice(), [Expr::InitList(_)]) => {
+                Err(self.err(format!("braces within braces for the scalar {name} (C99 6.7.8p11)")))
+            }
             (Type::Array(elem, Some(n)), Expr::StringLit(s)) if char_like(elem) => {
                 let len = crate::lex::literal_len(s);
                 if len > *n {
                     Err(self.err(format!("a string of {len} chars for {name}[{n}] (C99 6.7.8p2)")))
+                } else {
+                    Ok(())
+                }
+            }
+            (Type::Array(elem, Some(n)), Expr::WideStringLit(w)) if !char_like(elem) && self.resolve_typedefs(elem).unqualified().is_integer() => {
+                if w.len() > *n {
+                    Err(self.err(format!("a wide string of {} characters for {name}[{n}] (C99 6.7.8p2)", w.len())))
                 } else {
                     Ok(())
                 }
@@ -1955,7 +2023,7 @@ impl<'a> Parser<'a> {
     }
 
     fn bitfield_width(&self, expr: &Expr) -> Result<u8, Error> {
-        let Some(v) = self.try_const_eval_with_enums(expr) else {
+        let Some(v) = self.integer_constant(expr) else {
             return Err(self.err("bitfield width is not a constant expression".to_string()));
         };
         if !(0..=64).contains(&v) {
@@ -1993,16 +2061,9 @@ impl<'a> Parser<'a> {
                 return Err(e);
             }
             // A `;` with no declaration before it, as after a function's
-            // body, is no external declaration (C99 6.9p1); GCC takes it
-            // with a diagnostic, and so does this.
+            // body, is no external declaration (C99 6.9p1).
             if self.current == Token::Semicolon {
-                eprintln!(
-                    "{}:{}: warning: ';' outside a function declares nothing",
-                    self.lexer.file().unwrap_or("<input>"),
-                    self.lexer.line()
-                );
-                self.advance()?;
-                continue;
+                return Err(self.err("a `;` outside a function, which is no external declaration (C99 6.9p1)".to_string()));
             }
             if self.pending_aligned != 0 {
                 return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
@@ -2292,6 +2353,10 @@ impl<'a> Parser<'a> {
                     }
                     if let Some((kind, n)) = types.iter().find_map(|t| self.incomplete_tag(t)) {
                         return Err(self.err(format!("a parameter of `{name}` has `{kind} {n}`, an incomplete type (C99 6.7.5.3p4)")));
+                    }
+                    if let Some((kind, n)) = self.incomplete_tag(&ty) {
+                        let shown = n.split('`').next().unwrap_or(n);
+                        return Err(self.err(format!("`{name}` defined returning `{kind} {shown}`, an incomplete type (C99 6.9.1p3)")));
                     }
                     self.current_function = name.clone();
                     self.func_name_used = false;
@@ -2985,7 +3050,10 @@ impl<'a> Parser<'a> {
                         || matches!(self.current, Token::Register | Token::Auto)
                         || (matches!(&self.current, Token::Ident(n) if self.typedef_names.contains(n)))
                     {
-                        if matches!(self.current, Token::Register | Token::Auto) {
+                        if self.current == Token::Auto {
+                            return Err(self.err("auto in a parameter's declaration, where register is the only storage class (C99 6.9.1p6)".to_string()));
+                        }
+                        if self.current == Token::Register {
                             self.advance()?;
                         }
                         let outer_inline = std::mem::take(&mut self.spec_inline);
@@ -3711,10 +3779,7 @@ impl<'a> Parser<'a> {
                 if self.of_no_integer_type(&expr) {
                     return Err(self.err("an array size of no integer type (C99 6.7.5.2p1)".to_string()));
                 }
-                match self.try_const_eval_with_enums(&expr) {
-                    Some(v) => (Some(self.array_dim_from_const(v)?), None),
-                    None => (None, Some(expr)),
-                }
+                self.array_bound(expr)?
             };
             self.expect(&Token::RBracket)?;
             if matches!(dim, (None, None)) && !dims.is_empty() {
@@ -3789,10 +3854,7 @@ impl<'a> Parser<'a> {
                 if self.modifies_const(&expr) {
                     return Err(self.err("an array size that modifies a const object (C99 6.5.2.4p1, 6.5.16p2)".to_string()));
                 }
-                match self.try_const_eval_with_enums(&expr) {
-                    Some(v) => (Some(self.array_dim_from_const(v)?), None),
-                    None => (None, Some(expr)),
-                }
+                self.array_bound(expr)?
             };
             self.expect(&Token::RBracket)?;
             if matches!(dim, (None, None)) && !star && !dims.is_empty() {
@@ -3902,7 +3964,18 @@ impl<'a> Parser<'a> {
                 _ => expr_children(e).into_iter().any(|c| reads(p, c)),
             }
         }
-        vla.is_some_and(|v| reads(self, &v.total))
+        // An operand no integer constant expression may have makes it
+        // variable too: `1 || g()`, `"ab"[0]` (C99 6.6p6, 6.7.5.2p4).
+        // So does one whose value its type cannot hold, `1 / 0`: no
+        // constant (6.6p4), it is evaluated when the block runs.
+        vla.is_some_and(|v| reads(self, &v.total) || !self.integer_constant_shape(&v.total) || self.const_overflows(&v.total))
+    }
+
+    /// Whether evaluating `e` as a constant meets a value out of range.
+    fn const_overflows(&self, e: &Expr) -> bool {
+        self.const_overflow.set(false);
+        let _ = self.const_eval_typed(e);
+        self.const_overflow.replace(false)
     }
 
     /// Whether evaluating `e` reads or takes the address of an object with
@@ -3911,6 +3984,8 @@ impl<'a> Parser<'a> {
     fn reads_automatic(&self, e: &Expr) -> bool {
         match e {
             Expr::Ident(n) => matches!(self.storage_of(n), Some((d, Storage::Auto | Storage::Register)) if d > 0),
+            // A compound literal in a block is automatic (C99 6.5.2.5p6).
+            Expr::Cast(_, inner) if matches!(inner.as_ref(), Expr::InitList(_)) => self.block_depth > 0,
             Expr::Sizeof(_) => false,
             _ => expr_children(e).into_iter().any(|c| self.reads_automatic(c)),
         }
@@ -3921,22 +3996,139 @@ impl<'a> Parser<'a> {
     /// spelled, or a comma operator (6.6p3); not inside `sizeof`, whose
     /// operand is not evaluated.
     fn check_constant_division(&self, e: &Expr) -> Result<(), Error> {
-        if let Expr::Binary { op: crate::ast::BinaryOp::Div | crate::ast::BinaryOp::Mod, rhs, .. } = e {
-            if self.try_const_eval_with_enums(rhs) == Some(0) {
+        if let Expr::Binary { op: crate::ast::BinaryOp::Div | crate::ast::BinaryOp::Mod, lhs, rhs } = e {
+            if self.try_const_eval_with_enums(rhs) == Some(0) && !self.of_no_integer_type(lhs) && !self.of_no_integer_type(rhs) {
                 return Err(self.err("an integer division by zero in a constant expression (C99 6.6p4)".to_string()));
             }
         }
         match e {
             Expr::Sizeof(_) => Ok(()),
             Expr::Comma(..) => Err(self.err("a comma operator in a constant expression (C99 6.6p3)".to_string())),
-            _ => expr_children(e).into_iter().try_for_each(|c| self.check_constant_division(c)),
+            _ => self.evaluated_children(e).into_iter().try_for_each(|c| self.check_constant_division(c)),
         }
+    }
+
+    /// The operands of `e` a constant evaluation evaluates: not the arm of
+    /// a `?:` its condition passes over, nor the right of an `&&` or `||`
+    /// its left decides (C99 6.6p3, 6.5.13p4, 6.5.14p4, 6.5.15p4).
+    fn evaluated_children<'e>(&self, e: &'e Expr) -> Vec<&'e Expr> {
+        match e {
+            Expr::Ternary { cond, then_expr, else_expr } => match self.try_const_eval_with_enums(cond) {
+                Some(0) => vec![cond, else_expr],
+                Some(_) => vec![cond, then_expr],
+                None => expr_children(e),
+            },
+            Expr::Binary { op: BinaryOp::LogAnd, lhs, .. } if self.try_const_eval_with_enums(lhs) == Some(0) => vec![lhs],
+            Expr::Binary { op: BinaryOp::LogOr, lhs, .. } if self.try_const_eval_with_enums(lhs).is_some_and(|v| v != 0) => vec![lhs],
+            _ => expr_children(e),
+        }
+    }
+
+    /// Whether `e` has only the operands an integer constant expression
+    /// may (C99 6.6p6): integer, enumeration and character constants,
+    /// sizeof, and floating constants a cast to an integer type takes,
+    /// with casts to integer types only.  An operand not evaluated counts
+    /// too.
+    fn integer_constant_shape(&self, e: &Expr) -> bool {
+        match e {
+            Expr::IntLit(..) | Expr::CharLit(_) | Expr::Sizeof(_) => true,
+            Expr::Ident(n) => {
+                self.pending_block_enum_consts.iter().any(|(c, _)| c == n)
+                    || self.block_enums.iter().flatten().any(|(c, _)| c == n)
+                    || self.enum_constants.iter().any(|(c, _)| c == n)
+            }
+            Expr::Cast(ty, inner) => {
+                self.resolve_typedefs(ty).unqualified().is_integer()
+                    && (matches!(inner.as_ref(), Expr::FloatLit(_) | Expr::DoubleLit(_)) || self.integer_constant_shape(inner))
+            }
+            Expr::Unary { operand, .. } => self.integer_constant_shape(operand),
+            // A comma is one only where it is not evaluated (6.6p3), which
+            // the evaluation decides.
+            Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
+                self.integer_constant_shape(lhs) && self.integer_constant_shape(rhs)
+            }
+            Expr::Ternary { cond, then_expr, else_expr } => {
+                self.integer_constant_shape(cond) && self.integer_constant_shape(then_expr) && self.integer_constant_shape(else_expr)
+            }
+            _ => false,
+        }
+    }
+
+    /// `sizeof expr`, as `sizeof (T)` where the parser knows the
+    /// operand's type T: the operand is not evaluated (C99 6.5.3.4p2), so
+    /// only its type counts, and an integer constant expression may then
+    /// hold `sizeof (x = 1)` or `sizeof f()`.  An operand of variable
+    /// length is evaluated, and keeps its form.
+    fn sizeof_expr(&self, expr: Expr) -> Expr {
+        match self.operand_type_here(&expr) {
+            Some(t) if !self.length_unknown(&t) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(t))),
+            _ => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))),
+        }
+    }
+
+    /// Whether an array in `t`, at any depth, has a length not fixed
+    /// here: unknown, or variable (`int a[4][n]`).
+    fn length_unknown(&self, t: &Type) -> bool {
+        if self.names_vla_typedef(t) {
+            return true;
+        }
+        match self.resolve_typedefs(t).unqualified() {
+            Type::Array(_, None) => true,
+            Type::Array(inner, Some(_)) => self.length_unknown(inner),
+            _ => false,
+        }
+    }
+
+    /// The type of `e` where the parser knows it for certain: an object's,
+    /// a called function's return type, and the type of an assignment or
+    /// of `++` and `--`, their operand's.
+    fn operand_type_here(&self, e: &Expr) -> Option<Type> {
+        match e {
+            Expr::Ident(n) => {
+                if self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && self.storage_of(n).is_some_and(|(d, _)| d == 0) {
+                    return None;
+                }
+                self.object_types.iter().rev().find_map(|scope| scope.get(n)).map(|(t, _)| t.clone())
+            }
+            Expr::Call { name, .. } => {
+                let shadowed = self.object_types.iter().skip(1).any(|scope| scope.contains_key(name));
+                if shadowed {
+                    return None;
+                }
+                self.fn_returns.get(name).cloned()
+            }
+            Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => self.operand_type_here(target),
+            Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => self.operand_type_here(t),
+            _ => None,
+        }
+    }
+
+    /// The value of the integer constant expression an enumerator, a case
+    /// label or a bit-field width has to be.
+    fn integer_constant(&self, e: &Expr) -> Option<i64> {
+        self.integer_constant_shape(e).then(|| self.try_const_eval_with_enums(e)).flatten()
+    }
+
+    /// A constant expression's value is in its type's range (C99 6.6p4).
+    fn check_constant_range(&self, e: &Expr) -> Result<(), Error> {
+        match e {
+            Expr::InitList(items) => return items.iter().try_for_each(|i| self.check_constant_range(i)),
+            Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => return self.check_constant_range(value),
+            _ => {}
+        }
+        self.const_overflow.set(false);
+        let _ = self.const_eval_typed(e);
+        if self.const_overflow.replace(false) {
+            return Err(self.err("a constant expression whose value its type cannot hold (C99 6.6p4)".to_string()));
+        }
+        Ok(())
     }
 
     /// A file-scope initializer names only what is declared above it
     /// (C99 6.5.1p2) and divides no integer by zero (C99 6.6p4).
     fn check_file_scope_initializer(&self, e: &Expr, is_function: impl Fn(&str) -> bool) -> Result<(), Error> {
         self.check_constant_division(e)?;
+        self.check_constant_range(e)?;
         let mut names = std::collections::HashSet::new();
         stmt_idents(&[Stmt::Expr(e.clone())], &mut names, &mut std::collections::HashSet::new());
         let declared = |n: &str| {
@@ -4553,6 +4745,7 @@ impl<'a> Parser<'a> {
         }
         if let Some(e) = init.as_ref().filter(|_| is_static) {
             self.check_constant_division(e)?;
+            self.check_constant_range(e)?;
         }
         let storage = if is_static {
             Storage::Static
@@ -4832,7 +5025,7 @@ impl<'a> Parser<'a> {
         if self.switch_depth == 0 {
             return Err(self.err("case outside a switch (C99 6.8.1p2)".to_string()));
         }
-        if self.try_const_eval_with_enums(&val).is_none() {
+        if self.integer_constant(&val).is_none() {
             return Err(self.err("a case label that is not an integer constant expression (C99 6.8.4.2p3)".to_string()));
         }
         group.push(Stmt::CaseLabel(val));
@@ -5301,7 +5494,7 @@ impl<'a> Parser<'a> {
                         let expr = expr?;
                         self.expect(&Token::RParen)?;
                         self.check_sizeof_operand(&expr)?;
-                        Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))))
+                        Ok(self.sizeof_expr(expr))
                     }
                 } else {
                     // sizeof without parens: sizeof unary-expression
@@ -5310,7 +5503,7 @@ impl<'a> Parser<'a> {
                     self.sizeof_operand = None;
                     let expr = expr?;
                     self.check_sizeof_operand(&expr)?;
-                    Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))))
+                    Ok(self.sizeof_expr(expr))
                 }
             }
             Token::LParen => {
@@ -5843,12 +6036,13 @@ mod tests {
         assert!(parse("float _Complex z = 1.0fi;").is_err());
     }
 
-    /// A `;` after a function body is taken, with a warning; an attribute
-    /// after a bit-field's width is read; `packed` and `mode` are refused
-    /// everywhere.
+    /// A `;` after a function body is no external declaration (C99
+    /// 6.9p1); an attribute after a bit-field's width is read; `packed`
+    /// and `mode` are refused everywhere.
     #[test]
     fn stray_semicolons_and_member_attributes() {
-        parse("int f(void) { return 0; };\n;\nstruct S { unsigned a : 3 __attribute__((unused)); };").unwrap();
+        assert!(parse("int f(void) { return 0; };").is_err());
+        parse("struct S { unsigned a : 3 __attribute__((unused)); };").unwrap();
         assert!(parse("struct S { unsigned a : 16; unsigned long b : 16 __attribute__((packed)); };").is_err());
         assert!(parse("struct __attribute__((packed)) S { char c; int x; };").is_err());
         assert!(parse("struct S { char c; int x; } __attribute__((__packed__));").is_err());
@@ -7385,7 +7579,7 @@ mod tests {
             "void g(int n) { int a[(int)(n * 1.5)]; (void)a; }",
             "int a[sizeof(double)];",
             "int a[] = { [(unsigned char)300] = 1 };",
-            "int b[2 < 1.5 ? 3 : 4];",
+            "void f(void) { int b[2 < 1.5 ? 3 : 4]; (void)b; }",
             "int g(int c) { switch (c) { case (int)2.0: return 1; } return 0; }",
         ] {
             parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));

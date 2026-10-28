@@ -4648,6 +4648,16 @@ fn eval_init_word(
             Some(v) => Ok(InitWord::Num((v as f32).to_bits())),
             None => eval_init_word(inner, tctx, ictx),
         },
+        // An address cast to an integer is a constant selcc takes only as
+        // the whole address (C99 6.6p10): a narrower or a wider integer
+        // has no address constant to be.
+        Expr::Cast(ty, inner)
+            if strip_type(ty, tctx).is_integer()
+                && crate::types::size_bytes_ctx(strip_type(ty, tctx), tctx) != 4
+                && is_address_constant(inner, tctx, ictx) =>
+        {
+            Err(Error::Compile { msg: "an address converted to an integer narrower or wider than a pointer, in a constant initializer (C99 6.6p7, 6.3.2.3p6)".to_string() })
+        }
         Expr::Cast(_, inner) => eval_init_word(inner, tctx, ictx),
         Expr::Binary { .. }
             if const_address_plus_offset(expr, tctx, ictx.global_types).is_none()
@@ -4994,6 +5004,8 @@ fn eval_const_float(expr: &Expr) -> Option<f64> {
     eval_const_real(expr).map(|(v, _)| v)
 }
 
+const NOT_ARITHMETIC_CONSTANT: &str = "an address or an object's value in the arithmetic of a constant initializer (C99 6.6p7, p8)";
+
 /// Evaluate a constant expression at compile time (for initializers).
 fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32> {
     if is_floating_const_expr(expr) {
@@ -5213,16 +5225,15 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         // `&((struct S *)0)->member`, which is what `offsetof` expands
         // to: an address chain rooted at a constant rather than at a
         // named global.
+        // Arithmetic in a constant initializer takes constants alone; an
+        // address is one only as an address constant, plus or minus an
+        // integer (C99 6.6p7-9).
         Expr::AddrOf(inner) => match resolve_const_lvalue(inner, tctx) {
             Some((addr, off, _)) => Ok((addr + i64::from(off)) as i32),
-            None => Err(Error::NotImplemented(
-                "address in a constant initializer that selcc cannot resolve".to_string(),
-            )),
+            None => Err(Error::Compile { msg: NOT_ARITHMETIC_CONSTANT.to_string() }),
         },
         Expr::Ident(_) | Expr::StringLit(_) | Expr::WideStringLit(_) | Expr::Deref(_) => {
-            Err(Error::NotImplemented(
-                "address in a constant initializer that selcc cannot resolve".to_string(),
-            ))
+            Err(Error::Compile { msg: NOT_ARITHMETIC_CONSTANT.to_string() })
         }
         Expr::InitList(items) => {
             if let Some(first) = items.first() {
@@ -12076,9 +12087,9 @@ mod tests {
         let text = compile_c(
             r#"int f(int a, int b) {
                    int t = a * b;
-                   asm volatile("R0 = 0; R1 = 0; R3 = 0; R4 = 0; R5 = 0; R6 = 0; R7 = 0;
-                                 R8 = 0; R9 = 0; R10 = 0; R11 = 0; R12 = 0; R13 = 0;
-                                 R14 = 0; R15 = 0"
+                   asm volatile("R0 = 0; R1 = 0; R3 = 0; R4 = 0; R5 = 0; R6 = 0; R7 = 0;"
+                                "R8 = 0; R9 = 0; R10 = 0; R11 = 0; R12 = 0; R13 = 0;"
+                                "R14 = 0; R15 = 0"
                                 : : : "r0", "r1", "r3", "r4", "r5", "r6", "r7", "r8",
                                       "r9", "r10", "r11", "r12", "r13", "r14", "r15");
                    return t + a;

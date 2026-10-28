@@ -2321,6 +2321,10 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad("a unary arithmetic operator on a structure or union (C99 6.5.3.3p1)")
                 }
                 UnaryOp::BitNot if is_flt(&ot) => return bad("~ of a floating operand (C99 6.5.3.3p1)"),
+                // GNU C's conjugate.
+                UnaryOp::BitNot if matches!(ot.as_ref().map(Type::unqualified), Some(Type::Complex(_) | Type::Imaginary(_))) => {
+                    return bad("~ of a complex operand (C99 6.5.3.3p1)");
+                }
                 UnaryOp::BitNot if is_ptr(&ot) => return bad("~ of a pointer (C99 6.5.3.3p1)"),
                 UnaryOp::Neg if is_ptr(&ot) => return bad("unary - of a pointer (C99 6.5.3.3p1)"),
                 UnaryOp::Plus if is_ptr(&ot) => return bad("unary + of a pointer (C99 6.5.3.3p1)"),
@@ -2670,7 +2674,8 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     if integer(to_u) && pointer(from_u) {
         return Some("a pointer converted to an integer without a cast (C99 6.5.16.1p1)");
     }
-    if (pointer(to_u) && from_u.is_float()) || (to_u.is_float() && pointer(from_u)) {
+    let floating = |t: &Type| t.is_float() || matches!(t, Type::Complex(_) | Type::Imaginary(_));
+    if (pointer(to_u) && floating(from_u)) || (floating(to_u) && pointer(from_u)) {
         return Some("a pointer and a floating value (C99 6.5.16.1p1)");
     }
     let aggregate = |t: &Type| matches!(t, Type::Struct { .. } | Type::Union { .. });
@@ -12918,6 +12923,20 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     let default_idx = labels_info.iter().position(|v| matches!(v, CaseKind::Default));
 
     let wide = ctx.is_64bit_vreg(switch_val);
+    // No two cases alike once converted to the controlling expression's
+    // promoted type (C99 6.8.4.2p3, p5): under an int, 0x100000000LL is 0.
+    if ctx.check_constraints {
+        let mut seen = HashSet::new();
+        for kind in &labels_info {
+            let CaseKind::Value(e) = kind else { continue };
+            if let Some(v) = const_i64_expr(e) {
+                let v = if wide { v } else { i64::from(v as i32) };
+                if !seen.insert(v) {
+                    return Err(Error::Compile { msg: format!("case {v} twice in one switch, after conversion to the controlling type (C99 6.8.4.2p3)") });
+                }
+            }
+        }
+    }
     // A case constant in the controlling expression's width (C99 6.8.4.2p5).
     let case_value = |ctx: &mut LowerCtx, e: &Expr| -> Result<VReg> {
         let v = lower_expr(ctx, e)?;

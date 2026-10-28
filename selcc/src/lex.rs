@@ -241,6 +241,9 @@ impl<'a> Lexer<'a> {
                 if matches!(self.peek(), Some(b'.' | b'p' | b'P')) {
                     return self.read_hex_float(digits);
                 }
+                if digits == 0 {
+                    self.bad_number = Some("a hexadecimal constant with no digits (C99 6.4.4.1p1)");
+                }
                 let suffix = parse_int_suffix(self);
                 self.too_big(mag);
                 return Token::IntLit(val, widen_suffix_for_value(mag, suffix, false));
@@ -324,6 +327,11 @@ impl<'a> Lexer<'a> {
 
         let suffix = parse_int_suffix(self);
         self.too_big(mag);
+        // A decimal constant without `u` has only signed types to take
+        // (C99 6.4.4.1p5), the widest long long.
+        if !matches!(suffix, IntSuffix::U | IntSuffix::UL | IntSuffix::Ull) && mag > i64::MAX as u128 && mag <= u128::from(u64::MAX) {
+            self.bad_number = Some("a decimal constant past long long with no `u` suffix, which has no type (C99 6.4.4p2, 6.4.4.1p5)");
+        }
         Token::IntLit(val, widen_suffix_for_value(mag, suffix, true))
     }
 
@@ -407,6 +415,11 @@ impl<'a> Lexer<'a> {
         } else {
             text.parse::<f64>().unwrap_or(0.0)
         };
+        // Its value in the range of its type (C99 6.4.4p2); math.h makes
+        // INFINITY with a product instead.
+        if val.is_infinite() {
+            self.bad_number = Some("a floating constant past the range of its type (C99 6.4.4p2)");
+        }
         if single {
             Token::FloatLit(val)
         } else {
@@ -546,7 +559,7 @@ impl<'a> Lexer<'a> {
         let mut s = String::new();
         loop {
             match self.peek() {
-                None => {
+                None | Some(b'\n') => {
                     return Err(Error::Lex {
                         line,
                         col,
@@ -640,7 +653,8 @@ impl<'a> Lexer<'a> {
                 Some(b'\'') => break,
                 Some(b'\\') => {
                     self.advance();
-                    val = Some(self.read_escape_char(line, col, true)? as u32 as i64);
+                    // wchar_t is int: the value converts to it (C99 6.4.4.4p11).
+                    val = Some(i64::from(self.read_escape_value(line, col, true)? as i32));
                 }
                 Some(ch) => {
                     self.advance();
@@ -664,7 +678,7 @@ impl<'a> Lexer<'a> {
         let mut chars: Vec<u32> = Vec::new();
         loop {
             match self.peek() {
-                None => {
+                None | Some(b'\n') => {
                     return Err(Error::Lex {
                         line,
                         col,
@@ -677,8 +691,7 @@ impl<'a> Lexer<'a> {
                 }
                 Some(b'\\') => {
                     self.advance();
-                    let ch = self.read_escape_char(line, col, true)?;
-                    chars.push(ch as u32);
+                    chars.push(self.read_escape_value(line, col, true)?);
                 }
                 Some(ch) => {
                     self.advance();
@@ -689,53 +702,60 @@ impl<'a> Lexer<'a> {
         Ok(Token::WideStringLit(chars))
     }
 
+    /// One escape sequence of a narrow literal after its backslash, as
+    /// the character it stands for.
+    fn read_escape_char(&mut self, line: u32, col: u32, wide: bool) -> Result<char, Error> {
+        let val = self.read_escape_value(line, col, wide)?;
+        Ok(char::from_u32(val).expect("a narrow escape is a byte or a checked UCN"))
+    }
+
     /// One escape sequence after its backslash; `wide` in a wide literal,
     /// where a hex escape may exceed a byte.
-    fn read_escape_char(&mut self, line: u32, col: u32, wide: bool) -> Result<char, Error> {
+    fn read_escape_value(&mut self, line: u32, col: u32, wide: bool) -> Result<u32, Error> {
         match self.peek() {
             Some(b'a') => {
                 self.advance();
-                Ok('\x07')
+                Ok(u32::from('\x07'))
             }
             Some(b'b') => {
                 self.advance();
-                Ok('\x08')
+                Ok(u32::from('\x08'))
             }
             Some(b'f') => {
                 self.advance();
-                Ok('\x0c')
+                Ok(u32::from('\x0c'))
             }
             Some(b'n') => {
                 self.advance();
-                Ok('\n')
+                Ok(u32::from('\n'))
             }
             Some(b't') => {
                 self.advance();
-                Ok('\t')
+                Ok(u32::from('\t'))
             }
             Some(b'r') => {
                 self.advance();
-                Ok('\r')
+                Ok(u32::from('\r'))
             }
             Some(b'v') => {
                 self.advance();
-                Ok('\x0b')
+                Ok(u32::from('\x0b'))
             }
             Some(b'\\') => {
                 self.advance();
-                Ok('\\')
+                Ok(u32::from('\\'))
             }
             Some(b'\'') => {
                 self.advance();
-                Ok('\'')
+                Ok(u32::from('\''))
             }
             Some(b'"') => {
                 self.advance();
-                Ok('"')
+                Ok(u32::from('"'))
             }
             Some(b'?') => {
                 self.advance();
-                Ok('?')
+                Ok(u32::from('?'))
             }
             // Up to three octal digits; the value must fit the literal's
             // character type (C99 6.4.4.4p9).
@@ -753,7 +773,7 @@ impl<'a> Lexer<'a> {
                 if !wide && val > 0xFF {
                     return Err(Error::Lex { line, col, msg: "octal escape sequence out of range (C99 6.4.4.4p9)".to_string() });
                 }
-                Ok(char::from_u32(val).unwrap_or('\0'))
+                Ok(val)
             }
             // Every hex digit that follows (C99 6.4.4.4p7); the value must
             // fit the literal's character type (6.4.4.4p9).
@@ -773,17 +793,13 @@ impl<'a> Lexer<'a> {
                 if !fits || val > max {
                     return Err(Error::Lex { line, col, msg: "hex escape sequence out of range".to_string() });
                 }
-                char::from_u32(val).ok_or_else(|| Error::Lex {
-                    line,
-                    col,
-                    msg: format!("hex escape \\x{val:X} is no character selcc can hold"),
-                })
+                Ok(val)
             }
             // Universal character name \uXXXX (C99 6.4.3)
             Some(b'u') => {
                 self.advance();
                 let val = self.read_ucn_digits(4, line, col)?;
-                char::from_u32(val).ok_or_else(|| Error::Lex {
+                char::from_u32(val).map(u32::from).ok_or_else(|| Error::Lex {
                     line,
                     col,
                     msg: format!("invalid universal character name: \\u{val:04X}"),
@@ -793,7 +809,7 @@ impl<'a> Lexer<'a> {
             Some(b'U') => {
                 self.advance();
                 let val = self.read_ucn_digits(8, line, col)?;
-                char::from_u32(val).ok_or_else(|| Error::Lex {
+                char::from_u32(val).map(u32::from).ok_or_else(|| Error::Lex {
                     line,
                     col,
                     msg: format!("invalid universal character name: \\U{val:08X}"),
@@ -848,6 +864,25 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// A preprocessing number runs on through letters, digits, `_`, `.`,
+    /// universal character names, and a sign after `e`, `E`, `p` or `P`
+    /// (C99 6.4.8); one longer than the constant read from its start has
+    /// no constant's form (6.4p2): `0x1e+1`, `1.2.3`.
+    fn whole_pp_number(&self, line: u32, col: u32) -> Result<(), Error> {
+        let continues = match self.src.get(self.pos) {
+            Some(c) if c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.' => true,
+            Some(b'+' | b'-') => matches!(self.src.get(self.pos - 1), Some(b'e' | b'E' | b'p' | b'P')),
+            Some(b'\\') => matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')),
+            _ => false,
+        };
+        if continues {
+            let end = self.src[self.pos..].iter().position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'+' | b'-'))).map_or(self.src.len(), |k| self.pos + k);
+            let text = String::from_utf8_lossy(&self.src[self.num_start..end]);
+            return Err(Error::Lex { line, col, msg: format!("`{text}`, a preprocessing number that is no constant (C99 6.4p2, 6.4.8)") });
+        }
+        Ok(())
+    }
+
     fn token(&mut self) -> Result<Token, Error> {
         self.skip_whitespace();
 
@@ -863,6 +898,7 @@ impl<'a> Lexer<'a> {
             if let Some(msg) = self.bad_number.take() {
                 return Err(Error::Lex { line, col, msg: msg.to_string() });
             }
+            self.whole_pp_number(line, col)?;
             return Ok(token);
         }
         if ch == b'.' && matches!(self.src.get(self.pos + 1), Some(b'0'..=b'9')) {
@@ -872,6 +908,7 @@ impl<'a> Lexer<'a> {
             if let Some(msg) = self.bad_number.take() {
                 return Err(Error::Lex { line, col, msg: msg.to_string() });
             }
+            self.whole_pp_number(line, col)?;
             return Ok(token);
         }
 
@@ -1791,11 +1828,13 @@ mod tests {
         );
     }
 
-    /// C99 has no imaginary constants: `1.0fi` is `1.0f` and then `i`.
+    /// C99 has no imaginary constants: `1.0fi` is one preprocessing
+    /// number, which is no constant (6.4p2, 6.4.8).
     #[test]
     fn lex_no_imaginary_suffix() {
-        let tokens = tokenize("1.0fi").unwrap();
-        assert_eq!(tokens, vec![Token::FloatLit(1.0), Token::Ident("i".into())]);
+        assert!(tokenize("1.0fi").is_err());
+        assert!(tokenize("0x1e+1").is_err());
+        assert_eq!(tokenize("0x1e +1").unwrap().len(), 3);
     }
 
     #[test]
@@ -1845,7 +1884,8 @@ mod tests {
         assert_eq!(lit_bits("1e23"), (false, 1e23f64.to_bits()));
         assert_eq!(lit_bits("2.2250738585072014e-308"), (false, 0x0010_0000_0000_0000));
         assert_eq!(lit_bits("4.9406564584124654e-324"), (false, 1));
-        assert_eq!(lit_bits("1e400"), (false, f64::INFINITY.to_bits()));
+        // Past the range is no value of its type (6.4.4p2).
+        assert!(tokenize("1e400").is_err());
         assert_eq!(lit_bits("123456789012345678901234567890.0"), (false, 123456789012345678901234567890f64.to_bits()));
         // Below the halfway point between two floats, but its nearest
         // binary64 is that halfway point, which ties to the even float.
@@ -1883,7 +1923,7 @@ mod tests {
         assert_eq!(lit_bits("0x1.8p-1074"), (false, 2));
         assert_eq!(lit_bits("0x1p-1075"), (false, 0));
         assert_eq!(lit_bits("0x1.0000000000000000001p-1075"), (false, 1));
-        assert_eq!(lit_bits("0x1p1024"), (false, f64::INFINITY.to_bits()));
+        assert!(tokenize("0x1p1024").is_err());
         assert_eq!(lit_bits("0x1.000001p0f"), (true, 1.0f64.to_bits()));
         assert_eq!(lit_bits("0x1.000003p0f"), (true, f64::from(1.000_000_2_f32).to_bits()));
         assert_eq!(lit_bits("0x1p-149f"), (true, f64::from(f32::from_bits(1)).to_bits()));

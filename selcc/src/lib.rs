@@ -147,6 +147,11 @@ fn compile_to_asm_in(
     opts: &cli::Options,
     sections: &std::collections::HashMap<String, String>,
 ) -> Result<String> {
+    // Past the line markers, a translation unit has a declaration (C99
+    // 6.9p1).
+    if !processed.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+        return Err(crate::error::Error::Compile { msg: "a translation unit with no external declaration (C99 6.9p1)".to_string() });
+    }
     let source = format!("{BUILTIN_PROTOTYPES}# 1 \"{filename}\"\n{processed}");
     let mut unit = parse::parse(&source)?;
     // The AST optimizer, as an ordered table rather than a call list.  A
@@ -3460,14 +3465,16 @@ fn const_switch_return_stmt(
     if lower::stmts_define_label(body) {
         return None;
     }
+    // A case whose value this cannot work out, `case sizeof (int)`, may
+    // be the one that matches: no case is known to be taken then.
     let mut default_idx = None;
     for (idx, stmt) in body.iter().enumerate() {
         match stmt {
-            ast::Stmt::CaseLabel(case)
-                if eval_const_int_expr_with_env(case, enum_env) == Some(value) =>
-            {
-                return immediate_return_after_label(body, idx);
-            }
+            ast::Stmt::CaseLabel(case) => match eval_const_int_expr_with_env(case, enum_env) {
+                Some(v) if v == value => return immediate_return_after_label(body, idx),
+                Some(_) => {}
+                None => return None,
+            },
             ast::Stmt::DefaultLabel => default_idx = Some(idx),
             _ => {}
         }
@@ -4824,12 +4831,12 @@ fn eval_const_scalar_switch_control_body(
     let mut start_index = None;
     for (idx, stmt) in body.iter().enumerate() {
         match stmt {
-            ast::Stmt::CaseLabel(expr)
-                if start_index.is_none()
-                    && eval_scoped_const_int_expr_mut(expr, scopes, ctx) == Some(switch_value) =>
-            {
-                start_index = Some(idx + 1);
-            }
+            // A case not worked out here may be the one taken.
+            ast::Stmt::CaseLabel(expr) if start_index.is_none() => match eval_scoped_const_int_expr_mut(expr, scopes, ctx) {
+                Some(v) if v == switch_value => start_index = Some(idx + 1),
+                Some(_) => {}
+                None => return None,
+            },
             ast::Stmt::DeclGroup(inner)
                 if start_index.is_none()
                     && switch_label_group_matches(inner, switch_value, scopes, ctx)? =>
@@ -4922,11 +4929,11 @@ fn switch_label_group_matches(
 ) -> Option<bool> {
     for stmt in stmts {
         match stmt {
-            ast::Stmt::CaseLabel(expr)
-                if eval_scoped_const_int_expr_mut(expr, scopes, ctx) == Some(switch_value) =>
-            {
-                return Some(true);
-            }
+            ast::Stmt::CaseLabel(expr) => match eval_scoped_const_int_expr_mut(expr, scopes, ctx) {
+                Some(v) if v == switch_value => return Some(true),
+                Some(_) => {}
+                None => return None,
+            },
             ast::Stmt::DeclGroup(inner)
                 if switch_label_group_matches(inner, switch_value, scopes, ctx)? =>
             {

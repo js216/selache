@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_array_bound_overflow.c --- 6.6p4: an array bound whose value overflows
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+int a[(1 << 30) * 4 > 0 ? 1 : 2];
+
+int test_main(void)
+{
+    return 0;
+}

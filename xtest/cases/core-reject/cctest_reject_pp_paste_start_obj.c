@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_pp_paste_start_obj.c --- 6.10.3.3p1: paste start obj
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+#define A ## x
+int v;
+
+int test_main(void)
+{
+    return 0;
+}
