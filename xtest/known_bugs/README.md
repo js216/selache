@@ -366,3 +366,18 @@ pass whose instructions also wait for a product or a DAG register (set
 129 fx_mve_1, set 130 k4_dd_1, set 132 kp_base_1 and kp_adj_1, a cycle
 fast).  A loop of one such instruction keeps the cycle every pass (set
 105).  Not established.
+
+## selsim: an L2 load beside a compute that waits for a product
+
+simcal_mb.py set 137 (2026-10-28): in a loop of two instructions, a DM
+load from L2 in an instruction whose compute reads a product made by
+the instruction before (`R0 = R0 + R1, R4 = DM(I2, M6)` after
+`R1 = R5 * R6`) takes a cycle a pass more on the board than the same
+loop with the product elsewhere: 13 cycles against 12, 14 against 13
+with a PM load of the same word beside it.  A PM load alone from L2 does
+not.  selsim charges the compute's wait, but in such a loop every other
+pass waits out its word and takes the cycle inside that wait, about half
+a cycle a pass; on the board the wait seems to put off the next load's
+request as well, which selsim takes from the instruction's pipeline
+stage.  Charging the wait after the word's arrival leaves selsim at 12.
+Not established.  cctest_loop_count_past_16_bits' kernel is this shape.

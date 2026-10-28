@@ -147,7 +147,9 @@ Example workflow:
   - two loads from one block in short loops: a cycle a run at some
     places in bodies of 3 and 4, and in loops of one pass beside waits
   - a DM and a PM load of one L2 word in one instruction: a few cycles
-    a run of the loop, and a cycle a pass beside a product
+    a run of the loop
+  - a DM load from L2 whose instruction waits for a product: a cycle a
+    pass in short loops
 
 ### Legal
 
