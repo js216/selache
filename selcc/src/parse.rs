@@ -3639,6 +3639,9 @@ impl<'a> Parser<'a> {
                 return Err(self.err("restrict on a pointer to a function (C99 6.7.3p2)".to_string()));
             }
             let (fp_params, fp_variadic, fp_void) = self.parse_fnptr_params()?;
+            if self.is_function_type(&base_ty) || matches!(self.resolve_typedefs(&base_ty).unqualified(), Type::Array(..)) {
+                return Err(self.err("a function returning a function or an array (C99 6.7.5.3p1)".to_string()));
+            }
             let fnptr_ty = Type::FunctionPtr {
                 return_type: Box::new(base_ty),
                 params: fp_params,

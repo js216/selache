@@ -112,7 +112,8 @@ Example workflow:
   xtest/cases/core-reject, but not every form of each: one that no case
   covers may compile with no diagnostic (5.1.1.3).  core-reject/
   COVERAGE.md lists the forms of the clauses checked; these are not:
-  1g. 6.5 expressions: the forms are not checked one by one
+  1g. 6.5: `F *p` with F a typedef of a function type has the type of
+      a pointer to a function pointer, so `p + 1` and `p[0]` are taken
   1h. syntax rules, which 5.1.1.3 holds to a diagnostic too: not
       checked one by one
 2. selcc takes about 6 KB of memory per case label of a switch: 243 MB

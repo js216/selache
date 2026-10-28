@@ -2216,7 +2216,14 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 let known = lo.is_some() && ro.is_some();
                 let fits = match op {
                     _ if aggregate(&lo) || aggregate(&ro) => false,
-                    BinaryOp::Add | BinaryOp::Sub => if is_ptr(&lo) { integer(&ro) } else { !is_ptr(&ro) },
+                    BinaryOp::Add | BinaryOp::Sub => match (&lo, &ro) {
+                        (Some(l), Some(r)) => {
+                            let (l, r) = (additive_class(ctx, l), additive_class(ctx, r));
+                            let arithmetic = |c| matches!(c, Additive::Integer | Additive::Arithmetic);
+                            (arithmetic(l) && arithmetic(r)) || (l == Additive::ObjectPointer && r == Additive::Integer)
+                        }
+                        _ => true,
+                    },
                     BinaryOp::Mul | BinaryOp::Div => !is_ptr(&lo) && !is_ptr(&ro),
                     _ => integer(&lo) && integer(&ro),
                 };
@@ -2243,6 +2250,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
             match operand_type(ctx, target).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified) {
                 Some(Type::FunctionPtr { .. }) => return bad("increment or decrement of a pointer to a function (C99 6.5.2.4p1, 6.5.6p2)"),
+                Some(t @ Type::Pointer(_)) if additive_class(ctx, t) == Additive::Other => {
+                    return bad("increment or decrement of a pointer to void, a function or an incomplete type (C99 6.5.2.4p1, 6.5.6p2)");
+                }
                 Some(Type::Complex(_) | Type::Imaginary(_)) => return bad("increment or decrement of a complex value (C99 6.5.2.4p1)"),
                 _ => {}
             }
@@ -2376,6 +2386,13 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad("a pointer compared with a floating value (C99 6.5.8p2, 6.5.9p2)");
                 }
                 BinaryOp::Mod if is_flt(&lt) || is_flt(&rt) => return bad("% with a floating operand (C99 6.5.5p2)"),
+                BinaryOp::Add | BinaryOp::Sub if additive_misfit(ctx, *op, lo.as_ref(), ro.as_ref()) => {
+                    return bad(if *op == BinaryOp::Add {
+                        "+ of operands it takes no pair of: two arithmetic ones, or a pointer to an object type and an integer (C99 6.5.6p2)"
+                    } else {
+                        "- of operands it takes no pair of: two arithmetic ones, two pointers to object types, or such a pointer and an integer (C99 6.5.6p3)"
+                    });
+                }
                 BinaryOp::Add if is_ptr(&lt) && is_ptr(&rt) => return bad("pointer + pointer (C99 6.5.6p2)"),
                 BinaryOp::Sub if is_ptr(&rt) && !is_ptr(&lt) && lt.is_some() => return bad("a pointer subtracted from what is no pointer (C99 6.5.6p3)"),
                 BinaryOp::Add | BinaryOp::Sub if void_pointer(&lt) || (*op == BinaryOp::Add && void_pointer(&rt)) => {
@@ -2406,6 +2423,12 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if pointer_operands_mismatch(ctx, lhs, rhs) => {
                     return bad("a relation of pointers to incompatible types (C99 6.5.8p2)");
                 }
+                // No void wildcard here: `void *` relates to `void *` only.
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    if is_ptr(&lo) && is_ptr(&ro) && void_pointer(&lo) != void_pointer(&ro) =>
+                {
+                    return bad("a relation of a pointer to void and a pointer to another type (C99 6.5.8p2)");
+                }
                 BinaryOp::Sub if pointer_operands_mismatch(ctx, lhs, rhs) => {
                     return bad("a difference of pointers to incompatible types (C99 6.5.6p3)");
                 }
@@ -2417,6 +2440,10 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             let function = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::FunctionPtr { .. }));
             if function(&bt) || function(&it) {
                 return bad("a subscript of a pointer to a function (C99 6.5.2.1p1)");
+            }
+            let not_object = |t: &Option<Type>| is_ptr(t) && t.as_ref().is_some_and(|t| additive_class(ctx, t) == Additive::Other);
+            if not_object(&bt) || not_object(&it) {
+                return bad("a subscript of a pointer to void or to an incomplete type (C99 6.5.2.1p1)");
             }
             if bt.is_some() && it.is_some() && !is_ptr(&bt) && !is_ptr(&it) {
                 return bad("a subscript where neither operand is a pointer (C99 6.5.2.1p1)");
@@ -2475,6 +2502,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
             if (is_ptr(&tt) && is_flt(&et)) || (is_flt(&tt) && is_ptr(&et)) {
                 return bad("?: of a pointer and a floating value (C99 6.5.15p3)");
+            }
+            if conditional_misfit(ctx, then_expr, else_expr) {
+                return bad("?: whose second and third operands are no pair it takes (C99 6.5.15p3)");
             }
             if let (Some(Type::Pointer(a)), Some(Type::Pointer(b))) =
                 (operand_type(ctx, then_expr).map(|t| t.unqualified().clone()), operand_type(ctx, else_expr).map(|t| t.unqualified().clone()))
@@ -2668,7 +2698,8 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     let pointer = |t: &Type| matches!(t, Type::Pointer(_) | Type::FunctionPtr { .. });
     let integer = |t: &Type| t.is_integer() && !matches!(t, Type::Bool);
     let (to_u, from_u) = (to.unqualified(), from.unqualified());
-    if pointer(to_u) && integer(from_u) {
+    // A _Bool takes a pointer (6.5.16.1p1), but a pointer no _Bool.
+    if pointer(to_u) && from_u.is_integer() {
         return (const_i64_expr(value) != Some(0)).then_some("an integer converted to a pointer without a cast (C99 6.5.16.1p1)");
     }
     if integer(to_u) && pointer(from_u) {
@@ -2845,6 +2876,82 @@ fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Typ
         }
         at += 1;
     }
+}
+
+/// What an operand of `+` or `-` is, as C99 6.5.6 sorts them.
+#[derive(PartialEq, Clone, Copy)]
+enum Additive {
+    Integer,
+    Arithmetic,
+    ObjectPointer,
+    Other,
+}
+
+fn additive_class(ctx: &LowerCtx, t: &Type) -> Additive {
+    let t = resolve_type(t, ctx);
+    match t.unqualified() {
+        u if u.is_integer() => Additive::Integer,
+        u if u.is_float() || matches!(u, Type::Complex(_) | Type::Imaginary(_)) => Additive::Arithmetic,
+        Type::Array(..) => Additive::ObjectPointer,
+        Type::Pointer(p) => {
+            let pointee = resolve_type(p, ctx);
+            let incomplete = matches!(pointee.unqualified(), Type::Struct { .. } | Type::Union { .. })
+                && resolve_struct_fields(&pointee, ctx).is_none_or(|f| f.is_empty());
+            // A pointer to a function pointer is one to an object; `F *p`
+            // with F a function typedef has the same type here, and is
+            // taken for one too.
+            if matches!(pointee.unqualified(), Type::Void) || incomplete {
+                Additive::Other
+            } else {
+                Additive::ObjectPointer
+            }
+        }
+        _ => Additive::Other,
+    }
+}
+
+/// Whether the second and third operands of `?:` are a pair C99
+/// 6.5.15p3 does not list: an arithmetic value beside a pointer that is
+/// not the null pointer constant, a complex beside any pointer, or a
+/// pointer to a function beside a pointer to an object.
+fn conditional_misfit(ctx: &LowerCtx, a: &Expr, b: &Expr) -> bool {
+    #[derive(PartialEq, Clone, Copy)]
+    enum K {
+        Arith,
+        Object,
+        Function,
+        Other,
+    }
+    let kind = |e: &Expr| {
+        operand_type(ctx, e).map(|t| match resolve_type(&t, ctx).unqualified() {
+            u if u.is_integer() || u.is_float() || matches!(u, Type::Complex(_) | Type::Imaginary(_)) => K::Arith,
+            Type::FunctionPtr { .. } => K::Function,
+            Type::Pointer(_) | Type::Array(..) => K::Object,
+            _ => K::Other,
+        })
+    };
+    let (Some(ka), Some(kb)) = (kind(a), kind(b)) else { return false };
+    let null = |e: &Expr| null_pointer_constant(e);
+    match (ka, kb) {
+        (K::Arith, K::Object | K::Function) => !null(a),
+        (K::Object | K::Function, K::Arith) => !null(b),
+        (K::Object, K::Function) | (K::Function, K::Object) => !(null(a) || null(b)),
+        _ => false,
+    }
+}
+
+/// Whether `op`, `+` or `-`, has operands C99 6.5.6p2-p3 give it no
+/// meaning for.  An operand of no known type passes.
+fn additive_misfit(ctx: &LowerCtx, op: BinaryOp, l: Option<&Type>, r: Option<&Type>) -> bool {
+    use Additive::*;
+    let (Some(l), Some(r)) = (l, r) else { return false };
+    let (l, r) = (additive_class(ctx, l), additive_class(ctx, r));
+    let arithmetic = |c| matches!(c, Integer | Arithmetic);
+    let fits = (arithmetic(l) && arithmetic(r))
+        || (l == ObjectPointer && r == Integer)
+        || (op == BinaryOp::Add && l == Integer && r == ObjectPointer)
+        || (op == BinaryOp::Sub && l == ObjectPointer && r == ObjectPointer);
+    !fits
 }
 
 /// Whether `t` is a pointer to a function.
