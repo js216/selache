@@ -2210,6 +2210,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if is_const(target) {
                 return bad("increment or decrement of a const object (C99 6.5.2.4p1)");
             }
+            if matches!(ty(target).as_ref().map(Type::unqualified), Some(Type::Array(..))) {
+                return bad("increment or decrement of an array (C99 6.5.2.4p1, 6.3.2.1p1)");
+            }
             if void_pointer(&ty(target)) {
                 return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
             }
@@ -2284,6 +2287,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     return bad("a unary arithmetic operator on a structure or union (C99 6.5.3.3p1)")
                 }
                 UnaryOp::BitNot if is_flt(&ot) => return bad("~ of a floating operand (C99 6.5.3.3p1)"),
+                UnaryOp::BitNot if is_ptr(&ot) => return bad("~ of a pointer (C99 6.5.3.3p1)"),
                 UnaryOp::Neg if is_ptr(&ot) => return bad("unary - of a pointer (C99 6.5.3.3p1)"),
                 UnaryOp::Plus if is_ptr(&ot) => return bad("unary + of a pointer (C99 6.5.3.3p1)"),
                 _ => {}
@@ -2322,6 +2326,11 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     if (is_ptr(&lo) && ro.as_ref().is_some_and(Type::is_integer)) || (is_ptr(&ro) && lo.as_ref().is_some_and(Type::is_integer)) =>
                 {
                     return bad("a relation of a pointer and an integer (C99 6.5.8p2)");
+                }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Ne
+                    if (is_ptr(&lt) && is_flt(&rt)) || (is_ptr(&rt) && is_flt(&lt)) =>
+                {
+                    return bad("a pointer compared with a floating value (C99 6.5.8p2, 6.5.9p2)");
                 }
                 BinaryOp::Mod if is_flt(&lt) || is_flt(&rt) => return bad("% with a floating operand (C99 6.5.5p2)"),
                 BinaryOp::Add if is_ptr(&lt) && is_ptr(&rt) => return bad("pointer + pointer (C99 6.5.6p2)"),
@@ -4218,6 +4227,9 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             if let Some(e) = init.as_ref().filter(|e| ctx.check_constraints && !matches!(e, Expr::Ident(n) if names_function(ctx, n))) {
                 if matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void)) {
                     return Err(Error::Compile { msg: format!("'{name}' initialized from a void value (C99 6.7.8p11)") });
+                }
+                if let Some(why) = initializer_shape(ctx, ty, e) {
+                    return Err(Error::Compile { msg: format!("'{name}': {why}") });
                 }
             }
             // Standalone struct/union definition (no variable name).
@@ -12924,6 +12936,36 @@ fn emit_switch_search(ctx: &mut LowerCtx, x: VReg, unsigned: bool, cases: &[(i64
     emit_switch_search(ctx, x, unsigned, &cases[mid..], default);
     ctx.emit(IrOp::Label(below));
     emit_switch_search(ctx, x, unsigned, &cases[..mid], default);
+}
+
+/// What is wrong with initializing an object of type `ty` from `init`, if
+/// the initializer has the wrong shape for it: an array from anything but
+/// a list or a string of its element's kind (C99 6.7.8p14 to p16), a
+/// structure or union from an expression of no such type (p13).
+fn initializer_shape(ctx: &LowerCtx, ty: &Type, init: &Expr) -> Option<&'static str> {
+    let declared = resolve_type(ty, ctx);
+    match declared.unqualified() {
+        Type::Array(elem, _) => {
+            let elem = resolve_type(elem, ctx);
+            let narrow = matches!(elem.unqualified(), Type::Char) || matches!(elem.unqualified(), Type::Unsigned(c) if matches!(c.as_ref(), Type::Char));
+            let wide = matches!(elem.unqualified(), Type::Int);
+            match init {
+                Expr::InitList(_) => None,
+                Expr::StringLit(_) if narrow => None,
+                Expr::WideStringLit(_) if wide => None,
+                Expr::StringLit(_) | Expr::WideStringLit(_) => Some("an array initialized from a string of another kind (C99 6.7.8p14, p15)"),
+                _ => Some("an array initialized from an expression (C99 6.7.8p16)"),
+            }
+        }
+        Type::Struct { .. } | Type::Union { .. } if !matches!(init, Expr::InitList(_)) => {
+            let t = expr_type(init, ctx).map(|t| resolve_type(&t, ctx));
+            match t.as_ref().map(Type::unqualified) {
+                Some(Type::Struct { .. } | Type::Union { .. }) | None => None,
+                Some(_) => Some("a structure or union initialized from an expression of no such type (C99 6.7.8p13)"),
+            }
+        }
+        _ => None,
+    }
 }
 
 fn lower_float_comparison(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg) -> Result<VReg> {

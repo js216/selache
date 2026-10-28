@@ -130,6 +130,7 @@ enum OrdinaryKind {
     Object,
     Function,
     Typedef,
+    Enumerator,
 }
 
 /// Where the jumps of a function body start and land: each variably
@@ -432,6 +433,8 @@ struct Parser<'a> {
     linked_types: std::collections::HashMap<String, Type>,
     /// The block-scope declaration being parsed is `register`.
     decl_register: bool,
+    /// Inside a `for` clause's declaration, which declares objects only.
+    in_for_init: bool,
     /// The index in `object_types` of the function body's outermost block,
     /// the scope its parameters share (C99 6.2.1p4).
     body_scope: usize,
@@ -555,6 +558,7 @@ impl<'a> Parser<'a> {
             linked_types: std::collections::HashMap::new(),
             body_scope: 0,
             decl_register: false,
+            in_for_init: false,
             initialized_globals: std::collections::HashSet::new(),
             function_typedefs: std::collections::HashSet::new(),
             vla_typedef_names: std::collections::HashSet::new(),
@@ -965,6 +969,11 @@ impl<'a> Parser<'a> {
                         };
                         if twice {
                             return Err(self.err(format!("enumerator `{const_name}` declared twice in one scope (C99 6.7p3)")));
+                        }
+                        if self.block_depth == 0 {
+                            self.declare_file_kind(&const_name, OrdinaryKind::Enumerator)?;
+                        } else if self.object_types.last().is_some_and(|m| m.contains_key(&const_name)) {
+                            return Err(self.err(format!("`{const_name}` redeclared as an enumerator (C99 6.7p3)")));
                         }
                         if self.block_depth > 0 {
                             // Inside a function body: collect for a
@@ -3605,11 +3614,12 @@ impl<'a> Parser<'a> {
             while matches!(self.current, Token::Static | Token::Const | Token::Volatile)
                 || Self::is_restrict_ident_token(&self.current)
             {
-                if dims.is_empty() {
-                    quals.0 |= self.current == Token::Const;
-                    quals.1 |= self.current == Token::Volatile;
-                    quals.2 |= Self::is_restrict_ident_token(&self.current);
+                if !dims.is_empty() {
+                    return Err(self.err("static or a qualifier in an array bound past a parameter's first (C99 6.7.5.2p1)".to_string()));
                 }
+                quals.0 |= self.current == Token::Const;
+                quals.1 |= self.current == Token::Volatile;
+                quals.2 |= Self::is_restrict_ident_token(&self.current);
                 self.advance()?;
             }
             let star = self.current == Token::Star
@@ -4266,6 +4276,9 @@ impl<'a> Parser<'a> {
                 if is_static {
                     return Err(self.err(format!("block-scope function `{name}` cannot be static (C99 6.7.1p5)")));
                 }
+                if self.in_for_init {
+                    return Err(self.err(format!("function `{name}` declared in a for clause (C99 6.8.5p3)")));
+                }
                 self.parse_block_fn_declarator(name, ty)?;
                 return Ok(None);
             }
@@ -4466,7 +4479,10 @@ impl<'a> Parser<'a> {
             if matches!(self.current, Token::Register | Token::Auto) {
                 self.advance()?;
             }
-            Some(Box::new(self.parse_var_decl()?))
+            self.in_for_init = true;
+            let decl = self.parse_var_decl();
+            self.in_for_init = false;
+            Some(Box::new(decl?))
         } else {
             let expr = self.parse_expr()?;
             self.expect(&Token::Semicolon)?;

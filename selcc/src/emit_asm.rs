@@ -181,9 +181,6 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             scope.types.insert(g.name.clone(), global_types[&g.name].clone());
         }
         let Some(init) = &g.init else { continue };
-        if matches!(init, Expr::StringLit(_) | Expr::WideStringLit(_)) {
-            continue;
-        }
         let (in_scope, known) = (&scope.types, &scope.known);
         let probe = crate::ast::Function {
             name: g.name.clone(),

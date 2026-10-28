@@ -425,6 +425,13 @@ impl Preprocessor {
                     if !is_identifier(name) {
                         return Err(directive_needs_name("#undef", &current_filename, current_line));
                     }
+                    if name == "defined" {
+                        return Err(Error::Preprocess {
+                            file: current_filename.clone(),
+                            line: current_line,
+                            msg: "#undef defined (C99 6.10.8p4)".to_string(),
+                        });
+                    }
                     self.defines.remove(name);
                     output.push('\n');
                     continue;
@@ -460,8 +467,21 @@ impl Preprocessor {
                         None => (rest, ""),
                     };
                     if let Ok(n) = num_str.parse::<u32>() {
+                        if n == 0 || n > 2_147_483_647 {
+                            return Err(Error::Preprocess {
+                                file: current_filename.clone(),
+                                line: current_line,
+                                msg: format!("#line {n}: zero or past 2147483647 (C99 6.10.4p3)"),
+                            });
+                        }
                         // Set line_num so the NEXT line has this number.
                         line_num = n;
+                    } else if !num_str.is_empty() {
+                        return Err(Error::Preprocess {
+                            file: current_filename.clone(),
+                            line: current_line,
+                            msg: format!("#line {num_str}: past 2147483647 (C99 6.10.4p3)"),
+                        });
                     }
                     if let Some(stripped) = after_num.strip_prefix('"') {
                         if let Some(end) = stripped.find('"') {
@@ -651,6 +671,9 @@ impl Preprocessor {
             .unwrap_or(rest.len());
         let name = &rest[..name_end];
         let after_name = &rest[name_end..];
+        if name == "defined" {
+            return Err(Error::Preprocess { file: filename.to_string(), line, msg: "#define defined (C99 6.10.8p4)".to_string() });
+        }
 
         // Function-like macro: name immediately followed by '('.
         if after_name.starts_with('(') {
