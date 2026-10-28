@@ -111,8 +111,8 @@ Example workflow:
 - Each C99 constraint has a case selcc must refuse, in
   xtest/cases/core-reject, but not every form of each: one that no case
   covers may compile with no diagnostic (5.1.1.3)
-- selcc takes about 5.6 KB of memory per case label of a switch: 223 MB
-  and 12 s for 40000
+- selcc takes about 6 KB of memory per case label of a switch: 243 MB
+  and 15 s for 40000 (gcc -O2 102 MB, -O0 173 MB; clang -O2 312 MB)
 - selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
   than their hand assembly (dsp/*.s): a float sum stays one chain, two
   cycles a term, where the assembly keeps several (C fixes the order); a
