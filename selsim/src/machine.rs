@@ -601,6 +601,8 @@ pub struct Machine<'p> {
     l2_read_issue: u64,
     /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
+    /// The load under way goes over the PM bus (DAG2).
+    l2_pm: bool,
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
     /// When the address registers the instruction running now uses were
@@ -770,6 +772,7 @@ impl<'p> Machine<'p> {
             l2_read_early: false,
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
+            l2_pm: false,
             dag_held: 0,
             addr_ready: 0,
             compute_held: 0,
@@ -993,7 +996,17 @@ impl<'p> Machine<'p> {
         // `I4 = R1` and a read through it, as cctest_llvm_bi_udivmoddi4
         // loads its vectors: 56 cycles on the board, 36 when the request
         // went out three stages early regardless).
-        let mut request = (self.cur_x + self.dag_held).max(pending).max(self.addr_ready.saturating_sub(3));
+        // Over the PM bus the request goes out a stage before the load
+        // executes, not three: a loop of one PM load from L2 takes 22
+        // cycles a pass, 24, 24 and 26 with 1 to 3 NOPs, where one of a DM
+        // load takes 6 (xtest/simcal_mb.py set 136).  The word the DM half
+        // just read is another matter (set 136, l2_same_*): left as it was.
+        let early = if self.l2_pm && word != self.l2_read_word.0 {
+            self.cycles.saturating_sub(1).max(self.cur_x + self.dag_held)
+        } else {
+            self.cur_x + self.dag_held
+        };
+        let mut request = early.max(pending).max(self.addr_ready.saturating_sub(3));
         if word != self.l2_read_word.0 {
             request = request.max(self.l2_read_word.1 + Self::L2_READ_INTERVAL);
         }
@@ -1640,6 +1653,13 @@ impl<'p> Machine<'p> {
     /// turn (Programming Reference, Broadcast Load Mode; on the board,
     /// xtest/cases probe 2026-10-25).
     fn load_via(&mut self, n: usize, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
+        self.l2_pm = n >= 8;
+        let r = self.load_via_bus(n, ureg, addr, lw);
+        self.l2_pm = false;
+        r
+    }
+
+    fn load_via_bus(&mut self, n: usize, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
         let broadcast = (n == 1 && self.mode1 & MODE1_BDCST1 != 0) || (n == 9 && self.mode1 & MODE1_BDCST9 != 0);
         if !broadcast || lw || !is_complemented(ureg) {
             return self.load_ureg(ureg, addr, lw);
@@ -4777,6 +4797,22 @@ mod tests {
     /// (xtest/simcal_mb.py set 5, c0_uart*), the first from the grid edge
     /// 8 cycles after a write at 0, which its status shows UART_STAT_LAG
     /// cycles on (sets 90, 94 and 134).
+    /// A load from L2 over the PM bus asks for its word a stage before it
+    /// executes, over the DM bus three: a loop of one takes 22 cycles a
+    /// pass where the DM load's takes 6 (xtest/simcal_mb.py set 136).
+    #[test]
+    fn a_pm_load_from_l2_asks_late() {
+        let pass = |load: &str| {
+            let run = |n: u32| {
+                let lc = format!("LCNTR = {n} , DO (PC, 1) UNTIL LCE");
+                cycles(&["I2 = 0x20000000", "I10 = 0x20000000", "M6 = 1", "M14 = 1", "NOP", "NOP", "NOP", "NOP", &lc, load, "NOP"])
+            };
+            (run(48) - run(16)) / 32
+        };
+        assert_eq!(pass("R3 = PM(I10, M14)"), 22);
+        assert_eq!(pass("R4 = DM(I2, M6)"), 6);
+    }
+
     /// From idle a character starts on the grid edge at least 6 cycles
     /// after its write: the cycle its status first shows it sent moves 8
     /// at a time as the write moves 1 (xtest/simcal_mb.py set 134).

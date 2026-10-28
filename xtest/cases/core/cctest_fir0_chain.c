@@ -4,7 +4,7 @@
 
 /* @expect 0xf4309cab */
 /* @exp_ticks 0x622 */
-/* @sim_err 270 */
+/* @sim_err 264 */
 
 // Two TCBs chained from one start: a decimation by five reading a ring part
 // way in and writing a ring in L1 through its system alias, then an
