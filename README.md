@@ -112,7 +112,6 @@ Example workflow:
   xtest/cases/core-reject, but not every form of each: one that no case
   covers may compile with no diagnostic (5.1.1.3).  core-reject/
   COVERAGE.md lists the forms of the clauses checked; these are not:
-  1f. 6.7 declarations: the forms are not checked one by one
   1g. 6.5 expressions: the forms are not checked one by one
   1h. syntax rules, which 5.1.1.3 holds to a diagnostic too: not
       checked one by one

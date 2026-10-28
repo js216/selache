@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_decl_a1_negative.c --- 6.7.5.2p1: negative
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+int a[-1];
+
+int test_main(void)
+{
+    return 0;
+}

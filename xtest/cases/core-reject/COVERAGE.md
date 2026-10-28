@@ -216,3 +216,53 @@ A case named `pp_FORM` is `cctest_reject_pp_FORM.c` when refused,
 selcc had GNU C's elision of it, which changed what C99 code expands to.
 The preproc unit tests hold the expansion; gcc applies the elision even
 with -pedantic-errors, so no host-checked case can.
+
+## 6.7 Declarations
+
+A case named `decl_FORM` is `cctest_reject_decl_FORM.c` when refused,
+`cctest_decl_FORM.c` (compile only) when taken; FORM names the form
+and starts with the paragraph it falls under.
+
+| constraint | refused | taken |
+|---|---|---|
+| 6.7p2: a declaration declares a declarator, a tag or enumerators | decl_p2_anon_struct, decl_p2_anon_union, decl_p2_block_anon_struct, decl_p2_block_int, decl_p2_const_int, decl_p2_int, decl_p2_static_int, decl_p2_typedef_alone | decl_p2_enum, decl_p2_qualified_tag, decl_p2_struct_tag, decl_p2_tagged_def |
+| 6.7p3: one declaration of a name with no linkage in a scope | decl_p3_block_obj_typedef, decl_p3_block_twice, decl_p3_enum_twice, decl_p3_enum_vs_obj_block, decl_p3_member_twice, decl_p3_param_twice, decl_p3_param_vs_body, decl_p3_typedef_twice_block, decl_p3_typedef_twice_file | decl_p3_extern_twice_block, decl_p3_inner_shadow, decl_p3_label_obj, decl_p3_tag_obj, decl_p3_typedef_shadow |
+| 6.7p4: declarations of one object or function compatible | decl_p4_array_size, decl_p4_enum_int_ok, decl_p4_extern_block_file, decl_p4_fn_params, decl_p4_fn_ret, decl_p4_fn_variadic, decl_p4_obj_qual, decl_p4_obj_types, decl_p4_ptr_types, decl_p4_struct_diff, decl_p4_unproto_promoted | decl_p4_array_unknown, decl_p4_fn_unproto, decl_p4_typedef_same |
+| 6.7.1p2: one storage class | decl_s1_extern_typedef, decl_s1_later_static, decl_s1_register_auto, decl_s1_static_extern, decl_s1_static_static, decl_s1_typedef_static | - |
+| 6.7.2p2: a type specifier, from the sets listed | decl_t2_bool_complex, decl_t2_cast_no_type, decl_t2_char_int, decl_t2_complex_alone, decl_t2_complex_char, decl_t2_complex_int, decl_t2_double_double, decl_t2_enum_long, decl_t2_float_double, decl_t2_int_int, decl_t2_long_float, decl_t2_long_long_long, decl_t2_member_no_type, decl_t2_no_type, decl_t2_only_const, decl_t2_only_static, decl_t2_param_no_type, decl_t2_short_double, decl_t2_short_short, decl_t2_signed_bool, decl_t2_signed_unsigned, decl_t2_sizeof_no_type, decl_t2_struct_int, decl_t2_typedef_int, decl_t2_typedef_signed, decl_t2_typedef_typedef, decl_t2_unsigned_float, decl_t2_void_int | decl_t2_float_complex, decl_t2_long_double, decl_t2_long_long_order, decl_t2_order, decl_t2_signed_char |
+| 6.7.2p3: _Complex only as provided | - | - |
+| 6.7.2.1p2: no member of incomplete or function type, flexible members last and alone | decl_m2_flex_in_union, decl_m2_flex_not_last, decl_m2_flex_only, decl_m2_flex_struct_array, decl_m2_flex_struct_in_union_member, decl_m2_flex_struct_member, decl_m2_function, decl_m2_incomplete, decl_m2_incomplete_array_typedef, decl_m2_self, decl_m2_vla_member, decl_m2_void | decl_m2_flex, decl_m2_flex_union, decl_m2_self_ptr |
+| 6.7.2.1p3: a bit-field width constant, in range, zero only unnamed | decl_b3_bool_two, decl_b3_char_width9, decl_b3_float_width, decl_b3_negative, decl_b3_nonconst, decl_b3_too_wide, decl_b3_zero_named | decl_b3_full, decl_b3_zero_unnamed |
+| 6.7.2.1p4: a bit-field of _Bool, int, unsigned or an implementation type | decl_b4_array, decl_b4_float, decl_b4_pointer, decl_b4_struct | decl_b4_char_impl, decl_b4_enum_impl, decl_b4_qualified |
+| 6.7.2.2p2: an enumerator an integer constant in int | decl_e2_float, decl_e2_next_too_big, decl_e2_too_big, decl_e2_var | decl_e2_cast, decl_e2_char, decl_e2_negative, decl_e2_sizeof |
+| 6.7.2.3p1: a type defined once | decl_g1_enum_twice, decl_g1_inner_redef, decl_g1_struct_twice, decl_g1_union_twice | decl_g1_block_redef |
+| 6.7.2.3p2: one tag, one kind | decl_g2_enum_struct, decl_g2_struct_enum, decl_g2_struct_union | decl_g2_block_other_kind |
+| 6.7.2.3p3: `enum e` only once complete | decl_g3_enum_before, decl_g3_enum_in_def_ok, decl_g3_enum_unknown | decl_g3_enum_after |
+| 6.7.3p2: restrict on object pointers only | decl_q2_array, decl_q2_func_ptr, decl_q2_int, decl_q2_param_int, decl_q2_restrict_struct, decl_q2_typedef_int | decl_q2_array_elem, decl_q2_param_array, decl_q2_ptr, decl_q2_ptr_to_incomplete, decl_q2_void_ptr |
+| 6.7.4p2: function specifiers on functions only | decl_f2_member, decl_f2_object, decl_f2_param, decl_f2_ptr, decl_f2_typedef | decl_f2_block_fn, decl_f2_fn |
+| 6.7.4p3: an external inline definition holds no static and no internal name | decl_f3_internal_fn_ref, decl_f3_internal_ref, decl_f3_static_object | decl_f3_extern_decl, decl_f3_static_const, decl_f3_static_inline |
+| 6.7.4p4: no inline main, hosted | - | - |
+| 6.7.5.2p1: array bounds, element types, static and qualifiers | decl_a1_float_size, decl_a1_function_elem, decl_a1_incomplete_array_elem, decl_a1_incomplete_elem, decl_a1_negative, decl_a1_pointer_size, decl_a1_qual_inner, decl_a1_qual_outside_param, decl_a1_star_def, decl_a1_star_file, decl_a1_static_inner, decl_a1_static_outside_param, decl_a1_void_elem, decl_a1_zero | decl_a1_block_neg_vla, decl_a1_param_qual, decl_a1_param_static, decl_a1_star_proto |
+| 6.7.5.2p2: variably modified only at block scope with no linkage | decl_a2_vla_extern_block, decl_a2_vla_file, decl_a2_vla_member, decl_a2_vla_ptr_file, decl_a2_vla_static_block | decl_a2_vla_param, decl_a2_vla_ptr_block, decl_a2_vla_ptr_static |
+| 6.7.5.3p1: no function returning a function or an array | decl_d1_return_array, decl_d1_return_function, decl_d1_typedef_array, decl_d1_typedef_function | decl_d1_ptr_return |
+| 6.7.5.3p2: register the only parameter storage class | decl_d2_auto_param, decl_d2_extern_param, decl_d2_static_param, decl_d2_typedef_param | decl_d2_register |
+| 6.7.5.3p3: no identifier list outside a definition | decl_d3_ident_list_decl | decl_d3_empty_list |
+| 6.7.5.3p4: a definition's parameters complete | decl_d4_incomplete_array_param_ok, decl_d4_incomplete_param_def, decl_d4_void_param_def | decl_d4_incomplete_param_decl |
+| 6.7.7p2: a variably modified typedef at block scope | decl_y2_vla_typedef_file | decl_y2_vla_typedef_block |
+| 6.7.8p2: no initializer for what is not contained | decl_i2_array_extra, decl_i2_designator_past, decl_i2_designator_then_extra, decl_i2_nested_extra, decl_i2_scalar_two, decl_i2_string_long, decl_i2_struct_extra, decl_i2_union_two | decl_i2_string_exact |
+| 6.7.8p3: no initializer for a variable length or incomplete type | decl_i3_function, decl_i3_incomplete_struct, decl_i3_incomplete_struct_block, decl_i3_vla, decl_i3_void | decl_i3_unknown_size |
+| 6.7.8p4: a static's initializer constant | decl_i4_static_block_var, decl_i4_static_call, decl_i4_static_list_var, decl_i4_static_var | decl_i4_auto_list_var |
+| 6.7.8p5: no initializer for a block declaration with linkage | decl_i5_block_extern_fn_init, decl_i5_block_extern_init | decl_i5_block_static |
+| 6.7.8p6: `[n]` designators of arrays, constant | decl_i6_array_desig_struct, decl_i6_float_index, decl_i6_negative, decl_i6_nested_past, decl_i6_nonconst | decl_i6_unknown_any |
+| 6.7.8p7: `.m` designators of members | decl_i7_member_desig_array, decl_i7_no_member, decl_i7_scalar_desig | decl_i7_member, decl_i7_nested |
+
+Outside the table:
+- `b4_long_long_impl`: refused: a long long bit-field past 32 bits, which selcc does not have (README).
+- `t3_double_complex`: refused: double _Complex, which selcc does not provide (README; 4p6).
+- `f4_inline_main`: taken: the constraint is a hosted one, and selcc is freestanding.
+
+gcc and clang disagree on four forms; C99 decides: `int f();` and
+`int f(); int f(int);` are taken (clang refuses old-style declarations),
+an enumerator past int after `INT_MAX`, a modifiable static in an
+external inline definition, and `enum e` inside its own list are
+refused (clang takes them).

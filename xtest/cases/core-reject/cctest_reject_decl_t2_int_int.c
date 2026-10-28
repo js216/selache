@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_decl_t2_int_int.c --- 6.7.2p2: int int
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+int int x;
+
+int test_main(void)
+{
+    return 0;
+}

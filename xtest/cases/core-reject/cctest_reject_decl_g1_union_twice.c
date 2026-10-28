@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0
+// cctest_reject_decl_g1_union_twice.c --- 6.7.2.3p1: union twice
+// Copyright (c) 2026 Jakob Kastelic
+
+/* @rejects */
+
+union u { int a; }; union u { int a; };
+
+int test_main(void)
+{
+    return 0;
+}

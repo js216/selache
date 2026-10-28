@@ -428,6 +428,8 @@ struct Parser<'a> {
     enum_tags: std::collections::HashSet<String>,
     /// The enumeration tags each open scope has defined, the file's first.
     enum_scopes: Vec<std::collections::HashSet<String>>,
+    /// The typedef names each open block has declared.
+    block_typedefs: Vec<std::collections::HashSet<String>>,
     /// What each file-scope ordinary identifier declared so far names.
     file_kinds: std::collections::HashMap<String, OrdinaryKind>,
     /// The composite type of each object with linkage, from every
@@ -437,6 +439,9 @@ struct Parser<'a> {
     file_linkage: std::collections::HashMap<String, bool>,
     /// The return type each function was first declared with.
     fn_returns: std::collections::HashMap<String, Type>,
+    /// For each function, its first prototype's parameters and `...`, and
+    /// whether a declaration of it had no prototype.
+    fn_shapes: std::collections::HashMap<String, (Option<(Vec<Type>, bool)>, bool)>,
     /// The block-scope declaration being parsed is `register`.
     decl_register: bool,
     /// Inside a `for` clause's declaration, which declares objects only.
@@ -518,6 +523,9 @@ struct Parser<'a> {
     /// last read, when it is not a constant: the adjustment to a pointer
     /// drops it, but it is still evaluated on entry (C99 6.9.1p10).
     param_outer_size: Option<Expr>,
+    /// How deep in parameter lists the parser is: function prototype
+    /// scope, where a variably modified type may be (C99 6.7.5.2p2).
+    param_depth: u32,
     /// An attribute selcc refuses, seen where no error could be returned.
     unsupported_attr: Option<Error>,
     /// `aligned(N)` seen in an attribute of the declaration being parsed,
@@ -567,11 +575,13 @@ impl<'a> Parser<'a> {
             file_kinds: std::collections::HashMap::new(),
             enum_tags: std::collections::HashSet::new(),
             enum_scopes: vec![std::collections::HashSet::new()],
+            block_typedefs: Vec::new(),
             prototyped: std::collections::HashMap::new(),
             decl_seq: 0,
             linked_types: std::collections::HashMap::new(),
             file_linkage: std::collections::HashMap::new(),
             fn_returns: std::collections::HashMap::new(),
+            fn_shapes: std::collections::HashMap::new(),
             body_scope: 0,
             decl_register: false,
             in_for_init: false,
@@ -603,6 +613,7 @@ impl<'a> Parser<'a> {
             pending_noinline_attr: false,
             noinline_names: std::collections::HashSet::new(),
             param_outer_size: None,
+            param_depth: 0,
             unsupported_attr: None,
             pending_aligned: 0,
             pending_declarator: None,
@@ -1585,6 +1596,14 @@ impl<'a> Parser<'a> {
                     return Err(self.err(format!("typedef `{alias}` declared twice (C99 6.7p3)")));
                 }
                 self.declare_file_kind(&alias, OrdinaryKind::Typedef)?;
+            } else {
+                // In a block too: once, and not as an object of the block
+                // (6.7p3).
+                let here = self.object_types.last().is_some_and(|scope| scope.contains_key(&alias));
+                let scope = self.block_typedefs.last_mut().expect("a block");
+                if here || !scope.insert(alias.clone()) {
+                    return Err(self.err(format!("`{alias}` declared twice in one scope, a typedef name the second time (C99 6.7p3)")));
+                }
             }
             if vla_dim.is_none() {
                 self.vla_typedef_names.remove(&alias);
@@ -1828,10 +1847,32 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether `t` is a structure whose last member is a flexible array.
+    /// A union holding such a structure, however deep, counts too (C99
+    /// 6.7.2.1p2).
     fn has_flexible_member(&self, t: &Type) -> bool {
-        let Type::Struct { fields, name, .. } = self.resolve_typedefs(t) else { return false };
-        let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
-        matches!(fields.last(), Some((_, Type::Array(_, None))))
+        match self.resolve_typedefs(t) {
+            Type::Struct { fields, name, .. } => {
+                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
+                matches!(fields.last(), Some((_, Type::Array(_, None))))
+            }
+            Type::Union { fields, name, .. } => {
+                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
+                fields.iter().any(|(_, t)| self.has_flexible_member(t))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `t` is variably modified: a typedef of variable length
+    /// anywhere along its pointers and arrays.
+    fn variably_modified(&self, t: &Type) -> bool {
+        match t {
+            Type::Typedef(_) if self.names_vla_typedef(t) => true,
+            Type::Pointer(inner) | Type::Array(inner, _) | Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => {
+                self.variably_modified(inner)
+            }
+            _ => false,
+        }
     }
 
     /// The first `static` object in `body` that is not const.
@@ -2213,13 +2254,13 @@ impl<'a> Parser<'a> {
             if self.current == Token::Semicolon && self.spec_inline {
                 return Err(self.err("inline in a declaration of no function (C99 6.7.4p1)".to_string()));
             }
-            // Standalone struct/union definition: `struct foo { ... };`
-            if self.current == Token::Semicolon
-                && matches!(
-                    &ty,
-                    Type::Struct { .. } | Type::Union { .. } | Type::Enum { .. }
-                )
-            {
+            // Standalone struct/union definition: `struct foo { ... };`,
+            // which declares its tag; one without a tag declares nothing
+            // (C99 6.7p2).
+            if self.current == Token::Semicolon && matches!(ty.unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Enum { .. }) {
+                if matches!(ty.unqualified(), Type::Struct { name: None, .. } | Type::Union { name: None, .. }) {
+                    return Err(self.err("a structure or union with no tag and no declarator, which declares nothing (C99 6.7p2)".to_string()));
+                }
                 self.advance()?;
                 continue;
             }
@@ -2227,6 +2268,9 @@ impl<'a> Parser<'a> {
             if self.current == Token::LParen && self.is_fnptr_declarator() && !self.is_fn_returning_ptr_declarator() {
                 self.advance()?; // (
                 let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
+                if self.spec_inline {
+                    return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
+                }
                 let final_ty = self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
                 let init = if self.current == Token::Assign {
                     self.advance()?;
@@ -2323,6 +2367,7 @@ impl<'a> Parser<'a> {
                     // wants.
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
+                    self.check_fn_shape(&name, &types, !types.is_empty() || void_list, is_variadic)?;
                     if !types.is_empty() || void_list {
                         self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
                     }
@@ -2348,6 +2393,9 @@ impl<'a> Parser<'a> {
                     }
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
+                    if !is_kr {
+                        self.check_fn_shape(&name, &types, !types.is_empty() || void_list, is_variadic)?;
+                    }
                     if !is_kr && (!types.is_empty() || void_list) {
                         self.prototyped.entry(name.clone()).or_insert(self.decl_seq);
                     }
@@ -2822,6 +2870,9 @@ impl<'a> Parser<'a> {
                         self.parse_paren_ptr_decl()?;
                     let final_ty =
                         self.finish_paren_ptr_type(field_ty, stars, has_brackets, array_dim)?;
+                    if self.variably_modified(&final_ty) {
+                        return Err(self.err(format!("`{field_name}`, a member of variably modified type (C99 6.7.5.2p2)")));
+                    }
                     self.expect(&Token::Semicolon)?;
                     fields.push((field_name, final_ty));
                     continue;
@@ -2848,7 +2899,11 @@ impl<'a> Parser<'a> {
                     let mut decl_ty = self.parse_pointer_type(declarator_base);
                     declarator_base = base_ty.clone();
                     let field_name = self.expect_declarator_name()?;
-                    let (arr_ty, _) = self.parse_array_dimensions(decl_ty)?;
+                    let (arr_ty, vla) = self.parse_array_dimensions(decl_ty)?;
+                    // Not a flexible array member: one of variable length.
+                    if self.variable_length(vla.as_ref()) || self.variably_modified(&arr_ty) {
+                        return Err(self.err(format!("`{field_name}`, a member of variably modified type (C99 6.7.5.2p2)")));
+                    }
                     decl_ty = arr_ty;
                     self.skip_attributes()?;
                     // Named bitfield: `type name : width;`
@@ -3016,6 +3071,13 @@ impl<'a> Parser<'a> {
     /// A function declarator's parameter list, after its `(` and up to
     /// and including its `)`: prototype or K&R identifier list.
     fn parse_param_list(&mut self) -> Result<ParamList, Error> {
+        self.param_depth += 1;
+        let list = self.parse_param_list_in();
+        self.param_depth -= 1;
+        list
+    }
+
+    fn parse_param_list_in(&mut self) -> Result<ParamList, Error> {
                 let mut params = Vec::new();
                 let mut param_vla_dims = Vec::new();
                 let mut restrict_params = Vec::new();
@@ -3616,6 +3678,9 @@ impl<'a> Parser<'a> {
                     self.pending_vm_typedefs.push(Stmt::Typedef { name: name.clone(), ty: arr_ty, vla_dim: Some(dims) });
                     Type::Typedef(name)
                 }
+                Some(dims) if self.param_depth == 0 && self.variable_length(Some(&dims)) => {
+                    return Err(self.err("a pointer to a variable length array at file scope (C99 6.7.5.2p2)".to_string()));
+                }
                 _ => arr_ty,
             };
             let mut ty = Self::qualify_pointer(
@@ -3660,6 +3725,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_fnptr_params_list(&mut self) -> Result<(Vec<Type>, bool, bool), Error> {
+        self.param_depth += 1;
+        let list = self.parse_fnptr_params_list_in();
+        self.param_depth -= 1;
+        list
+    }
+
+    fn parse_fnptr_params_list_in(&mut self) -> Result<(Vec<Type>, bool, bool), Error> {
         self.expect(&Token::LParen)?;
         let mut params = Vec::new();
         let mut variadic = false;
@@ -3917,6 +3989,9 @@ impl<'a> Parser<'a> {
     /// counting as the body's own.
     fn declare_object(&mut self, name: &str, ty: &Type, storage: Storage) -> Result<(), Error> {
         let depth = self.object_types.len() - 1;
+        if depth > 0 && !self.in_for_init && self.block_typedefs.last().is_some_and(|scope| scope.contains(name)) {
+            return Err(self.err(format!("`{name}` declared twice in one scope, a typedef name the first time (C99 6.7p3)")));
+        }
         if depth == 0 || storage == Storage::Extern {
             // Every declaration of one object agrees, whatever its scope
             // (C99 6.2.7p2).
@@ -4254,6 +4329,32 @@ impl<'a> Parser<'a> {
     /// A redeclaration of the function `name` with parameters of `types`
     /// agrees with the earlier prototype, if any, as C99 6.7.5.3p15 has
     /// it: a parameter's own qualifiers do not count.
+    /// The declarations of a function agree on its prototype as C99
+    /// 6.7.5.3p15 has it: two prototypes on `...`, and a prototype beside
+    /// a declaration with none has no `...` and no parameter the default
+    /// promotions would change.
+    fn check_fn_shape(&mut self, name: &str, types: &[Type], prototyped: bool, variadic: bool) -> Result<(), Error> {
+        let unchanged = |t: &Type| {
+            !matches!(self.untypedef(t).unqualified(), Type::Char | Type::Short | Type::Bool | Type::Float)
+                && !matches!(self.untypedef(t).unqualified(), Type::Unsigned(b) if matches!(b.as_ref(), Type::Char | Type::Short))
+        };
+        let (proto, unproto) = self.fn_shapes.get(name).cloned().unwrap_or((None, false));
+        let clash = if prototyped {
+            proto.as_ref().is_some_and(|(_, v)| *v != variadic) || (unproto && (variadic || !types.iter().all(unchanged)))
+        } else {
+            proto.as_ref().is_some_and(|(ts, v)| *v || !ts.iter().all(unchanged))
+        };
+        if clash {
+            return Err(self.err(format!("conflicting types for `{name}`: its prototypes differ in `...`, or one with no prototype meets one it cannot (C99 6.7p4, 6.7.5.3p15)")));
+        }
+        let entry = self.fn_shapes.entry(name.to_string()).or_insert((None, false));
+        if prototyped && entry.0.is_none() {
+            entry.0 = Some((types.to_vec(), variadic));
+        }
+        entry.1 |= !prototyped;
+        Ok(())
+    }
+
     fn check_param_types(
         &self,
         name: &str,
@@ -4286,6 +4387,7 @@ impl<'a> Parser<'a> {
         self.block_enums.push(Vec::new());
         self.block_tags.push(std::collections::HashMap::new());
         self.enum_scopes.push(std::collections::HashSet::new());
+        self.block_typedefs.push(std::collections::HashSet::new());
         self.object_types.push(std::collections::HashMap::new());
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
@@ -4296,6 +4398,7 @@ impl<'a> Parser<'a> {
         self.block_enums.pop();
         self.block_tags.pop();
         self.enum_scopes.pop();
+        self.block_typedefs.pop();
         self.object_types.pop();
         Ok(stmts)
     }
@@ -4594,7 +4697,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err("inline in a declaration of no function (C99 6.7.4p1)".to_string()));
             }
             self.advance()?;
-            match &base_ty {
+            match base_ty.unqualified() {
                 Type::Struct {
                     name: Some(_),
                     fields,
@@ -4627,7 +4730,8 @@ impl<'a> Parser<'a> {
                     if let Some(enum_decl) = leading_enum_decl {
                         return Ok(enum_decl);
                     }
-                    if !matches!(self.resolve_typedefs(&base_ty).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Enum { .. }) {
+                    // A tag, not a typedef name nor a structure without one.
+                    if !matches!(base_ty.unqualified(), Type::Struct { name: Some(_), .. } | Type::Union { name: Some(_), .. } | Type::Enum { .. }) {
                         return Err(self.err("a declaration that declares nothing (C99 6.7p2)".to_string()));
                     }
                     return Ok(Stmt::Block(Vec::new()));
