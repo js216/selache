@@ -2256,6 +2256,13 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 if is_void(&ty(e)) {
                     return bad("sizeof of void (C99 6.5.3.4p1)");
                 }
+                if let Some(t) = ty(e).map(|t| resolve_type(&t, ctx)) {
+                    if matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. })
+                        && resolve_struct_fields(&t, ctx).is_none_or(|f| f.is_empty())
+                    {
+                        return bad("sizeof of an expression of incomplete type (C99 6.5.3.4p1)");
+                    }
+                }
                 if let Expr::Ident(name) = e {
                     // A prototype is among `globals` too.
                     if !ctx.local_types.contains_key(name) && is_function(name) {
@@ -2463,6 +2470,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 }
                 None => None,
             };
+            if args.iter().any(|a| is_void(&ty(a))) {
+                return bad("a void value passed as an argument (C99 6.3.2.2p1, 6.5.2.2p2)");
+            }
             if let Some(params) = params {
                 check_arguments(ctx, name, &params, args)?;
                 let variadic = match declared.map(|t| resolve_type_chain(t, ctx)) {

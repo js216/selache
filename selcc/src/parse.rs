@@ -992,6 +992,9 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::RBrace)?;
                     self.enum_tags.extend(name.clone());
                 } else if let Some(n) = name.as_ref().filter(|n| !self.enum_tags.contains(*n)) {
+                    if self.tag_kinds.contains_key(n) {
+                        return Err(self.err(format!("tag `{n}` used as both a structure or union and an enumeration (C99 6.7.2.3p2)")));
+                    }
                     return Err(self.err(format!("`enum {n}` before its enumerators (C99 6.7.2.3p2)")));
                 }
                 Type::Enum { name }
@@ -1447,7 +1450,13 @@ impl<'a> Parser<'a> {
     /// The declarators of a typedef after its specifiers, `ty`, to the
     /// semicolon: each name becomes a type.
     fn parse_typedef_declarators(&mut self, ty: Type, typedefs: &mut Vec<(String, Type)>) -> Result<(), Error> {
-        for (alias, alias_ty, _) in self.parse_typedef_list(ty)? {
+        if self.spec_inline {
+            return Err(self.err("inline in a typedef (C99 6.7.4p1)".to_string()));
+        }
+        for (alias, alias_ty, vla) in self.parse_typedef_list(ty)? {
+            if vla.is_some() {
+                return Err(self.err(format!("typedef `{alias}` of a variably modified type at file scope (C99 6.7.5.2p2)")));
+            }
             typedefs.push((alias, alias_ty));
         }
         Ok(())
@@ -1697,6 +1706,16 @@ impl<'a> Parser<'a> {
                     at += 1;
                 }
                 Ok(())
+            }
+            // Every item braced: each one initializes one element, with
+            // no elision to look through.
+            (Type::Array(elem, Some(n)), Expr::InitList(items))
+                if !scalar(elem) && !items.is_empty() && items.iter().all(|i| matches!(i, Expr::InitList(_))) =>
+            {
+                if items.len() > *n {
+                    return Err(self.err(format!("{} initializers for {name}, of {n} elements (C99 6.7.8p2)", items.len())));
+                }
+                items.iter().try_for_each(|item| self.check_initializer(name, elem, item))
             }
             _ => Ok(()),
         }
@@ -1989,6 +2008,7 @@ impl<'a> Parser<'a> {
             // Handle typedef declarations.
             if self.current == Token::Typedef {
                 self.advance()?;
+                self.spec_inline = false;
                 let ty = self.parse_type()?;
                 if self.type_storage.take().is_some() {
                     return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
@@ -2639,6 +2659,9 @@ impl<'a> Parser<'a> {
         };
         // One tag, one kind (C99 6.7.2.3p2): `struct s; union s;` is not.
         if let Some(n) = &name {
+            if self.enum_tags.contains(n) {
+                return Err(self.err(format!("tag `{n}` used as both an enumeration and a structure or union (C99 6.7.2.3p2)")));
+            }
             if *self.tag_kinds.entry(n.clone()).or_insert(is_struct) != is_struct {
                 let shown = n.split('`').next().unwrap_or(n);
                 return Err(self.err(format!("tag `{shown}` used as both a structure and a union (C99 6.7.2.3p2)")));
@@ -2656,7 +2679,14 @@ impl<'a> Parser<'a> {
             let mut fields = Vec::new();
             while self.current != Token::RBrace {
                 self.skip_attributes()?;
+                // A member's specifiers take no storage class and no
+                // inline; the declaration around the struct keeps its own.
+                let (outer_storage, outer_inline) = (self.type_storage.take(), std::mem::take(&mut self.spec_inline));
                 let base_ty = self.parse_type()?;
+                if self.type_storage.is_some() || self.spec_inline {
+                    return Err(self.err("a storage class or inline in a member declaration (C99 6.7.2.1p1, 6.7.4p1)".to_string()));
+                }
+                (self.type_storage, self.spec_inline) = (outer_storage, outer_inline);
                 let field_ty = self.parse_pointer_type(base_ty.clone());
                 if self.current == Token::Semicolon {
                     return Err(self.err(
@@ -2674,6 +2704,9 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::Semicolon)?;
                     fields.push((field_name, final_ty));
                     continue;
+                }
+                if matches!(self.resolve_typedefs(&field_ty).unqualified(), Type::Void) {
+                    return Err(self.err("a member of type void (C99 6.7.2.1p2)".to_string()));
                 }
                 // Anonymous bitfield: `type : width;` (no field name)
                 if self.current == Token::Colon {
@@ -4800,9 +4833,14 @@ impl<'a> Parser<'a> {
             Token::Amp => {
                 self.advance()?;
                 let operand = self.parse_unary()?;
-                if let Expr::Ident(n) = &operand {
+                // The object itself or a member of it, however deep.
+                let mut base = &operand;
+                while let Expr::Member(inner, _) = base {
+                    base = inner;
+                }
+                if let Expr::Ident(n) = base {
                     if matches!(self.storage_of(n), Some((_, Storage::Register))) {
-                        return Err(self.err(format!("& of `{n}`, a register object (C99 6.5.3.2p1)")));
+                        return Err(self.err(format!("& of `{n}`, a register object, or of a member of it (C99 6.5.3.2p1)")));
                     }
                 }
                 Ok(Expr::AddrOf(Box::new(operand)))
