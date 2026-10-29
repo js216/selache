@@ -291,3 +291,29 @@ Where gcc and clang differ, C99 decides: a call through no prototype
 with a structure argument and `(void)*vp` are taken (clang refuses
 them), and casts between object and function pointers, undefined
 conversions but no constraint violation, are taken (gcc refuses them).
+
+## Syntax (Annex A)
+
+The syntax rules are held to a diagnostic as the constraints are
+(5.1.1.3).  xtest/syntax_mutations.py takes each corpus case with no
+`#include` that gcc and clang take, makes programs one token off it (a
+token deleted, doubled, swapped with the next, or replaced by a
+punctuator or keyword) and lists each selcc takes or refuses against the
+two of them.  Twenty programs from each of 1979 cases, 39580, list the
+three forms of the README's known bug 8 alone; against selcc before, six
+from each listed 33 and twenty 31 more, among them valid C refused (a
+storage class after other specifiers, an unnamed bit-field after a
+comma, `sizeof sizeof x`, `sizeof (x).m`) and wrong code
+(`sizeof(int) > -1` true; `int *q = p + 1` at file scope the address of
+`p` plus one).  Each kind it found has a case in this directory; the
+valid forms run in core/cctest_specifier_orders, cctest_sizeof_unary_forms
+and cctest_sizeof_is_unsigned.
+
+A constraint broken in code the AST passes delete is still broken:
+emit_asm.rs `check_scopes` lowers every function as the source has it,
+an arm never taken too, before the passes run.
+
+Where selcc differs from gcc and clang, C99 decides: `signbit` of an
+integer is undefined (7.12.3), and selcc's `__builtin_signbit` takes it
+as a function of a double does.
+

@@ -2581,9 +2581,44 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 return bad(why);
             }
         }
+        Expr::Member(base, _) | Expr::Arrow(base, _)
+            if matches!(base.as_ref(), Expr::Ident(n) if !ctx.local_types.contains_key(n) && !ctx.globals.contains_key(n) && !names_function(ctx, n)) =>
+        {
+            let Expr::Ident(n) = base.as_ref() else { unreachable!() };
+            return Err(Error::Compile { msg: format!("'{n}' undeclared (C99 6.5.1p2)") });
+        }
+        Expr::Member(base, field) => {
+            match ty(base) {
+                Some(t) if !matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. }) => {
+                    return bad("`.` of what is no structure or union (C99 6.5.2.3p1)");
+                }
+                Some(t) if !has_member(ctx, &t, field) => return bad("`.` of a member the structure or union does not have (C99 6.5.2.3p1)"),
+                _ => {}
+            }
+        }
+        Expr::Arrow(base, field) => {
+            let aggregate = |t: &Type| matches!(resolve_type(t, ctx).unqualified(), Type::Struct { .. } | Type::Union { .. });
+            let pointee = match ty(base).as_ref().map(Type::unqualified) {
+                Some(Type::Pointer(p)) | Some(Type::Array(p, _)) if aggregate(p) => Some(resolve_type(p, ctx)),
+                Some(_) => return bad("`->` of what is no pointer to a structure or union (C99 6.5.2.3p2)"),
+                None => None,
+            };
+            if pointee.is_some_and(|p| !has_member(ctx, &p, field)) {
+                return bad("`->` of a member the structure or union does not have (C99 6.5.2.3p2)");
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+
+/// Whether the structure or union `t` has a member `field`, through its
+/// anonymous members too; one not complete here is taken to.
+fn has_member(ctx: &LowerCtx, t: &Type, field: &str) -> bool {
+    match resolve_struct_fields(t, ctx) {
+        Some(fields) if !fields.is_empty() => fields.iter().any(|(n, _)| n == field) || anon_member_field(fields, field).is_some(),
+        _ => true,
+    }
 }
 
 /// The type `value` has as an operand: an array is a pointer to its
@@ -2811,8 +2846,9 @@ fn bad_return_type(ctx: &LowerCtx, r: &Type) -> Option<&'static str> {
 fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Type, &'e Expr)>) {
     let t = resolve_type(ty, ctx);
     let Expr::InitList(items) = init else {
-        let aggregate = matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..));
-        if !aggregate {
+        // A structure or union set by one expression is set as by an
+        // assignment (C99 6.7.8p13).
+        if !matches!(t.unqualified(), Type::Array(..)) {
             out.push((ty.clone(), init));
         }
         return;
@@ -4208,6 +4244,16 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         };
         checked?;
     }
+    // An array's length, run time or not, is of integer type (C99
+    // 6.7.5.2p1) and meets the constraints of any expression.
+    if let (true, Stmt::VarDecl { vla_dim: Some(d), .. } | Stmt::Typedef { vla_dim: Some(d), .. }) = (ctx.check_constraints, stmt) {
+        for e in &d.dims {
+            check_constraints_within(ctx, e)?;
+            if operand_type(ctx, e).is_some_and(|t| !resolve_type(&t, ctx).unqualified().is_integer()) {
+                return Err(Error::Compile { msg: "an array length of no integer type (C99 6.7.5.2p1)".to_string() });
+            }
+        }
+    }
     let cond = match stmt {
         Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::DoWhile { cond, .. } | Stmt::For { cond: Some(cond), .. } => Some(cond),
         _ => None,
@@ -4262,11 +4308,11 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         Stmt::Return(None)
             if !matches!(resolve_type_chain(&ctx.return_type, ctx).unqualified(), Type::Void) =>
         {
-            // C11 6.8.6.4p1, a constraint: a return without a value is for
+            // C99 6.8.6.4p1, a constraint: a return without a value is for
             // a function returning void.  Taken as one, the caller read
             // whatever R0 last held.
             return Err(Error::Compile {
-                msg: format!("'return' with no value in '{}', which returns a value", ctx.func_name),
+                msg: format!("'return' with no value in '{}', which returns a value (C99 6.8.6.4p1)", ctx.func_name),
             });
         }
         Stmt::Return(expr) => {
@@ -7275,6 +7321,8 @@ fn function_designator(ctx: &LowerCtx, e: &Expr) -> bool {
 fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
     match expr {
         Expr::IntLit(val, suffix) => Some(int_literal_type(*val, *suffix)),
+        // size_t (C99 6.5.3.4p4), `unsigned int` as stddef.h has it.
+        Expr::Sizeof(_) => Some(Type::Unsigned(Box::new(Type::Int))),
         Expr::CharLit(_) => Some(Type::Int),
         Expr::FloatLit(_) => Some(Type::Float),
         Expr::DoubleLit(_) => Some(Type::Double),
@@ -7618,10 +7666,12 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 let dst = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::LoadGlobal(dst, name.clone()));
                 Ok(dst)
+            } else if ctx.declared_functions.contains(name) {
+                let dst = ctx.alloc_vreg_ptr();
+                ctx.emit(IrOp::LoadGlobal(dst, name.clone()));
+                Ok(dst)
             } else {
-                Err(Error::NotImplemented(format!(
-                    "address of undefined variable: {name}"
-                )))
+                Err(Error::Compile { msg: format!("'{name}' undeclared (C99 6.5.1p2)") })
             }
         }
         Expr::Deref(inner) => {
@@ -10963,7 +11013,12 @@ fn const_local_i64_expr(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
     }
 }
 
+/// The value of a condition known here; none while the constraints are
+/// checked, so that the arm not taken is lowered and checked too.
 fn const_condition_i64_expr(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
+    if ctx.check_constraints {
+        return None;
+    }
     if let Some(value) = const_local_i64_expr(ctx, expr) {
         return Some(value);
     }
@@ -12392,7 +12447,9 @@ fn lower_if(
     }
     add_address_taken_roots_expr(cond, &mut assigned);
     add_address_taken_roots_in_stmts(then_body, &mut assigned);
-    if let Expr::IntLit(v, _) | Expr::CharLit(v) = cond {
+    // The constraint check lowers both arms: one never run still has to
+    // meet them (C99 5.1.1.3).
+    if let (Expr::IntLit(v, _) | Expr::CharLit(v), false) = (cond, ctx.check_constraints) {
         let taken = *v != 0;
         let (selected, discarded) = if taken {
             (Some(then_body), else_body)
@@ -13325,7 +13382,7 @@ fn lower_inc_dec_64(
                 ctx.emit(IrOp::WriteGlobal64(new_val, name.clone()));
                 Ok(if is_pre { new_val } else { old_val })
             } else {
-                Err(Error::NotImplemented(format!("undefined variable: {name}")))
+                Err(Error::Compile { msg: format!("'{name}' undeclared (C99 6.5.1p2)") })
             }
         }
         Expr::Deref(inner) => {
@@ -13534,7 +13591,7 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                     Ok(old_val)
                 }
             } else {
-                Err(Error::NotImplemented(format!("undefined variable: {name}")))
+                Err(Error::Compile { msg: format!("'{name}' undeclared (C99 6.5.1p2)") })
             }
         }
         Expr::Deref(_) | Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..) => {
@@ -14005,7 +14062,7 @@ fn lower_compound_assign(
                 ctx.emit(IrOp::StoreGlobal(result, name.clone()));
                 Ok(result)
             } else {
-                Err(Error::NotImplemented(format!("undefined variable: {name}")))
+                Err(Error::Compile { msg: format!("'{name}' undeclared (C99 6.5.1p2)") })
             }
         }
         Expr::Deref(_) | Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..) => {
@@ -14198,7 +14255,7 @@ fn lower_compound_assign_64(
                 ctx.emit(IrOp::WriteGlobal64(result, name.clone()));
                 Ok(result)
             } else {
-                Err(Error::NotImplemented(format!("undefined variable: {name}")))
+                Err(Error::Compile { msg: format!("'{name}' undeclared (C99 6.5.1p2)") })
             }
         }
         Expr::Deref(inner) => {
@@ -15349,12 +15406,7 @@ fn lower_struct_init(
                 (idx, value.as_ref(), false)
             }
             Expr::ArrayDesignator { .. } => {
-                // An array designator inside a struct init list is
-                // malformed; skip it to avoid crashing but keep the
-                // cursor moving so trailing positional items still
-                // line up.
-                cursor = cursor.saturating_add(1);
-                continue;
+                return Err(Error::Compile { msg: "`[...]` designating a member of a structure or union (C99 6.7.8p7)".to_string() });
             }
             other => (cursor, other, true),
         };
@@ -15364,6 +15416,9 @@ fn lower_struct_init(
             }
         }
         if fidx >= fields.len() {
+            if positional {
+                return Err(Error::Compile { msg: "an initializer past the last member of a structure (C99 6.7.8p2)".to_string() });
+            }
             cursor = fidx + 1;
             continue;
         }
@@ -18252,15 +18307,24 @@ mod tests {
     fn lower_ternary_discards_untaken_branch_constants() {
         let src = "int f(void) { int a = 0, b = 0, c = 0; int x = 5; (x > 3) ? (a = x, b = x * 2) : (c = x * 3); return a + b + c; }";
         let unit = parse::parse(src).unwrap();
-        let ops = lower_function(
-            &unit.functions[0],
-            &HashMap::new(),
-            &unit.struct_defs,
-            &unit.enum_constants,
-            &unit.typedefs,
-        )
-        .unwrap()
-        .ops;
+        // As the code is made, after the constraints were checked: the
+        // check lowers the arm not taken too.
+        let known = HashSet::new();
+        let none = HashMap::new();
+        let lower_unit = LowerUnitCtx {
+            known_functions: &known,
+            declared_functions: &known,
+            function_return_types: &none,
+            function_param_types: &HashMap::new(),
+            prototyped: &HashMap::new(),
+            variadic_functions: &known,
+            check_constraints: false,
+            struct_packs: &[],
+            asm_specs: &[],
+        };
+        let ops = lower_function_with_known(&unit.functions[0], &none, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit)
+            .unwrap()
+            .ops;
         assert!(
             !ops.windows(2).any(|window| matches!(
                 window,

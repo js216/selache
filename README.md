@@ -108,16 +108,11 @@ Example workflow:
 
 ### Known bugs
 
-1. Each C99 constraint has a case selcc must refuse, in
-  xtest/cases/core-reject, but not every form of each: one that no case
-  covers may compile with no diagnostic (5.1.1.3).  core-reject/
-  COVERAGE.md lists the forms of the clauses checked.  Syntax rules,
-  which 5.1.1.3 holds to a diagnostic too, are not checked one by one
 2. selcc takes about 4.7 KB of memory per case label of a switch: 187 MB
   and 13 s for 40000, one in three values of a range (gcc -O2 106 MB and
   1.4 s with a jump table, which selcc does not make; gcc -O0 174 MB;
   clang -O2 315 MB and 42 minutes): each pass holds the function's
-  operations two or three times over, with tables of its own beside
+  operations two or three times over, and tables of its own for each
 3. selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
   than their hand assembly (dsp/*.s): a float sum stays one chain, two
   cycles a term, where the assembly keeps several (C fixes the order); a
@@ -155,6 +150,10 @@ Example workflow:
     a run of the loop
   - a DM load from L2 whose instruction waits for a product: a cycle a
     pass in short loops
+8. selcc holds `signed char` and plain `char` as one type, and `long
+  double` and `double`: a pointer to the one passes for a pointer to the
+  other, and a function of the one for a function of the other, with no
+  diagnostic, where C99 has them apart (6.2.5p15, 6.2.7, 6.5.16.1p1)
 
 ### Legal
 

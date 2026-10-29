@@ -6302,6 +6302,8 @@ fn scoped_const_int_expr_type(
     match expr {
         ast::Expr::IntLit(value, suffix) => Some(int_literal_type_for_fold(*value, *suffix)),
         ast::Expr::CharLit(_) => Some(types::Type::Int),
+        // size_t (C99 6.5.3.4p4), `unsigned int` as stddef.h has it.
+        ast::Expr::Sizeof(_) => Some(types::Type::Unsigned(Box::new(types::Type::Int))),
         ast::Expr::Unary { op, operand } => {
             if *op == ast::UnaryOp::LogNot {
                 Some(types::Type::Int)
@@ -15358,6 +15360,8 @@ fn const_int_expr_type(expr: &ast::Expr) -> Option<types::Type> {
     match expr {
         Expr::IntLit(v, suffix) => Some(int_literal_type_for_fold(*v, *suffix)),
         Expr::CharLit(_) => Some(types::Type::Int),
+        // size_t (C99 6.5.3.4p4), `unsigned int` as stddef.h has it.
+        Expr::Sizeof(_) => Some(types::Type::Unsigned(Box::new(types::Type::Int))),
         Expr::Unary { op, operand } => {
             if *op == UnaryOp::LogNot {
                 Some(types::Type::Int)

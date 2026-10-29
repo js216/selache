@@ -4369,6 +4369,19 @@ fn const_address_plus_offset(
             }
         }
     };
+    // The base is an address: `&x`, or an array, which converts to one,
+    // under any casts.  An object's value read, `p + 1` of a pointer `p`
+    // or `(int)a[0] + 1`, is none (C99 6.6p9), and was taken as the
+    // object's own address.
+    let mut under = base_expr;
+    while let Expr::Cast(_, inner) = under {
+        under = inner;
+    }
+    let address = matches!(under, Expr::AddrOf(_))
+        || static_expr_type(under, tctx, globals).is_some_and(|t| matches!(strip_type(&t, tctx), crate::types::Type::Array(..)));
+    if !address {
+        return None;
+    }
     let (root, byte_off, leaf_ty) = resolve_static_lvalue(strip_addr_of(base_expr), tctx, globals)?;
     // The displacement counts elements of what the base *points at*,
     // which is not the lvalue the chain reached: an array name decays to
