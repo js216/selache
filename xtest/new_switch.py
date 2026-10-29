@@ -8,7 +8,8 @@ Only 48 of 3201 corpus cases contained a switch at all, and none of them
 pushed on the shapes that make a backend choose between a jump table and
 a compare chain: dense runs, sparse runs, negative labels, a default that
 is not last, and a controlling expression whose type is narrower or wider
-than int.
+than int.  Runs of 9 to 40 labels, whole or with holes, are long enough
+for selcc's jump tables.
 
 Every case walks the whole label range plus values either side of it, so
 a table that is one entry short or offset by one shows up as a wrong
@@ -38,7 +39,14 @@ def labels(rnd, ty):
     """A label set of one of the shapes a dispatch has to cope with."""
     unsigned = "unsigned" in ty
     narrow = "char" in ty
-    shape = rnd.randint(0, 3)
+    shape = rnd.randint(0, 5)
+    if shape >= 4:                                  # long enough for a table
+        span = rnd.randint(9, 40)
+        base = rnd.randint(0, 40) if (unsigned or narrow) else rnd.randint(-60, 40)
+        run = list(range(base, base + span))
+        if shape == 4:
+            return run
+        return sorted(rnd.sample(run, max(9, span * rnd.randint(6, 9) // 10)))
     if shape == 0:                                  # dense run from zero
         base = 0
     elif shape == 1:                                # dense run, offset

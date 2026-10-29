@@ -233,6 +233,8 @@ struct CompiledFunction {
     // referencing an undefined symbol.
     label_insertions: HashMap<usize, Vec<String>>,
     is_static: bool,
+    /// Each jump table's symbol and the labels it holds.
+    jump_tables: Vec<(String, Vec<Label>)>,
 }
 
 /// The same, with the sections `#pragma section` asked for.  A name given
@@ -614,6 +616,7 @@ pub fn emit_module_sections(
             instrs,
             label_insertions: fr.label_insertions,
             is_static: func.is_static,
+            jump_tables: fr.jump_tables,
         });
     }
 
@@ -1070,11 +1073,24 @@ pub fn emit_module_sections(
     // budget: what does not fit goes to L2 rather than overflowing the
     // link, and the room goes to the objects estimated to be read most
     // often per byte.
+    // A jump table is a constant array of code addresses, the labels a
+    // branch to each would name.
+    let tables: Vec<(String, Vec<InitWord>)> = compiled
+        .iter()
+        .flat_map(|cf| {
+            cf.jump_tables.iter().map(|(symbol, labels)| {
+                (symbol.clone(), labels.iter().map(|l| InitWord::Sym(format!(".L_branch_{}_{l}", cf.name))).collect())
+            })
+        })
+        .collect();
+    let table_names: Vec<String> = tables.iter().map(|(n, _)| n.clone()).collect();
+    literals.extend(tables);
     let lit_names: Vec<String> = all_strings
         .iter()
         .enumerate()
         .map(|(i, _)| format!(".str{i}"))
         .chain(all_wide_strings.iter().enumerate().map(|(i, _)| format!(".wstr{i}")))
+        .chain(table_names)
         .collect();
     let placed: Vec<(&str, usize)> = data_entries
         .iter()
@@ -1902,6 +1918,8 @@ fn emit_var_bytes(
             .collect();
         let v = match val {
             InitWord::Num(n) => format!("0x{n:08X}"),
+            // A local label, a jump table's word, has no C name to dress.
+            InitWord::Sym(name) if name.starts_with(".L") => name.clone(),
             InitWord::Sym(name) => with_abi_suffix(name),
             InitWord::SymMinus(name, bytes) => format!("{} - {bytes}", with_abi_suffix(name)),
         };
@@ -5289,7 +5307,7 @@ fn emit_instr_line(mi: &MachInstr) -> std::result::Result<String, encode::Encode
         return Ok(substitute_reloc_target(&selinstr::instruction_to_text(&instr)?, target));
     }
     let base = selinstr::instruction_to_text(&mi.instr)?;
-    let Some(reloc) = mi.reloc.as_ref().filter(|_| !mi.is_asm()) else {
+    let Some(reloc) = mi.reloc.as_ref().filter(|r| !mi.is_asm() && r.kind != RelocKind::JumpTable) else {
         return Ok(base);
     };
     // Local labels (synthesised internal references like the
@@ -5378,6 +5396,8 @@ struct FnEmitResult {
     cost: f64,
     /// Whether allocation steered any operand into a multifunction group.
     steered: bool,
+    /// Each jump table's symbol and the labels it holds.
+    jump_tables: Vec<(String, Vec<Label>)>,
 }
 
 /// TU-wide context reused across every function lowering: struct /
@@ -5859,6 +5879,7 @@ fn emit_function_with(
         unit.complex_arg_callees,
         &lower_result_asm_blocks,
     );
+    let jump_tables = isel::jump_tables();
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} num_params={} ===", func.name, num_params);
         eprintln!("=== {} IR/isel ===", func.name);
@@ -6155,6 +6176,7 @@ fn emit_function_with(
         label_insertions: new_label_insertions,
         cost,
         steered,
+        jump_tables,
     })
 }
 
@@ -9214,6 +9236,23 @@ fn resolve_branches(
             for (at, names) in [(i, mi.asm_labels_before()), (i + 1, mi.asm_labels_after())] {
                 for name in names {
                     label_insertions.entry(prologue_len + at).or_default().push(name.to_string());
+                }
+            }
+            out.push(mi.clone());
+            continue;
+        }
+        // A jump through a table: each label it holds is one the table
+        // names, `.L_branch_` as a branch's.
+        if let Some(r) = mi.reloc.as_ref().filter(|r| r.kind == RelocKind::JumpTable) {
+            for label in crate::isel::jump_table_targets(&r.symbol).unwrap_or_default() {
+                let Some(&at) = label_map.get(&label) else {
+                    unresolved.push(label);
+                    continue;
+                };
+                let name = format!(".L_branch_{func_name}_{label}");
+                let slot = label_insertions.entry(at + prologue_len).or_default();
+                if !slot.contains(&name) {
+                    slot.push(name);
                 }
             }
             out.push(mi.clone());

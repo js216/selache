@@ -183,8 +183,8 @@ fn in_loop(ops: &[IrOp]) -> Vec<bool> {
     let labels = crate::loops::label_positions(ops);
     let mut mark = vec![0i32; ops.len() + 1];
     for (i, op) in ops.iter().enumerate() {
-        if let IrOp::Branch(l) | IrOp::BranchCond(_, l) = op {
-            if let Some(&t) = labels.get(l) {
+        for l in op.targets() {
+            if let Some(&t) = labels.get(&l) {
                 if t <= i {
                     mark[t] += 1;
                     mark[i + 1] -= 1;
@@ -279,6 +279,9 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
             IrOp::LoadStackArg(d, k) => out.push(IrOp::Copy(v(*d), args[nreg + *k as usize])),
             IrOp::Label(l) => out.push(IrOp::Label(l + s.lbase)),
             IrOp::Branch(l) => out.push(IrOp::Branch(l + s.lbase)),
+            IrOp::JumpTable(i, targets) => {
+                out.push(IrOp::JumpTable(v(*i), Box::new(targets.iter().map(|l| l + s.lbase).collect())));
+            }
             IrOp::BranchCond(c, l) => out.push(IrOp::BranchCond(*c, l + s.lbase)),
             IrOp::FrameAddr(d, o) => out.push(IrOp::FrameAddr(v(*d), o + s.fbase as i32)),
             IrOp::Load(d, 0, o) => out.push(IrOp::Load(v(*d), 0, o + s.fbase as i32)),

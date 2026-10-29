@@ -632,6 +632,11 @@ fn is_call(instr: &Instruction) -> bool {
     )
 }
 
+/// The jump through a jump table, also JUMP (M13, I12) but no call.
+fn is_table_jump(mi: &MachInstr) -> bool {
+    mi.reloc.as_ref().is_some_and(|r| r.kind == crate::mach::RelocKind::JumpTable)
+}
+
 /// A return: JUMP (M14, I12) or RTS.
 fn is_return(instr: &Instruction) -> bool {
     matches!(
@@ -735,7 +740,7 @@ fn effects(instrs: &[MachInstr]) -> Vec<Effect> {
                 _ => {}
             }
         }
-        if is_call(&mi.instr) {
+        if is_call(&mi.instr) && !is_table_jump(mi) {
             e.puses |= pending_args;
             e.pdefs |= call_clobbers(mi);
             pending_args = 0;

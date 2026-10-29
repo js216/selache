@@ -29,6 +29,24 @@ pub struct IselResult {
     pub call_return_labels: Vec<(usize, String)>,
 }
 
+thread_local! {
+    /// The jump tables of the function selected last: each table's symbol,
+    /// which the jump through it carries, and the labels it holds.  The
+    /// passes after selection read a table jump's successors here.
+    static JUMP_TABLES: std::cell::RefCell<Vec<(String, Vec<Label>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The labels the table named `symbol` holds, of the function selected
+/// last.
+pub fn jump_table_targets(symbol: &str) -> Option<Vec<Label>> {
+    JUMP_TABLES.with(|t| t.borrow().iter().find(|(s, _)| s == symbol).map(|(_, l)| l.clone()))
+}
+
+/// The jump tables of the function selected last.
+pub fn jump_tables() -> Vec<(String, Vec<Label>)> {
+    JUMP_TABLES.with(|t| t.borrow().clone())
+}
+
 /// libsel's float division, `float ___fdiv(float, float)` (support/fdiv.c).
 pub const FDIV_HELPER: &str = "___fdiv";
 
@@ -58,6 +76,7 @@ pub fn select_with_name(
     let mut instrs = Vec::new();
     let mut label_positions = Vec::new();
     let mut call_return_labels: Vec<(usize, String)> = Vec::new();
+    JUMP_TABLES.with(|t| t.borrow_mut().clear());
     let mut call_site_counter = 0u32;
 
     // Reserve seven scratch vregs for the inline FDiv expansion. The
@@ -1552,6 +1571,53 @@ pub fn select_with_name(
                         target: BranchTarget::PcRelative(*label as i32),
                     },
                     reloc: None,
+                });
+            }
+
+            // I4 at the table, M4 the index, I12 the word there, and a jump
+            // through it.  No hardware loop is running here (loops with a
+            // table in them never become one), so the DAG walks' M
+            // registers are free.
+            IrOp::JumpTable(index, targets) => {
+                let symbol = JUMP_TABLES.with(|t| {
+                    let mut t = t.borrow_mut();
+                    let symbol = format!(".L_jt_{func_name}_{}", t.len());
+                    t.push((symbol.clone(), targets.to_vec()));
+                    symbol
+                });
+                let fixed = |group: u32, n: u32| target::UREG_FIXED_TAG | group | n;
+                instrs.push(MachInstr {
+                    instr: Instruction::LoadImm { ureg: fixed(0x10, 4), value: 0 },
+                    reloc: Some(Reloc { symbol: symbol.clone(), kind: RelocKind::Addr24 }),
+                });
+                instrs.push(MachInstr { instr: Instruction::URegMove { dest: fixed(0x20, 4), src: *index }, reloc: None });
+                instrs.push(MachInstr {
+                    instr: Instruction::UregDagMove {
+                        pm: false,
+                        write: false,
+                        ureg: fixed(0x10, 12),
+                        i_reg: 4,
+                        m_reg: 4,
+                        cond: target::COND_TRUE,
+                        compute: None,
+                        post_modify: false,
+                        lw: false,
+                    },
+                    reloc: None,
+                });
+                // JUMP (M13, I12): M13 is 0 from startup.
+                instrs.push(MachInstr {
+                    instr: Instruction::IndirectBranch {
+                        call: false,
+                        cond: target::COND_TRUE,
+                        pm_i: 4,
+                        pm_m: 5,
+                        delayed: false,
+                        la: false,
+                        ci: false,
+                        compute: None,
+                    },
+                    reloc: Some(Reloc { symbol, kind: RelocKind::JumpTable }),
                 });
             }
 
@@ -4892,7 +4958,7 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
             | IrOp::Label(_)
             | IrOp::HardwareLoop { .. }
             | IrOp::Nop => {}
-            IrOp::HardwareLoopReg { count, .. } => bump(*count),
+            IrOp::HardwareLoopReg { count, .. } | IrOp::JumpTable(count, _) => bump(*count),
         }
     }
     m

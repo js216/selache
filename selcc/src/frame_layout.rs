@@ -45,11 +45,13 @@ pub(crate) fn loop_depth(ops: &[IrOp]) -> Vec<u32> {
     let mut mark = vec![0i64; ops.len() + 1];
     for (i, op) in ops.iter().enumerate() {
         match op {
-            IrOp::Branch(l) | IrOp::BranchCond(_, l) => {
-                if let Some(&t) = labels.get(l) {
-                    if t <= i {
-                        mark[t] += 1;
-                        mark[i + 1] -= 1;
+            IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::JumpTable(..) => {
+                for l in op.targets() {
+                    if let Some(&t) = labels.get(&l) {
+                        if t <= i {
+                            mark[t] += 1;
+                            mark[i + 1] -= 1;
+                        }
                     }
                 }
             }
@@ -306,10 +308,12 @@ fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usiz
     let mut loops = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         match op {
-            IrOp::Branch(l) | IrOp::BranchCond(_, l) => {
-                if let Some(&t) = labels.get(l) {
-                    if t <= i {
-                        loops.push((t, i));
+            IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::JumpTable(..) => {
+                for l in op.targets() {
+                    if let Some(&t) = labels.get(&l) {
+                        if t <= i {
+                            loops.push((t, i));
+                        }
                     }
                 }
             }

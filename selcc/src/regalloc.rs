@@ -916,6 +916,22 @@ fn compute_successors(instrs: &[MachInstr], label_positions: &[(u32, usize)]) ->
                     successors[i].push(next);
                 }
             }
+            // A jump through a jump table goes where its table says, and
+            // nowhere else.
+            Instruction::IndirectBranch { call: false, .. }
+                if mi.reloc.as_ref().is_some_and(|r| r.kind == crate::mach::RelocKind::JumpTable) =>
+            {
+                let symbol = &mi.reloc.as_ref().expect("checked").symbol;
+                let mut to: Vec<usize> = crate::isel::jump_table_targets(symbol)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|l| label_to_index.get(l).copied())
+                    .filter(|&idx| idx < instrs.len())
+                    .collect();
+                to.sort_unstable();
+                to.dedup();
+                successors[i] = to;
+            }
             Instruction::IndirectBranch {
                 call: false, pm_m, ..
             } if pm_m == DAG_M_ZERO => {
@@ -1823,7 +1839,8 @@ impl Allocator {
                 // dispatch local to this match arm instead of
                 // threading a call/return marker through the whole
                 // isel → regalloc pipeline.
-                if pm_m == 5 {
+                let table = mi.reloc.as_ref().is_some_and(|r| r.kind == crate::mach::RelocKind::JumpTable);
+                if pm_m == 5 && !table {
                     self.spill_caller_saved(&mut spill_pre);
                     for p in self.arg_setup_pins.drain(..) {
                         self.pinned.remove(&p);

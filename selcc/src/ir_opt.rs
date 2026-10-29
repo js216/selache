@@ -728,7 +728,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
                 result.push(op.clone());
             }
 
-            IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::Label(_) => {
+            IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::BranchCond(..) | IrOp::Label(_) => {
                 affine.clear();
                 result.push(op.clone());
             }
@@ -860,7 +860,7 @@ pub fn strength_reduce_nonnegative_divisions(ops: &[IrOp]) -> Vec<IrOp> {
             | IrOp::CallIndirect(..)
             | IrOp::CallStruct { .. }
             | IrOp::CallIndirectStruct { .. }
-            | IrOp::Branch(_)
+            | IrOp::Branch(_) | IrOp::JumpTable(..)
             | IrOp::Label(_)
             | IrOp::HardwareLoop { .. }
             | IrOp::HardwareLoopReg { .. } => {
@@ -1156,7 +1156,7 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
         matches!(
             op,
             IrOp::Label(_)
-                | IrOp::Branch(_)
+                | IrOp::Branch(_) | IrOp::JumpTable(..)
                 | IrOp::BranchCond(..)
                 | IrOp::Call(..)
                 | IrOp::CallIndirect(..)
@@ -1938,7 +1938,7 @@ fn used_frame_load_locs(ops: &[IrOp]) -> HashSet<FrameMemLoc> {
         if matches!(
             op,
             IrOp::Label(_)
-                | IrOp::Branch(_)
+                | IrOp::Branch(_) | IrOp::JumpTable(..)
                 | IrOp::BranchCond(..)
                 | IrOp::HardwareLoop { .. }
                 | IrOp::HardwareLoopReg { .. }
@@ -1988,7 +1988,7 @@ fn frame_addr_calc_vregs(ops: &[IrOp]) -> (HashSet<VReg>, HashSet<VReg>) {
         if matches!(
             op,
             IrOp::Label(_)
-                | IrOp::Branch(_)
+                | IrOp::Branch(_) | IrOp::JumpTable(..)
                 | IrOp::BranchCond(..)
                 | IrOp::HardwareLoop { .. }
                 | IrOp::HardwareLoopReg { .. }
@@ -2058,7 +2058,7 @@ pub fn canonicalize_frame_indirect_accesses(ops: &[IrOp]) -> Vec<IrOp> {
                 facts.update_after(op);
             }
             IrOp::Label(_)
-            | IrOp::Branch(_)
+            | IrOp::Branch(_) | IrOp::JumpTable(..)
             | IrOp::BranchCond(..)
             | IrOp::HardwareLoop { .. }
             | IrOp::HardwareLoopReg { .. }
@@ -2155,7 +2155,7 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
                 facts.update_after(op);
             }
             IrOp::Label(_)
-            | IrOp::Branch(_)
+            | IrOp::Branch(_) | IrOp::JumpTable(..)
             | IrOp::BranchCond(..)
             | IrOp::HardwareLoop { .. }
             | IrOp::HardwareLoopReg { .. }
@@ -2215,7 +2215,7 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
                 if matches!(
                     op,
                     IrOp::Label(_)
-                        | IrOp::Branch(_)
+                        | IrOp::Branch(_) | IrOp::JumpTable(..)
                         | IrOp::BranchCond(..)
                         | IrOp::HardwareLoop { .. }
                         | IrOp::HardwareLoopReg { .. }
@@ -2733,7 +2733,7 @@ pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
                 out.push(op.clone());
                 at_block_start = false;
             }
-            IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) => {
+            IrOp::Label(_) | IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::BranchCond(..) => {
                 flush_aliases(&mut aliases, &mut out);
                 out.push(op.clone());
                 at_block_start = true;
@@ -2762,7 +2762,7 @@ fn is_block_boundary(op: &IrOp) -> bool {
     matches!(
         op,
         IrOp::Label(_)
-            | IrOp::Branch(_)
+            | IrOp::Branch(_) | IrOp::JumpTable(..)
             | IrOp::BranchCond(..)
             | IrOp::Call(..)
             | IrOp::CallIndirect(..)
@@ -3223,6 +3223,7 @@ fn reachable_only(ops: &mut Vec<IrOp>) -> bool {
         match &ops[i] {
             IrOp::Ret(_) | IrOp::RetStruct { .. } => {}
             IrOp::Branch(l) => target(l),
+            IrOp::JumpTable(_, targets) => targets.iter().for_each(&mut target),
             IrOp::BranchCond(_, l)
             | IrOp::HardwareLoop { end_label: l, .. }
             | IrOp::HardwareLoopReg { end_label: l, .. } => {
@@ -3248,6 +3249,7 @@ pub fn remove_unreferenced_labels(ops: &[IrOp]) -> Vec<IrOp> {
             IrOp::Branch(label) | IrOp::BranchCond(_, label) => {
                 referenced.insert(*label);
             }
+            IrOp::JumpTable(_, targets) => referenced.extend(targets.iter().copied()),
             IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => {
                 referenced.insert(*end_label);
             }
@@ -3506,6 +3508,7 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                 // backward branch to a label inside the body (nested loop)
                 IrOp::Branch(target) if body_labels.contains(target) => true,
                 IrOp::BranchCond(_, target) if body_labels.contains(target) => true,
+                IrOp::JumpTable(..) => true,
                 _ => false,
             });
             if has_body_branch {
@@ -3523,12 +3526,7 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                 .iter()
                 .enumerate()
                 .filter(|(idx, _)| *idx < info.body_start || *idx >= info.step_start)
-                .any(|(_, op)| match op {
-                    IrOp::Branch(target) | IrOp::BranchCond(_, target) => {
-                        body_labels.contains(target)
-                    }
-                    _ => false,
-                });
+                .any(|(_, op)| op.targets().iter().any(|target| body_labels.contains(target)));
             if entered_from_outside {
                 continue;
             }
@@ -4185,7 +4183,7 @@ fn find_pointer_loop_bounds(
 ) -> Option<(usize, FrameMemLoc, FrameMemLoc)> {
     let block_start = ops[..label_top_idx]
         .iter()
-        .rposition(|op| matches!(op, IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..)))
+        .rposition(|op| matches!(op, IrOp::Label(_) | IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::BranchCond(..)))
         .map_or(0, |idx| idx + 1);
 
     let mut facts = FrameFacts::default();
@@ -4215,7 +4213,7 @@ fn find_pointer_loop_start(
 ) -> Option<(usize, FrameMemLoc)> {
     let block_start = ops[..label_top_idx]
         .iter()
-        .rposition(|op| matches!(op, IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..)))
+        .rposition(|op| matches!(op, IrOp::Label(_) | IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::BranchCond(..)))
         .map_or(0, |idx| idx + 1);
 
     let mut facts = FrameFacts::default();
@@ -4401,6 +4399,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::CallStruct { .. }
         | IrOp::CallIndirectStruct { .. }
         | IrOp::Branch(_)
+        | IrOp::JumpTable(..)
         | IrOp::BranchCond(..)
         | IrOp::Label(_)
         | IrOp::Store(..)
@@ -4439,7 +4438,7 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::LoadStackArg(..)
         | IrOp::StackArgAddr(..)
         | IrOp::Nop => Vec::new(),
-        IrOp::HardwareLoopReg { count, .. } => vec![*count],
+        IrOp::HardwareLoopReg { count, .. } | IrOp::JumpTable(count, _) => vec![*count],
         IrOp::Copy(_, s)
         | IrOp::Neg(_, s)
         | IrOp::BitNot(_, s)

@@ -590,7 +590,7 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
     for (i, op) in ops.iter().enumerate() {
         match op {
             IrOp::Label(_) if i > 0 => starts.push(i),
-            IrOp::Branch(_)
+            IrOp::Branch(_) | IrOp::JumpTable(..)
             | IrOp::BranchCond(..)
             | IrOp::Ret(_)
             | IrOp::RetStruct { .. }
@@ -632,8 +632,8 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
         for b in 0..starts.len() {
             let last = &ops[end(b) - 1];
             let falls = b + 1 == at_end
-                && !matches!(last, IrOp::Branch(_) | IrOp::Ret(_) | IrOp::RetStruct { .. });
-            let jumps = matches!(last, IrOp::Branch(l) | IrOp::BranchCond(_, l) if l == end_label);
+                && !matches!(last, IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::Ret(_) | IrOp::RetStruct { .. });
+            let jumps = last.targets().contains(end_label);
             if falls || jumps {
                 back.entry(b).or_default().push(top);
             }
@@ -651,6 +651,12 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
         match &ops[last] {
             IrOp::Ret(_) | IrOp::RetStruct { .. } => Vec::new(),
             IrOp::Branch(l) => to(l).map(|t| (t, None)).into_iter().collect(),
+            IrOp::JumpTable(_, targets) => {
+                let mut t: Vec<usize> = targets.iter().filter_map(to).collect();
+                t.sort_unstable();
+                t.dedup();
+                t.into_iter().map(|t| (t, None)).collect()
+            }
             IrOp::BranchCond(c, l) => {
                 let learnt = st.flags.as_ref().and_then(|f| edge_facts(*c, f));
                 let taken = to(l).map(|t| (t, learnt.map(|(x, yes, _)| (x, yes))));
@@ -689,6 +695,12 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
             let mut succ: Vec<usize> = match &ops[last] {
                 IrOp::Ret(_) | IrOp::RetStruct { .. } => Vec::new(),
                 IrOp::Branch(l) => to(l).into_iter().collect(),
+                IrOp::JumpTable(_, targets) => {
+                    let mut t: Vec<usize> = targets.iter().filter_map(to).collect();
+                    t.sort_unstable();
+                    t.dedup();
+                    t
+                }
                 IrOp::BranchCond(_, l) => to(l).into_iter().chain(next).collect(),
                 IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => {
                     next.into_iter().chain(to(end_label)).collect()

@@ -49,6 +49,10 @@ pub enum RelocKind {
     /// `clobbers` (a bit per register, outputs included) and reserves
     /// `outputs` until each has been copied out.
     Asm { first: bool, clobbers: u16, outputs: u16 },
+    /// Not a relocation: marks the jump through the jump table the symbol
+    /// names (`isel::jump_table_targets`), so that the passes after
+    /// selection know where it goes.
+    JumpTable,
 }
 
 impl MachInstr {
@@ -56,7 +60,7 @@ impl MachInstr {
     pub fn asm_marker(&self) -> Option<(bool, u16, u16)> {
         match self.reloc.as_ref()?.kind {
             RelocKind::Asm { first, clobbers, outputs } => Some((first, clobbers, outputs)),
-            RelocKind::Addr24 => None,
+            RelocKind::Addr24 | RelocKind::JumpTable => None,
         }
     }
 

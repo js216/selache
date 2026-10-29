@@ -325,7 +325,7 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
     let labels = label_positions(ops);
     let jumped_to = ops
         .iter()
-        .any(|op| matches!(op, IrOp::Branch(l) | IrOp::BranchCond(_, l) if *l == end));
+        .any(|op| op.targets().contains(&end));
     if labels.get(&end) != Some(&e) {
         return None;
     }
@@ -457,15 +457,17 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
             if k == resume {
                 break;
             }
-            match op {
-                IrOp::Branch(l) | IrOp::BranchCond(_, l) if *l == end => *l = past,
-                _ => {}
+            for l in op.targets_mut() {
+                if *l == end {
+                    *l = past;
+                }
             }
         }
         for op in out.iter_mut().skip(resume) {
-            match op {
-                IrOp::Branch(l) | IrOp::BranchCond(_, l) if *l == end => *l = past,
-                _ => {}
+            for l in op.targets_mut() {
+                if *l == end {
+                    *l = past;
+                }
             }
         }
         out.insert(resume, IrOp::Label(past));
@@ -546,7 +548,7 @@ pub fn hoist_broadcast_mode(ops: &[IrOp]) -> Vec<IrOp> {
                     | IrOp::SetTwin(..)
                     | IrOp::GetTwin(..)
                     | IrOp::Label(_)
-                    | IrOp::Branch(_)
+                    | IrOp::Branch(_) | IrOp::JumpTable(..)
                     | IrOp::BranchCond(..)
                     | IrOp::Cmp(..)
                     | IrOp::UCmp(..)
@@ -565,7 +567,7 @@ pub fn hoist_broadcast_mode(ops: &[IrOp]) -> Vec<IrOp> {
         let inside = |p: usize| (h..=e).contains(&p);
         (h..=e).all(|k| {
             let op = &ops[k];
-            let leaves = matches!(op, IrOp::Branch(l) | IrOp::BranchCond(_, l) if labels.get(l).is_none_or(|&p| !inside(p)));
+            let leaves = matches!(op, IrOp::JumpTable(..)) || op.targets().iter().any(|l| labels.get(l).is_none_or(|&p| !inside(p)));
             // Another region loading through the register without
             // broadcasting.
             let plain_there = matches!(op, IrOp::Dag(DagOp::Load { i, bcast: false, .. }) if (*i == 1 || *i == 9) && reg_bit(*i) & bits != 0)
@@ -573,7 +575,7 @@ pub fn hoist_broadcast_mode(ops: &[IrOp]) -> Vec<IrOp> {
             in_line(op) && !leaves && !plain_there
         }) && !ops.iter().enumerate().any(|(k, op)| {
             // Entered past its start: only at its end, where the clear is.
-            !inside(k) && matches!(op, IrOp::Branch(l) | IrOp::BranchCond(_, l) if labels.get(l).is_some_and(|&p| inside(p) && p != e))
+            !inside(k) && op.targets().iter().any(|l| labels.get(l).is_some_and(|&p| inside(p) && p != e))
         })
     };
     let loops: Vec<(usize, usize)> = ops
@@ -646,10 +648,9 @@ pub fn reduce_in_regions(ops: &[IrOp]) -> Vec<IrOp> {
 fn reduce_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
     let jumped: HashSet<Label> = ops
         .iter()
-        .filter_map(|op| match op {
-            IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-            _ => None,
+        .flat_map(|op| match op {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => vec![*end_label],
+            _ => op.targets(),
         })
         .collect();
     let lanes = |op: &IrOp| -> Option<(u8, VReg, VReg, VReg)> {
@@ -818,7 +819,7 @@ fn entry_constant(ops: &[IrOp], h: usize, v: VReg) -> Option<i64> {
         k -= 1;
         match &ops[k] {
             // Past a join only a value set once is known.
-            IrOp::Label(_) | IrOp::Branch(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => {
+            IrOp::Label(_) | IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => {
                 return crate::loops::constant(ops, &defs, v)
             }
             op if dest_vregs(op).contains(&v) => match *op {

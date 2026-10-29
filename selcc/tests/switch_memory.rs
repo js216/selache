@@ -30,10 +30,11 @@ unsafe impl GlobalAlloc for Peak {
 #[global_allocator]
 static ALLOC: Peak = Peak;
 
-/// Ten thousand cases in one switch, some seventy thousand operations,
-/// took 58 MB: the passes each kept the function's operations two or
-/// three times over, with tables of their own per operation, and the
-/// statements stayed beside them to the end.
+/// Ten thousand cases in one switch took 58 MB: the passes each kept the
+/// function's operations two or three times over, with tables of their
+/// own per operation, and the statements stayed beside them to the end.
+/// Then 32 MB, a compare and a branch a case before its body, where a
+/// jump through a table goes now.
 #[test]
 fn a_switch_of_many_cases_compiles_in_little_memory() {
     let mut src = String::from("int f(int x)\n{\n    switch (x) {\n");
@@ -47,5 +48,5 @@ fn a_switch_of_many_cases_compiles_in_little_memory() {
     let asm = selcc::compile_to_asm(&src, "switch.c", &opts).expect("compiles");
     let peak = PEAK.load(Ordering::Relaxed) - before;
     assert!(asm.contains("f.:"), "f emitted");
-    assert!(peak < 40 << 20, "compiling took {} MB at its peak", peak >> 20);
+    assert!(peak < 25 << 20, "compiling took {} MB at its peak", peak >> 20);
 }

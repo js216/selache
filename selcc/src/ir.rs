@@ -172,6 +172,9 @@ pub enum IrOp {
     },
     /// Unconditional jump
     Branch(Label),
+    /// A jump to `targets[index]`, `index` in range by a test before it:
+    /// a dense switch.  It never falls through.
+    JumpTable(VReg, Box<Vec<Label>>),
     /// Conditional jump based on most recent Cmp
     BranchCond(Cond, Label),
     /// Conditional move based on the most recent Cmp/UCmp: `if cond { dst = src }`.
@@ -492,6 +495,26 @@ impl DagOp {
 /// Refuses IR in which anything defines vreg 0, the frame base of Load and
 /// Store: a pass that rewrites a vreg's readers would take every frame
 /// access for a reader of it.
+impl IrOp {
+    /// The labels `self` may jump to.
+    pub fn targets(&self) -> Vec<Label> {
+        match self {
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => vec![*l],
+            IrOp::JumpTable(_, targets) => targets.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The labels `self` may jump to, to retarget.
+    pub fn targets_mut(&mut self) -> Vec<&mut Label> {
+        match self {
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => vec![l],
+            IrOp::JumpTable(_, targets) => targets.iter_mut().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 pub fn check_frame_base(ir: &[IrOp], at: &str) -> crate::error::Result<()> {
     match ir.iter().find(|op| crate::ir_opt::dest_vregs(op).contains(&0)) {
         Some(op) => Err(crate::error::Error::Compile {
@@ -676,6 +699,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             | IrOp::Label(_)
             | IrOp::HardwareLoop { .. }
             | IrOp::Nop => {}
+            IrOp::JumpTable(index, _) => record_used(*index, &mut used),
             IrOp::HardwareLoopReg { count, .. } => record_used(*count, &mut used),
             IrOp::Dag(d) => {
                 for v in d.dests().into_iter().chain(d.sources()) {
@@ -1008,6 +1032,7 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
             num_words: *num_words,
         },
         IrOp::Branch(l) => IrOp::Branch(*l),
+        IrOp::JumpTable(index, targets) => IrOp::JumpTable(apply(*index), targets.clone()),
         IrOp::BranchCond(c, l) => IrOp::BranchCond(*c, *l),
         IrOp::CondMove(a, b, c) => IrOp::CondMove(apply(*a), apply(*b), *c),
         IrOp::Label(l) => IrOp::Label(*l),

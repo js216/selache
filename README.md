@@ -108,11 +108,6 @@ Example workflow:
 
 ### Known bugs
 
-2. selcc takes about 4.7 KB of memory per case label of a switch: 187 MB
-  and 13 s for 40000, one in three values of a range (gcc -O2 106 MB and
-  1.4 s with a jump table, which selcc does not make; gcc -O0 174 MB;
-  clang -O2 315 MB and 42 minutes): each pass holds the function's
-  operations two or three times over, and tables of its own for each
 3. selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
   than their hand assembly (dsp/*.s): a float sum stays one chain, two
   cycles a term, where the assembly keeps several (C fixes the order); a

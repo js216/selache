@@ -13129,7 +13129,9 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
             Some(cases) if cases.len() > SWITCH_CHAIN_MAX => {
                 let default = default_idx.map_or(break_label, |di| ir_labels[di]);
                 let cases: Vec<(i64, Label)> = cases.into_iter().map(|(k, i)| (k, ir_labels[i])).collect();
-                emit_switch_search(ctx, switch_val, unsigned, &cases, default);
+                if !emit_switch_table(ctx, switch_val, &cases, default) {
+                    emit_switch_search(ctx, switch_val, unsigned, &cases, default);
+                }
                 true
             }
             _ => false,
@@ -13185,6 +13187,35 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
 /// Up to how many value cases a switch tests one after another; a leaf
 /// of the binary search tests as many.
 const SWITCH_CHAIN_MAX: usize = 8;
+
+/// Branch to the label of the case `x` equals, or to `default`, through
+/// a table of the labels of every value from the least case to the
+/// greatest: where the table, a word a value, is no larger than the
+/// compares it replaces, some four words a case.  Whether it was.
+/// SELCC_NO=jump_tables.
+fn emit_switch_table(ctx: &mut LowerCtx, x: VReg, cases: &[(i64, Label)], default: Label) -> bool {
+    let (Some(&(lo, _)), Some(&(hi, _))) = (cases.first(), cases.last()) else { return false };
+    let range = hi - lo + 1;
+    if crate::switches::off("jump_tables") || range > 4 * cases.len() as i64 || range > (1 << 24) {
+        return false;
+    }
+    let mut targets = vec![default; range as usize];
+    for &(k, l) in cases {
+        targets[(k - lo) as usize] = l;
+    }
+    // `x - lo`, unsigned, past `range - 1` is no case: below the least
+    // too, as it wraps (C99 6.2.5p9 holds for the 32 bits here).
+    let base = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(base, lo));
+    let index = ctx.alloc_vreg();
+    ctx.emit(IrOp::Sub(index, x, base));
+    let last = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(last, range - 1));
+    ctx.emit(IrOp::UCmp(index, last));
+    ctx.emit(IrOp::BranchCond(Cond::Gt, default));
+    ctx.emit(IrOp::JumpTable(index, Box::new(targets)));
+    true
+}
 
 /// Each value case's constant, in the promoted controlling type, with the
 /// index of its label, sorted by value: None unless every one lowers to a
