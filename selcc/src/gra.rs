@@ -1079,11 +1079,12 @@ pub fn with_steering<T>(on: bool, f: impl FnOnce() -> T) -> T {
 }
 
 /// One round: colour what can be coloured.  `Err` carries the vregs to
-/// spill.
+/// spill.  `temporaries`, among `unspillable`, are the spill code's own.
 fn colour(
     instrs: &[MachInstr],
     label_at: &BTreeMap<u32, usize>,
     unspillable: &BTreeSet<u32>,
+    temporaries: &BTreeSet<u32>,
 ) -> Result<HashMap<u32, u8>, Vec<u32>> {
     let eff = effects(instrs);
     // Dense numbering of the vregs.
@@ -1449,12 +1450,18 @@ fn colour(
                         })
                     })
                     .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                // A temporary merged with a value of its own pins that value,
+                // all its length: sixteen so pinned across one stretch left
+                // none for the next temporary.  The value goes to memory
+                // then, and the temporary stays.
+                let values: Vec<u32> = members[v].iter().map(|&m| vregs[m]).filter(|m| !temporaries.contains(m)).collect();
                 match freeable {
                     Some((_, holders)) => {
                         for x in holders {
                             spills.extend(members[x].iter().map(|&m| vregs[m]));
                         }
                     }
+                    None if !values.is_empty() && values.iter().all(|m| !unspillable.contains(m)) => spills.extend(values),
                     None => spills.extend(members[v].iter().map(|&m| vregs[m])),
                 }
             }
@@ -1745,6 +1752,7 @@ pub fn try_allocate(
 
     let mut next_vreg = used.iter().next_back().map_or(0, |&v| v + 1).max(num_params);
     let mut unspillable: BTreeSet<u32> = paired.clone();
+    let mut temporaries: BTreeSet<u32> = BTreeSet::new();
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
     let map = loop {
         let mut label_at = label_of(&index);
@@ -1754,7 +1762,7 @@ pub fn try_allocate(
                 *v = stream.len();
             }
         }
-        match colour(&stream, &label_at, &unspillable) {
+        match colour(&stream, &label_at, &unspillable, &temporaries) {
             Ok(m) => break m,
             Err(vs) => {
                 let mut new_spills = BTreeMap::new();
@@ -1773,6 +1781,7 @@ pub fn try_allocate(
                 let (out, moved, temps) = spill(&stream, &new_spills, &labels, &mut next_vreg);
                 for t in temps {
                     unspillable.insert(t);
+                    temporaries.insert(t);
                 }
                 for x in index.iter_mut() {
                     *x = moved.get(*x).copied().unwrap_or(out.len());
