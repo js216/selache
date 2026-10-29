@@ -260,7 +260,7 @@ fn compile_to_asm_in(
         }
         run(&mut unit);
     }
-    let module = emit_asm::emit_module_sections(&unit, opts.char_size, sections)?;
+    let module = emit_asm::emit_module_sections(&mut unit, opts.char_size, sections)?;
     Ok(module.text)
 }
 

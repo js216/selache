@@ -217,7 +217,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
 }
 
 pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> {
-    emit_module_sections(unit, _char_size, &std::collections::HashMap::new())
+    emit_module_sections(&mut unit.clone(), _char_size, &std::collections::HashMap::new())
 }
 
 /// libsel's symbol for printf's floating conversions.
@@ -238,8 +238,10 @@ struct CompiledFunction {
 /// The same, with the sections `#pragma section` asked for.  A name given
 /// there wins over the size-based choice below, which is the point: a buffer
 /// a DMA engine has to reach cannot be left to land wherever it fits.
+/// The functions' statements are dropped from `unit` once all are
+/// lowered.
 pub fn emit_module_sections(
-    unit: &TranslationUnit,
+    unit: &mut TranslationUnit,
     _char_size: u8,
     pragma_sections: &std::collections::HashMap<String, String>,
 ) -> Result<AsmModule> {
@@ -489,6 +491,33 @@ pub fn emit_module_sections(
         named
     };
     let lowered: HashMap<String, lower::LowerResult> = lowered.into_iter().map(|f| (f.name, f.ir)).collect();
+    // What the statements read and call, for placement; then the
+    // statements go, which are as large as the IR and would stay for the
+    // rest of the unit.
+    // SELCC_NO=hot_data: every object equally warm, so declaration order.
+    let hot_tallies = (!crate::switches::off("hot_data")).then(|| crate::hotness::tally(unit, &HashMap::new()));
+    let place_tallies = auto_place.then(|| {
+        let mut shapes: HashMap<String, crate::hotness::Shape> = HashMap::new();
+        let objects = unit
+            .globals
+            .iter()
+            .map(|g| (g.name.clone(), &g.ty))
+            .chain(lowered.values().flat_map(|r| &r.static_locals).map(|sl| (sl.symbol.clone(), &sl.ty)));
+        for (name, ty) in objects {
+            let mut dims = Vec::new();
+            let mut t = ty;
+            while let crate::types::Type::Array(elem, n) = t {
+                dims.push(n.unwrap_or(1));
+                t = elem;
+            }
+            let words = f64::from(crate::types::size_bytes_ctx(ty, &unit_tctx)) / 4.0;
+            shapes.insert(name, crate::hotness::Shape { words, dims });
+        }
+        crate::hotness::tally(unit, &shapes)
+    });
+    for func in &mut unit.functions {
+        func.body = Vec::new();
+    }
     let readonly_words = readonly_words(
         unit.globals
             .iter()
@@ -1064,11 +1093,9 @@ pub fn emit_module_sections(
             (c.name.clone(), syms)
         })
         .collect();
-    // SELCC_NO=hot_data: every object equally warm, so declaration order.
-    let heat = if crate::switches::off("hot_data") {
-        HashMap::new()
-    } else {
-        crate::hotness::data_hotness(unit, &machine_refs)
+    let heat = match &hot_tallies {
+        Some(t) => crate::hotness::data_hotness(unit, t, &machine_refs),
+        None => HashMap::new(),
     };
     let pinned_l1_bytes: usize = placed
         .iter()
@@ -1276,24 +1303,8 @@ pub fn emit_module_sections(
         }
     }
 
-    if auto_place {
-        let mut shapes: HashMap<String, crate::hotness::Shape> = HashMap::new();
-        let objects = unit
-            .globals
-            .iter()
-            .map(|g| (g.name.clone(), &g.ty))
-            .chain(all_static_locals.iter().map(|sl| (sl.symbol.clone(), &sl.ty)));
-        for (name, ty) in objects {
-            let mut dims = Vec::new();
-            let mut t = ty;
-            while let crate::types::Type::Array(elem, n) = t {
-                dims.push(n.unwrap_or(1));
-                t = elem;
-            }
-            let words = f64::from(crate::types::size_bytes_ctx(ty, &unit_tctx)) / 4.0;
-            shapes.insert(name, crate::hotness::Shape { words, dims });
-        }
-        emit_place_facts(&mut out, unit, &machine_refs, &shapes);
+    if let Some(t) = place_tallies {
+        emit_place_facts(&mut out, unit, t, &machine_refs);
     }
 
     // Refuse to emit a module that is missing a function: a stub in its
@@ -1486,10 +1497,10 @@ fn emit_body(out: &mut String, cf: &CompiledFunction) -> Result<()> {
 fn emit_place_facts(
     out: &mut String,
     unit: &TranslationUnit,
+    tallies: crate::hotness::Tallies,
     machine_refs: &[(String, Vec<String>)],
-    shapes: &HashMap<String, crate::hotness::Shape>,
 ) {
-    let facts = crate::hotness::facts(unit, machine_refs, shapes);
+    let facts = crate::hotness::facts(unit, tallies, machine_refs);
     // SELCC_NO=hot_data: no reads, so every object is equally warm to the
     // link as well.
     let reads = !crate::switches::off("hot_data");
@@ -5490,7 +5501,10 @@ fn emit_function_with(
     unit: &UnitCtx<'_>,
     simd: bool,
 ) -> Result<FnEmitResult> {
-    let lower_result = lowered.clone();
+    // The passes start from `lowered.ops` and make their own copies; a
+    // second one held here for the whole function was the largest thing
+    // alive in a function of many thousand operations.
+    let lower_result = lower::LowerResult { ops: Vec::new(), ..lowered.clone() };
     let strings = lower_result.strings;
     let wide_strings = lower_result.wide_strings;
     let static_locals = lower_result.static_locals;
@@ -5548,12 +5562,12 @@ fn emit_function_with(
         }
         global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
     };
-    crate::ir::check_frame_base(&lower_result.ops, "after lowering and inlining")?;
-    let mut ir = ir_pass!(
-        lower_result.ops,
-        "canonicalize_frame_indirect_accesses",
-        ir_opt::canonicalize_frame_indirect_accesses
-    );
+    crate::ir::check_frame_base(&lowered.ops, "after lowering and inlining")?;
+    let mut ir = if run("canonicalize_frame_indirect_accesses") {
+        ir_opt::canonicalize_frame_indirect_accesses(&lowered.ops)
+    } else {
+        lowered.ops.clone()
+    };
     ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
     ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
     if !func.is_variadic {
@@ -9409,7 +9423,7 @@ mod tests {
     /// placed nowhere still goes in.
     #[test]
     fn a_placed_function_is_not_copied_into_another_section() {
-        let unit = parse::parse(
+        let mut unit = parse::parse(
             "static float hot(float *x, unsigned n) { float s = 0.0f; for (unsigned i = 0; i < n; i++) s += x[i]; return s; }\n\
              static float plain(float *x, unsigned n) { float s = 1.0f; for (unsigned i = 0; i < n; i++) s *= x[i]; return s; }\n\
              float cold(float *x, unsigned n) { return hot(x, n) + plain(x, n); }\n",
@@ -9421,7 +9435,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let m = emit_module_sections(&unit, 8, &sections).unwrap();
+        let m = emit_module_sections(&mut unit, 8, &sections).unwrap();
         assert!(m.text.contains("hot."), "hot was copied into cold:\n{}", m.text);
         assert!(!m.text.contains("plain."), "plain stayed a call:\n{}", m.text);
     }

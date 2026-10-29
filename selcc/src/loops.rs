@@ -74,19 +74,45 @@ pub(crate) fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
         .collect()
 }
 
+/// The operations control can go to from each one, `succ[i]` those of
+/// operation `i`: all in one list, as a list for each operation took
+/// more than the few it held.
+pub(crate) struct Successors {
+    at: Vec<usize>,
+    to: Vec<usize>,
+}
+
+impl Successors {
+    pub(crate) fn len(&self) -> usize {
+        self.at.len() - 1
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &[usize]> {
+        (0..self.len()).map(|i| &self[i])
+    }
+}
+
+impl std::ops::Index<usize> for Successors {
+    type Output = [usize];
+
+    fn index(&self, i: usize) -> &[usize] {
+        &self.to[self.at[i]..self.at[i + 1]]
+    }
+}
+
 /// The operations control can go to from each one.
-pub(crate) fn successors(ops: &[IrOp]) -> Vec<Vec<usize>> {
+pub(crate) fn successors(ops: &[IrOp]) -> Successors {
     let n = ops.len();
     let labels = label_positions(ops);
-    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut edges: Vec<(usize, usize)> = Vec::with_capacity(n + n / 4);
     for (i, op) in ops.iter().enumerate() {
         let falls = !matches!(op, IrOp::Branch(_) | IrOp::Ret(_) | IrOp::RetStruct { .. });
         if falls && i + 1 < n {
-            succ[i].push(i + 1);
+            edges.push((i, i + 1));
         }
         if let IrOp::Branch(l) | IrOp::BranchCond(_, l) = op {
             if let Some(&t) = labels.get(l) {
-                succ[i].push(t);
+                edges.push((i, t));
             }
         }
     }
@@ -95,12 +121,21 @@ pub(crate) fn successors(ops: &[IrOp]) -> Vec<Vec<usize>> {
         if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
             if let Some(&e) = labels.get(end_label) {
                 if e > i + 1 {
-                    succ[e - 1].push(i + 1);
+                    edges.push((e - 1, i + 1));
                 }
             }
         }
     }
-    succ
+    // Stable: each operation's own edges keep their order.
+    edges.sort_by_key(|&(from, _)| from);
+    let mut at = vec![0; n + 1];
+    for &(from, _) in &edges {
+        at[from + 1] += 1;
+    }
+    for i in 0..n {
+        at[i + 1] += at[i];
+    }
+    Successors { at, to: edges.into_iter().map(|(_, t)| t).collect() }
 }
 
 /// Whether the flags are still to be read after each operation: a
@@ -741,7 +776,7 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     let mut leader = vec![false; n];
     leader[0] = true;
     for (i, ss) in succ.iter().enumerate() {
-        if ss.as_slice() != [i + 1] && i + 1 < n {
+        if *ss != [i + 1] && i + 1 < n {
             leader[i + 1] = true;
         }
         for &t in ss {
@@ -877,19 +912,27 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     // For each operand, the definitions earlier in its own block that it
     // can see, and whether one of them kills every older one: found in one
     // pass per block rather than by scanning back from every read, which
-    // cost the square of a block's length.
-    type Local = (VReg, Vec<usize>, bool);
-    let mut local: Vec<Vec<Local>> = vec![Vec::new(); n];
+    // cost the square of a block's length.  Operation i's operands are
+    // `locals[local_at[i]..local_at[i + 1]]`, each with its run of
+    // `local_defs`: one list for all, as a list for each held little.
+    let mut local_at: Vec<usize> = Vec::with_capacity(n + 1);
+    let mut locals: Vec<(VReg, usize, usize, bool)> = Vec::new();
+    let mut local_defs: Vec<usize> = Vec::new();
     for b in 0..nb {
         let mut cur: HashMap<VReg, (Vec<usize>, bool)> = HashMap::new();
         for i in range(b) {
-            local[i] = source_vregs(&ops[i])
-                .into_iter()
-                .map(|v| {
-                    let (defs, covered) = cur.get(&v).cloned().unwrap_or_default();
-                    (v, defs, covered)
-                })
-                .collect();
+            local_at.push(locals.len());
+            for v in source_vregs(&ops[i]) {
+                let start = local_defs.len();
+                let covered = match cur.get(&v) {
+                    Some((defs, covered)) => {
+                        local_defs.extend_from_slice(defs);
+                        *covered
+                    }
+                    None => false,
+                };
+                locals.push((v, start, local_defs.len(), covered));
+            }
             for d in dest_vregs(&ops[i]) {
                 if kills(&ops[i]) {
                     cur.insert(d, (vec![i], true));
@@ -955,17 +998,18 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             false
         })
     };
+    local_at.push(locals.len());
     let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
     while let Some(i) = stack.pop() {
         let b = block_of[i];
-        for (v, defs, covered) in std::mem::take(&mut local[i]) {
+        for &(v, start, end, covered) in &locals[local_at[i]..local_at[i + 1]] {
             let reach = |d: usize, live: &mut Vec<bool>, stack: &mut Vec<usize>| {
                 if !live[d] {
                     live[d] = true;
                     stack.push(d);
                 }
             };
-            for &j in &defs {
+            for &j in &local_defs[start..end] {
                 reach(j, &mut live, &mut stack);
             }
             if !covered {
@@ -983,11 +1027,9 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
-    ops.iter()
-        .enumerate()
-        .filter(|(i, _)| live[*i])
-        .map(|(_, op)| op.clone())
-        .collect()
+    let mut out = Vec::with_capacity(live.iter().filter(|&&l| l).count());
+    out.extend(ops.iter().zip(&live).filter(|(_, &l)| l).map(|(op, _)| op.clone()));
+    out
 }
 
 /// Each block's immediate dominator, block 0 the entry, by Lengauer and
@@ -1211,7 +1253,7 @@ fn read_before_written(ops: &[IrOp], watched: &HashSet<VReg>) -> HashSet<VReg> {
     let mut leader = vec![false; n];
     leader[0] = true;
     for (i, s) in succ.iter().enumerate() {
-        if s.as_slice() != [i + 1] {
+        if *s != [i + 1] {
             if i + 1 < n {
                 leader[i + 1] = true;
             }

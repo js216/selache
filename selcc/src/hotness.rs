@@ -32,8 +32,10 @@ const CALL_ROUNDS: usize = 64;
 /// refers to.  Objects the source cannot name -- string literals, the
 /// templates a local aggregate is copied from -- are counted there, once
 /// per run of the function that refers to them.
+/// `per_fn` is `tally(unit, &HashMap::new())`.
 pub fn data_hotness(
     unit: &TranslationUnit,
+    per_fn: &Tallies,
     machine_refs: &[(String, Vec<String>)],
 ) -> HashMap<String, f64> {
     let globals: HashSet<&str> = unit
@@ -41,14 +43,11 @@ pub fn data_hotness(
         .iter()
         .map(|g| g.name.as_str())
         .collect();
-    let defined: HashSet<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
-
-    let per_fn = tally_all(unit, &globals, &defined, &HashMap::new());
-
+    let per_fn = &per_fn.0;
     let weights = function_weights(&unit.functions, &per_fn);
 
     let mut hot: HashMap<String, f64> = HashMap::new();
-    for (func, counts) in unit.functions.iter().zip(&per_fn) {
+    for (func, counts) in unit.functions.iter().zip(per_fn) {
         let w = weights.get(func.name.as_str()).copied().unwrap_or(0.0);
         for (sym, n) in &counts.accesses {
             add(&mut hot, sym, w * n);
@@ -65,6 +64,18 @@ pub fn data_hotness(
     hot
 }
 
+
+/// What each function's statements read, call and take the address of:
+/// counted from the statements, before the unit drops them.
+pub struct Tallies(Vec<Counts>);
+
+/// The tallies of every function of `unit`, for `data_hotness` with no
+/// `shapes` and for `facts` with the unit's.
+pub fn tally(unit: &TranslationUnit, shapes: &HashMap<String, Shape>) -> Tallies {
+    let globals: HashSet<&str> = unit.globals.iter().map(|g| g.name.as_str()).collect();
+    let defined: HashSet<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
+    Tallies(tally_all(unit, &globals, &defined, shapes))
+}
 
 fn tally_all(
     unit: &TranslationUnit,
@@ -120,14 +131,11 @@ pub struct FnFacts {
 
 /// The per-run facts of every function in the unit.  `machine_refs` adds,
 /// once a run, the objects only the generated code names.
-pub fn facts(
-    unit: &TranslationUnit,
-    machine_refs: &[(String, Vec<String>)],
-    shapes: &HashMap<String, Shape>,
-) -> Facts {
+/// `per_fn` is `tally` with the shapes of the unit's objects.
+pub fn facts(unit: &TranslationUnit, per_fn: Tallies, machine_refs: &[(String, Vec<String>)]) -> Facts {
     let globals: HashSet<&str> = unit.globals.iter().map(|g| g.name.as_str()).collect();
     let defined: HashSet<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
-    let per_fn = tally_all(unit, &globals, &defined, shapes);
+    let per_fn = per_fn.0;
     let mut addr_taken = HashSet::new();
     let mut funcs = Vec::with_capacity(per_fn.len());
     for (func, c) in unit.functions.iter().zip(per_fn) {
@@ -609,7 +617,7 @@ mod tests {
 
     fn hot(src: &str) -> HashMap<String, f64> {
         let unit = crate::parse::parse(src).expect("parse");
-        data_hotness(&unit, &[])
+        data_hotness(&unit, &tally(&unit, &HashMap::new()), &[])
     }
 
     #[test]

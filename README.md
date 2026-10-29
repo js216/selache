@@ -113,8 +113,11 @@ Example workflow:
   covers may compile with no diagnostic (5.1.1.3).  core-reject/
   COVERAGE.md lists the forms of the clauses checked.  Syntax rules,
   which 5.1.1.3 holds to a diagnostic too, are not checked one by one
-2. selcc takes about 6 KB of memory per case label of a switch: 243 MB
-  and 15 s for 40000 (gcc -O2 102 MB, -O0 173 MB; clang -O2 312 MB)
+2. selcc takes about 4.7 KB of memory per case label of a switch: 187 MB
+  and 13 s for 40000, one in three values of a range (gcc -O2 106 MB and
+  1.4 s with a jump table, which selcc does not make; gcc -O0 174 MB;
+  clang -O2 315 MB and 42 minutes): each pass holds the function's
+  operations two or three times over, with tables of its own beside
 3. selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
   than their hand assembly (dsp/*.s): a float sum stays one chain, two
   cycles a term, where the assembly keeps several (C fixes the order); a

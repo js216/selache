@@ -1625,17 +1625,18 @@ pub fn fold_constant_add_chains(ops: &[IrOp]) -> Vec<IrOp> {
 }
 
 pub fn dead_code_eliminate(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut current = ops.to_vec();
-    loop {
-        let next = dead_code_eliminate_once(&current);
-        if next == current {
-            return next;
-        }
+    let Some(mut current) = dead_code_eliminate_once(ops) else {
+        return ops.to_vec();
+    };
+    while let Some(next) = dead_code_eliminate_once(&current) {
         current = next;
     }
+    current
 }
 
-fn dead_code_eliminate_once(ops: &[IrOp]) -> Vec<IrOp> {
+/// `ops` without the operations whose results nothing reads, or None
+/// when every one is read.
+fn dead_code_eliminate_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
     // Collect the set of all vregs that appear as source operands.
     let mut used: HashSet<VReg> = HashSet::new();
     for op in ops {
@@ -1644,16 +1645,23 @@ fn dead_code_eliminate_once(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
 
-    ops.iter()
-        .filter(|op| {
+    let keep: Vec<bool> = ops
+        .iter()
+        .map(|op| {
             let dests = dest_vregs(op);
             // Keep destination-producing ops if any written vreg is used.
             // Multi-word ops write adjacent vregs, so checking only the
             // low half can delete the high-half producer.
             dests.is_empty() || dests.iter().any(|dst| used.contains(dst)) || has_side_effects(op)
         })
-        .cloned()
-        .collect()
+        .collect();
+    let kept = keep.iter().filter(|&&k| k).count();
+    if kept == ops.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(kept);
+    out.extend(ops.iter().zip(&keep).filter(|(_, &k)| k).map(|(op, _)| op.clone()));
+    Some(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1994,9 +2002,7 @@ fn frame_addr_calc_vregs(ops: &[IrOp]) -> (HashSet<VReg>, HashSet<VReg>) {
     (addr_defs, offset_consts)
 }
 
-fn remove_dead_frame_addr_calcs(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut current = ops.to_vec();
-
+fn remove_dead_frame_addr_calcs(mut current: Vec<IrOp>) -> Vec<IrOp> {
     loop {
         let mut used = HashSet::new();
         for op in &current {
@@ -2006,23 +2012,16 @@ fn remove_dead_frame_addr_calcs(ops: &[IrOp]) -> Vec<IrOp> {
         }
 
         let (addr_defs, offset_consts) = frame_addr_calc_vregs(&current);
-        let next: Vec<IrOp> = current
-            .iter()
-            .filter(|op| match op {
-                IrOp::FrameAddr(dst, _) => used.contains(dst),
-                IrOp::Copy(dst, _) | IrOp::Add(dst, _, _) if addr_defs.contains(dst) => {
-                    used.contains(dst)
-                }
-                IrOp::LoadImm(dst, _) if offset_consts.contains(dst) => used.contains(dst),
-                _ => true,
-            })
-            .cloned()
-            .collect();
-
-        if next.len() == current.len() {
-            return next;
+        let before = current.len();
+        current.retain(|op| match op {
+            IrOp::FrameAddr(dst, _) => used.contains(dst),
+            IrOp::Copy(dst, _) | IrOp::Add(dst, _, _) if addr_defs.contains(dst) => used.contains(dst),
+            IrOp::LoadImm(dst, _) if offset_consts.contains(dst) => used.contains(dst),
+            _ => true,
+        });
+        if current.len() == before {
+            return current;
         }
-        current = next;
     }
 }
 
@@ -2084,7 +2083,7 @@ pub fn canonicalize_frame_indirect_accesses(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
 
-    remove_dead_frame_addr_calcs(&out)
+    remove_dead_frame_addr_calcs(out)
 }
 
 /// Forward frame-relative loads from the latest store in the same basic block.
@@ -2230,7 +2229,7 @@ pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
         })
         .collect();
 
-    remove_dead_frame_addr_calcs(&filtered)
+    remove_dead_frame_addr_calcs(filtered)
 }
 
 /// True while a comparison's flags are still needed.
@@ -3103,8 +3102,15 @@ pub fn elide_noop_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
 /// only jumps on goes to that jump's target, and a jump to the label right
 /// after it goes nowhere.  Folding a test away leaves both behind.
 pub fn thread_jumps(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut out = ops.to_vec();
+    thread_jumps_in(&mut out);
+    out
+}
+
+/// `thread_jumps` on `ops` in place: whether it changed anything.
+fn thread_jumps_in(ops: &mut Vec<IrOp>) -> bool {
     if crate::switches::off("thread_jumps") {
-        return ops.to_vec();
+        return false;
     }
     let at: HashMap<Label, usize> = ops
         .iter()
@@ -3143,19 +3149,25 @@ pub fn thread_jumps(ops: &[IrOp]) -> Vec<IrOp> {
         }
         l
     };
-    let mut out: Vec<IrOp> = ops
+    let moved: Vec<(usize, Label)> = ops
         .iter()
-        .map(|op| match op {
-            IrOp::Branch(l) => IrOp::Branch(resolve(*l)),
-            IrOp::BranchCond(c, l) => IrOp::BranchCond(*c, resolve(*l)),
-            _ => op.clone(),
+        .enumerate()
+        .filter_map(|(i, op)| match op {
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some((i, resolve(*l))).filter(|&(_, r)| r != *l),
+            _ => None,
         })
         .collect();
-    let mut keep = vec![true; out.len()];
-    for (i, op) in out.iter().enumerate() {
+    let mut changed = !moved.is_empty();
+    for (i, r) in moved {
+        if let IrOp::Branch(l) | IrOp::BranchCond(_, l) = &mut ops[i] {
+            *l = r;
+        }
+    }
+    let mut keep = vec![true; ops.len()];
+    for (i, op) in ops.iter().enumerate() {
         if let IrOp::Branch(l) = op {
             let mut j = i + 1;
-            while let Some(IrOp::Label(k)) = out.get(j) {
+            while let Some(IrOp::Label(k)) = ops.get(j) {
                 if k == l {
                     keep[i] = false;
                     break;
@@ -3164,9 +3176,10 @@ pub fn thread_jumps(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
+    changed |= keep.contains(&false);
     let mut k = keep.into_iter();
-    out.retain(|_| k.next().unwrap_or(true));
-    out
+    ops.retain(|_| k.next().unwrap_or(true));
+    changed
 }
 
 /// Drop every op no path from the entry reaches: what follows a return
@@ -3181,16 +3194,12 @@ pub fn remove_unreachable(ops: &[IrOp]) -> Vec<IrOp> {
     // Dropping code can leave a jump to what now follows it, so thread
     // and prune until neither changes anything.
     let mut cur = ops.to_vec();
-    loop {
-        let next = reachable_only(&thread_jumps(&cur));
-        if next == cur {
-            return next;
-        }
-        cur = next;
-    }
+    while thread_jumps_in(&mut cur) | reachable_only(&mut cur) {}
+    cur
 }
 
-fn reachable_only(ops: &[IrOp]) -> Vec<IrOp> {
+/// Drop from `ops` what the entry does not reach: whether any was.
+fn reachable_only(ops: &mut Vec<IrOp>) -> bool {
     let at: HashMap<Label, usize> = ops
         .iter()
         .enumerate()
@@ -3223,10 +3232,12 @@ fn reachable_only(ops: &[IrOp]) -> Vec<IrOp> {
             _ => work.push(i + 1),
         }
     }
-    ops.iter()
-        .zip(live)
-        .filter_map(|(op, live)| live.then(|| op.clone()))
-        .collect()
+    if !live.contains(&false) {
+        return false;
+    }
+    let mut k = live.into_iter();
+    ops.retain(|_| k.next().unwrap_or(true));
+    true
 }
 
 /// Drop labels that are no longer targeted by any control-flow op.
@@ -3244,13 +3255,12 @@ pub fn remove_unreferenced_labels(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
 
-    ops.iter()
-        .filter(|op| match op {
-            IrOp::Label(label) => referenced.contains(label),
-            _ => true,
-        })
-        .cloned()
-        .collect()
+    let mut out = ops.to_vec();
+    out.retain(|op| match op {
+        IrOp::Label(label) => referenced.contains(label),
+        _ => true,
+    });
+    out
 }
 
 /// Hoist loop-invariant `FrameAddr` computations out of software loops.

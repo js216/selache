@@ -543,17 +543,20 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         }
     }
     let succ = crate::loops::successors(ops);
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // How many edges reach each operation, and from where when one does.
+    let mut reached = vec![0u32; n];
+    let mut from = vec![0usize; n];
     for (i, s) in succ.iter().enumerate() {
         for &t in s {
-            preds[t].push(i);
+            reached[t] += 1;
+            from[t] = i;
         }
     }
     // Blocks: a leader is the entry, anything more than one edge or a
     // jump reaches, and what follows an operation that does not simply
     // fall through.
     let leader: Vec<bool> = (0..n)
-        .map(|i| i == 0 || preds[i].len() != 1 || preds[i][0] != i - 1 || succ[i - 1] != vec![i])
+        .map(|i| i == 0 || reached[i] != 1 || from[i] != i - 1 || succ[i - 1] != vec![i])
         .collect();
     let starts: Vec<usize> = (0..n).filter(|&i| leader[i]).collect();
     let block_of: Vec<usize> = {
@@ -569,6 +572,13 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         b
     };
     let end = |b: usize| starts.get(b + 1).copied().unwrap_or(n);
+    // The operations that jump or fall to each block's start.
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); starts.len()];
+    for (i, s) in succ.iter().enumerate() {
+        for &t in s.iter().filter(|&&t| leader[t]) {
+            preds[block_of[t]].push(i);
+        }
+    }
     // The registers read and written in one block only, never read there
     // before it writes them: past that block their facts are dropped, so
     // a chain of blocks does not carry every constant of the ones above.
@@ -624,7 +634,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
     // None where no predecessor has been reached yet.
     let entry = |b: usize, outs: &[Option<State>]| -> Option<State> {
         let mut st: Option<State> = if b == 0 { Some(State::default()) } else { None };
-        for &p in &preds[starts[b]] {
+        for &p in &preds[b] {
             if let Some(o) = &outs[block_of[p]] {
                 match &mut st {
                     None => st = Some(o.clone()),

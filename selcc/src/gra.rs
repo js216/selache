@@ -1111,14 +1111,28 @@ fn colour(
     // has many values but few live at once.
     let succ = successors(instrs, label_at);
     let n = instrs.len();
-    let slots_of = |e: &Effect, defs: bool| -> Vec<usize> {
-        let (vs, ps) = if defs { (&e.vdefs, e.pdefs) } else { (&e.vuses, e.puses) };
-        let mut out: Vec<usize> = vs.iter().map(|v| ids[v]).collect();
-        out.extend((0..16).filter(|p| ps & (1 << p) != 0).map(phys));
-        out
+    // The slots each instruction uses and defines, all in one list apiece
+    // with where each instruction's start: a list per instruction cost more
+    // than what was in it.
+    let flat = |defs: bool| -> (Vec<usize>, Vec<usize>) {
+        let mut at = Vec::with_capacity(eff.len() + 1);
+        let mut all = Vec::new();
+        at.push(0);
+        for e in &eff {
+            let (vs, ps) = if defs { (&e.vdefs, e.pdefs) } else { (&e.vuses, e.puses) };
+            all.extend(vs.iter().map(|v| ids[v]));
+            all.extend((0..16).filter(|p| ps & (1 << p) != 0).map(phys));
+            at.push(all.len());
+        }
+        (at, all)
     };
-    let uses: Vec<Vec<usize>> = eff.iter().map(|e| slots_of(e, false)).collect();
-    let defs_at: Vec<Vec<usize>> = eff.iter().map(|e| slots_of(e, true)).collect();
+    let (use_at, use_all) = flat(false);
+    let (def_at, def_all) = flat(true);
+    let uses = |i: usize| &use_all[use_at[i]..use_at[i + 1]];
+    let defs_at = |i: usize| &def_all[def_at[i]..def_at[i + 1]];
+    let copies: Vec<(usize, (Slot, Slot))> = eff.iter().enumerate().filter_map(|(i, e)| Some((i, e.copy?))).collect();
+    let copy_at = |i: usize| copies.binary_search_by_key(&i, |c| c.0).ok().map(|k| copies[k].1);
+    drop(eff);
     let mut starts = vec![false; n];
     for i in 0..n {
         if i == 0 {
@@ -1143,6 +1157,7 @@ fn colour(
         }
     }
     let block_succ: Vec<Vec<usize>> = (0..nb).map(|b| succ[block_end(b) - 1].iter().map(|&t| block_of[t]).collect()).collect();
+    drop(succ);
     let sorted = |mut v: Vec<usize>| {
         v.sort_unstable();
         v.dedup();
@@ -1154,8 +1169,8 @@ fn colour(
         let mut g_: Vec<usize> = Vec::new();
         let mut k_: Vec<usize> = Vec::new();
         for i in (start..block_end(b)).rev() {
-            let d = sorted(defs_at[i].clone());
-            g_ = union_sorted(&minus_sorted(&g_, &d), &sorted(uses[i].clone()));
+            let d = sorted(defs_at(i).to_vec());
+            g_ = union_sorted(&minus_sorted(&g_, &d), &sorted(uses(i).to_vec()));
             k_ = union_sorted(&k_, &d);
         }
         gen_.push(g_);
@@ -1212,12 +1227,12 @@ fn colour(
             }
         }
     }
-    for (i, e) in eff.iter().enumerate() {
+    for i in 0..n {
         let w = 10f64.powi(depth[i].min(6) as i32);
-        for v in e.vuses.iter().chain(&e.vdefs) {
-            cost[ids[v]] += w;
+        for &x in uses(i).iter().chain(defs_at(i)).filter(|&&x| x < nv) {
+            cost[x] += w;
         }
-        if let Some((d, s)) = e.copy {
+        if let Some((d, s)) = copy_at(i) {
             match (d, s) {
                 (Slot::Virt(a), Slot::Virt(b)) => {
                     g.hints[ids[&a]].push(Slot::Virt(b));
@@ -1239,8 +1254,7 @@ fn colour(
             live.insert(x);
         }
         for i in (block_start[b]..block_end(b)).rev() {
-            let e = &eff[i];
-            let copy_src = e.copy.map(|(_, s)| s);
+            let copy_src = copy_at(i).map(|(_, s)| s);
             let exempt = |x: usize| -> bool {
                 match copy_src {
                     Some(Slot::Virt(s)) => x < nv && ids[&s] == x,
@@ -1248,7 +1262,7 @@ fn colour(
                     _ => false,
                 }
             };
-            let defs = &defs_at[i];
+            let defs = defs_at(i);
             for &d in defs {
                 for &x in live.members.iter().chain(defs.iter()) {
                     if x == d || exempt(x) {
@@ -1268,7 +1282,7 @@ fn colour(
             for &d in defs {
                 live.remove(d);
             }
-            for &u in &uses[i] {
+            for &u in uses(i) {
                 live.insert(u);
             }
         }
@@ -1286,8 +1300,8 @@ fn colour(
         x
     }
     let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
-    for (i, e) in eff.iter().enumerate() {
-        if let Some((Slot::Virt(a), Slot::Virt(b))) = e.copy {
+    for &(i, copy) in &copies {
+        if let (Slot::Virt(a), Slot::Virt(b)) = copy {
             pairs.push((10f64.powi(depth[i].min(6) as i32), ids[&a], ids[&b]));
         }
     }
