@@ -7260,6 +7260,18 @@ fn names_function(ctx: &LowerCtx, n: &str) -> bool {
     !ctx.local_types.contains_key(n) && (ctx.function_return_types.contains_key(n) || ctx.declared_functions.contains(n))
 }
 
+/// Whether `e` designates a function: its name, or `*` of a function or
+/// of a pointer to one, which is that function again (C99 6.5.3.2p4).
+fn function_designator(ctx: &LowerCtx, e: &Expr) -> bool {
+    match e {
+        Expr::Ident(n) => names_function(ctx, n),
+        Expr::Deref(inner) => {
+            function_designator(ctx, inner) || expr_type(inner, ctx).is_some_and(|t| is_direct_function_ptr_type(&t, ctx))
+        }
+        _ => false,
+    }
+}
+
 fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
     match expr {
         Expr::IntLit(val, suffix) => Some(int_literal_type(*val, *suffix)),
@@ -8773,6 +8785,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if ptr_ty
                 .as_ref()
                 .is_some_and(|t| is_direct_function_ptr_type(t, ctx))
+                || function_designator(ctx, inner)
             {
                 return lower_expr(ctx, inner);
             }
