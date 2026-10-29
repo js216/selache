@@ -270,13 +270,14 @@ refused (clang takes them).
 ## 6.5 Expressions
 
 The forms are generated, not kept as cases: xtest/expr_constraints.py
-compiles 5131 of them (every binary and assignment operator over 14
-classes of operand, the unary operators over 20, casts to 9 types,
+compiles 6622 of them (every binary and assignment operator over 16
+classes of operand, the unary operators over 22, casts to 9 types,
 sizeof, calls, members, subscripts and compound literals) with gcc,
 clang and selcc, and lists each form selcc takes or refuses against the
 two of them.  It lists none; against selcc before this inventory it
-listed 202.  The cases `expr_FORM` in this directory hold one form of
-each kind it found.
+listed 202, and before `F *` with F a function typedef was a pointer to
+a function, 52.  The cases `expr_FORM` in this directory hold one form
+of each kind it found.
 
 Where selcc differs from gcc and clang, C99 or the README decides:
 - `float _Complex` mixed with `double` is refused: its type is double
@@ -285,10 +286,6 @@ Where selcc differs from gcc and clang, C99 or the README decides:
   its left;
 - `*ip` of a pointer to an incomplete structure is taken: reading its
   value is undefined (6.3.2.1p2), no constraint, and `&*ip` is valid.
-- `F *p` with F a typedef of a function type: `p + 1`, `p[0]` and `++p`
-  are taken, as the README's 1g says; selcc gives `p` the type of a
-  pointer to a function pointer, an object pointer, and the grid has no
-  such form.
 
 Where gcc and clang differ, C99 decides: a call through no prototype
 with a structure argument and `(void)*vp` are taken (clang refuses

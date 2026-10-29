@@ -3054,7 +3054,7 @@ impl<'a> Parser<'a> {
                     self.advance().expect("qualifier already matched");
                 }
             }
-            ty = Type::Pointer(Box::new(ty));
+            ty = self.pointer_to(ty);
             if self.pointer_restrict {
                 ty = Type::Restrict(Box::new(ty));
             }
@@ -3686,10 +3686,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => arr_ty,
             };
-            let mut ty = Self::qualify_pointer(
-                Type::Pointer(Box::new(arr_ty)),
-                quals.next().unwrap_or_default(),
-            );
+            let mut ty = Self::qualify_pointer(self.pointer_to(arr_ty), quals.next().unwrap_or_default());
             for _ in 0..extra {
                 ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), quals.next().unwrap_or_default());
             }
@@ -4215,6 +4212,16 @@ impl<'a> Parser<'a> {
         match names.iter().find(|n| !declared(n.as_str())) {
             Some(n) => Err(self.err(format!("'{n}' undeclared"))),
             None => Ok(()),
+        }
+    }
+
+    /// A pointer to `t`.  A function type through a typedef is held as
+    /// the pointer to it already, so a pointer to one is that type.
+    fn pointer_to(&self, t: Type) -> Type {
+        if self.is_function_type(&t) {
+            self.resolve_typedefs(&t)
+        } else {
+            Type::Pointer(Box::new(t))
         }
     }
 

@@ -111,11 +111,8 @@ Example workflow:
 1. Each C99 constraint has a case selcc must refuse, in
   xtest/cases/core-reject, but not every form of each: one that no case
   covers may compile with no diagnostic (5.1.1.3).  core-reject/
-  COVERAGE.md lists the forms of the clauses checked; these are not:
-  1g. 6.5: `F *p` with F a typedef of a function type has the type of
-      a pointer to a function pointer, so `p + 1` and `p[0]` are taken
-  1h. syntax rules, which 5.1.1.3 holds to a diagnostic too: not
-      checked one by one
+  COVERAGE.md lists the forms of the clauses checked.  Syntax rules,
+  which 5.1.1.3 holds to a diagnostic too, are not checked one by one
 2. selcc takes about 6 KB of memory per case label of a switch: 243 MB
   and 15 s for 40000 (gcc -O2 102 MB, -O0 173 MB; clang -O2 312 MB)
 3. selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower

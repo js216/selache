@@ -28,7 +28,7 @@ HOST = ["-m32", "-std=c99", "-pedantic-errors", "-fsyntax-only"]
 # which 6.5.16.2p1 gives no meaning though gcc and clang take it.
 EXPECTED_REFUSED = {f"{k}_{a}_{b}" for k in ("bin_add", "bin_sub", "bin_mul", "bin_div", "bin_eq", "bin_ne",
                                               "asg_addasg", "asg_subasg", "asg_mulasg") for a, b in (("C", "D"), ("D", "C"))}
-EXPECTED_REFUSED |= {"asg_addasg_B_A", "asg_addasg_B_P", "asg_addasg_B_Q"}
+EXPECTED_REFUSED |= {"asg_addasg_B_A", "asg_addasg_B_P", "asg_addasg_B_Q", "asg_addasg_B_PFP"}
 # selcc takes: `*ip` of an incomplete struct, undefined only when its
 # value is read (6.3.2.1p2), and an lvalue still for `&*ip`.
 EXPECTED_TAKEN = {"un_deref_IP"}
@@ -37,8 +37,8 @@ EXPECTED_TAKEN = {"un_deref_IP"}
 def forms():
     pre = ("struct s { int a; int bf : 3; }; union u { int a; }; struct inc; void vf(void); int fn(int);\n"
            "int i; double d; float _Complex c; int *p; void *vp; int (*fp)(int); struct s st; union u un; char *q; struct inc *ip; _Bool b; int arr[2];\n"
-           "const int ci = 1; int *const cp = 0; const int *pc;\n")
-    V = {"I": "i", "D": "d", "C": "c", "P": "p", "VP": "vp", "FP": "fp", "S": "st", "U": "un", "V": "vf()", "N": "0", "Q": "q", "IP": "ip", "B": "b", "A": "arr"}
+           "const int ci = 1; int *const cp = 0; const int *pc; typedef int FT(int); FT *ft; int (**pfp)(int);\n")
+    V = {"I": "i", "D": "d", "C": "c", "P": "p", "VP": "vp", "FP": "fp", "S": "st", "U": "un", "V": "vf()", "N": "0", "Q": "q", "IP": "ip", "B": "b", "A": "arr", "FT": "ft", "PFP": "pfp"}
     bin_ops = {"mul": "*", "div": "/", "mod": "%", "add": "+", "sub": "-", "shl": "<<", "shr": ">>", "lt": "<", "le": "<=", "eq": "==", "ne": "!=",
                "and": "&", "xor": "^", "or": "|", "land": "&&", "lor": "||"}
     forms = {}
@@ -47,7 +47,7 @@ def forms():
             for b_, eb in V.items():
                 forms[f"bin_{on}_{a}_{b_}"] = f"void f(void) {{ (void)(({ea}) {o} ({eb})); }}"
     asg = {"asg": "=", "addasg": "+=", "subasg": "-=", "mulasg": "*=", "modasg": "%=", "shlasg": "<<=", "andasg": "&="}
-    LV = {"I": "i", "D": "d", "C": "c", "P": "p", "VP": "vp", "FP": "fp", "S": "st", "U": "un", "Q": "q", "IP": "ip", "B": "b", "A": "arr", "CI": "ci", "CP": "cp", "PC": "pc"}
+    LV = {"I": "i", "D": "d", "C": "c", "P": "p", "VP": "vp", "FP": "fp", "S": "st", "U": "un", "Q": "q", "IP": "ip", "B": "b", "A": "arr", "CI": "ci", "CP": "cp", "PC": "pc", "FT": "ft", "PFP": "pfp"}
     for on, o in asg.items():
         for a, ea in LV.items():
             for b_, eb in V.items():
@@ -71,6 +71,7 @@ def forms():
      "call_too_few": "void f(void) { fn(); }", "call_arg_struct": "void f(void) { fn(st); }", "call_arg_ptr": "void f(void) { fn(p); }", "call_arg_void": "void f(void) { fn(vf()); }",
      "call_arg_double_ok": "void f(void) { fn(d); }", "call_fnptr_ok": "void f(void) { fp(1); (*fp)(2); }", "call_returns_array": "typedef int A[2]; A (*g)(void); void f(void) { g(); }",
      "call_vararg_void": "int vv(int, ...); void f(void) { vv(1, vf()); }", "call_unproto_struct_ok": "int un_p(); void f(void) { un_p(st); }",
+     "call_pfp": "void f(void) { pfp(1); }", "call_addr_fp": "void f(void) { (&fp)(1); }", "call_ft_ok": "void f(void) { ft(1); (*ft)(2); (&*fp)(3); (**pfp)(4); }",
      "mem_dot_int": "void f(void) { (void)i.a; }", "mem_dot_ptr": "void f(void) { (void)p.a; }", "mem_dot_missing": "void f(void) { (void)st.zz; }",
      "mem_arrow_struct": "void f(void) { (void)st->a; }", "mem_arrow_int_ptr": "void f(void) { (void)p->a; }", "mem_arrow_missing": "struct s *sp; void f(void) { (void)sp->zz; }",
      "mem_arrow_incomplete": "void f(void) { (void)ip->a; }", "mem_dot_union_ok": "void f(void) { (void)un.a; }",

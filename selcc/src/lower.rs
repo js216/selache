@@ -2412,7 +2412,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     // pointer, unless it is the null pointer constant.
                     let object_vs_function = |a: &Expr, b: &Expr| {
                         let (ta, tb) = (operand_type(ctx, a).map(|t| resolve_type(&t, ctx)), operand_type(ctx, b).map(|t| resolve_type(&t, ctx)));
-                        matches!(ta.as_ref().map(Type::unqualified), Some(Type::Pointer(p)) if !function_pointer(ctx, p))
+                        matches!(ta.as_ref().map(Type::unqualified), Some(Type::Pointer(_)))
                             && matches!(tb.as_ref().map(Type::unqualified), Some(Type::FunctionPtr { .. }))
                             && !null_pointer_constant(a)
                     };
@@ -2527,9 +2527,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 .or_else(|| ctx.globals.get(name).filter(|_| unit_known && !is_function(name)));
             if let Some(t) = declared {
                 let t = resolve_type(t, ctx);
-                let callable = matches!(t.unqualified(), Type::FunctionPtr { .. })
-                    || matches!(t.unqualified(), Type::Pointer(inner) if matches!(resolve_type(inner, ctx).unqualified(), Type::FunctionPtr { .. }));
-                if !callable && !is_function(name) {
+                if !matches!(t.unqualified(), Type::FunctionPtr { .. }) && !is_function(name) {
                     return bad(&format!("`{name}` called, which is no function (C99 6.5.2.2p1)"));
                 }
             }
@@ -2568,10 +2566,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     Expr::Comma(_, rhs) => callable(rhs, ty, name, ctx),
                     _ if name(e) => true,
                     _ => match ty(e) {
-                        Some(t) => {
-                            matches!(t.unqualified(), Type::FunctionPtr { .. })
-                                || matches!(t.unqualified(), Type::Pointer(inner) if matches!(resolve_type(inner, ctx).unqualified(), Type::FunctionPtr { .. }))
-                        }
+                        Some(t) => matches!(t.unqualified(), Type::FunctionPtr { .. }),
                         None => !matches!(e, Expr::Deref(inner) if !callable(inner, ty, name, ctx)),
                     },
                 }
@@ -2598,6 +2593,15 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
     if let Expr::AddrOf(inner) | Expr::Deref(inner) = value {
         if matches!(inner.as_ref(), Expr::Ident(n) if names_function(ctx, n)) {
             return operand_type(ctx, inner);
+        }
+    }
+    // `&*p` with `p` a pointer to a function is `p` again: `*p` is the
+    // function it points to (6.5.3.2p3).
+    if let Expr::AddrOf(inner) = value {
+        if let Expr::Deref(p) = inner.as_ref() {
+            if let t @ Some(Type::FunctionPtr { .. }) = operand_type(ctx, p).map(|t| resolve_type(&t, ctx).unqualified().clone()) {
+                return t;
+            }
         }
     }
     // A function designator in either arm or after a comma becomes a
@@ -2718,12 +2722,10 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
             (Type::FunctionPtr { .. }, Type::FunctionPtr { .. }) if !compatible_types(ctx, to_u, from_u) => {
                 Some("pointers to incompatible types (C99 6.5.16.1p1)")
             }
-            // A function typedef is a `FunctionPtr` too, so `F *p` may be
-            // the pointer to a function that `from` is.
-            (Type::FunctionPtr { .. }, Type::Pointer(p)) if !null_pointer_constant(value) && !function_pointer(ctx, p) => {
+            (Type::FunctionPtr { .. }, Type::Pointer(_)) if !null_pointer_constant(value) => {
                 Some("an object pointer converted to a function pointer (C99 6.5.16.1p1)")
             }
-            (Type::Pointer(p), Type::FunctionPtr { .. }) if !function_pointer(ctx, p) => {
+            (Type::Pointer(_), Type::FunctionPtr { .. }) => {
                 Some("a function pointer converted to an object pointer (C99 6.5.16.1p1)")
             }
             _ => None,
@@ -2897,9 +2899,7 @@ fn additive_class(ctx: &LowerCtx, t: &Type) -> Additive {
             let pointee = resolve_type(p, ctx);
             let incomplete = matches!(pointee.unqualified(), Type::Struct { .. } | Type::Union { .. })
                 && resolve_struct_fields(&pointee, ctx).is_none_or(|f| f.is_empty());
-            // A pointer to a function pointer is one to an object; `F *p`
-            // with F a function typedef has the same type here, and is
-            // taken for one too.
+            // A pointer to a function pointer is one to an object.
             if matches!(pointee.unqualified(), Type::Void) || incomplete {
                 Additive::Other
             } else {
@@ -2952,11 +2952,6 @@ fn additive_misfit(ctx: &LowerCtx, op: BinaryOp, l: Option<&Type>, r: Option<&Ty
         || (op == BinaryOp::Add && l == Integer && r == ObjectPointer)
         || (op == BinaryOp::Sub && l == ObjectPointer && r == ObjectPointer);
     !fits
-}
-
-/// Whether `t` is a pointer to a function.
-fn function_pointer(ctx: &LowerCtx, t: &Type) -> bool {
-    matches!(resolve_type_chain(t, ctx).unqualified(), Type::FunctionPtr { .. })
 }
 
 /// The parameter types `t`, a pointer to a function, gives, when its
@@ -7457,7 +7452,12 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         }
         Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => expr_type(target, ctx),
         Expr::Comma(_, rhs) => expr_type(rhs, ctx),
-        Expr::AddrOf(inner) => expr_type(inner, ctx).map(|t| Type::Pointer(Box::new(t))),
+        Expr::AddrOf(inner) => match inner.as_ref() {
+            Expr::Deref(p) if expr_type(p, ctx).is_some_and(|t| matches!(resolve_type(&t, ctx).unqualified(), Type::FunctionPtr { .. })) => {
+                expr_type(p, ctx)
+            }
+            _ => expr_type(inner, ctx).map(|t| Type::Pointer(Box::new(t))),
+        },
         Expr::PostInc(inner) | Expr::PostDec(inner) | Expr::PreInc(inner) | Expr::PreDec(inner) => {
             expr_type(inner, ctx)
         }
