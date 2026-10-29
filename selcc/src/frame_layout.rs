@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use crate::ir::IrOp;
+use crate::ir::{IrOp, VReg};
 
 /// The frame slot an operation reaches directly, if any.
 fn direct_slot(op: &IrOp) -> Option<i32> {
@@ -80,8 +80,8 @@ pub(crate) fn loop_depth(ops: &[IrOp]) -> Vec<u32> {
 /// same place, so an object stays clear of every one alive with it: those of
 /// its own and of enclosing scopes, for the whole of their blocks, a jump
 /// back into one included.  It runs after the IR passes, which see every
-/// object apart; lowering keeps the blocks inside a loop with the scope
-/// around it, so no pass moved an access across blocks that now share.
+/// object apart and may have moved an access of one past another's, so
+/// the spans in the code as it stands have the last word.
 /// `scopes` names each object's scope, `parents` each scope's enclosing
 /// one; an object past `scopes`, an inlined callee's, is the function's
 /// own.  The objects come back as placed, those with no access left out.
@@ -145,13 +145,38 @@ pub fn share_scope_slots(
         };
     }
     let mut next = base;
+    let mut place: Vec<Option<u32>> = vec![None; objects.len()];
+    for (k, o) in objects.iter().enumerate().filter(|&(k, _)| used[k]) {
+        let sc = scope(k);
+        place[k] = Some(next[sc]);
+        next[sc] += words(o);
+    }
+    // The passes may have moved an access of one object past one of
+    // another it now shares with (calls inlined side by side, sequential
+    // statements): two objects keep shared slots only if their spans in
+    // the code as it stands are apart, and one that is not moves to slots
+    // of its own past the rest.
+    let spans = object_spans(ops, objects);
+    let mut top = place.iter().zip(objects).filter_map(|(p, o)| p.map(|at| at + words(o))).max().unwrap_or(0);
+    for l in 0..objects.len() {
+        let Some(at) = place[l] else { continue };
+        let clash = (0..l).any(|k| {
+            place[k].is_some_and(|bk| bk < at + words(&objects[l]) && at < bk + words(&objects[k]))
+                && match (spans[k], spans[l]) {
+                    (Some((a, b)), Some((c, d))) => a <= d && c <= b,
+                    _ => false,
+                }
+        });
+        if clash {
+            place[l] = Some(top);
+            top += words(&objects[l]);
+        }
+    }
     let end = objects.iter().map(|&(_, hi)| hi as usize + 1).max().unwrap_or(0);
     let mut map = vec![u32::MAX; end];
     let mut moved = Vec::with_capacity(objects.len());
-    for (k, o) in objects.iter().enumerate().filter(|&(k, _)| used[k]) {
-        let sc = scope(k);
-        let at = next[sc];
-        next[sc] += words(o);
+    for (k, o) in objects.iter().enumerate() {
+        let Some(at) = place[k] else { continue };
         for w in 0..words(o) {
             map[(o.0 + w) as usize] = at + w;
         }
@@ -166,6 +191,156 @@ pub fn share_scope_slots(
         });
     }
     Some((out, moved))
+}
+
+/// Each object's span in `ops`, the positions it may be live at: from its
+/// first access to its last, through its address or a vreg computed from
+/// it, a loop it is accessed in taken whole.  An address stored, passed or
+/// returned may reach the object anywhere after, so it runs to the end.
+/// `None` for an object with no access.
+fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usize)>> {
+    let owner = |s: i32| objects.iter().position(|&(lo, hi)| s >= lo as i32 && s <= hi as i32);
+    let mut spans: Vec<Option<(usize, usize)>> = vec![None; objects.len()];
+    let mut escapes = vec![false; objects.len()];
+    let touch = |spans: &mut Vec<Option<(usize, usize)>>, k: usize, i: usize| {
+        let span = spans[k].get_or_insert((i, i));
+        span.0 = span.0.min(i);
+        span.1 = span.1.max(i);
+    };
+    let mut derived: HashMap<VReg, Vec<usize>> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        let Some(s) = direct_slot(op) else { continue };
+        let reach = if matches!(op, IrOp::Load64(..) | IrOp::Store64(..)) { [Some(s), Some(s - 1)] } else { [Some(s), None] };
+        for k in reach.into_iter().flatten().filter_map(owner) {
+            touch(&mut spans, k, i);
+            if let IrOp::FrameAddr(d, _) = op {
+                let ks = derived.entry(*d).or_default();
+                if !ks.contains(&k) {
+                    ks.push(k);
+                }
+            }
+        }
+    }
+    // A vreg names an address of the objects of every vreg it is computed
+    // from; a loop may carry one back, so this runs until nothing grows.
+    loop {
+        let mut grew = false;
+        for op in ops {
+            if matches!(op, IrOp::Load(..) | IrOp::LoadBcast(..) | IrOp::LoadSub(..) | IrOp::Load64(..)) {
+                continue;
+            }
+            let from: Vec<usize> = crate::ir_opt::source_vregs(op).iter().filter_map(|v| derived.get(v)).flatten().copied().collect();
+            if from.is_empty() {
+                continue;
+            }
+            for d in crate::ir_opt::dest_vregs(op) {
+                let ks = derived.entry(d).or_default();
+                for &k in &from {
+                    if !ks.contains(&k) {
+                        ks.push(k);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    // A DAG walk reaches the objects of its first address through `Ii`
+    // until `Ii` is set again.
+    let mut walks: Vec<Vec<usize>> = vec![Vec::new(); 16];
+    for (i, op) in ops.iter().enumerate() {
+        if let IrOp::Dag(d) = op {
+            let at = match d {
+                crate::ir::DagOp::Init { i, .. }
+                | crate::ir::DagOp::Load { i, .. }
+                | crate::ir::DagOp::Store { i, .. }
+                | crate::ir::DagOp::Modify { i, .. }
+                | crate::ir::DagOp::Get { i, .. }
+                | crate::ir::DagOp::End { i } => Some(*i as usize % 16),
+                crate::ir::DagOp::SetM { .. } => None,
+            };
+            if let Some(r) = at {
+                if let crate::ir::DagOp::Init { addr, circ, .. } = d {
+                    let mut ks: Vec<usize> = derived.get(addr).cloned().unwrap_or_default();
+                    if let Some((b, _)) = circ {
+                        ks.extend(derived.get(b).into_iter().flatten());
+                    }
+                    walks[r] = ks;
+                }
+                for &k in &walks[r] {
+                    touch(&mut spans, k, i);
+                    escapes[k] |= matches!(d, crate::ir::DagOp::Get { .. });
+                }
+            }
+        }
+        let read = crate::ir_opt::source_vregs(op);
+        // An address only read through, compared or computed with stays
+        // in the function; any other use lets it out.
+        let kept = |v: VReg| match op {
+            IrOp::Dag(crate::ir::DagOp::Init { .. }) => true,
+            IrOp::Store(val, _, _) | IrOp::StoreSub(val, _, _, _) => *val != v,
+            IrOp::Store64(val, _, _) => *val != v && *val + 1 != v,
+            IrOp::Call(..)
+            | IrOp::CallIndirect(..)
+            | IrOp::CallStruct { .. }
+            | IrOp::CallIndirectStruct { .. }
+            | IrOp::RetStruct { .. }
+            | IrOp::Ret(_)
+            | IrOp::StoreGlobal(..)
+            | IrOp::WriteGlobal64(..)
+            | IrOp::Dag(_) => false,
+            _ => true,
+        };
+        for v in read {
+            let Some(ks) = derived.get(&v) else { continue };
+            let out = !kept(v);
+            for &k in ks {
+                touch(&mut spans, k, i);
+                escapes[k] |= out;
+            }
+        }
+    }
+    let labels = crate::loops::label_positions(ops);
+    let mut loops = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => {
+                if let Some(&t) = labels.get(l) {
+                    if t <= i {
+                        loops.push((t, i));
+                    }
+                }
+            }
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => {
+                if let Some(&e) = labels.get(end_label) {
+                    loops.push((i, e));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (k, span) in spans.iter_mut().enumerate() {
+        let Some((mut a, mut b)) = *span else { continue };
+        if escapes[k] {
+            b = ops.len();
+        }
+        loop {
+            let (a0, b0) = (a, b);
+            for &(t, e) in &loops {
+                if t <= b && a <= e {
+                    a = a.min(t);
+                    b = b.max(e);
+                }
+            }
+            if (a, b) == (a0, b0) {
+                break;
+            }
+        }
+        *span = Some((a, b));
+    }
+    spans
 }
 
 /// `objects` lists each frame object as its first and last slot.  The
@@ -253,6 +428,32 @@ mod tests {
         assert_eq!(out[3], IrOp::Load64(4, 0, 1));
         assert_eq!(out[0], IrOp::Store(1, 0, 2));
         assert_eq!(out[5], IrOp::Load(5, 0, 2));
+    }
+
+    /// Objects of two sibling scopes share a slot when their accesses are
+    /// apart, and not when a pass left one's access between the other's:
+    /// a store of the second scope's object moved ahead of the first's
+    /// last read.
+    #[test]
+    fn sibling_scopes_share_only_spans_apart() {
+        let objects = [(0, 0), (1, 1)];
+        let (scopes, parents) = ([1, 2], [0, 0, 0]);
+        let apart = vec![IrOp::Store(1, 0, 0), IrOp::Load(2, 0, 0), IrOp::Store(3, 0, 1), IrOp::Load(4, 0, 1)];
+        let (_, placed) = share_scope_slots(&apart, &objects, &scopes, &parents, &[]).unwrap();
+        assert_eq!(placed, vec![(0, 0), (0, 0)]);
+        let moved = vec![IrOp::Store(1, 0, 0), IrOp::Store(3, 0, 1), IrOp::Load(2, 0, 0), IrOp::Load(4, 0, 1)];
+        let (out, placed) = share_scope_slots(&moved, &objects, &scopes, &parents, &[]).unwrap();
+        assert_eq!(placed, vec![(0, 0), (1, 1)]);
+        assert_eq!(out[1], IrOp::Store(3, 0, 1));
+    }
+
+    /// Accesses apart in the code but in one loop overlap all the same.
+    #[test]
+    fn a_loop_joins_the_spans_in_it() {
+        let objects = [(0, 0), (1, 1)];
+        let ops = vec![IrOp::Label(1), IrOp::Store(1, 0, 0), IrOp::Load(2, 0, 0), IrOp::Store(3, 0, 1), IrOp::Load(4, 0, 1), IrOp::Branch(1)];
+        let (_, placed) = share_scope_slots(&ops, &objects, &[1, 2], &[0, 0, 0], &[]).unwrap();
+        assert_ne!(placed[0], placed[1]);
     }
 
     /// A slot no object covers leaves the frame alone.
