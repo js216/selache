@@ -831,6 +831,7 @@ impl<'a> Parser<'a> {
         // Collect type specifier keywords in any order:
         // C allows: `long unsigned int`, `unsigned long`, `signed char`, etc.
         let mut has_unsigned = false;
+        let mut has_signed = false;
         let mut long_count: u8 = 0;
         let mut has_short = false;
         let mut has_char = false;
@@ -852,6 +853,7 @@ impl<'a> Parser<'a> {
                 }
                 Token::Signed => {
                     seen.push("signed");
+                    has_signed = true;
                     consumed_specifier = true;
                     self.advance()?;
                 }
@@ -951,11 +953,11 @@ impl<'a> Parser<'a> {
                 if has_complex || has_imaginary {
                     return Err(self.err(NO_COMPLEX_DOUBLE.to_string()));
                 }
-                Type::Double
+                Type::Double { long: long_count == 1 }
             } else if has_char && has_unsigned {
-                Type::Unsigned(Box::new(Type::Char))
+                Type::Unsigned(Box::new(Type::Char { signed: false }))
             } else if has_char {
-                Type::Char
+                Type::Char { signed: has_signed }
             } else if has_short && has_unsigned {
                 Type::Unsigned(Box::new(Type::Short))
             } else if has_short {
@@ -1228,9 +1230,9 @@ impl<'a> Parser<'a> {
             }
         }
         match t {
-            Type::Bool | Type::Char | Type::Short => Some(Type::Int),
-            Type::Unsigned(inner) if matches!(**inner, Type::Char | Type::Short) => Some(Type::Int),
-            Type::Float => Some(Type::Double),
+            Type::Bool | Type::Char { .. } | Type::Short => Some(Type::Int),
+            Type::Unsigned(inner) if matches!(**inner, Type::Char { .. } | Type::Short) => Some(Type::Int),
+            Type::Float => Some(Type::Double { long: false }),
             _ => None,
         }
     }
@@ -1468,7 +1470,7 @@ impl<'a> Parser<'a> {
         // (C99 6.7.8p14, p15): `char b[] = { "ab" }` has three elements.
         let elem_bare = self.resolve_typedefs(elem).unqualified().clone();
         match items {
-            [Expr::StringLit(s)] if matches!(&elem_bare, Type::Char) || matches!(&elem_bare, Type::Unsigned(b) if matches!(b.as_ref(), Type::Char)) => {
+            [Expr::StringLit(s)] if matches!(&elem_bare, Type::Char { .. }) || matches!(&elem_bare, Type::Unsigned(b) if matches!(b.as_ref(), Type::Char { .. })) => {
                 return ty(Some(crate::lex::literal_len(s) + 1));
             }
             [Expr::WideStringLit(w)] if elem_bare.is_integer() => return ty(Some(w.len() + 1)),
@@ -1557,7 +1559,7 @@ impl<'a> Parser<'a> {
             Expr::FloatLit(_) | Expr::DoubleLit(_) | Expr::ImagLit(_) => true,
             Expr::Cast(t, _) => !self.resolve_typedefs(t).unqualified().is_integer(),
             Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n)).is_some_and(|(t, _)| {
-                matches!(self.resolve_typedefs(t).unqualified(), Type::Float | Type::Double | Type::Pointer(_) | Type::Array(..))
+                matches!(self.resolve_typedefs(t).unqualified(), Type::Float | Type::Double { .. } | Type::Pointer(_) | Type::Array(..))
             }),
             Expr::Unary { op: UnaryOp::LogNot, .. } => false,
             Expr::Unary { operand, .. } => self.of_no_integer_type(operand),
@@ -1809,8 +1811,8 @@ impl<'a> Parser<'a> {
             }
         }
         let char_like = |t: &Type| match self.resolve_typedefs(t) {
-            Type::Char => true,
-            Type::Unsigned(b) => matches!(b.as_ref(), Type::Char),
+            Type::Char { .. } => true,
+            Type::Unsigned(b) => matches!(b.as_ref(), Type::Char { .. }),
             _ => false,
         };
         let scalar = |t: &Type| {
@@ -2060,8 +2062,8 @@ impl<'a> Parser<'a> {
             }
             let char_array = match self.resolve_typedefs(&target).unqualified() {
                 Type::Array(elem, _) => match self.resolve_typedefs(elem).unqualified() {
-                    Type::Char => true,
-                    Type::Unsigned(b) => matches!(b.as_ref(), Type::Char),
+                    Type::Char { .. } => true,
+                    Type::Unsigned(b) => matches!(b.as_ref(), Type::Char { .. }),
                     _ => false,
                 },
                 _ => false,
@@ -2078,7 +2080,7 @@ impl<'a> Parser<'a> {
 
     /// The type of a function's `__func__`, `const char[]` of its name.
     fn func_name_type(name: &str) -> Type {
-        Type::Array(Box::new(Type::Const(Box::new(Type::Char))), Some(name.len() + 1))
+        Type::Array(Box::new(Type::Const(Box::new(Type::Char { signed: false }))), Some(name.len() + 1))
     }
 
     /// A member list names a member (C99 6.7.2.1p7), its names are
@@ -4471,8 +4473,8 @@ impl<'a> Parser<'a> {
     /// promotions would change.
     fn check_fn_shape(&mut self, name: &str, types: &[Type], prototyped: bool, variadic: bool) -> Result<(), Error> {
         let unchanged = |t: &Type| {
-            !matches!(self.untypedef(t).unqualified(), Type::Char | Type::Short | Type::Bool | Type::Float)
-                && !matches!(self.untypedef(t).unqualified(), Type::Unsigned(b) if matches!(b.as_ref(), Type::Char | Type::Short))
+            !matches!(self.untypedef(t).unqualified(), Type::Char { .. } | Type::Short | Type::Bool | Type::Float)
+                && !matches!(self.untypedef(t).unqualified(), Type::Unsigned(b) if matches!(b.as_ref(), Type::Char { .. } | Type::Short))
         };
         let (proto, unproto) = self.fn_shapes.get(name).cloned().unwrap_or((None, false));
         let clash = if prototyped {
@@ -5867,7 +5869,7 @@ impl ConstTy {
             Type::LongLong => ConstTy { bits: 64, unsigned: false },
             Type::ULongLong => ConstTy { bits: 64, unsigned: true },
             Type::Unsigned(inner) => match inner.unqualified() {
-                Type::Char | Type::Short | Type::Bool => CONST_INT,
+                Type::Char { .. } | Type::Short | Type::Bool => CONST_INT,
                 Type::LongLong | Type::ULongLong => ConstTy { bits: 64, unsigned: true },
                 _ => CONST_SIZE,
             },
@@ -7332,7 +7334,7 @@ mod tests {
     #[test]
     fn a_block_scope_function_declaration_is_a_prototype() {
         let unit = parse("int g(void) { double k(double), m(int), x = 2.0; extern float s(float f, int n); return 0; }").unwrap();
-        assert_eq!(unit.declared_param_types.get("k"), Some(&vec![Type::Double]));
+        assert_eq!(unit.declared_param_types.get("k"), Some(&vec![Type::Double { long: false }]));
         assert_eq!(unit.declared_param_types.get("m"), Some(&vec![Type::Int]));
         assert_eq!(unit.declared_param_types.get("s"), Some(&vec![Type::Float, Type::Int]));
         assert!(unit.globals.iter().any(|g| g.name == "k" && g.is_extern));
@@ -7460,7 +7462,7 @@ mod tests {
         let src = "void f(char *s, unsigned int x, long y) { return; }";
         let unit = parse(src).unwrap();
         let f = &unit.functions[0];
-        assert_eq!(f.params[0].1, Type::Pointer(Box::new(Type::Char)));
+        assert_eq!(f.params[0].1, Type::Pointer(Box::new(Type::Char { signed: false })));
         assert_eq!(f.params[1].1, Type::Unsigned(Box::new(Type::Int)));
         assert_eq!(f.params[2].1, Type::Long);
     }
@@ -7935,7 +7937,7 @@ mod tests {
         let unit = parse("int f(void) { return sizeof __func__; }").unwrap();
         let Stmt::VarDecl { name, ty, is_static, .. } = &unit.functions[0].body[0] else { panic!("{:?}", unit.functions[0].body) };
         assert_eq!((name.as_str(), *is_static), ("__func__", true));
-        assert_eq!(ty, &Type::Array(Box::new(Type::Const(Box::new(Type::Char))), Some(2)));
+        assert_eq!(ty, &Type::Array(Box::new(Type::Const(Box::new(Type::Char { signed: false }))), Some(2)));
     }
 
     #[test]
@@ -8560,11 +8562,11 @@ mod tests {
     }
 
     #[test]
-    fn double_and_long_double_are_binary64() {
+    fn double_and_long_double_are_binary64_types_apart() {
         let unit = parse("double d; long double q; const double c = 2.5; float x = 3.1; float y = 2.5L;").unwrap();
-        assert_eq!(unit.globals[0].ty, Type::Double);
-        assert_eq!(unit.globals[1].ty, Type::Double);
-        assert_eq!(unit.globals[2].ty, Type::Const(Box::new(Type::Double)));
+        assert_eq!(unit.globals[0].ty, Type::Double { long: false });
+        assert_eq!(unit.globals[1].ty, Type::Double { long: true });
+        assert_eq!(unit.globals[2].ty, Type::Const(Box::new(Type::Double { long: false })));
         assert_eq!(unit.globals[3].init, Some(Expr::DoubleLit(3.1)));
         assert_eq!(unit.globals[4].init, Some(Expr::DoubleLit(2.5)));
         assert_eq!(parse("float x = 3.1f;").unwrap().globals[0].init, Some(Expr::FloatLit(f64::from(3.1f32))));

@@ -68,7 +68,7 @@ Example workflow:
 - 6.4.2: identifiers may use UCNs; all characters are significant
 - 3.6: 8-bit bytes
 - 5.1.1.2, 5.2.1, 5.2.2, 6.4.4.4: ASCII; characters keep their codes
-- 6.2.5: plain `char` is `signed char` and holds a character's byte
+- 6.2.5: plain `char` behaves as `signed char` and holds a character's byte
 - 6.4.4.4: `'abc'` is `0x616263`; `L'ab'` is `L'b'`
 - 6.4.4.4, 6.4.5: `"C"` locale; a wide character is its code point
 - 6.4.5: a UCN above `U+00FF` in a narrow string is its UTF-8 bytes

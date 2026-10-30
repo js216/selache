@@ -2012,8 +2012,8 @@ impl InitTypeEnv {
             _ => None,
         };
         let narrow = |t: &types::Type| match t {
-            types::Type::Char => true,
-            types::Type::Unsigned(b) => matches!(b.as_ref(), types::Type::Char),
+            types::Type::Char { .. } => true,
+            types::Type::Unsigned(b) => matches!(b.as_ref(), types::Type::Char { .. }),
             _ => false,
         };
         match item {
@@ -3645,14 +3645,14 @@ fn collect_const_scalar_type_defs(
             }
         }
         types::Type::Void
-        | types::Type::Char
+        | types::Type::Char { .. }
         | types::Type::Short
         | types::Type::Int
         | types::Type::Long
         | types::Type::LongLong
         | types::Type::ULongLong
         | types::Type::Float
-        | types::Type::Double
+        | types::Type::Double { .. }
         | types::Type::Struct { name: None, .. }
         | types::Type::Union { name: None, .. }
         | types::Type::Enum { .. }
@@ -6146,7 +6146,7 @@ fn scoped_const_sizeof_expr(
                 i64::try_from(len).ok()?.checked_mul(elem_size)
             }
             (types::Type::Array(elem, None), ast::Expr::StringLit(bytes))
-                if matches!(elem.unqualified(), types::Type::Char) =>
+                if matches!(elem.unqualified(), types::Type::Char { .. }) =>
             {
                 i64::try_from(crate::lex::literal_len(bytes).checked_add(1)?).ok()
             }
@@ -6675,8 +6675,8 @@ fn const_scalar_is_function_ptr_type(ty: &types::Type) -> bool {
 
 fn const_scalar_is_char_type(ty: &types::Type) -> bool {
     match ty.unqualified() {
-        types::Type::Char => true,
-        types::Type::Unsigned(inner) if matches!(inner.as_ref(), types::Type::Char) => true,
+        types::Type::Char { .. } => true,
+        types::Type::Unsigned(inner) if matches!(inner.as_ref(), types::Type::Char { .. }) => true,
         _ => false,
     }
 }
@@ -10074,8 +10074,8 @@ fn const_string_array_bytes(ty: &types::Type, init: Option<&ast::Expr>) -> Optio
 
 fn is_char_array_element_type(ty: &types::Type) -> bool {
     match ty.unqualified() {
-        types::Type::Char => true,
-        types::Type::Unsigned(inner) => matches!(inner.unqualified(), types::Type::Char),
+        types::Type::Char { .. } => true,
+        types::Type::Unsigned(inner) => matches!(inner.unqualified(), types::Type::Char { .. }),
         _ => false,
     }
 }
@@ -12447,12 +12447,12 @@ fn single_use_pure_local_candidates(
                 init: match init {
                     ast::Expr::Cast(t, _) if t.unqualified() == resolved_ty.unqualified() => init.clone(),
                     ast::Expr::FloatLit(_) if matches!(resolved_ty.unqualified(), types::Type::Float) => init.clone(),
-                    ast::Expr::DoubleLit(_) if matches!(resolved_ty.unqualified(), types::Type::Double) => init.clone(),
+                    ast::Expr::DoubleLit(_) if matches!(resolved_ty.unqualified(), types::Type::Double { .. }) => init.clone(),
                     // A constant converts here, as the run-time cast would.
                     ast::Expr::DoubleLit(v) if matches!(resolved_ty.unqualified(), types::Type::Float) => {
                         ast::Expr::FloatLit(f64::from(*v as f32))
                     }
-                    ast::Expr::FloatLit(v) if matches!(resolved_ty.unqualified(), types::Type::Double) => {
+                    ast::Expr::FloatLit(v) if matches!(resolved_ty.unqualified(), types::Type::Double { .. }) => {
                         ast::Expr::DoubleLit(*v)
                     }
                     _ => ast::Expr::Cast(resolved_ty.unqualified().clone(), Box::new(init.clone())),
@@ -12921,14 +12921,14 @@ fn resolve_optimizer_typedefs(
         Type::Struct { .. }
         | Type::Union { .. }
         | Type::Void
-        | Type::Char
+        | Type::Char { .. }
         | Type::Short
         | Type::Int
         | Type::Long
         | Type::LongLong
         | Type::ULongLong
         | Type::Float
-        | Type::Double
+        | Type::Double { .. }
         | Type::Enum { .. }
         | Type::Bool => ty.clone(),
     }
@@ -13783,7 +13783,7 @@ fn signed_char_cast_operand(expr: &ast::Expr) -> Option<&ast::Expr> {
     let ast::Expr::Cast(ty, operand) = expr else {
         return None;
     };
-    matches!(ty.unqualified(), crate::types::Type::Char).then_some(operand.as_ref())
+    matches!(ty.unqualified(), crate::types::Type::Char { .. }).then_some(operand.as_ref())
 }
 
 fn track_var_decl_unsigned_range(
@@ -15166,7 +15166,7 @@ fn eval_integer_cast(ty: &types::Type, value: i64) -> i64 {
         Type::Bool => i64::from(value != 0),
         Type::Unsigned(inner) => truncate_unsigned(value, integer_cast_bits(inner.unqualified())),
         Type::ULongLong => value,
-        Type::Char | Type::Short | Type::Int | Type::Long | Type::Enum { .. } => {
+        Type::Char { .. } | Type::Short | Type::Int | Type::Long | Type::Enum { .. } => {
             sign_extend(value, integer_cast_bits(ty.unqualified()))
         }
         Type::LongLong => value,
@@ -15204,7 +15204,7 @@ fn eval_bitfield_read_cast(ty: &types::Type, value: i64) -> Option<i64> {
 fn integer_cast_bits(ty: &types::Type) -> u32 {
     use types::Type;
     match ty.unqualified() {
-        Type::Char | Type::Bool => 8,
+        Type::Char { .. } | Type::Bool => 8,
         Type::Short => 16,
         Type::LongLong | Type::ULongLong => 64,
         Type::Unsigned(inner) => integer_cast_bits(inner),
@@ -17581,9 +17581,9 @@ fn is_char_pointer_type(ty: &crate::types::Type) -> bool {
         return false;
     };
     match inner.unqualified() {
-        crate::types::Type::Char => true,
+        crate::types::Type::Char { .. } => true,
         crate::types::Type::Unsigned(inner) => {
-            matches!(inner.unqualified(), crate::types::Type::Char)
+            matches!(inner.unqualified(), crate::types::Type::Char { .. })
         }
         _ => false,
     }
@@ -17594,7 +17594,7 @@ fn is_unsigned_char_pointer_type(ty: &crate::types::Type) -> bool {
         return false;
     };
     matches!(inner.unqualified(), crate::types::Type::Unsigned(unsigned)
-        if matches!(unsigned.unqualified(), crate::types::Type::Char))
+        if matches!(unsigned.unqualified(), crate::types::Type::Char { .. }))
 }
 
 fn substitute_inline_expr(

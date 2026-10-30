@@ -2723,8 +2723,8 @@ fn compatible_types(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
                 !variadic
                     && params.iter().all(|t| {
                         let t = resolve_type_chain(t, ctx);
-                        !matches!(t.unqualified(), Type::Char | Type::Short | Type::Bool | Type::Float)
-                            && !matches!(t.unqualified(), Type::Unsigned(b) if matches!(b.as_ref(), Type::Char | Type::Short))
+                        !matches!(t.unqualified(), Type::Char { .. } | Type::Short | Type::Bool | Type::Float)
+                            && !matches!(t.unqualified(), Type::Unsigned(b) if matches!(b.as_ref(), Type::Char { .. } | Type::Short))
                     })
             };
             compatible_types(ctx, r, q)
@@ -5889,14 +5889,14 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             Type::Imaginary(Box::new(materialize_in(inner, ctx, open)))
         }
         Type::Void
-        | Type::Char
+        | Type::Char { .. }
         | Type::Short
         | Type::Int
         | Type::Long
         | Type::LongLong
         | Type::ULongLong
         | Type::Float
-        | Type::Double
+        | Type::Double { .. }
         | Type::Enum { .. }
         | Type::Bool => ty.clone(),
     }
@@ -7350,7 +7350,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         Expr::Sizeof(_) => Some(Type::Unsigned(Box::new(Type::Int))),
         Expr::CharLit(_) => Some(Type::Int),
         Expr::FloatLit(_) => Some(Type::Float),
-        Expr::DoubleLit(_) => Some(Type::Double),
+        Expr::DoubleLit(_) => Some(Type::Double { long: false }),
         Expr::ImagLit(_) => Some(Type::Complex(Box::new(Type::Float))),
         // C99 6.4.5: a narrow string literal has type `char[N+1]` where
         // N is the byte length of the encoded sequence; the trailing
@@ -7359,7 +7359,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // the pointer size that would result from array-to-pointer
         // decay.
         Expr::StringLit(s) => Some(Type::Array(
-            Box::new(Type::Char),
+            Box::new(Type::Char { signed: false }),
             Some(crate::lex::literal_len(s) + 1),
         )),
         // Wide string literal: `wchar_t[N+1]`. wchar_t is 32-bit on
@@ -9717,7 +9717,7 @@ fn lower_complex_accessor_call(
 
     if is_real {
         let val = lower_expr(ctx, arg)?;
-        Ok(Some(coerce_vreg_for(ctx, val, arg, &Type::Double)))
+        Ok(Some(coerce_vreg_for(ctx, val, arg, &Type::Double { long: false })))
     } else {
         let zero = ctx.alloc_vreg_float();
         ctx.emit(IrOp::LoadImm(zero, 0));
@@ -10285,7 +10285,7 @@ fn never_negative(e: &Expr, ctx: &LowerCtx) -> bool {
     }
     let Some(ty) = expr_type(e, ctx) else { return false };
     let narrow_unsigned = |t: &Type| match resolve_type_chain(t, ctx).unqualified() {
-        Type::Unsigned(inner) => matches!(inner.unqualified(), Type::Char | Type::Short),
+        Type::Unsigned(inner) => matches!(inner.unqualified(), Type::Char { .. } | Type::Short),
         Type::Bool => true,
         _ => false,
     };
@@ -13304,7 +13304,7 @@ fn initializer_shape(ctx: &LowerCtx, ty: &Type, init: &Expr) -> Option<&'static 
     match declared.unqualified() {
         Type::Array(elem, _) => {
             let elem = resolve_type(elem, ctx);
-            let narrow = matches!(elem.unqualified(), Type::Char) || matches!(elem.unqualified(), Type::Unsigned(c) if matches!(c.as_ref(), Type::Char));
+            let narrow = matches!(elem.unqualified(), Type::Char { .. }) || matches!(elem.unqualified(), Type::Unsigned(c) if matches!(c.as_ref(), Type::Char { .. }));
             let wide = matches!(elem.unqualified(), Type::Int);
             match init {
                 Expr::InitList(_) => None,
@@ -20877,7 +20877,7 @@ mod tests {
             .map(|g| (g.name.clone(), g.ty.clone()))
             .collect();
         let returns = HashMap::from([
-            ("h".to_string(), Type::Unsigned(Box::new(Type::Char))),
+            ("h".to_string(), Type::Unsigned(Box::new(Type::Char { signed: false }))),
             ("f".to_string(), Type::Int),
         ]);
         let known = HashSet::from(["h".to_string(), "f".to_string()]);

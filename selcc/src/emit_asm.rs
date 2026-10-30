@@ -3086,7 +3086,7 @@ fn flatten_const_aggregate_bytes(
             // `#pragma pack` inside an array of such structs puts the
             // member off a boundary, which is what routes it to the byte
             // packer.
-            if matches!(stripped, Type::Double) {
+            if matches!(stripped, Type::Double { .. }) {
                 if let Some(f) = eval_const_float(scalar) {
                     return place_const_int_bytes(v, field, byte_off, 8, f.to_bits());
                 }
@@ -3781,7 +3781,7 @@ fn build_init_words(
         other => {
             let words = size_bytes.div_ceil(4).max(1);
             let mut v: Vec<InitWord> = vec![InitWord::Num(0); words as usize];
-            if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Double)) {
+            if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Double { .. })) {
                 let f = eval_const_float(other).ok_or_else(|| Error::Compile {
                     msg: format!("non-constant initializer for a double: {other:?}"),
                 })?;
@@ -4154,7 +4154,7 @@ fn static_expr_type(
         Expr::StringLit(text) => {
             let len = crate::lex::literal_bytes(text).len() + 1;
             Some(crate::types::Type::Array(
-                Box::new(crate::types::Type::Char),
+                Box::new(crate::types::Type::Char { signed: false }),
                 Some(len),
             ))
         }
@@ -4163,7 +4163,7 @@ fn static_expr_type(
         Expr::IntLit(v, suffix) => Some(crate::lower::int_literal_type(*v, *suffix)),
         Expr::CharLit(_) => Some(Type::Int),
         Expr::FloatLit(_) => Some(Type::Float),
-        Expr::DoubleLit(_) => Some(Type::Double),
+        Expr::DoubleLit(_) => Some(Type::Double { long: false }),
         Expr::Unary { op: UnaryOp::LogNot, .. } => Some(Type::Int),
         Expr::Unary { operand, .. } => {
             let t = strip_type(&static_expr_type(operand, tctx, globals)?, tctx).clone();
@@ -4415,7 +4415,7 @@ fn const_address_plus_offset(
         {
             Some(crate::types::Type::Pointer(inner)) => (**inner).clone(),
             Some(crate::types::Type::Array(elem, _)) => (**elem).clone(),
-            Some(t) if t.is_integer() => crate::types::Type::Char,
+            Some(t) if t.is_integer() => crate::types::Type::Char { signed: false },
             _ => leaf_ty,
         },
     };
@@ -5030,7 +5030,7 @@ fn eval_const_real(expr: &Expr) -> Option<(f64, RealKind)> {
             match ty.unqualified() {
                 t if t.is_integer() => Some((v.trunc(), RealKind::Int)),
                 crate::types::Type::Float => Some((f64::from(v as f32), RealKind::Float)),
-                crate::types::Type::Double => Some((v, RealKind::Double)),
+                crate::types::Type::Double { .. } => Some((v, RealKind::Double)),
                 _ => Some((v, RealKind::Double)),
             }
         }
@@ -11260,7 +11260,7 @@ mod tests {
         use crate::types::{NullCtx, Type};
         let ty = Type::Struct {
             name: None,
-            fields: vec![("c".into(), Type::Char), ("p".into(), Type::Array(Box::new(Type::Char), None))],
+            fields: vec![("c".into(), Type::Char { signed: false }), ("p".into(), Type::Array(Box::new(Type::Char { signed: false }), None))],
             packed: 0,
         };
         let given = Expr::InitList(vec![Expr::CharLit(1), Expr::StringLit("wx".into())]);

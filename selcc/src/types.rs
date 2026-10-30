@@ -5,14 +5,18 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     Void,
-    Char,
+    /// `signed`: spelled `signed char`, a type apart from plain `char`
+    /// (C99 6.2.5p15) though plain `char` is signed here too.
+    Char { signed: bool },
     Short,
     Int,
     Long,
     LongLong,
     ULongLong,
     Float,
-    Double,
+    /// `long`: `long double`, a type apart from `double` (C99 6.2.5p10)
+    /// though both are binary64 here.
+    Double { long: bool },
     Unsigned(Box<Type>),
     Pointer(Box<Type>),
     Array(Box<Type>, Option<usize>),
@@ -132,10 +136,10 @@ pub fn size_bytes_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
     match ty {
         Type::Void => 0,
         Type::Bool => 1,
-        Type::Char => 1,
+        Type::Char { .. } => 1,
         Type::Short => 2,
         Type::Int | Type::Long | Type::Float => 4,
-        Type::LongLong | Type::ULongLong | Type::Double => 8,
+        Type::LongLong | Type::ULongLong | Type::Double { .. } => 8,
         Type::Unsigned(inner) => size_bytes_ctx(inner, ctx),
         Type::Pointer(_) => 4,
         Type::Array(elem, Some(n)) => size_bytes_ctx(elem, ctx) * (*n as u32),
@@ -211,12 +215,12 @@ pub fn size_words_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
     match ty {
         Type::Void => 0,
         Type::Bool
-        | Type::Char
+        | Type::Char { .. }
         | Type::Short
         | Type::Int
         | Type::Long
         | Type::Float => 1,
-        Type::LongLong | Type::ULongLong | Type::Double => 2,
+        Type::LongLong | Type::ULongLong | Type::Double { .. } => 2,
         Type::Unsigned(inner) => size_words_ctx(inner, ctx),
         Type::Pointer(_) | Type::FunctionPtr { .. } => 1,
         Type::Array(elem, Some(n)) => {
@@ -288,9 +292,9 @@ pub fn size_words_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
 pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
     match ty {
         Type::Void => 1,
-        Type::Char => 1,
+        Type::Char { .. } => 1,
         Type::Short => 2,
-        Type::Int | Type::Long | Type::Float | Type::Double => 4,
+        Type::Int | Type::Long | Type::Float | Type::Double { .. } => 4,
         Type::LongLong | Type::ULongLong => 4,
         Type::Unsigned(inner) => alignment_ctx(inner, ctx),
         Type::Pointer(_) | Type::FunctionPtr { .. } => 4,
@@ -642,8 +646,8 @@ impl Type {
         match self {
             Type::Void => 0,
             Type::Bool => 1, // occupies 1 word on SHARC
-            Type::Char | Type::Short | Type::Int | Type::Long | Type::Float => 1,
-            Type::LongLong | Type::ULongLong | Type::Double => 2,
+            Type::Char { .. } | Type::Short | Type::Int | Type::Long | Type::Float => 1,
+            Type::LongLong | Type::ULongLong | Type::Double { .. } => 2,
             Type::Unsigned(inner) => inner.size_words(),
             Type::Pointer(_) => 1,
             Type::Array(elem, Some(n)) => {
@@ -681,10 +685,10 @@ impl Type {
         match self {
             Type::Void => 0,
             Type::Bool => 1, // C99 6.2.5: _Bool is 1 byte
-            Type::Char => 1,
+            Type::Char { .. } => 1,
             Type::Short => 2,
             Type::Int | Type::Long | Type::Float => 4,
-            Type::LongLong | Type::ULongLong | Type::Double => 8,
+            Type::LongLong | Type::ULongLong | Type::Double { .. } => 8,
             Type::Unsigned(inner) => inner.size_bytes(),
             Type::Pointer(_) => 4,
             Type::Array(elem, Some(n)) => elem.size_bytes() * (*n as u32),
@@ -717,7 +721,7 @@ impl Type {
         matches!(
             self,
             Type::Bool
-                | Type::Char
+                | Type::Char { .. }
                 | Type::Short
                 | Type::Int
                 | Type::Long
@@ -741,7 +745,7 @@ impl Type {
 
     /// Whether this is a floating-point type.
     pub fn is_float(&self) -> bool {
-        matches!(self, Type::Float | Type::Double)
+        matches!(self, Type::Float | Type::Double { .. })
             || matches!(self, Type::Volatile(inner) if inner.is_float())
             || matches!(self, Type::Const(inner) if inner.is_float())
             || matches!(self, Type::Restrict(inner) if inner.is_float())
@@ -750,7 +754,7 @@ impl Type {
     /// Whether this is `double` (or `long double`, the same binary64),
     /// possibly qualified.
     pub fn is_double(&self) -> bool {
-        matches!(self, Type::Double)
+        matches!(self, Type::Double { .. })
             || matches!(self, Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) if inner.is_double())
     }
 
@@ -832,10 +836,10 @@ impl Type {
     pub fn alignment(&self) -> u32 {
         match self {
             Type::Void => 1,
-            Type::Char => 1,
+            Type::Char { .. } => 1,
             Type::Short => 2,
             Type::Int | Type::Long | Type::Float => 4,
-            Type::Double => 4,
+            Type::Double { .. } => 4,
             Type::LongLong | Type::ULongLong => 4, // SHARC: 32-bit word aligned
             Type::Unsigned(inner) => inner.alignment(),
             Type::Pointer(_) | Type::FunctionPtr { .. } => 4,
@@ -870,7 +874,7 @@ impl Type {
     /// Integer conversion rank (C99 6.3.1.1). Higher rank = wider type.
     pub fn integer_rank(&self) -> u8 {
         match self.unqualified() {
-            Type::Char => 1,
+            Type::Char { .. } => 1,
             Type::Short => 2,
             Type::Int | Type::Enum { .. } => 3,
             Type::Long => 4,
@@ -906,10 +910,13 @@ impl Type {
     pub fn usual_arithmetic_conversion(a: &Type, b: &Type) -> Type {
         // If either is float/double, promote (handled by caller).
         if a.is_float() || b.is_float() {
-            return if matches!(a.unqualified(), Type::Double)
-                || matches!(b.unqualified(), Type::Double)
+            let long = |t: &Type| matches!(t.unqualified(), Type::Double { long: true });
+            return if long(a) || long(b) {
+                Type::Double { long: true }
+            } else if matches!(a.unqualified(), Type::Double { .. })
+                || matches!(b.unqualified(), Type::Double { .. })
             {
-                Type::Double
+                Type::Double { long: false }
             } else {
                 Type::Float
             };
@@ -962,9 +969,9 @@ impl Type {
             // the type _Bool, and a constant evaluator that narrows a
             // folded sum to its own type turned 1 + 1 + 0 + 1 into 1.
             Type::Bool => Type::Int,
-            Type::Char | Type::Short => Type::Int,
+            Type::Char { .. } | Type::Short => Type::Int,
             Type::Unsigned(inner) => match inner.as_ref() {
-                Type::Char | Type::Short => Type::Int,
+                Type::Char { .. } | Type::Short => Type::Int,
                 _ => self.clone(),
             },
             Type::Bitfield(_, width) => {
@@ -1015,14 +1022,14 @@ mod tests {
     #[test]
     fn size_words_primitive() {
         assert_eq!(Type::Void.size_words(), 0);
-        assert_eq!(Type::Char.size_words(), 1);
+        assert_eq!(Type::Char { signed: false }.size_words(), 1);
         assert_eq!(Type::Short.size_words(), 1);
         assert_eq!(Type::Int.size_words(), 1);
         assert_eq!(Type::Long.size_words(), 1);
         assert_eq!(Type::Float.size_words(), 1);
-        assert_eq!(Type::Double.size_words(), 2);
-        assert_eq!(Type::Double.size_bytes(), 8);
-        assert_eq!(Type::Double.alignment(), 4);
+        assert_eq!(Type::Double { long: false }.size_words(), 2);
+        assert_eq!(Type::Double { long: false }.size_bytes(), 8);
+        assert_eq!(Type::Double { long: false }.alignment(), 4);
     }
 
     #[test]
@@ -1048,7 +1055,7 @@ mod tests {
 
     #[test]
     fn size_bytes_char() {
-        assert_eq!(Type::Char.size_bytes(), 1);
+        assert_eq!(Type::Char { signed: false }.size_bytes(), 1);
         assert_eq!(Type::Short.size_bytes(), 2);
         assert_eq!(Type::Int.size_bytes(), 4);
     }
@@ -1056,7 +1063,7 @@ mod tests {
     #[test]
     fn is_integer_types() {
         assert!(Type::Int.is_integer());
-        assert!(Type::Char.is_integer());
+        assert!(Type::Char { signed: false }.is_integer());
         assert!(Type::Unsigned(Box::new(Type::Int)).is_integer());
         assert!(!Type::Float.is_integer());
         assert!(!Type::Pointer(Box::new(Type::Int)).is_integer());
@@ -1078,9 +1085,9 @@ mod tests {
     #[test]
     fn is_float_types() {
         assert!(Type::Float.is_float());
-        assert!(Type::Double.is_float());
+        assert!(Type::Double { long: false }.is_float());
         assert!(!Type::Int.is_float());
-        assert!(!Type::Char.is_float());
+        assert!(!Type::Char { signed: false }.is_float());
         assert!(!Type::Pointer(Box::new(Type::Float)).is_float());
     }
 
@@ -1207,7 +1214,7 @@ mod tests {
         // m1 in byte 1.  Aligning the unit up to the base type would make
         // it eight with m1 in byte 4.
         let a = vec![
-            ("m0".into(), u(Type::Char)),
+            ("m0".into(), u(Type::Char { signed: false })),
             ("m1".into(), bf(u(Type::Int), 8)),
         ];
         assert_eq!(struct_size_bytes(&a), 4);
@@ -1216,9 +1223,9 @@ mod tests {
         // struct D { char m1; unsigned int m2:1; char m3; } -- m3 follows
         // the part-used byte, at 2.
         let d = vec![
-            ("m1".into(), Type::Char),
+            ("m1".into(), Type::Char { signed: false }),
             ("m2".into(), bf(u(Type::Int), 1)),
-            ("m3".into(), Type::Char),
+            ("m3".into(), Type::Char { signed: false }),
         ];
         assert_eq!(struct_size_bytes(&d), 4);
         assert_eq!(struct_field_layout(&d, "m3"), Some((2, None, None)));
@@ -1226,7 +1233,7 @@ mod tests {
         // A bitfield that would cross its unit still moves on: struct E
         // { unsigned char m0; unsigned int m1:28; } is eight bytes.
         let e = vec![
-            ("m0".into(), u(Type::Char)),
+            ("m0".into(), u(Type::Char { signed: false })),
             ("m1".into(), bf(u(Type::Int), 28)),
         ];
         assert_eq!(struct_size_bytes(&e), 8);
@@ -1234,9 +1241,9 @@ mod tests {
         // struct G { unsigned char m0; unsigned char m1:4; unsigned char
         // m2:6; } -- three bytes: m2 crosses byte 1, so it takes byte 2.
         let g = vec![
-            ("m0".into(), u(Type::Char)),
-            ("m1".into(), bf(u(Type::Char), 4)),
-            ("m2".into(), bf(u(Type::Char), 6)),
+            ("m0".into(), u(Type::Char { signed: false })),
+            ("m1".into(), bf(u(Type::Char { signed: false }), 4)),
+            ("m2".into(), bf(u(Type::Char { signed: false }), 6)),
         ];
         assert_eq!(struct_size_bytes(&g), 3);
     }
@@ -1245,7 +1252,7 @@ mod tests {
     fn struct_padding() {
         // struct { char a; int b; } should have 3 bytes padding after a.
         // Total: 1 (a) + 3 (pad) + 4 (b) = 8 bytes.
-        let fields = vec![("a".into(), Type::Char), ("b".into(), Type::Int)];
+        let fields = vec![("a".into(), Type::Char { signed: false }), ("b".into(), Type::Int)];
         let s = Type::Struct {
             name: None,
             fields: fields.clone(),
@@ -1265,7 +1272,7 @@ mod tests {
         // struct { int x; char y; } should be 8 bytes (padded to int alignment).
         let s = Type::Struct {
             name: None,
-            fields: vec![("x".into(), Type::Int), ("y".into(), Type::Char)],
+            fields: vec![("x".into(), Type::Int), ("y".into(), Type::Char { signed: false })],
             packed: 0,
         };
         assert_eq!(s.size_bytes(), 8);
@@ -1289,9 +1296,9 @@ mod tests {
         let s = Type::Struct {
             name: None,
             fields: vec![
-                ("a".into(), Type::Char),
+                ("a".into(), Type::Char { signed: false }),
                 ("b".into(), Type::Short),
-                ("c".into(), Type::Char),
+                ("c".into(), Type::Char { signed: false }),
             ],
             packed: 0,
         };
@@ -1327,8 +1334,8 @@ mod tests {
         assert_eq!(r, Type::Float);
 
         // float + double -> double
-        let r = Type::usual_arithmetic_conversion(&Type::Float, &Type::Double);
-        assert_eq!(r, Type::Double);
+        let r = Type::usual_arithmetic_conversion(&Type::Float, &Type::Double { long: false });
+        assert_eq!(r, Type::Double { long: false });
 
         // unsigned long long + int -> unsigned long long
         let r = Type::usual_arithmetic_conversion(&Type::ULongLong, &Type::Int);
@@ -1337,7 +1344,7 @@ mod tests {
 
     #[test]
     fn integer_promotion() {
-        assert_eq!(Type::Char.integer_promoted(), Type::Int);
+        assert_eq!(Type::Char { signed: false }.integer_promoted(), Type::Int);
         assert_eq!(Type::Short.integer_promoted(), Type::Int);
         assert_eq!(Type::Int.integer_promoted(), Type::Int);
         assert_eq!(Type::Long.integer_promoted(), Type::Long);
@@ -1356,10 +1363,10 @@ mod tests {
 
     #[test]
     fn alignment_types() {
-        assert_eq!(Type::Char.alignment(), 1);
+        assert_eq!(Type::Char { signed: false }.alignment(), 1);
         assert_eq!(Type::Short.alignment(), 2);
         assert_eq!(Type::Int.alignment(), 4);
-        assert_eq!(Type::Pointer(Box::new(Type::Char)).alignment(), 4);
+        assert_eq!(Type::Pointer(Box::new(Type::Char { signed: false })).alignment(), 4);
         assert_eq!(Type::LongLong.alignment(), 4);
     }
 
