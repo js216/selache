@@ -2004,11 +2004,16 @@ impl<'a> Parser<'a> {
             _ => return Ok(()),
         };
         let mut at = 0usize;
+        // Whether `at` is lost: after a designator of more than one step,
+        // the next positional item goes to a subobject below this list's
+        // own (C99 6.7.8p17), which the emitter works out.
+        let mut deep = false;
         for item in items {
             // Where the designators lead, and what is put there.
             let mut target = ty.clone();
             let mut value = item;
             let mut first = true;
+            let mut steps = 0;
             loop {
                 match value {
                     Expr::DesignatedInit { field, value: v } => {
@@ -2046,6 +2051,13 @@ impl<'a> Parser<'a> {
                     _ => break,
                 }
                 first = false;
+                steps += 1;
+            }
+            if steps == 0 && deep {
+                continue;
+            }
+            if steps > 0 {
+                deep = steps > 1;
             }
             if first {
                 // A positional item: the next member, or an element.

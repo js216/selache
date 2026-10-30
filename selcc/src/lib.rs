@@ -163,7 +163,7 @@ fn compile_to_asm_in(
     // initializer builder cannot read an elided initializer, so skipping this
     // would make selcc reject valid C.  It runs before the table and is not
     // in it, so no triage run can turn it off.
-    normalize_elided_initializers(&mut unit);
+    normalize_elided_initializers(&mut unit)?;
     if !switches::off("inline_float_class") {
         float_classification_as_macros(&mut unit);
     }
@@ -2031,6 +2031,47 @@ impl InitTypeEnv {
         )
     }
 
+    /// The type of the subobject `step` names in `ty`.
+    fn step_type(&self, ty: &types::Type, step: &InitStep) -> Option<types::Type> {
+        match (self.resolve(ty), step) {
+            (types::Type::Array(elem, n), InitStep::Element(k)) => {
+                (*k >= 0 && n.is_none_or(|n| (*k as usize) < n)).then(|| (**elem).clone())
+            }
+            (types::Type::Struct { .. } | types::Type::Union { .. }, InitStep::Member(name)) => {
+                self.fields(ty)?.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The subobject of `ty` a positional initializer reaches first.
+    fn first_step(&self, ty: &types::Type) -> Option<InitStep> {
+        match self.resolve(ty) {
+            types::Type::Array(_, n) => (*n != Some(0)).then_some(InitStep::Element(0)),
+            types::Type::Struct { .. } | types::Type::Union { .. } => {
+                self.positional_members(ty)?.first().map(|(n, _)| InitStep::Member(n.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The subobject of `ty` that follows `step` in declaration order, or
+    /// None past the last: a union's one member is all it initializes.
+    fn next_step(&self, ty: &types::Type, step: &InitStep) -> Option<InitStep> {
+        match (self.resolve(ty), step) {
+            (types::Type::Array(_, n), InitStep::Element(k)) => {
+                let k = k + 1;
+                n.is_none_or(|n| (k as usize) < n).then_some(InitStep::Element(k))
+            }
+            (types::Type::Struct { .. }, InitStep::Member(name)) => {
+                let members = self.positional_members(ty)?;
+                let at = members.iter().position(|(n, _)| n == name)?;
+                members.get(at + 1).map(|(n, _)| InitStep::Member(n.clone()))
+            }
+            _ => None,
+        }
+    }
+
     /// The type of an initializer item, as far as the forms that name an
     /// object or a call give it.
     fn item_type(&self, e: &ast::Expr) -> Option<types::Type> {
@@ -2076,6 +2117,87 @@ impl InitTypeEnv {
             },
             _ => false,
         }
+    }
+}
+
+/// One designator: a member of a structure or union, or an array element.
+#[derive(Clone)]
+enum InitStep {
+    Member(String),
+    Element(i64),
+}
+
+/// Where a designated initializer puts its value, inside the object of
+/// type `types[0]`: `steps[j]` applies to `types[j]` and names a subobject
+/// of type `types[j + 1]`.
+struct InitPath {
+    steps: Vec<InitStep>,
+    types: Vec<types::Type>,
+}
+
+impl InitPath {
+    /// The designators of `item` and the value they lead to, or None for a
+    /// positional item or an index this pass cannot evaluate.
+    fn of(item: &ast::Expr, ty: &types::Type, env: &InitTypeEnv) -> Option<(InitPath, ast::Expr)> {
+        let mut path = InitPath { steps: Vec::new(), types: vec![ty.clone()] };
+        let mut at = item;
+        loop {
+            let step = match at {
+                ast::Expr::DesignatedInit { field, value } => {
+                    at = value;
+                    InitStep::Member(field.clone())
+                }
+                ast::Expr::ArrayDesignator { index, value } => {
+                    at = value;
+                    InitStep::Element(eval_const_int_expr(index)?)
+                }
+                _ => break,
+            };
+            path.push(step, env)?;
+        }
+        (!path.steps.is_empty()).then(|| (path, at.clone()))
+    }
+
+    fn push(&mut self, step: InitStep, env: &InitTypeEnv) -> Option<()> {
+        let ty = env.step_type(self.types.last()?, &step)?;
+        self.steps.push(step);
+        self.types.push(ty);
+        Some(())
+    }
+
+    /// Go down to the first scalar while `value` cannot initialize the
+    /// subobject the path names whole: its braces are elided (C99 6.7.8p20).
+    fn descend(&mut self, value: &ast::Expr, env: &InitTypeEnv) -> Option<()> {
+        while env.is_aggregate(self.types.last()?) && !env.fills_whole(value, self.types.last()?) {
+            let step = env.first_step(self.types.last()?)?;
+            self.push(step, env)?;
+        }
+        Some(())
+    }
+
+    /// Move to the subobject that follows, in the order positional
+    /// initializers fill them; false past the end of the whole object.
+    fn advance(&mut self, env: &InitTypeEnv) -> Option<bool> {
+        while let Some(step) = self.steps.pop() {
+            self.types.pop();
+            let parent = self.types.last()?;
+            if let Some(next) = env.next_step(parent, &step) {
+                self.push(next, env)?;
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// The designated initializer that puts `value` where the path leads.
+    fn designate(&self, value: ast::Expr) -> ast::Expr {
+        self.steps.iter().rev().fold(value, |value, step| match step {
+            InitStep::Member(field) => ast::Expr::DesignatedInit { field: field.clone(), value: Box::new(value) },
+            InitStep::Element(k) => ast::Expr::ArrayDesignator {
+                index: Box::new(ast::Expr::IntLit(*k, crate::token::IntSuffix::None)),
+                value: Box::new(value),
+            },
+        })
     }
 }
 
@@ -2426,7 +2548,7 @@ fn float_class_expr_rewrite(x: &mut ast::Expr, scopes: &FloatScopes, typedefs: &
     }
 }
 
-fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) {
+fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) -> Result<()> {
     let mut env = InitTypeEnv {
         typedefs: unit.typedefs.iter().cloned().collect(),
         tags: unit.struct_defs.iter().cloned().collect(),
@@ -2435,26 +2557,27 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) {
     };
     for global in &mut unit.globals {
         if let Some(init) = &mut global.init {
-            normalize_elided_init_expr(init, &global.ty, &env);
+            normalize_elided_init_expr(init, &global.ty, &env)?;
             size_by_initializer(&mut global.ty, init);
         }
     }
     for f in &mut unit.functions {
         let mark = env.scope.len();
         env.scope.extend(f.params.iter().cloned());
-        normalize_elided_initializers_in_stmts(&mut f.body, &mut env);
+        normalize_elided_initializers_in_stmts(&mut f.body, &mut env)?;
         env.scope.truncate(mark);
     }
+    Ok(())
 }
 
-fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut InitTypeEnv) {
+fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut InitTypeEnv) -> Result<()> {
     use ast::Stmt;
     let mark = env.scope.len();
     for stmt in stmts {
         match stmt {
             Stmt::VarDecl { name, ty, init, .. } => {
                 if let Some(init) = init {
-                    normalize_elided_init_expr(init, ty, env);
+                    normalize_elided_init_expr(init, ty, env)?;
                     size_by_initializer(ty, init);
                 }
                 env.scope.push((name.clone(), ty.clone()));
@@ -2471,9 +2594,9 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut Ini
                 else_body,
                 ..
             } => {
-                normalize_elided_initializers_in_stmts(then_body, env);
+                normalize_elided_initializers_in_stmts(then_body, env)?;
                 if let Some(body) = else_body {
-                    normalize_elided_initializers_in_stmts(body, env);
+                    normalize_elided_initializers_in_stmts(body, env)?;
                 }
             }
             Stmt::While { body, .. }
@@ -2481,15 +2604,16 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut Ini
             | Stmt::For { body, .. }
             | Stmt::Switch { body, .. }
             | Stmt::Block(body) => {
-                normalize_elided_initializers_in_stmts(body, env);
+                normalize_elided_initializers_in_stmts(body, env)?;
             }
             Stmt::Label(_, inner) => {
-                normalize_elided_initializers_in_stmts(std::slice::from_mut(inner), env);
+                normalize_elided_initializers_in_stmts(std::slice::from_mut(inner), env)?;
             }
             _ => {}
         }
     }
     env.scope.truncate(mark);
+    Ok(())
 }
 
 /// Rewrite one initializer in place so every aggregate slot holds its own
@@ -2506,22 +2630,57 @@ fn is_designator(e: &ast::Expr) -> bool {
     matches!(e, ast::Expr::DesignatedInit { .. } | ast::Expr::ArrayDesignator { .. })
 }
 
-fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
+fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) -> Result<()> {
     let ast::Expr::InitList(items) = init else {
-        return;
+        return Ok(());
     };
     let (elem, members) = match env.resolve(ty) {
         types::Type::Array(elem, _) => (Some((**elem).clone()), Vec::new()),
         types::Type::Struct { .. } | types::Type::Union { .. } => match env.positional_members(ty) {
             Some(members) => (None, members.into_iter().cloned().collect()),
-            None => return,
+            None => return Ok(()),
         },
-        _ => return,
+        _ => return Ok(()),
     };
     let mut out: Vec<ast::Expr> = Vec::with_capacity(items.len());
     let mut i = 0usize;
     let mut slot = 0usize;
+    // Where the last item went, when a designator took it below this
+    // list's own subobjects.
+    let mut deep: Option<InitPath> = None;
     while i < items.len() {
+        // After a designator, the next item goes to the subobject that
+        // follows the one designated (C99 6.7.8p17), not to the next of
+        // this list's own: after `.x[0].b = 5`, `6` sets x[1].a.  Such an
+        // item becomes the designated one it stands for.
+        if let Some(mut path) = deep.take() {
+            if !is_designator(&items[i]) {
+                match path.advance(env) {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(crate::error::Error::Compile {
+                            msg: "an initializer past the end of the object (C99 6.7.8p2)".to_string(),
+                        })
+                    }
+                    None => return Ok(()),
+                }
+                if path.steps.len() > 1 {
+                    if path.descend(&items[i], env).is_none() {
+                        return Ok(());
+                    }
+                }
+                items[i] = path.designate(items[i].clone());
+            }
+        }
+        if let Some((mut path, value)) = InitPath::of(&items[i], ty, env) {
+            if path.steps.len() > 1 {
+                if path.descend(&value, env).is_none() {
+                    return Ok(());
+                }
+                items[i] = path.designate(value);
+                deep = Some(path);
+            }
+        }
         // A designator moves the cursor to the subobject it names, and its
         // value starts there as a positional item would (C99 6.7.8p17).
         let (slot_ty, value) = match (&items[i], &elem) {
@@ -2529,16 +2688,16 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             (ast::Expr::DesignatedInit { field, value }, None) => {
                 // A member of an unnamed one is not modelled here.
                 let Some(k) = members.iter().position(|(n, _)| n == field) else {
-                    return;
+                    return Ok(());
                 };
                 slot = k;
                 (members[k].1.clone(), value.as_ref())
             }
-            (item, _) if is_designator(item) => return,
+            (item, _) if is_designator(item) => return Ok(()),
             (item, Some(elem)) => (elem.clone(), item),
             (item, None) => match members.get(slot) {
                 Some((_, t)) => (t.clone(), item),
-                None => return,
+                None => return Ok(()),
             },
         };
         let (value, take) = if is_designator(value) {
@@ -2548,16 +2707,16 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             // Already in the shape the emitter expects; recurse into a
             // brace list so nested elision is handled too.
             let mut v = value.clone();
-            normalize_elided_init_expr(&mut v, &slot_ty, env);
+            normalize_elided_init_expr(&mut v, &slot_ty, env)?;
             (v, 1)
         } else {
             let rest = &items[i + 1..];
             let Some(take) = env.elided_items(&slot_ty, value, rest).filter(|&n| n > 0) else {
-                return;
+                return Ok(());
             };
             let run = std::iter::once(value).chain(&rest[..take - 1]).cloned().collect();
             let mut grouped = ast::Expr::InitList(run);
-            normalize_elided_init_expr(&mut grouped, &slot_ty, env);
+            normalize_elided_init_expr(&mut grouped, &slot_ty, env)?;
             (grouped, take)
         };
         out.push(match &items[i] {
@@ -2573,6 +2732,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     // elements of `struct S a[] = {{1, 2, 3, 4}}` with `struct S { int
     // u[4]; }` are.
     *init = ast::Expr::InitList(out);
+    Ok(())
 }
 
 fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
@@ -21169,7 +21329,7 @@ mod tests {
         let src = "struct B { int x, y; }; struct A { int z; struct B b; };
                    int f(void) { struct B b = { 0, 1 }; struct A a = { 2, b }; return a.b.y; }";
         let mut unit = crate::parse::parse(src).unwrap();
-        crate::normalize_elided_initializers(&mut unit);
+        crate::normalize_elided_initializers(&mut unit).unwrap();
         let crate::ast::Stmt::VarDecl { init: Some(crate::ast::Expr::InitList(items)), .. } = &unit.functions[0].body[1] else {
             panic!("{:?}", unit.functions[0].body);
         };
@@ -22216,6 +22376,26 @@ mod tests {
             "a designator must place the characters, not an address:\n{}",
             asm
         );
+    }
+
+    #[test]
+    fn the_item_after_a_designator_goes_to_the_next_subobject() {
+        // C99 6.7.8p17: after `.x[0].b = 5`, `6` initializes x[1].a, not
+        // the member after x.
+        let src = "struct { struct { int a, b; } x[3]; int q; } y = { .x[0].b = 5, 6, 7, 8 };";
+        let asm = crate::compile_to_asm(src, "desig-next.c", &Default::default())
+            .expect("compile desig-next");
+        assert!(
+            asm.contains(".VAR y. = 0x00000000;\n.VAR = 0x00000005;\n.VAR = 0x00000006;\n.VAR = 0x00000007;\n.VAR = 0x00000008;\n.VAR = 0x00000000;\n.VAR = 0x00000000;\n"),
+            "x[1] and x[2].a take 6, 7, 8:\n{asm}"
+        );
+        // Past the end of the object it is a constraint violation (p2).
+        for src in [
+            "struct { struct { int a, b; } x[1]; } y = { .x[0].b = 5, 6 };",
+            "int y[2][2] = { [1][1] = 5, 6 };",
+        ] {
+            assert!(crate::compile_to_asm(src, "desig-excess.c", &Default::default()).is_err(), "{src}");
+        }
     }
 
     #[test]
