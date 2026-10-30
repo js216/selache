@@ -5848,19 +5848,38 @@ fn emit_function_with(
     // SELCC_NO=frame_layout: frame objects stay in declaration order.
     // SELCC_NO=frame_reuse: every frame object keeps slots of its own.
     let mut frame_objects = lower_result.frame_objects.clone();
+    // SELCC_NO=frame_live: objects share slots only by their blocks.
+    let hot = graph && !off("frame_layout");
+    let mut laid_out = false;
     if !off("frame_reuse") {
-        if let Some((shared, objects)) = crate::frame_layout::share_scope_slots(
-            &ir,
-            &frame_objects,
-            &lower_result.object_scopes,
-            &lower_result.scope_parents,
-            &lower_result.separate_scopes,
-        ) {
+        let live = if off("frame_live") {
+            None
+        } else {
+            crate::frame_layout::scope_layout(
+                &ir,
+                &frame_objects,
+                &lower_result.object_scopes,
+                &lower_result.scope_parents,
+                &lower_result.separate_scopes,
+                hot,
+            )
+            .and_then(|old| crate::frame_layout::share_live_slots(&ir, &frame_objects, &old))
+        };
+        laid_out = live.is_some();
+        if let Some((shared, objects)) = live.or_else(|| {
+            crate::frame_layout::share_scope_slots(
+                &ir,
+                &frame_objects,
+                &lower_result.object_scopes,
+                &lower_result.scope_parents,
+                &lower_result.separate_scopes,
+            )
+        }) {
             ir = shared;
             frame_objects = objects;
         }
     }
-    ir = if graph && !off("frame_layout") {
+    ir = if hot && !laid_out {
         crate::frame_layout::hot_slots_first(&ir, &frame_objects)
     } else {
         ir
@@ -7288,6 +7307,8 @@ fn eliminate_fallthrough_frame_reload(
     }
 
     let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let positions: Vec<(u32, usize)> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
+    let succ = regalloc::compute_successors_pub(instrs, &positions);
 
     for store_idx in 0..instrs.len() {
         if branch_targets.contains(&store_idx) {
@@ -7297,9 +7318,6 @@ fn eliminate_fallthrough_frame_reload(
             continue;
         };
         if addr_taken.contains(&slot) {
-            continue;
-        }
-        if frame_load_count(instrs, slot) != 1 {
             continue;
         }
 
@@ -7354,6 +7372,12 @@ fn eliminate_fallthrough_frame_reload(
             continue;
         };
         if branch_targets.contains(&load_idx) {
+            continue;
+        }
+        // The store goes, so no other load may read what it leaves: a slot
+        // shared by objects never alive at once is loaded again only past
+        // a store of the other object's own.
+        if store_reaches_another_load(instrs, &succ, store_idx, load_idx, slot) {
             continue;
         }
 
@@ -7522,11 +7546,25 @@ fn touches_frame_slot(instr: &Instruction, slot: i8) -> bool {
         || frame_load(instr).is_some_and(|(_, s)| s == slot)
 }
 
-fn frame_load_count(instrs: &[MachInstr], slot: i8) -> usize {
-    instrs
-        .iter()
-        .filter(|mi| frame_load(&mi.instr).is_some_and(|(_, s)| s == slot))
-        .count()
+/// Whether a load of `slot` other than the one at `load` can read what the
+/// store at `store` leaves there: one some path from the store reaches with
+/// no store to the slot between.
+fn store_reaches_another_load(instrs: &[MachInstr], succ: &[Vec<usize>], store: usize, load: usize, slot: i8) -> bool {
+    let mut seen = vec![false; instrs.len()];
+    let mut todo: Vec<usize> = succ[store].clone();
+    while let Some(i) = todo.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        if i != load && frame_load(&instrs[i].instr).is_some_and(|(_, s)| s == slot) {
+            return true;
+        }
+        if i == store || frame_store(&instrs[i].instr).is_some_and(|(_, s)| s == slot) {
+            continue;
+        }
+        todo.extend(&succ[i]);
+    }
+    false
 }
 
 fn rewrite_frame_load_dreg(mi: &MachInstr, new_dreg: u32) -> MachInstr {
@@ -10232,6 +10270,38 @@ mod tests {
                 && matches!(optimized.last().map(|mi| mi.instr), Some(Instruction::ComputeLoadStore { access, .. }) if !access.write),
             "store/load must survive because R2 no longer holds the spilled value: {optimized:?}"
         );
+    }
+
+    /// A slot two objects share is loaded twice, but the second load
+    /// comes after a store of its own: the first store still feeds only
+    /// the reload on the fall-through side, which takes the register.  A
+    /// second load the store does reach keeps it.
+    #[test]
+    fn fallthrough_frame_reload_looks_past_a_later_store() {
+        let mem = |write| MemAccess { pm: false, write, i_reg: target::FRAME_PTR, post_modify: false };
+        let access = |write, dreg| MachInstr {
+            instr: Instruction::ComputeLoadStore { compute: None, access: mem(write), dreg, offset: -1, cond: target::COND_TRUE },
+            reloc: None,
+        };
+        let branch = MachInstr {
+            instr: Instruction::Branch {
+                call: false,
+                cond: target::COND_NE,
+                delayed: false,
+                la: false,
+                ci: false,
+                target: BranchTarget::PcRelative(9),
+            },
+            reloc: None,
+        };
+        let shared = vec![access(true, 2), branch.clone(), access(false, 3), access(true, 4), access(false, 5)];
+        let mut label_map = HashMap::new();
+        let optimized = eliminate_fallthrough_frame_reload(&shared, &mut label_map);
+        assert_eq!(optimized.len(), shared.len() - 1, "{optimized:?}");
+        assert!(frame_store(&optimized[0].instr).is_none());
+        let reached = vec![access(true, 2), branch, access(false, 3), access(false, 5)];
+        let optimized = eliminate_fallthrough_frame_reload(&reached, &mut label_map);
+        assert_eq!(optimized.len(), reached.len(), "{optimized:?}");
     }
 
     #[test]

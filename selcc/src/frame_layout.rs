@@ -95,6 +95,18 @@ pub fn share_scope_slots(
     parents: &[usize],
     separate: &[usize],
 ) -> Option<(Vec<IrOp>, Vec<(u32, u32)>)> {
+    remap(ops, objects, &scope_place(ops, objects, scopes, parents, separate)?)
+}
+
+/// Where `share_scope_slots` puts each object: its first slot, `None` for
+/// one with no access; `None` with fewer than two scopes.
+fn scope_place(
+    ops: &[IrOp],
+    objects: &[(u32, u32)],
+    scopes: &[usize],
+    parents: &[usize],
+    separate: &[usize],
+) -> Option<Vec<Option<u32>>> {
     let n = parents.len();
     if n < 2 {
         return None;
@@ -174,6 +186,360 @@ pub fn share_scope_slots(
             top += words(&objects[l]);
         }
     }
+    Some(place)
+}
+
+/// Each object's first slot in the frame `share_scope_slots` and then, with
+/// `hot`, `hot_slots_first` lay out: the layout `share_live_slots` keeps
+/// every object at or above.  `None` for an object with no access.
+pub fn scope_layout(
+    ops: &[IrOp],
+    objects: &[(u32, u32)],
+    scopes: &[usize],
+    parents: &[usize],
+    separate: &[usize],
+    hot: bool,
+) -> Option<Vec<Option<u32>>> {
+    let (shared, place) = match scope_place(ops, objects, scopes, parents, separate) {
+        Some(place) => (remap(ops, objects, &place)?.0, place),
+        None => (ops.to_vec(), objects.iter().map(|&(lo, _)| Some(lo)).collect()),
+    };
+    let words = |&(lo, hi): &(u32, u32)| hi - lo + 1;
+    let placed: Vec<(u32, u32)> =
+        place.iter().zip(objects).filter_map(|(p, o)| p.map(|at| (at, at + words(o) - 1))).collect();
+    let runs = if hot { hot_runs(&shared, &placed) } else { None };
+    Some(
+        place
+            .iter()
+            .map(|p| {
+                p.map(|at| match &runs {
+                    Some(runs) => moved_slot(runs, at).map_or(at, |m| m as u32),
+                    None => at,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Give frame objects the same slots wherever their values are never
+/// wanted at once, by where each word is live in the code as it stands
+/// after the IR passes, a loop's body included: an object stored before
+/// it is read on every pass of the loop is dead at its top, so another
+/// in the same body may use its slots for the rest of the pass.  An
+/// object reached through its address keeps its span of `object_spans`.
+/// `old` is where `scope_layout` puts each object.  In that order each
+/// object goes to the lowest slots clear of every object it is wanted at
+/// once with, never deeper than it was there: every access reaches its
+/// slot by an offset no longer than before, so none that fitted the access
+/// field of an instruction stops fitting.  The objects come back as
+/// placed, those with no access left out; `None` when two objects overlap,
+/// the frame names a slot no object covers, or an object cannot go where
+/// it was.
+pub fn share_live_slots(ops: &[IrOp], objects: &[(u32, u32)], old: &[Option<u32>]) -> Option<(Vec<IrOp>, Vec<(u32, u32)>)> {
+    if objects.len() < 2 {
+        return None;
+    }
+    let n = ops.len();
+    // Each object's positions take a bit each; past this the scopes do.
+    if (objects.len() as u64) * (n as u64) > 1 << 30 {
+        return None;
+    }
+    let words = |&(lo, hi): &(u32, u32)| (hi - lo + 1) as usize;
+    let end = objects.iter().map(|&(_, hi)| hi as usize + 1).max().unwrap_or(0);
+    let mut own = vec![usize::MAX; end];
+    for (k, &(lo, hi)) in objects.iter().enumerate() {
+        for w in lo..=hi {
+            if own[w as usize] != usize::MAX {
+                return None;
+            }
+            own[w as usize] = k;
+        }
+    }
+    let owner = |s: i32| usize::try_from(s).ok().and_then(|s| own.get(s).copied()).filter(|&k| k != usize::MAX);
+    let pair = |op: &IrOp| matches!(op, IrOp::Load64(..) | IrOp::Store64(..));
+    let mut used = vec![false; objects.len()];
+    for op in ops {
+        if let Some(s) = direct_slot(op) {
+            used[owner(s)?] = true;
+            if pair(op) {
+                used[owner(s - 1)?] = true;
+            }
+        }
+    }
+    // How each operation reaches the objects: a slot read or written by
+    // name, an object read or written through an address computed from
+    // it, or one written whole by a call that returns a structure through
+    // its address.  An address that leaves the function, stored, passed or
+    // returned, may reach its object anywhere after: that object keeps its
+    // span of `object_spans`, and so does every object of a function that
+    // calls `setjmp`, which returns again from calls the edges do not
+    // show, or holds `asm`, which may reach any slot.
+    let opaque = ops.iter().any(|op| match op {
+        IrOp::Call(_, name, _) => {
+            name.starts_with(crate::ast::ASM_CALL_PREFIX) || matches!(name.as_str(), "setjmp" | "_setjmp" | "sigsetjmp")
+        }
+        _ => false,
+    });
+    let mut indirect = vec![opaque; objects.len()];
+    let derived = derived_addresses(ops, &owner);
+    let mut defs: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for d in crate::ir_opt::dest_vregs(op) {
+            *defs.entry(d).or_insert(0) += 1;
+        }
+    }
+    // The vregs that hold the address of an object, its deepest slot, and
+    // nothing else.
+    let mut start: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        if let IrOp::FrameAddr(d, s) = op {
+            let k = owner(*s)?;
+            if defs[d] == 1 && *s == objects[k].1 as i32 {
+                start.insert(*d, k);
+            }
+        }
+    }
+    // A DAG walk reaches the objects of every address its register is
+    // set to.
+    let mut walks: Vec<Vec<usize>> = vec![Vec::new(); 16];
+    for op in ops {
+        if let IrOp::Dag(crate::ir::DagOp::Init { i, addr, circ }) = op {
+            let w = &mut walks[*i as usize % 16];
+            w.extend(derived.get(addr).into_iter().flatten());
+            if let Some((b, _)) = circ {
+                w.extend(derived.get(b).into_iter().flatten());
+            }
+        }
+    }
+    #[derive(Clone, Copy)]
+    enum Reach {
+        Read,
+        Write,
+        Whole,
+        Leaves,
+        None,
+    }
+    let reach = |op: &IrOp, v: VReg| -> Reach {
+        match op {
+            IrOp::Load(..) | IrOp::LoadBcast(..) | IrOp::LoadSub(..) | IrOp::Load64(..) | IrOp::KeepAlive(_) => Reach::Read,
+            IrOp::Store(val, _, _) | IrOp::StoreSub(val, _, _, _) if *val != v => Reach::Write,
+            IrOp::Store64(val, _, _) if *val != v && *val + 1 != v => Reach::Write,
+            IrOp::CallStruct { args, dst_addr, num_words, .. } | IrOp::CallIndirectStruct { args, dst_addr, num_words, .. }
+                if *dst_addr == v && !args.contains(&v) && !matches!(op, IrOp::CallIndirectStruct { addr, .. } if *addr == v) =>
+            {
+                match start.get(&v) {
+                    Some(&k) if *num_words as usize == words(&objects[k]) => Reach::Whole,
+                    _ => Reach::Write,
+                }
+            }
+            IrOp::RetStruct { src_addr, dst_addr, .. } if *src_addr == v && *dst_addr != Some(v) => Reach::Read,
+            IrOp::Dag(crate::ir::DagOp::Init { .. }) => Reach::None,
+            IrOp::Store(..)
+            | IrOp::StoreSub(..)
+            | IrOp::Store64(..)
+            | IrOp::CallStruct { .. }
+            | IrOp::CallIndirectStruct { .. }
+            | IrOp::RetStruct { .. }
+            | IrOp::Call(..)
+            | IrOp::CallIndirect(..)
+            | IrOp::Ret(_)
+            | IrOp::StoreGlobal(..)
+            | IrOp::WriteGlobal64(..)
+            | IrOp::Dag(_) => Reach::Leaves,
+            _ => Reach::None,
+        }
+    };
+    // What each operation does to each object: read whole, written whole,
+    // or only touched.
+    let mut reads: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut fills: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut touch: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(s) = direct_slot(op) {
+            touch[i].push(owner(s)?);
+            if pair(op) {
+                touch[i].push(owner(s - 1)?);
+            }
+        }
+        if let IrOp::Dag(d) = op {
+            let r = match d {
+                crate::ir::DagOp::Init { i, .. }
+                | crate::ir::DagOp::Load { i, .. }
+                | crate::ir::DagOp::Store { i, .. }
+                | crate::ir::DagOp::Modify { i, .. }
+                | crate::ir::DagOp::Get { i, .. }
+                | crate::ir::DagOp::End { i } => Some(*i as usize % 16),
+                crate::ir::DagOp::SetM { .. } => None,
+            };
+            if let Some(r) = r {
+                touch[i].extend(&walks[r]);
+                match d {
+                    crate::ir::DagOp::Load { .. } => reads[i].extend(&walks[r]),
+                    crate::ir::DagOp::Get { .. } => walks[r].iter().for_each(|&k| indirect[k] = true),
+                    _ => {}
+                }
+            }
+        }
+        for v in crate::ir_opt::source_vregs(op) {
+            let Some(ks) = derived.get(&v) else { continue };
+            let how = reach(op, v);
+            for &k in ks {
+                match how {
+                    Reach::Read => reads[i].push(k),
+                    Reach::Whole => fills[i].push(k),
+                    Reach::Leaves => indirect[k] = true,
+                    Reach::Write | Reach::None => {}
+                }
+                touch[i].push(k);
+            }
+        }
+    }
+    // Backward liveness of each word of the objects followed word by word.
+    let mut index = vec![usize::MAX; end];
+    let mut word_obj = Vec::new();
+    for (k, &(lo, hi)) in objects.iter().enumerate() {
+        if used[k] && !indirect[k] {
+            for w in lo..=hi {
+                index[w as usize] = word_obj.len();
+                word_obj.push(k);
+            }
+        }
+    }
+    let nw = word_obj.len().div_ceil(64);
+    // A frame too large to follow word by word keeps every object's span.
+    if (n as u64) * (nw as u64) > 1 << 24 {
+        indirect.iter_mut().for_each(|x| *x = true);
+    }
+    let set = |b: &mut [u64], i: usize| b[i / 64] |= 1 << (i % 64);
+    let mut gen = vec![Vec::new(); n];
+    let mut kill = vec![Vec::new(); n];
+    let all = |k: usize| (objects[k].0..=objects[k].1).map(|w| index[w as usize]);
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(s) = direct_slot(op) {
+            for s in if pair(op) { vec![s, s - 1] } else { vec![s] } {
+                let w = index[s as usize];
+                if w == usize::MAX || indirect[owner(s)?] {
+                    continue;
+                }
+                match op {
+                    IrOp::Load(..) | IrOp::Load64(..) => gen[i].push(w),
+                    IrOp::Store(..) | IrOp::Store64(..) => kill[i].push(w),
+                    _ => {}
+                }
+            }
+        }
+        for &k in fills[i].iter().filter(|&&k| !indirect[k]) {
+            kill[i].extend(all(k));
+        }
+        for &k in reads[i].iter().filter(|&&k| !indirect[k]) {
+            gen[i].extend(all(k));
+        }
+    }
+    let mut live = vec![0u64; if indirect.iter().all(|&x| x) { 0 } else { n * nw }];
+    if !live.is_empty() {
+        let succ = crate::loops::successors(ops);
+        let mut out = vec![0u64; nw];
+        loop {
+            let mut changed = false;
+            for i in (0..n).rev() {
+                out.iter_mut().for_each(|x| *x = 0);
+                for &s in &succ[i] {
+                    for (o, l) in out.iter_mut().zip(&live[s * nw..(s + 1) * nw]) {
+                        *o |= l;
+                    }
+                }
+                for &w in &kill[i] {
+                    out[w / 64] &= !(1 << (w % 64));
+                }
+                for &w in &gen[i] {
+                    set(&mut out, w);
+                }
+                if live[i * nw..(i + 1) * nw] != out[..] {
+                    live[i * nw..(i + 1) * nw].copy_from_slice(&out);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    // Where each object is wanted: where it is reached, by a slot or by an
+    // address computed from it, and where a word of it is live, within its
+    // span: a value read before any is written there is indeterminate (C99
+    // 6.2.4p5), whatever another object leaves in the slot.  An object
+    // whose address leaves the function is wanted all through its span.
+    let spans = object_spans(ops, objects);
+    let np = n.div_ceil(64);
+    let mut occ = vec![vec![0u64; np]; objects.len()];
+    let mut bound = vec![(usize::MAX, 0usize); objects.len()];
+    let mark = |occ: &mut Vec<Vec<u64>>, bound: &mut Vec<(usize, usize)>, k: usize, i: usize| {
+        set(&mut occ[k], i);
+        bound[k].0 = bound[k].0.min(i);
+        bound[k].1 = bound[k].1.max(i);
+    };
+    for i in 0..n {
+        for &k in &touch[i] {
+            mark(&mut occ, &mut bound, k, i);
+        }
+        if !live.is_empty() {
+            for (j, &b) in live[i * nw..(i + 1) * nw].iter().enumerate() {
+                let mut b = b;
+                while b != 0 {
+                    let k = word_obj[j * 64 + b.trailing_zeros() as usize];
+                    b &= b - 1;
+                    if spans[k].is_some_and(|(a, z)| a <= i && i <= z) {
+                        mark(&mut occ, &mut bound, k, i);
+                    }
+                }
+            }
+        }
+    }
+    for k in 0..objects.len() {
+        if used[k] && indirect[k] {
+            if let Some((a, b)) = spans[k] {
+                for i in a..=b.min(n - 1) {
+                    mark(&mut occ, &mut bound, k, i);
+                }
+            }
+        }
+    }
+    let clash = |a: usize, b: usize| {
+        let (lo, hi) = (bound[a].0.max(bound[b].0), bound[a].1.min(bound[b].1));
+        lo <= hi && (lo / 64..=hi / 64).any(|j| occ[a][j] & occ[b][j] != 0)
+    };
+    let mut order: Vec<usize> = (0..objects.len()).filter(|&k| used[k]).collect();
+    order.sort_by_key(|&k| (old.get(k).copied().flatten(), k));
+    let mut place: Vec<Option<u32>> = vec![None; objects.len()];
+    let mut placed: Vec<usize> = Vec::new();
+    for &k in &order {
+        let mut taken: Vec<(u32, u32)> = placed
+            .iter()
+            .filter(|&&j| clash(j, k))
+            .map(|&j| (place[j].unwrap(), place[j].unwrap() + words(&objects[j]) as u32))
+            .collect();
+        taken.sort_unstable();
+        let w = words(&objects[k]) as u32;
+        let mut at = 0u32;
+        for (a, b) in taken {
+            if at + w <= a {
+                break;
+            }
+            at = at.max(b);
+        }
+        if at > old.get(k).copied().flatten()? {
+            return None;
+        }
+        place[k] = Some(at);
+        placed.push(k);
+    }
+    remap(ops, objects, &place)
+}
+
+/// `ops` with each object's slots moved to start at its place, and the
+/// objects as placed; `None` when a slot is named no object covers.
+fn remap(ops: &[IrOp], objects: &[(u32, u32)], place: &[Option<u32>]) -> Option<(Vec<IrOp>, Vec<(u32, u32)>)> {
+    let words = |&(lo, hi): &(u32, u32)| hi - lo + 1;
     let end = objects.iter().map(|&(_, hi)| hi as usize + 1).max().unwrap_or(0);
     let mut map = vec![u32::MAX; end];
     let mut moved = Vec::with_capacity(objects.len());
@@ -195,27 +561,14 @@ pub fn share_scope_slots(
     Some((out, moved))
 }
 
-/// Each object's span in `ops`, the positions it may be live at: from its
-/// first access to its last, through its address or a vreg computed from
-/// it, a loop it is accessed in taken whole.  An address stored, passed or
-/// returned may reach the object anywhere after, so it runs to the end.
-/// `None` for an object with no access.
-fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usize)>> {
-    let owner = |s: i32| objects.iter().position(|&(lo, hi)| s >= lo as i32 && s <= hi as i32);
-    let mut spans: Vec<Option<(usize, usize)>> = vec![None; objects.len()];
-    let mut escapes = vec![false; objects.len()];
-    let touch = |spans: &mut Vec<Option<(usize, usize)>>, k: usize, i: usize| {
-        let span = spans[k].get_or_insert((i, i));
-        span.0 = span.0.min(i);
-        span.1 = span.1.max(i);
-    };
+/// The objects each vreg may hold an address of: those of the frame
+/// addresses it is computed from.  A loop may carry one back, so this
+/// runs until nothing grows.
+fn derived_addresses(ops: &[IrOp], owner: &dyn Fn(i32) -> Option<usize>) -> HashMap<VReg, Vec<usize>> {
     let mut derived: HashMap<VReg, Vec<usize>> = HashMap::new();
-    for (i, op) in ops.iter().enumerate() {
-        let Some(s) = direct_slot(op) else { continue };
-        let reach = if matches!(op, IrOp::Load64(..) | IrOp::Store64(..)) { [Some(s), Some(s - 1)] } else { [Some(s), None] };
-        for k in reach.into_iter().flatten().filter_map(owner) {
-            touch(&mut spans, k, i);
-            if let IrOp::FrameAddr(d, _) = op {
+    for op in ops {
+        if let IrOp::FrameAddr(d, s) = op {
+            if let Some(k) = owner(*s) {
                 let ks = derived.entry(*d).or_default();
                 if !ks.contains(&k) {
                     ks.push(k);
@@ -223,8 +576,6 @@ fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usiz
             }
         }
     }
-    // A vreg names an address of the objects of every vreg it is computed
-    // from; a loop may carry one back, so this runs until nothing grows.
     loop {
         let mut grew = false;
         for op in ops {
@@ -249,6 +600,31 @@ fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usiz
             break;
         }
     }
+    derived
+}
+
+/// Each object's span in `ops`, the positions it may be live at: from its
+/// first access to its last, through its address or a vreg computed from
+/// it, a loop it is accessed in taken whole.  An address stored, passed or
+/// returned may reach the object anywhere after, so it runs to the end.
+/// `None` for an object with no access.
+fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usize)>> {
+    let owner = |s: i32| objects.iter().position(|&(lo, hi)| s >= lo as i32 && s <= hi as i32);
+    let mut spans: Vec<Option<(usize, usize)>> = vec![None; objects.len()];
+    let mut escapes = vec![false; objects.len()];
+    let touch = |spans: &mut Vec<Option<(usize, usize)>>, k: usize, i: usize| {
+        let span = spans[k].get_or_insert((i, i));
+        span.0 = span.0.min(i);
+        span.1 = span.1.max(i);
+    };
+    for (i, op) in ops.iter().enumerate() {
+        let Some(s) = direct_slot(op) else { continue };
+        let reach = if matches!(op, IrOp::Load64(..) | IrOp::Store64(..)) { [Some(s), Some(s - 1)] } else { [Some(s), None] };
+        for k in reach.into_iter().flatten().filter_map(owner) {
+            touch(&mut spans, k, i);
+        }
+    }
+    let derived = derived_addresses(ops, &owner);
     // A DAG walk reaches the objects of its first address through `Ii`
     // until `Ii` is set again.
     let mut walks: Vec<Vec<usize>> = vec![Vec::new(); 16];
@@ -355,6 +731,25 @@ fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usiz
 /// object, overlapping objects together; a frame that names a slot
 /// outside every object is left as it is.
 pub fn hot_slots_first(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
+    let Some(runs) = hot_runs(ops, objects) else { return ops.to_vec() };
+    ops.iter()
+        .map(|op| match direct_slot(op).and_then(|s| moved_slot(&runs, s as u32)) {
+            Some(m) => with_slot(op, m as i32),
+            None => op.clone(),
+        })
+        .collect()
+}
+
+/// Where `hot_slots_first` moves a slot of one of `runs`.
+fn moved_slot(runs: &[((u32, u32), i64)], s: u32) -> Option<i64> {
+    let k = runs.partition_point(|&((a, _), _)| a <= s);
+    (k > 0 && s <= runs[k - 1].0 .1).then(|| runs[k - 1].1 + i64::from(s - runs[k - 1].0 .0))
+}
+
+/// The runs of overlapping objects `hot_slots_first` moves, in slot order,
+/// each with the slot it starts at after; `None` when it leaves the frame
+/// as it is.
+fn hot_runs(ops: &[IrOp], objects: &[(u32, u32)]) -> Option<Vec<((u32, u32), i64)>> {
     let mut sorted: Vec<(u32, u32)> = objects.iter().copied().filter(|&(a, b)| a <= b).collect();
     sorted.sort_unstable();
     // Objects of blocks never alive at once share slots; each run of
@@ -367,7 +762,7 @@ pub fn hot_slots_first(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
         }
     }
     if objs.len() < 2 {
-        return ops.to_vec();
+        return None;
     }
     let object_of = |s: i32| -> Option<usize> {
         if s < 0 {
@@ -381,10 +776,10 @@ pub fn hot_slots_first(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
     let mut weight = vec![0f64; objs.len()];
     for (i, op) in ops.iter().enumerate() {
         let Some(s) = direct_slot(op) else { continue };
-        let Some(k) = object_of(s) else { return ops.to_vec() };
+        let k = object_of(s)?;
         // A pair is named by its deeper word and reaches the one above.
         if matches!(op, IrOp::Load64(..) | IrOp::Store64(..)) && object_of(s - 1) != Some(k) {
-            return ops.to_vec();
+            return None;
         }
         if matches!(op, IrOp::FrameAddr(..)) {
             continue;
@@ -400,18 +795,13 @@ pub fn hot_slots_first(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<IrOp> {
     });
     // Words no object covers keep the same number of slots ahead of the
     // objects, so the frame stays the size it was.
-    let mut start: HashMap<usize, i64> = HashMap::new();
+    let mut start = vec![0i64; objs.len()];
     let mut next = i64::from(objs[0].0);
     for &k in &order {
-        start.insert(k, next);
+        start[k] = next;
         next += i64::from(objs[k].1 - objs[k].0 + 1);
     }
-    ops.iter()
-        .map(|op| match direct_slot(op).and_then(|s| object_of(s).map(|k| (s, k))) {
-            Some((s, k)) => with_slot(op, (start[&k] + i64::from(s as u32 - objs[k].0)) as i32),
-            None => op.clone(),
-        })
-        .collect()
+    Some(objs.into_iter().zip(start).collect())
 }
 
 #[cfg(test)]
@@ -474,6 +864,104 @@ mod tests {
         assert_eq!(placed, vec![(0, 0), (0, 0)]);
         let ops = vec![IrOp::FrameAddr(1, 0), call(5, vec![1]), IrOp::Load(2, 0, 0), IrOp::FrameAddr(3, 1), call(6, vec![3]), IrOp::Load(4, 0, 1)];
         let (_, placed) = share_scope_slots(&ops, &objects, &[1, 2], &[0, 0, 0], &[]).unwrap();
+        assert_ne!(placed[0], placed[1]);
+    }
+
+    /// The layout `share_live_slots` starts from when nothing moved.
+    fn declared(objects: &[(u32, u32)]) -> Vec<Option<u32>> {
+        objects.iter().map(|&(lo, _)| Some(lo)).collect()
+    }
+
+    /// An object goes no deeper than the layout it starts from had it,
+    /// even where a lower object it is wanted with leaves room only past
+    /// it.
+    #[test]
+    fn an_object_goes_no_deeper_than_before() {
+        let objects = [(0, 0), (1, 2)];
+        let ops = vec![IrOp::Store(1, 0, 0), IrOp::Store(2, 0, 2), IrOp::Load(3, 0, 0), IrOp::Load(4, 0, 2)];
+        let (_, placed) = share_live_slots(&ops, &objects, &declared(&objects)).unwrap();
+        assert_eq!(placed, vec![(0, 0), (1, 2)]);
+        assert!(share_live_slots(&ops, &objects, &[Some(1), Some(0)]).is_none());
+    }
+
+    /// Two objects each written and then read within one pass of a loop
+    /// share a slot; one whose value a pass leaves for the next does not.
+    #[test]
+    fn objects_dead_at_the_top_of_a_loop_share() {
+        let objects = [(0, 0), (1, 1)];
+        let ops = vec![IrOp::Label(1), IrOp::Store(1, 0, 0), IrOp::Load(2, 0, 0), IrOp::Store(3, 0, 1), IrOp::Load(4, 0, 1), IrOp::Branch(1)];
+        let (_, placed) = share_live_slots(&ops, &objects, &declared(&objects)).unwrap();
+        assert_eq!(placed, vec![(0, 0), (0, 0)]);
+        let ops = vec![IrOp::Label(1), IrOp::Store(3, 0, 1), IrOp::Load(2, 0, 0), IrOp::Load(4, 0, 1), IrOp::Store(1, 0, 0), IrOp::Branch(1)];
+        let (_, placed) = share_live_slots(&ops, &objects, &declared(&objects)).unwrap();
+        assert_ne!(placed[0], placed[1]);
+    }
+
+    /// A structure a call returns through its address is written whole
+    /// there: two in one loop share, as long as each is read before the
+    /// other's call.
+    #[test]
+    fn a_struct_result_in_a_loop_is_written_whole() {
+        let objects = [(0, 1), (2, 3)];
+        let call = |dst| IrOp::CallStruct { name: "f".into(), args: vec![], dst_addr: dst, num_words: 2 };
+        let ops = vec![
+            IrOp::FrameAddr(1, 1),
+            IrOp::FrameAddr(3, 3),
+            IrOp::Label(1),
+            call(1),
+            IrOp::Load(2, 0, 0),
+            call(3),
+            IrOp::Load(4, 0, 2),
+            IrOp::Branch(1),
+        ];
+        let (_, placed) = share_live_slots(&ops, &objects, &declared(&objects)).unwrap();
+        assert_eq!(placed, vec![(0, 1), (0, 1)]);
+        let late = vec![
+            IrOp::FrameAddr(1, 1),
+            IrOp::FrameAddr(3, 3),
+            IrOp::Label(1),
+            call(1),
+            call(3),
+            IrOp::Load(2, 0, 0),
+            IrOp::Load(4, 0, 2),
+            IrOp::Branch(1),
+        ];
+        let (_, placed) = share_live_slots(&late, &objects, &declared(&objects)).unwrap();
+        assert_ne!(placed[0], placed[1]);
+    }
+
+    /// Objects never read but whose addresses are compared keep slots of
+    /// their own: distinct objects have distinct addresses.
+    #[test]
+    fn compared_addresses_stay_apart() {
+        let objects = [(0, 2), (3, 5)];
+        let ops = vec![IrOp::FrameAddr(1, 2), IrOp::FrameAddr(2, 5), IrOp::Sub(3, 1, 2), IrOp::Ret(Some(3))];
+        let (_, placed) = share_live_slots(&ops, &objects, &declared(&objects)).unwrap();
+        assert_ne!(placed[0], placed[1]);
+    }
+
+    /// An object whose address is passed to a call keeps its span to the
+    /// end, and a function that calls `setjmp` keeps every span.
+    #[test]
+    fn an_address_that_leaves_keeps_the_span() {
+        let objects = [(0, 0), (1, 1)];
+        let ops = vec![
+            IrOp::FrameAddr(1, 0),
+            IrOp::Call(2, "g".into(), vec![1]),
+            IrOp::Store(3, 0, 1),
+            IrOp::Load(4, 0, 1),
+            IrOp::Call(5, "h".into(), vec![]),
+        ];
+        let (_, placed) = share_live_slots(&ops, &objects, &declared(&objects)).unwrap();
+        assert_ne!(placed[0], placed[1]);
+        let jumps = vec![
+            IrOp::Store(1, 0, 0),
+            IrOp::Call(2, "setjmp".into(), vec![]),
+            IrOp::Store(3, 0, 1),
+            IrOp::Load(4, 0, 1),
+            IrOp::Load(5, 0, 0),
+        ];
+        let (_, placed) = share_live_slots(&jumps, &objects, &declared(&objects)).unwrap();
         assert_ne!(placed[0], placed[1]);
     }
 

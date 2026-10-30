@@ -7,6 +7,7 @@
 /* @sim_err 16 */
 /* @max_stack 1000 */
 /* @slow_without inline_scopes,statement_temps */
+/* @also_off frame_live */
 
 #include <stdint.h>
 
