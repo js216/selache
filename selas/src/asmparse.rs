@@ -736,7 +736,7 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     // Compound: "compute , MODIFY(Ii, Mm)"
     if upper.contains("MODIFY(") || upper.contains("MODIFY (") {
         // Check if it's "compute , MODIFY" form
-        if let Some(comma) = find_comma_outside_parens(&upper) {
+        if let Some(comma) = last_comma_outside_parens(&upper) {
             let before = upper[..comma].trim();
             let after = upper[comma + 1..].trim();
             if (after.starts_with("MODIFY(") || after.starts_with("MODIFY (")) && !before.is_empty()
@@ -1462,7 +1462,7 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
     }
 
     // IF cond compute , MODIFY / IF cond compute , Ia = MODIFY
-    if let Some(comma) = find_comma_outside_parens(rest) {
+    if let Some(comma) = last_comma_outside_parens(rest) {
         let before = rest[..comma].trim();
         let after = rest[comma + 1..].trim();
         if after.starts_with("MODIFY(") || after.starts_with("MODIFY (") {
@@ -2131,7 +2131,7 @@ fn modify_with(
 /// `Ia = MODIFY(...)`, `Ia = BITREV(...)`, or the same after a compute:
 /// `compute , Ia = MODIFY(...)`.
 fn parse_modify_assign(text: &str, line: u32) -> Result<Instruction> {
-    if let Some(comma) = find_comma_outside_parens(text) {
+    if let Some(comma) = last_comma_outside_parens(text) {
         let before = text[..comma].trim();
         let after = text[comma + 1..].trim();
         if after.contains("MODIFY") || after.contains("BITREV") {
@@ -2979,6 +2979,13 @@ fn find_comma_outside_parens(text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The last comma outside parentheses: what follows it in `compute ,
+/// MODIFY(...)` is the modify, the compute before it maybe a multifunction
+/// one of two parts.
+fn last_comma_outside_parens(text: &str) -> Option<usize> {
+    find_all_commas_outside_parens(text).last().copied()
 }
 
 /// Find all comma positions outside parentheses.
@@ -6781,6 +6788,27 @@ mod tests {
             cond: 31,
             compute: None,
         });
+    }
+
+    /// A multifunction compute beside a MODIFY (Type 7a, Programming
+    /// Reference: multifunction computations take any Group I type): the
+    /// modify is what follows the last comma, not the first.
+    #[test]
+    fn a_multifunction_compute_takes_a_modify() {
+        let multi = parse_compute_op("F8 = F1 * F5 , F12 = F8 + F12", 1).unwrap();
+        for (text, dst, cond) in [
+            ("F8 = F1 * F5 , F12 = F8 + F12 , I1=MODIFY (I1,M6)(NW)", 1, 31),
+            ("F8 = F1 * F5 , F12 = F8 + F12 , MODIFY (I1,M6)", 1, 31),
+            ("IF EQ F8 = F1 * F5 , F12 = F8 + F12 , I2 = MODIFY (I1,M6)", 2, 0),
+        ] {
+            match parse_instruction(text).unwrap_or_else(|e| panic!("`{text}`: {e}")) {
+                Instruction::DagModify { i_reg: 1, dst: d, m_reg: 6, compute: Some(c), cond: k, .. } => {
+                    assert_eq!((c, d, k), (multi, dst, cond), "{text}");
+                }
+                other => panic!("`{text}`: {other:?}"),
+            }
+        }
+        roundtrip(&parse_instruction("F8 = F1 * F5 , F12 = F8 + F12 , I1=MODIFY (I1,M6)(NW)").unwrap());
     }
 
     #[test]
