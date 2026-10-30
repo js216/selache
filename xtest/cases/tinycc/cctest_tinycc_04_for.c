@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// cctest_tinycc_04_for.c --- tests/tests2/04_for.c
+// Copyright (c) TinyCC and picoc contributors (cases/tinycc/LICENSE)
+// Adapted for the cctest harness 2026 by Jakob Kastelic (tinycc e23dabed154a)
+
+/* @expect 0x0 */
+/* @exp_ticks 0x2f91b */
+/* @sim_err 80 */
+/* @expect_out */
+
+#include <stdio.h>
+
+int test_main(void) 
+{
+   int Count;
+
+   for (Count = 1; Count <= 10; Count++)
+   {
+      printf("%d\n", Count);
+   }
+
+   return 0;
+}
+
+// vim: set expandtab ts=4 sw=3 sts=3 tw=80 :
