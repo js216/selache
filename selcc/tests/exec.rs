@@ -1769,3 +1769,20 @@ fn a_folded_comparison_converts_to_the_common_type() {
     let run = run(src);
     assert_eq!(run.r0, 6, "{}", run.asm);
 }
+
+/// An identifier's scope begins just after its declarator (C99 6.2.1p7):
+/// the object `x` hides the typedef name for the rest of its block, the
+/// typedef name back once the block ends, and an initializer may take
+/// the address of the object it initializes, at file scope as in a block.
+#[test]
+fn a_declarator_is_in_scope_from_its_end() {
+    let src = "typedef char x;
+               void *u = &u;
+               static int back(void) { { int x = 3; x++; } return sizeof(x); }
+               int main(void) {
+                 int a = sizeof(x), x = 5, c = sizeof(x);
+                 void *v = &v;
+                 return a + 10 * c + 100 * x + 1000 * (u == &u) + 2000 * (v == &v) + 4000 * back(); }";
+    let run = run(src);
+    assert_eq!(run.r0, 1 + 40 + 500 + 1000 + 2000 + 4000, "{}", run.asm);
+}

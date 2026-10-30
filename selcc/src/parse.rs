@@ -376,8 +376,13 @@ impl crate::types::TypeCtx for ParserTypeCtx<'_> {
 struct Parser<'a> {
     lexer: Lexer<'a>,
     current: Token,
-    /// Names that have been declared as typedefs.
+    /// The typedef names visible here: an object, function or enumerator
+    /// of an inner scope hides one from just after its declarator (C99
+    /// 6.2.1p4, p7).
     typedef_names: std::collections::HashSet<String>,
+    /// For each open block, the names its declarations bound, with whether
+    /// each was a visible typedef name before: undone as the block ends.
+    typedef_undo: Vec<Vec<(String, bool)>>,
     /// Target types for typedef names visible to the parser.
     typedef_types: std::collections::HashMap<String, Type>,
     /// Enum constants collected during parsing.
@@ -564,6 +569,7 @@ impl<'a> Parser<'a> {
             lexer,
             current,
             typedef_names: std::collections::HashSet::new(),
+            typedef_undo: Vec::new(),
             typedef_types: std::collections::HashMap::new(),
             enum_constants: Vec::new(),
             block_depth: 0,
@@ -765,6 +771,34 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Declare `name` in the innermost scope, a typedef name or another
+    /// ordinary identifier (C99 6.2.3p1).
+    fn bind_ordinary(&mut self, name: &str, typedef: bool) {
+        let was = self.typedef_names.contains(name);
+        if let Some(undo) = self.typedef_undo.last_mut() {
+            undo.push((name.to_string(), was));
+        }
+        if typedef {
+            self.typedef_names.insert(name.to_string());
+        } else {
+            self.typedef_names.remove(name);
+        }
+    }
+
+    fn open_ordinary_scope(&mut self) {
+        self.typedef_undo.push(Vec::new());
+    }
+
+    fn close_ordinary_scope(&mut self) {
+        for (name, was) in self.typedef_undo.pop().expect("an open scope").into_iter().rev() {
+            if was {
+                self.typedef_names.insert(name);
+            } else {
+                self.typedef_names.remove(&name);
+            }
+        }
     }
 
     /// Check whether the current token starts a type specifier, including
@@ -1056,6 +1090,7 @@ impl<'a> Parser<'a> {
                         if self.block_depth > 0 {
                             // Inside a function body: collect for a
                             // block-scoped `Stmt::EnumDecl`.
+                            self.bind_ordinary(&const_name, false);
                             self.pending_block_enum_consts.push((const_name, next_val));
                         } else {
                             self.enum_constants.push((const_name, next_val));
@@ -1686,7 +1721,7 @@ impl<'a> Parser<'a> {
             if vla_dim.is_none() {
                 self.vla_typedef_names.remove(&alias);
             }
-            self.typedef_names.insert(alias.clone());
+            self.bind_ordinary(&alias, true);
             self.typedef_types.insert(alias.clone(), alias_ty.clone());
             out.push((alias, alias_ty, vla_dim));
             if self.current != Token::Comma {
@@ -2385,7 +2420,7 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::Semicolon)?;
                 }
                 if let Some(e) = &init {
-                    self.check_file_scope_initializer(e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
+                    self.check_file_scope_initializer(&name, e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
                 }
                 self.declare_global(&name, &final_ty, is_static, init.is_some())?;
                 globals.push(crate::ast::GlobalDecl {
@@ -2505,7 +2540,12 @@ impl<'a> Parser<'a> {
                     let externs_at = self.pending_block_extern_decls.len();
                     self.object_types.push(params.iter().map(|(n, t)| (n.clone(), (t.clone(), Storage::Auto))).collect());
                     self.body_scope = self.object_types.len();
+                    self.open_ordinary_scope();
+                    for (n, _) in &params {
+                        self.bind_ordinary(n, false);
+                    }
                     let body = self.parse_block_stmts();
+                    self.close_ordinary_scope();
                     self.object_types.pop();
                     let mut body = body?;
                     if self.func_name_used {
@@ -2635,7 +2675,7 @@ impl<'a> Parser<'a> {
                     self.aligned_names.insert(name.clone(), self.pending_aligned);
                 }
                 if let Some(e) = &init {
-                    self.check_file_scope_initializer(e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
+                    self.check_file_scope_initializer(&name, e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
                 }
                 if !is_extern && matches!(self.resolve_typedefs(&decl_ty).unqualified(), Type::Void) {
                     return Err(self.err(format!("`{name}`, an object of type void, defined (C99 6.2.5p19, 6.9.2p2)")));
@@ -3485,6 +3525,7 @@ impl<'a> Parser<'a> {
     fn parse_block_fn_declarator(&mut self, name: String, ret: Type) -> Result<(), Error> {
         self.expect(&Token::LParen)?;
         let pl = self.parse_param_list()?;
+        self.bind_ordinary(&name, false);
         // The function declared is the file's one of that name, whose
         // other declarations it must agree with (C99 6.2.2p4, 6.7p4).
         if !self.object_types.iter().skip(1).any(|scope| scope.contains_key(&name)) {
@@ -4460,15 +4501,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// A file-scope initializer names only what is declared above it
-    /// (C99 6.5.1p2) and divides no integer by zero (C99 6.6p4).
-    fn check_file_scope_initializer(&self, e: &Expr, is_function: impl Fn(&str) -> bool) -> Result<(), Error> {
+    /// A file-scope initializer names only what is declared above it or
+    /// `name`, whose declarator precedes it (C99 6.2.1p7, 6.5.1p2), and
+    /// divides no integer by zero (C99 6.6p4).
+    fn check_file_scope_initializer(&self, name: &str, e: &Expr, is_function: impl Fn(&str) -> bool) -> Result<(), Error> {
         self.check_constant_division(e)?;
         self.check_constant_range(e)?;
         let mut names = std::collections::HashSet::new();
         stmt_idents(&[Stmt::Expr(e.clone())], &mut names, &mut std::collections::HashSet::new());
         let declared = |n: &str| {
-            self.object_types[0].contains_key(n) || self.enum_constants.iter().any(|(c, _)| c == n) || is_function(n)
+            n == name || self.object_types[0].contains_key(n) || self.enum_constants.iter().any(|(c, _)| c == n) || is_function(n)
         };
         match names.iter().find(|n| !declared(n.as_str())) {
             Some(n) => Err(self.err(format!("'{n}' undeclared"))),
@@ -4660,6 +4702,7 @@ impl<'a> Parser<'a> {
         self.enum_scopes.push(std::collections::HashSet::new());
         self.block_typedefs.push(std::collections::HashSet::new());
         self.object_types.push(std::collections::HashMap::new());
+        self.open_ordinary_scope();
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
             stmts.push(self.parse_stmt()?);
@@ -4671,6 +4714,7 @@ impl<'a> Parser<'a> {
         self.enum_scopes.pop();
         self.block_typedefs.pop();
         self.object_types.pop();
+        self.close_ordinary_scope();
         Ok(stmts)
     }
 
@@ -4750,7 +4794,9 @@ impl<'a> Parser<'a> {
             // The whole `for` is a block (C99 6.8.5p5).
             Token::For => {
                 self.object_types.push(std::collections::HashMap::new());
+                self.open_ordinary_scope();
                 let stmt = self.parse_for();
+                self.close_ordinary_scope();
                 self.object_types.pop();
                 stmt
             }
@@ -4908,6 +4954,7 @@ impl<'a> Parser<'a> {
             } else {
                 let (decl_ty, vla) = self.parse_array_dimensions(ret_ty)?;
                 self.check_static_length(&name, vla.as_ref())?;
+                self.bind_ordinary(&name, false);
                 self.declare_object(&name, &decl_ty, Storage::Extern)?;
                 objects.push(Stmt::Expr(Expr::Call {
                     name: EXTERN_MARK.to_string(),
@@ -5098,6 +5145,7 @@ impl<'a> Parser<'a> {
             self.skip_attributes()?;
             (name, ty, vla_dim)
         };
+        self.bind_ordinary(&name, false);
         let init = if self.current == Token::Assign {
             self.advance()?;
             if self.current == Token::LBrace {
@@ -6445,6 +6493,24 @@ mod tests {
         let params = &unit.functions[0].params;
         assert_eq!(params[0].1, Type::Int);
         assert_eq!(params[1].1, Type::Pointer(Box::new(Type::Int)));
+    }
+
+    /// An object, a parameter, a function or an enumerator hides a typedef
+    /// name of an outer scope from just after its declarator to the end of
+    /// its block, where the typedef name is back (C99 6.2.1p4, p7).
+    #[test]
+    fn an_inner_declaration_hides_a_typedef_name() {
+        for src in [
+            "typedef char x; int f(void) { int x = 3; x = 4; x++; return (x) * 2; }",
+            "typedef char x; int f(int x) { x = 1; return x; }",
+            "typedef char x; int f(void) { int x(void); return x(); }",
+            "typedef char x; int f(void) { enum { x = 7 }; return (x); }",
+            "typedef char x; int f(void) { for (int x = 0; x < 2; x++) x = 3; return sizeof(x); }",
+            "typedef char x; int f(void) { { int x = 3; x++; } x c = 1; return c; }",
+            "void *u = &u;",
+        ] {
+            assert!(parse(src).is_ok(), "refused: {src}: {:?}", parse(src).err());
+        }
     }
 
     /// `_Complex` before the base type starts a declaration in a block
