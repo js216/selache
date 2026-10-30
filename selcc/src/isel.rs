@@ -748,7 +748,7 @@ pub fn select_with_name(
                     let dst_vreg =
                         dst_addr.expect("RetStruct nw > STRUCT_RET_MAX_REGS without dst_addr");
                     for w in 0..*num_words {
-                        let byte_off = (w * 4) as i8;
+                        let byte_off = (w * 4) as i32;
                         // scratch vreg held in R0 transiently; the
                         // final R0 = dst_vreg pass overwrites it.
                         emit_indirect_access(
@@ -1673,7 +1673,7 @@ pub fn select_with_name(
                         &mut instrs,
                         *base as u32,
                         *dst as u32,
-                        *offset as i8,
+                        *offset,
                         false,
                     );
                 }
@@ -1695,7 +1695,7 @@ pub fn select_with_name(
                         &mut instrs,
                         *base as u32,
                         *val as u32,
-                        *offset as i8,
+                        *offset,
                         true,
                     );
                 }
@@ -2923,6 +2923,7 @@ pub fn select_with_name(
                         },
                         reloc: None,
                     });
+                    assert!((-32..31).contains(offset), "Load64 word offset {offset} past DM(k, I4)'s field");
                     // Load lo from DM(I4, offset).
                     instrs.push(MachInstr {
                         instr: Instruction::ComputeLoadStore {
@@ -2970,6 +2971,7 @@ pub fn select_with_name(
                     let frame_offset_hi = frame_offset_lo + 1;
                     emit_frame_access(&mut instrs, frame_offset_hi, src_hi, true);
                 } else {
+                    assert!((-32..31).contains(offset), "Store64 word offset {offset} past DM(k, I4)'s field");
                     // Indirect store through base register.
                     // Transfer address from data register to I4.
                     instrs.push(MachInstr {
@@ -3261,14 +3263,18 @@ fn emit_indirect_access(
     instrs: &mut Vec<MachInstr>,
     base: u32,
     dreg: u32,
-    offset: i8,
+    offset: i32,
     write: bool,
 ) {
     // A word offset rides in the access itself: `DM(k, I4)`, k in words
     // as the DAG counts them in byte space, as the DAG walks' offset
     // accesses and the hand-written routines use it.  SELCC_NO=
     // field_offsets: I4 moved by MODIFY first.
-    if offset != 0 && offset % 4 == 0 && !crate::switches::off("field_offsets") {
+    if offset != 0
+        && offset % 4 == 0
+        && (-32..=31).contains(&(offset / 4))
+        && !crate::switches::off("field_offsets")
+    {
         instrs.push(MachInstr {
             instr: Instruction::URegMove {
                 dest: target::ureg_i_pre(target::SCRATCH_I),
@@ -3281,7 +3287,7 @@ fn emit_indirect_access(
                 compute: None,
                 access: MemAccess { pm: false, write, i_reg: target::SCRATCH_I, post_modify: false },
                 dreg,
-                offset: offset / 4,
+                offset: (offset / 4) as i8,
                 cond: target::COND_TRUE,
             },
             reloc: None,
@@ -3318,7 +3324,7 @@ fn emit_indirect_access(
             instr: Instruction::Modify {
                 i_reg: target::SCRATCH_I,
                 dst: target::SCRATCH_I,
-                value: offset as i32,
+                value: offset,
                 width: MemWidth::Normal,
                 bitrev: false,
             },
@@ -3350,7 +3356,7 @@ fn emit_indirect_access(
             instr: Instruction::Modify {
                 i_reg: target::SCRATCH_I,
                 dst: target::SCRATCH_I,
-                value: -(offset as i32),
+                value: -offset,
                 width: MemWidth::Normal,
                 bitrev: false,
             },
