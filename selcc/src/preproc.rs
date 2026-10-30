@@ -1134,7 +1134,7 @@ impl Preprocessor {
 
     fn expand_macros(&self, line: &str, filename: &str, line_num: u32) -> Result<String> {
         let expanding: HashSet<String> = HashSet::new();
-        Ok(self.expand_macros_inner(line, filename, line_num, &expanding, 0)?.replace(APART, " "))
+        Ok(unpaint(&self.expand_macros_inner(line, filename, line_num, &expanding, 0)?).replace(APART, " "))
     }
 
     fn expand_macros_inner(
@@ -1202,6 +1202,16 @@ impl Preprocessor {
             if let Some(len) = pp_number_len(bytes, i) {
                 result.push_str(&text[i..i + len]);
                 i += len;
+                continue;
+            }
+
+            if bytes[i] == PAINT as u8 {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                result.push_str(&text[start..i]);
                 continue;
             }
 
@@ -1280,7 +1290,10 @@ impl Preprocessor {
                 }
 
                 if expanding.contains(ident) {
-                    // Already expanding this macro, emit literally.
+                    // Already expanding this macro: the name is never
+                    // replaced again, wherever the text goes (C99
+                    // 6.10.3.4p2), so it goes out painted.
+                    result.push(PAINT);
                     result.push_str(ident);
                     continue;
                 }
@@ -1428,7 +1441,7 @@ impl Preprocessor {
 
         // Now expand macros in the expression.
         let empty_set = HashSet::new();
-        let expanded = self.expand_macros_inner(&with_defined, filename, line, &empty_set, 0)?.replace(APART, " ");
+        let expanded = unpaint(&self.expand_macros_inner(&with_defined, filename, line, &empty_set, 0)?).replace(APART, " ");
 
         // Replace any remaining identifiers with 0 (per C spec).
         let final_expr = replace_remaining_idents(&expanded);
@@ -2004,7 +2017,7 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
 
 /// Wrap argument text in double quotes, escaping backslash and double-quote.
 fn stringify_arg(arg: &str) -> String {
-    let arg = &arg.replace(APART, "");
+    let arg = &unpaint(arg).replace(APART, "");
     let mut s = String::with_capacity(arg.len() + 2);
     s.push('"');
     // C99 6.10.3.2p2: white space between the argument's tokens becomes
@@ -2376,10 +2389,16 @@ fn substitute_params(
             if result.ends_with(PLACEMARKER) {
                 result.pop();
             }
+            if let Some(at) = result.rfind(PAINT).filter(|&at| result[at + 1..].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')) {
+                result.remove(at);
+            }
             // Skip the ## (or %:%:) and any following whitespace; an
             // empty right operand ends there, the space after it kept.
             i += paste_len;
             while i < sb.len() && (sb[i] == b' ' || sb[i] == b'\t') {
+                i += 1;
+            }
+            if sb.get(i) == Some(&(PAINT as u8)) {
                 i += 1;
             }
             let empty_right = sb.get(i) == Some(&(PLACEMARKER as u8));
@@ -3087,9 +3106,26 @@ fn is_leap(year: u64) -> bool {
 /// which is outside C's source character set (C99 5.2.1).
 const PLACEMARKER: char = '\u{1}';
 
-/// Copy the whole character at `bytes[*i]` -- a UTF-8 sequence, not one
-/// byte of it, which `byte as char` would re-encode as a character of
-/// its own -- and step past it.
+/// Before a macro name that is never to be replaced again (C99
+/// 6.10.3.4p2), through every rescan of the text it ends up in.
+const PAINT: char = '\u{3}';
+
+/// `text` with its paint gone; a space keeps a painted name apart from
+/// a word the paint stood between.
+fn unpaint(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == PAINT {
+            if out.ends_with(|p: char| p.is_ascii_alphanumeric() || p == '_') {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Whether `next`, written right after `prev`, would lex as part of
 /// `prev`'s last token, where the expansion has them as two (C99 6.4p4,
 /// 6.10.3.3): an identifier or pp-number run on, a punctuator grown by
@@ -3162,6 +3198,9 @@ fn drop_placemarkers(text: &str) -> String {
     out
 }
 
+/// Copy the whole character at `bytes[*i]` -- a UTF-8 sequence, not one
+/// byte of it, which `byte as char` would re-encode as a character of
+/// its own -- and step past it.
 fn push_char_at(out: &mut String, bytes: &[u8], i: &mut usize) {
     let len = match bytes[*i] {
         0xF0.. => 4,
@@ -3729,6 +3768,19 @@ mod tests {
         let src = "#define stringify(x) #x\n#define m17(x) stringify(.x . x)\nconst char *s = m17(3);\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("s = \".3 . 3\";"), "got: {result}");
+    }
+
+    /// A macro's own name left in its expansion stays unreplaced when the
+    /// expansion goes on into another macro's argument and is rescanned
+    /// there (C99 6.10.3.4p2).
+    #[test]
+    fn a_name_left_by_its_own_macro_stays_left() {
+        let mut pp = Preprocessor::new();
+        let src = "#define plus(x, y) x * y + plus(x, y)\n#define id(a) a\n#define str(a) #a\n#define xstr(a) str(a)\nint v = id(plus(2, 3));\nconst char *s = xstr(plus(2, 3));\n";
+        let result = pp.process(src, "test.c").unwrap();
+        assert!(result.contains("v = 2 * 3 + plus(2, 3);"), "got: {result}");
+        assert!(result.contains("s = \"2 * 3 + plus(2, 3)\";"), "got: {result}");
+        assert!(!result.contains(PAINT), "paint left in: {result:?}");
     }
 
     /// A character beyond ASCII passes through as itself, in a macro and
