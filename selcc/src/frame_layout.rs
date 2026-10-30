@@ -284,10 +284,13 @@ fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usiz
             IrOp::Dag(crate::ir::DagOp::Init { .. }) => true,
             IrOp::Store(val, _, _) | IrOp::StoreSub(val, _, _, _) => *val != v,
             IrOp::Store64(val, _, _) => *val != v && *val + 1 != v,
+            // The callee writes its value through `dst_addr` and keeps no
+            // copy of it past its return.
+            IrOp::CallStruct { args, dst_addr, .. } | IrOp::CallIndirectStruct { args, dst_addr, .. } => {
+                *dst_addr == v && !args.contains(&v)
+            }
             IrOp::Call(..)
             | IrOp::CallIndirect(..)
-            | IrOp::CallStruct { .. }
-            | IrOp::CallIndirectStruct { .. }
             | IrOp::RetStruct { .. }
             | IrOp::Ret(_)
             | IrOp::StoreGlobal(..)
@@ -456,6 +459,20 @@ mod tests {
     fn a_loop_joins_the_spans_in_it() {
         let objects = [(0, 0), (1, 1)];
         let ops = vec![IrOp::Label(1), IrOp::Store(1, 0, 0), IrOp::Load(2, 0, 0), IrOp::Store(3, 0, 1), IrOp::Load(4, 0, 1), IrOp::Branch(1)];
+        let (_, placed) = share_scope_slots(&ops, &objects, &[1, 2], &[0, 0, 0], &[]).unwrap();
+        assert_ne!(placed[0], placed[1]);
+    }
+
+    /// Two calls' struct results, each read before the next call, share a
+    /// slot; an address passed as an argument keeps its object apart.
+    #[test]
+    fn a_struct_result_does_not_escape_its_call() {
+        let objects = [(0, 0), (1, 1)];
+        let call = |dst, args: Vec<VReg>| IrOp::CallStruct { name: "f".into(), args, dst_addr: dst, num_words: 1 };
+        let ops = vec![IrOp::FrameAddr(1, 0), call(1, vec![]), IrOp::Load(2, 0, 0), IrOp::FrameAddr(3, 1), call(3, vec![]), IrOp::Load(4, 0, 1)];
+        let (_, placed) = share_scope_slots(&ops, &objects, &[1, 2], &[0, 0, 0], &[]).unwrap();
+        assert_eq!(placed, vec![(0, 0), (0, 0)]);
+        let ops = vec![IrOp::FrameAddr(1, 0), call(5, vec![1]), IrOp::Load(2, 0, 0), IrOp::FrameAddr(3, 1), call(6, vec![3]), IrOp::Load(4, 0, 1)];
         let (_, placed) = share_scope_slots(&ops, &objects, &[1, 2], &[0, 0, 0], &[]).unwrap();
         assert_ne!(placed[0], placed[1]);
     }
