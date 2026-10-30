@@ -4897,7 +4897,7 @@ fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
 /// Does `stmt`, or anything within it, carry a label belonging to the
 /// switch that encloses it?  A nested `switch` owns its own labels, so
 /// it ends the walk.
-fn stmt_holds_switch_label(stmt: &ast::Stmt) -> bool {
+pub(crate) fn stmt_holds_switch_label(stmt: &ast::Stmt) -> bool {
     match stmt {
         ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => true,
         ast::Stmt::Block(inner) | ast::Stmt::DeclGroup(inner) => {
@@ -19675,6 +19675,23 @@ mod tests {
         // n = 1, then 3, then `lbl:` adds 10: the arm is dead as a branch
         // but live as a goto target, and 13 is what comes back.
         assert!(asm.contains("R0 = 0xD;"), "f must return 13:\n{asm}");
+    }
+
+    #[test]
+    fn a_case_label_in_the_untaken_arm_of_a_constant_if_is_kept() {
+        // C99 6.8.4.2p4: the case label is a jump target of the switch
+        // wherever it sits in the body, so the `if (0)` arm runs.
+        let src = "int f(void) {
+                       int z = 0;
+                       switch (7) {
+                           if (0)
+                               case 7: z += 3;
+                       }
+                       return z;
+                   }";
+        let asm = crate::compile_to_asm(src, "case-in-const-if-arm.c", &Default::default())
+            .expect("compile case-in-const-if-arm");
+        assert!(asm.contains("R0 = 0x3;"), "f must return 3:\n{asm}");
     }
 
     /// A function of 600 blocks, each setting a local and calling a small

@@ -12514,7 +12514,12 @@ fn lower_if(
                 total > inner
             })
         });
-        if !entered_by_goto {
+        // A case or default label in the untaken arm is a jump target of
+        // the enclosing switch (C99 6.8.4.2p4), so `switch (7) { if (0)
+        // case 7: z += 3; }` runs the arm.  Dropping it also left the
+        // switch dispatching to a label nothing defined.
+        let entered_by_case = discarded.is_some_and(|body| body.iter().any(crate::stmt_holds_switch_label));
+        if !entered_by_goto && !entered_by_case {
             if let Some(body) = selected {
                 let snap = ctx.snapshot_scope();
                 for s in body {
