@@ -54,6 +54,11 @@ impl Default for Preprocessor {
 
 /// True when the parenthesis at `open` is closed within `b`.
 fn parens_close(b: &[u8], open: usize) -> bool {
+    paren_end(b, open).is_some()
+}
+
+/// Where in `b` the parenthesis at `open` is closed.
+fn paren_end(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut k = open;
     while k < b.len() {
@@ -62,7 +67,7 @@ fn parens_close(b: &[u8], open: usize) -> bool {
             b')' => {
                 depth -= 1;
                 if depth == 0 {
-                    return true;
+                    return Some(k);
                 }
             }
             q @ (b'"' | b'\'') => {
@@ -75,7 +80,7 @@ fn parens_close(b: &[u8], open: usize) -> bool {
         }
         k += 1;
     }
-    false
+    None
 }
 
 impl Preprocessor {
@@ -957,7 +962,8 @@ impl Preprocessor {
 
     /// C99 6.10.3.4p1: an expansion is rescanned together with the
     /// source tokens that follow it, so when the expansion ends with a
-    /// function-like macro name the arguments come from the source.
+    /// function-like macro name, or with one and an argument list it
+    /// does not close, the arguments come from the source.
     /// Without this `#define ID(x) x` with `ID(ADD)(1,2)` left
     /// `ADD(1,2)` standing, which reads as a call to a function of that
     /// name -- a different program from the one both cc21k and gcc
@@ -973,34 +979,57 @@ impl Preprocessor {
         expanding: &HashSet<String>,
         depth: u32,
     ) -> Result<String> {
-        let trimmed = expanded.trim_end();
-        let start = match trimmed.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-            Some(p) => p + 1,
-            None => 0,
+        let Some(start) = self.open_call(&expanded, expanding) else {
+            return Ok(expanded);
         };
-        let name = &trimmed[start..];
-        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
-            return Ok(expanded);
-        }
-        if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
-            return Ok(expanded);
-        }
-        if expanding.contains(name) {
-            return Ok(expanded);
-        }
-        let bytes = text.as_bytes();
-        let mut j = *i;
-        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+        let call = format!("{}{}", &expanded[start..], &text[*i..]);
+        let b = call.as_bytes();
+        let mut j = b.iter().position(|c| !(c.is_ascii_alphanumeric() || *c == b'_')).unwrap_or(b.len());
+        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
             j += 1;
         }
-        if j >= bytes.len() || bytes[j] != b'(' {
+        if j >= b.len() || b[j] != b'(' {
             return Ok(expanded);
         }
-        let (_, end) = collect_macro_args(text, j)?;
-        let call = format!("{name}{}", &text[j..end]);
-        *i = end;
-        let call = self.expand_macros_inner(&call, filename, line_num, expanding, depth + 1)?;
-        Ok(format!("{}{call}", &trimmed[..start]))
+        let end = paren_end(b, j).map_or(b.len(), |k| k + 1);
+        *i += end.saturating_sub(expanded.len() - start);
+        let call = self.expand_macros_inner(&call[..end], filename, line_num, expanding, depth + 1)?;
+        Ok(format!("{}{call}", &expanded[..start]))
+    }
+
+    /// Where `text` ends in a call it leaves open: the name of a
+    /// function-like macro not being expanded, then only white space or an
+    /// argument list that does not close.
+    fn open_call(&self, text: &str, expanding: &HashSet<String>) -> Option<usize> {
+        let b = text.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            if c == b'"' || c == b'\'' {
+                i = literal_end(b, i);
+            } else if let Some(len) = pp_number_len(b, i) {
+                i += len;
+            } else if c.is_ascii_alphabetic() || c == b'_' {
+                let start = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                let name = &text[start..i];
+                if expanding.contains(name) || !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
+                    continue;
+                }
+                let mut j = i;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= b.len() || (b[j] == b'(' && paren_end(b, j).is_none()) {
+                    return Some(start);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        None
     }
 
     /// Whether the macro `name` is object-like and its expansion, rescanned,
@@ -1064,6 +1093,20 @@ impl Preprocessor {
             // 6.10.3.4p1).
             if j >= b.len() && self.expands_to_function_name(name, 0) {
                 return true;
+            }
+
+            // So is one whose expansion opens an argument list that the
+            // rest of the line does not close (`#define h f(~`, `h 5` then
+            // `)`).
+            if let Some(MacroDef::Object(body)) = self.defines.get(name) {
+                let own = HashSet::from([name.to_string()]);
+                if let Some(p) = self.open_call(body, &own) {
+                    if let Some(k) = body[p..].find('(') {
+                        if !parens_close(format!("{}{}", &body[p..], &line[i..]).as_bytes(), k) {
+                            return true;
+                        }
+                    }
+                }
             }
 
             if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
@@ -1134,7 +1177,26 @@ impl Preprocessor {
 
     fn expand_macros(&self, line: &str, filename: &str, line_num: u32) -> Result<String> {
         let expanding: HashSet<String> = HashSet::new();
-        Ok(unpaint(&self.expand_macros_inner(line, filename, line_num, &expanding, 0)?).replace(APART, " "))
+        let out = self.expand_macros_inner(line, filename, line_num, &expanding, 0)?;
+        self.no_call_left_open(&out, &expanding, filename, line_num)?;
+        Ok(unpaint(&out).replace(APART, " "))
+    }
+
+    /// An error when `text` leaves an argument list open and nothing comes
+    /// after it: the end of a line no later one continues, or of an
+    /// argument, replaced as if it were the rest of the file (C99 6.10.3.1p1).
+    fn no_call_left_open(&self, text: &str, expanding: &HashSet<String>, filename: &str, line_num: u32) -> Result<()> {
+        match self.open_call(text, expanding) {
+            Some(start) if text[start..].contains('(') => {
+                let name = text[start..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+                Err(Error::Preprocess {
+                    file: filename.to_string(),
+                    line: line_num,
+                    msg: format!("unterminated argument list invoking macro \"{name}\""),
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     fn expand_macros_inner(
@@ -1301,6 +1363,7 @@ impl Preprocessor {
                 if let Some(def) = self.defines.get(ident) {
                     match def.clone() {
                         MacroDef::Object(value) => {
+                            let value = paste_object_body(&value);
                             let mut new_expanding = expanding.clone();
                             new_expanding.insert(ident.to_string());
                             let expanded = self.expand_macros_inner(
@@ -1327,7 +1390,13 @@ impl Preprocessor {
                             while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
                                 j += 1;
                             }
-                            if j < bytes.len() && bytes[j] == b'(' {
+                            if j < bytes.len() && bytes[j] == b'(' && !parens_close(bytes, j) {
+                                // The arguments run on past this text, into
+                                // the source after the expansion that holds
+                                // it: `take_args_from_source` takes them.
+                                result.push_str(&text[start..]);
+                                i = bytes.len();
+                            } else if j < bytes.len() && bytes[j] == b'(' {
                                 // Collect arguments.
                                 let (args, end) = collect_macro_args(text, j)?;
                                 i = end;
@@ -1335,29 +1404,26 @@ impl Preprocessor {
                                 // to match, and for a variadic macro
                                 // exceed the named parameters.
                                 // `collect_macro_args` reports `F()` as
-                                // no arguments; for a macro with a
-                                // parameter, `...` too, that is the one
+                                // no arguments; unless the macro has no
+                                // parameters at all, that is the one
                                 // empty argument C99 says it is.
-                                let given = if args.is_empty() && (params.len() == 1 || (variadic && params.is_empty())) {
+                                let given = if args.is_empty() && (variadic || !params.is_empty()) {
                                     1
                                 } else {
                                     args.len()
                                 };
-                                let arity_ok = if variadic {
-                                    given > params.len()
-                                } else {
-                                    given == params.len()
-                                };
+                                let want = params.len();
+                                let arity_ok = if variadic { given > want } else { given == want };
                                 if !arity_ok {
-                                    let want = params.len();
+                                    let takes = if variadic {
+                                        format!("takes at least {} arguments, {want} named and one or more for \"...\"", want + 1)
+                                    } else {
+                                        format!("takes {want} argument{}", if want == 1 { "" } else { "s" })
+                                    };
                                     return Err(Error::Preprocess {
                                         file: filename.to_string(),
                                         line: line_num,
-                                        msg: format!(
-                                            "macro \"{ident}\" takes {want} argument{}, \
-                                             but {given} given",
-                                            if want == 1 { "" } else { "s" },
-                                        ),
+                                        msg: format!("macro \"{ident}\" {takes}, but {given} given (C99 6.10.3p4)"),
                                     });
                                 }
                                 // Pre-expand arguments for use in
@@ -1374,13 +1440,15 @@ impl Preprocessor {
                                 for (k, arg) in args.iter().enumerate() {
                                     let name = params.get(k).map_or("__VA_ARGS__", |p| p.as_str());
                                     let ea = if param_used_plain(&body, name) {
-                                        self.expand_macros_inner(
+                                        let ea = self.expand_macros_inner(
                                             arg,
                                             filename,
                                             line_num,
                                             expanding,
                                             depth + 1,
-                                        )?
+                                        )?;
+                                        self.no_call_left_open(&ea, expanding, filename, line_num)?;
+                                        ea
                                     } else {
                                         arg.clone()
                                     };
@@ -1585,20 +1653,29 @@ fn replace_trigraphs(source: &str) -> String {
 }
 
 /// Join backslash-newline continuations.
+/// Each line spliced onto the one before it comes back as an empty line
+/// after the line it joined, so every later line keeps its number.
 fn join_line_continuations(source: &str) -> String {
     let mut result = String::with_capacity(source.len());
     let bytes = source.as_bytes();
     let mut i = 0;
+    let mut spliced = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
             // Skip backslash and newline.
             i += 2;
+            spliced += 1;
         } else if bytes[i] == b'\\'
             && i + 2 < bytes.len()
             && bytes[i + 1] == b'\r'
             && bytes[i + 2] == b'\n'
         {
             i += 3;
+            spliced += 1;
+        } else if bytes[i] == b'\n' {
+            result.extend(std::iter::repeat_n('\n', spliced + 1));
+            spliced = 0;
+            i += 1;
         } else {
             push_char_at(&mut result, bytes, &mut i);
         }
@@ -1985,10 +2062,10 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
                 current = String::new();
                 i += 1;
             }
-            b'"' => {
-                current.push('"');
+            q @ (b'"' | b'\'') => {
+                current.push(q as char);
                 i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
+                while i < bytes.len() && bytes[i] != q {
                     if bytes[i] == b'\\' && i + 1 < bytes.len() {
                         push_char_at(&mut current, bytes, &mut i);
                         push_char_at(&mut current, bytes, &mut i);
@@ -1997,7 +2074,7 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
                     }
                 }
                 if i < bytes.len() {
-                    current.push('"');
+                    current.push(q as char);
                     i += 1;
                 }
             }
@@ -2015,7 +2092,8 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
     Ok((args, i))
 }
 
-/// Wrap argument text in double quotes, escaping backslash and double-quote.
+/// Wrap argument text in double quotes, escaping each double quote and each
+/// backslash of a string or character literal (C99 6.10.3.2p2).
 fn stringify_arg(arg: &str) -> String {
     let arg = &unpaint(arg).replace(APART, "");
     let mut s = String::with_capacity(arg.len() + 2);
@@ -2038,7 +2116,7 @@ fn stringify_arg(arg: &str) -> String {
             s.push(' ');
             pending_space = false;
         }
-        if ch == '\\' || ch == '"' {
+        if ch == '"' || (ch == '\\' && (in_string || in_char)) {
             s.push('\\');
         }
         s.push(ch);
@@ -2265,6 +2343,19 @@ fn substitute_params(
     let mut i = 0;
 
     while i < bytes.len() {
+        // C99 6.10.3.1: only identifiers are parameters, so a literal's
+        // spelling, and any `#` in it, is copied as it stands.
+        if matches!(bytes[i], b'"' | b'\'') {
+            let start = i;
+            i = literal_end(bytes, i);
+            result.push_str(&body[start..i]);
+            continue;
+        }
+        if body[i..].starts_with("##") || body[i..].starts_with("%:%:") {
+            result.push(PASTE);
+            i += if bytes[i] == b'#' { 2 } else { 4 };
+            continue;
+        }
         // Handle # stringify operator (but not ## or digraph %:%:).
         // Also recognize digraph %: as # (but not %:%: which is ##).
         let is_stringify_hash = bytes[i] == b'#'
@@ -2322,6 +2413,10 @@ fn substitute_params(
                 i += 1;
             }
             let ident = &body[start..i];
+            if ident == "L" && matches!(bytes.get(i), Some(b'"' | b'\'')) {
+                result.push('L');
+                continue;
+            }
             // Look at the non-whitespace token before `start` and
             // after `i` in the body to decide whether this parameter
             // occurrence is adjacent to ## (or the %:%: digraph). If
@@ -2358,29 +2453,49 @@ fn substitute_params(
         }
     }
 
-    // Pass 2: handle ## token paste (and digraph %:%:).
-    if !result.contains("##") && !result.contains("%:%:") {
-        return drop_placemarkers(&result);
+    paste(&result)
+}
+
+/// Just past the string or character literal that opens at `b[i]`.
+fn literal_end(b: &[u8], i: usize) -> usize {
+    let mut j = i + 1;
+    while j < b.len() && b[j] != b[i] {
+        j += if b[j] == b'\\' { 2 } else { 1 };
     }
-    let subst = result;
+    (j + 1).min(b.len())
+}
+
+/// An object-like macro's replacement list with each of its `##` (or
+/// `%:%:`) operators applied (C99 6.10.3.3p3).
+fn paste_object_body(body: &str) -> String {
+    let b = body.as_bytes();
+    let mut marked = String::with_capacity(body.len());
+    let mut i = 0;
+    while i < b.len() {
+        if matches!(b[i], b'"' | b'\'') {
+            let start = i;
+            i = literal_end(b, i);
+            marked.push_str(&body[start..i]);
+        } else if body[i..].starts_with("##") || body[i..].starts_with("%:%:") {
+            marked.push(PASTE);
+            i += if b[i] == b'#' { 2 } else { 4 };
+        } else {
+            push_char_at(&mut marked, b, &mut i);
+        }
+    }
+    paste(&marked)
+}
+
+/// `subst` joined across each PASTE, its placemarkers then dropped.
+fn paste(subst: &str) -> String {
+    if !subst.contains(PASTE) {
+        return drop_placemarkers(subst);
+    }
     let mut result = String::new();
     let sb = subst.as_bytes();
-    i = 0;
+    let mut i = 0;
     while i < sb.len() {
-        // Match ## or digraph %:%:
-        let paste_len = if i + 1 < sb.len() && sb[i] == b'#' && sb[i + 1] == b'#' {
-            2
-        } else if i + 3 < sb.len()
-            && sb[i] == b'%'
-            && sb[i + 1] == b':'
-            && sb[i + 2] == b'%'
-            && sb[i + 3] == b':'
-        {
-            4
-        } else {
-            0
-        };
-        if paste_len > 0 {
+        if sb[i] == PASTE as u8 {
             // Trim trailing whitespace from result (left operand); an
             // empty one leaves the right operand alone.
             while result.ends_with(' ') || result.ends_with('\t') {
@@ -2394,7 +2509,7 @@ fn substitute_params(
             }
             // Skip the ## (or %:%:) and any following whitespace; an
             // empty right operand ends there, the space after it kept.
-            i += paste_len;
+            i += 1;
             while i < sb.len() && (sb[i] == b' ' || sb[i] == b'\t') {
                 i += 1;
             }
@@ -3126,6 +3241,10 @@ fn unpaint(text: &str) -> String {
     out
 }
 
+/// A `##` (or `%:%:`) of a replacement list, so that pass 2 of
+/// `substitute_params` pastes there and nowhere an argument spells one.
+const PASTE: char = '\u{5}';
+
 /// Whether `next`, written right after `prev`, would lex as part of
 /// `prev`'s last token, where the expansion has them as two (C99 6.4p4,
 /// 6.10.3.3): an identifier or pp-number run on, a punctuator grown by
@@ -3239,6 +3358,65 @@ mod tests {
         let mut pp = Preprocessor::new();
         let r = pp.process("#define k(a) #a\nchar *s = k(k(1,2));\n", "test.c").unwrap();
         assert!(r.contains("char *s = \"k(1,2)\";"), "{r}");
+    }
+
+    #[test]
+    fn literals_in_a_body_keep_their_spelling() {
+        let mut pp = Preprocessor::new();
+        let src = "#define F(n) \"a\\n\" n\n#define G(n) { \"n\" }\n#define A(x) \"x y\" 'x'\n\
+                   #define S(x) \"# a ## b\" x\n#define U(x) \"$ x\"\nF(1) G(2) A(3) S(1) U(1)\n";
+        let r = pp.process(src, "test.c").unwrap();
+        assert!(r.contains("\"a\\n\" 1 { \"n\" } \"x y\" 'x' \"# a ## b\" 1 \"$ x\""), "{r}");
+    }
+
+    #[test]
+    fn a_paste_in_an_argument_is_no_operator() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define I(x) x\n#define P(x, y) x ## y\nI(a ## b) P(c, d)\n", "test.c").unwrap();
+        assert!(r.contains("a ## b cd"), "{r}");
+    }
+
+    #[test]
+    fn an_object_like_body_pastes() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define AB 7\n#define X A ## B \"a##b\"\n#define hh # ## #\n#define s(x) #x\n\
+                            #define t(x) s(x)\nX t(x hh y)\n", "test.c").unwrap();
+        assert!(r.contains("7 \"a##b\" \"x ## y\""), "{r}");
+    }
+
+    #[test]
+    fn a_quote_in_a_character_constant_stringizes() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define s(x) #x\nchar *p = s('\"');\nchar *q = s(')');\n", "test.c").unwrap();
+        assert!(r.contains("char *p = \"'\\\"'\";"), "{r}");
+        assert!(r.contains("char *q = \"')'\";"), "{r}");
+    }
+
+    #[test]
+    fn stringizing_escapes_backslashes_of_literals_only() {
+        assert_eq!(stringify_arg("a\\b"), "\"a\\b\"");
+        assert_eq!(stringify_arg(": @\\n"), "\": @\\n\"");
+        assert_eq!(stringify_arg("'\\n' \"\\\\\""), "\"'\\\\n' \\\"\\\\\\\\\\\"\"");
+    }
+
+    #[test]
+    fn an_expansion_takes_arguments_from_the_source_after_it() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define f(a) [a]\n#define h f(~\n#define g(x) f(x\nh 5) g(1) 2)\n", "test.c").unwrap();
+        assert!(r.contains("[~ 5] [1 2]"), "{r}");
+        let r = pp.process("int x = h\n5);\n", "test.c").unwrap();
+        assert!(r.contains("int x = [~ 5];"), "{r}");
+        let r = pp.process("#define k(y) y 5)\nk(h)\n", "test.c");
+        assert!(r.is_err_and(|e| e.to_string().contains("unterminated argument list invoking macro \"f\"")));
+    }
+
+    #[test]
+    fn too_few_arguments_for_a_variadic_macro() {
+        let mut pp = Preprocessor::new();
+        let e = pp.process("#define X(A, ...) 0\nX()\n", "test.c").unwrap_err().to_string();
+        assert!(e.contains("macro \"X\" takes at least 2 arguments, 1 named and one or more for \"...\", but 1 given"), "{e}");
+        let e = pp.process("#define Y(a, b) 0\nY()\n", "test.c").unwrap_err().to_string();
+        assert!(e.contains("macro \"Y\" takes 2 arguments, but 1 given"), "{e}");
     }
 
     #[test]
@@ -3467,6 +3645,13 @@ mod tests {
         let src = "#define LONG_MACRO \\\n    42\nint x = LONG_MACRO;\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int x = 42;") || result.contains("int x =     42;"));
+    }
+
+    #[test]
+    fn a_spliced_line_keeps_later_line_numbers() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define A 1 \\\n + 2\nint x = __LINE__;\n", "test.c").unwrap();
+        assert!(r.contains("int x = 3;"), "{r}");
     }
 
     #[test]
