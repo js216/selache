@@ -2804,7 +2804,8 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 if i < bytes.len() && bytes[i] == b'\'' {
                     i += 1;
                 }
-                tokens.push(ExprToken::Num(val, false));
+                // The value it has outside `#if`, a signed plain char's.
+                tokens.push(ExprToken::Num(i64::from(val as u8 as i8), false));
             }
             b'\r' | b'\x0b' | b'\x0c' => i += 1,
             // Anything else, a string literal among them, is no token of
@@ -4126,6 +4127,14 @@ mod tests {
         let src = "#if '\\n' == 10\nint newline = 1;\n#endif\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int newline = 1;"), "got: {result}");
+    }
+
+    #[test]
+    fn test_char_high_byte_in_if_is_negative() {
+        let mut pp = Preprocessor::new();
+        let src = "#if '\\xff' == -1 && '\\377' < 0\nint neg = 1;\n#endif\n";
+        let result = pp.process(src, "test.c").unwrap();
+        assert!(result.contains("int neg = 1;"), "got: {result}");
     }
 
     #[test]

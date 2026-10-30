@@ -629,6 +629,11 @@ impl<'a> Lexer<'a> {
         if chars == 0 {
             return Err(Error::Lex { line, col, msg: "an empty character constant (C99 6.4.4.4p1)".to_string() });
         }
+        // One character is a plain char converted to int (C99 6.4.4.4p10),
+        // and plain char is signed here: '\xff' is -1.
+        if chars == 1 {
+            val = i64::from(val as u8 as i8);
+        }
         Ok(Token::CharLit(val))
     }
 
@@ -2046,7 +2051,7 @@ mod tests {
     #[test]
     fn lex_ucn_in_char_literal() {
         let tokens = tokenize(r"'\u00E9'").unwrap();
-        assert_eq!(tokens, vec![Token::CharLit(0xE9)]);
+        assert_eq!(tokens, vec![Token::CharLit(0xE9 - 0x100)]);
         // C99 6.4.3p2: no basic character but $, @ and `, no surrogate.
         assert!(tokenize(r"'\u0041'").is_err());
         assert!(tokenize(r"int a\uD800b;").is_err());
@@ -2103,6 +2108,16 @@ mod tests {
         // \177 = octal 177 = decimal 127
         let tokens = tokenize(r"'\177'").unwrap();
         assert_eq!(tokens, vec![Token::CharLit(127)]);
+    }
+
+    /// C99 6.4.4.4p10: one character is a plain char converted to int, and
+    /// plain char is signed, so a byte past 0x7f is negative.
+    #[test]
+    fn lex_char_literal_is_a_signed_char() {
+        assert_eq!(tokenize(r"'\xff'").unwrap(), vec![Token::CharLit(-1)]);
+        assert_eq!(tokenize(r"'\377'").unwrap(), vec![Token::CharLit(-1)]);
+        assert_eq!(tokenize(r"'\x80'").unwrap(), vec![Token::CharLit(-128)]);
+        assert_eq!(tokenize(r"'\x7f'").unwrap(), vec![Token::CharLit(127)]);
     }
 
     #[test]
