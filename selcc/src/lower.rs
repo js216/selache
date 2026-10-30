@@ -34,6 +34,8 @@ struct LoopContext {
     break_label: Label,
     /// `None` for switch statements (continue is illegal inside switch).
     continue_label: Option<Label>,
+    /// `live_vlas.len()` outside the body: a jump out ends the VLAs past it.
+    live_vlas_len: usize,
 }
 
 /// The empty unit-wide tables of a context not lowering a unit's function.
@@ -131,11 +133,18 @@ struct LowerCtx<'u> {
     labels_lowered: Vec<String>,
     gotos_lowered: Vec<String>,
     /// The stack pointer before each VLA of the open scopes was allocated,
-    /// in declaration order: a backward `goto` restores the first one
-    /// declared after its label (C99 6.2.4p6).
+    /// in declaration order.  Leaving a scope, by its end or by a jump,
+    /// restores the first one declared in it (C99 6.2.4p6).
     live_vlas: Vec<VReg>,
     /// `live_vlas.len()` at each label.
     label_live_vlas: HashMap<String, usize>,
+    /// A `goto` to a label not lowered yet, made with VLAs live: the index
+    /// of its placeholder `StackRestore`, the label, and `live_vlas` then.
+    forward_vla_gotos: Vec<(usize, String, Vec<VReg>)>,
+    /// Placeholders whose label turned out to keep every VLA live.
+    dropped_vla_restores: Vec<usize>,
+    /// Block scopes open around the statement being lowered.
+    open_scopes: usize,
     /// Local pointer aliases to a known element in one of those arrays.
     const_fn_ptr_aliases: HashMap<String, (String, usize)>,
     /// Local pointer variables initialized to a constant scalar compound literal.
@@ -208,10 +217,6 @@ struct LowerCtx<'u> {
     /// Synthetic static templates used to initialize large automatic
     /// aggregates with constant brace lists.
     const_template_counter: u32,
-    /// Stack of saved stack pointer vregs for VLA block scopes. Each entry
-    /// corresponds to a scope level that contains at least one VLA; the vreg
-    /// holds the saved stack pointer to restore on scope exit.
-    vla_save_stack: Vec<VReg>,
     /// How many times each label name is the target of a `goto` in the whole
     /// function body.  Lets a fold decide whether the code it is about to
     /// discard holds a label anything outside it still branches to.
@@ -337,6 +342,7 @@ struct ScopeSnapshot {
     gotos_lowered: usize,
     /// `live_vlas.len()` at scope entry; the scope's VLAs end with it.
     live_vlas_len: usize,
+    open_scopes: usize,
     /// The scope to go back to.
     scope: usize,
 }
@@ -378,6 +384,9 @@ impl LowerCtx<'_> {
             gotos_lowered: Vec::new(),
             live_vlas: Vec::new(),
             label_live_vlas: HashMap::new(),
+            forward_vla_gotos: Vec::new(),
+            dropped_vla_restores: Vec::new(),
+            open_scopes: 0,
             const_fn_ptr_aliases: HashMap::new(),
             const_scalar_ptr_values: HashMap::new(),
             const_array_literal_ptrs: HashMap::new(),
@@ -407,7 +416,6 @@ impl LowerCtx<'_> {
             func_name: String::new(),
             static_locals: Vec::new(),
             const_template_counter: 0,
-            vla_save_stack: Vec::new(),
             func_goto_counts: HashMap::new(),
             vla_dims: HashMap::new(),
             vla_dim_vregs: HashMap::new(),
@@ -542,6 +550,8 @@ impl LowerCtx<'_> {
             self.scope = self.scope_parents.len();
             self.scope_parents.push(outer);
         }
+        let open_scopes = self.open_scopes;
+        self.open_scopes += 1;
         ScopeSnapshot {
             locals: self.locals.clone(),
             local_types: self.local_types.clone(),
@@ -563,6 +573,7 @@ impl LowerCtx<'_> {
             labels_lowered: self.labels_lowered.len(),
             gotos_lowered: self.gotos_lowered.len(),
             live_vlas_len: self.live_vlas.len(),
+            open_scopes,
             scope: outer,
         }
     }
@@ -605,7 +616,11 @@ impl LowerCtx<'_> {
         if entered {
             clear_all_const_locals(self);
         }
+        if let Some(&before) = self.live_vlas.get(snap.live_vlas_len) {
+            self.emit(IrOp::StackRestore(before));
+        }
         self.live_vlas.truncate(snap.live_vlas_len);
+        self.open_scopes = snap.open_scopes;
         self.scope = snap.scope;
     }
 
@@ -3614,6 +3629,14 @@ pub fn lower_function_with_known(
     for stmt in &func.body {
         lower_stmt(&mut ctx, stmt)?;
     }
+    if !ctx.dropped_vla_restores.is_empty() {
+        let dropped: HashSet<usize> = ctx.dropped_vla_restores.drain(..).collect();
+        let mut i = 0;
+        ctx.ops.retain(|_| {
+            i += 1;
+            !dropped.contains(&(i - 1))
+        });
+    }
 
     // If the function falls through without a return, emit an implicit one.
     // Check whether the code after the LAST label (the final basic block)
@@ -4616,8 +4639,10 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.emit(IrOp::LoadImm(guard, 2 * CALL_SCRATCH_WORD_BYTES));
                 let total_with_guard = ctx.alloc_vreg();
                 ctx.emit(IrOp::Add(total_with_guard, total_vreg, guard));
-                // Only a `goto` can jump back before this declaration.
-                if !ctx.func_goto_counts.is_empty() {
+                // The function's own block ends only by returning, which
+                // takes the whole frame back: there only a `goto` can leave
+                // a VLA's scope.
+                if ctx.open_scopes > 0 || !ctx.func_goto_counts.is_empty() {
                     let before = ctx.alloc_vreg();
                     ctx.emit(IrOp::StackSave(before));
                     ctx.live_vlas.push(before);
@@ -5024,26 +5049,39 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 .last()
                 .ok_or_else(|| Error::NotImplemented("break outside loop or switch".into()))?;
             let lbl = lc.break_label;
+            if let Some(&before) = ctx.live_vlas.get(lc.live_vlas_len) {
+                ctx.emit(IrOp::StackRestore(before));
+            }
             ctx.emit(IrOp::Branch(lbl));
         }
         Stmt::Continue => {
             // Walk the loop stack backwards to find the nearest context
             // that has a continue label (i.e. skip switch contexts).
-            let lbl = ctx
+            let (lbl, depth) = ctx
                 .loop_stack
                 .iter()
                 .rev()
-                .find_map(|lc| lc.continue_label)
+                .find_map(|lc| lc.continue_label.map(|l| (l, lc.live_vlas_len)))
                 .ok_or_else(|| Error::NotImplemented("continue outside loop".into()))?;
+            if let Some(&before) = ctx.live_vlas.get(depth) {
+                ctx.emit(IrOp::StackRestore(before));
+            }
             ctx.emit(IrOp::Branch(lbl));
         }
         Stmt::Goto(name) => {
             ctx.gotos_lowered.push(name.clone());
-            // Back to before a VLA's declaration ends its lifetime.
+            // Leaving a VLA's scope ends its lifetime, and a jump can only
+            // leave one: back to before its declaration, or forward out of
+            // its block, where the label's count is known once it is lowered.
             if let Some(&n) = ctx.label_live_vlas.get(name.as_str()) {
                 if let Some(&before) = ctx.live_vlas.get(n) {
                     ctx.emit(IrOp::StackRestore(before));
                 }
+            } else if let Some(&first) = ctx.live_vlas.first() {
+                let at = ctx.ops.len();
+                ctx.emit(IrOp::StackRestore(first));
+                let live = ctx.live_vlas.clone();
+                ctx.forward_vla_gotos.push((at, name.clone(), live));
             }
             let lbl = ctx.goto_label(name);
             ctx.emit(IrOp::Branch(lbl));
@@ -5056,7 +5094,14 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             // dropped, so the second pass read the initial value.
             clear_all_const_locals(ctx);
             ctx.labels_lowered.push(name.clone());
-            ctx.label_live_vlas.insert(name.clone(), ctx.live_vlas.len());
+            let n = ctx.live_vlas.len();
+            ctx.label_live_vlas.insert(name.clone(), n);
+            for (at, _, live) in ctx.forward_vla_gotos.extract_if(.., |(_, l, _)| l == name) {
+                match live.get(n) {
+                    Some(&before) => ctx.ops[at] = IrOp::StackRestore(before),
+                    None => ctx.dropped_vla_restores.push(at),
+                }
+            }
             let lbl = ctx.goto_label(name);
             ctx.emit(IrOp::Label(lbl));
             lower_stmt(ctx, inner)?;
@@ -5210,34 +5255,11 @@ fn type_has_unsized_array(ty: &Type) -> bool {
 /// two of them below itself so the call has somewhere to put them.
 const CALL_SCRATCH_WORD_BYTES: i64 = 4;
 
-/// Check whether a block of statements contains any VLA declarations.
-fn block_has_vla(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|s| {
-        matches!(
-            s,
-            Stmt::VarDecl {
-                vla_dim: Some(_),
-                ..
-            }
-        )
-    })
-}
-
-/// Lower a block of statements with VLA scope save/restore. If the block
-/// contains VLA declarations, the stack pointer is saved before the first
-/// statement and restored after the last.
+/// Lower a block of statements as its own scope; leaving it ends its VLAs.
 fn lower_block_with_vla_scope(ctx: &mut LowerCtx, stmts: &[Stmt]) -> Result<()> {
-    let has_vla = block_has_vla(stmts);
     let snap = ctx.snapshot_scope();
     let mut assigned = assigned_in_stmts(stmts);
     add_address_taken_roots_in_stmts(stmts, &mut assigned);
-
-    if has_vla {
-        // Save stack pointer before any VLA allocations in this block.
-        let save_vreg = ctx.alloc_vreg();
-        ctx.emit(IrOp::StackSave(save_vreg));
-        ctx.vla_save_stack.push(save_vreg);
-    }
 
     for (idx, s) in stmts.iter().enumerate() {
         if try_lower_array_literal_alias_decl_only(ctx, s, &stmts[idx + 1..]) {
@@ -5246,12 +5268,6 @@ fn lower_block_with_vla_scope(ctx: &mut LowerCtx, stmts: &[Stmt]) -> Result<()> 
         lower_stmt(ctx, s)?;
     }
 
-    if has_vla {
-        // Restore the stack pointer, freeing all VLAs in this block.
-        if let Some(save_vreg) = ctx.vla_save_stack.pop() {
-            ctx.emit(IrOp::StackRestore(save_vreg));
-        }
-    }
     ctx.restore_scope(snap);
     invalidate_const_locals(ctx, &assigned);
     Ok(())
@@ -12577,16 +12593,17 @@ fn single_loop_branch_target(ctx: &LowerCtx, body: &[Stmt]) -> Result<Option<Lab
                 .loop_stack
                 .last()
                 .ok_or_else(|| Error::NotImplemented("break outside loop or switch".into()))?;
-            Ok(Some(lc.break_label))
+            // A jump that ends a VLA has to restore the stack pointer first.
+            Ok((ctx.live_vlas.len() == lc.live_vlas_len).then_some(lc.break_label))
         }
         Stmt::Continue => {
-            let lbl = ctx
+            let (lbl, depth) = ctx
                 .loop_stack
                 .iter()
                 .rev()
-                .find_map(|lc| lc.continue_label)
+                .find_map(|lc| lc.continue_label.map(|l| (l, lc.live_vlas_len)))
                 .ok_or_else(|| Error::NotImplemented("continue outside loop".into()))?;
-            Ok(Some(lbl))
+            Ok((ctx.live_vlas.len() == depth).then_some(lbl))
         }
         _ => Ok(None),
     }
@@ -12773,6 +12790,7 @@ fn lower_while(ctx: &mut LowerCtx, cond: &Expr, body: &[Stmt]) -> Result<()> {
     ctx.loop_stack.push(LoopContext {
         break_label,
         continue_label: Some(continue_label),
+        live_vlas_len: ctx.live_vlas.len(),
     });
     // C99 6.8.5/5: the loop body is its own block.
     let snap = ctx.snapshot_scope();
@@ -12842,6 +12860,7 @@ fn lower_for(
     ctx.loop_stack.push(LoopContext {
         break_label,
         continue_label: Some(continue_label),
+        live_vlas_len: ctx.live_vlas.len(),
     });
     let counter = for_counter_bound(ctx, init, cond, step, body);
     let counted = counter.is_some();
@@ -13046,6 +13065,7 @@ fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> 
     ctx.loop_stack.push(LoopContext {
         break_label,
         continue_label: Some(continue_label),
+        live_vlas_len: ctx.live_vlas.len(),
     });
     // C99 6.8.5/5: loop body is its own block.
     let snap = ctx.snapshot_scope();
@@ -13188,6 +13208,7 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     ctx.loop_stack.push(LoopContext {
         break_label,
         continue_label: None,
+        live_vlas_len: ctx.live_vlas.len(),
     });
     let saved_idx = ctx.switch_label_idx;
     ctx.switch_label_idx = 0;
@@ -21254,6 +21275,68 @@ mod tests {
                 .any(|op| matches!(op, IrOp::StackRestore(_))),
             "expected StackRestore for VLA block scope"
         );
+    }
+
+    /// The stack pointer each `StackRestore` puts back, in order, and the
+    /// `StackSave`s it may come from.
+    fn vla_restores(src: &str) -> (Vec<VReg>, Vec<VReg>) {
+        let unit = parse::parse(src).unwrap();
+        let ops = lower_function(
+            &unit.functions[0],
+            &HashMap::new(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap()
+        .ops;
+        let saves = ops.iter().filter_map(|op| if let IrOp::StackSave(v) = op { Some(*v) } else { None }).collect();
+        let restores = ops.iter().filter_map(|op| if let IrOp::StackRestore(v) = op { Some(*v) } else { None }).collect();
+        (saves, restores)
+    }
+
+    #[test]
+    fn vla_in_loop_body_ends_on_every_exit() {
+        // The end of the pass, `continue`, `break` and a forward `goto`
+        // each leave the body's block and so end its VLA.
+        let (saves, restores) = vla_restores(
+            r#"
+            void g(int *p);
+            int f(int n) {
+                for (int i = 0; i < n; i++) {
+                    int a[n];
+                    g(a);
+                    if (i == 1) continue;
+                    if (i == 2) break;
+                    if (i == 3) goto out;
+                }
+            out:
+                return 0;
+            }
+        "#,
+        );
+        assert_eq!(saves.len(), 1);
+        assert_eq!(restores, vec![saves[0]; 4]);
+    }
+
+    #[test]
+    fn forward_goto_inside_vla_scope_keeps_it() {
+        let (saves, restores) = vla_restores(
+            r#"
+            void g(int *p);
+            int f(int n) {
+                while (n--) {
+                    int a[n + 1];
+                    goto x;
+                x:
+                    g(a);
+                }
+                return 0;
+            }
+        "#,
+        );
+        assert_eq!(saves.len(), 1);
+        assert_eq!(restores, vec![saves[0]], "only the end of the body");
     }
 
     #[test]
