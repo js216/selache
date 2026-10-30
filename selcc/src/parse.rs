@@ -3305,7 +3305,27 @@ impl<'a> Parser<'a> {
                             // Check for function pointer or pointer-to-array parameter
                             // An unnamed parameter's declarator is abstract:
                             // `int (*)(void *)`, `int (*)[3]`.
-                            if self.current == Token::LParen && self.is_abstract_paren_ptr() {
+                            // Parentheses around an abstract array or function
+                            // declarator change nothing: `int ([4])` is `int [4]`,
+                            // `int ((int))` is `int (int)` (C99 6.7.6).
+                            let wrapped = self.current == Token::LParen
+                                && matches!(self.lexer.remaining_bytes().iter().find(|c| !c.is_ascii_whitespace()), Some(b'[' | b'('));
+                            if wrapped && self.lexer.remaining_bytes().iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'[') {
+                                self.advance()?; // (
+                                let pname = format!("__param{}", params.len());
+                                let (pty, param_vla_dim) = self.parse_param_array_decay(pty)?;
+                                size_exprs.extend(self.param_outer_size.take());
+                                self.expect(&Token::RParen)?;
+                                params.push((pname, pty));
+                                param_vla_dims.push(param_vla_dim);
+                            } else if wrapped {
+                                self.advance()?; // (
+                                let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
+                                self.expect(&Token::RParen)?;
+                                let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic, void_list };
+                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(fty)));
+                                param_vla_dims.push(None);
+                            } else if self.current == Token::LParen && self.is_abstract_paren_ptr() {
                                 let param_ty = self.parse_paren_abstract_declarator(pty)?;
                                 params.push((format!("__param{}", params.len()), Self::decay_parameter_type(param_ty)));
                                 param_vla_dims.push(None);
@@ -3480,17 +3500,27 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the `(` at hand opens an abstract pointer declarator, only
-    /// stars before its `)`: the `(*)` of an unnamed `int (*)(void *)`.
+    /// stars before its `)`, the last of them perhaps a bracketed length:
+    /// the `(*)` of an unnamed `int (*)(void *)`, the `(*[4])` of
+    /// `int (*[4])(int)`.
     fn is_abstract_paren_ptr(&self) -> bool {
         let rest = self.lexer.remaining_bytes();
         let mut stars = 0;
-        for &b in rest {
-            match b {
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i] {
                 b'*' => stars += 1,
                 b')' => return stars > 0,
+                // `(*[4])`: an array of pointers, its length bracketed.
+                b'[' if stars > 0 => {
+                    let close = rest[i..].iter().position(|&c| c == b']');
+                    let Some(close) = close else { return false };
+                    return rest[i + close + 1..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b')');
+                }
                 b if b.is_ascii_whitespace() => {}
                 _ => return false,
             }
+            i += 1;
         }
         false
     }
@@ -4511,7 +4541,13 @@ impl<'a> Parser<'a> {
         let Some(old) = declared.get(name).filter(|old| !old.is_empty() && !types.is_empty()) else {
             return Ok(());
         };
-        let same = |a: &Type, b: &Type| self.same_type(self.untypedef(a).unqualified(), self.untypedef(b).unqualified());
+        // Each parameter compared as adjusted, an array to a pointer to its
+        // element, through a typedef too (C99 6.7.5.3p7, p15).
+        let adjusted = |t: &Type| match self.untypedef(t).unqualified() {
+            Type::Array(elem, _) => Type::Pointer(elem.clone()),
+            other => other.clone(),
+        };
+        let same = |a: &Type, b: &Type| self.same_type(&adjusted(a), &adjusted(b));
         if old.len() != types.len() || old.iter().zip(types).any(|(a, b)| !same(a, b)) {
             return Err(self.err(format!("conflicting types for `{name}`: its parameters differ from an earlier prototype's (C99 6.7p4)")));
         }
@@ -8571,6 +8607,19 @@ mod tests {
         let unit = parse(src).unwrap();
         assert!(!unit.globals.is_empty());
         assert_eq!(unit.globals[0].ty, Type::Complex(Box::new(Type::Float)));
+    }
+
+    /// Unnamed parameters of array and function types, wrapped or not,
+    /// and an array typedef's, all compare as the pointers they adjust to
+    /// (C99 6.7.5.3p7-p8, p15, 6.7.6).
+    #[test]
+    fn abstract_parameters_compare_as_adjusted() {
+        let src = "typedef int (*fp4[4])(int); typedef int ix4[4];
+                   int f(int (*[4])(int), int); int f(fp4 p, int i);
+                   int g(ix4, int); int g(int ([4]), int); int g(int y[4], int i);
+                   int h(int (*)(int), int); int h(int ((int)), int);";
+        assert!(parse(src).is_ok());
+        assert!(parse("typedef int (*fp4[4])(int); int f(int (*)(int)); int f(fp4 p);").is_err());
     }
 
     #[test]
