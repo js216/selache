@@ -114,8 +114,7 @@ Example workflow:
   kernel to fit one register; pipelining counts no registers, so a loop
   that loads and stores through one pointer is pipelined only where its
   kernel holds few values (in-place butterflies spill), and one through
-  two pointers into an array at an unknown distance not at all, nor one
-  with a compare in it, as fmaxf and fminf become (afft_put_ab's peak)
+  two pointers into an array at an unknown distance not at all
 4. load reuse counts no registers: a load it saves can cost a spill, a
   register the function then saves, or a copy where the load shared an
   instruction (cctest_rp_107a06d4, cctest_llvm_bi_floatdisf)

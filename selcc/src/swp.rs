@@ -352,6 +352,10 @@ fn slots(op: &IrOp) -> Option<Vec<usize>> {
         IrOp::FAdd(..) | IrOp::FSub(..) => vec![ALU],
         IrOp::Copy(..) => vec![],
         IrOp::LoadImm(..) => vec![DM, PM, MUL, ALU],
+        // SELCC_NO=compare_loops: a loop with a compare is not pipelined.
+        IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..) | IrOp::CondMove(..) if !crate::switches::off("compare_loops") => {
+            vec![ALU]
+        }
         op if is_pure(op) => vec![MUL, ALU],
         _ => return None,
     })
@@ -379,6 +383,7 @@ fn latency(from: &IrOp, to: &IrOp, ahead: bool) -> i64 {
                 | IrOp::Falu2(..)
                 | IrOp::IntToFloat(..)
                 | IrOp::FloatToInt(..)
+                | IrOp::CondMove(..)
         );
     if matches!(from, IrOp::Copy(..)) {
         0
@@ -471,22 +476,44 @@ fn edges(
 ) -> Option<Vec<Edge>> {
     let n = body.len();
     let mut es = Vec::new();
-    let mut def: HashMap<VReg, usize> = HashMap::new();
+    // A value is made once an iteration, or made and then replaced by
+    // conditional copies, each reading the one before.
+    let mut def: HashMap<VReg, Vec<usize>> = HashMap::new();
     for (k, op) in body.iter().enumerate() {
         for d in dest_vregs(op) {
-            if def.insert(d, k).is_some() {
-                return None;
-            }
+            def.entry(d).or_default().push(k);
         }
+    }
+    if def.iter().any(|(&v, ds)| ds[1..].iter().any(|&k| !matches!(body[k], IrOp::CondMove(d, _, _) if d == v))) {
+        return None;
     }
     for (u, op) in body.iter().enumerate() {
         for v in source_vregs(op) {
-            let Some(&d) = def.get(&v) else { continue };
-            let dist = if d < u { 0 } else { 1 };
+            let Some(ds) = def.get(&v) else { continue };
+            // The definition the read sees, and the next after the read.
+            let (d, dist) = ds.iter().rev().find(|&&k| k < u).map_or((*ds.last()?, 1), |&k| (k, 0));
             es.push(Edge { from: d, to: u, lat: latency(&body[d], op, ahead), dist });
             // The next definition waits for this read.
-            let again = if dist == 0 && spread.contains(&v) { SPREAD } else { 1 - dist };
-            es.push(Edge { from: u, to: d, lat: 0, dist: again });
+            let (next, again) = match ds.iter().find(|&&k| k > u) {
+                Some(&k) => (k, 0),
+                None if ds.len() == 1 && dist == 0 && spread.contains(&v) => (ds[0], SPREAD),
+                None => (ds[0], 1),
+            };
+            es.push(Edge { from: u, to: next, lat: 0, dist: again });
+        }
+    }
+    // A conditional copy reads the flags of the compare just before it:
+    // the cycle after it, nothing between them to set the flags again.
+    for (u, op) in body.iter().enumerate() {
+        if !matches!(op, IrOp::CondMove(..)) {
+            continue;
+        }
+        match u.checked_sub(1).map(|c| &body[c]) {
+            Some(IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..)) => {
+                es.push(Edge { from: u - 1, to: u, lat: 1, dist: 0 });
+                es.push(Edge { from: u, to: u - 1, lat: -1, dist: 0 });
+            }
+            _ => return None,
         }
     }
     // Each DAG register's accesses keep their order; so does memory
@@ -664,7 +691,26 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
     order.extend((0..n).rev().filter(|&k| load(k)));
     let mut t: Vec<Option<i64>> = vec![None; n];
     let mut table = vec![[false; 4]; ii as usize];
+    // A copy the allocator cannot drop is an ALU pass, which sets the
+    // flags: none between a compare and its conditional copy.  In a
+    // kernel cycle the operations of older iterations come first, then
+    // the body's order: a copy in a compare's cycle goes before it where
+    // it is later in its iteration, or as late and before it in the body;
+    // none goes in a conditional copy's cycle.
+    let compare = |k: usize| matches!(body[k], IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..));
+    let condmove = |k: usize| matches!(body[k], IrOp::CondMove(..));
+    let copy = |k: usize| matches!(body[k], IrOp::Copy(..));
+    let before = |(tc, kc): (i64, usize), (tf, kf): (i64, usize)| tc > tf || (tc == tf && kc < kf);
+    let mut compares: Vec<Vec<(i64, usize)>> = vec![Vec::new(); ii as usize];
+    let mut condmoves = vec![false; ii as usize];
+    let mut copies: Vec<Vec<(i64, usize)>> = vec![Vec::new(); ii as usize];
+    // A compare and the conditional copy after it go in together, the
+    // copy the cycle after.
+    let glued = |k: usize| (compare(k) && matches!(body.get(k + 1), Some(IrOp::CondMove(..)))).then_some(k + 1);
     for &k in &order {
+        if t[k].is_some() {
+            continue;
+        }
         // A load placed late may go before the first cycle the rest took.
         let mut early = if load(k) { i64::MIN / 2 } else { 0 };
         let mut late = i64::MAX;
@@ -683,10 +729,14 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
                 return None;
             }
         }
-        let free = |c: &i64| {
-            let row = &table[c.rem_euclid(ii) as usize];
-            res[k].iter().all(|&r| !row[r])
+        let fits = |k: usize, c: i64| {
+            let at = c.rem_euclid(ii) as usize;
+            res[k].iter().all(|&r| !table[at][r])
+                && !(copy(k) && (condmoves[at] || compares[at].iter().any(|&f| !before((c, k), f))))
+                && !(compare(k) && copies[at].iter().any(|&p| !before(p, (c, k))))
+                && !(condmove(k) && !copies[at].is_empty())
         };
+        let free = |c: &i64| fits(k, *c) && glued(k).is_none_or(|g| fits(g, c + 1) && (c + 1).rem_euclid(ii) != c.rem_euclid(ii));
         // One with no reader placed yet as late as the rest go.
         let late = if load(k) && late == i64::MAX { t.iter().flatten().copied().max().unwrap_or(0) } else { late };
         let slot = if load(k) {
@@ -694,10 +744,20 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
         } else {
             (early..=late.min(early + ii - 1)).find(free)
         }?;
-        for &r in &res[k] {
-            table[slot.rem_euclid(ii) as usize][r] = true;
+        for (k, slot) in std::iter::once((k, slot)).chain(glued(k).map(|g| (g, slot + 1))) {
+            for &r in &res[k] {
+                table[slot.rem_euclid(ii) as usize][r] = true;
+            }
+            let at = slot.rem_euclid(ii) as usize;
+            if compare(k) {
+                compares[at].push((slot, k));
+            }
+            condmoves[at] |= condmove(k);
+            if copy(k) {
+                copies[at].push((slot, k));
+            }
+            t[k] = Some(slot);
         }
-        t[k] = Some(slot);
     }
     let t: Vec<i64> = t.into_iter().collect::<Option<_>>()?;
     // Every constraint, now that all are placed.

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 85] = [
+pub const SWITCHES: [(&str, &str); 86] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -25,6 +25,7 @@ pub const SWITCHES: [(&str, &str); 85] = [
     ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
+    ("compare_loops", "a loop with a compare and a conditional copy in it is not pipelined"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
     ("dag2", "pointer walks use DAG1 only"),
     ("dag2_saves", "a DAG2 register the function keeps for its caller is saved by way of R0, not stored through I6"),
