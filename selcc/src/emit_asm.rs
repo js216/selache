@@ -6029,6 +6029,7 @@ fn emit_function_with(
     } else {
         crate::simd::fill_mode_slots(&optimized, &mut label_map)
     };
+    optimized = pad_loop_tops(&optimized, &mut label_map);
     if debug_fn {
         eprintln!("=== {} after eliminate_copies ===", func.name);
         for (i, mi) in optimized.iter().enumerate() {
@@ -6601,6 +6602,85 @@ fn build_prologue(
         });
     }
     instrs
+}
+
+/// The I registers (0-15) an instruction loads from memory through.
+fn load_index(instr: &Instruction) -> Vec<u8> {
+    let dag = |pm: bool, i: u8| i + if pm { 8 } else { 0 };
+    match *instr {
+        Instruction::ComputeLoadStore { access, .. } if !access.write => vec![dag(access.pm, access.i_reg)],
+        Instruction::UregDagMove { pm, i_reg, write: false, .. } | Instruction::UregMemAccess { pm, i_reg, write: false, .. } => {
+            vec![dag(pm, i_reg)]
+        }
+        Instruction::DualMove { dm, pm, .. } => {
+            [(!dm.write).then_some(dm.i_reg), (!pm.write).then_some(dag(true, pm.i_reg))].into_iter().flatten().collect()
+        }
+        Instruction::ImmShiftMem { i_reg, write: false, .. } => vec![i_reg],
+        Instruction::SubWordMove {
+            write: false,
+            addr: SubAddr::Dag { pm, i_reg, .. } | SubAddr::Imm { pm, i_reg, .. },
+            ..
+        } => vec![dag(pm, i_reg)],
+        _ => Vec::new(),
+    }
+}
+
+/// When a hardware loop ends, the board runs the first five instructions
+/// of its body once more before dropping them, far enough that a load
+/// among them goes out to memory.  An I register set there from a data
+/// register that an earlier one of the five computes takes the data
+/// register's old value, so that load reads whatever address the
+/// register last held: the last pass's address if the body sets the
+/// register only there, anything if it sets it again later, and an
+/// address outside memory raises the L1 parity interrupt (the CRC loops
+/// of cctest_csmith_3f635368 and _d6b10c82).  NOPs at the top of the body
+/// move such a load past the fifth instruction.
+fn pad_loop_tops(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
+    const WINDOW: usize = 5;
+    let mut pad = vec![0usize; instrs.len()];
+    for (d, mi) in instrs.iter().enumerate() {
+        let end = match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => end_pc,
+            Instruction::DoUntil { addr, .. } => addr,
+            _ => continue,
+        };
+        let Some(&e) = label_map.get(&end) else { continue };
+        let body = &instrs[d + 1..e.clamp(d + 1, instrs.len())];
+        let top = &body[..body.len().min(WINDOW)];
+        for (p, t) in top.iter().enumerate() {
+            let (ireg, src, compute) = match t.instr {
+                Instruction::URegMove { dest, src } => (dest, src, None),
+                Instruction::UregTransfer { dst_ureg, src_ureg, compute, .. } => (dst_ureg, src_ureg, compute),
+                _ => continue,
+            };
+            if ireg & 0x70 != 0x10 || src >= 0x10 {
+                continue;
+            }
+            let sets = |u: &MachInstr| regalloc::instr_defs(&u.instr).contains(&src);
+            let computed = top[..p].iter().any(sets) || compute.is_some_and(|c| regalloc::compute_defs(&c).contains(&src));
+            let reused = body[p + 1..].iter().any(sets);
+            let i = (ireg & 0xF) as u8;
+            if let Some(q) = (p + 1..top.len()).rev().find(|&q| computed && reused && load_index(&top[q].instr).contains(&i)) {
+                pad[d] = pad[d].max(WINDOW - q);
+            }
+        }
+    }
+    if pad.iter().all(|&n| n == 0) {
+        return instrs.to_vec();
+    }
+    let mut out = Vec::with_capacity(instrs.len() + pad.iter().sum::<usize>());
+    let mut at = vec![0usize; instrs.len() + 1];
+    for (i, mi) in instrs.iter().enumerate() {
+        at[i] = out.len();
+        out.push(mi.clone());
+        out.extend((0..pad[i]).map(|_| MachInstr { instr: Instruction::Nop, reloc: None }));
+    }
+    at[instrs.len()] = out.len();
+    // A label on a body's first instruction lands on the first NOP.
+    for v in label_map.values_mut() {
+        *v = if *v > 0 && pad[*v - 1] > 0 { at[*v - 1] + 1 } else { at[*v] };
+    }
+    out
 }
 
 /// The DAG registers a DAG walk (`loops::dag_walks`) sets, which the
@@ -9398,6 +9478,36 @@ mod tests {
             post_modify: true,
             lw: false,
         })
+    }
+
+    /// A load in a loop's first five instructions through an I register
+    /// set there from a data register computed there, and set again later
+    /// in the body, moves past the fifth; with the register computed no
+    /// earlier, or set nowhere else, it stays.
+    #[test]
+    fn a_loop_top_index_from_a_reused_register_is_padded() {
+        let end = 7;
+        let body = |first: MachInstr, last: MachInstr| {
+            vec![
+                plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(4), end_pc: end }),
+                first,
+                set_index(target::SCRATCH_I, 0),
+                load_through(false, 4),
+                add_regs(5, 5, 5),
+                last,
+            ]
+        };
+        let mut labels = HashMap::from([(end, 6)]);
+        let out = pad_loop_tops(&body(add_regs(0, 13, 15), add_regs(0, 6, 6)), &mut labels);
+        assert_eq!(out.len(), 9);
+        assert!(out[1..4].iter().all(|mi| mi.instr == Instruction::Nop));
+        assert_eq!(out[6].instr, load_through(false, 4).instr);
+        assert_eq!(labels[&end], 9);
+        for (first, last) in [(add_regs(1, 13, 15), add_regs(0, 6, 6)), (add_regs(0, 13, 15), add_regs(6, 6, 6))] {
+            let mut labels = HashMap::from([(end, 6)]);
+            assert_eq!(pad_loop_tops(&body(first, last), &mut labels).len(), 6);
+            assert_eq!(labels[&end], 6);
+        }
     }
 
     fn add_regs(rn: u32, rx: u32, ry: u32) -> MachInstr {

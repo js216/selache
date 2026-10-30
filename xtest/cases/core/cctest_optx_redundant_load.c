@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xc0f0 */
-/* @exp_ticks 0x2c06 */
+/* @exp_ticks 0x2ef3 */
 /* @sim_err 8 */
 
 static unsigned t[8]={3u,1u,4u,1u,5u,9u,2u,6u};

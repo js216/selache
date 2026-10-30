@@ -10,68 +10,6 @@ Each entry records the attribution so it does not have to be re-derived.
 `xtest/ir_bisect.sh` to an IR pass; both drive the board a case at a
 time and take the board lock.
 
-## board: an L1 instruction parity interrupt in a CRC loop
-
-cctest_csmith_3f635368.c here (fuzz m=1686533838 n=4794, 2026-10-26)
-answers right in selsim and on the board with SELCC_NO=address_regs,
-and stops the board with ~SYS_FAULT otherwise.  With every core
-exception vectored to a reporter (SYSCTL.IIVT set, SEC0_FDLY at its
-most) it is PARI, the L1 parity interrupt, CMMR_GPERR_STAT 0x200 and SEC
-fault source 0x20, raised in test_main's CRC table loop.  MODE1 comes from
-the boot ROM with SPERREN, DPERREN and IPERREN set; clearing IPERREN
-(instruction parity) alone, and only it, makes the case pass with the
-right answer, so no value goes wrong.
-
-address_regs only renames: the loop loads the table word into R1 and
-shifts into R0 (`I4=R0; R1=DM(I4,M5); R0=LSHIFT R6 BY R11; R6=R0 XOR R1`)
-where it otherwise loads into R0 and shifts into R1, and the board takes
-that alone, in the first of the case's two such loops, as the fault.
-The same four lines in a probe, in a loop of 8 inside a loop of 4, code
-in block 0 or 1, run clean.  The point it faults moves with timing:
-printing between runs of the loop moves it from the 8th run to the 5th.
-Zeroing the free L1 in blocks 0 to 3, or rewriting the code words from
-the core, does not stop it; leaving the conflict cache off does not
-either.  Which fetch reads a bad parity, and why only under this code, is
-not established.
-
-2026-10-27: it is none of the documented sources.  CMMR_GPERR_STAT reads
-0x200, bit 9, which the Programming Reference leaves reserved; the
-documented instruction bits (31 PARE_IC, 7 PARE_ICPM, 2 PARE_ICIC) stay
-clear.  Invalidating the branch target buffer at start-up (SHBTB_CFG.INVAL
-with DIS) does not stop it.  One to four NOPs at the top of test_main move
-the reported PC by one short word each, the same instruction every time
-(the second after `I4 = R0; R4 = DM(0x0,I4) (BW)`, inside the 8-pass
-loop), so it follows the code, not an address.  The part fitted is the
-1000 MHz ADSP-21565KSWZ10 and CCLK is about 855 MHz, inside its rating.
-The silicon anomaly list for the ADSP-2156x is not in the repository
-and has not been checked.
-
-2026-10-28: a second case, cctest_csmith_d6b10c82.c here (fuzz
-m=1846353528 n=10026, 67 lines), faults the same way: GPERR 0x200, SEC
-fault source 0x20, LCNTR 8, and the reported PC the instruction after
-`i4=r0; r4=dm(0x0,i4) (bwse)` in the inlined 8-pass CRC loop.  The
-anomaly list (analog.com, revision J of 2026-01-29) still could not be
-fetched: the analog.com host times out, a mirror answers 403.
-
-2026-10-30: the fault follows the data, not the code.  With the code
-of d6b10c82 unchanged, only g_6's own initial words (0xB70101B7) fault;
-0, 0xFFFFFFFF, 0x80808080, 0x7F7F7F7F and 0x37010137 run through, as do
-the first nine of its words alone.  cctest_csmith_d6b10c82_probe.s here
-is the case cut to one byte: the table built, R6 preset to the CRC
-before the tenth word's last byte (0x204B352B), the outer loop once, the
-8-pass loop over that byte; it faults on the board in the eighth pass,
-where the selsim answer is 0x4407f873.  It runs through with the same
-straight-line code (the passes unrolled), with the inner loop alone,
-with the inner count 1 to 7, and with any one bit of the preset CRC
-flipped (32 builds).  It faults all the same with the table in L1
-block 2 or 3 or shifted by 1 to 8 words, with a NOP between the two
-loop ends, with NOPs around the byte load, and with the load done as BW
-plus FEXT (SE).  So both loops and these exact values take part; which
-value, and why an instruction parity bit, is not established.  The
-anomaly list (revision J, datasheets/DSP) has no parity entry; its
-20000002 (forwarding to a DAG register after a type 5a instruction)
-does not fit, and selcc emits no type 5a compute with a DAG load.
-
 ## selsim: a loop of one L2 load at four passes, between runs
 
 A loop holding an L2 load now ends as on the board at every EMUCLK

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0
-// cctest_csmith_3f635368.c --- cctest case csmith_3f635368 (csmith seed 1063474024)
+// cctest_csmith_d6b10c82.c --- cctest case csmith_d6b10c82 (csmith seed 3601927298)
 // Copyright (c) 2026 Jakob Kastelic
 
-/* @expect 0x859f6c5c */
+/* @expect 0x9a780974 */
+/* @exp_ticks 0xfbf */
+/* @sim_err 8 */
 
 #include <float.h>
 #include <iso646.h>
@@ -769,30 +771,36 @@ safe_convert_func_float_to_int32_t(float sf1 )
     ((int32_t)(sf1));
 }
 
-// Options:   -s 1063474024 --concise --no-pointers --no-bitfields --max-block-size 3 --max-block-depth 3 --max-expr-complexity 5 --max-array-dim 3 --max-array-len-per-dim 5 --max-struct-fields 6 --max-union-fields 4 --max-funcs 57 -o /tmp/csmith_gen_njbddyb5/csmith.c
+// Options:   -s 3601927298 --concise --no-pointers --no-bitfields --max-block-size 3 --max-block-depth 3 --max-expr-complexity 5 --max-array-dim 3 --max-array-len-per-dim 5 --max-struct-fields 6 --max-union-fields 4 --max-funcs 62 -o /tmp/csmith_gen_7qp6ggb4/csmith.c
 
 static long __undefined;
 
 
-union U1 {
-   int32_t  f0;
+struct S1 {
+   volatile uint64_t  f0;
+   volatile int32_t  f1;
+   uint64_t  f2;
+   int32_t  f3;
+   int16_t  f4;
 };
 
 
-static volatile uint8_t g_2[4][4][4] = {{{250UL,252UL,250UL,250UL},{252UL,252UL,0UL,252UL},{252UL,250UL,250UL,252UL},{250UL,252UL,250UL,250UL}},{{252UL,252UL,0UL,252UL},{252UL,250UL,250UL,252UL},{250UL,252UL,250UL,250UL},{252UL,252UL,0UL,252UL}},{{252UL,250UL,250UL,252UL},{250UL,252UL,250UL,250UL},{252UL,252UL,0UL,252UL},{252UL,250UL,0UL,250UL}},{{0UL,250UL,0UL,0UL},{250UL,250UL,252UL,250UL},{250UL,0UL,0UL,250UL},{0UL,250UL,0UL,0UL}}};
-static union U1 g_5 = {0x121AC488L};
+static volatile int8_t g_6[5][4][4] = {{{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L}},{{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L}},{{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L}},{{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L}},{{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L},{0xB7L,1L,1L,0xB7L}}};
+static struct S1 g_9 = {0x40C18AB9C279A20BLL,-7L,0UL,0x364D64EAL,-1L};
 
 
 
-static union U1  func_1(void);
+static struct S1  func_1(void);
 
 
 
 
-static union U1  func_1(void)
+static struct S1  func_1(void)
 { 
-    --g_2[3][3][2];
-    return g_5;
+    int16_t l_7 = 0x5EA9L;
+    int32_t l_8 = 0xD21CD430L;
+    l_8 ^= (safe_rshift_func_uint16_t_u_u(0x214AL, (safe_rshift_func_uint8_t_u_s((g_6[3][0][0] > l_7), 4))));
+    return g_9;
 }
 
 
@@ -807,17 +815,21 @@ int test_main(void)
     platform_main_begin();
     crc32_gentab();
     func_1();
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < 5; i++)
     {
         for (j = 0; j < 4; j++)
         {
             for (k = 0; k < 4; k++)
             {
-                transparent_crc(g_2[i][j][k], "g_2[i][j][k]", print_hash_value);
+                transparent_crc(g_6[i][j][k], "g_6[i][j][k]", print_hash_value);
 
             }
         }
     }
-    transparent_crc(g_5.f0, "g_5.f0", print_hash_value);
+    transparent_crc(g_9.f0, "g_9.f0", print_hash_value);
+    transparent_crc(g_9.f1, "g_9.f1", print_hash_value);
+    transparent_crc(g_9.f2, "g_9.f2", print_hash_value);
+    transparent_crc(g_9.f3, "g_9.f3", print_hash_value);
+    transparent_crc(g_9.f4, "g_9.f4", print_hash_value);
     return (int)(crc32_context ^ 0xFFFFFFFFUL);
 }
