@@ -2562,6 +2562,15 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
+                // An earlier declaration that gave the array its length gives
+                // it to the composite type, which the initializer then fills
+                // (C99 6.2.7p3-p4).
+                let decl_ty = match (&decl_ty, self.linked_types.get(&name)) {
+                    (Type::Array(elem, None), Some(Type::Array(old, Some(n)))) if self.same_type(elem, old) => {
+                        Type::Array(elem.clone(), Some(*n))
+                    }
+                    _ => decl_ty,
+                };
                 let decl_ty = match (&decl_ty, &init) {
                     (Type::Array(elem, None), Some(Expr::InitList(items))) => self.sized_by_list(elem, items),
                     (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
