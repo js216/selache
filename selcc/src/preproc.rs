@@ -1306,7 +1306,7 @@ impl Preprocessor {
                                 &new_expanding,
                                 depth,
                             )?;
-                            result.push_str(&expanded);
+                            splice(&mut result, &expanded, text[i..].chars().next());
                         }
                         MacroDef::Function(params, body, variadic) => {
                             // Look for '(' after optional whitespace.
@@ -1398,7 +1398,7 @@ impl Preprocessor {
                                     &new_expanding,
                                     depth,
                                 )?;
-                                result.push_str(&expanded);
+                                splice(&mut result, &expanded, text[i..].chars().next());
                             } else {
                                 // No args, emit the name literally.
                                 result.push_str(ident);
@@ -2328,13 +2328,13 @@ fn substitute_params(
                 if adjacent_to_paste {
                     paste_operand(&mut result, &va_args_text);
                 } else {
-                    result.push_str(&va_args_expanded);
+                    splice(&mut result, &va_args_expanded, body[i..].chars().next());
                 }
             } else if let Some(pos) = params.iter().position(|p| p == ident) {
                 if adjacent_to_paste {
                     paste_operand(&mut result, args.get(pos).map_or("", |a| a.as_str()));
                 } else if pos < expanded_args.len() {
-                    result.push_str(&expanded_args[pos]);
+                    splice(&mut result, &expanded_args[pos], body[i..].chars().next());
                 }
             } else {
                 result.push_str(ident);
@@ -2346,7 +2346,7 @@ fn substitute_params(
 
     // Pass 2: handle ## token paste (and digraph %:%:).
     if !result.contains("##") && !result.contains("%:%:") {
-        return result.replace(PLACEMARKER, "");
+        return drop_placemarkers(&result);
     }
     let subst = result;
     let mut result = String::new();
@@ -2384,13 +2384,16 @@ fn substitute_params(
             let empty_right = sb.get(i) == Some(&(PLACEMARKER as u8));
             if empty_right {
                 i += 1;
+                if subst[i..].chars().next().is_some_and(|c| c != PLACEMARKER && joins(&result, c)) {
+                    result.push(' ');
+                }
             }
         } else {
             push_char_at(&mut result, sb, &mut i);
         }
     }
 
-    result.replace(PLACEMARKER, "")
+    drop_placemarkers(&result)
 }
 
 /// Replace remaining identifiers with 0 (C preprocessor spec for #if expressions).
@@ -3086,6 +3089,73 @@ const PLACEMARKER: char = '\u{1}';
 /// Copy the whole character at `bytes[*i]` -- a UTF-8 sequence, not one
 /// byte of it, which `byte as char` would re-encode as a character of
 /// its own -- and step past it.
+/// Whether `next`, written right after `prev`, would lex as part of
+/// `prev`'s last token, where the expansion has them as two (C99 6.4p4,
+/// 6.10.3.3): an identifier or pp-number run on, a punctuator grown by
+/// one (`- -` read as `--`), a comment opened, `L` made a wide literal.
+fn joins(prev: &str, next: char) -> bool {
+    let Some(last) = prev.chars().last() else { return false };
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let tail = &prev[prev.trim_end_matches(|c: char| word(c) || c == '.').len()..];
+    let number = tail.starts_with(|c: char| c.is_ascii_digit())
+        || (tail.starts_with('.') && tail[1..].starts_with(|c: char| c.is_ascii_digit()));
+    if word(last) && (word(next) || (number && next == '.')) {
+        return true;
+    }
+    if number && matches!(last, 'e' | 'E' | 'p' | 'P') && matches!(next, '+' | '-') {
+        return true;
+    }
+    if last == '.' && (next.is_ascii_digit() || next == '.') {
+        return true;
+    }
+    if tail == "L" && matches!(next, '"' | '\'') {
+        return true;
+    }
+    matches!(
+        (last, next),
+        ('+', '+' | '=')
+            | ('-', '-' | '=' | '>')
+            | ('*' | '%' | '^' | '!' | '=', '=')
+            | ('/', '=' | '*' | '/')
+            | ('<', '<' | '=' | ':' | '%')
+            | ('>', '>' | '=')
+            | ('&', '&' | '=')
+            | ('|', '|' | '=')
+            | ('#', '#')
+            | (':', '>')
+            | ('%', '>' | ':')
+    )
+}
+
+/// `piece` written after `out` and before `next`, a space each side
+/// where the tokens would otherwise run together.
+fn splice(out: &mut String, piece: &str, next: Option<char>) {
+    if piece.chars().next().is_some_and(|c| joins(out, c)) {
+        out.push(' ');
+    }
+    out.push_str(piece);
+    if next.is_some_and(|c| joins(out, c)) {
+        out.push(' ');
+    }
+}
+
+/// `text` with its placemarkers gone, a space where one stood between
+/// two tokens that would run together.
+fn drop_placemarkers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == PLACEMARKER {
+            if chars.peek().is_some_and(|&n| n != PLACEMARKER && joins(&out, n)) {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn push_char_at(out: &mut String, bytes: &[u8], i: &mut usize) {
     let len = match bytes[*i] {
         0xF0.. => 4,
@@ -3630,6 +3700,19 @@ mod tests {
         let src = "#define P(E) struct D##E T##E[]\nP();\n#define W(a,b) a##b##c\nW(,);\n#define V(f, ...) f(1, ## __VA_ARGS__)\nV(g,);\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("struct D T[];") && result.contains("c;") && result.contains("g(1,);"), "got: {result}");
+    }
+
+    /// Tokens an expansion keeps apart stay apart in its text: an
+    /// argument, an empty macro and an empty paste operand each leave
+    /// `- -` and `+ +`, not `--` and `++` (C99 6.10.3.3, 5.1.1.2p1).
+    #[test]
+    fn expanded_tokens_do_not_run_together() {
+        let mut pp = Preprocessor::new();
+        let src = "#define F(x) -x\n#define E\n#define Q(A,B) A ## B+\n#define N -1\na = F(-1);\nb = E-E-y;\nc = 60 Q(+,)3;\nd = -N;\ne = F(y);\n";
+        let result = pp.process(src, "test.c").unwrap();
+        for want in ["a = - -1;", "b = - -y;", "c = 60 + +3;", "d = - -1;", "e = -y;"] {
+            assert!(result.contains(want), "{want} missing, got: {result}");
+        }
     }
 
     /// A character beyond ASCII passes through as itself, in a macro and
