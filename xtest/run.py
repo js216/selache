@@ -88,6 +88,13 @@ COMPILE_ONLY = re.compile(r"/\*\s*@compile_only\s*\*/")
 SOURCES = re.compile(r"/\*\s*@sources\s+([^*]*?)\s*\*/")
 EXPECT_OUT = re.compile(r"/\*\s*@expect_out\s*\*/")
 BOARD_ONLY = re.compile(r"/\*\s*@board_only\s*\*/")
+# The harness's result line, which need not start a line of the case's
+# output: on the board and in selsim after a line break of its own (CR LF,
+# or LF once read as text), and on the host host_wrap.c's, the last thing a
+# run writes.
+START = re.compile(r"start\r?\n")
+RESULT = re.compile(r"\r?\ngot [0-9a-fA-F]+ ticks [0-9a-fA-F]+")
+HOST_RESULT = re.compile(r"got ([0-9a-fA-F]+)\n\Z")
 # Rust's exit status for a panic.
 PANIC = 101
 PROFILES = ("aggregate", "hard", "max")
@@ -142,13 +149,14 @@ def build_sel(src, expect, out, sources=()):
 
 
 def printed(raw):
-    """What a program printed: the lines between the harness's `start` and its
-    `got` line, carriage returns dropped."""
-    text = raw.replace("\r", "")
-    if "start\n" in text:
-        text = text.split("start\n", 1)[1]
-    m = re.search(r"^got [0-9a-fA-F]+", text, re.M)
-    return text[:m.start()] if m else text
+    """What a program printed on the board or in selsim: all between the
+    harness's `start` line and its result line, the last one, whose line
+    break (report.c) is the harness's own; carriage returns dropped."""
+    s = START.search(raw)
+    if s:
+        raw = raw[s.end():]
+    m = list(RESULT.finditer(raw))
+    return (raw[:m[-1].start()] if m else raw).replace("\r", "")
 
 
 def host_check(src, out, sources=()):
@@ -166,8 +174,9 @@ def host_check(src, out, sources=()):
             continue
         try:
             r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
-            m = re.search(r"^got ([0-9a-fA-F]+)", r.stdout, re.M)
-            got[cc] = (f"0x{int(m.group(1), 16):x}" if m else "noanswer", printed(r.stdout))
+            m = HOST_RESULT.search(r.stdout)
+            text = r.stdout[:m.start()] if m else r.stdout
+            got[cc] = (f"0x{int(m.group(1), 16):x}" if m else "noanswer", text.replace("\r", ""))
         except subprocess.TimeoutExpired:
             got[cc] = ("timeout", "")
         exe.unlink(missing_ok=True)

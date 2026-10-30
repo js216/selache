@@ -47,7 +47,9 @@ static uint32_t cycles_per_tick(void)
 }
 
 // Called as printf("got %x ticks %x\r\n", status, ticks) with the timer's
-// 32-bit tick count; prints the line with the count's full 64 bits.  The
+// 32-bit tick count; prints the line with the count's full 64 bits, after a
+// CR LF of its own that starts it on a new line whatever the case printed
+// last, for the readers that look for it at a line start.  The
 // timer wraps every 2^32 ticks.  The core's cycles since startup tell how
 // many times it did: startup ran before the timed window opened and this
 // runs after it closed, both far less than half a wrap away.
@@ -64,9 +66,11 @@ void xtest_report(const char *fmt, ...)
    uint64_t since = (emuclk() - start) / cycles_per_tick();
    uint64_t ticks = ((since - low + 0x80000000U) & ~(uint64_t)0xFFFFFFFFU) | low;
 
-   // fmt with its last conversion made %llx.
+   // CR LF, then fmt with its last conversion made %llx.
    char wide[32];
-   unsigned n = 0, last = 0;
+   wide[0] = '\r';
+   wide[1] = '\n';
+   unsigned n = 2, last = 0;
    for (unsigned k = 0; fmt[k] != '\0' && n + 3U < sizeof wide; k++) {
       if (fmt[k] == '%')
          last = n;
