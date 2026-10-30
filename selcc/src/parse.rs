@@ -4751,15 +4751,31 @@ impl<'a> Parser<'a> {
     }
 
     /// The declarators of a block's typedef, after its specifiers `ty`.
+    /// C99 6.2.1: an `enum { ... }` in a block declaration's specifiers,
+    /// a struct member's included, declares its enumerators in the block.
+    /// `parse_type` gathers them in `pending_block_enum_consts`; they bind
+    /// here, as a statement ahead of the declaration's own.
+    fn take_block_enum_consts(&mut self) -> Option<Stmt> {
+        if self.pending_block_enum_consts.is_empty() {
+            return None;
+        }
+        let consts = std::mem::take(&mut self.pending_block_enum_consts);
+        if let Some(scope) = self.block_enums.last_mut() {
+            scope.extend(consts.iter().cloned());
+        }
+        Some(Stmt::EnumDecl(consts))
+    }
+
     fn parse_block_typedefs(&mut self, ty: Type) -> Result<Stmt, Error> {
-        let typedefs = self.parse_typedef_list(ty)?.into_iter().map(|(name, ty, vla_dim)| Stmt::Typedef { name, ty, vla_dim }).collect();
-        Ok(Stmt::DeclGroup(typedefs))
+        let enums = self.take_block_enum_consts();
+        let typedefs = self.parse_typedef_list(ty)?.into_iter().map(|(name, ty, vla_dim)| Stmt::Typedef { name, ty, vla_dim });
+        Ok(Stmt::DeclGroup(enums.into_iter().chain(typedefs).collect()))
     }
 
     /// Each declarator of a block's `extern T a, *b, f(void);` in turn,
     /// with the specifiers once for all of them.
     fn parse_block_extern_declarators(&mut self, base_ty: Type) -> Result<Stmt, Error> {
-        let mut objects = Vec::new();
+        let mut objects: Vec<Stmt> = self.take_block_enum_consts().into_iter().collect();
         loop {
             let ret_ty = self.parse_pointer_type(base_ty.clone());
             let name = self.expect_declarator_name()?;
@@ -4825,20 +4841,7 @@ impl<'a> Parser<'a> {
             is_static = class == Token::Static;
             self.decl_register = class == Token::Register;
         }
-        // C99 6.2.1: an `enum { ... }` nested inside a struct member's
-        // type-specifier still injects its enumerators into the
-        // enclosing scope. `parse_type` accumulates those constants in
-        // `pending_block_enum_consts`; drain them here so they bind in
-        // the current block scope alongside the variable being declared.
-        let leading_enum_decl = if !self.pending_block_enum_consts.is_empty() {
-            let consts = std::mem::take(&mut self.pending_block_enum_consts);
-            if let Some(scope) = self.block_enums.last_mut() {
-                scope.extend(consts.iter().cloned());
-            }
-            Some(Stmt::EnumDecl(consts))
-        } else {
-            None
-        };
+        let leading_enum_decl = self.take_block_enum_consts();
         // See the note at the file-scope declaration: the qualifiers
         // belong to the specifier type, so they have to be on
         // `decl_base_ty` before any declarator turns it into a pointer.
