@@ -1,0 +1,4 @@
+mimax = 8 mjmax = 8 mkmax = 16
+imax = 7 jmax = 7 kmax =15
+ Loop executed for 64 times
+ Gosa : 8.287503e-06 
