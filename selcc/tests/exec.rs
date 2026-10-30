@@ -1786,3 +1786,23 @@ fn a_declarator_is_in_scope_from_its_end() {
     let run = run(src);
     assert_eq!(run.r0, 1 + 40 + 500 + 1000 + 2000 + 4000, "{}", run.asm);
 }
+
+/// Parentheses around a whole declarator with its own suffix declare
+/// what it does (C99 6.7.5p6): `((*f)(int))` is a pointer to a function,
+/// `((*a)[2])` a pointer to an array, as objects, parameters and type
+/// names.
+#[test]
+fn a_parenthesized_declarator_keeps_its_suffix() {
+    let src = "static int dbl(int v) { return 2 * v; }
+               int ((*fp)(int)) = dbl;
+               int arr[2] = { 3, 4 };
+               int ((*pa)[2]) = &arr;
+               static int call(int ((*f)(int)), int v) { return f(v); }
+               int main(void) {
+                 int ((*lp)(int)) = dbl;
+                 int ((*la)[2]) = pa;
+                 return fp(5) + 100 * call(lp, 1) + 1000 * (int)sizeof(*pa) + 10000 * (*la)[1]
+                        + 100000 * (int)sizeof(int ((*)[3])); }";
+    let run = run(src);
+    assert_eq!(run.r0, 10 + 200 + 8000 + 40000 + 400000, "{}", run.asm);
+}

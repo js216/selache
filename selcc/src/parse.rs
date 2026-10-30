@@ -323,6 +323,39 @@ fn body_labels<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
     }
 }
 
+/// Where the `)` closing a `(` is in `rest`, the source after it, when
+/// what they hold starts with another `(` and the declarator ends after
+/// the `)`: at a `;`, `,`, `=`, `:`, an enclosing `)` or a function body's
+/// `{` (C99 6.7.5p1, 6.9.1p1).
+fn grouping_close(rest: &[u8]) -> Option<usize> {
+    if rest.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 1;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            q @ (b'\'' | b'"') => {
+                i += 1;
+                while i < rest.len() && rest[i] != q {
+                    i += if rest[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let next = rest.get(i + 1..)?.iter().find(|c| !c.is_ascii_whitespace())?;
+    matches!(next, b';' | b',' | b'=' | b':' | b')' | b'{').then_some(i)
+}
+
 fn is_type_start(t: &Token) -> bool {
     matches!(
         t,
@@ -383,6 +416,9 @@ struct Parser<'a> {
     /// For each open block, the names its declarations bound, with whether
     /// each was a visible typedef name before: undone as the block ends.
     typedef_undo: Vec<Vec<(String, bool)>>,
+    /// The `)`s of grouping parentheses dropped around a declarator, each
+    /// by the length of the source after it.
+    grouping_closes: Vec<usize>,
     /// Target types for typedef names visible to the parser.
     typedef_types: std::collections::HashMap<String, Type>,
     /// Enum constants collected during parsing.
@@ -570,6 +606,7 @@ impl<'a> Parser<'a> {
             current,
             typedef_names: std::collections::HashSet::new(),
             typedef_undo: Vec::new(),
+            grouping_closes: Vec::new(),
             typedef_types: std::collections::HashMap::new(),
             enum_constants: Vec::new(),
             block_depth: 0,
@@ -651,6 +688,10 @@ impl<'a> Parser<'a> {
     fn advance(&mut self) -> Result<Token, Error> {
         let prev = std::mem::replace(&mut self.current, Token::Eof);
         self.current = self.lexer.next_token()?;
+        while self.current == Token::RParen && self.grouping_closes.last() == Some(&self.lexer.remaining_bytes().len()) {
+            self.grouping_closes.pop();
+            self.current = self.lexer.next_token()?;
+        }
         Ok(prev)
     }
 
@@ -3231,7 +3272,21 @@ impl<'a> Parser<'a> {
                 ty = Type::Const(Box::new(ty));
             }
         }
+        self.drop_grouping_parens();
         ty
+    }
+
+    /// The parentheses of `( D )` around a whole declarator D that is
+    /// parenthesized itself, `((*f)(int))` or `((*a)[2])`, which declare
+    /// what D does (C99 6.7.5p6): the `(` is dropped here, its `)` where
+    /// `advance` meets it.
+    fn drop_grouping_parens(&mut self) {
+        while self.current == Token::LParen {
+            let rest = self.lexer.remaining_bytes();
+            let Some(close) = grouping_close(rest) else { break };
+            self.grouping_closes.push(rest.len() - close - 1);
+            self.advance().expect("a `(` follows");
+        }
     }
 
     /// A function declarator's parameter list, after its `(` and up to
@@ -6511,6 +6566,26 @@ mod tests {
         ] {
             assert!(parse(src).is_ok(), "refused: {src}: {:?}", parse(src).err());
         }
+    }
+
+    /// Parentheses around a whole declarator that has its own suffix,
+    /// `((*f)(int))`, declare what it does (C99 6.7.5p6), wherever a
+    /// declarator stands.
+    #[test]
+    fn a_parenthesized_declarator_keeps_its_suffix() {
+        for src in [
+            "int ((*t9)(int)); int ((*t10)[2]); int ((*fa[2])(int)); int (((*t11))(int));",
+            "static int ((*(**t12))(int*(), int(*), int()));",
+            "typedef int ((*T)(int)); struct s { int ((*m)(int)); int ((b)) : 3; };",
+            "int g(int ((*fp)(int)), int ((*)[2]));",
+            "int f(void) { int ((*a)[2]) = 0; return sizeof(int ((*)(int))) + sizeof (int ((*)[3])) + !a; }",
+            "int ((h)(void)) { return 1; }",
+        ] {
+            assert!(parse(src).is_ok(), "refused: {src}: {:?}", parse(src).err());
+        }
+        let unit = parse("int ((*t)(int)); int ((*a)[2]);").unwrap();
+        assert!(matches!(&unit.globals[0].ty, Type::FunctionPtr { .. }), "{:?}", unit.globals[0].ty);
+        assert_eq!(unit.globals[1].ty, Type::Pointer(Box::new(Type::Array(Box::new(Type::Int), Some(2)))));
     }
 
     /// `_Complex` before the base type starts a declaration in a block
