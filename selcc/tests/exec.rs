@@ -1752,3 +1752,20 @@ fn an_asm_statement_may_run_simd_itself() {
     let run = run(src);
     assert_eq!(run.r0, 0x22, "{}", run.asm);
 }
+
+/// A comparison of known values converts both to their common type
+/// first: against an unsigned int an int -1 is 0xffffffff, and -2 is
+/// below it.  Comparing them as they stood folded `x != 0xffffffffu` true.
+#[test]
+fn a_folded_comparison_converts_to_the_common_type() {
+    let src = "typedef int T;
+               int main(void) {
+                 T x; int y; int r = 0;
+                 x = -1; y = -2;
+                 if (x != 0xffffffffu) r |= 1;
+                 if (x == 0xffffffffu) r |= 2;
+                 if (y < 0xffffffffu) r |= 4;
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 6, "{}", run.asm);
+}

@@ -10744,14 +10744,19 @@ fn constant_integer_comparison(
 ) -> Option<bool> {
     let lhs_val = const_local_i64_expr(ctx, lhs)?;
     let rhs_val = const_local_i64_expr(ctx, rhs)?;
-    let is_unsigned = binary_common_is_unsigned(ctx, lhs, rhs);
+    // Both operands convert to their common type before they compare (C99
+    // 6.5.8p3, 6.5.9p4): an int -1 is 0xffffffff against an unsigned int.
+    let lty = resolve_type_chain(&expr_type(lhs, ctx)?, ctx);
+    let rty = resolve_type_chain(&expr_type(rhs, ctx)?, ctx);
+    let common = Type::usual_arithmetic_conversion(&lty, &rty);
+    let lhs_val = const_int_to_type(ctx, lhs_val, &common);
+    let rhs_val = const_int_to_type(ctx, rhs_val, &common);
+    let is_unsigned = common.is_unsigned();
     Some(match op {
         BinaryOp::Eq => lhs_val == rhs_val,
         BinaryOp::Ne => lhs_val != rhs_val,
-        // Eq and Ne already compared at full width; the orderings truncated
-        // to 32 bits, so two `long long`s that differ only above bit 31
-        // compared equal.  Operands arrive narrowed to their own type, so
-        // comparing at 64 bits is right for every width.
+        // Compared at 64 bits: truncating to 32 made two `long long`s that
+        // differ only above bit 31 compare equal.
         BinaryOp::Lt if is_unsigned => (lhs_val as u64) < (rhs_val as u64),
         BinaryOp::Gt if is_unsigned => (lhs_val as u64) > (rhs_val as u64),
         BinaryOp::Le if is_unsigned => (lhs_val as u64) <= (rhs_val as u64),
