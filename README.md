@@ -114,7 +114,8 @@ Example workflow:
   kernel to fit one register; pipelining counts no registers, so a loop
   that loads and stores through one pointer is pipelined only where its
   kernel holds few values (in-place butterflies spill), and one through
-  two pointers into an array at an unknown distance not at all
+  two pointers into an array at an unknown distance not at all, nor one
+  with a compare in it, as fmaxf and fminf become (afft_put_ab's peak)
 4. load reuse counts no registers: a load it saves can cost a spill, a
   register the function then saves, or a copy where the load shared an
   instruction (cctest_rp_107a06d4, cctest_llvm_bi_floatdisf)
@@ -152,6 +153,10 @@ Example workflow:
   cctest_llvm_2003_10_12_GlobalVarInitializers +40,
   cctest_llvm_FloatPrecision +24); found 10-29, the cause is not
   established
+10. xtest/perfchk.py fails on cctest_perf_shared_temps: 1008 bytes of
+  stack against its budget of 1000, with every build since 10-28 at
+  least, and SELCC_NO=statement_temps no longer changes it; found 10-30,
+  the cause is not established
 
 ### Legal
 

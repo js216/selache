@@ -3,10 +3,11 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xc72fc1c9 */
-/* @exp_ticks 0x30eb */
+/* @exp_ticks 0x2df1 */
 /* @sim_err 8 */
 /* @max_ticks 101200 */
 /* @slow_without zero_modify */
+/* @also_off one_stage */
 
 /* Each of ar[j], ai[j], ar[j + h], ai[j + h] is read where its pointer
    stands and written there later: the read takes a post-modify by zero,

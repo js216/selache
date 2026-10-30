@@ -570,6 +570,22 @@ fn cycles_alone(body: &[IrOp], es: &[Edge], busy: &[i64; 4]) -> Option<i64> {
     Some(t.iter().max().copied().unwrap_or(0) + 1)
 }
 
+/// The cycles one iteration takes run in `order`, an operation a cycle,
+/// each after what it reads by the edges' latencies: the stalls the order
+/// leaves, counted as they fall.
+fn in_order(es: &[Edge], order: &[usize]) -> i64 {
+    let mut at = vec![0i64; order.len()];
+    let mut t = -1;
+    for &k in order {
+        t += 1;
+        for e in es.iter().filter(|e| e.dist == 0 && e.to == k && e.from != k) {
+            t = t.max(at[e.from] + e.lat);
+        }
+        at[k] = t;
+    }
+    t + 1
+}
+
 /// The most data registers the kernel of `s` holds in one cycle, about:
 /// each value from the cycle after it is made to its last read, wrapped
 /// onto the kernel's cycles, and each value the loop reads and does not
@@ -856,7 +872,21 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     let alone = cycles_alone(&body, &es, &busy)?;
     let stages = sched.t.iter().max().copied().unwrap_or(0) / sched.ii + 1;
     if stages < 2 {
-        return None;
+        // Iterations one after another still, each in the schedule's
+        // order: where that has fewer stalls than the body as it stands,
+        // and only then, as it holds values longer.  SELCC_NO=one_stage.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&k| (sched.t[k], k));
+        if crate::switches::off("one_stage")
+            || unroll != 1
+            || in_order(&near, &order) >= in_order(&near, &(0..n).collect::<Vec<_>>())
+        {
+            return None;
+        }
+        let mut out = ops[..lo].to_vec();
+        out.extend(order.into_iter().map(|k| body[k].clone()));
+        out.extend_from_slice(&ops[hi..]);
+        return Some(out);
     }
     let ii = sched.ii;
     let stage = |k: usize| sched.t[k] / ii;

@@ -3,10 +3,10 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xbfc19cd6 */
-/* @exp_ticks 0x1175 */
+/* @exp_ticks 0x1135 */
 /* @sim_err 8 */
-/* @max_ticks 43500 */
-/* @slow_without mve */
+/* @max_ticks 35500 */
+/* @slow_without mve,one_stage */
 
 /* x[i] is read by the first product and again by the sum two products
    later; pipelined, the next iteration loads x[i + 1] before that sum.

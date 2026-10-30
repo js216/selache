@@ -7,6 +7,7 @@
 /* @sim_err 16 */
 /* @max_ticks 174831 */
 /* @slow_without circptr,dag_walks,falu_builtins,forward_copies,graph,hoist,hwloops,schedule_loops */
+/* @also_off one_stage */
 
 // X and Y rings turned into records of two int16 counts, clipped and rounded.
 
