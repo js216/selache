@@ -1771,7 +1771,8 @@ impl FrameFacts {
                 );
                 self.origins.insert(*dst, *slot);
             }
-            IrOp::Copy(dst, src) => {
+            // A restrict pointer to a frame object is that object's address.
+            IrOp::Copy(dst, src) | IrOp::Restrict(dst, src) => {
                 if let Some(value) = self.constants.get(src).copied() {
                     self.constants.insert(*dst, value);
                 }
@@ -1839,7 +1840,7 @@ fn frame_addr_use_is_internal(op: &IrOp, vreg: VReg, facts: &FrameFacts) -> bool
         | IrOp::Store(_, base, _)
         | IrOp::Load64(_, base, _)
         | IrOp::Store64(_, base, _) => *base == vreg,
-        IrOp::Copy(_, src) => *src == vreg,
+        IrOp::Copy(_, src) | IrOp::Restrict(_, src) => *src == vreg,
         IrOp::Add(_, lhs, rhs) if *lhs == vreg => facts.constants.contains_key(rhs),
         IrOp::Add(_, lhs, rhs) if *rhs == vreg => facts.constants.contains_key(lhs),
         _ => false,
@@ -4315,6 +4316,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
         IrOp::LoadImm(d, _)
         | IrOp::Copy(d, _)
+        | IrOp::Restrict(d, _)
         | IrOp::CondMove(d, _, _)
         | IrOp::Add(d, _, _)
         | IrOp::Sub(d, _, _)
@@ -4410,6 +4412,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::StackRestore(_)
         | IrOp::HardwareLoop { .. }
         | IrOp::HardwareLoopReg { .. }
+        | IrOp::RestrictEnd(_)
         | IrOp::Nop => Vec::new(),
     }
 }
@@ -4437,9 +4440,11 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
         | IrOp::FrameAddr(..)
         | IrOp::LoadStackArg(..)
         | IrOp::StackArgAddr(..)
+        | IrOp::RestrictEnd(_)
         | IrOp::Nop => Vec::new(),
         IrOp::HardwareLoopReg { count, .. } | IrOp::JumpTable(count, _) => vec![*count],
         IrOp::Copy(_, s)
+        | IrOp::Restrict(_, s)
         | IrOp::Neg(_, s)
         | IrOp::BitNot(_, s)
         | IrOp::FNeg(_, s)

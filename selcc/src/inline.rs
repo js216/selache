@@ -214,6 +214,9 @@ struct Site<'a> {
     sbase: usize,
     wbase: usize,
     pinned: u32,
+    /// The callee's `restrict` parameters stay told apart: the call is in
+    /// no loop, so no other call of it runs among its accesses.
+    restricted: bool,
 }
 
 fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
@@ -225,8 +228,15 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
     };
     let end = s.lbase + max_label(&callee.ops).map_or(0, |l| l + 1);
     let nreg = crate::target::ARG_REGS.len();
+    let bind = |d: VReg, a: VReg| {
+        if s.restricted && callee.restrict.contains(&d) {
+            IrOp::Restrict(v(d), a)
+        } else {
+            IrOp::Copy(v(d), a)
+        }
+    };
     for i in 0..s.pinned as usize {
-        out.push(IrOp::Copy(v(i as VReg), args[i]));
+        out.push(bind(i as VReg, args[i]));
     }
     let copy_words = |out: &mut Vec<IrOp>, src: VReg, to: VReg, n: u32, next: &mut VReg| {
         for w in 0..n {
@@ -276,7 +286,7 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
                     dst_addr.expect("a struct return reached by a plain call"),
                 ));
             }
-            IrOp::LoadStackArg(d, k) => out.push(IrOp::Copy(v(*d), args[nreg + *k as usize])),
+            IrOp::LoadStackArg(d, k) => out.push(bind(*d, args[nreg + *k as usize])),
             IrOp::Label(l) => out.push(IrOp::Label(l + s.lbase)),
             IrOp::Branch(l) => out.push(IrOp::Branch(l + s.lbase)),
             IrOp::JumpTable(i, targets) => {
@@ -294,6 +304,9 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
         }
     }
     out.push(IrOp::Label(end));
+    if s.restricted {
+        out.extend(callee.restrict.iter().map(|&d| IrOp::RestrictEnd(v(d))));
+    }
 }
 
 /// Give the next call inlined into `caller` a scope of its own, under the
@@ -520,6 +533,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                     sbase: caller.strings.len(),
                     wbase: caller.wide_strings.len(),
                     pinned,
+                    restricted: !looped[i],
                 };
                 expand(callee, &site, &mut out);
                 // A call outside a loop keeps its callee's scopes, under a
@@ -680,7 +694,7 @@ mod tests {
             1,
         );
         let call = IrOp::Call(9, "g".into(), vec![5, 6]);
-        let site = Site { call: &call, vbase: 100, lbase: 10, fbase: 4, sbase: 0, wbase: 0, pinned: 2 };
+        let site = Site { call: &call, vbase: 100, lbase: 10, fbase: 4, sbase: 0, wbase: 0, pinned: 2, restricted: false };
         let mut out = Vec::new();
         expand(&callee, &site, &mut out);
         assert_eq!(
@@ -707,7 +721,7 @@ mod tests {
             1,
         );
         let call = IrOp::Call(9, "g".into(), vec![]);
-        let site = Site { call: &call, vbase: 100, lbase: 10, fbase: 4, sbase: 0, wbase: 0, pinned: 0 };
+        let site = Site { call: &call, vbase: 100, lbase: 10, fbase: 4, sbase: 0, wbase: 0, pinned: 0, restricted: false };
         let mut out = Vec::new();
         expand(&callee, &site, &mut out);
         assert_eq!(out, vec![IrOp::FrameAddr(101, 4), IrOp::Load(9, 101, 0), IrOp::Label(10)]);

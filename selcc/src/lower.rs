@@ -110,6 +110,12 @@ struct LowerCtx<'u> {
     copysign_nan_absorbed: Option<*const Expr>,
     /// Every name whose address the function takes anywhere.
     func_address_taken: HashSet<String>,
+    /// The names whose own storage has its address taken: `&p`, not
+    /// `&p[i]`.
+    func_storage_taken: HashSet<String>,
+    /// The `Restrict` pointers of the blocks being lowered, innermost
+    /// last: each scope's are ended where it is left.
+    open_restricts: Vec<VReg>,
     /// Pointer locals that only ever hold the address of a named object
     /// big enough for what they point at (`safe_pointer_locals`).
     safe_ptr_locals: HashSet<String>,
@@ -319,6 +325,7 @@ struct ScopeSnapshot {
     /// Number of typedef entries at scope entry. Inner-block typedefs
     /// are discarded by truncating back to this length (C99 6.2.1).
     typedefs_len: usize,
+    open_restricts: usize,
     /// Enum constants snapshot — inner `enum { E = 9 }` must not leak
     /// out to the enclosing scope.
     enum_constants: HashMap<String, i64>,
@@ -362,6 +369,8 @@ impl LowerCtx<'_> {
             counter_bounds: Vec::new(),
             copysign_nan_absorbed: None,
             func_address_taken: HashSet::new(),
+            func_storage_taken: HashSet::new(),
+            open_restricts: Vec::new(),
             safe_ptr_locals: HashSet::new(),
             for_counters: Vec::new(),
             deref_facts: HashMap::new(),
@@ -548,6 +557,7 @@ impl LowerCtx<'_> {
             vla_typedefs: self.vla_typedefs.clone(),
             vla_typedef_dims: self.vla_typedef_dims.clone(),
             typedefs_len: self.typedefs.len(),
+            open_restricts: self.open_restricts.len(),
             enum_constants: self.enum_constants.clone(),
             deref_facts: self.deref_facts.clone(),
             labels_lowered: self.labels_lowered.len(),
@@ -579,6 +589,9 @@ impl LowerCtx<'_> {
         self.vla_typedefs = snap.vla_typedefs;
         self.vla_typedef_dims = snap.vla_typedef_dims;
         self.typedefs.truncate(snap.typedefs_len);
+        for r in self.open_restricts.split_off(snap.open_restricts) {
+            self.emit(IrOp::RestrictEnd(r));
+        }
         self.enum_constants = snap.enum_constants;
         self.deref_facts = snap.deref_facts;
         // A label inside the scope that a `goto` outside it targets makes
@@ -3132,7 +3145,8 @@ pub fn lower_function_with_known(
     // where `&p` happens to be lowered, which may be an arm of `||` that
     // does not run.
     let mut reassigned = assigned_vars(&func.body);
-    reassigned.extend(address_taken_params(&func.body));
+    ctx.func_storage_taken = address_taken_params(&func.body);
+    reassigned.extend(ctx.func_storage_taken.iter().cloned());
     let mut restrict = Vec::new();
     for (name, ty) in &func.params {
         if ty.is_volatile() {
@@ -4871,6 +4885,17 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         } else {
                             let val = lower_expr(ctx, init_expr)?;
                             coerce_scalar_to_type(ctx, val, init_expr, ty)
+                        };
+                        // A restrict pointer whose storage is reached by no
+                        // pointer: what is based on the value set here is apart
+                        // from what is not, in its block (C99 6.7.3.1).
+                        let val = if resolve_type_chain(ty, ctx).is_restrict() && !ctx.func_storage_taken.contains(name) {
+                            let r = ctx.alloc_vreg_ptr();
+                            ctx.emit(IrOp::Restrict(r, val));
+                            ctx.open_restricts.push(r);
+                            r
+                        } else {
+                            val
                         };
                         ctx.emit(IrOp::Store(val, 0, storage_slot as i32));
                         if ty.is_float() && !ty.is_volatile() {

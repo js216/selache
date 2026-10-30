@@ -170,6 +170,15 @@ pub enum IrOp {
         /// `CallIndirect`.
         reg_args: Option<usize>,
     },
+    /// `dst = src`, where `dst` is a `restrict` pointer of a block: an
+    /// inlined function's parameter, or a block's local.  A copy no pass
+    /// sees through, so that what is based on it stays told apart from
+    /// what is not (C99 6.7.3.1), between it and its `RestrictEnd`.
+    Restrict(VReg, VReg),
+    /// The end of the block of the `Restrict` making the vreg, which it
+    /// names but does not read: past it what is based on the pointer is
+    /// told apart from nothing.  Missing, the pointer tells nothing apart.
+    RestrictEnd(VReg),
     /// Unconditional jump
     Branch(Label),
     /// A jump to `targets[index]`, `index` in range by a test before it:
@@ -700,6 +709,11 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
             | IrOp::HardwareLoop { .. }
             | IrOp::Nop => {}
             IrOp::JumpTable(index, _) => record_used(*index, &mut used),
+            IrOp::Restrict(d, s) => {
+                record_used(*d, &mut used);
+                record_used(*s, &mut used);
+            }
+            IrOp::RestrictEnd(d) => record_used(*d, &mut used),
             IrOp::HardwareLoopReg { count, .. } => record_used(*count, &mut used),
             IrOp::Dag(d) => {
                 for v in d.dests().into_iter().chain(d.sources()) {
@@ -1033,6 +1047,8 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         },
         IrOp::Branch(l) => IrOp::Branch(*l),
         IrOp::JumpTable(index, targets) => IrOp::JumpTable(apply(*index), targets.clone()),
+        IrOp::Restrict(d, s) => IrOp::Restrict(apply(*d), apply(*s)),
+        IrOp::RestrictEnd(d) => IrOp::RestrictEnd(apply(*d)),
         IrOp::BranchCond(c, l) => IrOp::BranchCond(*c, *l),
         IrOp::CondMove(a, b, c) => IrOp::CondMove(apply(*a), apply(*b), *c),
         IrOp::Label(l) => IrOp::Label(*l),

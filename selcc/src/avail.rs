@@ -224,13 +224,16 @@ impl State {
         if al.restrict.is_empty() {
             return self.kill_memory(cx);
         }
+        let act = al.active();
         let to = al.bases(base);
+        let to = (to.0 & act, to.1);
         for &i in &cx.memory {
             let at = match &cx.list[i] {
                 Fact::Have(Key::Load(Operand::Reg(x), ..), _) => Some(*x),
                 _ => None,
             };
-            if self.has(i) && Alias::may_alias(al.bases(at), to) {
+            let from = al.bases(at);
+            if self.has(i) && Alias::may_alias((from.0 & act, from.1), to) {
                 self.clear(i);
             }
         }
@@ -298,7 +301,13 @@ pub struct Reuse<'a> {
 struct Alias<'a> {
     ops: &'a [IrOp],
     defs: HashMap<VReg, Vec<usize>>,
-    restrict: &'a [VReg],
+    restrict: Vec<VReg>,
+    /// For each of `restrict` the places of a block's `Restrict` and
+    /// `RestrictEnd`, between which only it tells apart; a parameter's
+    /// is the whole function.
+    blocks: Vec<Option<(usize, usize)>>,
+    /// The place of the operation stepped.
+    at: usize,
     known: HashMap<VReg, (u64, bool)>,
 }
 
@@ -313,6 +322,15 @@ impl Alias<'_> {
         let mask = self.restrict.iter().enumerate().filter(|(_, p)| roots.incoming.contains(p)).fold(0, |m, (k, _)| m | 1 << k);
         self.known.insert(v, (mask, roots.unknown));
         (mask, roots.unknown)
+    }
+
+    /// Which of `restrict` tell apart at the operation stepped.
+    fn active(&self) -> u64 {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_none_or(|(i, j)| i < self.at && self.at < j))
+            .fold(0, |m, (k, _)| m | 1 << k)
     }
 
     fn may_alias(a: (u64, bool), b: (u64, bool)) -> bool {
@@ -445,6 +463,11 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
         }
         return op.clone();
     }
+    // A block's execution begins: what is based on its pointer is told
+    // apart from what is not only after.
+    if let IrOp::Restrict(..) = op {
+        st.kill_memory(cx);
+    }
     match op {
         IrOp::Copy(d, s) => {
             let v = st.canon(*s, cx);
@@ -536,7 +559,19 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         return (Vec::new(), 0, 0);
     }
     let mut cx = Facts::default();
-    let mut al = Alias { ops, defs: HashMap::new(), restrict: if r.restrict.len() <= 64 { r.restrict } else { &[] }, known: HashMap::new() };
+    // A block's restrict pointers too, unless SELCC_NO=restrict_loads.
+    let mut restrict: Vec<VReg> = r.restrict.to_vec();
+    let mut blocks = vec![None; restrict.len()];
+    if !crate::switches::off("restrict_loads") {
+        for (d, i, j) in crate::swp::restrict_blocks(ops) {
+            restrict.push(d);
+            blocks.push(Some((i, j)));
+        }
+    }
+    if restrict.len() > 64 {
+        (restrict, blocks) = (Vec::new(), Vec::new());
+    }
+    let mut al = Alias { ops, defs: HashMap::new(), restrict, blocks, at: 0, known: HashMap::new() };
     for (i, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
             al.defs.entry(d).or_default().push(i);
@@ -651,7 +686,8 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         let b = order[i];
         runs += 1;
         let Some(mut st) = entry(b, &outs) else { continue };
-        for op in &ops[starts[b]..end(b)] {
+        for (k, op) in ops.iter().enumerate().take(end(b)).skip(starts[b]) {
+            al.at = k;
             step(&mut st, op, r, &mut cx, &mut al);
         }
         for &v in &local[b] {
@@ -669,7 +705,8 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
     for b in 0..starts.len() {
         match entry(b, &outs).filter(|_| rpo_of[b] != usize::MAX) {
             Some(mut st) => {
-                for op in &ops[starts[b]..end(b)] {
+                for (k, op) in ops.iter().enumerate().take(end(b)).skip(starts[b]) {
+                    al.at = k;
                     out.push(step(&mut st, op, r, &mut cx, &mut al));
                 }
             }

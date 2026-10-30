@@ -108,17 +108,13 @@ Example workflow:
 
 ### Known bugs
 
-3. selcc's C runs the firmware's ten DSP kernels 1.8 to 6.6 times slower
-  than their hand assembly (dsp/*.s): a float sum stays one chain, two
-  cycles a term, where the assembly keeps several (C fixes the order); a
-  loaded value read again late in a pipelined loop whose count is known
-  only at run time lengthens the kernel to fit one register; pipelining
-  counts no registers, so a loop that
-  loads and stores through one pointer is pipelined only where its
+3. selcc's C runs the firmware's ten DSP kernels 1.8 to 6.0 times slower
+  than their hand assembly (dsp/*.s): a loaded value read again late in a
+  pipelined loop whose count is known only at run time lengthens the
+  kernel to fit one register; pipelining counts no registers, so a loop
+  that loads and stores through one pointer is pipelined only where its
   kernel holds few values (in-place butterflies spill), and one through
-  two pointers into an array at an unknown distance not at all;
-  `restrict` on the parameters of a function inlined into another tells
-  nothing apart
+  two pointers into an array at an unknown distance not at all
 4. load reuse counts no registers: a load it saves can cost a spill, a
   register the function then saves, or a copy where the load shared an
   instruction (cctest_rp_107a06d4, cctest_llvm_bi_floatdisf)
@@ -149,6 +145,13 @@ Example workflow:
   double` and `double`: a pointer to the one passes for a pointer to the
   other, and a function of the one for a function of the other, with no
   diagnostic, where C99 has them apart (6.2.5p15, 6.2.7, 6.5.16.1p1)
+9. 29 corpus cases fail on the board, the committed selache and a build
+  of 10-28 alike, cycle for cycle: 25 that print much (llvm, gcc) run 1
+  to 8 ticks past their budgets, cctest_printf_float 94145, and 3 are
+  past their selsim error (cctest_llvm_2003_05_07_VarArgs +48,
+  cctest_llvm_2003_10_12_GlobalVarInitializers +40,
+  cctest_llvm_FloatPrecision +24); found 10-29, the cause is not
+  established
 
 ### Legal
 

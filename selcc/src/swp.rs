@@ -44,8 +44,17 @@ pub(crate) fn known(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: u
 /// pointer parameters (LowerResult::restrict).
 pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
     // SELCC_NO=restrict_alias: restrict tells nothing apart.
-    let restrict = if crate::switches::off("restrict_alias") { &[] } else { restrict };
+    let off = crate::switches::off("restrict_alias");
     each_hardware_loop(ops, &mut |ops, h, e, end| {
+        // Restrict pointers of an inlined function or a block too: each
+        // a `Restrict` before the loop whose `RestrictEnd` is after it.
+        // One set in the loop holds another pointer each pass, and passes
+        // overlap here; past its block what is based on it may alias.
+        let mut restrict: Vec<VReg> = if off { Vec::new() } else { restrict.to_vec() };
+        if !off {
+            restrict.extend(restrict_blocks(ops).into_iter().filter(|&(_, i, j)| i < h && j > e).map(|(d, _, _)| d));
+        }
+        let restrict = restrict.as_slice();
         pipeline_loop(ops, h, e, end, restrict, usize::MAX).or_else(|| {
             let (mut split, mut h, mut e) = split_walk(ops, h, e)?;
             while let Some(more) = split_walk(&split, h, e) {
@@ -54,6 +63,38 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
             pipeline_loop(&split, h, e, end, restrict, SPLIT_HELD)
         })
     })
+}
+
+/// The blocks of the `Restrict` pointers: each pointer with the places of
+/// its one `Restrict` and its one `RestrictEnd` after it, where no jump
+/// from outside lands between them, so each way in runs the `Restrict`:
+/// what is between runs in one execution of the block (C99 6.7.3.1).
+pub(crate) fn restrict_blocks(ops: &[IrOp]) -> Vec<(VReg, usize, usize)> {
+    let mut starts: HashMap<VReg, Vec<usize>> = HashMap::new();
+    let mut ends: HashMap<VReg, Vec<usize>> = HashMap::new();
+    for (k, op) in ops.iter().enumerate() {
+        match op {
+            IrOp::Restrict(d, _) => starts.entry(*d).or_default().push(k),
+            IrOp::RestrictEnd(d) => ends.entry(*d).or_default().push(k),
+            _ => {}
+        }
+    }
+    if starts.is_empty() {
+        return Vec::new();
+    }
+    let succ = crate::loops::successors(ops);
+    let jumps: Vec<(usize, usize)> =
+        (0..ops.len()).flat_map(|f| succ[f].iter().filter(move |&&t| t != f + 1).map(move |&t| (f, t))).collect();
+    let mut out: Vec<(VReg, usize, usize)> = starts
+        .iter()
+        .filter_map(|(&d, s)| match (s.as_slice(), ends.get(&d).map(Vec::as_slice)) {
+            ([i], Some([j])) if i < j => Some((d, *i, *j)),
+            _ => None,
+        })
+        .filter(|&(_, i, j)| !jumps.iter().any(|&(f, t)| (f < i || f > j) && i < t && t < j))
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// What a kernel the split walks make may hold, about: past it the
@@ -266,7 +307,9 @@ pub(crate) fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], 
     };
     for &k in at {
         match &ops[k] {
-            IrOp::LoadStackArg(..) => {
+            // An inlined function's restrict parameter is a root of its
+            // own, as an incoming value is.
+            IrOp::LoadStackArg(..) | IrOp::Restrict(..) => {
                 out.incoming.insert(v);
             }
             op if is_pure(op) => {

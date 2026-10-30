@@ -320,7 +320,7 @@ pub fn select_with_name(
                 });
             }
 
-            IrOp::Copy(dst, src) => {
+            IrOp::Copy(dst, src) | IrOp::Restrict(dst, src) => {
                 // PASS Rx -> Rn
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
@@ -2256,6 +2256,8 @@ pub fn select_with_name(
                 // dst already holds the new SP (the VLA base address).
             }
 
+            // Only the pipeliner reads it.
+            IrOp::RestrictEnd(_) => {}
             IrOp::Nop => {
                 instrs.push(MachInstr {
                     instr: Instruction::Nop,
@@ -4806,6 +4808,7 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
             | IrOp::StackSave(a) => bump(*a),
             IrOp::StoreGlobal(a, _) | IrOp::WriteGlobal64(a, _) | IrOp::StackRestore(a) => bump(*a),
             IrOp::Copy(a, b)
+            | IrOp::Restrict(a, b)
             | IrOp::Copy64(a, b)
             | IrOp::CondMove(a, b, _)
             | IrOp::Neg(a, b)
@@ -4957,6 +4960,7 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
             | IrOp::BranchCond(_, _)
             | IrOp::Label(_)
             | IrOp::HardwareLoop { .. }
+            | IrOp::RestrictEnd(_)
             | IrOp::Nop => {}
             IrOp::HardwareLoopReg { count, .. } | IrOp::JumpTable(count, _) => bump(*count),
         }
