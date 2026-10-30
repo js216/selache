@@ -5217,6 +5217,9 @@ fn eval_scoped_const_side_effect(
                     {
                         return Some(());
                     }
+                    if assign_scoped_const_wide_integer_lvalue(target, rhs, scopes, ctx).is_some() {
+                        return Some(());
+                    }
                     let slot_ref = eval_scoped_const_array_slot(target, scopes, ctx)?;
                     let ConstScalarValue::Array { elem_ty, values } =
                         scoped_const_value_mut(&slot_ref.array, scopes)?
@@ -5693,6 +5696,31 @@ fn eval_scoped_const_wide_integer_lvalue(
     let lo = scoped_const_array_get(&array, slot, scopes)? as u32 as u64;
     let hi = scoped_const_array_get(&array, slot.checked_add(1)?, scopes)? as u32 as u64;
     Some(((hi << 32) | lo) as i64)
+}
+
+fn assign_scoped_const_wide_integer_lvalue(
+    target: &ast::Expr,
+    rhs: i64,
+    scopes: &mut [HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+) -> Option<()> {
+    let (array, byte_offset, lvalue_ty) = eval_scoped_const_lvalue_byte_addr(target, scopes, ctx)?;
+    let lvalue_ty = resolve_const_scalar_typedefs(&lvalue_ty, ctx);
+    if byte_offset < 0
+        || byte_offset % 4 != 0
+        || !lvalue_ty.is_long_long()
+        || !const_scalar_array_is_word_packed(&array, scopes, ctx)
+    {
+        return None;
+    }
+    let slot = usize::try_from(byte_offset / 4).ok()?;
+    let ConstScalarValue::Array { values, .. } = scoped_const_value_mut(&array, scopes)? else {
+        return None;
+    };
+    let rhs = eval_integer_cast(&lvalue_ty, rhs) as u64;
+    *values.get_mut(slot.checked_add(1)?)? = (rhs >> 32) as u32 as i64;
+    *values.get_mut(slot)? = rhs as u32 as i64;
+    Some(())
 }
 
 fn eval_scoped_const_narrow_integer_lvalue(
@@ -24346,6 +24374,19 @@ mod tests {
             "local struct member pointer difference should fold before division:\n{}",
             asm
         );
+    }
+
+    #[test]
+    fn a_long_long_member_store_writes_both_words() {
+        let src = "struct w { int a; long long b; };
+                   int f(void) {
+                       struct w s = { 1, 0xA516D2098C61458CLL };
+                       s.b = 0;
+                       return s.b > -26;
+                   }";
+        let asm = crate::compile_to_asm(src, "const-wide-member-store.c", &Default::default())
+            .expect("compile const wide member store");
+        assert!(returns_const(&asm, "0x1"), "s.b is 0 after the store:\n{asm}");
     }
 
     #[test]
