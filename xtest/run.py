@@ -3,7 +3,7 @@
 # run.py --- build, check and run cases on the board, the board never waiting
 # Copyright (c) 2026 Jakob Kastelic
 """usage: run.py corpus [-r] [-f FROM] [-l LOG] [CASE...]
-       run.py fuzz [--forever] [-s SEED] [-n INDEX] [-c COUNT] [-1] [-p PROFILE]
+       run.py fuzz [--forever] [--sim] [-s SEED] [-n INDEX] [-c COUNT] [-1] [-p PROFILE]
        run.py build [CASE...]
 
 A CASE is a corpus case's name or the path of any case file, e.g.
@@ -25,7 +25,9 @@ fuzz    endless csmith programs, case INDEX from master seed SEED (random
         n=INDEX, csmith seed and profile, verdict, board and selsim cycles,
         why= for a failure; nothing else is kept.  Stops at the first
         failure unless --forever.  -1 runs one case (with -s and -n,
-        reproduces it), -c COUNT that many; -p pins the profile.
+        reproduces it), -c COUNT that many; -p pins the profile.  --sim
+        judges by selsim alone, the board left to others: wrong code shows
+        as SIMFAIL, and what only the board does is not looked at.
 build   build the cases (default all) into build/sel/ and stop: assembly,
         objects, .dxe and NAME.0xEXPECT.ldr for checks that need no board.
 
@@ -569,11 +571,13 @@ def commit_id():
 
 
 def fuzz(args):
-    forever, count, seed, index, profile = False, None, None, 0, None
+    forever, count, seed, index, profile, sim_only = False, None, None, 0, None, False
     it = iter(args)
     for a in it:
         if a == "--forever":
             forever = True
+        elif a == "--sim":
+            sim_only = True
         elif a == "-1":
             count = 1
         elif a == "-c":
@@ -592,8 +596,8 @@ def fuzz(args):
         seed = random.SystemRandom().randrange(1 << 32)
     commit = commit_id()
     logf = open(FUZZ_LOG, "a")
-    feed = BoardFeed()
-    if not feed.serving():
+    feed = None if sim_only else BoardFeed()
+    if feed and not feed.serving():
         sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
     ensure_archive()
     n = {"ok": 0, "rj": 0, "fail": 0}
@@ -652,7 +656,7 @@ def fuzz(args):
             i += 1
 
     print(f"run: fuzz from master seed {seed} index {index} (rerun with -s {seed} -n {index}), "
-          f"board {feed.board.host}, selcc {commit}", flush=True)
+          f"{'selsim only' if sim_only else 'board ' + feed.board.host}, selcc {commit}", flush=True)
     try:
         for p, _ in pipeline(jobs(), prepare_fuzz):
             if p.verdict:
@@ -663,21 +667,33 @@ def fuzz(args):
                 if p.verdict != "REJECT" and not forever:
                     break
                 continue
+            if sim_only:
+                fields, simv = simcase.judge(p.sim, p.expect)
+                clean(p)
+                if simv == "SIMOK":
+                    n["ok"] += 1
+                    record(p, "PASS", sim=field(fields, "sim_cyc"))
+                else:
+                    record(p, simv, f"exp={p.expect:#x} {fields}", sim=field(fields, "sim_cyc"))
+                    if not forever:
+                        break
+                continue
             feed.ship(p)
             if feed.full():
                 q, res = feed.finish()
                 if not judged(q, res) and not forever:
                     break
-        while feed.pending:
+        while feed and feed.pending:
             q, res = feed.finish()
             if not judged(q, res) and not forever:
                 break
     except KeyboardInterrupt:
         pass
     finally:
-        for q, _ in feed.pending:
-            clean(q)
-        feed.close()
+        if feed:
+            for q, _ in feed.pending:
+                clean(q)
+            feed.close()
         logf.close()
     summary()
     return 1 if n["fail"] else 0
