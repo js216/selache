@@ -1134,7 +1134,7 @@ impl Preprocessor {
 
     fn expand_macros(&self, line: &str, filename: &str, line_num: u32) -> Result<String> {
         let expanding: HashSet<String> = HashSet::new();
-        self.expand_macros_inner(line, filename, line_num, &expanding, 0)
+        Ok(self.expand_macros_inner(line, filename, line_num, &expanding, 0)?.replace(APART, " "))
     }
 
     fn expand_macros_inner(
@@ -1428,7 +1428,7 @@ impl Preprocessor {
 
         // Now expand macros in the expression.
         let empty_set = HashSet::new();
-        let expanded = self.expand_macros_inner(&with_defined, filename, line, &empty_set, 0)?;
+        let expanded = self.expand_macros_inner(&with_defined, filename, line, &empty_set, 0)?.replace(APART, " ");
 
         // Replace any remaining identifiers with 0 (per C spec).
         let final_expr = replace_remaining_idents(&expanded);
@@ -2004,6 +2004,7 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
 
 /// Wrap argument text in double quotes, escaping backslash and double-quote.
 fn stringify_arg(arg: &str) -> String {
+    let arg = &arg.replace(APART, "");
     let mut s = String::with_capacity(arg.len() + 2);
     s.push('"');
     // C99 6.10.3.2p2: white space between the argument's tokens becomes
@@ -2385,7 +2386,7 @@ fn substitute_params(
             if empty_right {
                 i += 1;
                 if subst[i..].chars().next().is_some_and(|c| c != PLACEMARKER && joins(&result, c)) {
-                    result.push(' ');
+                    result.push(APART);
                 }
             }
         } else {
@@ -3127,27 +3128,32 @@ fn joins(prev: &str, next: char) -> bool {
     )
 }
 
-/// `piece` written after `out` and before `next`, a space each side
-/// where the tokens would otherwise run together.
+/// Between two tokens of an expansion that its text would otherwise run
+/// together: a space in the text the compiler reads, nothing to `#`, which
+/// spells only the white space the source had (C99 6.10.3.2p2).
+const APART: char = '\u{4}';
+
+/// `piece` written after `out` and before `next`, APART each side where
+/// the tokens would otherwise run together.
 fn splice(out: &mut String, piece: &str, next: Option<char>) {
     if piece.chars().next().is_some_and(|c| joins(out, c)) {
-        out.push(' ');
+        out.push(APART);
     }
     out.push_str(piece);
     if next.is_some_and(|c| joins(out, c)) {
-        out.push(' ');
+        out.push(APART);
     }
 }
 
-/// `text` with its placemarkers gone, a space where one stood between
-/// two tokens that would run together.
+/// `text` with its placemarkers gone, APART where one stood between two
+/// tokens that would run together.
 fn drop_placemarkers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c == PLACEMARKER {
             if chars.peek().is_some_and(|&n| n != PLACEMARKER && joins(&out, n)) {
-                out.push(' ');
+                out.push(APART);
             }
         } else {
             out.push(c);
@@ -3713,6 +3719,16 @@ mod tests {
         for want in ["a = - -1;", "b = - -y;", "c = 60 + +3;", "d = - -1;", "e = -y;"] {
             assert!(result.contains(want), "{want} missing, got: {result}");
         }
+    }
+
+    /// What keeps two tokens of an expansion apart is no white space to
+    /// `#`: 8cc's `stringify(.x . x)` with x 3 is ".3 . 3".
+    #[test]
+    fn tokens_kept_apart_stringize_as_written() {
+        let mut pp = Preprocessor::new();
+        let src = "#define stringify(x) #x\n#define m17(x) stringify(.x . x)\nconst char *s = m17(3);\n";
+        let result = pp.process(src, "test.c").unwrap();
+        assert!(result.contains("s = \".3 . 3\";"), "got: {result}");
     }
 
     /// A character beyond ASCII passes through as itself, in a macro and
