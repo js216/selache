@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: ISC
+// cctest_scc_0197_cppcomment.c --- tests/cc/execute/0197-cppcomment.c
+// Copyright (c) scc contributors (see LICENSE)
+// Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
+
+/* @expect 0x0 */
+/* @exp_ticks 0xf */
+/* @sim_err 8 */
+
+#define TEST1 1 // comment
+#define TEST2 2
+
+int
+test_main(void)
+{
+	if (TEST1 != 1)
+		return 1;
+	if (TEST2 != 2)
+		return 2;
+	return 0;
+}

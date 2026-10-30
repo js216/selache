@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: ISC
+// cctest_scc_0060_charlit.c --- tests/cc/execute/0060-charlit.c
+// Copyright (c) scc contributors (see LICENSE)
+// Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
+
+/* @expect 0x0 */
+/* @exp_ticks 0xf */
+/* @sim_err 8 */
+
+int
+test_main(void)
+{
+	if ('a' != 97)
+		return 1;
+		
+	return 0;
+}
