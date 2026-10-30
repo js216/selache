@@ -1,11 +1,11 @@
 *.swp
 
+platform.info
+xtest/fuzz.log
+TODO.md
+
 .claude
 .codex
-.gstack
 build
 target
 __pycache__
-platform.info
-xtest/draft_cases/
-xtest/fuzz.log

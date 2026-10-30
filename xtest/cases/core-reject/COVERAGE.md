@@ -300,7 +300,7 @@ The syntax rules are held to a diagnostic as the constraints are
 token deleted, doubled, swapped with the next, or replaced by a
 punctuator or keyword) and lists each selcc takes or refuses against the
 two of them.  Twenty programs from each of 1979 cases, 39580, list the
-three forms of the README's known bug 8 alone; against selcc before, six
+three forms of TODO.md's Correctness item 1 alone; against selcc before, six
 from each listed 33 and twenty 31 more, among them valid C refused (a
 storage class after other specifiers, an unnamed bit-field after a
 comma, `sizeof sizeof x`, `sizeof (x).m`) and wrong code
