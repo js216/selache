@@ -2557,6 +2557,7 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) -> Result<()> 
     };
     for global in &mut unit.globals {
         if let Some(init) = &mut global.init {
+            normalize_compound_literals(init, &env)?;
             normalize_elided_init_expr(init, &global.ty, &env)?;
             size_by_initializer(&mut global.ty, init);
         }
@@ -2577,42 +2578,126 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut Ini
         match stmt {
             Stmt::VarDecl { name, ty, init, .. } => {
                 if let Some(init) = init {
+                    normalize_compound_literals(init, env)?;
                     normalize_elided_init_expr(init, ty, env)?;
                     size_by_initializer(ty, init);
                 }
                 env.scope.push((name.clone(), ty.clone()));
             }
             Stmt::DeclGroup(decls) => {
-                for d in decls.iter() {
-                    if let Stmt::VarDecl { name, ty, .. } = d {
+                for d in decls.iter_mut() {
+                    if let Stmt::VarDecl { name, ty, init, .. } = d {
+                        if let Some(init) = init {
+                            normalize_compound_literals(init, env)?;
+                        }
                         env.scope.push((name.clone(), ty.clone()));
                     }
                 }
             }
             Stmt::If {
+                cond,
                 then_body,
                 else_body,
-                ..
             } => {
+                normalize_compound_literals(cond, env)?;
                 normalize_elided_initializers_in_stmts(then_body, env)?;
                 if let Some(body) = else_body {
                     normalize_elided_initializers_in_stmts(body, env)?;
                 }
             }
-            Stmt::While { body, .. }
-            | Stmt::DoWhile { body, .. }
-            | Stmt::For { body, .. }
-            | Stmt::Switch { body, .. }
-            | Stmt::Block(body) => {
+            Stmt::While { cond, body } | Stmt::DoWhile { cond, body } | Stmt::Switch { expr: cond, body } => {
+                normalize_compound_literals(cond, env)?;
+                normalize_elided_initializers_in_stmts(body, env)?;
+            }
+            Stmt::For { init, cond, step, body } => {
+                let mark = env.scope.len();
+                if let Some(init) = init {
+                    normalize_elided_initializers_in_stmts(std::slice::from_mut(init.as_mut()), env)?;
+                    if let Stmt::VarDecl { name, ty, .. } = init.as_ref() {
+                        env.scope.push((name.clone(), ty.clone()));
+                    }
+                }
+                for e in [cond, step].into_iter().flatten() {
+                    normalize_compound_literals(e, env)?;
+                }
+                normalize_elided_initializers_in_stmts(body, env)?;
+                env.scope.truncate(mark);
+            }
+            Stmt::Block(body) => {
                 normalize_elided_initializers_in_stmts(body, env)?;
             }
             Stmt::Label(_, inner) => {
                 normalize_elided_initializers_in_stmts(std::slice::from_mut(inner), env)?;
             }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => normalize_compound_literals(e, env)?,
             _ => {}
         }
     }
     env.scope.truncate(mark);
+    Ok(())
+}
+
+/// Give every compound literal in `x` the brace elision a declaration's
+/// initializer gets (C99 6.5.2.5p3, 6.7.8p20).
+fn normalize_compound_literals(x: &mut ast::Expr, env: &InitTypeEnv) -> Result<()> {
+    use ast::Expr;
+    match x {
+        Expr::Cast(ty, init) if matches!(init.as_ref(), Expr::InitList(_)) => {
+            normalize_compound_literals(init, env)?;
+            normalize_elided_init_expr(init, ty, env)?;
+            size_by_initializer(ty, init);
+        }
+        Expr::Call { args, .. } => {
+            for a in args.iter_mut() {
+                normalize_compound_literals(a, env)?;
+            }
+        }
+        Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::Cast(_, a)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => normalize_compound_literals(a, env)?,
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Index(lhs, rhs)
+        | Expr::Comma(lhs, rhs)
+        | Expr::Assign { target: lhs, value: rhs }
+        | Expr::CompoundAssign { target: lhs, value: rhs, .. }
+        | Expr::ArrayDesignator { index: lhs, value: rhs } => {
+            normalize_compound_literals(lhs, env)?;
+            normalize_compound_literals(rhs, env)?;
+        }
+        Expr::CallIndirect { func_expr, args } => {
+            normalize_compound_literals(func_expr, env)?;
+            for a in args.iter_mut() {
+                normalize_compound_literals(a, env)?;
+            }
+        }
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            normalize_compound_literals(cond, env)?;
+            normalize_compound_literals(then_expr, env)?;
+            normalize_compound_literals(else_expr, env)?;
+        }
+        Expr::InitList(items) => {
+            for i in items.iter_mut() {
+                normalize_compound_literals(i, env)?;
+            }
+        }
+        Expr::Sizeof(_)
+        | Expr::IntLit(..)
+        | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+        | Expr::ImagLit(_)
+        | Expr::StringLit(_)
+        | Expr::WideStringLit(_)
+        | Expr::CharLit(_)
+        | Expr::Ident(_) => {}
+    }
     Ok(())
 }
 
@@ -24374,6 +24459,15 @@ mod tests {
             "local struct member pointer difference should fold before division:\n{}",
             asm
         );
+    }
+
+    #[test]
+    fn a_compound_literal_elides_braces() {
+        let src = "struct s { int x[3]; int y; };
+                   int f(void) { return (struct s){5, 6, 7, 8}.x[1] + (struct s){5, 6, 7, 8}.y; }";
+        let asm = crate::compile_to_asm(src, "complit-elision.c", &Default::default())
+            .expect("compile complit elision");
+        assert!(returns_const(&asm, "0xE"), "x[1] 6 and y 8:\n{asm}");
     }
 
     #[test]
