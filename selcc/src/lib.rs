@@ -20245,12 +20245,14 @@ mod tests {
     /// as that constant converted to float, not as the int.
     #[test]
     fn a_const_float_local_keeps_its_type() {
-        let ty = types::Type::Double { long: false };
-        let init = ast::Expr::IntLit(97, crate::token::IntSuffix::None);
-        let got = const_local_replacement_expr(&types::Type::Float, &init, &HashMap::new());
-        assert_eq!(got, Some(ast::Expr::Cast(types::Type::Float, Box::new(init.clone()))));
-        let got = const_local_replacement_expr(&ty, &init, &HashMap::new());
-        assert_eq!(got, Some(ast::Expr::Cast(ty, Box::new(init))));
+        use crate::{ast::Expr, types::Type};
+        let none = std::collections::HashMap::new();
+        let init = Expr::IntLit(97, crate::token::IntSuffix::None);
+        let got = crate::const_local_replacement_expr(&Type::Float, &init, &none);
+        assert_eq!(got, Some(Expr::Cast(Type::Float, Box::new(init.clone()))));
+        let double = Type::Double { long: false };
+        let got = crate::const_local_replacement_expr(&double, &init, &none);
+        assert_eq!(got, Some(Expr::Cast(double, Box::new(init))));
     }
 
     #[test]
