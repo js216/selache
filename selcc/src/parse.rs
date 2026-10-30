@@ -1460,6 +1460,38 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The array of unknown size a declaration names through a typedef,
+    /// its qualifiers moved onto the element type (C99 6.7.3p8), for the
+    /// initializer to complete: `typedef int A[]; const A a = {1, 2};` has
+    /// type const int[2] (6.7.8p22).  `None` for any other type, and for
+    /// an array declarator written out, which the caller completes as is.
+    fn typedef_unknown_size_array(&self, ty: &Type) -> Option<Type> {
+        let mut quals: Vec<fn(Box<Type>) -> Type> = Vec::new();
+        let mut cur = ty.clone();
+        let mut through_typedef = false;
+        loop {
+            cur = match cur {
+                Type::Const(inner) => {
+                    quals.push(Type::Const);
+                    *inner
+                }
+                Type::Volatile(inner) => {
+                    quals.push(Type::Volatile);
+                    *inner
+                }
+                Type::Typedef(name) => {
+                    through_typedef = true;
+                    self.typedef_types.get(&name)?.clone()
+                }
+                Type::Array(elem, None) if through_typedef => {
+                    let elem = quals.into_iter().rev().fold(*elem, |e, q| q(Box::new(e)));
+                    return Some(Type::Array(Box::new(elem), None));
+                }
+                _ => return None,
+            };
+        }
+    }
+
     /// An array of `elem`s of unknown size, sized by the initializer list
     /// `items`.  Where an item may fill only part of an element, the
     /// grouping is brace elision's, done once the unit is parsed
@@ -2581,6 +2613,10 @@ impl<'a> Parser<'a> {
                     (Type::Array(elem, None), Some(Type::Array(old, Some(n)))) if self.same_type(elem, old) => {
                         Type::Array(elem.clone(), Some(*n))
                     }
+                    _ => decl_ty,
+                };
+                let decl_ty = match (&init, self.typedef_unknown_size_array(&decl_ty)) {
+                    (Some(_), Some(array)) => array,
                     _ => decl_ty,
                 };
                 let decl_ty = match (&decl_ty, &init) {
@@ -5075,6 +5111,10 @@ impl<'a> Parser<'a> {
         if init.is_some() && (self.variable_length(vla_dim.as_ref()) || self.names_vla_typedef(&ty)) {
             return Err(self.err(format!("`{name}`, a variable-length array, initialized (C99 6.7.8p3)")));
         }
+        let ty = match (&init, self.typedef_unknown_size_array(&ty)) {
+            (Some(_), Some(array)) => array,
+            _ => ty,
+        };
         let (ty, vla_dim) = match (&ty, &init) {
             (Type::Array(elem, None), Some(Expr::InitList(items))) => (self.sized_by_list(elem, items), None),
             // `char s[] = "hello"`: array length = byte length + 1 (NUL).
@@ -5840,6 +5880,7 @@ impl<'a> Parser<'a> {
                         }
                         if self.current == Token::LBrace && vla_dim.is_none() {
                             let init = self.parse_init_list()?;
+                            let ty = self.typedef_unknown_size_array(&ty).unwrap_or(ty);
                             let ty = match (&ty, &init) {
                                 (Type::Array(elem, None), Expr::InitList(items)) => self.sized_by_list(elem, items),
                                 _ => ty,
@@ -5923,6 +5964,7 @@ impl<'a> Parser<'a> {
                         }
                         // Compound literal: (type){initializer-list}
                         let init = self.parse_init_list()?;
+                        let ty = self.typedef_unknown_size_array(&ty).unwrap_or(ty);
                         self.check_initializer("the compound literal", &ty, &init)?;
                         Ok(Expr::Cast(ty, Box::new(init)))
                     } else {
@@ -8688,6 +8730,13 @@ mod tests {
                    int h(int (*)(int), int); int h(int ((int)), int);";
         assert!(parse(src).is_ok());
         assert!(parse("typedef int (*fp4[4])(int); int f(int (*)(int)); int f(fp4 p);").is_err());
+    }
+
+    #[test]
+    fn a_typedef_of_an_unknown_size_array_is_completed_by_the_initializer() {
+        let unit = parse("typedef int A[]; A d = {1, 2, 3}; const A e = {4, 5}; int f(void) { A a = {1, 2}; return (int)sizeof a; }").unwrap();
+        assert_eq!(unit.globals[0].ty, Type::Array(Box::new(Type::Int), Some(3)));
+        assert_eq!(unit.globals[1].ty, Type::Array(Box::new(Type::Const(Box::new(Type::Int))), Some(2)));
     }
 
     #[test]
