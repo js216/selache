@@ -3199,7 +3199,7 @@ impl<'a> Parser<'a> {
                                 self.advance()?;
                                 let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
                                 let ty = self.finish_paren_ptr_type(kr_ty, stars, has_brackets, array_dim)?;
-                                (name, Self::decay_parameter_type(ty))
+                                (name, self.decay_parameter_type(ty))
                             } else {
                                 let name = self.expect_declarator_name()?;
                                 if self.current == Token::LBracket {
@@ -3207,7 +3207,7 @@ impl<'a> Parser<'a> {
                                     self.param_outer_size = None;
                                     (name, ty)
                                 } else {
-                                    (name, kr_ty)
+                                    (name, self.decay_parameter_type(kr_ty))
                                 }
                             };
                             if !params.iter().any(|(pn, _)| *pn == kr_name) {
@@ -3323,11 +3323,11 @@ impl<'a> Parser<'a> {
                                 let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
                                 self.expect(&Token::RParen)?;
                                 let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic, void_list };
-                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(fty)));
+                                params.push((format!("__param{}", params.len()), self.decay_parameter_type(fty)));
                                 param_vla_dims.push(None);
                             } else if self.current == Token::LParen && self.is_abstract_paren_ptr() {
                                 let param_ty = self.parse_paren_abstract_declarator(pty)?;
-                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(param_ty)));
+                                params.push((format!("__param{}", params.len()), self.decay_parameter_type(param_ty)));
                                 param_vla_dims.push(None);
                             } else if self.current == Token::LParen && self.is_fnptr_declarator() {
                                 self.advance()?; // (
@@ -3339,7 +3339,7 @@ impl<'a> Parser<'a> {
                                     has_brackets,
                                     array_dim,
                                 )?;
-                                let param_ty = Self::decay_parameter_type(param_ty);
+                                let param_ty = self.decay_parameter_type(param_ty);
                                 params.push((pname, param_ty));
                                 param_vla_dims.push(None);
                             } else if self.current == Token::LParen && self.paren_name_depth() == 0 {
@@ -3348,7 +3348,7 @@ impl<'a> Parser<'a> {
                                 // (C99 6.7.5.3p8, p11).
                                 let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
                                 let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic, void_list };
-                                params.push((format!("__param{}", params.len()), Self::decay_parameter_type(fty)));
+                                params.push((format!("__param{}", params.len()), self.decay_parameter_type(fty)));
                                 param_vla_dims.push(None);
                             } else if self.current == Token::LBracket {
                                 let pname = format!("__param{}", params.len());
@@ -3360,7 +3360,7 @@ impl<'a> Parser<'a> {
                             {
                                 // Unnamed parameter (declaration only).
                                 let pname = format!("__param{}", params.len());
-                                params.push((pname, pty));
+                                params.push((pname, self.decay_parameter_type(pty)));
                                 param_vla_dims.push(None);
                             } else {
                                 // Skip const/volatile/__restrict between type and parameter name
@@ -3377,7 +3377,7 @@ impl<'a> Parser<'a> {
                                     // `int f(int)`: a parameter of function
                                     // type is a pointer to it (C99 6.7.5.3p8).
                                     let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
-                                    Self::decay_parameter_type(Type::FunctionPtr {
+                                    self.decay_parameter_type(Type::FunctionPtr {
                                         return_type: Box::new(pty),
                                         params: fparams,
                                         variadic,
@@ -3390,7 +3390,7 @@ impl<'a> Parser<'a> {
                                     param_vla_dim = arr_vla_dim;
                                     arr_param_ty
                                 } else {
-                                    pty
+                                    self.decay_parameter_type(pty)
                                 };
                                 params.push((pname, pty));
                                 param_vla_dims.push(param_vla_dim);
@@ -3888,12 +3888,12 @@ impl<'a> Parser<'a> {
                 // named or not: `int (*)(void)`, `int (*f)(void)`.
                 if self.current == Token::LParen && self.is_abstract_paren_ptr() {
                     let param_ty = self.parse_paren_abstract_declarator(pty)?;
-                    params.push(Self::decay_parameter_type(param_ty));
+                    params.push(self.decay_parameter_type(param_ty));
                 } else if self.current == Token::LParen && self.is_fnptr_declarator() {
                     self.advance()?;
                     let (stars, _, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
                     let param_ty = self.finish_paren_ptr_type(pty, stars, has_brackets, array_dim)?;
-                    params.push(Self::decay_parameter_type(param_ty));
+                    params.push(self.decay_parameter_type(param_ty));
                 } else {
                     // Skip optional parameter name.
                     if let Token::Ident(name) = &self.current {
@@ -3905,7 +3905,7 @@ impl<'a> Parser<'a> {
                     // 6.7.5.3p8): `int g(void)`.
                     if self.current == Token::LParen {
                         let (fparams, fvariadic, fvoid_list) = self.parse_fnptr_params()?;
-                        params.push(Self::decay_parameter_type(Type::FunctionPtr {
+                        params.push(self.decay_parameter_type(Type::FunctionPtr {
                             return_type: Box::new(pty),
                             params: fparams,
                             variadic: fvariadic,
@@ -3915,7 +3915,7 @@ impl<'a> Parser<'a> {
                         let (decayed, _) = self.parse_param_array_decay(pty.clone())?;
                         params.push(decayed);
                     } else {
-                        params.push(pty);
+                        params.push(self.decay_parameter_type(pty));
                     }
                 }
                 if self.current == Token::Comma {
@@ -4092,10 +4092,42 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn decay_parameter_type(ty: Type) -> Type {
-        match ty {
-            Type::Array(elem, _) => Type::Pointer(elem),
-            other => other,
+    /// A parameter declared as an array is a pointer to its element (C99
+    /// 6.7.5.3p7), also when a typedef names the array: `jmp_buf env` is
+    /// an `int *`, and a qualifier on the typedef qualifies the element
+    /// (C99 6.7.3p8).
+    fn decay_parameter_type(&self, ty: Type) -> Type {
+        if let Type::Array(elem, _) = ty {
+            return Type::Pointer(elem);
+        }
+        let (mut is_const, mut is_volatile) = (false, false);
+        let mut t = &ty;
+        loop {
+            match t {
+                Type::Const(inner) => {
+                    is_const = true;
+                    t = inner;
+                }
+                Type::Volatile(inner) => {
+                    is_volatile = true;
+                    t = inner;
+                }
+                Type::Typedef(name) => match self.typedef_types.get(name) {
+                    Some(target) => t = target,
+                    None => return ty,
+                },
+                Type::Array(elem, _) => {
+                    let mut elem = (**elem).clone();
+                    if is_volatile && !elem.is_volatile() {
+                        elem = Type::Volatile(Box::new(elem));
+                    }
+                    if is_const && !elem.is_const() {
+                        elem = Type::Const(Box::new(elem));
+                    }
+                    return Type::Pointer(Box::new(elem));
+                }
+                _ => return ty,
+            }
         }
     }
 
@@ -4541,13 +4573,7 @@ impl<'a> Parser<'a> {
         let Some(old) = declared.get(name).filter(|old| !old.is_empty() && !types.is_empty()) else {
             return Ok(());
         };
-        // Each parameter compared as adjusted, an array to a pointer to its
-        // element, through a typedef too (C99 6.7.5.3p7, p15).
-        let adjusted = |t: &Type| match self.untypedef(t).unqualified() {
-            Type::Array(elem, _) => Type::Pointer(elem.clone()),
-            other => other.clone(),
-        };
-        let same = |a: &Type, b: &Type| self.same_type(&adjusted(a), &adjusted(b));
+        let same = |a: &Type, b: &Type| self.same_type(self.untypedef(a).unqualified(), self.untypedef(b).unqualified());
         if old.len() != types.len() || old.iter().zip(types).any(|(a, b)| !same(a, b)) {
             return Err(self.err(format!("conflicting types for `{name}`: its parameters differ from an earlier prototype's (C99 6.7p4)")));
         }
@@ -7209,6 +7235,22 @@ mod tests {
     }
 
     // ---- New tests for extended features ----
+
+    #[test]
+    fn typedef_array_parameter_is_a_pointer() {
+        // `jmp_buf env`: the typedef names an array, and the parameter is
+        // a pointer to its element all the same (C99 6.7.5.3p7).
+        let src = "typedef int b_t[4]; typedef const int c_t[2];
+            int f(b_t a, const b_t b, c_t c, b_t); int f(b_t a, const b_t b, c_t c, b_t d) { return a[1]; }
+            int g(a) b_t a; { return a[0]; }";
+        let unit = parse(src).unwrap();
+        let int_ptr = Type::Pointer(Box::new(Type::Int));
+        let const_ptr = Type::Pointer(Box::new(Type::Const(Box::new(Type::Int))));
+        let f = &unit.functions[0];
+        let types: Vec<&Type> = f.params.iter().map(|(_, t)| t).collect();
+        assert_eq!(types, [&int_ptr, &const_ptr, &const_ptr, &int_ptr]);
+        assert_eq!(unit.functions[1].params[0].1, int_ptr);
+    }
 
     #[test]
     fn parse_pointer_deref() {
