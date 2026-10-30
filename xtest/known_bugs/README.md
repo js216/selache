@@ -53,6 +53,25 @@ fault source 0x20, LCNTR 8, and the reported PC the instruction after
 anomaly list (analog.com, revision J of 2026-01-29) still could not be
 fetched: the analog.com host times out, a mirror answers 403.
 
+2026-10-30: the fault follows the data, not the code.  With the code
+of d6b10c82 unchanged, only g_6's own initial words (0xB70101B7) fault;
+0, 0xFFFFFFFF, 0x80808080, 0x7F7F7F7F and 0x37010137 run through, as do
+the first nine of its words alone.  cctest_csmith_d6b10c82_probe.s here
+is the case cut to one byte: the table built, R6 preset to the CRC
+before the tenth word's last byte (0x204B352B), the outer loop once, the
+8-pass loop over that byte; it faults on the board in the eighth pass,
+where the selsim answer is 0x4407f873.  It runs through with the same
+straight-line code (the passes unrolled), with the inner loop alone,
+with the inner count 1 to 7, and with any one bit of the preset CRC
+flipped (32 builds).  It faults all the same with the table in L1
+block 2 or 3 or shifted by 1 to 8 words, with a NOP between the two
+loop ends, with NOPs around the byte load, and with the load done as BW
+plus FEXT (SE).  So both loops and these exact values take part; which
+value, and why an instruction parity bit, is not established.  The
+anomaly list (revision J, datasheets/DSP) has no parity entry; its
+20000002 (forwarding to a DAG register after a type 5a instruction)
+does not fit, and selcc emits no type 5a compute with a DAG load.
+
 ## selsim: a loop of one L2 load at four passes, between runs
 
 A loop holding an L2 load now ends as on the board at every EMUCLK
