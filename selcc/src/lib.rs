@@ -19854,6 +19854,48 @@ mod tests {
         assert!(asm.contains("R0 = 0x3;"), "f must return 3:\n{asm}");
     }
 
+    #[test]
+    fn a_block_tag_declared_before_its_definition_is_one_type() {
+        // C99 6.7.2.3p7, p8: `struct tag1;` or a first mention in a member
+        // declares the tag in the block, and the definition that follows
+        // there completes that same type (p4).
+        for src in [
+            "int f(void) {
+                 struct tag1;
+                 struct tag2 { struct tag1 *p; };
+                 struct tag1 { int x; };
+                 struct tag1 v1 = { 3 };
+                 struct tag2 v2 = { &v1 };
+                 return v2.p->x;
+             }",
+            "int f(void) {
+                 struct tag2 { struct tag1 *p; };
+                 struct tag1 { int x; };
+                 struct tag1 v1 = { 3 };
+                 struct tag2 v2 = { &v1 };
+                 return v2.p->x;
+             }",
+            "struct tag1 { int y, x; };
+             int f(void) {
+                 struct tag1;
+                 struct tag2 { struct tag1 *p; };
+                 struct tag1 { int x; };
+                 struct tag1 v1 = { 3 };
+                 struct tag2 v2 = { &v1 };
+                 return v2.p->x;
+             }",
+        ] {
+            let asm = crate::compile_to_asm(src, "block-tag.c", &Default::default()).expect(src);
+            assert!(asm.contains("R0 = 0x3;"), "f must return 3:\n{asm}");
+        }
+        assert!(crate::compile_to_asm(
+            "int f(void) { struct s; struct s { int a; }; struct s { int a; }; return 0; }",
+            "block-tag-twice.c",
+            &Default::default()
+        )
+        .is_err());
+    }
+
     /// A function of 600 blocks, each setting a local and calling a small
     /// static: constant propagation carried every location ever set into
     /// every block, and dead-code removal ran its dataflow over every

@@ -2879,16 +2879,30 @@ impl<'a> Parser<'a> {
         if let (Some(n), true, true) = (&name, defining, self.in_for_init) {
             return Err(self.err(format!("tag `{n}` declared in a for clause (C99 6.8.5p3)")));
         }
+        // In a block, `struct s;` declares a new tag there (C99 6.7.2.3p7),
+        // and so does a reference to a tag no declaration makes visible
+        // (p8); a definition in the same block completes that type (p4).
+        let declaring = !defining && self.current == Token::Semicolon;
+        let visible = |p: &Self, n: &str| {
+            p.block_tags.iter().any(|scope| scope.contains_key(n)) || p.tag_kinds.contains_key(n) || p.enum_tags.contains(n)
+        };
         let name = match name {
-            Some(n) if defining && !self.block_tags.is_empty() => {
-                let scope = self.block_tags.last_mut().expect("a block");
-                if scope.contains_key(&n) {
-                    return Err(self.err(format!("tag `{n}` defined twice in one scope (C99 6.7.2.3p1)")));
+            Some(n) if !self.block_tags.is_empty() && (defining || declaring || !visible(self, &n)) => {
+                let scope = self.block_tags.last().expect("a block");
+                match scope.get(&n).cloned() {
+                    Some(unique) => {
+                        if defining && (self.known_struct_defs.contains_key(&unique) || self.defining_tags.contains(&unique)) {
+                            return Err(self.err(format!("tag `{n}` defined twice in one scope (C99 6.7.2.3p1)")));
+                        }
+                        Some(unique)
+                    }
+                    None => {
+                        self.block_tag_count += 1;
+                        let unique = format!("{n}`{}", self.block_tag_count);
+                        self.block_tags.last_mut().expect("a block").insert(n, unique.clone());
+                        Some(unique)
+                    }
                 }
-                self.block_tag_count += 1;
-                let unique = format!("{n}`{}", self.block_tag_count);
-                scope.insert(n, unique.clone());
-                Some(unique)
             }
             Some(n) => {
                 if defining && (self.known_struct_defs.contains_key(&n) || self.defining_tags.contains(&n)) {
