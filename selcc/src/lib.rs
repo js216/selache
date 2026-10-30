@@ -10777,7 +10777,12 @@ fn const_local_replacement_expr(
             int_suffix_for_decl_const(&resolved_ty, value),
         ))
     } else {
-        eval_const_int_expr(init).map(|v| ast::Expr::IntLit(v, crate::token::IntSuffix::None))
+        // A float or pointer initialized from an integer constant reads as
+        // that constant converted to its own type (C99 6.7.8p11), not as
+        // the int: `float f = 97` passed to printf is the double 97.0.
+        eval_const_int_expr(init).map(|v| {
+            ast::Expr::Cast(resolved_ty.unqualified().clone(), Box::new(ast::Expr::IntLit(v, crate::token::IntSuffix::None)))
+        })
     }
 }
 
@@ -20234,6 +20239,18 @@ mod tests {
             "known function-pointer wrapper should not emit direct+indirect call path:\n{}",
             asm
         );
+    }
+
+    /// A float local set from an integer constant stands in for its uses
+    /// as that constant converted to float, not as the int.
+    #[test]
+    fn a_const_float_local_keeps_its_type() {
+        let ty = types::Type::Double { long: false };
+        let init = ast::Expr::IntLit(97, crate::token::IntSuffix::None);
+        let got = const_local_replacement_expr(&types::Type::Float, &init, &HashMap::new());
+        assert_eq!(got, Some(ast::Expr::Cast(types::Type::Float, Box::new(init.clone()))));
+        let got = const_local_replacement_expr(&ty, &init, &HashMap::new());
+        assert_eq!(got, Some(ast::Expr::Cast(ty, Box::new(init))));
     }
 
     #[test]
