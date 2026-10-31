@@ -2464,3 +2464,17 @@ fn a_cast_narrows_a_constant_before_bool_tests_it() {
     let run = run(src);
     assert_eq!(run.r0, 0, "{}", run.asm);
 }
+
+/// A cast to a variably modified type in a parameter's bound fixes its
+/// bound there, on entry with the parameter's (C99 6.9.1p10): `sizeof
+/// *(++n, (char (*)[n])p)` is the n after the increment.
+#[test]
+fn a_cast_in_a_parameters_bound_fixes_its_bound_on_entry() {
+    let src = "static char t[2];
+               static int f(int n, char (*x)[sizeof (*(++n, (char (*)[n])&t))]) {
+                 return (int)sizeof *x * 10 + n;
+               }
+               int main(void) { return f(1, &t); }";
+    let run = run(src);
+    assert_eq!(run.r0, 22, "{}", run.asm);
+}

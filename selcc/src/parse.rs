@@ -552,6 +552,10 @@ struct Parser<'a> {
     /// The typedefs a pointer to a variably modified array stands for,
     /// `__vmN`, to be declared ahead of the statement that names them.
     pending_vm_typedefs: Vec<Stmt>,
+    /// Inside a cast's or a compound literal's type name: a variable bound
+    /// there makes a `__vm` typedef even among a function's parameters,
+    /// where a declarator's bounds are the lowering's to evaluate.
+    type_name_depth: usize,
     vm_typedef_count: u32,
     /// The run-time bounds of the array a parameter `T (*p)[n]` points
     /// at, from its declarator to the parameter list.
@@ -692,6 +696,7 @@ impl<'a> Parser<'a> {
             function_typedefs: std::collections::HashSet::new(),
             vla_typedef_names: std::collections::HashSet::new(),
             pending_vm_typedefs: Vec::new(),
+            type_name_depth: 0,
             vm_typedef_count: 0,
             param_ptr_vla: None,
             static_names: std::collections::HashSet::new(),
@@ -2444,6 +2449,14 @@ impl<'a> Parser<'a> {
             std::collections::HashMap::new();
         while self.current != Token::Eof {
             self.decl_seq += 1;
+            // The `__vm` typedefs a cast in a parameter's bound made: no
+            // statement precedes the function's entry, where the bound is
+            // evaluated, so they are the unit's (their names are unique).
+            for t in self.pending_vm_typedefs.drain(..) {
+                if let Stmt::Typedef { name, ty, .. } = t {
+                    typedefs.push((name, ty));
+                }
+            }
             if let Some(e) = self.unsupported_attr.take() {
                 return Err(e);
             }
@@ -3020,6 +3033,11 @@ impl<'a> Parser<'a> {
             var_decls(&f.body, &mut decls);
             for (name, ty, init) in decls {
                 self.check_initializer(name, ty, init)?;
+            }
+        }
+        for t in self.pending_vm_typedefs.drain(..) {
+            if let Stmt::Typedef { name, ty, .. } = t {
+                typedefs.push((name, ty));
             }
         }
         Ok(TranslationUnit {
@@ -4190,7 +4208,7 @@ impl<'a> Parser<'a> {
             // the pointer aims at use it.
             let (arr_ty, vla_dim) = self.parse_array_dimensions(base_ty)?;
             let arr_ty = match vla_dim {
-                Some(dims) if self.block_depth > 0 => self.vm_typedef_levels(arr_ty, dims),
+                Some(dims) if self.block_depth > 0 || self.type_name_depth > 0 => self.vm_typedef_levels(arr_ty, dims),
                 // A parameter's bounds are evaluated on entry to the
                 // function (C99 6.9.1p10): the lowering makes their
                 // typedefs, from the bounds this hands it.
@@ -6457,6 +6475,7 @@ impl<'a> Parser<'a> {
                 // Check for cast or compound literal: (type)expr or (type){...}
                 if self.is_type_token() {
                     let vm_from = self.pending_vm_typedefs.len();
+                    self.type_name_depth += 1;
                     let ty = self.parse_type()?;
                     self.check_type_name_specifiers()?;
                     let ty = self.parse_pointer_type(ty);
@@ -6468,6 +6487,7 @@ impl<'a> Parser<'a> {
                     };
                     // Handle array type in cast/compound literal: (int[3]) or (int[])
                     let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
+                    self.type_name_depth -= 1;
                     self.expect(&Token::RParen)?;
                     if self.current == Token::LBrace {
                         if self.variable_length(vla_dim.as_ref()) || self.names_vla_typedef(&ty) {
