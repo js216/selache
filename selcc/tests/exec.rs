@@ -2389,3 +2389,17 @@ fn a_for_init_value_the_loop_steps_is_not_taken_for_the_test() {
     let run = run(src);
     assert_eq!(run.r0, 9, "{}", run.asm);
 }
+
+/// A compound literal of character array type of unknown size is sized by
+/// the string that initializes it, as a declaration is (C99 6.5.2.5p4,
+/// 6.7.8p14): `(char []){"foo"}` holds four characters, at file scope too.
+#[test]
+fn a_char_array_compound_literal_is_sized_by_its_string() {
+    let src = "char *p = (char []){ \"foo\" };
+               int main(void) {
+                 char *q = (char []){ \"bar\" };
+                 return p[1] * 100 + (p[2] == 'o') * 10 + q[2] - 'r' + (int)sizeof (char []){ \"hello\" } - 6;
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 11110, "{}", run.asm);
+}

@@ -6431,6 +6431,12 @@ impl<'a> Parser<'a> {
                         // Compound literal: (type){initializer-list}
                         let init = self.parse_init_list()?;
                         let ty = self.typedef_unknown_size_array(&ty).unwrap_or(ty);
+                        // Sized as a declaration's would be: `(char []){"foo"}`
+                        // has four elements (C99 6.5.2.5p4, 6.7.8p14).
+                        let ty = match (&ty, &init) {
+                            (Type::Array(elem, None), Expr::InitList(items)) => self.sized_by_list(elem, items),
+                            _ => ty,
+                        };
                         self.check_initializer("the compound literal", &ty, &init)?;
                         Ok(Expr::Cast(ty, Box::new(init)))
                     } else {
