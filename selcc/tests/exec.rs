@@ -1978,3 +1978,42 @@ fn a_utf8_character_is_one_wide_character() {
     let run = run(src);
     assert_eq!(run.r0, 22500 + 40 + 1, "{}", run.asm);
 }
+
+/// A typedef name in a file-scope declaration means the file's type
+/// where a block declares a typedef of that name (C99 6.2.1p4): an
+/// argument converts to the prototype's int, and a global of that type
+/// is an int, not the block's char.
+#[test]
+fn a_file_scope_declaration_keeps_its_typedef() {
+    let src = "typedef int T;
+               static int got;
+               static void take(T p);
+               static void (*fp)(T);
+               static T obj;
+               int main(void) {
+                 typedef char T;
+                 fp = take;
+                 take(400);
+                 int a = got;
+                 fp(401);
+                 obj = 402;
+                 return a + got + obj + (int)sizeof(T) * 10000; }
+               static void take(int p) { got = p; }";
+    let run = run(src);
+    assert_eq!(run.r0, 400 + 401 + 402 + 10000, "{}", run.asm);
+}
+
+/// A block typedef's meaning ends with its block (C99 6.2.1p4): sizes
+/// worked out after it, at file scope too, see the file's typedef again.
+#[test]
+fn a_block_typedef_ends_with_its_block() {
+    let src = "typedef int T;
+               static int inner(void) { typedef char T; T c = 1; return c; }
+               static int after_fn[sizeof(T)];
+               int main(void) {
+                 { typedef char T; T c = 2; (void)c; }
+                 int after_block[sizeof(T)];
+                 return (int)sizeof after_fn * 100 + (int)sizeof after_block + inner() * 10000; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1600 + 16 + 10000, "{}", run.asm);
+}

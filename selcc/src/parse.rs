@@ -439,6 +439,13 @@ struct Parser<'a> {
     /// For each open block, the names its declarations bound, with whether
     /// each was a visible typedef name before: undone as the block ends.
     typedef_undo: Vec<Vec<(String, bool)>>,
+    /// The name each block typedef goes by, `T`1` for a block's `T`: one
+    /// apart from every other typedef's, so what it names ends with its
+    /// block and is never what a file-scope `T` names (C99 6.2.1p4).  With
+    /// what each open block replaced, for its end.
+    typedef_alias: std::collections::HashMap<String, String>,
+    alias_undo: Vec<Vec<(String, Option<String>)>>,
+    block_typedef_count: usize,
     /// The `)`s of grouping parentheses dropped around a declarator, each
     /// by the length of the source after it.
     grouping_closes: Vec<usize>,
@@ -629,6 +636,9 @@ impl<'a> Parser<'a> {
             current,
             typedef_names: std::collections::HashSet::new(),
             typedef_undo: Vec::new(),
+            typedef_alias: std::collections::HashMap::new(),
+            alias_undo: Vec::new(),
+            block_typedef_count: 0,
             grouping_closes: Vec::new(),
             typedef_types: std::collections::HashMap::new(),
             enum_constants: Vec::new(),
@@ -853,6 +863,7 @@ impl<'a> Parser<'a> {
 
     fn open_ordinary_scope(&mut self) {
         self.typedef_undo.push(Vec::new());
+        self.alias_undo.push(Vec::new());
     }
 
     fn close_ordinary_scope(&mut self) {
@@ -863,6 +874,17 @@ impl<'a> Parser<'a> {
                 self.typedef_names.remove(&name);
             }
         }
+        for (name, old) in self.alias_undo.pop().expect("an open scope").into_iter().rev() {
+            match old {
+                Some(alias) => self.typedef_alias.insert(name, alias),
+                None => self.typedef_alias.remove(&name),
+            };
+        }
+    }
+
+    /// The name the typedef name `name` visible here goes by.
+    fn typedef_key(&self, name: &str) -> String {
+        self.typedef_alias.get(name).cloned().unwrap_or_else(|| name.to_string())
     }
 
     /// Check whether the current token starts a type specifier, including
@@ -1177,7 +1199,7 @@ impl<'a> Parser<'a> {
                 Type::Enum { name }
             }
             Token::Ident(name) if self.typedef_names.contains(name) => {
-                let name = name.clone();
+                let name = self.typedef_key(name);
                 self.advance()?;
                 // A typedef of float is the float itself: lowering asks
                 // `is_float` of a type without the typedefs at hand, and
@@ -1756,6 +1778,7 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         loop {
             let base = self.parse_pointer_type(ty.clone());
+            let mut function = false;
             let (alias, alias_ty, vla_dim) = if self.current == Token::LParen && self.is_fnptr_declarator() {
                 self.advance()?; // (
                 let (stars, alias, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
@@ -1768,13 +1791,10 @@ impl<'a> Parser<'a> {
                 self.skip_attributes()?;
                 if self.current == Token::LParen {
                     let (params, variadic, void_list) = self.parse_fnptr_params()?;
-                    self.function_typedefs.insert(alias.clone());
+                    function = true;
                     (alias, Type::FunctionPtr { return_type: Box::new(base), params, variadic, void_list }, None)
                 } else if self.current == Token::LBracket {
                     let (arr_ty, vla_dim) = self.parse_array_dimensions(base)?;
-                    if vla_dim.is_some() {
-                        self.vla_typedef_names.insert(alias.clone());
-                    }
                     (alias, arr_ty, vla_dim)
                 } else {
                     (alias, base, None)
@@ -1797,12 +1817,28 @@ impl<'a> Parser<'a> {
                     return Err(self.err(format!("`{alias}` declared twice in one scope, a typedef name the second time (C99 6.7p3)")));
                 }
             }
-            if vla_dim.is_none() {
-                self.vla_typedef_names.remove(&alias);
-            }
             self.bind_ordinary(&alias, true);
-            self.typedef_types.insert(alias.clone(), alias_ty.clone());
-            out.push((alias, alias_ty, vla_dim));
+            let key = if self.block_depth > 0 {
+                self.block_typedef_count += 1;
+                let key = format!("{alias}`{}", self.block_typedef_count);
+                let old = self.typedef_alias.insert(alias.clone(), key.clone());
+                if let Some(undo) = self.alias_undo.last_mut() {
+                    undo.push((alias.clone(), old));
+                }
+                key
+            } else {
+                alias.clone()
+            };
+            if function {
+                self.function_typedefs.insert(key.clone());
+            }
+            if vla_dim.is_some() {
+                self.vla_typedef_names.insert(key.clone());
+            } else {
+                self.vla_typedef_names.remove(&key);
+            }
+            self.typedef_types.insert(key.clone(), alias_ty.clone());
+            out.push((key, alias_ty, vla_dim));
             if self.current != Token::Comma {
                 break;
             }
@@ -9306,7 +9342,7 @@ mod tests {
         let unit = parse(src).unwrap();
         assert_eq!(unit.functions[0].body.len(), 2);
         assert!(
-            matches!(&unit.functions[0].body[0], Stmt::DeclGroup(t) if matches!(t.as_slice(), [Stmt::Typedef { name, vla_dim: None, .. }] if name == "sa")),
+            matches!(&unit.functions[0].body[0], Stmt::DeclGroup(t) if matches!(t.as_slice(), [Stmt::Typedef { name, vla_dim: None, .. }] if name.split('`').next() == Some("sa"))),
             "{:?}",
             unit.functions[0].body[0]
         );
