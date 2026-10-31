@@ -1886,3 +1886,23 @@ fn a_callee_body_keeps_its_own_names() {
     let run = run(src);
     assert_eq!(run.r0, 21 + 20 + 2 + 4000 + 300 + 5000, "{}", run.asm);
 }
+
+/// `typedef struct T { int a; };` defines the structure, with no typedef
+/// name (C99 6.7p2), at file scope and in a block, and so does an
+/// `extern` declaration of no declarator.
+#[test]
+fn a_typedef_of_no_declarator_defines_its_struct() {
+    let src = "typedef struct L L;
+               typedef struct L { int (*f)(void); L *next; };
+               static int one(void) { return 1; }
+               L head = { one, 0 };
+               int main(void) {
+                 typedef struct B { int b; int c; };
+                 typedef enum { K = 30 };
+                 extern struct E { int e; };
+                 struct B x = { K, 400 };
+                 struct E y = { 5000 };
+                 return head.f() + x.b + x.c + 10 * (int)sizeof (struct B) + y.e; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1 + 30 + 400 + 80 + 5000, "{}", run.asm);
+}

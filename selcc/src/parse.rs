@@ -1717,6 +1717,21 @@ impl<'a> Parser<'a> {
     /// A bitfield width.  C requires a constant expression here, so one
     /// that will not evaluate is an error: folding it to zero would
     /// silently collapse the field and every later one in the struct.
+    /// Whether a `typedef` or `extern` declaration ends at its specifiers,
+    /// `typedef struct T { int a; };`: then it declares the tag or the
+    /// enumerators they define and nothing else, and the `;` is taken.  Declaring
+    /// neither is no declaration (C99 6.7p2).
+    fn declares_only_its_tag(&mut self, ty: &Type) -> Result<bool, Error> {
+        if self.current != Token::Semicolon {
+            return Ok(false);
+        }
+        if !matches!(ty.unqualified(), Type::Struct { name: Some(_), .. } | Type::Union { name: Some(_), .. } | Type::Enum { .. }) {
+            return Err(self.err("a declaration that declares nothing (C99 6.7p2)".to_string()));
+        }
+        self.advance()?;
+        Ok(true)
+    }
+
     /// The declarators of a typedef after its specifiers, `ty`, to the
     /// semicolon: each name becomes a type.
     fn parse_typedef_declarators(&mut self, ty: Type, typedefs: &mut Vec<(String, Type)>) -> Result<(), Error> {
@@ -2346,7 +2361,9 @@ impl<'a> Parser<'a> {
                     return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                 }
                 record_tag(&ty, &mut struct_defs, &mut struct_packs);
-                self.parse_typedef_declarators(ty, &mut typedefs)?;
+                if !self.declares_only_its_tag(&ty)? {
+                    self.parse_typedef_declarators(ty, &mut typedefs)?;
+                }
                 continue;
             }
 
@@ -2400,7 +2417,9 @@ impl<'a> Parser<'a> {
                             return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                         }
                         record_tag(&ty, &mut struct_defs, &mut struct_packs);
-                        self.parse_typedef_declarators(ty, &mut typedefs)?;
+                        if !self.declares_only_its_tag(&ty)? {
+                            self.parse_typedef_declarators(ty, &mut typedefs)?;
+                        }
                         continue;
                     }
                     Some(_) => {
@@ -5016,14 +5035,28 @@ impl<'a> Parser<'a> {
 
     fn parse_block_typedefs(&mut self, ty: Type) -> Result<Stmt, Error> {
         let enums = self.take_block_enum_consts();
+        if self.declares_only_its_tag(&ty)? {
+            return Ok(Stmt::DeclGroup(enums.into_iter().chain(Self::block_tag_definition(ty)).collect()));
+        }
         let typedefs = self.parse_typedef_list(ty)?.into_iter().map(|(name, ty, vla_dim)| Stmt::Typedef { name, ty, vla_dim });
         Ok(Stmt::DeclGroup(enums.into_iter().chain(typedefs).collect()))
+    }
+
+    /// The structure or union a block declaration with no declarator
+    /// defines, as lowering takes it from a plain `struct S { ... };`.
+    fn block_tag_definition(ty: Type) -> Option<Stmt> {
+        matches!(ty.unqualified(), Type::Struct { fields, .. } | Type::Union { fields, .. } if !fields.is_empty())
+            .then(|| Stmt::VarDecl { name: String::new(), ty, init: None, is_static: false, vla_dim: None })
     }
 
     /// Each declarator of a block's `extern T a, *b, f(void);` in turn,
     /// with the specifiers once for all of them.
     fn parse_block_extern_declarators(&mut self, base_ty: Type) -> Result<Stmt, Error> {
         let mut objects: Vec<Stmt> = self.take_block_enum_consts().into_iter().collect();
+        if self.declares_only_its_tag(&base_ty)? {
+            objects.extend(Self::block_tag_definition(base_ty));
+            return Ok(Stmt::DeclGroup(objects));
+        }
         loop {
             let ret_ty = self.parse_pointer_type(base_ty.clone());
             let name = self.expect_declarator_name()?;
@@ -6582,6 +6615,24 @@ mod tests {
             "struct X {int v;}; extern struct X x; struct Y {int v;} x;",
             "int f(void) { extern struct X x; return 0; } struct X {int v;} x;",
         ] {
+            assert!(parse(src).is_err(), "taken: {src}");
+        }
+    }
+
+    /// A `typedef` with no declarator declares the tag or the enumerators
+    /// its specifiers define, at file scope and in a block, and one that
+    /// defines neither declares nothing (C99 6.7p2).
+    #[test]
+    fn a_typedef_of_no_declarator_declares_its_tag() {
+        for src in [
+            "typedef struct T T; typedef struct T { int a; }; T t; int g(void) { return t.a + sizeof (struct T); }",
+            "typedef union U { int a; }; typedef enum { E0, E1 }; union U u; int e = E1;",
+            "int f(void) { typedef struct B { int b; }; extern struct C { int c; }; typedef enum { K = 3 }; struct B x = { K }; struct C y = { 1 }; return x.b + y.c; }",
+            "extern struct D { int d; }; struct D d;",
+        ] {
+            assert!(parse(src).is_ok(), "refused: {src}: {:?}", parse(src).err());
+        }
+        for src in ["typedef int;", "typedef struct { int a; };", "int f(void) { typedef int; return 0; }", "int f(void) { extern int; return 0; }"] {
             assert!(parse(src).is_err(), "taken: {src}");
         }
     }
