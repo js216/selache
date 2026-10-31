@@ -2046,3 +2046,25 @@ fn a_bool_bitfield_holds_the_value_converted_to_bool() {
     let run = run(src);
     assert_eq!(run.r0, 511, "{}", run.asm);
 }
+
+/// Every declarator of a declaration is initialized as if declared alone:
+/// after the first `,` brace elision went unhandled, so `s3 = {"Oi"}`,
+/// through a union to a character array, filled s3 with garbage and
+/// `q = {4, 5, 6}` was refused as running past the last member.
+#[test]
+fn each_declarator_of_a_group_gets_its_brace_elision() {
+    let src = "struct A { char text[4]; };
+               union U { struct A a; int b; };
+               struct C { union U u; };
+               struct P { int a[2]; int b; };
+               int main(void) {
+                 struct A a = {\"Hei\"};
+                 struct C s2 = {a}, s3 = {\"Oi\"};
+                 struct P p = {1, 2, 3}, q = {4, 5, 6};
+                 int v[] = {1, 2}, w[] = {7, 8, 9};
+                 return (s2.u.a.text[0] == 'H') + 2 * (s3.u.a.text[0] == 'O' && s3.u.a.text[2] == 0)
+                        + 4 * (p.b == 3 && q.a[1] == 5 && q.b == 6) + 8 * (sizeof w == 3 * sizeof(int));
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 15, "{}", run.asm);
+}
