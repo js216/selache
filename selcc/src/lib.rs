@@ -9051,6 +9051,8 @@ struct ConstGlobalStructArray<'a> {
     init: &'a ast::Expr,
     field_names: Vec<String>,
     field_types: Vec<types::Type>,
+    /// Whether each member is an array or a structure or union.
+    aggregate_fields: Vec<bool>,
 }
 
 /// True when reading this object could read a volatile-qualified one: the
@@ -9187,6 +9189,7 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
                     init,
                     field_names: const_struct_field_names(elem_ty, &struct_defs),
                     field_types: const_struct_field_types(elem_ty, &struct_defs),
+                        aggregate_fields: aggregate_fields(elem_ty, &struct_defs, &typedefs),
                 },
             );
         } else if let (Some(elem_ty), Some(init)) = (
@@ -9201,6 +9204,7 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
                     init,
                     field_names: const_struct_field_names(elem_ty, &struct_defs),
                     field_types: const_struct_field_types(elem_ty, &struct_defs),
+                        aggregate_fields: aggregate_fields(elem_ty, &struct_defs, &typedefs),
                 },
             );
         }
@@ -9249,6 +9253,7 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
                         init,
                         field_names: const_struct_field_names(elem_ty, &struct_defs),
                         field_types: const_struct_field_types(elem_ty, &struct_defs),
+                        aggregate_fields: aggregate_fields(elem_ty, &struct_defs, &typedefs),
                     },
                 );
             } else if let Some(elem_ty) = const_global_struct_info(ty, &typedefs) {
@@ -9260,6 +9265,7 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
                         init,
                         field_names: const_struct_field_names(elem_ty, &struct_defs),
                         field_types: const_struct_field_types(elem_ty, &struct_defs),
+                        aggregate_fields: aggregate_fields(elem_ty, &struct_defs, &typedefs),
                     },
                 );
             }
@@ -9898,7 +9904,7 @@ fn const_global_struct_array_member_value(
             let Some(item) = items.get(idx) else {
                 let field_idx = const_global_struct_array_field_index(array, field)?;
                 let field_ty = array.field_types.get(field_idx)?.clone();
-                return Some((0, field_ty));
+                return (!array.aggregate_fields.get(field_idx).copied().unwrap_or(true)).then_some((0, field_ty));
             };
             let ast::Expr::InitList(fields) = item else {
                 return None;
@@ -9909,6 +9915,12 @@ fn const_global_struct_array_member_value(
     };
     let field_idx = const_global_struct_array_field_index(array, field)?;
     let field_ty = array.field_types.get(field_idx)?.clone();
+    // An array or a structure member is no scalar to stand in for: in
+    // `g.raw[3]` the member decays to its address, and the 0 its elements
+    // hold made that address 3.
+    if array.aggregate_fields.get(field_idx).copied().unwrap_or(true) {
+        return None;
+    }
     let Some(value) = const_struct_init_field_value(fields, array.elem_ty, field, field_idx) else {
         return Some((0, field_ty));
     };
@@ -10235,6 +10247,19 @@ fn const_struct_field_names(
         }
         _ => Vec::new(),
     }
+}
+
+/// Whether each member is an array or a structure or union, typedef
+/// names seen through.
+fn aggregate_fields(
+    ty: &types::Type,
+    struct_defs: &HashMap<String, Vec<(String, types::Type)>>,
+    typedefs: &HashMap<String, types::Type>,
+) -> Vec<bool> {
+    const_struct_field_types(ty, struct_defs)
+        .iter()
+        .map(|t| matches!(resolve_optimizer_typedefs(t, typedefs).unqualified(), types::Type::Array(..) | types::Type::Struct { .. } | types::Type::Union { .. }))
+        .collect()
 }
 
 fn const_struct_field_types(

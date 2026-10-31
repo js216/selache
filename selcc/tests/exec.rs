@@ -2194,3 +2194,16 @@ fn conditional_with_null_arm_is_called_and_compound_literal_is_incremented() {
     let run = run(src);
     assert_eq!(run.r0, 63, "{}", run.asm);
 }
+
+/// A member a static initializer leaves out is zero but still an object:
+/// an array member decays to its own address, and reading `g.raw[3]` went
+/// to address 3 (C99 6.7.8p10).
+#[test]
+fn an_unset_static_array_member_is_read_in_place() {
+    let src = "struct S { int m1; unsigned char raw[4]; };
+               static struct S g = { 1 };
+               static struct S ga[2] = { { 2 } };
+               int main(void) { return g.raw[3] + ga[1].raw[2] + g.m1 * 10 + ga[0].m1 * 100; }";
+    let run = run(src);
+    assert_eq!(run.r0, 210, "{}", run.asm);
+}
