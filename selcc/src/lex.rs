@@ -656,6 +656,10 @@ impl<'a> Lexer<'a> {
         // and plain char is signed here: '\xff' is -1.
         if chars == 1 {
             val = i64::from(val as u8 as i8);
+        } else {
+            // Several are an int, the bytes of the last four (C99
+            // 6.4.4.4p10): '\234aaa' is negative, as in `#if`.
+            val = i64::from(val as u32 as i32);
         }
         Ok(Token::CharLit(val))
     }

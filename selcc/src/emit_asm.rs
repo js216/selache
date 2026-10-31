@@ -1826,7 +1826,7 @@ fn flatten_narrow_array_init(
                 }
                 other => other,
             };
-            let n = eval_const_expr_i64(scalar).ok_or_else(|| Error::Compile {
+            let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
                 msg: format!(
                     "narrow array element requires a numeric constant initializer; \
                      got {init:?}"
@@ -2317,9 +2317,12 @@ fn eval_subword_const_int(
                  sub-word struct fields in global initializers must be constant integers"
             ),
         }),
-        _ => eval_const_expr(value, tctx)
-            .map(|n| n as u32)
-            .map_err(|_| Error::Compile {
+        _ => match fty.and_then(|t| float_init_as_integer(value, t, tctx)) {
+            Some(n) => Ok(n as i32),
+            None => eval_const_expr(value, tctx),
+        }
+        .map(|n| n as u32)
+        .map_err(|_| Error::Compile {
                 msg: format!(
                     "field {field}: non-constant-int initializer at sub-word offset; \
                  sub-word struct fields in global initializers must be constant integers"
@@ -2509,7 +2512,7 @@ fn flatten_subword_aggregate_const_int(
                     ),
                 }),
                 _ => {
-                    let n = eval_const_expr_i64(scalar).ok_or_else(|| Error::Compile {
+                    let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
                         msg: format!(
                             "field {field}: nested aggregate leaf at sub-word offset is \
                              not a compile-time constant integer"
@@ -2887,7 +2890,7 @@ fn flatten_const_aggregate_bytes(
                         Expr::InitList(items) if items.len() == 1 => &items[0],
                         other => other,
                     };
-                    let n = eval_const_expr_i64(scalar).ok_or_else(|| Error::Compile {
+                    let n = float_init_as_integer(scalar, fty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
                         msg: format!("field {field}: bit-field initializer is not constant"),
                     })?;
                     place_const_bits(v, field, (byte_off + field_off) * 8 + bit as u32, *width as u32, n as u64)?;
@@ -3136,7 +3139,7 @@ fn flatten_const_aggregate_bytes(
                     );
                 }
             }
-            let n = eval_const_expr_i64(scalar).ok_or_else(|| Error::Compile {
+            let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
                 msg: format!("field {field}: nested aggregate leaf is not constant"),
             })? as u64;
             place_const_int_bytes(v, field, byte_off, nbytes, n)
@@ -3605,7 +3608,7 @@ fn build_init_words(
                                         &mut v, field, value, fty, byte_off, tctx, ictx,
                                     )?;
                                 } else {
-                                    let n = eval_const_expr_i64(value).ok_or_else(|| {
+                                    let n = float_init_as_integer(value, fty, tctx).or_else(|| eval_const_expr_i64(value)).ok_or_else(|| {
                                         Error::Compile {
                                             msg: format!(
                                                 "field {field}: non-constant initializer at \
@@ -3747,7 +3750,7 @@ fn build_init_words(
                                         flatten_const_aggregate_bytes(
                                             &mut v, &fname, other, fty, byte_off, tctx, ictx,
                                         )?;
-                                    } else if let Some(n) = eval_const_expr_i64(other) {
+                                    } else if let Some(n) = float_init_as_integer(other, fty, tctx).or_else(|| eval_const_expr_i64(other)) {
                                         place_const_int_bytes(
                                             &mut v, &fname, byte_off, fsize, n as u64,
                                         )?;
@@ -4432,6 +4435,27 @@ fn const_address_plus_offset(
         }
         _ => return None,
     };
+    // An address constant plus or minus an integer constant is one too,
+    // and so on (C99 6.6p7, p9): `a + 2 - 1`, `1 + (a + 2)`.  It steps by
+    // what the inner one points at.
+    let inner = |addr: &Expr, n: &Expr, neg: bool| -> Option<(String, i64)> {
+        let (root, off) = const_address_plus_offset(addr, tctx, globals)?;
+        let disp = eval_const_expr_i64(n)?;
+        let Some(crate::types::Type::Pointer(pointee)) = static_expr_type(addr, tctx, globals).map(|t| strip_type(&t, tctx).clone()) else {
+            return None;
+        };
+        let stride = i64::from(crate::types::size_bytes_ctx(&pointee, tctx).max(1));
+        let off = off.checked_add((if neg { -disp } else { disp }).checked_mul(stride)?)?;
+        (off > -(1 << 31) && off < (1 << 32)).then_some((root, off))
+    };
+    if let Some(r) = inner(lhs, rhs, op == BinaryOp::Sub) {
+        return Some(r);
+    }
+    if op == BinaryOp::Add {
+        if let Some(r) = inner(rhs, lhs, false) {
+            return Some(r);
+        }
+    }
     // `n + &a[i]` is an address too; `n - &a[i]` is not.
     let (base_expr, disp) = match (
         resolve_static_lvalue(strip_addr_of(lhs), tctx, globals),
@@ -5207,6 +5231,19 @@ const NOT_ARITHMETIC_CONSTANT: &str = "an address or an object's value in the ar
 /// A floating constant converted to the integer type `ty`: its value cut
 /// toward zero, or to _Bool whether it compares unequal to 0 (C99
 /// 6.3.1.2, 6.3.1.4p1): `(_Bool)0.5` is 1.
+/// A floating constant initializing an integer object, converted to its
+/// type: a bit-field's is its declared one (C99 6.7.2.1p9).
+fn float_init_as_integer(value: &Expr, ty: &crate::types::Type, tctx: &dyn crate::types::TypeCtx) -> Option<i64> {
+    let base = match strip_type(ty, tctx) {
+        crate::types::Type::Bitfield(base, _) => strip_type(base, tctx),
+        other => other,
+    };
+    if !base.is_integer() || !is_floating_const_expr(value) {
+        return None;
+    }
+    eval_const_float(value).map(|v| float_to_integer(v, base))
+}
+
 fn float_to_integer(v: f64, ty: &crate::types::Type) -> i64 {
     if matches!(ty.unqualified(), crate::types::Type::Bool) {
         i64::from(v != 0.0)

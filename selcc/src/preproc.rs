@@ -2574,9 +2574,13 @@ fn replace_remaining_idents(expr: &str) -> String {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            // Replace unknown identifiers with 0.
-            result.push('0');
-            let _ = &expr[start..i]; // consume
+            // `L` before a quote is a wide character constant's prefix,
+            // kept for the evaluator; any other identifier left is 0.
+            if &expr[start..i] == "L" && bytes.get(i) == Some(&b'\'') {
+                result.push('L');
+            } else {
+                result.push('0');
+            }
         } else {
             push_char_at(&mut result, bytes, &mut i);
         }
@@ -2690,6 +2694,94 @@ fn pp_number(text: &str) -> Option<(i64, bool)> {
     Some((value as i64, unsigned || value > i64::MAX as u64))
 }
 
+/// One character of a character constant at `bytes[*i]`, an escape
+/// sequence or the character itself, and what it stands for.
+fn pp_char_unit(bytes: &[u8], i: &mut usize) -> u32 {
+    let c = bytes[*i];
+    *i += 1;
+    if c != b'\\' || *i >= bytes.len() {
+        return u32::from(c);
+    }
+    let e = bytes[*i];
+    *i += 1;
+    match e {
+        b'n' => 10,
+        b't' => 9,
+        b'r' => 13,
+        b'a' => 7,
+        b'b' => 8,
+        b'f' => 12,
+        b'v' => 11,
+        // Up to three octal digits (C99 6.4.4.4).
+        b'0'..=b'7' => {
+            let mut v = u32::from(e - b'0');
+            for _ in 0..2 {
+                match bytes.get(*i) {
+                    Some(&d @ b'0'..=b'7') => {
+                        v = v * 8 + u32::from(d - b'0');
+                        *i += 1;
+                    }
+                    _ => break,
+                }
+            }
+            v
+        }
+        b'x' => {
+            let mut v: u32 = 0;
+            while *i < bytes.len() && bytes[*i].is_ascii_hexdigit() {
+                v = v.wrapping_mul(16) + (bytes[*i] as char).to_digit(16).unwrap_or(0);
+                *i += 1;
+            }
+            v
+        }
+        b'u' | b'U' => {
+            let n = if e == b'u' { 4 } else { 8 };
+            let end = (*i + n).min(bytes.len());
+            let v = std::str::from_utf8(&bytes[*i..end]).ok().and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or(0);
+            *i = end;
+            v
+        }
+        other => u32::from(other),
+    }
+}
+
+/// The bytes of a narrow character constant whose opening quote is just
+/// before `bytes[*i]`, in one int as the lexer gathers them, and how many
+/// there were; `*i` moves past the closing quote.
+fn pp_char_constant(bytes: &[u8], i: &mut usize) -> (u32, usize) {
+    let (mut v, mut n) = (0u32, 0usize);
+    while *i < bytes.len() && bytes[*i] != b'\'' {
+        v = (v << 8) | (pp_char_unit(bytes, i) & 0xFF);
+        n += 1;
+    }
+    *i = (*i + 1).min(bytes.len());
+    (v, n)
+}
+
+/// A wide character constant's value: the code point of its last
+/// character, raw UTF-8 decoded; `*i` moves past the closing quote.
+fn pp_wide_char_constant(bytes: &[u8], i: &mut usize) -> i64 {
+    let mut last = 0u32;
+    while *i < bytes.len() && bytes[*i] != b'\'' {
+        let c = bytes[*i];
+        last = if c >= 0x80 {
+            let len = match c {
+                0xC0..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                _ => 4,
+            };
+            let end = (*i + len).min(bytes.len());
+            let ch = std::str::from_utf8(&bytes[*i..end]).ok().and_then(|s| s.chars().next()).map_or(u32::from(c), u32::from);
+            *i = end;
+            ch
+        } else {
+            pp_char_unit(bytes, i)
+        };
+    }
+    *i = (*i + 1).min(bytes.len());
+    i64::from(last as i32)
+}
+
 fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
     let mut tokens = Vec::new();
     let bytes = expr.as_bytes();
@@ -2711,6 +2803,13 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
             }
             // An identifier that survived `replace_remaining_idents` is
             // an undefined macro, which C99 6.10.1p4 makes 0.
+            // `L'a'`, a wide character constant: its last character's code
+            // point, a wchar_t's value (README: `L'ab'` is `L'b'`).
+            b'L' if bytes.get(i + 1) == Some(&b'\'') => {
+                i += 2;
+                let val = pp_wide_char_constant(bytes, &mut i);
+                tokens.push(ExprToken::Num(val, false));
+            }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
@@ -2762,62 +2861,17 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 tokens.push(ExprToken::Op((bytes[i] as char).to_string()));
                 i += 1;
             }
+            // A character constant, its value the one it has outside `#if`
+            // (C99 6.10.1p3, 6.4.4.4p10): one char a signed plain char's,
+            // several their bytes in an int, `'ab'` 0x6162.
             b'\'' => {
                 i += 1;
-                let val: i64 = if i < bytes.len() && bytes[i] == b'\\' {
-                    i += 1;
-                    if i < bytes.len() {
-                        let c = bytes[i];
-                        i += 1;
-                        match c {
-                            b'n' => 10,
-                            b't' => 9,
-                            b'r' => 13,
-                            b'\\' => 92,
-                            b'\'' => 39,
-                            b'"' => 34,
-                            // Up to three octal digits (C99 6.4.4.4).
-                            b'0'..=b'7' => {
-                                let mut v = i64::from(c - b'0');
-                                for _ in 0..2 {
-                                    match bytes.get(i) {
-                                        Some(&d @ b'0'..=b'7') => {
-                                            v = v * 8 + i64::from(d - b'0');
-                                            i += 1;
-                                        }
-                                        _ => break,
-                                    }
-                                }
-                                v
-                            }
-                            b'a' => 7,
-                            b'b' => 8,
-                            b'f' => 12,
-                            b'v' => 11,
-                            b'x' => {
-                                let hex_start = i;
-                                while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
-                                    i += 1;
-                                }
-                                i64::from_str_radix(&expr[hex_start..i], 16).unwrap_or(0)
-                            }
-                            _ => i64::from(c),
-                        }
-                    } else {
-                        0
-                    }
-                } else if i < bytes.len() {
-                    let c = bytes[i];
-                    i += 1;
-                    i64::from(c)
-                } else {
-                    0
+                let (chars, n) = pp_char_constant(bytes, &mut i);
+                let val = match n {
+                    1 => i64::from(chars as u8 as i8),
+                    _ => i64::from(chars as u32 as i32),
                 };
-                if i < bytes.len() && bytes[i] == b'\'' {
-                    i += 1;
-                }
-                // The value it has outside `#if`, a signed plain char's.
-                tokens.push(ExprToken::Num(i64::from(val as u8 as i8), false));
+                tokens.push(ExprToken::Num(val, false));
             }
             b'\r' | b'\x0b' | b'\x0c' => i += 1,
             // Anything else, a string literal among them, is no token of

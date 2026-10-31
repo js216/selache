@@ -2478,3 +2478,21 @@ fn a_cast_in_a_parameters_bound_fixes_its_bound_on_entry() {
     let run = run(src);
     assert_eq!(run.r0, 22, "{}", run.asm);
 }
+
+/// A floating value stored in a `_Bool` bit-field converts as to `_Bool`,
+/// and one initializing a bit-field converts as to the field's type
+/// (C99 6.7.2.1p9, 6.3.1.2, 6.3.1.4).
+#[test]
+fn a_float_converts_to_a_bit_fields_type() {
+    let src = "struct s { _Bool a : 1; unsigned u : 3; };
+               struct s g = { 0.5, 5.5 };
+               volatile double d = 0.2;
+               int main(void) {
+                 struct s l;
+                 l.a = d;
+                 l.u = 6;
+                 return g.a * 1000 + g.u * 100 + l.a * 10 + l.u;
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 1516, "{}", run.asm);
+}

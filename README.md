@@ -69,7 +69,7 @@ Example workflow:
 - 3.6: 8-bit bytes
 - 5.1.1.2, 5.2.1, 5.2.2, 6.4.4.4: ASCII; characters keep their codes
 - 6.2.5: plain `char` behaves as `signed char` and holds a character's byte
-- 6.4.4.4: `'abc'` is `0x616263`; `L'ab'` is `L'b'`
+- 6.4.4.4: `'abc'` is `0x616263`, an `int` of the last four; `L'ab'` is `L'b'`
 - 6.4.4.4, 6.4.5: `"C"` locale; a wide character is its code point
 - 6.4.5: a UCN above `U+00FF` in a narrow string is its UTF-8 bytes
 - 6.2.5: no extended integer types
@@ -97,7 +97,7 @@ Example workflow:
 - 6.10.2: `<>` searches the built-in headers, then `-I` directories
 - 6.10.2: `""` searches the includer's directory, `-I`, then built-in
 - 6.4.7, 6.10.2: macro tokens join as spelt; nesting stops at 200
-- 6.10.1: `#if` character constants are as at run time, never negative
+- 6.10.1: `#if` character constants are as at run time
 - 6.10.3.2: `#` inserts no `\` before a UCN
 - 6.10.6: `#pragma` `section`, `pack`; others ignored
 - 6.10.8: `__DATE__` and `__TIME__` are always available

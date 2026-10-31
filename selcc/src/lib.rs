@@ -3069,7 +3069,8 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             // A designator chain names a subobject further in: `[1].m1 = 5`
             // is `[1] = {.m1 = 5}` with every earlier item for [1] in that
             // list too, so that each backend meets one designator a level.
-            match take_earlier(&mut out, &mut keys, &key) {
+            let chars = matches!(env.resolve(&slot_ty), types::Type::Array(e, _) if env.resolve(&e).is_integer());
+            match take_earlier(&mut out, &mut keys, &key, chars) {
                 Some(mut run) => {
                     run.push(value.clone());
                     let mut grouped = ast::Expr::InitList(run);
@@ -3099,7 +3100,8 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 let Some(first) = env.first_step(&slot_ty) else {
                     return Ok(());
                 };
-                let Some(mut earlier) = take_earlier(&mut out, &mut keys, &key) else {
+                let chars = matches!(env.resolve(&slot_ty), types::Type::Array(e, _) if env.resolve(&e).is_integer());
+                let Some(mut earlier) = take_earlier(&mut out, &mut keys, &key, chars) else {
                     return Ok(());
                 };
                 let head = Box::new(run[0].clone());
@@ -3147,7 +3149,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
 /// items of a list for that subobject, the others left in their places;
 /// none when there is no key, or an earlier one is a value that is no
 /// list (a string, a structure's value), and then `out` is untouched.
-fn take_earlier(out: &mut Vec<ast::Expr>, keys: &mut Vec<Option<InitKey>>, key: &Option<InitKey>) -> Option<Vec<ast::Expr>> {
+fn take_earlier(out: &mut Vec<ast::Expr>, keys: &mut Vec<Option<InitKey>>, key: &Option<InitKey>, chars: bool) -> Option<Vec<ast::Expr>> {
     key.as_ref()?;
     let inner = |item: &ast::Expr| match item {
         ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value.as_ref().clone(),
@@ -3158,9 +3160,25 @@ fn take_earlier(out: &mut Vec<ast::Expr>, keys: &mut Vec<Option<InitKey>>, key: 
         if k != key {
             continue;
         }
-        match inner(item) {
+        // A string the earlier item initialized a character array with,
+        // bare or braced, which a later designator goes inside: its
+        // characters, one item each, so that `{ { "foo" }, 1 },
+        // [0].I[0] = 'b'` keeps the "oo" (C99 6.7.8p19).
+        let item = match inner(item) {
+            ast::Expr::InitList(items) if chars && matches!(items.as_slice(), [ast::Expr::StringLit(_) | ast::Expr::WideStringLit(_)]) => {
+                items.into_iter().next().expect("one item")
+            }
+            other => other,
+        };
+        match item {
             ast::Expr::InitList(items) => earlier.extend(items),
             d if is_designator(&d) => earlier.push(d),
+            ast::Expr::StringLit(text) if chars => {
+                earlier.extend(crate::lex::literal_bytes(&text).into_iter().map(|b| ast::Expr::CharLit(i64::from(b as i8))));
+            }
+            ast::Expr::WideStringLit(w) if chars => {
+                earlier.extend(w.iter().map(|&c| ast::Expr::IntLit(i64::from(c), crate::token::IntSuffix::None)));
+            }
             _ => return None,
         }
     }
@@ -4182,6 +4200,15 @@ fn collect_const_scalar_local_struct_defs(
     stmts: &[ast::Stmt],
     defs: &mut HashMap<String, Vec<(String, types::Type)>>,
 ) {
+    // The tags type names define inside expressions, `sizeof (struct t {
+    // int a; })`, as `lower::collect_local_struct_defs` takes them.
+    let mut exprs = Vec::new();
+    stmts.iter().for_each(|s| crate::lower::stmt_exprs(s, &mut exprs));
+    let mut found = Vec::new();
+    for e in exprs {
+        crate::lower::collect_expr_type_defs(e, &mut found);
+    }
+    defs.extend(found);
     for stmt in stmts {
         match stmt {
             ast::Stmt::VarDecl { ty, .. } => collect_const_scalar_type_defs(ty, defs),

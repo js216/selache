@@ -556,6 +556,10 @@ struct Parser<'a> {
     /// there makes a `__vm` typedef even among a function's parameters,
     /// where a declarator's bounds are the lowering's to evaluate.
     type_name_depth: usize,
+    /// Arrays of unknown size whose initializer list completes them only
+    /// once brace elision has grouped it (`sized_by_list` could not count
+    /// it): `sizeof` of one waits for that size.
+    sized_later: std::collections::HashSet<String>,
     vm_typedef_count: u32,
     /// The run-time bounds of the array a parameter `T (*p)[n]` points
     /// at, from its declarator to the parameter list.
@@ -697,6 +701,7 @@ impl<'a> Parser<'a> {
             vla_typedef_names: std::collections::HashSet::new(),
             pending_vm_typedefs: Vec::new(),
             type_name_depth: 0,
+            sized_later: std::collections::HashSet::new(),
             vm_typedef_count: 0,
             param_ptr_vla: None,
             static_names: std::collections::HashSet::new(),
@@ -891,6 +896,23 @@ impl<'a> Parser<'a> {
         } else {
             self.typedef_names.remove(name);
         }
+    }
+
+    /// `parse` in a block scope of its own, for the tags, typedefs and
+    /// objects declared in it, but no block of statements.
+    fn in_block_scope<T>(&mut self, parse: fn(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        self.block_tags.push(std::collections::HashMap::new());
+        self.enum_scopes.push(std::collections::HashSet::new());
+        self.block_typedefs.push(std::collections::HashSet::new());
+        self.object_types.push(std::collections::HashMap::new());
+        self.open_ordinary_scope();
+        let r = parse(self);
+        self.close_ordinary_scope();
+        self.object_types.pop();
+        self.block_typedefs.pop();
+        self.enum_scopes.pop();
+        self.block_tags.pop();
+        r
     }
 
     fn open_ordinary_scope(&mut self) {
@@ -1769,6 +1791,17 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Whether `name`, declared `ty` with `init`, is an array its list
+    /// sizes only after brace elision: `struct A g[] = { 0, 1, 2, [2].C[1]
+    /// = 12 }`, the designator going inside an element.
+    fn note_sized_later(&mut self, name: &str, ty: &Type, init: Option<&Expr>) {
+        if matches!(ty, Type::Array(_, None)) && matches!(init, Some(Expr::InitList(_))) {
+            self.sized_later.insert(name.to_string());
+        } else {
+            self.sized_later.remove(name);
+        }
+    }
+
     fn is_aggregate_type(&self, ty: &Type) -> bool {
         matches!(self.resolve_typedefs(ty).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..))
     }
@@ -1779,6 +1812,9 @@ impl<'a> Parser<'a> {
     /// hidden or there being none (C99 6.2.7p4).
     fn check_sizeof_operand(&self, e: &Expr) -> Result<(), Error> {
         let Expr::Ident(n) = e else { return Ok(()) };
+        if self.sized_later.contains(n) {
+            return Ok(());
+        }
         let mut scopes = self.object_types.iter().enumerate().rev().filter_map(|(d, s)| s.get(n).map(|e| (d, e)));
         let no_size = |t: &Type| matches!(self.resolve_typedefs(t).unqualified(), Type::Array(_, None));
         match scopes.next() {
@@ -2917,6 +2953,7 @@ impl<'a> Parser<'a> {
                     }
                     _ => decl_ty,
                 };
+                self.note_sized_later(&name, &decl_ty, init.as_ref());
                 if self.pending_aligned > 0 {
                     self.aligned_names.insert(name.clone(), self.pending_aligned);
                 }
@@ -4380,7 +4417,17 @@ impl<'a> Parser<'a> {
             {
                 return Err(self.err("static or a qualifier in an array bound outside a parameter (C99 6.7.5.2p1)".to_string()));
             }
+            // `[*]` in a parameter's declarator past its own brackets, `int
+            // (*a)[*]`: a variable length array of unspecified size, as
+            // `parse_param_array_decay` takes in a parameter's own.
+            let star = self.param_depth > 0
+                && self.current == Token::Star
+                && self.lexer.remaining_bytes().iter().find(|b| !b.is_ascii_whitespace()) == Some(&b']');
             let dim = if self.current == Token::RBracket {
+                (None, None)
+            } else if star {
+                self.advance()?;
+                self.vla_stars += 1;
                 (None, None)
             } else {
                 let expr = self.parse_assign()?;
@@ -4390,7 +4437,7 @@ impl<'a> Parser<'a> {
                 self.array_bound(expr)?
             };
             self.expect(&Token::RBracket)?;
-            if matches!(dim, (None, None)) && !dims.is_empty() {
+            if matches!(dim, (None, None)) && !star && !dims.is_empty() {
                 return Err(self.err(Self::UNKNOWN_SIZE_ELEMENT.to_string()));
             }
             dims.push(dim);
@@ -4868,6 +4915,11 @@ impl<'a> Parser<'a> {
             Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => self.operand_type_here(t),
             // size_t (C99 6.5.3.4p4), `unsigned int` here as in stddef.h.
             Expr::Sizeof(_) => Some(Type::Unsigned(Box::new(Type::Int))),
+            // A string literal is an array of char, or of wchar_t, its
+            // length the characters and the null (C99 6.4.5p5):
+            // `char s1[sizeof ("1")]` has two.
+            Expr::StringLit(s) => Some(Type::Array(Box::new(Type::Char { signed: false }), Some(crate::lex::literal_len(s) + 1))),
+            Expr::WideStringLit(w) => Some(Type::Array(Box::new(Type::Int), Some(w.len() + 1))),
             // A cast's type, or a compound literal's (C99 6.5.4p4,
             // 6.5.2.5p4): `sizeof((char)1)` is 1.
             Expr::Cast(ty, _) => (!matches!(self.resolve_typedefs(ty).unqualified(), Type::Void)).then(|| ty.clone()),
@@ -5258,19 +5310,14 @@ impl<'a> Parser<'a> {
                 let stmts = self.parse_block_stmts()?;
                 Ok(Stmt::Block(stmts))
             }
-            Token::If => self.parse_if(),
-            Token::While => self.parse_while(),
-            // The whole `for` is a block (C99 6.8.5p5).
-            Token::For => {
-                self.object_types.push(std::collections::HashMap::new());
-                self.open_ordinary_scope();
-                let stmt = self.parse_for();
-                self.close_ordinary_scope();
-                self.object_types.pop();
-                stmt
-            }
-            Token::Do => self.parse_do_while(),
-            Token::Switch => self.parse_switch(),
+            // A selection or iteration statement is a block of its own (C99
+            // 6.8.4p3, 6.8.5p5): a tag its controlling expression or a
+            // `for`'s first clause declares is gone after it.
+            Token::If => self.in_block_scope(Self::parse_if),
+            Token::While => self.in_block_scope(Self::parse_while),
+            Token::For => self.in_block_scope(Self::parse_for),
+            Token::Do => self.in_block_scope(Self::parse_do_while),
+            Token::Switch => self.in_block_scope(Self::parse_switch),
             // In a block a label is a statement of its own, the ones after
             // it the ones it labels; `parse_body` gathers a label with its
             // statement where only one statement may stand.
@@ -5658,6 +5705,7 @@ impl<'a> Parser<'a> {
             }
             _ => (ty, vla_dim),
         };
+        self.note_sized_later(&name, &ty, init.as_ref());
         if self.qualified_function(&ty) {
             return Err(self.err(format!("`{name}` has a qualified function type (C99 6.7.3p8)")));
         }
@@ -5974,10 +6022,16 @@ impl<'a> Parser<'a> {
     /// case or default label takes the statement it labels (6.8.1): the
     /// run of labels and that statement come back together, so `if (d)
     /// case 2: f();` keeps the call in the if.
+    /// A selection or iteration statement's substatement, a block of its
+    /// own (C99 6.8.4p3, 6.8.5p5) whether or not it is a compound one.
     fn parse_body(&mut self) -> Result<Vec<Stmt>, Error> {
         if self.current == Token::LBrace {
             return self.parse_block_stmts();
         }
+        self.in_block_scope(Self::parse_bare_body)
+    }
+
+    fn parse_bare_body(&mut self) -> Result<Vec<Stmt>, Error> {
         if matches!(self.current, Token::Case | Token::Default) {
             let mut stmts = Vec::new();
             while matches!(self.current, Token::Case | Token::Default) {

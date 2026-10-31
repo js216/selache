@@ -2766,6 +2766,12 @@ fn compatible_types(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
 /// 6.5.16.1p1), the constraint an initializer and a `return` share too.
 fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'static str> {
     let to = resolve_type_chain(to, ctx);
+    // A bit-field has its declared type (C99 6.7.2.1p9): a `_Bool : 1`
+    // takes a pointer as a `_Bool` does.
+    let to = match to.unqualified() {
+        Type::Bitfield(base, _) => resolve_type_chain(base, ctx),
+        _ => to,
+    };
     let from = operand_type(ctx, value)?;
     let pointer = |t: &Type| matches!(t, Type::Pointer(_) | Type::FunctionPtr { .. });
     let integer = |t: &Type| t.is_integer() && !matches!(t, Type::Bool);
@@ -5390,6 +5396,13 @@ fn is_union_type(ty: &Type, ctx: &LowerCtx) -> bool {
 /// and register them so that forward references within the function can be
 /// resolved.
 fn collect_local_struct_defs(stmts: &[Stmt], defs: &mut Vec<(String, Vec<(String, Type)>)>) {
+    // A tag a type name defines, in a sizeof, a cast or a compound
+    // literal: `sizeof (struct t { int a; })`, then `struct t` after it.
+    let mut exprs = Vec::new();
+    stmts.iter().for_each(|s| stmt_exprs(s, &mut exprs));
+    for e in exprs {
+        collect_expr_type_defs(e, defs);
+    }
     for stmt in stmts {
         match stmt {
             Stmt::VarDecl { ty, .. } => collect_type_defs(ty, defs),
@@ -5418,6 +5431,50 @@ fn collect_local_struct_defs(stmts: &[Stmt], defs: &mut Vec<(String, Vec<(String
             }
             _ => {}
         }
+    }
+}
+
+/// The tags the type names in `e` define.
+pub(crate) fn collect_expr_type_defs(e: &Expr, defs: &mut Vec<(String, Vec<(String, Type)>)>) {
+    match e {
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            SizeofArg::Type(t) => collect_type_defs(t, defs),
+            SizeofArg::Expr(x) => collect_expr_type_defs(x, defs),
+        },
+        Expr::Cast(t, x) => {
+            collect_type_defs(t, defs);
+            collect_expr_type_defs(x, defs);
+        }
+        Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => collect_expr_type_defs(a, defs),
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Assign { target: a, value: b }
+        | Expr::CompoundAssign { target: a, value: b, .. }
+        | Expr::Index(a, b)
+        | Expr::Comma(a, b)
+        | Expr::ArrayDesignator { index: a, value: b } => {
+            collect_expr_type_defs(a, defs);
+            collect_expr_type_defs(b, defs);
+        }
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            collect_expr_type_defs(cond, defs);
+            collect_expr_type_defs(then_expr, defs);
+            collect_expr_type_defs(else_expr, defs);
+        }
+        Expr::Call { args, .. } | Expr::InitList(args) => args.iter().for_each(|a| collect_expr_type_defs(a, defs)),
+        Expr::CallIndirect { func_expr, args } => {
+            collect_expr_type_defs(func_expr, defs);
+            args.iter().for_each(|a| collect_expr_type_defs(a, defs));
+        }
+        _ => {}
     }
 }
 
@@ -8790,8 +8847,16 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             let val = lower_expr(ctx, value)?;
             let val_is_64 = ctx.is_64bit_vreg(val);
 
+            // A `_Bool` bit-field converts as a `_Bool` (C99 6.7.2.1p9,
+            // 6.3.1.2): 0.2 stored in a `_Bool : 1` is 1, not truncated
+            // to 0.  Another keeps its bits through the store's mask.
+            let conv_ty = target_ty.as_ref().map(|t| match resolve_type_chain(t, ctx) {
+                Type::Bitfield(base, _) if matches!(resolve_type_chain(&base, ctx).unqualified(), Type::Bool) => *base,
+                _ => t.clone(),
+            });
+
             // Coerce value to match target width.
-            let val = match (target_is_64, val_is_64, target_ty.as_ref()) {
+            let val = match (target_is_64, val_is_64, conv_ty.as_ref()) {
                 (_, _, Some(tty)) if target_is_double || ctx.is_double_vreg(val) => {
                     coerce_scalar_to_type(ctx, val, value, tty)
                 }
@@ -8811,10 +8876,9 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
 
             // Insert implicit float<->int conversion for non-64-bit targets.
             let val = if !target_is_64 {
-                if let Some(ref tty) = target_ty {
-                    coerce_scalar_to_type(ctx, val, value, tty)
-                } else {
-                    val
+                match conv_ty.as_ref() {
+                    Some(tty) => coerce_scalar_to_type(ctx, val, value, tty),
+                    None => val,
                 }
             } else {
                 val
@@ -11673,7 +11737,7 @@ fn forget_derefs(ctx: &mut LowerCtx, exprs: &[&Expr]) {
 }
 
 /// Every expression in `stmt`, nested statements included.
-fn stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
+pub(crate) fn stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
     match stmt {
         Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => out.push(e),
         Stmt::VarDecl { init, vla_dim, .. } => {
