@@ -7135,15 +7135,21 @@ fn vla_level_vregs(
     ty: &Type,
     dims: &[Expr],
 ) -> Result<Option<Vec<VReg>>> {
+    // The shape first: a length is evaluated once, by whoever takes it,
+    // so nothing is lowered here unless every level is.
+    let mut sizes: Vec<Option<usize>> = Vec::new();
+    let mut cur = resolve_type(ty, ctx);
+    while let Type::Array(inner, size) = cur.unqualified() {
+        sizes.push(*size);
+        cur = resolve_type(&inner.clone(), ctx);
+    }
+    let dynamic = sizes.iter().filter(|s| s.is_none()).count();
+    if dynamic == 0 || sizes.len() < 2 || dynamic != dims.len() {
+        return Ok(None);
+    }
     let mut levels: Vec<VReg> = Vec::new();
     let mut next_dim = 0usize;
-    let mut cur = resolve_type(ty, ctx);
-    let mut any_dynamic = false;
-    loop {
-        let (inner, size) = match cur.unqualified() {
-            Type::Array(inner, size) => (inner.clone(), *size),
-            _ => break,
-        };
+    for size in sizes {
         match size {
             Some(n) => {
                 let v = ctx.alloc_vreg();
@@ -7151,18 +7157,10 @@ fn vla_level_vregs(
                 levels.push(v);
             }
             None => {
-                let Some(expr) = dims.get(next_dim) else {
-                    return Ok(None);
-                };
+                levels.push(lower_expr(ctx, &dims[next_dim])?);
                 next_dim += 1;
-                any_dynamic = true;
-                levels.push(lower_expr(ctx, expr)?);
             }
         }
-        cur = resolve_type(&inner, ctx);
-    }
-    if !any_dynamic || levels.len() < 2 || next_dim != dims.len() {
-        return Ok(None);
     }
     Ok(Some(levels))
 }

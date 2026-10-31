@@ -2307,3 +2307,20 @@ fn sizeof_of_arithmetic_operands_is_an_integer_constant() {
     let run = run(src);
     assert_eq!(run.r0, 34, "{}", run.asm);
 }
+
+/// A one-level variable length is evaluated once, where the declarator
+/// or the typedef is (C99 6.7.5.2p4, 6.7.7p3): `int a[++x];` and
+/// `typedef int A[++x];` each add one to x, used or not.
+#[test]
+fn a_variable_length_is_evaluated_once() {
+    let src = "static int h(int x) {
+                 int a[++x];
+                 typedef int A[++x], B[++x];
+                 A b;
+                 a[0] = 1;
+                 return x * 100 + (int)(sizeof a / sizeof a[0]) * 10 + (int)(sizeof b / sizeof b[0]) + a[0] - 1;
+               }
+               int main(void) { return h(5); }";
+    let run = run(src);
+    assert_eq!(run.r0, 867, "{}", run.asm);
+}
