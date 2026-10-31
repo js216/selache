@@ -1451,7 +1451,9 @@ impl Preprocessor {
                                             depth + 1,
                                         )?;
                                         self.no_call_left_open(&ea, expanding, filename, line_num)?;
-                                        ea
+                                        // Rescanned in the replacement list, the
+                                        // names it passed over are read anew.
+                                        ea.replace(PASSED, "")
                                     } else {
                                         arg.clone()
                                     };
@@ -1484,8 +1486,15 @@ impl Preprocessor {
                                 )?;
                                 splice(&mut result, &expanded, text[i..].chars().next());
                             } else {
-                                // No args, emit the name literally.
+                                // No args, emit the name literally.  A `(`
+                                // that the rest of this text makes later
+                                // does not open a call of it (C99
+                                // 6.10.3.4p1); at the end of the text the
+                                // source after it still may.
                                 result.push_str(ident);
+                                if j < bytes.len() {
+                                    result.push(PASSED);
+                                }
                             }
                         }
                     }
@@ -3232,11 +3241,18 @@ const PLACEMARKER: char = '\u{1}';
 /// 6.10.3.4p2), through every rescan of the text it ends up in.
 const PAINT: char = '\u{3}';
 
-/// `text` with its paint gone; a space keeps a painted name apart from
-/// a word the paint stood between.
+/// After a function-like macro name a scan went past, no `(` following
+/// it: the text the scan then makes cannot make that name a call.
+const PASSED: char = '\u{6}';
+
+/// `text` with its paint and PASSED marks gone; a space keeps a
+/// painted name apart from a word the paint stood between.
 fn unpaint(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
+        if c == PASSED {
+            continue;
+        }
         if c == PAINT {
             if out.ends_with(|p: char| p.is_ascii_alphanumeric() || p == '_') {
                 out.push(' ');
@@ -3415,6 +3431,18 @@ mod tests {
         assert!(r.contains("int x = [~ 5];"), "{r}");
         let r = pp.process("#define k(y) y 5)\nk(h)\n", "test.c");
         assert!(r.is_err_and(|e| e.to_string().contains("unterminated argument list invoking macro \"f\"")));
+    }
+
+    #[test]
+    fn a_name_an_argument_passed_over_takes_its_call_from_the_rescan() {
+        let mut pp = Preprocessor::new();
+        let defs = "#define E(x) x\n#define LPRN (\n#define RP )\n#define E2(arg) arg\n";
+        let r = pp.process(&format!("{defs}a: E(E2 LPRN)7)\nb: E(E2 LPRN) 1 )\nc: E2 LPRN 1)\nd: E(E2 LPRN 2 RP)\n"), "test.c").unwrap();
+        for want in ["a: 7", "b: 1", "c: E2 ( 1)", "d: 2"] {
+            assert!(r.lines().any(|l| l.trim_end() == want), "{want}: {r}");
+        }
+        let r = pp.process(&format!("{defs}#define F E2 (\nE(F) 1)\n"), "test.c");
+        assert!(r.is_err_and(|e| e.to_string().contains("unterminated argument list invoking macro \"E2\"")));
     }
 
     #[test]
