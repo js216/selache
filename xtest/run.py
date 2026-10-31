@@ -18,11 +18,13 @@ corpus  every case under cases/ (or the CASEs given), in name order.  Each
         budgets.py.  -r carries on a stopped run, appending to its logs and
         skipping every case LOG.raw has a verdict for; -f N|NAME starts at
         the Nth case, or the named one.
-fuzz    endless csmith programs, case INDEX from master seed SEED (random
-        unless given, always printed): gcc and clang settle the answer,
+fuzz    endless random programs, case INDEX from master seed SEED (random
+        unless given, always printed), the profile by INDEX in turn: csmith's
+        aggregate, hard and max, and new_initcase.py's initializers (init).
+        gcc and clang settle the answer,
         selcc builds it, selsim and the board must agree.  Each case appends
         one line to FUZZ_LOG (default fuzz.log): time, selcc commit, m=SEED
-        n=INDEX, csmith seed and profile, verdict, board and selsim cycles,
+        n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
         why= for a failure; nothing else is kept.  Stops at the first
         failure unless --forever.  -1 runs one case (with -s and -n,
         reproduces it), -c COUNT that many; -p pins the profile.  --sim
@@ -97,7 +99,8 @@ RESULT = re.compile(r"\r?\ngot [0-9a-fA-F]+ ticks [0-9a-fA-F]+")
 HOST_RESULT = re.compile(r"got ([0-9a-fA-F]+)\n\Z")
 # Rust's exit status for a panic.
 PANIC = 101
-PROFILES = ("aggregate", "hard", "max")
+# csmith's three lanes and new_initcase.py's random initializers.
+PROFILES = ("aggregate", "hard", "max", "init")
 
 
 def capped():
@@ -313,14 +316,18 @@ def fuzz_seed(master, i):
 def prepare_fuzz(i, master, profile):
     seed = fuzz_seed(master, i)
     stem = f"{seed:08x}"
-    p = Prepared(i, f"cctest_csmith_{stem}")
-    p.extra = {"seed": seed, "stem": stem, "profile": profile,
-               "argv": " ".join(new_csmith.csmith_argv(seed, profile))}
     out = HERE / "build" / "fuzz" / "cases"
     out.mkdir(parents=True, exist_ok=True)
+    if profile == "init":
+        p = Prepared(i, f"cctest_init_{stem}")
+        argv = ["new_initcase.py", "--report", "--seed", str(seed)]
+    else:
+        p = Prepared(i, f"cctest_csmith_{stem}")
+        argv = ["new_csmith.py", "--report", "--seed", str(seed), "--profile", profile]
+    p.extra = {"seed": seed, "stem": stem, "profile": profile,
+               "argv": " ".join(argv if profile == "init" else new_csmith.csmith_argv(seed, profile))}
     t0 = time.monotonic()
-    r = subprocess.run([sys.executable, str(HERE / "new_csmith.py"), "--report", "--seed", str(seed),
-                        "--profile", profile, "--out-dir", str(out)],
+    r = subprocess.run([sys.executable, str(HERE / argv[0]), *argv[1:], "--out-dir", str(out)],
                        capture_output=True, text=True, preexec_fn=capped)
     p.extra["g"] = time.monotonic() - t0
     try:
@@ -625,7 +632,7 @@ def fuzz(args):
         print(f"{line} {why}"[:200], flush=True)
         if status not in ("PASS", "REJECT"):
             n["fail"] += 1
-            print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -1", flush=True)
+            print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -p {e['profile']} -1", flush=True)
 
     def clean(p):
         for f in (HERE / "build" / "fuzz" / "cases").glob(f"{p.name}.*"):
@@ -663,7 +670,7 @@ def fuzz(args):
     def jobs():
         i = index
         while count is None or i < index + count:
-            yield i, seed, profile or PROFILES[i % 3]
+            yield i, seed, profile or PROFILES[i % len(PROFILES)]
             i += 1
 
     print(f"run: fuzz from master seed {seed} index {index} (rerun with -s {seed} -n {index}), "
