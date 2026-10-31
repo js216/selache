@@ -2576,19 +2576,25 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut Ini
     let mark = env.scope.len();
     for stmt in stmts {
         match stmt {
-            Stmt::VarDecl { name, ty, init, .. } => {
+            Stmt::VarDecl { name, ty, init, is_static, .. } => {
                 if let Some(init) = init {
                     normalize_compound_literals(init, env)?;
                     normalize_elided_init_expr(init, ty, env)?;
                     size_by_initializer(ty, init);
+                    if !*is_static {
+                        expand_wide_string_inits(init, ty, env);
+                    }
                 }
                 env.scope.push((name.clone(), ty.clone()));
             }
             Stmt::DeclGroup(decls) => {
                 for d in decls.iter_mut() {
-                    if let Stmt::VarDecl { name, ty, init, .. } = d {
+                    if let Stmt::VarDecl { name, ty, init, is_static, .. } = d {
                         if let Some(init) = init {
                             normalize_compound_literals(init, env)?;
+                            if !*is_static {
+                                expand_wide_string_inits(init, ty, env);
+                            }
                         }
                         env.scope.push((name.clone(), ty.clone()));
                     }
@@ -2646,6 +2652,7 @@ fn normalize_compound_literals(x: &mut ast::Expr, env: &InitTypeEnv) -> Result<(
             normalize_compound_literals(init, env)?;
             normalize_elided_init_expr(init, ty, env)?;
             size_by_initializer(ty, init);
+            expand_wide_string_inits(init, ty, env);
         }
         Expr::Call { args, .. } => {
             for a in args.iter_mut() {
@@ -2716,6 +2723,47 @@ fn size_by_initializer(ty: &mut types::Type, init: &ast::Expr) {
 enum InitKey {
     Member(String),
     Index(i64),
+}
+
+/// Each wide string literal that initializes an array of `wchar_t` in
+/// `init`, bare or in its own braces (C99 6.7.8p15), as the list of its
+/// characters: an automatic object's initializer is stored item by item,
+/// and the literal itself stored the address of its static copy.
+fn expand_wide_string_inits(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
+    use ast::Expr;
+    let wide = match init {
+        Expr::WideStringLit(w) => Some(w.clone()),
+        Expr::InitList(items) => match items.as_slice() {
+            [Expr::WideStringLit(w)] => Some(w.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(w) = wide.filter(|_| env.fills_whole(&Expr::WideStringLit(Vec::new()), ty)) {
+        *init = Expr::InitList(w.iter().map(|&c| Expr::IntLit(i64::from(c), crate::token::IntSuffix::None)).collect());
+        return;
+    }
+    let Expr::InitList(items) = init else { return };
+    let mut step = env.first_step(ty);
+    for item in items.iter_mut() {
+        let (at, value) = match item {
+            Expr::DesignatedInit { field, value } => (Some(InitStep::Member(field.clone())), value.as_mut()),
+            Expr::ArrayDesignator { index, value } => (eval_const_int_expr(index).map(InitStep::Element), value.as_mut()),
+            other => (step.take(), other),
+        };
+        let Some(at) = at else { return };
+        let Some(sub) = env.step_type(ty, &at) else { return };
+        if is_designator(value) {
+            let mut one = Expr::InitList(vec![value.clone()]);
+            expand_wide_string_inits(&mut one, &sub, env);
+            if let Expr::InitList(mut v) = one {
+                *value = v.remove(0);
+            }
+        } else {
+            expand_wide_string_inits(value, &sub, env);
+        }
+        step = env.next_step(ty, &at);
+    }
 }
 
 fn is_designator(e: &ast::Expr) -> bool {

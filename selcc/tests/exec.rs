@@ -1839,3 +1839,22 @@ fn a_struct_completed_by_a_redeclaration_is_one_type() {
     let run = run(src);
     assert_eq!(run.r0, 3 + 40 + 50 + 8, "{}", run.asm);
 }
+
+/// A wide string literal initializing an automatic array of wchar_t is
+/// its characters, then zeros (C99 6.7.8p15, p21), bare or braced, as a
+/// member or a row: the array held the address of the literal's copy.
+#[test]
+fn an_automatic_wide_array_takes_the_characters() {
+    let src = "struct s { int w[4]; int k; };
+               int main(void) {
+                 int a[4] = L\"abc\";
+                 int b[] = { L\"de\" };
+                 struct s v = { L\"fg\", 7 };
+                 int m[2][3] = { L\"hi\", L\"jk\" };
+                 int *p = (int[3]){ L\"l\" };
+                 return (a[1] == 'b') + 2 * (a[3] == 0) + 4 * (b[1] == 'e') + 8 * (sizeof b == 12)
+                        + 16 * (v.w[1] == 'g' && v.w[2] == 0 && v.k == 7) + 32 * (m[1][1] == 'k')
+                        + 64 * (p[0] == 'l' && p[2] == 0); }";
+    let run = run(src);
+    assert_eq!(run.r0, 127, "{}", run.asm);
+}
