@@ -20,8 +20,9 @@ corpus  every case under cases/ (or the CASEs given), in name order.  Each
         the Nth case, or the named one.
 fuzz    endless random programs, case INDEX from master seed SEED (random
         unless given, always printed), the profile by INDEX in turn: csmith's
-        aggregate, hard and max, and new_initcase.py's initializers (init).
-        gcc and clang settle the answer,
+        aggregate, hard and max, new_initcase.py's initializers (init) and
+        new_yarpgen.py's YARPGen programs (yarpgen, $YARPGEN or yarpgen on
+        the path).  gcc and clang settle the answer,
         selcc builds it, selsim and the board must agree.  Each case appends
         one line to FUZZ_LOG (default fuzz.log): time, selcc commit, m=SEED
         n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
@@ -99,8 +100,9 @@ RESULT = re.compile(r"\r?\ngot [0-9a-fA-F]+ ticks [0-9a-fA-F]+")
 HOST_RESULT = re.compile(r"got ([0-9a-fA-F]+)\n\Z")
 # Rust's exit status for a panic.
 PANIC = 101
-# csmith's three lanes and new_initcase.py's random initializers.
-PROFILES = ("aggregate", "hard", "max", "init")
+# csmith's three lanes, new_initcase.py's random initializers and
+# new_yarpgen.py's YARPGen programs.
+PROFILES = ("aggregate", "hard", "max", "init", "yarpgen")
 
 
 def capped():
@@ -321,11 +323,14 @@ def prepare_fuzz(i, master, profile):
     if profile == "init":
         p = Prepared(i, f"cctest_init_{stem}")
         argv = ["new_initcase.py", "--report", "--seed", str(seed)]
+    elif profile == "yarpgen":
+        p = Prepared(i, f"cctest_yarpgen_{stem}")
+        argv = ["new_yarpgen.py", "--report", "--seed", str(seed)]
     else:
         p = Prepared(i, f"cctest_csmith_{stem}")
         argv = ["new_csmith.py", "--report", "--seed", str(seed), "--profile", profile]
     p.extra = {"seed": seed, "stem": stem, "profile": profile,
-               "argv": " ".join(argv if profile == "init" else new_csmith.csmith_argv(seed, profile))}
+               "argv": " ".join(argv if profile in ("init", "yarpgen") else new_csmith.csmith_argv(seed, profile))}
     t0 = time.monotonic()
     r = subprocess.run([sys.executable, str(HERE / argv[0]), *argv[1:], "--out-dir", str(out)],
                        capture_output=True, text=True, preexec_fn=capped)
