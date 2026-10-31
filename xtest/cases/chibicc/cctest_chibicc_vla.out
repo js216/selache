@@ -1,0 +1,11 @@
+sizeof(x) => 20
+sizeof(x) => 384
+sizeof(*x) => 480
+sizeof(**x) => 48
+sizeof(***x) => 4
+sizeof(x) => 60
+sizeof(*x) => 12
+sizeof(x) => 60
+sizeof(*x) => 20
+sizeof(char[2][n]) => 10
+OK
