@@ -356,6 +356,29 @@ fn grouping_close(rest: &[u8]) -> Option<usize> {
     matches!(next, b';' | b',' | b'=' | b':' | b')' | b'{').then_some(i)
 }
 
+/// `t` with each tagged structure or union down to its tag: one tag in
+/// one scope is one type, the declarations before its member list and the
+/// one that gives it (C99 6.7.2.3p1, p4).
+fn by_tag(t: &Type) -> Type {
+    let b = |t: &Type| Box::new(by_tag(t));
+    match t {
+        Type::Struct { name: Some(n), .. } => Type::Struct { name: Some(n.clone()), fields: Vec::new(), packed: 0 },
+        Type::Union { name: Some(n), .. } => Type::Union { name: Some(n.clone()), fields: Vec::new(), packed: 0 },
+        Type::Pointer(x) => Type::Pointer(b(x)),
+        Type::Const(x) => Type::Const(b(x)),
+        Type::Restrict(x) => Type::Restrict(b(x)),
+        Type::Volatile(x) => Type::Volatile(b(x)),
+        Type::Array(x, n) => Type::Array(b(x), *n),
+        Type::FunctionPtr { return_type, params, variadic, void_list } => Type::FunctionPtr {
+            return_type: b(return_type),
+            params: params.iter().map(by_tag).collect(),
+            variadic: *variadic,
+            void_list: *void_list,
+        },
+        _ => t.clone(),
+    }
+}
+
 fn is_type_start(t: &Token) -> bool {
     matches!(
         t,
@@ -4740,7 +4763,7 @@ impl<'a> Parser<'a> {
     }
 
     fn same_type(&self, a: &Type, b: &Type) -> bool {
-        match (self.untypedef(a), self.untypedef(b)) {
+        match (by_tag(&self.untypedef(a)), by_tag(&self.untypedef(b))) {
             (Type::Array(x, n), Type::Array(y, m)) => x == y && (n.is_none() || m.is_none() || n == m),
             (x, y) => x == y,
         }
@@ -6540,6 +6563,28 @@ mod tests {
     use crate::ast::*;
     use crate::token::IntSuffix;
     use crate::types::Type;
+
+    /// The declaration that completes a structure or union redeclares an
+    /// object of it declared while it was incomplete; another tag, or a
+    /// block's own tag of that name, is another type (C99 6.2.7p2,
+    /// 6.7.2.3p4).
+    #[test]
+    fn a_completed_struct_redeclares_its_object() {
+        for src in [
+            "extern struct X x; struct X {int v;} x;",
+            "extern union U u; union U {int v;} u;",
+            "extern struct X *p; struct X {int v;} *p;",
+            "struct X {int v;} x; extern struct X x;",
+        ] {
+            assert!(parse(src).is_ok(), "refused: {src}: {:?}", parse(src).err());
+        }
+        for src in [
+            "struct X {int v;}; extern struct X x; struct Y {int v;} x;",
+            "int f(void) { extern struct X x; return 0; } struct X {int v;} x;",
+        ] {
+            assert!(parse(src).is_err(), "taken: {src}");
+        }
+    }
 
     /// `int a, b;` declares two K&R parameters (920604-1).
     #[test]

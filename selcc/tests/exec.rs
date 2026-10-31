@@ -1825,3 +1825,17 @@ fn a_frame_slot_written_through_a_pointer_is_reloaded() {
     let run = run(src);
     assert_eq!(run.r0, 91, "{}", run.asm);
 }
+
+/// A declaration of an object of an incomplete structure and the one that
+/// completes the structure, `struct X {int v;} x`, name one type (C99
+/// 6.2.7p2, 6.7.2.3p4): the second is no conflict.
+#[test]
+fn a_struct_completed_by_a_redeclaration_is_one_type() {
+    let src = "extern struct X x;
+               extern union U u;
+               struct X { int v; int w; } x = { 3, 4 };
+               union U { int i; char c; } u;
+               int main(void) { struct X y = x; u.i = 50; return y.v + 10 * x.w + u.i + (int)sizeof x; }";
+    let run = run(src);
+    assert_eq!(run.r0, 3 + 40 + 50 + 8, "{}", run.asm);
+}
