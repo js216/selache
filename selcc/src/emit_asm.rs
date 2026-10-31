@@ -7317,7 +7317,10 @@ fn eliminate_fallthrough_frame_reload(
         let Some((stored_reg, slot)) = frame_store(&instrs[store_idx].instr) else {
             continue;
         };
-        if addr_taken.contains(&slot) {
+        // An address names the first word of its object, and the pointer
+        // reaches every word after it in the object too: a slot at or
+        // above any address taken may be one of them.
+        if addr_taken.iter().any(|&taken| taken <= slot) {
             continue;
         }
 

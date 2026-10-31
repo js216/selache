@@ -1806,3 +1806,22 @@ fn a_parenthesized_declarator_keeps_its_suffix() {
     let run = run(src);
     assert_eq!(run.r0, 10 + 200 + 8000 + 40000 + 400000, "{}", run.asm);
 }
+
+/// A pointer to a frame object writes a word past the first of it, after
+/// a store to that word and a branch; the load on the fallthrough path
+/// reads what the pointer wrote, not the register of the earlier store.
+#[test]
+fn a_frame_slot_written_through_a_pointer_is_reloaded() {
+    let src = "struct T { int a; int b; int c; };
+               int f(volatile int *k, int v) {
+                   struct T t = {1, 2, 3};
+                   struct T *volatile p = &t;
+                   int r = 0;
+                   t.b = v;
+                   if (*k == 0) { p->b = v + 5; r = t.b; }
+                   return r * 10 + t.a;
+               }
+               int main(void) { volatile int k = 0; return f(&k, 4); }";
+    let run = run(src);
+    assert_eq!(run.r0, 91, "{}", run.asm);
+}
