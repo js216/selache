@@ -79,11 +79,11 @@ fn main() {
             process::exit(1);
         }
     };
-    let steps: std::rc::Rc<std::cell::RefCell<Vec<(u32, u64)>>> = Default::default();
+    let steps: std::rc::Rc<std::cell::RefCell<Steps>> = Default::default();
     let mut m = Machine::new(&prog);
     if profile {
         let log = steps.clone();
-        m.watch = Some(Box::new(move |pc, cycles| log.borrow_mut().push((pc, cycles))));
+        m.watch = Some(Box::new(move |pc, cycles| log.borrow_mut().step(pc, cycles)));
     }
     m.trace = trace;
     m.watch_store = watch;
@@ -99,7 +99,10 @@ fn main() {
     if profile {
         let end = m.cycles;
         m.watch = None;
-        print_profile(&prog, &steps.borrow(), end);
+        let mut steps = steps.borrow_mut();
+        // The last step runs until the end.
+        steps.step(0, end);
+        print_profile(&prog, std::mem::take(&mut steps.per_pc));
     }
     match stop {
         Stop::Halted => {}
@@ -114,17 +117,28 @@ fn main() {
     }
 }
 
-/// Cycles per function and the costliest instructions: each step is
-/// charged the cycles until the next step began.
-fn print_profile(prog: &selsim::load::Program, steps: &[(u32, u64)], end: u64) {
-    use std::collections::HashMap;
-    let mut per_pc: HashMap<u32, (u64, u64)> = HashMap::new();
-    for (i, &(pc, at)) in steps.iter().enumerate() {
-        let next = steps.get(i + 1).map_or(end, |s| s.1);
-        let e = per_pc.entry(pc).or_default();
-        e.0 += next - at;
-        e.1 += 1;
+/// The cycles and runs of each instruction so far: a step is charged the
+/// cycles until the next one begins.
+#[derive(Default)]
+struct Steps {
+    per_pc: std::collections::HashMap<u32, (u64, u64)>,
+    last: Option<(u32, u64)>,
+}
+
+impl Steps {
+    fn step(&mut self, pc: u32, cycles: u64) {
+        if let Some((p, at)) = self.last {
+            let e = self.per_pc.entry(p).or_default();
+            e.0 += cycles - at;
+            e.1 += 1;
+        }
+        self.last = Some((pc, cycles));
     }
+}
+
+/// Cycles per function and the costliest instructions.
+fn print_profile(prog: &selsim::load::Program, per_pc: std::collections::HashMap<u32, (u64, u64)>) {
+    use std::collections::HashMap;
     let total: u64 = per_pc.values().map(|v| v.0).sum();
     let mut per_fn: HashMap<String, (u64, u64)> = HashMap::new();
     for (pc, (c, n)) in &per_pc {
