@@ -607,6 +607,9 @@ pub struct Machine<'p> {
     l2_pm_same: u64,
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
+    /// When the instruction before formed its address: the running one
+    /// forms its own a cycle later at the soonest.
+    prev_addr: u64,
     /// When the address registers the instruction running now uses were
     /// ready.
     addr_ready: u64,
@@ -777,6 +780,7 @@ impl<'p> Machine<'p> {
             l2_pm: false,
             l2_pm_same: 0,
             dag_held: 0,
+            prev_addr: 0,
             addr_ready: 0,
             compute_held: 0,
             l2_fetch_part: 0,
@@ -1006,10 +1010,17 @@ impl<'p> Machine<'p> {
         // cycles a pass, 24, 24 and 26 with 1 to 3 NOPs, where one of a DM
         // load takes 6 (xtest/simcal_mb.py set 136).  The word the DM half
         // just read is another matter, below.
+        // An instruction held forming its address holds the one behind it
+        // there too: a read right after `DM(3, I4) = R1`, which waited for
+        // `I4 = R3`, requests a cycle after that store formed its address
+        // (set 138, wrd_reg_st_* and wrd_ld_st_*: 2 cycles a run later at
+        // every other phase of the system clock than with the store's
+        // address formed early, wrd_far_st_*; cctest_llvm_bench_dhrystone_dry).
+        let formed = (self.cur_x + self.dag_held).max(self.prev_addr + 1);
         let early = if self.l2_pm && word != self.l2_read_word.0 {
-            self.cycles.saturating_sub(1).max(self.cur_x + self.dag_held)
+            self.cycles.saturating_sub(1).max(formed)
         } else {
-            self.cur_x + self.dag_held
+            formed
         };
         let mut request = early.max(pending).max(self.addr_ready.saturating_sub(3));
         let same_pm = self.l2_pm && word == self.l2_read_word.0;
@@ -3375,6 +3386,7 @@ impl<'p> Machine<'p> {
             self.y_hist = [y.saturating_sub(d), y.saturating_sub(d + 1), y.saturating_sub(d + 2)];
             self.held_pipeline = false;
         }
+        self.prev_addr = self.cur_x + self.dag_held;
         self.cur_x = self.y_hist[2];
         self.dag_held = 0;
         self.addr_ready = 0;
@@ -4803,6 +4815,22 @@ mod tests {
             cycles(&["R3 = 0x20000000", "NOP", "NOP", "NOP", set_i4, "R1 = DM(I4, M5)"])
         };
         assert_eq!(with("I4 = R3"), with("I4 = 0x20000000") + 4);
+    }
+
+    /// A store that waited for its I4 holds the L2 read behind it until a
+    /// cycle after it formed its address: with `I4 = R3` just before the
+    /// store the read's data come 4 cycles later than with I4 written long
+    /// before, at either phase of the system clock (xtest/simcal_mb.py set
+    /// 138, wrd_reg_st_* against wrd_far_st_*).
+    #[test]
+    fn a_read_after_a_held_store_forms_its_address_after_it() {
+        let run = |nops: usize, late: bool| {
+            let mut v = vec!["R3 = 0x20000000", "M5 = 0", if late { "NOP" } else { "I4 = R3" }];
+            v.extend(std::iter::repeat_n("NOP", 6 + nops));
+            v.extend([if late { "I4 = R3" } else { "NOP" }, "DM (0x3, I4) = R1", "R0 = DM (I4, M5)", "R2 = R0"]);
+            cycles(&v)
+        };
+        assert_eq!([run(0, true) - run(0, false), run(1, true) - run(1, false)], [4, 4]);
     }
 
     /// Stores to L2 back to back go two in three cycles; once the

@@ -111,6 +111,19 @@ pass, as selsim charges).  Still off: jump loops of two to four reads
 nested, sets 50 and 51 nn_pm_* and ni_pm_*), and the FADDR readings a
 unit out, which a cycle-exact pipeline would have to place.
 
+Two cases selcc's PASS removals moved show the jump loop's miss in
+compiled code (2026-10-31, builds in ~/s7n on the VM).  In
+cctest_llvm_bench_mcgill_queens two PM stores, the second three
+instructions before `CJUMP find (DB)`, miss each call on the board
+once the `R4 = PASS R4` between is gone, and a NOP anywhere from the
+second store to the CJUMP costs nothing there; selsim keeps the units
+cached.  In cctest_csmith_5daf02be's loop of `R0 = PM(I12, M13); R0 = R0
++ R10; PM(I12, M13) = R0; JUMP back` one access misses every pass at one
+placement and none a short word later, selsim hitting at both.  A rule
+caching a missed unit only once the decoder reaches it, never past a
+taken branch, made sets 28, 60, 61, 63 and 115 to 124 worse (set 120: 4
+variants off to 81), so it is not in selsim.
+
 The same placement error shows in long straight copies through two
 index registers stepping in turn, `R0 = PM(1, I12)` every other
 instruction (selcc's copy of an initializer past offset_chains' reach).
