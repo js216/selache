@@ -803,6 +803,11 @@ impl<'a> Parser<'a> {
             // word; `aligned(N)` N bytes.
             let mut aligned_at = None;
             loop {
+                // A list the file ends inside: advancing at the end stays
+                // there, and this loop never ended (gcc.dg 20040910-1).
+                if self.current == Token::Eof {
+                    return Err(self.err("`__attribute__` list not closed before the end of the file".to_string()));
+                }
                 match depth {
                     1 => malformed |= !matches!(self.current, Token::LParen | Token::RParen) || (self.current == Token::RParen) != named,
                     2 => match self.current {

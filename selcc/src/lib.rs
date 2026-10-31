@@ -24002,6 +24002,15 @@ mod tests {
         );
     }
 
+    /// An `__attribute__` list the file ends inside is refused; reading on
+    /// past the end never finished.
+    #[test]
+    fn an_unclosed_attribute_list_is_refused() {
+        let e = crate::compile_to_asm("__attribute__((foo)  int f (){}\n", "attr.c", &Default::default())
+            .expect_err("an unclosed attribute list");
+        assert!(e.to_string().contains("not closed"), "{e}");
+    }
+
     /// A name is in scope from its declaration on (C99 6.2.1p7): a global
     /// named above it, or a function called above its declaration, is
     /// refused even in a static function that a pass inlines into one
