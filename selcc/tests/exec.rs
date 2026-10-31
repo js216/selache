@@ -2291,3 +2291,19 @@ fn a_union_initialized_through_two_members_holds_the_last() {
     let run = run(src);
     assert_eq!(run.r0, 31, "{}", run.asm);
 }
+
+/// `sizeof` of a literal, of an arithmetic or relational operator or of
+/// an arithmetic conditional is its type's size, a constant a bit-field
+/// width or an enumerator may be (C99 6.5.3.4p2, 6.3.1.8, 6.6p6).
+#[test]
+fn sizeof_of_arithmetic_operands_is_an_integer_constant() {
+    let src = "struct a { int x : sizeof(0 ? 1 : 2); int y : sizeof((char)1 + (char)1); };
+               enum { E1 = sizeof(0 ? 1 : 2), E2 = sizeof((char)1 + (char)1), E3 = sizeof(1.0f * 2), E4 = sizeof('a' == 1),
+                      E5 = sizeof((char)1 << 1), E6 = sizeof(1 ? 2.0f : 3) };
+               int main(void) {
+                 struct a s = { 7, 15 };
+                 return E1 + E2 + E3 + E4 + E5 + E6 + 10 * (s.x == 7 && s.y == -1);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 34, "{}", run.asm);
+}

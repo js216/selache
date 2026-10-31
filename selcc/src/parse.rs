@@ -4826,15 +4826,44 @@ impl<'a> Parser<'a> {
                     t => Some(t),
                 }
             }
-            // Two arms of one structure or union type give it; arithmetic
-            // ones would need their conversions.
+            // Two arms of one structure or union type give it, arithmetic
+            // ones their usual arithmetic conversion (C99 6.5.15p5).
             Expr::Ternary { then_expr, else_expr, .. } => {
                 let t = self.operand_type_here(then_expr)?;
                 let aggregate = matches!(self.resolve_typedefs(&t).unqualified(), Type::Struct { .. } | Type::Union { .. });
-                (aggregate && self.operand_type_here(else_expr).as_ref() == Some(&t)).then_some(t)
+                if aggregate {
+                    return (self.operand_type_here(else_expr).as_ref() == Some(&t)).then_some(t);
+                }
+                self.arithmetic_common_type(&t, &self.operand_type_here(else_expr)?)
             }
+            Expr::IntLit(v, suffix) => Some(crate::lower::int_literal_type(*v, *suffix)),
+            Expr::CharLit(_) => Some(Type::Int),
+            Expr::FloatLit(_) => Some(Type::Float),
+            Expr::DoubleLit(_) => Some(Type::Double { long: false }),
+            // A comparison or a logical operator gives an int, a shift its
+            // promoted left operand's type, the others on arithmetic
+            // operands their usual arithmetic conversion (C99 6.5.5-6.5.14).
+            Expr::Binary { op, lhs, rhs } => match op {
+                BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::LogAnd | BinaryOp::LogOr => {
+                    Some(Type::Int)
+                }
+                BinaryOp::Shl | BinaryOp::Shr => {
+                    let t = self.resolve_typedefs(&self.operand_type_here(lhs)?).unqualified().clone();
+                    t.is_integer().then(|| t.integer_promoted())
+                }
+                _ => self.arithmetic_common_type(&self.operand_type_here(lhs)?, &self.operand_type_here(rhs)?),
+            },
             _ => None,
         }
+    }
+
+    /// The type two arithmetic operands convert to (C99 6.3.1.8), or
+    /// nothing when either is not arithmetic.
+    fn arithmetic_common_type(&self, a: &Type, b: &Type) -> Option<Type> {
+        let a = self.resolve_typedefs(a).unqualified().clone();
+        let b = self.resolve_typedefs(b).unqualified().clone();
+        let arithmetic = |t: &Type| (t.is_integer() || t.is_float()) && !matches!(t, Type::Complex(_));
+        (arithmetic(&a) && arithmetic(&b)).then(|| Type::usual_arithmetic_conversion(&a, &b))
     }
 
     /// The value of the integer constant expression an enumerator, a case
