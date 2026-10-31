@@ -1949,3 +1949,21 @@ fn an_inlined_helper_keeps_its_own_declarations() {
     let run = run(src);
     assert_eq!(run.r0, 110000 + 304 + 304 + 1, "{}", run.asm);
 }
+
+/// Each declarator of a declaration with several elides braces as a
+/// lone one does, and so does an initializer of a structure or typedef
+/// name a block declares (C99 6.7.8p20): all were refused as past the
+/// last member.
+#[test]
+fn a_block_declaration_elides_braces() {
+    let src = "struct s { int x[2]; int y; };
+               int main(void) {
+                 struct s a = { 1, 2, 3 }, b = { 4, 5, 6 };
+                 struct in { int x[2]; };
+                 struct out { struct in i; int y; } c = { 7, 8, 9 };
+                 typedef struct { int y; int x[2]; } T;
+                 T e = { 11, 12, 13 };
+                 return a.y + 10 * b.x[1] + 100 * c.y + 1000 * e.x[1]; }";
+    let run = run(src);
+    assert_eq!(run.r0, 3 + 50 + 900 + 13000, "{}", run.asm);
+}

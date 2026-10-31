@@ -2562,10 +2562,14 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) -> Result<()> 
             size_by_initializer(&mut global.ty, init);
         }
     }
+    let file_tags = env.tags.clone();
     for f in &mut unit.functions {
         let mark = env.scope.len();
         env.scope.extend(f.params.iter().cloned());
+        // The structures the body defines, each tag a name of its own.
+        collect_const_scalar_local_struct_defs(&f.body, &mut env.tags);
         normalize_elided_initializers_in_stmts(&mut f.body, &mut env)?;
+        env.tags.clone_from(&file_tags);
         env.scope.truncate(mark);
     }
     Ok(())
@@ -2574,29 +2578,30 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) -> Result<()> 
 fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut InitTypeEnv) -> Result<()> {
     use ast::Stmt;
     let mark = env.scope.len();
+    // The block's typedef names, each with what it hid, for its end.
+    let mut hidden: Vec<(String, Option<types::Type>)> = Vec::new();
     for stmt in stmts {
         match stmt {
             Stmt::VarDecl { name, ty, init, is_static, .. } => {
-                if let Some(init) = init {
-                    normalize_compound_literals(init, env)?;
-                    normalize_elided_init_expr(init, ty, env)?;
-                    size_by_initializer(ty, init);
-                    if !*is_static {
-                        expand_wide_string_inits(init, ty, env);
-                    }
-                }
+                normalize_local_init(ty, init.as_mut(), *is_static, env)?;
                 env.scope.push((name.clone(), ty.clone()));
             }
+            Stmt::Typedef { name, ty, .. } => {
+                hidden.push((name.clone(), env.typedefs.insert(name.clone(), ty.clone())));
+            }
+            // `struct s a = {1, 2, 3}, b = {4, 5, 6};`: each declarator's
+            // initializer elides braces as a lone declaration's does.
             Stmt::DeclGroup(decls) => {
                 for d in decls.iter_mut() {
-                    if let Stmt::VarDecl { name, ty, init, is_static, .. } = d {
-                        if let Some(init) = init {
-                            normalize_compound_literals(init, env)?;
-                            if !*is_static {
-                                expand_wide_string_inits(init, ty, env);
-                            }
+                    match d {
+                        Stmt::VarDecl { name, ty, init, is_static, .. } => {
+                            normalize_local_init(ty, init.as_mut(), *is_static, env)?;
+                            env.scope.push((name.clone(), ty.clone()));
                         }
-                        env.scope.push((name.clone(), ty.clone()));
+                        Stmt::Typedef { name, ty, .. } => {
+                            hidden.push((name.clone(), env.typedefs.insert(name.clone(), ty.clone())));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -2639,7 +2644,26 @@ fn normalize_elided_initializers_in_stmts(stmts: &mut [ast::Stmt], env: &mut Ini
             _ => {}
         }
     }
+    for (name, old) in hidden.into_iter().rev() {
+        match old {
+            Some(ty) => env.typedefs.insert(name, ty),
+            None => env.typedefs.remove(&name),
+        };
+    }
     env.scope.truncate(mark);
+    Ok(())
+}
+
+/// A block-scope object's initializer, grouped by the braces it elides
+/// and sizing an array of unknown size.
+fn normalize_local_init(ty: &mut types::Type, init: Option<&mut ast::Expr>, is_static: bool, env: &InitTypeEnv) -> Result<()> {
+    let Some(init) = init else { return Ok(()) };
+    normalize_compound_literals(init, env)?;
+    normalize_elided_init_expr(init, ty, env)?;
+    size_by_initializer(ty, init);
+    if !is_static {
+        expand_wide_string_inits(init, ty, env);
+    }
     Ok(())
 }
 
