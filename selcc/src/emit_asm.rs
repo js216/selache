@@ -2730,6 +2730,7 @@ fn is_address_constant(
                 || const_literal_plus_offset(expr, tctx).is_some()
         }
         Expr::Cast(_, inner) => is_address_constant(inner, tctx, ictx),
+        e if decays_to_static_address(e, tctx, ictx.global_types) => true,
         Expr::Ident(name) => {
             ictx.functions.contains(name)
                 || matches!(
@@ -2739,6 +2740,19 @@ fn is_address_constant(
         }
         _ => false,
     }
+}
+
+/// Whether `expr` is a member or an element of a static object that is an
+/// array, `f.buf` or `(&a[2])->buf`: it converts to the address of its
+/// first element (C99 6.3.2.1p3), an address constant (6.6p9).
+fn decays_to_static_address(
+    expr: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+    globals: &HashMap<String, crate::types::Type>,
+) -> bool {
+    matches!(expr, Expr::Member(..) | Expr::Arrow(..) | Expr::Index(..))
+        && static_expr_type(expr, tctx, globals).is_some_and(|t| matches!(strip_type(&t, tctx), crate::types::Type::Array(..)))
+        && resolve_static_lvalue(expr, tctx, globals).is_some()
 }
 
 fn flatten_const_aggregate_bytes(
@@ -4513,6 +4527,9 @@ fn eval_init_word(
             }
         }
         Expr::Ident(name) => Ok(InitWord::Sym(name.clone())),
+        e if decays_to_static_address(e, tctx, ictx.global_types) => {
+            eval_init_word(&Expr::AddrOf(Box::new(e.clone())), tctx, ictx)
+        }
         Expr::AddrOf(inner) => match inner.as_ref() {
             Expr::Ident(name) => Ok(InitWord::Sym(name.clone())),
             // C99 6.5.2.5p6: a compound literal at file scope has

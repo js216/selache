@@ -1906,3 +1906,25 @@ fn a_typedef_of_no_declarator_defines_its_struct() {
     let run = run(src);
     assert_eq!(run.r0, 1 + 30 + 400 + 80 + 5000, "{}", run.asm);
 }
+
+/// An array member or element of a static object decays to an address
+/// constant in a file-scope initializer (C99 6.3.2.1p3, 6.6p9): `f.unbuf`,
+/// `b[2].unbuf`, `(&b[2])->unbuf`, positional or designated.
+#[test]
+fn a_static_array_member_is_an_address_constant() {
+    let src = "struct f { int fd; unsigned char *buf; unsigned char unbuf[3]; unsigned char *rp; };
+               struct f f;
+               struct f b[3] = {
+                 { .fd = 0 },
+                 { .fd = -1, .buf = f.unbuf },
+                 { 2, (&b[2])->unbuf, { 0 }, b[2].unbuf + 1 },
+               };
+               unsigned char *p = f.unbuf;
+               int m[2][3];
+               int *q = m[1];
+               int main(void) {
+                 return (b[1].buf == f.unbuf) + 2 * (b[2].buf == b[2].unbuf) + 4 * (b[2].rp == &b[2].unbuf[1])
+                        + 8 * (p == &f.unbuf[0]) + 16 * (q == &m[1][0]); }";
+    let run = run(src);
+    assert_eq!(run.r0, 31, "{}", run.asm);
+}
