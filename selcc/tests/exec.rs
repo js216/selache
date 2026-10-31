@@ -2324,3 +2324,18 @@ fn a_variable_length_is_evaluated_once() {
     let run = run(src);
     assert_eq!(run.r0, 867, "{}", run.asm);
 }
+
+/// An abstract declarator of a pointer to a function returning a pointer
+/// to an array, `int (*(*)(void))[3]`, names a type in a cast and in
+/// sizeof, and its variable length is evaluated (C99 6.7.6, 6.7.5.2p4).
+#[test]
+fn an_abstract_pointer_to_a_function_returning_an_array_pointer_is_a_type_name() {
+    let src = "static int (*row(void))[3] { static int r[3] = { 4, 5, 6 }; return &r; }
+               static int g(int i) { (int (*(*)(void))[++i])0; return i; }
+               int main(void) {
+                 int (*(*p)(void))[3] = (int (*(*)(void))[3])row;
+                 return sizeof(int (*(*)(void))[3]) * 100 + (*p())[1] * 10 + g(5);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 456, "{}", run.asm);
+}

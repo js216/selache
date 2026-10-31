@@ -4058,7 +4058,22 @@ impl<'a> Parser<'a> {
     /// decision for the named declarator `int (*p)[3]`.
     fn parse_paren_abstract_declarator(&mut self, base_ty: Type) -> Result<Type, Error> {
         self.advance()?; // (
-        let stars = self.parse_qualified_stars()?;
+        let mut stars = self.parse_qualified_stars()?;
+        // `(*(*)(void))`, the abstract form of `int (*(*f)(void))[3]`: a
+        // pointer to a function that returns what the outer declarator
+        // makes, as `parse_paren_ptr_decl` has it for a named one.
+        let starts_star = || self.lexer.remaining_bytes().iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'*');
+        if self.current == Token::LParen && !stars.is_empty() && starts_star() {
+            self.advance()?;
+            let inner_stars = self.parse_qualified_stars()?;
+            self.expect(&Token::RParen)?;
+            if self.current == Token::LParen {
+                let (params, variadic, void_list) = self.parse_fnptr_params()?;
+                self.inner_fn = Some((inner_stars, params, variadic, void_list));
+            } else {
+                stars.extend(inner_stars);
+            }
+        }
         // `(*[2])`, the abstract form of `int (*p[2])(void)`: an array
         // of pointers rather than a pointer.
         let (has_brackets, array_dim) = if self.current == Token::LBracket {
