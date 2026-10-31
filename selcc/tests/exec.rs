@@ -1967,3 +1967,14 @@ fn a_block_declaration_elides_braces() {
     let run = run(src);
     assert_eq!(run.r0, 3 + 50 + 900 + 13000, "{}", run.asm);
 }
+
+/// A character the source spells in UTF-8 is one wide character in a
+/// wide literal, its code point (C99 6.4.4.4p11, 6.4.5p5): `L'á'` was its
+/// last byte, 0xa1, and `L"aáb"` had five elements.
+#[test]
+fn a_utf8_character_is_one_wide_character() {
+    let src = "static const int ws[] = L\"aáb\";
+               int main(void) { int c = L'á'; return c * 100 + (int)(sizeof ws / sizeof ws[0]) * 10 + (ws[1] == 0xe1); }";
+    let run = run(src);
+    assert_eq!(run.r0, 22500 + 40 + 1, "{}", run.asm);
+}

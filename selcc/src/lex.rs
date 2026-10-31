@@ -160,6 +160,28 @@ impl<'a> Lexer<'a> {
         self.src.get(self.pos + 1).copied()
     }
 
+    /// The source character at hand, all of its UTF-8 bytes: in a wide
+    /// literal it is one wide character, its code point, the value the
+    /// `\u` naming it has (C99 6.4.4.4p11, 6.4.5p5).
+    fn advance_source_char(&mut self) -> u32 {
+        let rest = &self.src[self.pos..];
+        let len = match rest[0] {
+            0xF0.. => 4,
+            0xE0.. => 3,
+            0xC0.. => 2,
+            _ => 1,
+        };
+        match rest.get(..len).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.chars().next()) {
+            Some(c) => {
+                for _ in 0..len {
+                    self.advance();
+                }
+                u32::from(c)
+            }
+            None => u32::from(self.advance()),
+        }
+    }
+
     fn advance(&mut self) -> u8 {
         let ch = self.src[self.pos];
         self.pos += 1;
@@ -661,10 +683,7 @@ impl<'a> Lexer<'a> {
                     // wchar_t is int: the value converts to it (C99 6.4.4.4p11).
                     val = Some(i64::from(self.read_escape_value(line, col, true)? as i32));
                 }
-                Some(ch) => {
-                    self.advance();
-                    val = Some(ch as u32 as i64);
-                }
+                Some(_) => val = Some(i64::from(self.advance_source_char())),
             }
         }
         self.advance(); // skip closing quote
@@ -698,10 +717,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     chars.push(self.read_escape_value(line, col, true)?);
                 }
-                Some(ch) => {
-                    self.advance();
-                    chars.push(ch as u32);
-                }
+                Some(_) => chars.push(self.advance_source_char()),
             }
         }
         Ok(Token::WideStringLit(chars))
@@ -2071,6 +2087,15 @@ mod tests {
     fn lex_ucn_start_identifier() {
         let tokens = tokenize(r"\u00E9var").unwrap();
         assert_eq!(tokens, vec![Token::Ident("\u{00E9}var".into())]);
+    }
+
+    /// A character the source spells in UTF-8 is one wide character in a
+    /// wide literal, its code point, as `\u` gives it.
+    #[test]
+    fn lex_wide_literal_decodes_utf8() {
+        assert_eq!(tokenize("L'á'").unwrap(), vec![Token::IntLit(0xE1, IntSuffix::None)]);
+        assert_eq!(tokenize("L'€'").unwrap(), tokenize(r"L'\u20AC'").unwrap());
+        assert_eq!(tokenize("L\"aáb😀\"").unwrap(), vec![Token::WideStringLit(vec![0x61, 0xE1, 0x62, 0x1F600])]);
     }
 
     #[test]
