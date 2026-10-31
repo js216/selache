@@ -2374,3 +2374,18 @@ fn a_length_that_writes_a_local_forgets_its_value() {
     let run = run(src);
     assert_eq!(run.r0, 19, "{}", run.asm);
 }
+
+/// A small-typed variable a for statement's init declares with a constant
+/// is stepped by the loop, so the test reads the stepped value from the
+/// second pass on: `i < 1` with `i` 0 is not true forever.
+#[test]
+fn a_for_init_value_the_loop_steps_is_not_taken_for_the_test() {
+    let src = "volatile int n;
+               int main(void) {
+                   for (_Bool i = (_Bool)0; i < (_Bool)1; i += (_Bool)1) n++;
+                   for (unsigned char c = 0; c < 4; c += 1) n += 2;
+                   return n;
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 9, "{}", run.asm);
+}

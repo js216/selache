@@ -11888,6 +11888,9 @@ fn substitute_bool_locals_in_stmts(
                         gotos,
                     );
                 }
+                // A name the init declares with a value the loop assigns
+                // again: the test sees it changed from the second pass on.
+                invalidate_bool_env(&mut loop_env, &changed);
                 if let Some(cond) = cond {
                     substitute_bool_locals_in_expr(cond, &loop_env);
                 }
