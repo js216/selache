@@ -2847,6 +2847,12 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 None => return Ok(()),
             },
         };
+        // What initializes the whole subobject: a brace list, a scalar for
+        // a scalar, or one value of the aggregate's own type.  A scalar
+        // that brace elision takes into an aggregate sets only its first
+        // scalar (C99 6.7.8p20).
+        let whole = !is_designator(value)
+            && (matches!(value, ast::Expr::InitList(_)) || !env.is_aggregate(&slot_ty) || env.fills_whole(value, &slot_ty));
         let (value, take) = if is_designator(value) {
             // A designator chain names a subobject further in.
             (value.clone(), 1)
@@ -2875,7 +2881,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         // An initializer for the whole subobject overrides every earlier
         // one for it or for a part of it (C99 6.7.8p19): after
         // `.d = {[0] = 3, [2] = 5}, .d = {[0] = 4}`, d[2] is 0.
-        if key.is_some() && !is_designator(&value) {
+        if key.is_some() && whole {
             let mut k = 0;
             out.retain(|_| {
                 k += 1;
