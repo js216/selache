@@ -34,17 +34,20 @@ class Board:
         self.host, self.spool = host, spool
         self.id = re.sub(r"[^A-Za-z0-9-]", "-", f"{socket.gethostname()}-{os.getpid()}")
         self.seq = 0
+        self.unshipped = {}
         self.text = ""
         self.ctl = f"/tmp/.sel-board-{os.getpid()}"
         self.env = dict(os.environ, SSHPASS=os.environ.get("BOARD_PW", "root"))
 
     def ssh(self, cmd, stdin=None):
+        return self.ssh_run(cmd, stdin).stdout.strip()
+
+    def ssh_run(self, cmd, stdin=None):
         opts = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", "ControlMaster=auto",
                 "-o", f"ControlPath={self.ctl}", "-o", "ControlPersist=120"]
-        p = subprocess.run(["sshpass", "-e", "ssh", *opts, f"root@{self.host}", cmd],
-                           stdin=stdin, capture_output=True, text=True, errors="replace", env=self.env)
-        return p.stdout.strip()
+        return subprocess.run(["sshpass", "-e", "ssh", *opts, f"root@{self.host}", cmd],
+                              stdin=stdin, capture_output=True, text=True, errors="replace", env=self.env)
 
     def serving(self):
         return self.ssh(f"test -d {self.spool}/in && echo yes") == "yes"
@@ -54,12 +57,18 @@ class Board:
         self.seq += 1
         job = f"{self.id}-{self.seq}.{Path(ldr).name}"
         with open(ldr, "rb") as f:
-            self.ssh(f"cat > {self.spool}/in/.{job} && mv {self.spool}/in/.{job} {self.spool}/in/{job}", f)
-        return re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", job)
+            p = self.ssh_run(f"cat > {self.spool}/in/.{job} && mv {self.spool}/in/.{job} {self.spool}/in/{job}", f)
+        name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", job)
+        if p.returncode != 0:
+            self.unshipped[name] = f"ssh exit {p.returncode}: {p.stderr.strip() or 'no message'}"
+        return name
 
     def wait(self, job):
         """The job's result line, or '' if the board never answered; what the
         DSP sent meanwhile is left in self.text."""
+        if job in self.unshipped:
+            self.text = f"board: the stream never reached the board ({self.unshipped.pop(job)})\n"
+            return ""
         out = f"{self.spool}/out/{job}"
         cmd = (f"n=0; while [ ! -f {out}.res ] && [ $n -lt {POLLS} ]; do sleep 0.1; n=$((n+1)); done; "
                f"cat {out}.res 2>/dev/null; echo {MARK}; cat {out}.txt 2>/dev/null; rm -f {out}.res {out}.txt")
