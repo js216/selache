@@ -2440,3 +2440,15 @@ fn a_computed_step_is_not_taken_for_a_step_of_one() {
     let run = run(src);
     assert_eq!(run.r0, 12, "{}", run.asm);
 }
+
+/// A char array member whose last word another member shares sets its
+/// own bytes (C99 6.7.8p19): laid out by whole words it zeroed the
+/// `.m1 = 75` an earlier item had set in byte 6.
+#[test]
+fn an_array_member_keeps_its_neighbours() {
+    let src = "struct s0 { char m0[2][3]; char m1; };
+               int main(void) { struct s0 x = { .m1 = 75, .m0 = { { 0, 0, 4 }, { 77 } } };
+                                return x.m1 + x.m0[0][2] * 100 + x.m0[1][0] * 1000; }";
+    let run = run(src);
+    assert_eq!(run.r0, 75 + 400 + 77000, "{}", run.asm);
+}

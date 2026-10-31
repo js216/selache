@@ -15620,6 +15620,14 @@ fn anon_member_field(fields: &[(String, Type)], target: &str) -> Option<(usize, 
 
 /// `.field = v` designators jump to that field and subsequent
 /// positional items continue from there.
+/// Whether an earlier item set a byte of another member within the words
+/// the member at `byte_off..end` takes: whole-word stores for it would
+/// write over that byte.
+fn overwrites_earlier(earlier: &[(u32, u32)], byte_off: u32, end: u32) -> bool {
+    let (lo, hi) = (byte_off / 4 * 4, end.div_ceil(4) * 4);
+    earlier.iter().any(|&(from, to)| from < hi && to > lo && (to <= byte_off || from >= end))
+}
+
 fn lower_struct_init(
     ctx: &mut LowerCtx,
     items: &[Expr],
@@ -15629,6 +15637,8 @@ fn lower_struct_init(
     num_words: u32,
 ) -> Result<()> {
     let mut cursor: usize = 0;
+    // The bytes each item so far set.
+    let mut set: Vec<(u32, u32)> = Vec::new();
     for item in items {
         // Set when the designator names a field inside an anonymous member,
         // which is not in `fields` under its own name.
@@ -15685,6 +15695,9 @@ fn lower_struct_init(
             continue;
         }
         let elem_slot = slot_base + num_words - 1 - word_off;
+        let end = byte_off + crate::types::size_bytes_ctx(&resolve_type(fty, ctx), ctx);
+        let earlier = set.clone();
+        set.push((byte_off, end));
         // Nested aggregate field with a brace-enclosed initializer:
         // `.in = { ... }` where `in` is itself a struct / array / union.
         // Recurse so the inner brace runs through its own
@@ -15742,7 +15755,11 @@ fn lower_struct_init(
             );
             if fty_is_aggregate {
                 let inner_words = crate::types::size_words_ctx(&resolved_fty, ctx).max(1);
-                if byte_off % 4 != 0 {
+                // Laid out by whole words the member also writes the
+                // other members its first or last word holds: an earlier
+                // item's `.m1 = 75` in byte 6 lost to `.m0 = {...}`, a
+                // char[2][3] at byte 0.  Then it is stored by its bytes.
+                if byte_off % 4 != 0 || overwrites_earlier(&earlier, byte_off, end) {
                     let base_addr = ctx.alloc_vreg_ptr();
                     ctx.emit(IrOp::FrameAddr(
                         base_addr,
