@@ -2358,3 +2358,19 @@ fn an_array_of_a_vla_typedef_counts_its_rows() {
     let run = run(src);
     assert_eq!(run.r0, 63, "{}", run.asm);
 }
+
+/// A length that writes a local, `int a[n++ * m];` with no initializer,
+/// leaves the local's known value behind (C99 6.7.5.2p4).
+#[test]
+fn a_length_that_writes_a_local_forgets_its_value() {
+    let src = "static int f(int m) {
+                 int n = 17;
+                 int a[n++ * m];
+                 typedef int T[n++];
+                 a[0] = 0;
+                 return n + a[0];
+               }
+               int main(void) { volatile int m = 3; return f(m); }";
+    let run = run(src);
+    assert_eq!(run.r0, 19, "{}", run.asm);
+}

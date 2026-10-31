@@ -11261,8 +11261,12 @@ fn simplify_const_local_conditions_in_stmts(
                     env.remove(name);
                 }
             }
-            Stmt::VarDecl { name, .. } => {
-                env.remove(name);
+            Stmt::VarDecl { .. } => {
+                // The declared name among them.
+                clear_changed_const_env(env, stmt_assigned_names(stmt));
+            }
+            Stmt::Typedef { vla_dim: Some(_), .. } => {
+                clear_changed_const_env(env, stmt_assigned_names(stmt));
             }
             Stmt::If {
                 cond,
@@ -13725,6 +13729,15 @@ fn collect_same_level_local_facts(
         ast::Stmt::Label(_, inner) => {
             collect_same_level_local_facts(inner, uses, assigned, address_taken);
         }
+        // A VLA typedef's length is evaluated where the typedef is, and
+        // `typedef int T[n++];` writes n.
+        ast::Stmt::Typedef { vla_dim: Some(vd), .. } => {
+            for e in vd.exprs() {
+                count_expr_ident_uses(e, uses);
+                collect_expr_assigned_name_set(e, assigned);
+                collect_address_taken_idents(e, address_taken);
+            }
+        }
         ast::Stmt::Return(None)
         | ast::Stmt::DefaultLabel
         | ast::Stmt::Break
@@ -14889,9 +14902,19 @@ fn collect_stmt_assigned_names(stmt: &ast::Stmt, out: &mut Vec<String>) {
         Stmt::Return(Some(expr)) | Stmt::Expr(expr) | Stmt::CaseLabel(expr) => {
             collect_expr_assigned_names(expr, out);
         }
-        Stmt::VarDecl { name, init, .. } => {
+        // An array length is evaluated where it is declared (C99
+        // 6.7.5.2p4), and may write: `int a[n++ * m];`.
+        Stmt::VarDecl { name, init, vla_dim, .. } => {
             out.push(name.clone());
             if let Some(expr) = init {
+                collect_expr_assigned_names(expr, out);
+            }
+            for expr in vla_dim.iter().flat_map(|v| v.exprs()) {
+                collect_expr_assigned_names(expr, out);
+            }
+        }
+        Stmt::Typedef { vla_dim: Some(v), .. } => {
+            for expr in v.exprs() {
                 collect_expr_assigned_names(expr, out);
             }
         }
