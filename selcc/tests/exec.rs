@@ -2207,3 +2207,19 @@ fn an_unset_static_array_member_is_read_in_place() {
     let run = run(src);
     assert_eq!(run.r0, 210, "{}", run.asm);
 }
+
+/// A designator in a static member's own list names that member's member,
+/// though the two be named alike, and one inside a narrow array's row
+/// names an element of the row (C99 6.7.8p17): `{.m0 = {.m0 = 3}}` and
+/// `{[2][0] = 253}` were refused.
+#[test]
+fn a_static_designator_names_its_own_member() {
+    let src = "struct s0 { int m0; };
+               struct s1 { struct s0 m0; int x; };
+               static struct s1 a = { .m0 = { .m0 = 3 }, 4 };
+               static struct s1 b = { .m0.m0 = 5 };
+               static unsigned char d[3][1] = { [2][0] = 253 };
+               int main(void) { return a.m0.m0 + a.x * 10 + b.m0.m0 * 100 + d[2][0] * 1000; }";
+    let run = run(src);
+    assert_eq!(run.r0, 3 + 40 + 500 + 253000, "{}", run.asm);
+}

@@ -1762,8 +1762,15 @@ fn flatten_narrow_array_init(
             }
             // Walk the init list.  Positional items advance the cursor
             // by one element; designators jump it.
+            let single;
             let items: &[Expr] = match init {
                 Expr::InitList(items) => items.as_slice(),
+                // A designator of an element, `[0] = 253` from `[2][0] =
+                // 253`, names its element as one in braces does.
+                Expr::ArrayDesignator { .. } => {
+                    single = [init.clone()];
+                    single.as_slice()
+                }
                 // A non-init-list initializer at an array position is
                 // either a string literal (handled elsewhere) or a
                 // single-value implicit initializer; treat as a single
@@ -2832,7 +2839,11 @@ fn flatten_const_aggregate_bytes(
                     break;
                 }
                 let (fname, raw_fty) = &fields[fidx];
-                let fty = if matches!(item, Expr::DesignatedInit { .. }) {
+                // Only an unnamed member's members are reached through it
+                // by name; a named member's are not, though one of them
+                // may be called as it is: `.m0 = {.m0 = 3}`.
+                let promoted = fname.starts_with("__anon");
+                let fty = if promoted && matches!(item, Expr::DesignatedInit { .. }) {
                     if let Expr::DesignatedInit { field: dfname, .. } = item {
                         promoted_field_type(
                             resolve_struct_fields(raw_fty, tctx).unwrap_or(&[]),
@@ -2852,7 +2863,7 @@ fn flatten_const_aggregate_bytes(
                     let pack = aggregate_pack(stripped, tctx);
                     let layout_name = match item {
                         Expr::DesignatedInit { field: dfname, .. }
-                            if promoted_field_type(
+                            if promoted && promoted_field_type(
                                 resolve_struct_fields(raw_fty, tctx).unwrap_or(&[]),
                                 dfname,
                                 tctx,
