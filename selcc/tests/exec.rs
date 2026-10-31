@@ -2068,3 +2068,26 @@ fn each_declarator_of_a_group_gets_its_brace_elision() {
     let run = run(src);
     assert_eq!(run.r0, 15, "{}", run.asm);
 }
+
+/// A pointer to a variable-length array points at an object of the
+/// array's run-time size (C99 6.5.3.4p2, 6.5.6p8): `sizeof *a` of
+/// `int (*a)[n]` was 4 for a parameter and 0 for a row of a VLA object,
+/// `sizeof *x` of `int (*x)[n][n + 2]` was 120, and `a + 1` stepped by
+/// those sizes.
+#[test]
+fn pointers_to_vlas_count_whole_rows() {
+    let src = "static int row_bytes(int z, int (*a)[z]) { return sizeof *a; }
+               static int step(int n, int a[][n]) { return (char *)(a + 1) - (char *)a; }
+               volatile int vz = 7;
+               int main(void) {
+                 int z = vz;
+                 int arr[5][z];
+                 static int big[2][7][9];
+                 int (*x)[z][z + 2] = big;
+                 int r = (row_bytes(z, arr) == 28) + 2 * (step(z, arr) == 28) + 4 * (sizeof *arr == 28);
+                 r += 8 * (sizeof *x == 252) + 16 * ((char *)(*x + 1) - (char *)*x == 36);
+                 return r + 32 * (&arr[3] - &arr[1] == 2) + 64 * (sizeof(long[2][z]) == 56);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 127, "{}", run.asm);
+}

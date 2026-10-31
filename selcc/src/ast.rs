@@ -243,7 +243,9 @@ pub struct Function {
     pub name: String,
     pub return_type: Type,
     pub params: Vec<(String, Type)>,
-    pub param_vla_dims: Vec<Option<Expr>>,
+    /// A parameter that points at a variable-length array, `int a[][n]`
+    /// or `int (*a)[n]`: the run-time bounds of what it points at.
+    pub param_vla_dims: Vec<Option<VlaDims>>,
     pub is_variadic: bool,
     pub body: Vec<Stmt>,
     pub is_static: bool,

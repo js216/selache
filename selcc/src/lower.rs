@@ -3551,8 +3551,19 @@ pub fn lower_function_with_known(
         }
     }
 
-    for ((name, ty), dim_expr) in func.params.iter().zip(func.param_vla_dims.iter()) {
-        let Some(expr) = dim_expr else { continue };
+    for ((name, ty), dims) in func.params.iter().zip(func.param_vla_dims.iter()) {
+        let Some(dims) = dims else { continue };
+        // What the parameter points at is an object of its bounds' size,
+        // the bounds evaluated on entry (C99 6.9.1p10): it becomes one VLA
+        // typedef per run-time level, as a block-scope `T (*p)[n]` does, so
+        // that `sizeof *a`, `a + 1` and `q - p` count whole rows.  The
+        // bounds recorded against the name served subscripts alone, and
+        // `int (*a)[n]` had none recorded at all.
+        if let Some(ptr_ty) = vla_param_type(&mut ctx, name, ty, &dims.dims)? {
+            ctx.local_types.insert(name.clone(), ptr_ty);
+            continue;
+        }
+        let expr = &dims.total;
         // `int d[][w][w2]`: d[i][j] steps by w2, not by the row.  The
         // parser hands over the bounds' product, `w * w2`, built left to
         // right; one bound per run-time level of the row comes back off
@@ -4657,12 +4668,21 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.emit(IrOp::Store(ptr_vreg, 0, slot_offset as i32));
                 ctx.locals
                     .insert(name.clone(), LocalStorage::Stack(slot_offset));
-                // Store as pointer type so indexing works correctly.
-                let ptr_ty = Type::Pointer(match ty {
-                    Type::Array(elem, _) => elem.clone(),
+                // Store as pointer type so indexing works correctly.  A
+                // run-time level below the first becomes a VLA typedef of
+                // its own, counted by the level's vreg, so that `*a`,
+                // `&a[i]` and their steps and differences have the size of
+                // a row (C99 6.5.3.4p2, 6.5.6p8): the row's static type is
+                // an unsized array, and `sizeof *a` of `int a[5][n]` was 0.
+                let elem = match ty {
+                    Type::Array(elem, _) => (**elem).clone(),
                     _ => unreachable!(),
-                });
-                ctx.local_types.insert(name.clone(), ptr_ty);
+                };
+                let elem = match dim_vregs.split_first() {
+                    Some((_, below)) => vla_object_row_levels(ctx, name, &elem, below, 1),
+                    None => elem,
+                };
+                ctx.local_types.insert(name.clone(), Type::Pointer(Box::new(elem)));
 
                 // Record the dimension vreg for runtime sizeof.
                 ctx.vla_dims.insert(name.clone(), count_vreg);
@@ -6967,13 +6987,94 @@ fn narrow_index_to_word(ctx: &mut LowerCtx, index: VReg) -> VReg {
     dst
 }
 
+/// The row type of a VLA object with each run-time level a VLA typedef
+/// counted by that level's vreg, `levels` holding one vreg per level of
+/// `ty`.
+fn vla_object_row_levels(ctx: &mut LowerCtx, name: &str, ty: &Type, levels: &[VReg], level: usize) -> Type {
+    match resolve_type(ty, ctx).unqualified() {
+        Type::Array(inner, size) if !levels.is_empty() => {
+            let inner = vla_object_row_levels(ctx, name, inner, &levels[1..], level + 1);
+            match size {
+                Some(n) => Type::Array(Box::new(inner), Some(*n)),
+                None => {
+                    let td = format!("__vmobj_{name}_{level}");
+                    ctx.typedefs.push((td.clone(), Type::Array(Box::new(inner), None)));
+                    ctx.vla_typedefs.insert(td.clone(), levels[0]);
+                    ctx.vla_typedef_dims.remove(td.as_str());
+                    Type::Typedef(td)
+                }
+            }
+        }
+        _ => ty.clone(),
+    }
+}
+
+/// A VLA parameter's type with what it points at made one typedef per
+/// run-time level, the bounds lowered here, on entry; `None` when the
+/// pointer's levels and the bounds do not pair up.
+fn vla_param_type(ctx: &mut LowerCtx, name: &str, ty: &Type, dims: &[Expr]) -> Result<Option<Type>> {
+    fn unsized_levels(ty: &Type) -> usize {
+        match ty {
+            Type::Array(inner, size) => usize::from(size.is_none()) + unsized_levels(inner),
+            _ => 0,
+        }
+    }
+    Ok(match ty {
+        Type::Const(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Const(Box::new(t))),
+        Type::Volatile(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Volatile(Box::new(t))),
+        Type::Restrict(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Restrict(Box::new(t))),
+        Type::Pointer(row) if !dims.is_empty() && unsized_levels(row) == dims.len() => {
+            Some(Type::Pointer(Box::new(vla_param_levels(ctx, name, row, dims, 0)?)))
+        }
+        _ => None,
+    })
+}
+
+fn vla_param_levels(ctx: &mut LowerCtx, name: &str, ty: &Type, dims: &[Expr], level: usize) -> Result<Type> {
+    Ok(match ty {
+        Type::Array(inner, None) => {
+            let count = lower_expr(ctx, &dims[0])?;
+            let inner = vla_param_levels(ctx, name, inner, &dims[1..], level + 1)?;
+            let td = format!("__vmparam_{name}_{level}");
+            ctx.typedefs.push((td.clone(), Type::Array(Box::new(inner), None)));
+            ctx.vla_typedefs.insert(td.clone(), count);
+            ctx.vla_typedef_dims.remove(td.as_str());
+            Type::Typedef(td)
+        }
+        Type::Array(inner, Some(n)) => {
+            Type::Array(Box::new(vla_param_levels(ctx, name, inner, dims, level + 1)?), Some(*n))
+        }
+        other => other.clone(),
+    })
+}
+
 /// The run-time byte size of `ty` when it names a VLA typedef: the
 /// count captured at the typedef times the element.
+///
+/// The element is what the count counts.  With every level of the typedef
+/// recorded that is the scalar at the bottom; otherwise it is the element
+/// below the run-time bound, which may itself be a VLA typedef with a
+/// run-time size of its own -- each level of a `T (*p)[n][m]` is.  Taking
+/// the element's static size gave 1 for an `Array(_, None)`, so `sizeof *p`
+/// of `int (*p)[10][12]` came out 120.
 fn vla_typedef_bytes(ctx: &mut LowerCtx, ty: &Type) -> Option<VReg> {
     let count = typedef_vla_count(ctx, ty.unqualified())?;
-    let elem_bytes = match resolve_type(ty, ctx).unqualified() {
-        Type::Array(elem, _) => crate::types::size_bytes_ctx(elem, ctx).max(1),
-        _ => 1,
+    let leveled = typedef_vla_dims(ctx, ty.unqualified()).is_some();
+    let elem = match resolve_type(ty, ctx).unqualified() {
+        Type::Array(elem, _) => Some((**elem).clone()),
+        _ => None,
+    };
+    if !leveled {
+        if let Some(elem_size) = elem.as_ref().and_then(|e| vla_typedef_bytes(ctx, e)) {
+            let dst = ctx.alloc_vreg();
+            ctx.emit(IrOp::Mul(dst, count, elem_size));
+            return Some(dst);
+        }
+    }
+    let elem_bytes = match &elem {
+        Some(elem) if leveled => vla_innermost_elem_bytes(elem, ctx),
+        Some(elem) => vla_scalar_elem_bytes(elem, ctx),
+        None => 1,
     };
     let dst = ctx.alloc_vreg();
     if elem_bytes == 1 {
@@ -9149,13 +9250,6 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     Ok(dst)
                 }
                 SizeofArg::Expr(inner) => {
-                    // An lvalue of a VLA typedef's type, as `*q` for a
-                    // pointer to one: its run-time size.
-                    if let Some(t) = expr_type(inner, ctx) {
-                        if let Some(dst) = vla_typedef_bytes(ctx, &t) {
-                            return Ok(dst);
-                        }
-                    }
                     // Check if expression is a VLA variable — if so,
                     // sizeof must be computed at runtime.
                     if let Expr::Ident(name) = inner {
@@ -9214,6 +9308,15 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                                 }
                                 return Ok(dst);
                             }
+                        }
+                    }
+                    // An lvalue of a VLA typedef's type, as `*q` for a
+                    // pointer to one: its run-time size.  After the two
+                    // above, which reuse the level vregs a subscript of the
+                    // same object steps by.
+                    if let Some(t) = expr_type(inner, ctx) {
+                        if let Some(dst) = vla_typedef_bytes(ctx, &t) {
+                            return Ok(dst);
                         }
                     }
                     // Non-VLA expression: infer type for accurate sizeof.

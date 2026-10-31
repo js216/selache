@@ -20,7 +20,7 @@ type Stars = Vec<(bool, bool, bool)>;
 /// A function declarator's parameters.
 struct ParamList {
     params: Vec<(String, Type)>,
-    param_vla_dims: Vec<Option<Expr>>,
+    param_vla_dims: Vec<Option<VlaDims>>,
     restrict_params: Vec<String>,
     is_variadic: bool,
     /// Array-parameter size expressions, evaluated on entry.
@@ -538,6 +538,9 @@ struct Parser<'a> {
     /// `__vmN`, to be declared ahead of the statement that names them.
     pending_vm_typedefs: Vec<Stmt>,
     vm_typedef_count: u32,
+    /// The run-time bounds of the array a parameter `T (*p)[n]` points
+    /// at, from its declarator to the parameter list.
+    param_ptr_vla: Option<VlaDims>,
     /// File-scope names with internal linkage: static objects and functions.
     static_names: std::collections::HashSet<String>,
     /// `inline` among the current declaration's specifiers.
@@ -672,6 +675,7 @@ impl<'a> Parser<'a> {
             vla_typedef_names: std::collections::HashSet::new(),
             pending_vm_typedefs: Vec::new(),
             vm_typedef_count: 0,
+            param_ptr_vla: None,
             static_names: std::collections::HashSet::new(),
             spec_inline: false,
             spec_restrict: false,
@@ -3568,6 +3572,8 @@ impl<'a> Parser<'a> {
                                 self.advance()?; // (
                                 let (stars, pname, has_brackets, array_dim) =
                                     self.parse_paren_ptr_decl()?;
+                                self.param_ptr_vla = None;
+                                let one_star = stars.len() == 1;
                                 let param_ty = self.finish_paren_ptr_type(
                                     pty,
                                     stars,
@@ -3576,7 +3582,14 @@ impl<'a> Parser<'a> {
                                 )?;
                                 let param_ty = self.decay_parameter_type(param_ty);
                                 params.push((pname, param_ty));
-                                param_vla_dims.push(None);
+                                // `int (*a)[n]`: the bounds of what it
+                                // points at, a row of n ints.
+                                param_vla_dims.push(if one_star && !has_brackets {
+                                    self.param_ptr_vla.take()
+                                } else {
+                                    None
+                                });
+                                self.param_ptr_vla = None;
                             } else if self.current == Token::LParen && self.paren_name_depth() == 0 {
                                 // An unnamed parameter of function type,
                                 // `int (int)`: a pointer to such a function
@@ -4014,16 +4027,15 @@ impl<'a> Parser<'a> {
             // the pointer aims at use it.
             let (arr_ty, vla_dim) = self.parse_array_dimensions(base_ty)?;
             let arr_ty = match vla_dim {
-                Some(dims) if self.block_depth > 0 => {
-                    let name = format!("__vm{}", self.vm_typedef_count);
-                    self.vm_typedef_count += 1;
-                    self.vla_typedef_names.insert(name.clone());
-                    self.typedef_names.insert(name.clone());
-                    self.typedef_types.insert(name.clone(), arr_ty.clone());
-                    self.pending_vm_typedefs.push(Stmt::Typedef { name: name.clone(), ty: arr_ty, vla_dim: Some(dims) });
-                    Type::Typedef(name)
+                Some(dims) if self.block_depth > 0 => self.vm_typedef_levels(arr_ty, dims),
+                // A parameter's bounds are evaluated on entry to the
+                // function (C99 6.9.1p10): the lowering makes their
+                // typedefs, from the bounds this hands it.
+                Some(dims) if self.param_depth > 0 => {
+                    self.param_ptr_vla = Some(dims);
+                    arr_ty
                 }
-                Some(dims) if self.param_depth == 0 && self.variable_length(Some(&dims)) => {
+                Some(dims) if self.variable_length(Some(&dims)) => {
                     return Err(self.err("a pointer to a variable length array at file scope (C99 6.7.5.2p2)".to_string()));
                 }
                 _ => arr_ty,
@@ -4231,7 +4243,64 @@ impl<'a> Parser<'a> {
         Ok((ty, vla_dim))
     }
 
-    fn parse_param_array_decay(&mut self, base: Type) -> Result<(Type, Option<Expr>), Error> {
+    /// A variably modified array type as one VLA typedef per run-time
+    /// level, innermost first, each bound fixed where the declaration is
+    /// (C99 6.7.5.2p2), so that every level carries its own run-time size:
+    /// `int (*p)[n][m]` makes `*p` an array of n rows of a typedef of m
+    /// ints, and `sizeof *p`, `sizeof **p`, `p + 1` and `*p + 1` each
+    /// find theirs.  One typedef for the whole array left the rows inside
+    /// it with no size: `sizeof **p` was 0 and `*p + 1` stepped by nothing.
+    /// The typedefs go to `pending_vm_typedefs`.
+    fn vm_typedef_levels(&mut self, arr_ty: Type, dims: VlaDims) -> Type {
+        fn unsized_levels(ty: &Type) -> usize {
+            match ty {
+                Type::Array(inner, size) => usize::from(size.is_none()) + unsized_levels(inner),
+                _ => 0,
+            }
+        }
+        if unsized_levels(&arr_ty) != dims.dims.len() {
+            // An unknown first size beside run-time ones: one typedef for
+            // the whole, as before.
+            let name = self.next_vm_typedef(arr_ty.clone(), dims);
+            return Type::Typedef(name);
+        }
+        self.vm_levels(arr_ty, &dims.dims)
+    }
+
+    fn vm_levels(&mut self, ty: Type, dims: &[Expr]) -> Type {
+        match ty {
+            Type::Array(inner, None) => {
+                let inner = self.vm_levels(*inner, &dims[1..]);
+                let level = VlaDims { total: dims[0].clone(), dims: vec![dims[0].clone()] };
+                Type::Typedef(self.next_vm_typedef(Type::Array(Box::new(inner), None), level))
+            }
+            Type::Array(inner, Some(n)) => Type::Array(Box::new(self.vm_levels(*inner, dims)), Some(n)),
+            other => other,
+        }
+    }
+
+    fn next_vm_typedef(&mut self, ty: Type, dims: VlaDims) -> String {
+        let name = format!("__vm{}", self.vm_typedef_count);
+        self.vm_typedef_count += 1;
+        self.vla_typedef_names.insert(name.clone());
+        self.typedef_names.insert(name.clone());
+        self.typedef_types.insert(name.clone(), ty.clone());
+        self.pending_vm_typedefs.push(Stmt::Typedef { name: name.clone(), ty, vla_dim: Some(dims) });
+        name
+    }
+
+    /// The fixed bounds of an array type times the size of the scalar
+    /// below them all, typedefs seen through: what multiplies the product
+    /// of its run-time bounds into its size.
+    fn vla_static_factor(&self, ty: &Type) -> usize {
+        match self.resolve_typedefs(ty).unqualified() {
+            Type::Array(elem, Some(n)) => n * self.vla_static_factor(elem),
+            Type::Array(elem, None) => self.vla_static_factor(elem),
+            other => other.size_bytes().max(1) as usize,
+        }
+    }
+
+    fn parse_param_array_decay(&mut self, base: Type) -> Result<(Type, Option<VlaDims>), Error> {
         self.param_outer_size = None;
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
         // The qualifiers in the first brackets are the pointer's (C99
@@ -4298,15 +4367,16 @@ impl<'a> Parser<'a> {
             return Ok((base, None));
         }
         self.param_outer_size = dims[0].1.clone();
-        let vla_dim = dims
+        let runtime: Vec<Expr> = dims.iter().skip(1).filter_map(|(_, expr)| expr.clone()).collect();
+        let vla_dim = runtime
             .iter()
-            .skip(1)
-            .filter_map(|(_, expr)| expr.clone())
+            .cloned()
             .reduce(|lhs, rhs| Expr::Binary {
                 op: BinaryOp::Mul,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
-            });
+            })
+            .map(|total| VlaDims { total, dims: runtime });
         let mut elem_ty = base;
         for (size, _) in dims.into_iter().skip(1).rev() {
             elem_ty = self.array_of(elem_ty, size)?;
@@ -6089,10 +6159,12 @@ impl<'a> Parser<'a> {
                             return Err(self.err("sizeof of an array of unknown size, an incomplete type (C99 6.5.3.4p1)".to_string()));
                         }
                         if let Some(dim) = vla_dim {
-                            let elem_size = match &ty {
-                                Type::Array(elem, _) => elem.size_bytes().max(1),
-                                _ => 1,
-                            };
+                            // The run-time bounds' product times every fixed
+                            // bound and the scalar below them all: the
+                            // element's own size is 0 when it is itself a
+                            // run-time array, and `sizeof(long [n][m])` came
+                            // out n * m, `sizeof(char [2][n])` n.
+                            let elem_size = self.vla_static_factor(&ty);
                             return Ok(Expr::Binary {
                                 op: BinaryOp::Mul,
                                 lhs: Box::new(dim.total),

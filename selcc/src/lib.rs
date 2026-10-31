@@ -4200,7 +4200,7 @@ fn const_pointer_reads_whole_element(
 struct ConstScalarFunction {
     return_type: types::Type,
     params: Vec<(String, types::Type)>,
-    param_vla_dims: Vec<Option<ast::Expr>>,
+    param_vla_dims: Vec<Option<ast::VlaDims>>,
     is_variadic: bool,
     body: Vec<ast::Stmt>,
     /// The file-scope names the body refers to, and the names it declares.
@@ -7405,7 +7405,7 @@ fn eval_const_scalar_function_call_exprs(
     {
         let mut ty = resolve_scoped_const_type(ty, &call_scopes, ctx);
         if let Some(dim) = vla_dim {
-            let len = usize::try_from(eval_scoped_const_int_expr_mut(dim, &mut call_scopes, ctx)?)
+            let len = usize::try_from(eval_scoped_const_int_expr_mut(&dim.total, &mut call_scopes, ctx)?)
                 .ok()?;
             ty = materialize_first_unsized_array(&ty, len);
         }
@@ -16338,6 +16338,16 @@ const INLINE_CALL_SITE_LIMIT: usize = 4;
 /// the debug knob `SELCC_INLINE_ONLY` is set, among the comma-separated
 /// names it lists.  The knob exists to attribute a miscompile to one
 /// callee, the way `SELCC_SKIP_PASSES` attributes one to a pass.
+/// Whether a call of `f` may be rewritten into an expression of the
+/// caller's.  A parameter that points at a variable-length array has its
+/// bounds evaluated on entry, and `sizeof *a` and `a + 1` need them (C99
+/// 6.9.1p10); the caller's expression keeps neither, and `static int f(int
+/// n, int (*a)[n]) { return sizeof *a; }` folded to 4.  Inlining the
+/// lowered body keeps the entry's evaluation, so that one is not barred.
+fn expression_inline_allowed(f: &ast::Function) -> bool {
+    inline_allowed(f) && f.param_vla_dims.iter().all(Option::is_none)
+}
+
 pub(crate) fn inline_allowed(f: &ast::Function) -> bool {
     if f.is_noinline {
         return false;
@@ -16367,7 +16377,7 @@ fn inline_guarded_ternary_calls(unit: &mut ast::TranslationUnit) {
     let call_counts = direct_call_counts(unit);
     let mut helpers: HashMap<String, GuardedHelper> = HashMap::new();
     for f in &unit.functions {
-        if !inline_allowed(f) {
+        if !expression_inline_allowed(f) {
             continue;
         }
         // Each inlined site carries a copy of the body and its temps, so
@@ -16699,7 +16709,7 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
     let mut inline_indirect_fns: HashMap<String, InlineIndirectFn> = HashMap::new();
     let mut inline_void_fns: HashMap<String, InlineVoidFn> = HashMap::new();
     for f in &unit.functions {
-        if !inline_allowed(f) {
+        if !expression_inline_allowed(f) {
             continue;
         }
         if !f.is_static || f.is_variadic {

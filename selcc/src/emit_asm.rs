@@ -425,11 +425,12 @@ pub fn emit_module_sections(
                     scope.types.insert(sl.symbol.clone(), sl.ty.clone());
                 }
                 let complex = func.params.iter().any(|(_, t)| t.is_complex());
-                let vla = func.param_vla_dims.iter().any(Option::is_some);
                 lowered.push(crate::inline::Fn {
                     name: func.name.clone(),
                     is_static: func.is_static,
-                    may_inline: !func.is_variadic && !complex && !vla && crate::inline_allowed(func),
+                    // A VLA parameter's bounds are evaluated in the lowered
+                    // entry, which inlining carries along.
+                    may_inline: !func.is_variadic && !complex && crate::inline_allowed(func),
                     may_take: !func.is_variadic,
                     section: pragma_sections.get(&func.name).cloned(),
                     ir,
