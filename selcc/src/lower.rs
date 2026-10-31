@@ -6815,10 +6815,16 @@ fn emit_cross_word_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val:
     let width = i64::from(info.bit_width);
     let lo_bits = 32 - off;
     // The low word takes the field's low `lo_bits` bits at `off`.
+    // FDEP merges without clearing: each word's part of the field is
+    // cleared first.
     let lo = ctx.alloc_vreg();
     ctx.emit(IrOp::Load(lo, container_addr, 0));
+    let keep_lo = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(keep_lo, (1i64 << off) - 1));
+    let lo_kept = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitAnd(lo_kept, lo, keep_lo));
     let lo_new = ctx.alloc_vreg();
-    ctx.emit(IrOp::BitFieldDeposit { dst: lo_new, base: lo, src: val, pos: off as u8, len: lo_bits as u8 });
+    ctx.emit(IrOp::BitFieldDeposit { dst: lo_new, base: lo_kept, src: val, pos: off as u8, len: lo_bits as u8 });
     ctx.emit(IrOp::Store(lo_new, container_addr, 0));
     // The high word takes the rest at bit 0.
     let hi = ctx.alloc_vreg();
@@ -6827,9 +6833,13 @@ fn emit_cross_word_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val:
     ctx.emit(IrOp::LoadImm(down, -lo_bits));
     let rest = ctx.alloc_vreg();
     ctx.emit(IrOp::Lshr(rest, val, down));
-    let hi_new = ctx.alloc_vreg();
     let hi_len = (width - lo_bits) as u8;
-    ctx.emit(IrOp::BitFieldDeposit { dst: hi_new, base: hi, src: rest, pos: 0, len: hi_len });
+    let keep_hi = ctx.alloc_vreg();
+    ctx.emit(IrOp::LoadImm(keep_hi, i64::from(!((1u32 << hi_len) - 1) as i32)));
+    let hi_kept = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitAnd(hi_kept, hi, keep_hi));
+    let hi_new = ctx.alloc_vreg();
+    ctx.emit(IrOp::BitFieldDeposit { dst: hi_new, base: hi_kept, src: rest, pos: 0, len: hi_len });
     ctx.emit(IrOp::Store(hi_new, container_addr, 4));
 }
 

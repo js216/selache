@@ -2496,3 +2496,18 @@ fn a_float_converts_to_a_bit_fields_type() {
     let run = run(src);
     assert_eq!(run.r0, 1516, "{}", run.asm);
 }
+
+/// A bit-field running from one word into the next replaces both parts
+/// when stored, whatever the words held, and a static's initializer
+/// sets both: under pack(1) `b` takes bits 7 to 34.
+#[test]
+fn a_bit_field_across_two_words_is_stored_and_initialized_whole() {
+    let src = "#pragma pack(1)
+               struct P { signed a : 7; unsigned b : 28; };
+               #pragma pack()
+               static struct P g = { -2, 0xfedcba9 };
+               int main(void) { struct P p = { 5, 0xfffffff }; p.b = 0x123456;
+                                return (g.a == -2 && g.b == 0xfedcba9) + 2 * (p.a == 5 && p.b == 0x123456); }";
+    let run = run(src);
+    assert_eq!(run.r0, 3, "{}", run.asm);
+}

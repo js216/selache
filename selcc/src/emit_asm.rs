@@ -3147,12 +3147,37 @@ fn flatten_const_aggregate_bytes(
     }
 }
 
+/// The bit-field value `n`, `width` bits, at bit `pos` of word `woff` of
+/// `v`, its bits past bit 31 at the bottom of the next word.
+fn place_bitfield_bits(v: &mut [InitWord], woff: usize, pos: u32, width: u32, n: u32, field: &str) -> Result<()> {
+    let mask = if width >= 32 { u64::from(u32::MAX) } else { (1u64 << width) - 1 };
+    let (field_mask, bits) = (mask << pos, (u64::from(n) & mask) << pos);
+    for (k, shift) in [(woff, 0), (woff + 1, 32)] {
+        let (m, b) = ((field_mask >> shift) as u32, (bits >> shift) as u32);
+        if m == 0 {
+            continue;
+        }
+        v[k] = match &v[k] {
+            InitWord::Num(prev) => InitWord::Num((prev & !m) | b),
+            InitWord::Sym(_) | InitWord::SymMinus(..) => {
+                return Err(Error::Compile {
+                    msg: format!(
+                        "field {field} bitfield initializer collides with a symbolic word \
+                         initializer at the same word offset; bitfields in struct global \
+                         initializers are not supported in this configuration"
+                    ),
+                });
+            }
+        };
+    }
+    Ok(())
+}
+
 /// Per-field entry in the struct dispatch map used by `build_init_words`.
 /// Tuple fields: `(name, word_index, byte_in_word, type,
 /// bitfield_info)` where `bitfield_info == Some((bit_pos_in_word,
 /// bit_width))` for `Type::Bitfield` fields and `None` for regular
-/// fields.  See the construction loop in `build_init_words` for the
-/// invariant that `bit_pos_in_word + bit_width <= 32`.
+/// fields; a field past bit 31 runs on into the next word.
 type StructFieldEntry<'a> = (
     String,
     usize,
@@ -3441,18 +3466,7 @@ fn build_init_words(
                     let bf_info = match (bit_off_opt, bit_width_opt) {
                         (Some(bit_off_in_byte), Some(bit_width)) => {
                             let bit_pos_in_word = (byte_off % 4) * 8 + bit_off_in_byte;
-                            let bw = bit_width as u32;
-                            if bit_pos_in_word + bw > 32 {
-                                return Err(Error::Compile {
-                                    msg: format!(
-                                        "field {fname}: bitfield at bit {bit_pos_in_word} \
-                                         with width {bw} crosses a 32-bit word boundary; \
-                                         cross-word bitfields in struct global initializers \
-                                         are not supported"
-                                    ),
-                                });
-                            }
-                            Some((bit_pos_in_word, bw))
+                            Some((bit_pos_in_word, bit_width as u32))
                         }
                         _ => None,
                     };
@@ -3490,18 +3504,7 @@ fn build_init_words(
                                 (Some(bit_off_in_byte), Some(bit_width)) => {
                                     let bit_pos_in_word =
                                         (inner_byte_off % 4) * 8 + bit_off_in_byte;
-                                    let bw = bit_width as u32;
-                                    if bit_pos_in_word + bw > 32 {
-                                        return Err(Error::Compile {
-                                            msg: format!(
-                                                "field {inner_name}: bitfield at bit \
-                                                 {bit_pos_in_word} with width {bw} crosses \
-                                                 a 32-bit word boundary; cross-word bitfields \
-                                                 in struct global initializers are not supported"
-                                            ),
-                                        });
-                                    }
-                                    Some((bit_pos_in_word, bw))
+                                    Some((bit_pos_in_word, bit_width as u32))
                                 }
                                 _ => None,
                             };
@@ -3569,29 +3572,8 @@ fn build_init_words(
                         // OR into the containing word).
                         if let Some((bit_pos_in_word, bit_width)) = bf_info {
                             let n = eval_subword_const_int(field, value, 4, Some(fty), tctx)?;
-                            let mask: u32 = if bit_width >= 32 {
-                                0xFFFF_FFFF
-                            } else {
-                                (1u32 << bit_width) - 1
-                            };
-                            let field_mask = mask << bit_pos_in_word;
-                            let packed_val = (n & mask) << bit_pos_in_word;
-                            ensure(&mut v, woff);
-                            v[woff] = match &v[woff] {
-                                InitWord::Num(prev) => {
-                                    InitWord::Num((prev & !field_mask) | packed_val)
-                                }
-                                InitWord::Sym(_) | InitWord::SymMinus(..) => {
-                                    return Err(Error::Compile {
-                                        msg: format!(
-                                            "field {field} bitfield initializer collides with a \
-                                         symbolic word initializer at the same word offset; \
-                                         bitfields in struct global initializers are not \
-                                         supported in this configuration"
-                                        ),
-                                    });
-                                }
-                            };
+                            ensure(&mut v, woff + usize::from(bit_pos_in_word + bit_width > 32));
+                            place_bitfield_bits(&mut v, woff, bit_pos_in_word, bit_width, n, field)?;
                         } else {
                             let fsize = crate::types::size_bytes_ctx(fty, tctx);
                             let packed = bin != 0
@@ -3702,29 +3684,8 @@ fn build_init_words(
                             let bf_info = *bf_info;
                             if let Some((bit_pos_in_word, bit_width)) = bf_info {
                                 let n = eval_subword_const_int(&fname, other, 4, Some(fty), tctx)?;
-                                let mask: u32 = if bit_width >= 32 {
-                                    0xFFFF_FFFF
-                                } else {
-                                    (1u32 << bit_width) - 1
-                                };
-                                let field_mask = mask << bit_pos_in_word;
-                                let packed_val = (n & mask) << bit_pos_in_word;
-                                ensure(&mut v, woff);
-                                v[woff] = match &v[woff] {
-                                    InitWord::Num(prev) => {
-                                        InitWord::Num((prev & !field_mask) | packed_val)
-                                    }
-                                    InitWord::Sym(_) | InitWord::SymMinus(..) => {
-                                        return Err(Error::Compile {
-                                            msg: format!(
-                                                "field {fname} bitfield initializer collides with \
-                                             a symbolic word initializer at the same word offset; \
-                                             bitfields in struct global initializers are not \
-                                             supported in this configuration"
-                                            ),
-                                        });
-                                    }
-                                };
+                                ensure(&mut v, woff + usize::from(bit_pos_in_word + bit_width > 32));
+                                place_bitfield_bits(&mut v, woff, bit_pos_in_word, bit_width, n, &fname)?;
                             } else {
                                 let fsize = crate::types::size_bytes_ctx(fty, tctx);
                                 let packed = bin != 0
@@ -11268,83 +11229,6 @@ mod tests {
             "expected following aggregate to emit as full words, got:\n{}",
             asm
         );
-    }
-
-    /// Cross-word bitfields (a bitfield whose `bit_pos_in_word +
-    /// bit_width` would exceed the 32-bit word boundary) keep a hard
-    /// error so the packing fix stays auditable.  Natural-ABI layouts
-    /// rarely produce this shape — `struct_field_layout_ctx` already
-    /// pushes a bitfield that would overflow its current storage unit
-    /// onto the next aligned unit — so we drive `build_init_words`
-    /// directly with a hand-shaped struct that places a 28-bit field
-    /// preceded by an 8-bit field through `#pragma`-less natural
-    /// shaping.  The `compile_to_asm` entry doesn't expose a non-
-    /// natural layout, so we exercise the defensive rejection via the
-    /// underlying type machinery and a synthetic init-list call by
-    /// making the bitfield hang off a `pragma pack`-style synthetic
-    /// type — but the simplest route, given there's no `pack(1)` in
-    /// the parser, is to check that the existing packed-bitfield path
-    /// is the only path that can reach the cross-word check, and that
-    /// a malformed bitfield triggers it.  A 33-bit bitfield is
-    /// rejected by the parser itself, so this test is exercised by a
-    /// 32-bit field at bit position 1, which can only arise if a
-    /// preceding bitfield consumed exactly one bit before it.
-    #[test]
-    fn cross_word_bitfield_in_struct_global_init_still_rejected() {
-        let src = "struct S { unsigned a : 1; unsigned b : 32; };
-                   struct S g = { 0, 0 };
-                   int main(void) { return 0; }";
-        let unit = parse::parse(src).expect("parse cross-word bitfield struct global");
-        let unit_tctx = UnitTypeCtx {
-            struct_defs: &unit.struct_defs,
-            struct_packs: &unit.struct_packs,
-            typedefs: &unit.typedefs,
-        };
-        let global = unit
-            .globals
-            .iter()
-            .find(|g| g.name == "g")
-            .expect("global g present");
-        let init = global.init.as_ref().expect("global g has init");
-        let global_types: HashMap<String, crate::types::Type> = unit
-            .globals
-            .iter()
-            .map(|g| (g.name.clone(), g.ty.clone()))
-            .collect();
-        let mut extra: Vec<DataEntry> = Vec::new();
-        let mut counter: u32 = 0;
-        let mut interior: Vec<InteriorReq> = Vec::new();
-        let fns: HashSet<String> = HashSet::new();
-        let mut ictx = InitCtx {
-            extra_data: &mut extra,
-            subword_syms: Vec::new(),
-            complit_counter: &mut counter,
-            global_types: &global_types,
-            interior_reqs: &mut interior,
-            functions: &fns,
-        };
-        match build_init_words(
-            init,
-            crate::types::size_bytes_ctx(&global.ty, &unit_tctx),
-            &unit_tctx,
-            Some(&global.ty),
-            &mut ictx,
-        ) {
-            Ok(_) => {
-                // If natural layout pushed `b` to its own storage unit
-                // (the C99-typical outcome), the cross-word check is
-                // unreachable here — the error path is still defensive
-                // against future layout changes.  Treat that as an
-                // acceptable outcome too.
-            }
-            Err(e) => {
-                let msg = format!("{e}");
-                assert!(
-                    msg.contains("crosses a 32-bit word boundary") || msg.contains("cross-word"),
-                    "expected cross-word bitfield rejection error, got: {msg}"
-                );
-            }
-        }
     }
 
     #[test]
