@@ -16,9 +16,13 @@ UBSan on) give the expected value.
 
 The list stays valid C: a model of the initialization cursor (p17, p20)
 keeps every item inside the object, so a refusal from selcc is a finding,
-not noise.  Union members are each four bytes, the last a char[4] the
-checksum reads through, so every byte of one is set whichever member the
-list initialized last.
+not noise.  A union is initialized through its first member alone, and no
+designator reaches into one: gcc and clang part ways over the bytes of a
+union whose member a later item changes, or of an array a string set and
+a later item changes, so a case has strings or designators, not both.
+Each union member is four bytes, the last a char[4] the checksum reads
+through.  A string stands only where a char array is its list's own
+subobject, as gcc takes one.
 
 usage: new_initcase.py --report --seed N [--out-dir DIR]
 """
@@ -80,6 +84,9 @@ class Gen:
         self.r = random.Random(f"initcase:{seed}")
         self.tags = []      # (tag, Ty), definitions in order
         self.z = False      # whether the list being drawn reads `z`
+        # Strings or designators, not both: gcc and clang part ways over
+        # an array a string set and a later item changes.
+        self.strings = self.r.random() < 0.25
 
     # ---- types ----
 
@@ -160,6 +167,10 @@ class Gen:
         if t.kind == "scalar":
             return self.value(t)
         r = self.r
+        if t.kind == "union":
+            # One item, for the first member: gcc and clang part ways
+            # over the bytes of a union whose member a later item changes.
+            return "{" + self.apply([[t, 0]], depth) + "}"
         items = []
         # The open levels, innermost last: [type, next index].  The first
         # is this list's object; the others are levels brace elision opened.
@@ -167,13 +178,18 @@ class Gen:
         for _ in range(r.randint(1, 10 if depth == 0 else 6)):
             if items and r.random() < 0.1:
                 break
-            if r.random() < 0.3:
+            if not self.strings and r.random() < 0.3:
                 # A designator chain from the object, setting the cursor.
                 path, sub = [], t
                 stack = [[t, 0]]
                 while True:
+                    # Never into a union: see above.
                     subs = sub.subs()
-                    i = r.randrange(len(subs))
+                    choices = [k for k, (_, st) in enumerate(subs) if st.kind != "union"]
+                    if not choices:
+                        path = None
+                        break
+                    i = r.choice(choices)
                     path.append(subs[i][0])
                     stack[-1][1] = i
                     nxt = subs[i][1]
@@ -181,6 +197,8 @@ class Gen:
                         break
                     stack.append([nxt, 0])
                     sub = nxt
+                if path is None:
+                    break
                 text = self.apply(stack, depth)
                 if text is None:
                     break
@@ -216,7 +234,9 @@ class Gen:
         if not sub.aggregate():
             top[1] += 1
             return self.value(sub)
-        if sub.chars() and r.random() < 0.4:
+        # A string where the list is the array's own level: gcc refuses
+        # one that brace elision would take into the array's element.
+        if self.strings and sub.chars() and len(stack) == 1 and r.random() < 0.6:
             top[1] += 1
             return self.string(sub)
         if depth < 3 and r.random() < 0.45:
