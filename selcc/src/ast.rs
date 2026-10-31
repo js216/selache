@@ -222,6 +222,15 @@ pub enum Stmt {
 /// leading control character keeps it out of the space of C names.
 pub const ASM_CALL_PREFIX: &str = "\u{1}asm";
 
+/// The name of the call that fixes a variably modified type name's bounds
+/// where the type name is evaluated, in a cast or a compound literal (C99
+/// 6.5.4, 6.5.2.5, 6.7.5.2p4): `VM_BOUNDS_PREFIX` and the `__vm` typedef
+/// the parser made of the array, the bounds its arguments.  The typedef
+/// itself goes before the statement, as a declaration's does, without
+/// them.  As a call to an unknown function, every pass leaves it where it
+/// is and sees what its arguments read and write.
+pub const VM_BOUNDS_PREFIX: &str = "\u{1}vm";
+
 /// One `asm` statement: its template and operand constraints, GCC style.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AsmSpec {

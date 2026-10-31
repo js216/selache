@@ -2403,3 +2403,23 @@ fn a_char_array_compound_literal_is_sized_by_its_string() {
     let run = run(src);
     assert_eq!(run.r0, 11110, "{}", run.asm);
 }
+
+/// A variable length in a cast's type name is evaluated in its place in
+/// the expression, and an operand of sizeof of variable length array type
+/// is evaluated, a comma's array operand being a pointer (C99 6.5.4,
+/// 6.5.3.4p2, 6.3.2.1p3).
+#[test]
+fn a_type_names_variable_length_is_evaluated_in_place() {
+    let src = "static int f(int i, int n) {
+                 void *p = 0;
+                 int c = 0;
+                 int (*q)[n] = 0;
+                 p = (++i, (int (*)[i *= 10])p);
+                 int s = (int)sizeof (*(c++, q));
+                 int t = (int)sizeof (c++, *q);
+                 return i * 1000 + s * 100 + t * 10 + c + (p != 0);
+               }
+               int main(void) { volatile int i = 4, n = 3; return f(i, n); }";
+    let run = run(src);
+    assert_eq!(run.r0, 51241, "{}", run.asm);
+}

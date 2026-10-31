@@ -743,10 +743,11 @@ pub const FABSF: &str = "fabsf";
 /// Whether a call to `name` stands for code the math.h macros wrote in
 /// line, so that it is no call to place by: the float classification
 /// builtins (a double's still calls libsel; it goes uncounted all the
-/// same).  The other builtins lowering computes itself keep their call
-/// records, the placements the corpus was measured with.
+/// same), and the bounds of a type name (`ast::VM_BOUNDS_PREFIX`).  The
+/// other builtins lowering computes itself keep their call records, the
+/// placements the corpus was measured with.
 pub fn is_inline_builtin(name: &str) -> bool {
-    name.strip_prefix("__builtin_").is_some_and(|b| {
+    name.starts_with(crate::ast::VM_BOUNDS_PREFIX) || name.strip_prefix("__builtin_").is_some_and(|b| {
         let b = b.strip_suffix('f').filter(|b| FLOAT_GENERIC_BUILTINS.contains(b)).unwrap_or(b);
         matches!(b, "isnan" | "isinf" | "isfinite" | "isnormal" | "signbit" | "fpclassify")
     })
@@ -3113,6 +3114,30 @@ fn check_constraints_within(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     inner.into_iter().try_for_each(|e| check_constraints_within(ctx, e))
 }
 
+/// Fix the bounds of the VLA typedef `name` of type `ty` where control is:
+/// at the typedef, or for a type name's (`ast::VM_BOUNDS_PREFIX`) where
+/// the cast or compound literal is evaluated.  The dimensions are fixed
+/// too, and a variable declared from this typedef strides by them.  Where
+/// every level is known the count is their product, so that it counts the
+/// same scalar the declarator path counts.
+fn fix_vla_typedef(ctx: &mut LowerCtx, name: &str, ty: &Type, v: &crate::ast::VlaDims) -> Result<()> {
+    let levels = vla_level_vregs(ctx, ty, &v.dims, false)?;
+    let count = match levels.as_ref().and_then(|l| vla_levels_product(ctx, &l.clone())) {
+        Some(total) => total,
+        None => lower_expr(ctx, &v.total)?,
+    };
+    ctx.vla_typedefs.insert(name.to_string(), count);
+    match levels {
+        Some(l) => {
+            ctx.vla_typedef_dims.insert(name.to_string(), l);
+        }
+        None => {
+            ctx.vla_typedef_dims.remove(name);
+        }
+    }
+    Ok(())
+}
+
 fn undeclared(name: &str) -> Error {
     Error::Compile { msg: format!("'{name}' undeclared") }
 }
@@ -5025,28 +5050,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             // Evaluate the bound here, not where a variable of this type is
             // declared: C99 6.7.5.2 p2 fixes it at the typedef.
             if let Some(v) = vla_dim {
-                // The dimensions are fixed here too, and a variable
-                // declared from this typedef strides by them.  Where
-                // every level is known the count is their product, so
-                // that it counts the same scalar the declarator path
-                // counts.
-                let levels = vla_level_vregs(ctx, ty, &v.dims, false)?;
-                let count = match levels
-                    .as_ref()
-                    .and_then(|l| vla_levels_product(ctx, &l.clone()))
-                {
-                    Some(total) => total,
-                    None => lower_expr(ctx, &v.total)?,
-                };
-                ctx.vla_typedefs.insert(name.clone(), count);
-                match levels {
-                    Some(l) => {
-                        ctx.vla_typedef_dims.insert(name.clone(), l);
-                    }
-                    None => {
-                        ctx.vla_typedef_dims.remove(name.as_str());
-                    }
-                }
+                fix_vla_typedef(ctx, name, ty, v)?;
             }
         }
         Stmt::Switch { expr, body } => {
@@ -8477,6 +8481,24 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         Expr::Call { name, args } => {
             if let Some(index) = name.strip_prefix(crate::ast::ASM_CALL_PREFIX) {
                 return lower_asm(ctx, index, args);
+            }
+            if let Some(typedef) = name.strip_prefix(crate::ast::VM_BOUNDS_PREFIX) {
+                let ty = ctx
+                    .typedefs
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n == typedef)
+                    .map(|(_, t)| t.clone())
+                    .ok_or_else(|| Error::Compile { msg: format!("the bounds of an unknown type name {typedef}") })?;
+                let total = args
+                    .iter()
+                    .cloned()
+                    .reduce(|lhs, rhs| Expr::Binary { op: BinaryOp::Mul, lhs: Box::new(lhs), rhs: Box::new(rhs) })
+                    .ok_or_else(|| Error::Compile { msg: format!("the type name {typedef} with no bounds") })?;
+                fix_vla_typedef(ctx, typedef, &ty, &crate::ast::VlaDims { total, dims: args.clone() })?;
+                let dst = ctx.alloc_vreg();
+                ctx.emit(IrOp::LoadImm(dst, 0));
+                return Ok(dst);
             }
             if let Some(variant) = builtin_variant(ctx, name, args) {
                 return lower_expr(ctx, &Expr::Call { name: variant, args: args.clone() });

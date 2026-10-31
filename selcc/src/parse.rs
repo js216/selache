@@ -4397,6 +4397,25 @@ impl<'a> Parser<'a> {
         Ok((ty, vla_dim))
     }
 
+    /// The `__vm` typedefs made since `from`, by a cast's or a compound
+    /// literal's type name, as calls that fix their bounds where the type
+    /// name is evaluated (`ast::VM_BOUNDS_PREFIX`).  Each typedef stays
+    /// pending, without its bounds, to go before the statement and give
+    /// the type its name.  Fixed before the statement, as a declaration's
+    /// are, they came before the operands the expression evaluates first:
+    /// `(++i, (int (*)[++i])p)` added to i in the wrong order.
+    fn type_name_bounds(&mut self, from: usize) -> Vec<Expr> {
+        let mut calls = Vec::new();
+        for t in self.pending_vm_typedefs.iter_mut().skip(from) {
+            if let Stmt::Typedef { name, vla_dim, .. } = t {
+                if let Some(d) = vla_dim.take() {
+                    calls.push(Expr::Call { name: format!("{}{name}", crate::ast::VM_BOUNDS_PREFIX), args: d.dims });
+                }
+            }
+        }
+        calls
+    }
+
     /// A variably modified array type as one VLA typedef per run-time
     /// level, innermost first, each bound fixed where the declaration is
     /// (C99 6.7.5.2p2), so that every level carries its own run-time size:
@@ -4764,9 +4783,29 @@ impl<'a> Parser<'a> {
     /// only its type counts, and an integer constant expression may then
     /// hold `sizeof (x = 1)` or `sizeof f()`.  An operand of variable
     /// length is evaluated, and keeps its form.
+    ///
+    /// An operand of variable length array type that has side effects is
+    /// evaluated (C99 6.5.3.4p2), and is written so that the passes that
+    /// take a sizeof operand for unevaluated see the evaluation: `*(c++,
+    /// p)` for a pointer p to a VLA, or `*(++n, (char (*)[n])q)`, is
+    /// `((c++, p), sizeof (T))`, T the pointee's typedef, its size read
+    /// after the bounds the evaluation fixed; `a[i++]` is `(i++, sizeof
+    /// a[0])`.
     fn sizeof_expr(&self, expr: Expr) -> Expr {
         match self.operand_type_here(&expr) {
             Some(t) if !self.length_unknown(&t) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(t))),
+            Some(t) if has_side_effects(&expr) => match (expr, t) {
+                (Expr::Deref(p), Type::Typedef(n)) if self.vla_typedef_names.contains(&n) => {
+                    Expr::Comma(p, Box::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(Type::Typedef(n))))))
+                }
+                // `sizeof a[i++]` for `int a[n][m]`: i++, then the size
+                // of a row, which no index changes.
+                (Expr::Index(a, i), _) if !has_side_effects(&a) => {
+                    let row = Expr::Index(a, Box::new(Expr::IntLit(0, crate::token::IntSuffix::None)));
+                    Expr::Comma(i, Box::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(row)))))
+                }
+                (e, _) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(e))),
+            },
             _ => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(expr))),
         }
     }
@@ -4836,9 +4875,10 @@ impl<'a> Parser<'a> {
                 if matches!(rhs.as_ref(), Expr::Ident(n) if self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && !object(n)) {
                     return Some(Type::Pointer(Box::new(Type::Void)));
                 }
-                match self.operand_type_here(rhs)? {
-                    Type::Array(elem, _) => Some(Type::Pointer(elem)),
-                    t => Some(t),
+                let t = self.operand_type_here(rhs)?;
+                match self.resolve_typedefs(&t).unqualified() {
+                    Type::Array(elem, _) => Some(Type::Pointer(elem.clone())),
+                    _ => Some(t),
                 }
             }
             // Two arms of one structure or union type give it, arithmetic
@@ -5151,15 +5191,20 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt(&mut self) -> Result<Stmt, Error> {
         let outer_aligned = std::mem::take(&mut self.pending_aligned);
-        let stmt = self.parse_stmt_inner()?;
+        // A statement inside this one, an if's arm, takes only its own
+        // typedefs: the ones this statement's controlling expression
+        // made go before this statement, not into the arm.
+        let outer_vm = std::mem::take(&mut self.pending_vm_typedefs);
+        let stmt = self.parse_stmt_inner();
+        let mut group = std::mem::replace(&mut self.pending_vm_typedefs, outer_vm);
+        let stmt = stmt?;
         if self.pending_aligned != 0 {
             return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
         }
         self.pending_aligned = outer_aligned;
-        if self.pending_vm_typedefs.is_empty() {
+        if group.is_empty() {
             return Ok(stmt);
         }
-        let mut group = std::mem::take(&mut self.pending_vm_typedefs);
         group.push(stmt);
         Ok(Stmt::DeclGroup(group))
     }
@@ -6406,6 +6451,7 @@ impl<'a> Parser<'a> {
                 }
                 // Check for cast or compound literal: (type)expr or (type){...}
                 if self.is_type_token() {
+                    let vm_from = self.pending_vm_typedefs.len();
                     let ty = self.parse_type()?;
                     self.check_type_name_specifiers()?;
                     let ty = self.parse_pointer_type(ty);
@@ -6429,7 +6475,7 @@ impl<'a> Parser<'a> {
                             return Err(self.err("a compound literal of function type (C99 6.5.2.5p1)".to_string()));
                         }
                         // Compound literal: (type){initializer-list}
-                        let init = self.parse_init_list()?;
+                        let mut init = self.parse_init_list()?;
                         let ty = self.typedef_unknown_size_array(&ty).unwrap_or(ty);
                         // Sized as a declaration's would be: `(char []){"foo"}`
                         // has four elements (C99 6.5.2.5p4, 6.7.8p14).
@@ -6438,6 +6484,11 @@ impl<'a> Parser<'a> {
                             _ => ty,
                         };
                         self.check_initializer("the compound literal", &ty, &init)?;
+                        if let Some(leaf) = first_scalar_initializer(&mut init) {
+                            let bounds = self.type_name_bounds(vm_from);
+                            let value = std::mem::replace(leaf, Expr::IntLit(0, crate::token::IntSuffix::None));
+                            *leaf = with_bounds(bounds, value);
+                        }
                         Ok(Expr::Cast(ty, Box::new(init)))
                     } else {
                         let operand = self.parse_unary()?;
@@ -6450,7 +6501,8 @@ impl<'a> Parser<'a> {
                         {
                             return Err(self.err("a cast to a struct, union, array or function type (C99 6.5.4p2)".to_string()));
                         }
-                        Ok(Expr::Cast(ty, Box::new(operand)))
+                        let bounds = self.type_name_bounds(vm_from);
+                        Ok(with_bounds(bounds, Expr::Cast(ty, Box::new(operand))))
                     }
                 } else {
                     let expr = self.parse_expr()?;
@@ -6463,6 +6515,38 @@ impl<'a> Parser<'a> {
     }
 }
 
+
+/// Whether evaluating `e` may change anything: it assigns, steps or calls.
+fn has_side_effects(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Assign { .. }
+            | Expr::CompoundAssign { .. }
+            | Expr::PreInc(_)
+            | Expr::PreDec(_)
+            | Expr::PostInc(_)
+            | Expr::PostDec(_)
+            | Expr::Call { .. }
+            | Expr::CallIndirect { .. }
+    ) || expr_children(e).into_iter().any(has_side_effects)
+}
+
+/// `e` after the calls that fix a type name's bounds, `(b1, (b2, e))`.
+fn with_bounds(bounds: Vec<Expr>, e: Expr) -> Expr {
+    bounds.into_iter().rev().fold(e, |acc, b| Expr::Comma(Box::new(b), Box::new(acc)))
+}
+
+/// The first scalar a compound literal's list initializes, where its
+/// type name's bounds are evaluated with it; None for a list that starts
+/// with a string, which initializes an array whole.
+fn first_scalar_initializer(init: &mut Expr) -> Option<&mut Expr> {
+    match init {
+        Expr::InitList(items) => first_scalar_initializer(items.first_mut()?),
+        Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => first_scalar_initializer(value),
+        Expr::StringLit(_) | Expr::WideStringLit(_) => None,
+        e => Some(e),
+    }
+}
 
 /// The promoted type of a value in an integer constant expression: its
 /// width and signedness.  `long` is `int` on this target.
