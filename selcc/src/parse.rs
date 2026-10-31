@@ -1638,32 +1638,90 @@ impl<'a> Parser<'a> {
         if !aggregate || items.iter().all(whole) {
             return ty(Some(crate::ast::init_list_len(items, |e| self.try_const_eval_with_enums(e))));
         }
-        // Constants alone fill the elements leaf by leaf (C99 6.7.8p20).
-        let constant = |e: &Expr| self.try_const_eval_with_enums(e).is_some() || matches!(e, Expr::FloatLit(_) | Expr::DoubleLit(_));
-        match self.scalar_leaves(elem) {
-            Some(leaves) if leaves > 0 && items.iter().all(constant) => ty(Some(items.len().div_ceil(leaves))),
-            _ => ty(None),
-        }
+        ty(self.elided_len(elem, items))
     }
 
-    /// How many scalars initialize an object of type `ty` with every
-    /// inner brace elided, or `None` where that is not known here.
-    fn scalar_leaves(&self, ty: &Type) -> Option<usize> {
-        match self.resolve_typedefs(ty).unqualified() {
-            Type::Array(elem, Some(n)) => Some(n * self.scalar_leaves(elem)?),
-            Type::Array(_, None) => None,
+    /// How many elements of `elem` the list `items` reaches, the items
+    /// of each run with its braces elided filling one element (C99
+    /// 6.7.8p17, p20): `char b[][6] = {"Hello", '\0'}` has two.  None
+    /// where an item's shape is not known here, or a designator reaches
+    /// inside an element.
+    fn elided_len(&self, elem: &Type, items: &[Expr]) -> Option<usize> {
+        let (mut at, mut len, mut i) = (0usize, 0usize, 0usize);
+        while i < items.len() {
+            let mut item = &items[i];
+            if let Expr::ArrayDesignator { index, value } = item {
+                at = usize::try_from(self.try_const_eval_with_enums(index)?).ok()?;
+                item = value;
+            }
+            // After a designator into an element, the items that follow go
+            // on inside it (C99 6.7.8p17), which this count does not follow.
+            if matches!(item, Expr::ArrayDesignator { .. } | Expr::DesignatedInit { .. }) {
+                return None;
+            }
+            let take = if self.fills_elem(item, elem)? {
+                1
+            } else {
+                let rest: Vec<&Expr> = std::iter::once(item).chain(&items[i + 1..]).collect();
+                self.elided_take(elem, &rest, &mut 0)?.max(1)
+            };
+            at += 1;
+            len = len.max(at);
+            i += take;
+        }
+        Some(len)
+    }
+
+    /// The items of `items` from `*k` on that one `ty` takes with its
+    /// braces elided, up to a designator; `*k` moves past them.
+    fn elided_take(&self, ty: &Type, items: &[&Expr], k: &mut usize) -> Option<usize> {
+        let start = *k;
+        let subs: Vec<Type> = match self.resolve_typedefs(ty).unqualified() {
+            Type::Array(elem, Some(n)) => vec![(**elem).clone(); *n],
             Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
                 let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n))?.clone() } else { fields.clone() };
-                let union = matches!(self.resolve_typedefs(ty).unqualified(), Type::Union { .. });
-                // An unnamed bit-field is no member to initialize.
-                let named: Vec<&(String, Type)> = fields.iter().filter(|(n, t)| !(n.is_empty() && matches!(t, Type::Bitfield(..)))).collect();
-                if union {
-                    return named.first().map_or(Some(0), |(_, t)| self.scalar_leaves(t));
-                }
-                named.iter().map(|(_, t)| self.scalar_leaves(t)).sum()
+                let named: Vec<Type> = fields.into_iter().filter(|(n, t)| !(n.is_empty() && matches!(t, Type::Bitfield(..)))).map(|(_, t)| t).collect();
+                if matches!(self.resolve_typedefs(ty).unqualified(), Type::Union { .. }) { named.into_iter().take(1).collect() } else { named }
             }
-            _ => Some(1),
+            Type::Array(_, None) => return None,
+            _ => {
+                *k += 1;
+                return Some(1);
+            }
+        };
+        for sub in &subs {
+            let Some(item) = items.get(*k).filter(|e| !matches!(e, Expr::ArrayDesignator { .. } | Expr::DesignatedInit { .. })) else { break };
+            if self.is_aggregate_type(sub) && !self.fills_elem(item, sub)? {
+                self.elided_take(sub, items, k)?;
+            } else {
+                *k += 1;
+            }
         }
+        Some(*k - start)
+    }
+
+    /// Whether `item` initializes a whole `ty` by itself: a brace list, a
+    /// string for a character array, a value of a structure or union
+    /// type, or a scalar for a scalar; None where its type is not known.
+    fn fills_elem(&self, item: &Expr, ty: &Type) -> Option<bool> {
+        let resolved = self.resolve_typedefs(ty).unqualified().clone();
+        Some(match item {
+            Expr::InitList(_) => true,
+            _ if !self.is_aggregate_type(&resolved) => true,
+            Expr::StringLit(_) | Expr::WideStringLit(_) => matches!(resolved, Type::Array(..)),
+            _ => match &resolved {
+                Type::Struct { .. } | Type::Union { .. } if self.try_const_eval_with_enums(item).is_some() || matches!(item, Expr::FloatLit(_) | Expr::DoubleLit(_)) => false,
+                Type::Struct { .. } | Type::Union { .. } => {
+                    let t = self.operand_type_here(item)?;
+                    matches!(self.resolve_typedefs(&t).unqualified(), Type::Struct { .. } | Type::Union { .. })
+                }
+                _ => false,
+            },
+        })
+    }
+
+    fn is_aggregate_type(&self, ty: &Type) -> bool {
+        matches!(self.resolve_typedefs(ty).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..))
     }
 
     /// `sizeof` of an array of unknown size: at file scope, no declaration

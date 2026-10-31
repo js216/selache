@@ -2106,3 +2106,19 @@ fn a_designator_overrides_only_what_it_sets() {
     let run = run(src);
     assert_eq!(run.r0, 923223, "{}", run.asm);
 }
+
+/// Items with their braces elided fill a union's first member up to a
+/// designator naming another, and a string then a char make two rows of
+/// an array of unknown size, `sizeof` of it known after (C99 6.7.8p20,
+/// p22): both were refused.
+#[test]
+fn elision_reaches_unions_and_string_rows() {
+    let src = "struct S1 { int x; char y[2]; };
+               union U1 { struct S1 u; int i; };
+               static union U1 t = { 42, 1, .i = 7 };
+               static char bar[][6] = { \"Hello\", '\\0' };
+               static unsigned n = sizeof(bar);
+               int main(void) { char l[][6] = { \"Hi\", 'x', 'y' }; return t.i + (int)n * 10 + (int)sizeof l * 1000 + l[1][1]; }";
+    let run = run(src);
+    assert_eq!(run.r0, 7 + 120 + 12000 + 'y' as u32, "{}", run.asm);
+}

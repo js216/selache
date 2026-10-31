@@ -2882,12 +2882,19 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 (elem.clone(), value.as_ref())
             }
             (ast::Expr::DesignatedInit { field, value }, None) => {
-                // A member of an unnamed one is not modelled here.
-                let Some(k) = members.iter().position(|(n, _)| n == field) else {
-                    return Ok(());
-                };
-                slot = k;
-                (members[k].1.clone(), value.as_ref())
+                if let Some(k) = members.iter().position(|(n, _)| n == field) {
+                    slot = k;
+                    (members[k].1.clone(), value.as_ref())
+                } else {
+                    // A union's later member, which no positional item
+                    // reaches: one after it has no member to go to.  A
+                    // member of an unnamed one is not modelled here.
+                    let Some((_, t)) = env.fields(ty).and_then(|f| f.iter().find(|(n, _)| n == field)) else {
+                        return Ok(());
+                    };
+                    slot = members.len();
+                    (t.clone(), value.as_ref())
+                }
             }
             (item, _) if is_designator(item) => return Ok(()),
             (item, Some(elem)) => (elem.clone(), item),
