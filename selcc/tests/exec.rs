@@ -2178,3 +2178,19 @@ fn macro_rescan_call_args_span_lines_and_form_feed_is_space() {
     let run = run(src);
     assert_eq!(run.r0, 5, "{}", run.asm);
 }
+
+#[test]
+fn conditional_with_null_arm_is_called_and_compound_literal_is_incremented() {
+    let src = "static int ret10(void) { return 10; }
+               int main(void) {
+                 int a = (1 ? ret10 : (void *)0)();
+                 int b = (0 ? (void *)0 : ret10)();
+                 int c = (int){3}++;
+                 int d = ++(int){3};
+                 long long e = (long long){7}--;
+                 int *p = &(int){5};
+                 return (a == 10) + 2 * (b == 10) + 4 * (c == 3) + 8 * (d == 4) + 16 * (e == 7) + 32 * ((*p)++ == 5 && *p == 6);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 63, "{}", run.asm);
+}

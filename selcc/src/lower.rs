@@ -2588,8 +2588,12 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         Expr::CallIndirect { func_expr, args } => {
             fn callable(e: &Expr, ty: &dyn Fn(&Expr) -> Option<Type>, name: &dyn Fn(&Expr) -> bool, ctx: &LowerCtx) -> bool {
                 match e {
+                    // A null pointer constant arm takes the other's type
+                    // (C99 6.5.15p6).
                     Expr::Ternary { then_expr, else_expr, .. } => {
-                        callable(then_expr, ty, name, ctx) && callable(else_expr, ty, name, ctx)
+                        (null_pointer_constant(then_expr) || callable(then_expr, ty, name, ctx))
+                            && (null_pointer_constant(else_expr) || callable(else_expr, ty, name, ctx))
+                            && !(null_pointer_constant(then_expr) && null_pointer_constant(else_expr))
                     }
                     Expr::Comma(_, rhs) => callable(rhs, ty, name, ctx),
                     _ if name(e) => true,
@@ -3054,6 +3058,11 @@ fn pointer_operands_mismatch(ctx: &LowerCtx, lhs: &Expr, rhs: &Expr) -> bool {
         (Some(a @ Type::FunctionPtr { .. }), Some(b @ Type::FunctionPtr { .. })) => !compatible_types(ctx, &a, &b),
         _ => false,
     }
+}
+
+/// `(type){...}`, an lvalue (C99 6.5.2.5p5).
+fn compound_literal(e: &Expr) -> bool {
+    matches!(e, Expr::Cast(_, inner) if matches!(inner.as_ref(), Expr::InitList(_)))
 }
 
 /// An integer constant expression 0, or one cast to `void *` (C99 6.3.2.3p3).
@@ -13591,7 +13600,7 @@ fn lower_inc_dec_64(
             ctx.emit(IrOp::Store64(new_val, ptr, 0));
             Ok(if is_pre { new_val } else { old_val })
         }
-        Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..) => {
+        _ if matches!(operand, Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..)) || compound_literal(operand) => {
             let addr = lower_lvalue_addr(ctx, operand)?;
             let old_val = if matches!(operand, Expr::Member(..) | Expr::Arrow(..))
                 && lvalue_needs_unaligned_word_access(operand, ctx)
@@ -13792,7 +13801,7 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                 Err(Error::Compile { msg: format!("'{name}' undeclared (C99 6.5.1p2)") })
             }
         }
-        Expr::Deref(_) | Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..) => {
+        _ if matches!(operand, Expr::Deref(_) | Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..)) || compound_literal(operand) => {
             clear_all_const_locals(ctx);
             let addr = lower_lvalue_addr(ctx, operand)?;
             // A bitfield occupies part of a storage word, so `f++` has to
