@@ -270,14 +270,16 @@ refused (clang takes them).
 ## 6.5 Expressions
 
 The forms are generated, not kept as cases: xtest/expr_constraints.py
-compiles 6622 of them (every binary and assignment operator over 16
-classes of operand, the unary operators over 22, casts to 9 types,
+compiles 8058 of them (every binary and assignment operator over 18
+classes of operand, the unary operators over 25, casts to 9 types,
 sizeof, calls, members, subscripts and compound literals) with gcc,
 clang and selcc, and lists each form selcc takes or refuses against the
 two of them.  It lists none; against selcc before this inventory it
-listed 202, and before `F *` with F a function typedef was a pointer to
-a function, 52.  The cases `expr_FORM` in this directory hold one form
-of each kind it found.
+listed 202, before `F *` with F a function typedef was a pointer to a
+function 52, and before a pointer to an array of unknown size was told
+apart from other pointers, and a void object from an operand of `++`,
+62.  The cases `expr_FORM` in this directory hold one form of each kind
+it found.
 
 Where selcc differs from gcc and clang, C99 or the README decides:
 - `float _Complex` mixed with `double` is refused: its type is double

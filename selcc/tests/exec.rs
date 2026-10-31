@@ -2545,3 +2545,15 @@ fn strlen_of_a_literal_stops_at_its_null() {
     let run = run(src);
     assert_eq!(run.r0, 11, "{}", run.asm);
 }
+
+/// `int (*a)[][n]` points to an array of unknown size of rows of n ints:
+/// `(*a)[r]` steps r rows of n, where one typedef for the whole type
+/// stepped by the wrong row size.
+#[test]
+fn rows_of_an_unsized_array_step_by_their_run_time_length() {
+    let src = "static int m[3][5] = { { 0, 1, 2, 3, 4 }, { 10, 11, 12, 13, 14 }, { 20, 21, 22, 23, 24 } };
+               static int get(int n, int r, int c) { int (*a)[][n] = (int (*)[][n])&m; return (*a)[r][c]; }
+               int main(void) { return get(5, 2, 3) * 100 + get(3, 2, 1); }";
+    let run = run(src);
+    assert_eq!(run.r0, 2312, "{}", run.asm);
+}

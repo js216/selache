@@ -2271,6 +2271,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             if matches!(ty(target).as_ref().map(Type::unqualified), Some(Type::Array(..))) {
                 return bad("increment or decrement of an array (C99 6.5.2.4p1, 6.3.2.1p1)");
             }
+            if is_void(&ty(target)) {
+                return bad("increment or decrement of a void expression (C99 6.5.2.4p1, 6.5.3.1p1)");
+            }
             if void_pointer(&ty(target)) {
                 return bad("arithmetic on a pointer to void (C99 6.5.6p2)");
             }
@@ -2679,6 +2682,16 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
             }
         }
     }
+    // A variable length array's object is a pointer to lowering: `&vla`
+    // points to the array type its declaration made.
+    if let Expr::AddrOf(inner) = value {
+        if let Expr::Ident(n) = inner.as_ref() {
+            let whole = format!("__vmobj_{n}");
+            if ctx.vla_dims.contains_key(n) && ctx.vla_typedefs.contains_key(&whole) {
+                return Some(Type::Pointer(Box::new(Type::Typedef(whole))));
+            }
+        }
+    }
     // A function designator in either arm or after a comma becomes a
     // pointer to it (C99 6.3.2.1p4); the result has that pointer type.
     match value {
@@ -2823,11 +2836,6 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
 /// of them void: `int *` and `unsigned *` do (C99 6.2.5p6, 6.2.7).
 fn pointees_mismatch(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
     let void = |t: &Type| matches!(t.unqualified(), Type::Void);
-    // A variable-length array's object is a pointer to lowering, so
-    // `expr_type` cannot give `&vla` its type.
-    if [a, b].iter().any(|t| matches!(t.unqualified(), Type::Array(_, None))) {
-        return false;
-    }
     !void(a) && !void(b) && !compatible_types(ctx, a.unqualified(), b.unqualified())
 }
 
@@ -2993,8 +3001,12 @@ fn additive_class(ctx: &LowerCtx, t: &Type) -> Additive {
         Type::Array(..) => Additive::ObjectPointer,
         Type::Pointer(p) => {
             let pointee = resolve_type(p, ctx);
-            let incomplete = matches!(pointee.unqualified(), Type::Struct { .. } | Type::Union { .. })
-                && resolve_struct_fields(&pointee, ctx).is_none_or(|f| f.is_empty());
+            // An array of unknown size is incomplete; one whose size is
+            // fixed at run time is not.
+            let unsized_array = matches!(pointee.unqualified(), Type::Array(_, None)) && !is_vla_type(ctx, p);
+            let incomplete = unsized_array
+                || matches!(pointee.unqualified(), Type::Struct { .. } | Type::Union { .. })
+                    && resolve_struct_fields(&pointee, ctx).is_none_or(|f| f.is_empty());
             // A pointer to a function pointer is one to an object.
             if matches!(pointee.unqualified(), Type::Void) || incomplete {
                 Additive::Other
@@ -4738,6 +4750,12 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     Some((_, below)) => vla_object_row_levels(ctx, name, &elem, below, 1),
                     None => elem,
                 };
+                // The object's own type, an array whose length is fixed at run
+                // time, for `&vla` to point to: complete, and compatible with
+                // the unsized array of its elements (C99 6.7.5.2p6).
+                let whole = format!("__vmobj_{name}");
+                ctx.typedefs.push((whole.clone(), Type::Array(Box::new(elem.clone()), None)));
+                ctx.vla_typedefs.insert(whole, count_vreg);
                 ctx.local_types.insert(name.clone(), Type::Pointer(Box::new(elem)));
 
                 // Record the dimension vreg for runtime sizeof.
@@ -7342,6 +7360,18 @@ fn array_of_vla_typedef_levels(ctx: &mut LowerCtx, ty: &Type) -> Option<Vec<VReg
 }
 
 /// The element count captured for a VLA typedef, when `ty` names one.
+/// Whether `ty` is a variable length array type, through typedefs and
+/// qualifiers: its typedef carries the run-time length.
+fn is_vla_type(ctx: &LowerCtx, ty: &Type) -> bool {
+    match ty {
+        Type::Const(t) | Type::Volatile(t) | Type::Restrict(t) => is_vla_type(ctx, t),
+        Type::Typedef(name) => {
+            ctx.vla_typedefs.contains_key(name) || ctx.resolve_typedef(name).is_some_and(|t| t != ty && is_vla_type(ctx, t))
+        }
+        _ => false,
+    }
+}
+
 fn typedef_vla_count(ctx: &LowerCtx, ty: &Type) -> Option<VReg> {
     match ty {
         Type::Typedef(name) => ctx.vla_typedefs.get(name).copied(),

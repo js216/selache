@@ -4521,9 +4521,15 @@ impl<'a> Parser<'a> {
                 _ => 0,
             }
         }
+        // An unknown first size beside run-time ones, `int [][n]`: the
+        // array stays incomplete, of rows whose length is fixed at run time.
+        if let Type::Array(inner, None) = &arr_ty {
+            if unsized_levels(&arr_ty) == dims.dims.len() + 1 && !dims.dims.is_empty() {
+                let rows = self.vm_levels((**inner).clone(), &dims.dims);
+                return Type::Array(Box::new(rows), None);
+            }
+        }
         if unsized_levels(&arr_ty) != dims.dims.len() {
-            // An unknown first size beside run-time ones: one typedef for
-            // the whole, as before.
             let name = self.next_vm_typedef(arr_ty.clone(), dims);
             return Type::Typedef(name);
         }

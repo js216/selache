@@ -28,7 +28,7 @@ HOST = ["-m32", "-std=c99", "-pedantic-errors", "-fsyntax-only"]
 # which 6.5.16.2p1 gives no meaning though gcc and clang take it.
 EXPECTED_REFUSED = {f"{k}_{a}_{b}" for k in ("bin_add", "bin_sub", "bin_mul", "bin_div", "bin_eq", "bin_ne",
                                               "asg_addasg", "asg_subasg", "asg_mulasg") for a, b in (("C", "D"), ("D", "C"))}
-EXPECTED_REFUSED |= {"asg_addasg_B_A", "asg_addasg_B_P", "asg_addasg_B_Q", "asg_addasg_B_PFP"}
+EXPECTED_REFUSED |= {"asg_addasg_B_A", "asg_addasg_B_P", "asg_addasg_B_Q", "asg_addasg_B_PFP", "asg_addasg_B_CA"}
 # selcc takes: `*ip` of an incomplete struct, undefined only when its
 # value is read (6.3.2.1p2), and an lvalue still for `&*ip`.
 EXPECTED_TAKEN = {"un_deref_IP"}
@@ -37,8 +37,9 @@ EXPECTED_TAKEN = {"un_deref_IP"}
 def forms():
     pre = ("struct s { int a; int bf : 3; }; union u { int a; }; struct inc; void vf(void); int fn(int);\n"
            "int i; double d; float _Complex c; int *p; void *vp; int (*fp)(int); struct s st; union u un; char *q; struct inc *ip; _Bool b; int arr[2];\n"
-           "const int ci = 1; int *const cp = 0; const int *pc; typedef int FT(int); FT *ft; int (**pfp)(int);\n")
-    V = {"I": "i", "D": "d", "C": "c", "P": "p", "VP": "vp", "FP": "fp", "S": "st", "U": "un", "V": "vf()", "N": "0", "Q": "q", "IP": "ip", "B": "b", "A": "arr", "FT": "ft", "PFP": "pfp"}
+           "const int ci = 1; int *const cp = 0; const int *pc; typedef int FT(int); FT *ft; int (**pfp)(int);\n"
+           "int (*ia)[]; int (*ca)[3]; extern void ve;\n")
+    V = {"I": "i", "D": "d", "C": "c", "P": "p", "VP": "vp", "FP": "fp", "S": "st", "U": "un", "V": "vf()", "N": "0", "Q": "q", "IP": "ip", "B": "b", "A": "arr", "FT": "ft", "PFP": "pfp", "IA": "ia", "CA": "ca"}
     bin_ops = {"mul": "*", "div": "/", "mod": "%", "add": "+", "sub": "-", "shl": "<<", "shr": ">>", "lt": "<", "le": "<=", "eq": "==", "ne": "!=",
                "and": "&", "xor": "^", "or": "|", "land": "&&", "lor": "||"}
     forms = {}
@@ -57,7 +58,7 @@ def forms():
             forms[f"cond_{a}_{b_}"] = f"void f(int k) {{ (void)(k ? ({ea}) : ({eb})); }}"
     un = {"plus": "+{}", "neg": "-{}", "bnot": "~{}", "lnot": "!{}", "deref": "*{}", "addr": "&{}", "preinc": "++{}", "postdec": "{}--"}
     for on, o in un.items():
-        for a, ea in {**V, **{"BF": "st.bf", "CI": "ci", "CP": "cp", "LIT": "1", "STR": "\"ab\"", "FN": "fn"}}.items():
+        for a, ea in {**V, **{"BF": "st.bf", "CI": "ci", "CP": "cp", "LIT": "1", "STR": "\"ab\"", "FN": "fn", "VE": "ve"}}.items():
             forms[f"un_{on}_{a}"] = f"void f(void) {{ (void)({o.format('(' + ea + ')' if on not in ('addr','preinc','postdec') else ea)}); }}"
     casts = {"int": "int", "double": "double", "ptr": "int *", "void": "void", "struct": "struct s", "array": "int[2]", "fnptr": "int (*)(int)", "bool": "_Bool", "complex": "float _Complex"}
     for cn, ct in casts.items():
