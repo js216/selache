@@ -11112,12 +11112,36 @@ fn const_i64_expr(expr: &Expr) -> Option<i64> {
                 _ => None,
             }
         }
-        Expr::Cast(ty, inner) if ty.is_integer() => const_i64_expr(inner),
+        Expr::Cast(ty, inner) if ty.is_integer() => const_i64_expr(inner).and_then(|v| narrow_to(ty, v)),
         // A floating value is not an integer constant, whatever its
         // operand was: `(double)1 / 3` is not 0.
         Expr::Cast(ty, _) if ty.is_float() => None,
+        Expr::Cast(ty, inner) if matches!(ty.unqualified(), Type::Typedef(_)) => {
+            const_i64_expr(inner).and_then(|v| narrow_to(ty, v))
+        }
         Expr::Cast(_, inner) => const_i64_expr(inner),
         _ => None,
+    }
+}
+
+/// `v` converted to the integer type `ty` (C99 6.3.1.3): `(short)402653184U`
+/// is 0.  A char's width is the target's and a typedef names a type not
+/// known here, so through either only a value every such type holds.
+fn narrow_to(ty: &Type, v: i64) -> Option<i64> {
+    let (bare, unsigned) = match ty.unqualified() {
+        Type::Unsigned(inner) => (inner.unqualified(), true),
+        Type::ULongLong => return Some(v),
+        t => (t, false),
+    };
+    match (bare, unsigned) {
+        (Type::Bool, _) => Some(i64::from(v != 0)),
+        (Type::Short, false) => Some(i64::from(v as i16)),
+        (Type::Short, true) => Some(i64::from(v as u16)),
+        (Type::Int | Type::Long | Type::Enum { .. }, false) => Some(i64::from(v as i32)),
+        (Type::Int | Type::Long, true) => Some(i64::from(v as u32)),
+        (Type::LongLong, _) => Some(v),
+        (Type::Char { .. }, _) => (0..=127).contains(&v).then_some(v),
+        _ => (0..=1).contains(&v).then_some(v),
     }
 }
 

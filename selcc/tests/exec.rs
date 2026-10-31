@@ -2452,3 +2452,15 @@ fn an_array_member_keeps_its_neighbours() {
     let run = run(src);
     assert_eq!(run.r0, 75 + 400 + 77000, "{}", run.asm);
 }
+
+/// A cast narrows a constant before `_Bool` tests it (C99 6.3.1.3):
+/// `(_Bool)(short)402653184U` is 0, where the value unnarrowed gave 1.
+#[test]
+fn a_cast_narrows_a_constant_before_bool_tests_it() {
+    let src = "typedef short half;
+               _Bool g1, g2, g3;
+               int main(void) { g1 = (_Bool)(short)402653184U; g2 = (_Bool)(unsigned short)0x10000;
+                                g3 = (_Bool)(half)0x20000; return g1 + 2 * g2 + 4 * g3; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0, "{}", run.asm);
+}
