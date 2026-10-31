@@ -15424,7 +15424,7 @@ fn fold_const_stdlib_int_call(expr: &ast::Expr, tu_functions: &HashSet<String>) 
             let [ast::Expr::StringLit(s)] = args.as_slice() else {
                 return None;
             };
-            Some(crate::lex::literal_len(s) as i64)
+            Some(literal_c_string(s).len() as i64)
         }
         _ => None,
     }
@@ -15630,13 +15630,19 @@ fn eval_strncmp_literal(lhs: &str, rhs: &str, len: i64) -> Option<i64> {
     Some(0)
 }
 
+/// The string a literal holds as the string functions read it: its bytes
+/// up to its first null character, `"a\0b"` being "a".
+fn literal_c_string(s: &str) -> Vec<u8> {
+    crate::lex::literal_bytes(s).into_iter().take_while(|&b| b != 0).collect()
+}
+
 fn eval_strcspn_literal(s: &str, reject: &str) -> usize {
-    let (s, reject) = (crate::lex::literal_bytes(s), crate::lex::literal_bytes(reject));
+    let (s, reject) = (literal_c_string(s), literal_c_string(reject));
     s.iter().position(|byte| reject.contains(byte)).unwrap_or(s.len())
 }
 
 fn eval_strspn_literal(s: &str, accept: &str) -> usize {
-    let (s, accept) = (crate::lex::literal_bytes(s), crate::lex::literal_bytes(accept));
+    let (s, accept) = (literal_c_string(s), literal_c_string(accept));
     s.iter().position(|byte| !accept.contains(byte)).unwrap_or(s.len())
 }
 

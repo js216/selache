@@ -2535,3 +2535,13 @@ fn a_wide_static_takes_its_constant_in_its_types() {
     let run = run(src);
     assert_eq!(run.r0, 1, "{}", run.asm);
 }
+
+/// strlen of a literal folds to the length of its string, which ends at
+/// its first null character: `strlen("a\0bc")` is 1, not 4.
+#[test]
+fn strlen_of_a_literal_stops_at_its_null() {
+    let src = "#include <string.h>
+               int main(void) { return (int)strlen(\"a\\0bc\") * 10 + (int)strcspn(\"a\\0b\", \"b\"); }";
+    let run = run(src);
+    assert_eq!(run.r0, 11, "{}", run.asm);
+}
