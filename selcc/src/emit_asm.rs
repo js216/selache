@@ -6288,6 +6288,7 @@ fn emit_function_with(
     } else {
         crate::simd::fill_mode_slots(&optimized, &mut label_map)
     };
+    optimized = pad_loop_ends(&optimized, &mut label_map);
     optimized = pad_loop_tops(&optimized, &mut label_map);
     if debug_fn {
         eprintln!("=== {} after eliminate_copies ===", func.name);
@@ -6882,6 +6883,45 @@ fn load_index(instr: &Instruction) -> Vec<u8> {
         } => vec![dag(pm, i_reg)],
         _ => Vec::new(),
     }
+}
+
+/// A label inside a hardware loop's body that nothing follows before the
+/// loop's end, once the instructions after it have gone (a copy coalesced
+/// away), lands on the loop's end, the first instruction after the loop,
+/// and a jump to it from the body leaves the loop (YARPGen seed
+/// 534123150).  The body never jumps out, so such a label is the body's
+/// last point: a NOP there keeps it inside.
+fn pad_loop_ends(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
+    let mut out = instrs.to_vec();
+    let mut d = 0;
+    while d < out.len() {
+        let Instruction::DoLoop { end_pc, .. } = out[d].instr else {
+            d += 1;
+            continue;
+        };
+        let Some(&e) = label_map.get(&end_pc) else {
+            d += 1;
+            continue;
+        };
+        let inside: Vec<Label> = out[d + 1..e.clamp(d + 1, out.len())]
+            .iter()
+            .filter_map(|mi| match mi.instr {
+                Instruction::Branch { target: BranchTarget::PcRelative(l), call: false, .. } if mi.reloc.is_none() => Some(l as Label),
+                _ => None,
+            })
+            .filter(|l| *l != end_pc && label_map.get(l) == Some(&e))
+            .collect();
+        if !inside.is_empty() {
+            out.insert(e, MachInstr { instr: Instruction::Nop, reloc: None });
+            for (l, v) in label_map.iter_mut() {
+                if *v > e || (*v == e && !inside.contains(l)) {
+                    *v += 1;
+                }
+            }
+        }
+        d += 1;
+    }
+    out
 }
 
 /// When a hardware loop ends, the board runs the first five instructions
