@@ -70,7 +70,13 @@ class Board:
             self.close_connection()
             reply = self.ssh(cmd)
         res, _, self.text = reply.partition(MARK + "\n")
-        return res.split(MARK)[0].strip()
+        res = res.split(MARK)[0].strip()
+        if not res:
+            # Where the job stands on the board, for telling a stream the
+            # board never took from one it ran and lost.
+            seen = self.ssh(f"cd {self.spool} && ls -a in out failed | grep -F '{job.split('.', 1)[0]}.' | tr '\\n' ' '")
+            self.text = f"board: {seen.strip() or 'no trace of the job'}\n{self.text}"
+        return res
 
     def close_connection(self):
         subprocess.run(["ssh", "-o", f"ControlPath={self.ctl}", "-O", "exit", f"root@{self.host}"],

@@ -516,7 +516,8 @@ def corpus(args):
         seen = p.key
         verdict = field(res, "status")
         if not verdict:
-            return seen, f"#{seen} {p.name} NOANSWER -- is fuzz_board.sh running?", "NOANSWER"
+            trace = p.board_out.splitlines()[0] if p.board_out else ""
+            return seen, f"#{seen} {p.name} NOANSWER -- {trace}", "NOANSWER"
         src = p.src.read_text(encoding="latin-1")
         cyc = field(res, "cyc")
         if verdict == "PASS":
@@ -649,7 +650,8 @@ def fuzz(args):
             record(p, "PASS", board=cyc, sim=sim_cyc)
             return True
         if verdict != "PASS":
-            record(p, verdict or "NOANSWER", f"exp={p.expect:#x} {res}", board=cyc, sim=sim_cyc)
+            trace = "" if verdict or not p.board_out else " " + p.board_out.splitlines()[0]
+            record(p, verdict or "NOANSWER", f"exp={p.expect:#x} {res}{trace}", board=cyc, sim=sim_cyc)
             if forever:
                 while not feed.serving():
                     print(f"run: waiting for the board ({time.strftime('%H:%M:%S')})", flush=True)
