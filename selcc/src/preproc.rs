@@ -2652,6 +2652,15 @@ fn paste(subst: &str) -> String {
                 if subst[i..].chars().next().is_some_and(|c| c != PLACEMARKER && joins(&result, c)) {
                     result.push(APART);
                 }
+            } else if let Some(n) = first_token_len(sb, i) {
+                // The pasted token is the left's last and the right's
+                // first; the right's next token stays its own (C99
+                // 6.10.3.3p3): `1.0e ## +1` is `1.0e+` and `1`.
+                result.push_str(&subst[i..i + n]);
+                i += n;
+                if subst[i..].chars().next().is_some_and(|c| joins(&result, c)) {
+                    result.push(APART);
+                }
             }
         } else {
             push_char_at(&mut result, sb, &mut i);
@@ -2659,6 +2668,30 @@ fn paste(subst: &str) -> String {
     }
 
     drop_placemarkers(&result)
+}
+
+/// The length of the pp-token at `b[i]`, when it is one of an identifier,
+/// a pp-number, a literal or a punctuator.
+fn first_token_len(b: &[u8], i: usize) -> Option<usize> {
+    const PUNCTUATORS: [&str; 46] = [
+        "%:%:", "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=",
+        "+=", "-=", "&=", "^=", "|=", "##", "<:", ":>", "<%", "%>", "%:", "[", "]", "(", ")", "{", "}", ".", "&", "*",
+        "+", "-", "~", "!", "/", "%", "<", ">",
+    ];
+    let c = *b.get(i)?;
+    if let Some(n) = pp_number_len(b, i) {
+        return Some(n);
+    }
+    if c == b'"' || c == b'\'' {
+        return Some(literal_end(b, i) - i);
+    }
+    if ident_start(c) {
+        return Some(b[i..].iter().take_while(|&&c| ident_byte(c)).count());
+    }
+    let rest = &b[i..];
+    PUNCTUATORS.iter().map(|p| p.as_bytes()).find(|p| rest.starts_with(p)).map(<[u8]>::len).or_else(|| {
+        matches!(c, b'^' | b'|' | b'?' | b':' | b';' | b'=' | b',' | b'#').then_some(1)
+    })
 }
 
 /// Replace remaining identifiers with 0 (C preprocessor spec for #if expressions).
@@ -3456,6 +3489,15 @@ fn joins(prev: &str, next: char) -> bool {
     if number && matches!(last, 'e' | 'E' | 'p' | 'P') && matches!(next, '+' | '-') {
         return true;
     }
+    // `1.0e+` then `1`: the pp-number runs on through the sign.
+    if matches!(last, '+' | '-') && (word(next) || next == '.') {
+        let before = &prev[..prev.len() - 1];
+        let t = &before[before.trim_end_matches(|c: char| word(c) || c == '.').len()..];
+        let number = t.starts_with(|c: char| c.is_ascii_digit()) || (t.starts_with('.') && t[1..].starts_with(|c: char| c.is_ascii_digit()));
+        if number && t.ends_with(['e', 'E', 'p', 'P']) {
+            return true;
+        }
+    }
     if last == '.' && (next.is_ascii_digit() || next == '.') {
         return true;
     }
@@ -3561,6 +3603,13 @@ mod tests {
         let r = pp.process("#define \\u00C0 1\n#define s(a) #a\nint x = \\U000000c0 + \u{C0};\nchar *t = s(\\u00c0);\n", "test.c").unwrap();
         assert!(r.contains("int x = 1 + 1;"), "{r}");
         assert!(r.contains("char *t = \"\\u00C0\";"), "{r}");
+    }
+
+    #[test]
+    fn a_paste_takes_only_the_right_operands_first_token() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define glue(x, y) x ## y\ndouble d = glue(1.0e, +1);\n", "test.c").unwrap();
+        assert!(r.contains("double d = 1.0e+ 1;"), "{r}");
     }
 
     #[test]

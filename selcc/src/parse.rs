@@ -528,6 +528,9 @@ struct Parser<'a> {
     /// For each function, its first prototype's parameters and `...`, and
     /// whether a declaration of it had no prototype.
     fn_shapes: std::collections::HashMap<String, (Option<(Vec<Type>, bool)>, bool)>,
+    /// The promoted parameter types of each function an old-style
+    /// definition defines, for a prototype after it (C99 6.7.5.3p15).
+    kr_defined: std::collections::HashMap<String, Vec<Type>>,
     /// The block-scope declaration being parsed is `register`.
     decl_register: bool,
     /// Inside a `for` clause's declaration, which declares objects only.
@@ -691,6 +694,7 @@ impl<'a> Parser<'a> {
             file_linkage: std::collections::HashMap::new(),
             fn_returns: std::collections::HashMap::new(),
             fn_shapes: std::collections::HashMap::new(),
+            kr_defined: std::collections::HashMap::new(),
             body_scope: 0,
             decl_register: false,
             in_for_init: false,
@@ -1376,6 +1380,11 @@ impl<'a> Parser<'a> {
         const MAX_ELEMS: i64 = 1 << 24;
         if self.of_no_integer_type(index) {
             return Err(self.err("an array designator of no integer type (C99 6.7.8p6)".to_string()));
+        }
+        // `[1 ? 1 : i]` folds, yet `i` is no operand an integer constant
+        // expression may have (C99 6.6p6).
+        if !self.integer_constant_shape(index) {
+            return Err(self.err("an array designator that is not an integer constant expression (C99 6.7.8p6)".to_string()));
         }
 
         // An index that does not fold here is not thereby valid; it is only
@@ -2228,7 +2237,8 @@ impl<'a> Parser<'a> {
         match self.resolve_typedefs(t) {
             Type::Struct { fields, name, .. } => {
                 let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
-                matches!(fields.last(), Some((_, Type::Array(_, None))))
+                // `T b;` with `typedef int T[];` is one too.
+                fields.last().is_some_and(|(_, t)| matches!(self.resolve_typedefs(t).unqualified(), Type::Array(_, None)))
             }
             Type::Union { fields, name, .. } => {
                 let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
@@ -2800,7 +2810,9 @@ impl<'a> Parser<'a> {
                     }
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
-                    if !is_kr {
+                    if is_kr {
+                        self.check_kr_definition(&name, &types)?;
+                    } else {
                         self.check_fn_shape(&name, &types, !types.is_empty() || void_list, is_variadic)?;
                     }
                     if !is_kr && (!types.is_empty() || void_list) {
@@ -5176,12 +5188,40 @@ impl<'a> Parser<'a> {
         if clash {
             return Err(self.err(format!("conflicting types for `{name}`: its prototypes differ in `...`, or one with no prototype meets one it cannot (C99 6.7p4, 6.7.5.3p15)")));
         }
+        if prototyped {
+            if let Some(kr) = self.kr_defined.get(name) {
+                if variadic || !self.params_agree(types, kr) {
+                    return Err(self.err(format!("conflicting types for `{name}`: a prototype that does not match its old-style definition's parameters, as promoted (C99 6.7p4, 6.7.5.3p15)")));
+                }
+            }
+        }
         let entry = self.fn_shapes.entry(name.to_string()).or_insert((None, false));
         if prototyped && entry.0.is_none() {
             entry.0 = Some((types.to_vec(), variadic));
         }
         entry.1 |= !prototyped;
         Ok(())
+    }
+
+    /// An old-style definition of `name`, its parameters of `types`, has
+    /// as many as an earlier prototype, each of a type the prototype's
+    /// takes once promoted (C99 6.7.5.3p15), and with no `...`.
+    fn check_kr_definition(&mut self, name: &str, types: &[Type]) -> Result<(), Error> {
+        let promoted: Vec<Type> = types.iter().map(|t| self.kr_promoted(t).unwrap_or_else(|| t.clone())).collect();
+        if let Some((Some((proto, variadic)), _)) = self.fn_shapes.get(name) {
+            if *variadic || !self.params_agree(proto, &promoted) {
+                return Err(self.err(format!("conflicting types for `{name}`: an old-style definition that does not match its prototype's parameters, as promoted (C99 6.7p4, 6.7.5.3p15)")));
+            }
+        }
+        self.kr_defined.insert(name.to_string(), promoted);
+        Ok(())
+    }
+
+    /// Two parameter lists of one length and compatible types, a
+    /// parameter's own qualifiers not counting.
+    fn params_agree(&self, a: &[Type], b: &[Type]) -> bool {
+        let bare = |t: &Type| self.untypedef(t).unqualified().clone();
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.same_type(&bare(x), &bare(y)))
     }
 
     fn check_param_types(
@@ -6231,6 +6271,13 @@ impl<'a> Parser<'a> {
                 if let Expr::Ident(n) = base {
                     if matches!(self.storage_of(n), Some((_, Storage::Register))) {
                         return Err(self.err(format!("& of `{n}`, a register object, or of a member of it (C99 6.5.3.2p1)")));
+                    }
+                }
+                // `extern void v;` declares no object for `&v` to designate.
+                if let Expr::Ident(n) = &operand {
+                    let ty = self.object_types.iter().rev().find_map(|s| s.get(n)).map(|(t, _)| t.clone());
+                    if ty.is_some_and(|t| matches!(self.resolve_typedefs(&t).unqualified(), Type::Void)) {
+                        return Err(self.err(format!("& of `{n}`, of type void, which designates no object (C99 6.5.3.2p1)")));
                     }
                 }
                 Ok(Expr::AddrOf(Box::new(operand)))
@@ -8750,6 +8797,31 @@ mod tests {
         }
     }
 
+    /// `&v` of an object declared void, a flexible member through a
+    /// typedef in a struct, and an old-style definition its prototype
+    /// does not match, either way round.
+    #[test]
+    fn constraints_of_void_flexible_members_and_old_style_definitions() {
+        for (src, want) in [
+            ("extern void v; void f(void) { &v; }", "6.5.3.2p1"),
+            ("typedef int T[]; struct flex { int a; T b; }; struct t0 { struct flex a; };", "6.7.2.1p2"),
+            ("typedef int T[]; struct flex { int a; T b; }; struct flex a0[1];", "6.7.2.1p2"),
+            ("int g(void); int g(a) int a; { return a; }", "6.7.5.3p15"),
+            ("int h(c) char c; { return c; } int h(char);", "6.7.5.3p15"),
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains(want), "{src}: {msg}");
+        }
+        for src in [
+            "extern void *pv; void f(void) { &*pv; }",
+            "typedef int T[]; struct flex { int a; T b; }; struct h { struct flex *p; };",
+            "int k(double); int k(f) float f; { return 0; }",
+            "int m(c) char c; { return c; } int m(int);",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
     #[test]
     fn integer_constant_expressions_hold_only_integer_operands() {
         for (src, why) in [
@@ -8761,6 +8833,7 @@ mod tests {
             ("float x; void g(void) { int a[x]; (void)a; }", "6.7.5.2p1"),
             ("void h(int a[2.0]);", "6.7.5.2p1"),
             ("int a[] = { [(void *)0] = 1 };", "6.7.8p6"),
+            ("extern int i; int a[] = { [1 ? 1 : i] = 0 };", "6.7.8p6"),
             ("int g(int c) { switch (c) { case (char *)0: return 1; } return 0; }", "case label"),
         ] {
             let msg = format!("{:?}", parse(src).unwrap_err());

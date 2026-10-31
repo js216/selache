@@ -2452,6 +2452,13 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if pointer_operands_mismatch(ctx, lhs, rhs) => {
                     return bad("a relation of pointers to incompatible types (C99 6.5.8p2)");
                 }
+                // `int (*)[]` beside `int (*)[3]`: compatible pointees, one
+                // complete and one not.
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    if is_ptr(&lo) && is_ptr(&ro) && pointee_incomplete(ctx, lo.as_ref()) != pointee_incomplete(ctx, ro.as_ref()) =>
+                {
+                    return bad("a relation of a pointer to a complete type and one to an incomplete type (C99 6.5.8p2)");
+                }
                 // No void wildcard here: `void *` relates to `void *` only.
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
                     if is_ptr(&lo) && is_ptr(&ro) && void_pointer(&lo) != void_pointer(&ro) =>
@@ -2962,6 +2969,20 @@ enum Additive {
     Arithmetic,
     ObjectPointer,
     Other,
+}
+
+/// Whether `t` points to an incomplete object type: an array of unknown
+/// size, or a structure or union not yet defined.
+fn pointee_incomplete(ctx: &LowerCtx, t: Option<&Type>) -> bool {
+    let Some(Type::Pointer(p)) = t.map(Type::unqualified) else {
+        return false;
+    };
+    let pointee = resolve_type(p, ctx);
+    match pointee.unqualified() {
+        Type::Array(_, None) => true,
+        Type::Struct { .. } | Type::Union { .. } => resolve_struct_fields(&pointee, ctx).is_none_or(|f| f.is_empty()),
+        _ => false,
+    }
 }
 
 fn additive_class(ctx: &LowerCtx, t: &Type) -> Additive {
