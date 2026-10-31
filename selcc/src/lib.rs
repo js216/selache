@@ -2902,6 +2902,12 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         // scalar (C99 6.7.8p20).
         let whole = !is_designator(value)
             && (matches!(value, ast::Expr::InitList(_)) || !env.is_aggregate(&slot_ty) || env.fills_whole(value, &slot_ty));
+        let key = match &items[i] {
+            ast::Expr::ArrayDesignator { index, .. } => eval_const_int_expr(index).map(InitKey::Index),
+            ast::Expr::DesignatedInit { field, .. } => Some(InitKey::Member(field.clone())),
+            _ if elem.is_some() => i64::try_from(slot).ok().map(InitKey::Index),
+            _ => members.get(slot).map(|(n, _)| InitKey::Member(n.clone())),
+        };
         let (value, take) = if is_designator(value) {
             // A designator chain names a subobject further in.
             (value.clone(), 1)
@@ -2916,21 +2922,57 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             let Some(take) = env.elided_items(&slot_ty, value, rest).filter(|&n| n > 0) else {
                 return Ok(());
             };
-            let run = std::iter::once(value).chain(&rest[..take - 1]).cloned().collect();
+            let mut run: Vec<ast::Expr> = std::iter::once(value).chain(&rest[..take - 1]).cloned().collect();
+            // A run into a subobject earlier items set overrides only what
+            // it reaches (C99 6.7.8p19, p20): `{{1, 2, 3}, [0] = 2}` leaves
+            // d[0] {2, 2, 3}.  The earlier items and the run, from the
+            // subobject's first scalar on, become its one list: grouped on
+            // its own, the run read as a brace list that sets the whole.
+            if key.is_some() && keys.contains(&key) {
+                let Some(first) = env.first_step(&slot_ty) else {
+                    return Ok(());
+                };
+                designate_positional(&mut out, &keys);
+                let mut earlier = Vec::new();
+                let mut mergeable = true;
+                let mut k = 0;
+                out.retain(|item| {
+                    k += 1;
+                    if keys[k - 1] != key {
+                        return true;
+                    }
+                    let inner = match item {
+                        ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value.as_ref(),
+                        other => other,
+                    };
+                    match inner {
+                        ast::Expr::InitList(items) => earlier.extend(items.iter().cloned()),
+                        d if is_designator(d) => earlier.push(d.clone()),
+                        _ => mergeable = false,
+                    }
+                    false
+                });
+                if !mergeable {
+                    return Ok(());
+                }
+                keys.retain(|k| *k != key);
+                let head = Box::new(run[0].clone());
+                run[0] = match first {
+                    InitStep::Element(at) => ast::Expr::ArrayDesignator { index: Box::new(ast::Expr::IntLit(at, crate::token::IntSuffix::None)), value: head },
+                    InitStep::Member(field) => ast::Expr::DesignatedInit { field, value: head },
+                };
+                earlier.extend(run);
+                run = earlier;
+            }
             let mut grouped = ast::Expr::InitList(run);
             normalize_elided_init_expr(&mut grouped, &slot_ty, env)?;
             (grouped, take)
         };
-        let key = match &items[i] {
-            ast::Expr::ArrayDesignator { index, .. } => eval_const_int_expr(index).map(InitKey::Index),
-            ast::Expr::DesignatedInit { field, .. } => Some(InitKey::Member(field.clone())),
-            _ if elem.is_some() => i64::try_from(slot).ok().map(InitKey::Index),
-            _ => members.get(slot).map(|(n, _)| InitKey::Member(n.clone())),
-        };
         // An initializer for the whole subobject overrides every earlier
         // one for it or for a part of it (C99 6.7.8p19): after
         // `.d = {[0] = 3, [2] = 5}, .d = {[0] = 4}`, d[2] is 0.
-        if key.is_some() && whole {
+        if key.is_some() && whole && keys.contains(&key) {
+            designate_positional(&mut out, &keys);
             let mut k = 0;
             out.retain(|_| {
                 k += 1;
@@ -2953,6 +2995,23 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     // u[4]; }` are.
     *init = ast::Expr::InitList(out);
     Ok(())
+}
+
+/// Each positional item of `out` with the designator its key gives it, so
+/// that dropping an earlier item moves none of them: `{1, 2, 3, [0] = 9}`
+/// lost its 1 and put 2 and 3 in a[0] and a[1].
+fn designate_positional(out: &mut [ast::Expr], keys: &[Option<InitKey>]) {
+    for (item, key) in out.iter_mut().zip(keys) {
+        if is_designator(item) {
+            continue;
+        }
+        let value = Box::new(item.clone());
+        *item = match key {
+            Some(InitKey::Index(at)) => ast::Expr::ArrayDesignator { index: Box::new(ast::Expr::IntLit(*at, crate::token::IntSuffix::None)), value },
+            Some(InitKey::Member(field)) => ast::Expr::DesignatedInit { field: field.clone(), value },
+            None => continue,
+        };
+    }
 }
 
 fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {

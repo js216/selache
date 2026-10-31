@@ -2091,3 +2091,18 @@ fn pointers_to_vlas_count_whole_rows() {
     let run = run(src);
     assert_eq!(run.r0, 127, "{}", run.asm);
 }
+
+/// A later item overrides the earlier one for its subobject alone, the
+/// items after that one keeping their places, and a scalar elided into a
+/// row sets only its first element (C99 6.7.8p19, p20): `{1, 2, 3, [0] =
+/// 9}` became {9, 3, 0}, and a local `{{1, 2, 3}, [0] = 2}` row {2, 0, 0}.
+#[test]
+fn a_designator_overrides_only_what_it_sets() {
+    let src = "int main(void) {
+                 volatile int z = 0;
+                 int a[3] = { 1, 2, 3 + z, [0] = 9 };
+                 int d[2][3] = { { 1, 2, 3 + z }, [0] = 2 };
+                 return a[0] * 100000 + a[1] * 10000 + a[2] * 1000 + d[0][0] * 100 + d[0][1] * 10 + d[0][2]; }";
+    let run = run(src);
+    assert_eq!(run.r0, 923223, "{}", run.asm);
+}
