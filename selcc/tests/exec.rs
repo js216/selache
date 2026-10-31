@@ -1928,3 +1928,24 @@ fn a_static_array_member_is_an_address_constant() {
     let run = run(src);
     assert_eq!(run.r0, 31, "{}", run.asm);
 }
+
+/// A helper copied into its caller keeps its declarations and its type
+/// names its own (C99 6.2.1p4): its one `int y = g = v;` is not the
+/// caller's y, and its `T` is not a typedef of the caller's block.
+#[test]
+fn an_inlined_helper_keeps_its_own_declarations() {
+    let src = "typedef int T;
+               int sink;
+               static void store(void) { int y = sink = 6; }
+               static void store_t(void) { T t = 300; sink = (int)sizeof t + t; }
+               static int value_t(void) { T t = 300; return (int)sizeof t + t; }
+               int main(void) {
+                 int y = 1;
+                 if (y) { store(); y += 10; }
+                 typedef char T;
+                 T c = 1;
+                 store_t();
+                 return y * 10000 + sink + value_t() + c; }";
+    let run = run(src);
+    assert_eq!(run.r0, 110000 + 304 + 304 + 1, "{}", run.asm);
+}

@@ -16761,20 +16761,140 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
     }
 }
 
-/// The names `body` reads, writes or calls other than `params` and its
-/// own declarations: the file-scope ones it refers to.
+/// The names `body` reads, writes, calls or names a type by, `sizeof`'s
+/// operand included, and its parameters' types name, other than the
+/// parameters and its own declarations: the file-scope ones it refers to.
 fn inline_free_names(body: &[ast::Stmt], params: &[(String, types::Type)]) -> HashSet<String> {
     let mut names = HashSet::new();
-    source_forms_stmts(&mut body.to_vec(), &mut |e| match e {
-        ast::Expr::Ident(n) | ast::Expr::Call { name: n, .. } => {
-            names.insert(n.clone());
-        }
-        _ => {}
-    });
+    names_in_stmts(body, &mut names);
+    for (_, ty) in params {
+        typedef_names_in_type(ty, &mut names);
+    }
     let mut own: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
     declared_names_in_stmts(body, &mut own);
     names.retain(|n| !own.contains(n));
     names
+}
+
+/// Every ordinary identifier `stmts` mention: objects, functions and
+/// the typedef names of the types they write.
+fn names_in_stmts(stmts: &[ast::Stmt], out: &mut HashSet<String>) {
+    use ast::Stmt;
+    for stmt in stmts {
+        match stmt {
+            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => names_in_expr(e, out),
+            Stmt::VarDecl { ty, init, vla_dim, .. } => {
+                typedef_names_in_type(ty, out);
+                init.iter().chain(vla_dim.iter().flat_map(|v| v.exprs())).for_each(|e| names_in_expr(e, out));
+            }
+            Stmt::Typedef { ty, vla_dim, .. } => {
+                typedef_names_in_type(ty, out);
+                vla_dim.iter().flat_map(|v| v.exprs()).for_each(|e| names_in_expr(e, out));
+            }
+            Stmt::If { cond, then_body, else_body } => {
+                names_in_expr(cond, out);
+                names_in_stmts(then_body, out);
+                if let Some(body) = else_body {
+                    names_in_stmts(body, out);
+                }
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { cond, body } | Stmt::Switch { expr: cond, body } => {
+                names_in_expr(cond, out);
+                names_in_stmts(body, out);
+            }
+            Stmt::For { init, cond, step, body } => {
+                if let Some(init) = init {
+                    names_in_stmts(std::slice::from_ref(init.as_ref()), out);
+                }
+                cond.iter().chain(step.iter()).for_each(|e| names_in_expr(e, out));
+                names_in_stmts(body, out);
+            }
+            Stmt::Block(body) | Stmt::DeclGroup(body) => names_in_stmts(body, out),
+            Stmt::Label(_, inner) => names_in_stmts(std::slice::from_ref(inner.as_ref()), out),
+            Stmt::EnumDecl(_) | Stmt::Return(None) | Stmt::DefaultLabel | Stmt::Break | Stmt::Continue | Stmt::Goto(_) => {}
+        }
+    }
+}
+
+fn names_in_expr(e: &ast::Expr, out: &mut HashSet<String>) {
+    use ast::Expr;
+    match e {
+        Expr::Ident(n) => {
+            out.insert(n.clone());
+        }
+        Expr::Call { name, args } => {
+            out.insert(name.clone());
+            args.iter().for_each(|a| names_in_expr(a, out));
+        }
+        Expr::CallIndirect { func_expr, args } => {
+            names_in_expr(func_expr, out);
+            args.iter().for_each(|a| names_in_expr(a, out));
+        }
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            ast::SizeofArg::Type(ty) => typedef_names_in_type(ty, out),
+            ast::SizeofArg::Expr(e) => names_in_expr(e, out),
+        },
+        Expr::Cast(ty, e) => {
+            typedef_names_in_type(ty, out);
+            names_in_expr(e, out);
+        }
+        Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => names_in_expr(a, out),
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Assign { target: a, value: b }
+        | Expr::CompoundAssign { target: a, value: b, .. }
+        | Expr::Index(a, b)
+        | Expr::Comma(a, b)
+        | Expr::ArrayDesignator { index: a, value: b } => {
+            names_in_expr(a, out);
+            names_in_expr(b, out);
+        }
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            names_in_expr(cond, out);
+            names_in_expr(then_expr, out);
+            names_in_expr(else_expr, out);
+        }
+        Expr::InitList(items) => items.iter().for_each(|i| names_in_expr(i, out)),
+        Expr::IntLit(..)
+        | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+        | Expr::ImagLit(_)
+        | Expr::StringLit(_)
+        | Expr::WideStringLit(_)
+        | Expr::CharLit(_) => {}
+    }
+}
+
+/// The typedef names `ty` is written with, members' types included.
+fn typedef_names_in_type(ty: &types::Type, out: &mut HashSet<String>) {
+    use types::Type;
+    match ty {
+        Type::Typedef(n) => {
+            out.insert(n.clone());
+        }
+        Type::Pointer(t) | Type::Const(t) | Type::Volatile(t) | Type::Restrict(t) | Type::Unsigned(t) | Type::Array(t, _)
+        | Type::Bitfield(t, _) | Type::Complex(t) => typedef_names_in_type(t, out),
+        Type::FunctionPtr { return_type, params, .. } => {
+            typedef_names_in_type(return_type, out);
+            for p in params {
+                typedef_names_in_type(p, out);
+            }
+        }
+        Type::Struct { fields, .. } | Type::Union { fields, .. } => {
+            for (_, t) in fields {
+                typedef_names_in_type(t, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Every ordinary identifier `stmts` declare, in any of their blocks.
@@ -17228,7 +17348,10 @@ fn inline_stmt(
         Expr(e) => {
             inline_expr(e, inline_fns, inline_indirect_fns, function_names);
             if let Some(mut block) = inline_void_call_stmt(e, inline_void_fns) {
-                if block.len() == 1 {
+                // The body's declarations are its own: a block, not the
+                // caller's, holds them, or `int y = g = v;` declared y
+                // over the caller's for the rest of its block.
+                if block.len() == 1 && !matches!(block[0], VarDecl { .. } | DeclGroup(_)) {
                     *stmt = block.remove(0);
                 } else {
                     *stmt = Block(block);
