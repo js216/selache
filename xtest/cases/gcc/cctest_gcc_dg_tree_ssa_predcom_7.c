@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// cctest_gcc_dg_tree_ssa_predcom_7.c --- gcc.dg/tree-ssa/predcom-7.c
+// Copyright (C) Free Software Foundation, Inc.
+// Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
+
+/* @expect 0x0 */
+/* @exp_ticks 0x1f */
+/* @sim_err 8 */
+
+/* { dg-do run } */
+/* { dg-options "-O3 -fdump-tree-pcom-details-blocks" } */
+
+int b, f, d[5][2];
+unsigned int c;
+
+int test_main (void)
+{
+  for (c = 0; c < 2; c++)
+    if (d[b + 3][c] & d[b + 4][c])
+      if (f)
+	break;
+  return 0;
+}
+
+/* { dg-final { scan-tree-dump "Executing predictive commoning" "pcom" } } */
+/* dom pass introduces one mismatch after simplfying mispredicted conditional
+   on c being non-zero on first iteration.  This happens since c is global variable
+   and needs alias analysis.  */
+/* { dg-final { scan-tree-dump-times "Invalid sum" 1 "pcom" } } */

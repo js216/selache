@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// cctest_gcc_dgt_pr59330.c --- gcc.dg/torture/pr59330.c
+// Copyright (C) Free Software Foundation, Inc.
+// Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
+
+/* @expect 0x0 */
+/* @exp_ticks 0xf */
+/* @sim_err 8 */
+
+#include <stdlib.h>
+
+/* { dg-do run } */
+/* { dg-skip-if "free inseparable from malloc when wrapped" { mmix-knuth-mmixware } } */
+
+void free(void *ptr)
+{
+}
+
+void *foo(void)
+{
+  return 0;
+}
+
+int test_main (void)
+{
+  void *p = foo();
+  free(p);
+  return 0;
+}
