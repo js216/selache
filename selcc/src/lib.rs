@@ -3842,6 +3842,12 @@ fn fold_const_scalar_block_returns(unit: &mut ast::TranslationUnit) {
                     param_vla_dims: f.param_vla_dims.clone(),
                     is_variadic: f.is_variadic,
                     body: f.body.clone(),
+                    free_names: inline_free_names(&f.body, &f.params),
+                    own_names: {
+                        let mut own = HashSet::new();
+                        declared_names_in_stmts(&f.body, &mut own);
+                        own
+                    },
                 },
             )
         })
@@ -4142,6 +4148,19 @@ struct ConstScalarFunction {
     param_vla_dims: Vec<Option<ast::Expr>>,
     is_variadic: bool,
     body: Vec<ast::Stmt>,
+    /// The file-scope names the body refers to, and the names it declares.
+    free_names: HashSet<String>,
+    own_names: HashSet<String>,
+}
+
+impl ConstScalarFunction {
+    /// Whether a file-scope name the body refers to is bound in the
+    /// caller's blocks, `scopes` past the file's: the body runs below the
+    /// file scope alone (C99 6.2.1p4), and evaluated below the caller's it
+    /// would read the caller's object.
+    fn reads_caller_names(&self, scopes: &[HashMap<String, ConstScalarValue>]) -> bool {
+        self.free_names.iter().any(|n| scopes.iter().skip(1).any(|s| s.contains_key(n)))
+    }
 }
 
 struct ConstScalarCtx<'a> {
@@ -4384,10 +4403,7 @@ fn const_scalar_block_return(
     for (name, value) in enum_constants {
         enum_scope.insert(name.clone(), ConstScalarValue::Int(*value));
     }
-    let mut scopes = vec![enum_scope];
-    if let Some(scope) = initial_scope {
-        scopes.push(scope.clone());
-    }
+    let mut scopes = vec![enum_scope, initial_scope.cloned().unwrap_or_default()];
     if let Some(Some(value)) = eval_const_scalar_block_stmts(stmts, &mut scopes, ctx) {
         return Some(value);
     }
@@ -4396,10 +4412,7 @@ fn const_scalar_block_return(
     for (name, value) in enum_constants {
         enum_scope.insert(name.clone(), ConstScalarValue::Int(*value));
     }
-    let mut scopes = vec![enum_scope];
-    if let Some(scope) = initial_scope {
-        scopes.push(scope.clone());
-    }
+    let mut scopes = vec![enum_scope, initial_scope.cloned().unwrap_or_default()];
     eval_const_scalar_goto_block_stmts(stmts, &mut scopes, ctx)
 }
 
@@ -7321,6 +7334,11 @@ fn eval_const_scalar_function_call_exprs(
     {
         return None;
     }
+    // An object the body declares under the name of one an argument points
+    // into would stand for it below.
+    if function.reads_caller_names(scopes) {
+        return None;
+    }
     let mut call_scopes = scopes.to_vec();
     let mut params = HashMap::new();
     call_scopes.push(HashMap::new());
@@ -7359,6 +7377,9 @@ fn eval_const_scalar_function_call_exprs(
             } else {
                 let ptr = eval_scoped_const_pointer_expr(arg, scopes, ctx)
                     .or_else(|| eval_const_pointer_init(arg, scopes, ctx, Some(pointee)))?;
+                if function.own_names.contains(&ptr.array) {
+                    return None;
+                }
                 params.insert(
                     param.clone(),
                     ConstScalarValue::Pointer {
@@ -7374,6 +7395,9 @@ fn eval_const_scalar_function_call_exprs(
             };
             let ptr = eval_const_pointer_init(arg, scopes, ctx, Some(pointee.as_ref().clone()))
                 .or_else(|| eval_scoped_const_pointer_expr(arg, scopes, ctx))?;
+            if function.own_names.contains(&ptr.array) {
+                return None;
+            }
             params.insert(
                 param.clone(),
                 ConstScalarValue::Pointer {
@@ -7611,7 +7635,7 @@ fn eval_const_struct_function_call(
     let function = ctx.const_functions.get(name)?;
     let ret_ty = function.return_type.clone();
     const_struct_fields(&ret_ty, ctx)?;
-    if function.params.len() != args.len() {
+    if function.params.len() != args.len() || function.reads_caller_names(scopes) {
         return None;
     }
     let mut call_scopes = scopes.to_vec();
@@ -16693,15 +16717,86 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
         return;
     }
 
+    // A copy of a body is right only where its file-scope names mean what
+    // they do at the callee: declared above the caller, and no parameter
+    // or local of the caller of the same name.  `return late;` copied
+    // into a caller above `late` named nothing, and next to a caller's own
+    // `late` it read that.
+    let mut free_names: HashMap<String, HashSet<String>> = HashMap::new();
+    for (name, f) in &inline_fns {
+        free_names.insert(name.clone(), inline_free_names(&[ast::Stmt::Return(Some(f.body.clone()))], &f.params));
+    }
+    for (name, f) in &inline_void_fns {
+        free_names.insert(name.clone(), inline_free_names(&f.body, &f.params));
+    }
+    let mut first_global: HashMap<&str, usize> = HashMap::new();
+    for (i, g) in unit.globals.iter().enumerate() {
+        first_global.entry(g.name.as_str()).or_insert(i);
+    }
+    let first_global: HashMap<String, usize> = first_global.into_iter().map(|(n, i)| (n.to_string(), i)).collect();
     for f in &mut unit.functions {
+        let mut own: HashSet<String> = f.params.iter().map(|(n, _)| n.clone()).collect();
+        declared_names_in_stmts(&f.body, &mut own);
+        let foreign = |names: &HashSet<String>| {
+            names.iter().any(|n| own.contains(n) || first_global.get(n).is_some_and(|&i| i >= f.globals_before))
+        };
+        let barred: HashSet<&String> = free_names.iter().filter(|(_, names)| foreign(names)).map(|(callee, _)| callee).collect();
+        let (kept_expr, kept_void): (HashMap<String, InlineExprFn>, HashMap<String, InlineVoidFn>);
+        let (expr_fns, void_fns) = if barred.is_empty() {
+            (&inline_fns, &inline_void_fns)
+        } else {
+            kept_expr = inline_fns.iter().filter(|(n, _)| !barred.contains(n)).map(|(n, v)| (n.clone(), v.clone())).collect();
+            kept_void = inline_void_fns.iter().filter(|(n, _)| !barred.contains(n)).map(|(n, v)| (n.clone(), v.clone())).collect();
+            (&kept_expr, &kept_void)
+        };
         for stmt in &mut f.body {
-            inline_stmt(
-                stmt,
-                &inline_fns,
-                &inline_indirect_fns,
-                &inline_void_fns,
-                &function_names,
-            );
+            inline_stmt(stmt, expr_fns, &inline_indirect_fns, void_fns, &function_names);
+        }
+    }
+}
+
+/// The names `body` reads, writes or calls other than `params` and its
+/// own declarations: the file-scope ones it refers to.
+fn inline_free_names(body: &[ast::Stmt], params: &[(String, types::Type)]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    source_forms_stmts(&mut body.to_vec(), &mut |e| match e {
+        ast::Expr::Ident(n) | ast::Expr::Call { name: n, .. } => {
+            names.insert(n.clone());
+        }
+        _ => {}
+    });
+    let mut own: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+    declared_names_in_stmts(body, &mut own);
+    names.retain(|n| !own.contains(n));
+    names
+}
+
+/// Every ordinary identifier `stmts` declare, in any of their blocks.
+fn declared_names_in_stmts(stmts: &[ast::Stmt], out: &mut HashSet<String>) {
+    use ast::Stmt;
+    for stmt in stmts {
+        match stmt {
+            Stmt::VarDecl { name, .. } | Stmt::Typedef { name, .. } => {
+                out.insert(name.clone());
+            }
+            Stmt::EnumDecl(items) => out.extend(items.iter().map(|(n, _)| n.clone())),
+            Stmt::DeclGroup(body) | Stmt::Block(body) | Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => {
+                declared_names_in_stmts(body, out)
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(init) = init {
+                    declared_names_in_stmts(std::slice::from_ref(init.as_ref()), out);
+                }
+                declared_names_in_stmts(body, out);
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                declared_names_in_stmts(then_body, out);
+                if let Some(body) = else_body {
+                    declared_names_in_stmts(body, out);
+                }
+            }
+            Stmt::Label(_, inner) => declared_names_in_stmts(std::slice::from_ref(inner.as_ref()), out),
+            _ => {}
         }
     }
 }

@@ -1858,3 +1858,31 @@ fn an_automatic_wide_array_takes_the_characters() {
     let run = run(src);
     assert_eq!(run.r0, 127, "{}", run.asm);
 }
+
+/// A static function's file-scope names mean at a call what they mean at
+/// the callee (C99 6.2.1p4), whether the call is inlined or evaluated:
+/// declared below the caller, or hidden there by a caller's own object or
+/// enumerator, they are still the file's.  The caller of `g` refused
+/// `late` as undeclared, and the others read their own `late`, `a` or `Q`.
+#[test]
+fn a_callee_body_keeps_its_own_names() {
+    let src = "static unsigned g(void);
+               static unsigned early = 1;
+               unsigned f(void) { return g() + early; }
+               static unsigned late = 20;
+               static unsigned g(void) { return late; }
+               static int rd(void) { return late; }
+               static void wr(void) { late = 300; }
+               static int at(int *p) { int a[1] = { 9 }; return *p + a[0] * 0; }
+               enum { Q = 4000 };
+               static int q(void) { return Q; }
+               int main(void) {
+                 int late = 5000;
+                 int a[1] = { 2 };
+                 int r = (int)f() + rd() + at(a);
+                 { enum { Q = 7 }; r += q(); }
+                 wr();
+                 return r + (int)g() + late; }";
+    let run = run(src);
+    assert_eq!(run.r0, 21 + 20 + 2 + 4000 + 300 + 5000, "{}", run.asm);
+}
