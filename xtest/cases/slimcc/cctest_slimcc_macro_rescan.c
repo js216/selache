@@ -11,7 +11,7 @@
 
 #include "test.h"
 
-// adapted from David MaziÃ¨res's "Recursive macros with C++20 __VA_OPT__"
+// adapted from David Mazières's "Recursive macros with C++20 __VA_OPT__"
 // https://www.scs.stanford.edu/~dm/blog/va-opt.html
 
 int E(int x) {
