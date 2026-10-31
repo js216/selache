@@ -2423,3 +2423,20 @@ fn a_type_names_variable_length_is_evaluated_in_place() {
     let run = run(src);
     assert_eq!(run.r0, 51241, "{}", run.asm);
 }
+
+/// A loop whose step adds one to something else, `i += b + 1`, has an add
+/// by one in its step that is not the counter's: it runs as many passes
+/// as the step it takes, not as many as a step of one.
+#[test]
+fn a_computed_step_is_not_taken_for_a_step_of_one() {
+    let src = "volatile int lim = 23; volatile _Bool one = 1;
+               static int count(int end, _Bool b, unsigned short *a) {
+                   int k = 0;
+                   for (int i = 0; i < end; i += (int)b + 1) k += a[i];
+                   return k;
+               }
+               unsigned short arr[23] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+               int main(void) { int (*volatile f)(int, _Bool, unsigned short *) = count; return f(lim, one, arr); }";
+    let run = run(src);
+    assert_eq!(run.r0, 12, "{}", run.asm);
+}

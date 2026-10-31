@@ -4246,9 +4246,11 @@ fn find_loop_step_start(
     // same stack slot. We look for the last Store to counter_slot before
     // the back-edge, then verify its sequence contains an Add by one.
     let mut step_start = back_edge_idx;
+    let mut stored = None;
     for idx in (body_start..back_edge_idx).rev() {
         match &ops[idx] {
-            IrOp::Store(_, _, slot) if *slot == counter_slot => {
+            IrOp::Store(value, _, slot) if *slot == counter_slot => {
+                stored = Some(*value);
                 if ops[idx + 1..back_edge_idx]
                     .iter()
                     .any(|op| !matches!(op, IrOp::Label(_) | IrOp::Nop))
@@ -4265,11 +4267,22 @@ fn find_loop_step_start(
         }
     }
 
-    for op in &ops[step_start..back_edge_idx] {
-        if let IrOp::Add(_, lhs, rhs) = op {
+    // The value stored back is the counter loaded from its slot plus one:
+    // another add by one in the step, `b + 1` of `i += b + 1`, says
+    // nothing of the counter's own step.
+    let step = &ops[step_start..back_edge_idx];
+    let loaded = |v: &VReg| {
+        step.iter().any(|op| matches!(op, IrOp::Load(d, _, slot) if d == v && *slot == counter_slot))
+    };
+    let stored = stored?;
+    for op in step {
+        if let IrOp::Add(d, lhs, rhs) = op {
+            if *d != stored {
+                continue;
+            }
             let lv = known.get(lhs).copied();
             let rv = known.get(rhs).copied();
-            if lv == Some(1) || rv == Some(1) {
+            if (lv == Some(1) && loaded(rhs)) || (rv == Some(1) && loaded(lhs)) {
                 return Some(step_start);
             }
         }
