@@ -2271,3 +2271,23 @@ fn dereferenced_address_of_a_function_is_that_function() {
     let run = run(src);
     assert_eq!(run.r0, 49, "{}", run.asm);
 }
+
+/// Designating a second member of a union initializes that member, its
+/// other bytes zero, at file scope and in a block (C99 6.7.8p17, p19).
+#[test]
+fn a_union_initialized_through_two_members_holds_the_last() {
+    let src = "struct S { union { struct { int i, j; } s1; struct { int i, j; } s2; } u; };
+               struct S g1 = { .u.s1.j = 3, .u.s2.i = 7 };
+               union U { struct { int i, j; } s1; int k; };
+               union U g2 = { .s1.j = 3, .k = 7 };
+               int main(void) {
+                 struct S a = { .u.s2.j = 3, .u.s1.i = 7 };
+                 struct S b = { .u.s1.j = 3, .u.s1.i = 7 };
+                 union U c = { .s1.j = 3, .k = 7 };
+                 return (g1.u.s1.i == 7 && g1.u.s1.j == 0) + 2 * (g2.k == 7 && g2.s1.j == 0)
+                        + 4 * (a.u.s1.i == 7 && a.u.s1.j == 0) + 8 * (b.u.s1.i == 7 && b.u.s1.j == 3)
+                        + 16 * (c.k == 7 && c.s1.j == 0);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 31, "{}", run.asm);
+}

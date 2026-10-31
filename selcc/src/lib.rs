@@ -2559,6 +2559,7 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) -> Result<()> 
         if let Some(init) = &mut global.init {
             normalize_compound_literals(init, &env)?;
             normalize_elided_init_expr(init, &global.ty, &env)?;
+            settle_union_members(init, &global.ty, &env);
             size_by_initializer(&mut global.ty, init);
         }
     }
@@ -2660,6 +2661,7 @@ fn normalize_local_init(ty: &mut types::Type, init: Option<&mut ast::Expr>, is_s
     let Some(init) = init else { return Ok(()) };
     normalize_compound_literals(init, env)?;
     normalize_elided_init_expr(init, ty, env)?;
+    settle_union_members(init, ty, env);
     size_by_initializer(ty, init);
     if !is_static {
         expand_wide_string_inits(init, ty, env);
@@ -2675,6 +2677,7 @@ fn normalize_compound_literals(x: &mut ast::Expr, env: &InitTypeEnv) -> Result<(
         Expr::Cast(ty, init) if matches!(init.as_ref(), Expr::InitList(_)) => {
             normalize_compound_literals(init, env)?;
             normalize_elided_init_expr(init, ty, env)?;
+            settle_union_members(init, ty, env);
             size_by_initializer(ty, init);
             expand_wide_string_inits(init, ty, env);
         }
@@ -2815,6 +2818,143 @@ fn convert_bool_init(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) 
     }
     if let Some(b) = eval_const_int_expr(&ast::Expr::Cast(types::Type::Bool, Box::new(value.clone()))) {
         *value = ast::Expr::IntLit(b, token::IntSuffix::None);
+    }
+}
+
+/// Whether an object of type `ty` holds a union somewhere.
+fn holds_union(ty: &types::Type, env: &InitTypeEnv, depth: u32) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    match env.resolve(ty) {
+        types::Type::Union { .. } => true,
+        types::Type::Struct { .. } => env.fields(ty).is_some_and(|f| f.iter().any(|(_, t)| holds_union(t, env, depth + 1))),
+        types::Type::Array(elem, _) => holds_union(elem, env, depth + 1),
+        _ => false,
+    }
+}
+
+/// The values of `items`, all for one subobject, as one initializer of
+/// it: a braced list overrides what came before it (C99 6.7.8p19), a
+/// designator adds to it.  None where an item is some other expression.
+fn merged_init_value(values: &[&ast::Expr]) -> Option<ast::Expr> {
+    let mut list: Vec<ast::Expr> = Vec::new();
+    for v in values {
+        match v {
+            ast::Expr::DesignatedInit { .. } | ast::Expr::ArrayDesignator { .. } => list.push((*v).clone()),
+            ast::Expr::InitList(items) => list.clone_from(items),
+            _ => return None,
+        }
+    }
+    Some(ast::Expr::InitList(list))
+}
+
+/// A union initialized through designators of more than one member holds
+/// the last member named (C99 6.7.8p17, p19): the items for the members
+/// before it are dropped, so that member's other bytes are zero, as gcc
+/// and clang have them.  Items of one list for a subobject that holds a
+/// union are gathered into one, at the last item's place, so that its
+/// union sees them all; the earlier places keep an empty list, which
+/// keeps the positional items after them where they were.
+fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
+    let ast::Expr::InitList(items) = init else { return };
+    let resolved = env.resolve(ty).clone();
+    match &resolved {
+        types::Type::Union { .. } => {
+            let member = |e: &ast::Expr| match e {
+                ast::Expr::DesignatedInit { field, .. } => Some(field.clone()),
+                _ => None,
+            };
+            let start = (1..items.len()).rev().find(|&k| member(&items[k]) != member(&items[k - 1])).unwrap_or(0);
+            items.drain(..start);
+            if items.len() > 1 {
+                if let Some(field) = member(&items[0]).filter(|f| items.iter().all(|e| member(e).as_ref() == Some(f))) {
+                    let values: Vec<&ast::Expr> = items
+                        .iter()
+                        .map(|e| match e {
+                            ast::Expr::DesignatedInit { value, .. } => value.as_ref(),
+                            other => other,
+                        })
+                        .collect();
+                    if let Some(value) = merged_init_value(&values) {
+                        *items = vec![ast::Expr::DesignatedInit { field, value: Box::new(value) }];
+                    }
+                }
+            }
+        }
+        types::Type::Struct { .. } | types::Type::Array(..) => {
+            let key = |e: &ast::Expr| -> Option<String> {
+                match e {
+                    ast::Expr::DesignatedInit { field, .. } => {
+                        let fty = env.fields(&resolved)?.iter().find(|(n, _)| n == field)?.1.clone();
+                        holds_union(&fty, env, 0).then(|| format!(".{field}"))
+                    }
+                    ast::Expr::ArrayDesignator { index, .. } => match &resolved {
+                        types::Type::Array(elem, _) if holds_union(elem, env, 0) => eval_const_int_expr(index).map(|i| format!("[{i}]")),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            let keys: Vec<Option<String>> = items.iter().map(&key).collect();
+            for k in 0..items.len() {
+                let Some(kk) = &keys[k] else { continue };
+                let at: Vec<usize> = (0..items.len()).filter(|&j| keys[j].as_ref() == Some(kk)).collect();
+                if at.len() < 2 || at[at.len() - 1] != k {
+                    continue;
+                }
+                let values: Vec<&ast::Expr> = at
+                    .iter()
+                    .map(|&j| match &items[j] {
+                        ast::Expr::DesignatedInit { value, .. } | ast::Expr::ArrayDesignator { value, .. } => value.as_ref(),
+                        other => other,
+                    })
+                    .collect();
+                let Some(merged) = merged_init_value(&values) else { continue };
+                for &j in &at {
+                    let value = if j == k { merged.clone() } else { ast::Expr::InitList(Vec::new()) };
+                    match &mut items[j] {
+                        ast::Expr::DesignatedInit { value: v, .. } | ast::Expr::ArrayDesignator { value: v, .. } => **v = value,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => return,
+    }
+    // Each item's value, settled for the subobject it initializes.
+    let positional: Vec<(String, types::Type)> = match &resolved {
+        types::Type::Array(..) => Vec::new(),
+        _ => env.positional_members(&resolved).map(|m| m.into_iter().cloned().collect()).unwrap_or_default(),
+    };
+    let fields: Vec<(String, types::Type)> = env.fields(&resolved).map(<[_]>::to_vec).unwrap_or_default();
+    let mut cursor = 0usize;
+    for item in items.iter_mut() {
+        match item {
+            ast::Expr::DesignatedInit { field, value } => {
+                if let Some(at) = fields.iter().position(|(n, _)| n == field) {
+                    let fty = fields[at].1.clone();
+                    settle_union_members(value, &fty, env);
+                    cursor = positional.iter().position(|(n, _)| n == field).map_or(cursor, |p| p + 1);
+                }
+            }
+            ast::Expr::ArrayDesignator { value, .. } => {
+                if let types::Type::Array(elem, _) = &resolved {
+                    settle_union_members(value, elem, env);
+                }
+            }
+            other => {
+                match &resolved {
+                    types::Type::Array(elem, _) => settle_union_members(other, elem, env),
+                    _ => {
+                        if let Some((_, t)) = positional.get(cursor) {
+                            settle_union_members(other, t, env);
+                        }
+                        cursor += 1;
+                    }
+                }
+            }
+        }
     }
 }
 
