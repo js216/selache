@@ -10,7 +10,7 @@ float floorf(float x)
 	int e;
 	unsigned int m;
 
-	if (isnan(x) || isinf(x) || x == 0.0f)
+	if (isnan(x) || isinf(x))
 		return x;
 
 	conv.f = x;
@@ -20,6 +20,12 @@ float floorf(float x)
 		return x;
 
 	if (e < 0) {
+		/* A zero, and a denormal, which the part takes for one: a
+		   zero of its sign.  Returning x kept a denormal. */
+		if (e == -127) {
+			conv.u &= 0x80000000u;
+			return conv.f;
+		}
 		if (conv.u & 0x80000000u)
 			return -1.0f;
 		return 0.0f;

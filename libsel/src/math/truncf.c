@@ -10,7 +10,9 @@ float truncf(float x)
 	int e;
 	unsigned int m;
 
-	if (isnan(x) || isinf(x) || x == 0.0f)
+	/* A zero, and a denormal, which the part takes for one, are left to
+	   e < 0 below: a zero of their sign.  Returning x kept a denormal. */
+	if (isnan(x) || isinf(x))
 		return x;
 
 	conv.f = x;

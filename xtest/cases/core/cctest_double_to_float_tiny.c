@@ -7,12 +7,14 @@
 /* @sim_err 8 */
 /* @board_only */
 
-/* The part's double-to-float conversion gives zero for a value below
-   the smallest float normal before it rounds: 0x380fffffe8000000, which
-   IEEE 754 rounds up to FLT_MIN, converts to 0, while FLT_MIN itself
-   stays.  The single-precision ALU rounds first (cctest_flush_after_
-   rounding), so selsim models the two apart.  The answer is the part's,
-   not the host's.  Each bit is one check passing. */
+/* The part's double-to-float conversion rounds a value below the
+   smallest float normal to 24 bits as though the exponent went on down,
+   and what is still below FLT_MIN then is zero: 0x380fffffe8000000,
+   which IEEE 754 rounds up to FLT_MIN on the subnormal grid, converts to
+   0, while FLT_MIN itself stays.  The single-precision ALU rounds to the
+   subnormal grid (cctest_flush_after_rounding), so selsim models the two
+   apart.  The answer is the part's, not the host's.  Each bit is one
+   check passing. */
 
 union d { double d; unsigned long long u; };
 union f { float f; unsigned u; };

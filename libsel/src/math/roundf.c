@@ -8,7 +8,9 @@ float roundf(float x)
 {
 	float t, d;
 
-	if (isnan(x) || isinf(x) || x == 0.0f)
+	/* A zero, and a denormal, which the part takes for one, come out
+	   of truncf as a zero of their sign. */
+	if (isnan(x) || isinf(x))
 		return x;
 
 	/* Not `floorf(x + 0.5f)`: the sum is rounded before the floor

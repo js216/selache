@@ -8,7 +8,9 @@
 //! whose post-rounded exponent is below -1022 is a signed zero, rounding
 //! is to nearest even or, with MODE1.TRUNCATE, toward zero, and an
 //! overflow is infinity or, truncating, the largest normal.  The ALU
-//! returns all ones for a NaN.
+//! returns all ones for a NaN.  The adder drops the smaller operand's bits
+//! more than 53 places below the larger's last (`add`), which the
+//! reference does not say.
 
 pub const SIGN: u64 = 1 << 63;
 const FRAC: u64 = (1 << 52) - 1;
@@ -118,18 +120,24 @@ pub fn add(x: u64, y: u64, trunc: bool) -> (u64, Flags) {
     }
     let d = (a.0 - b.0) as u32;
     let big = a.1 << 64;
-    let small = if d >= 120 {
-        1
-    } else {
-        let v = b.1 << 64;
-        v >> d | (v & ((1u128 << d) - 1) != 0) as u128
-    };
+    // The smaller operand keeps its bits down to 53 places below the
+    // larger's last bit and loses the rest, with no sticky bit for them
+    // (the board, xtest/cases/core/cctest_double_sum_window.c): 2.0 -
+    // 0x1.0000000000001p-53 is 2.0, the difference's tie to even, not
+    // 0x1.fffffffffffffp0.  Only a power of two less a number 54 binades
+    // below it lands where that changes the rounding.  Measured rounding
+    // to nearest; MODE1.TRUNCATE is taken to drop the same bits.
+    let small = if d >= 128 { 0 } else { (b.1 << 64 >> d) & !WINDOW_LOST };
     let m = if a.2 == b.2 { big + small } else { big - small };
     if m == 0 {
         return (0, Flags::default());
     }
     round(a.2, m, a.0 - 64, false, trunc)
 }
+
+/// The bits of the aligned smaller addend the adder drops: below bit 11,
+/// 53 below the larger's last bit at 64.
+const WINDOW_LOST: u128 = (1 << 11) - 1;
 
 /// x * y of two flushed, finite operands.
 pub fn mul(x: u64, y: u64, trunc: bool) -> (u64, Flags) {
@@ -199,6 +207,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_adder_drops_bits_past_its_window() {
+        let two = 0x4000_0000_0000_0000;
+        assert_eq!(add(two, 0xBCA0_0000_0000_0001, false).0, two);
+        assert_eq!(add(0xBCA0_0000_0000_0001, two, false).0, two);
+        assert_eq!(add(two, 0xBCA0_0000_0000_0002, false).0, 0x3FFF_FFFF_FFFF_FFFF);
+        assert_eq!(add(0x4340_0000_0000_0000, 0xBFE0_0000_0000_0001, false).0, 0x4340_0000_0000_0000);
     }
 
     #[test]

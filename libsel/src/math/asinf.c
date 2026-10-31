@@ -14,7 +14,7 @@ float asinf(float x)
 		return NAN;
 	}
 	if (x == 0.0f)
-		return x;
+		return copysignf(0.0f, x);
 
 	/* `1 - x*x` cancels as |x| approaches one: at x = 0.9999 the
 	   subtraction throws away thirteen bits before the square root

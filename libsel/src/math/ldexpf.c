@@ -10,10 +10,16 @@ float ldexpf(float x, int exp)
 	union { float f; unsigned int u; } conv;
 	int e;
 
-	if (x == 0.0f || isnan(x) || isinf(x))
+	if (isnan(x) || isinf(x))
 		return x;
 
 	conv.f = x;
+	/* A zero, and a denormal, which the part takes for one: a zero of
+	   its sign.  Returning x kept a denormal, which exp then scaled. */
+	if ((conv.u & 0x7F800000u) == 0) {
+		conv.u &= 0x80000000u;
+		return conv.f;
+	}
 	e = (int)((conv.u >> 23) & 0xFF) + exp;
 
 	if (e >= 255) {

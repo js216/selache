@@ -42,7 +42,7 @@ float atanf(float x)
 	if (isnan(x))
 		return x;
 	if (x == 0.0f)
-		return x;
+		return copysignf(0.0f, x);
 	if (isinf(x))
 		return x > 0 ? pi_over_2 : -pi_over_2;
 

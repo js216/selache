@@ -18,7 +18,7 @@ float fmodf(float x, float y)
 		return NAN;
 	}
 	if (isinf(y) || x == 0.0f)
-		return x;
+		return x == 0.0f ? copysignf(0.0f, x) : x;
 
 	r = fabsf(x);
 	ay = fabsf(y);

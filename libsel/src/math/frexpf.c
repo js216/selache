@@ -11,15 +11,17 @@ float frexpf(float x, int *exp)
 
 	*exp = 0;
 
-	if (x == 0.0f || isnan(x) || isinf(x))
+	if (isnan(x) || isinf(x))
 		return x;
 
 	conv.f = x;
 	e = (int)((conv.u >> 23) & 0xFF);
 
+	/* A zero, and a denormal, which the part takes for one: a zero of
+	   its sign, the exponent 0. */
 	if (e == 0) {
-		conv.f = x * 8388608.0f;
-		e = (int)((conv.u >> 23) & 0xFF) - 23;
+		conv.u &= 0x80000000u;
+		return conv.f;
 	}
 
 	*exp = e - 126;

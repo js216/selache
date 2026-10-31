@@ -77,7 +77,9 @@ Example workflow:
 - 6.3.1.3: conversion to a narrower signed type wraps modulo `2^N`
 - 6.5: bitwise operators act on two's complement bits; `>>` keeps sign
 - 5.2.4.2.2: `+`, `-`, `*`, `/` round to nearest
-- 5.2.4.2.2: subnormal operands and results are zero
+- 5.2.4.2.2: subnormal operands are zero; so are results, once rounded
+- 5.2.4.2.2: a `double` below `FLT_MIN` converts to a `float` zero, unrounded
+- 5.2.4.2.2: `double` `+`, `-` lose bits 54 places past the larger's last
 - 6.3.1.4, 6.3.1.5, 6.4.4.2: to nearest, ties to even
 - 6.5: no contraction
 - 7.6.1, 7.12.2: `FENV_ACCESS` and `FP_CONTRACT` are `OFF`

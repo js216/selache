@@ -3023,12 +3023,19 @@ impl<'p> Machine<'p> {
                     let s = if dp::neg(x) { 1u64 << 39 } else { 0 };
                     (s | 0xFFu64 << 31, fp::RoundFlags::default())
                 } else if dp::value(x) != 0.0 && dp::value(x).abs() < f64::from(f32::MIN_POSITIVE) {
-                    // Below the smallest single normal the conversion gives
-                    // zero before it rounds, unlike the single-precision
-                    // ALU: 0x380fffffe8000000 is 0, not 0x00800000 (board,
+                    // Below the smallest single normal the conversion rounds
+                    // to 24 bits as though the exponent went on down, and
+                    // what is then still below it is zero, unlike the
+                    // single-precision ALU, which rounds to the subnormal
+                    // grid: 0x380fffffe8000000 is 0, not 0x00800000, and
+                    // 0x380fffffffffffff rounds up to 0x00800000 (board,
                     // xtest/cases/core/cctest_double_to_float_tiny.c).
                     let s = if dp::neg(x) { 1u64 << 39 } else { 0 };
-                    (s, fp::RoundFlags { zero: true, ..fp::RoundFlags::default() })
+                    if !trunc && round_to_float_bits(dp::value(x).abs()) >= f64::from(f32::MIN_POSITIVE) {
+                        (s | 1u64 << 31, fp::RoundFlags::default())
+                    } else {
+                        (s, fp::RoundFlags { zero: true, ..fp::RoundFlags::default() })
+                    }
                 } else {
                     fp::from_f64(dp::value(x), self.rnd_bits(), trunc)
                 };
@@ -4555,6 +4562,14 @@ fn seed_rsqrt(x: f64) -> f64 {
     let (e, top) = exp_and_top(x, 6);
     let frac = if e % 2 == 0 { RSQRTS_FRAC_EVEN[top] } else { RSQRTS_FRAC_ODD[top] };
     seed_value(frac, -1 - e.div_euclid(2), false)
+}
+
+/// `m`, a positive normal double, rounded to nearest even at 24
+/// significant bits with no lower bound on its exponent.
+fn round_to_float_bits(m: f64) -> f64 {
+    let e = ((m.to_bits() >> 52) & 0x7FF) as i32 - 1023;
+    let ulp = f64::from_bits(((e - 23 + 1023) as u64) << 52);
+    (m / ulp).round_ties_even() * ulp
 }
 
 #[cfg(test)]

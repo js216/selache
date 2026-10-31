@@ -18,7 +18,7 @@ float sinf(float x)
 		return NAN;
 	}
 	if (x == 0.0f)
-		return x;
+		return copysignf(0.0f, x);
 
 	q = trig_reduce(x, &r);
 

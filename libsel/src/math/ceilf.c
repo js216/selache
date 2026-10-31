@@ -8,10 +8,12 @@ float ceilf(float x)
 {
 	float f = floorf(x);
 
-	if (isnan(x) || isinf(x) || x == 0.0f)
+	if (isnan(x) || isinf(x))
 		return x;
+	/* f, not x: for a denormal, equal to the zero floorf makes of it,
+	   that zero. */
 	if (f == x)
-		return x;
+		return f;
 	{
 		float r = f + 1.0f;
 
