@@ -35,6 +35,9 @@ import time
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
+# The board's stack, libsel's default reservation (link.ldf).
+STACK_BYTES = int(re.search(r"#define STACK_BYTES (\d+)",
+                            (SCRIPT_DIR.parent / "libsel" / "link.ldf").read_text()).group(1))
 
 # Aggregate-heavy csmith options. These drafts intentionally exercise
 # C99 aggregate features that have exposed selcc/seld implementation
@@ -420,6 +423,42 @@ def host_eval(case_text, stats=None):
     return results["gcc"]
 
 
+def stack_need(case_text):
+    """The most stack any call chain from test_main takes under gcc -m32
+    -O0, in bytes: each function's frame from -fstack-usage, summed along
+    the deepest path of -fcallgraph-info.  A program whose automatic
+    objects alone exceed the board's stack cannot run there, whatever the
+    compiler does."""
+    with tempfile.TemporaryDirectory(prefix="csmith_stack_") as tmp:
+        tmpd = pathlib.Path(tmp)
+        (tmpd / "case.c").write_text(case_text)
+        cp, over = run_cpu(
+            ["gcc", "-m32", "-std=c99", "-O0", "-w", "-fstack-usage",
+             "-fcallgraph-info=su", "-c", "case.c", "-o", "case.o"],
+            COMPILE_CPU_LIMIT, capture_output=True, text=True, cwd=tmp)
+        if over or cp.returncode != 0:
+            raise UBDetected("gcc -fcallgraph-info failed on the case")
+        ci = (tmpd / "case.ci").read_text()
+    frame, calls = {}, {}
+    for title, label in re.findall(r'node: \{ title: "([^"]+)" label: "([^"]*)"', ci):
+        m = re.search(r"(\d+) bytes", label)
+        frame[title] = int(m.group(1)) if m else 0
+    for src, dst in re.findall(r'edge: \{ sourcename: "([^"]+)" targetname: "([^"]+)"', ci):
+        calls.setdefault(src, []).append(dst)
+    deepest = {}
+
+    def need(f, path):
+        if f in deepest:
+            return deepest[f]
+        if f in path:
+            raise UBDetected(f"recursion through {f}")
+        below = max((need(g, path | {f}) for g in calls.get(f, [])), default=0)
+        deepest[f] = frame.get(f, 0) + below
+        return deepest[f]
+
+    return need("test_main", frozenset())
+
+
 def accepts(src, profile):
     """Return (ok, reason) for a csmith source under `profile`.
 
@@ -572,6 +611,11 @@ def report_one(args):
     stats = {}
     try:
         expect = host_eval(case_text, stats)
+        stats["stack"] = stack_need(case_text)
+        if stats["stack"] > STACK_BYTES:
+            raise UBDetected(
+                f"needs {stats['stack']} bytes of stack under gcc -O0, "
+                f"the board has {STACK_BYTES}")
     except UBDetected as e:
         rec.update(status="reject", reason=str(e), **stats)
         print(json.dumps(rec))
