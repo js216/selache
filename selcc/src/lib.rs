@@ -2915,9 +2915,29 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             _ if elem.is_some() => i64::try_from(slot).ok().map(InitKey::Index),
             _ => members.get(slot).map(|(n, _)| InitKey::Member(n.clone())),
         };
+        // A union holds the member initialized last (C99 6.7.8p17,
+        // p19): an item for another member drops those for the earlier.
+        if key.is_some() && matches!(env.resolve(ty), types::Type::Union { .. }) {
+            let mut k = 0;
+            out.retain(|_| {
+                k += 1;
+                keys[k - 1] == key
+            });
+            keys.retain(|k| *k == key);
+        }
         let (value, take) = if is_designator(value) {
-            // A designator chain names a subobject further in.
-            (value.clone(), 1)
+            // A designator chain names a subobject further in: `[1].m1 = 5`
+            // is `[1] = {.m1 = 5}` with every earlier item for [1] in that
+            // list too, so that each backend meets one designator a level.
+            match take_earlier(&mut out, &mut keys, &key) {
+                Some(mut run) => {
+                    run.push(value.clone());
+                    let mut grouped = ast::Expr::InitList(run);
+                    normalize_elided_init_expr(&mut grouped, &slot_ty, env)?;
+                    (grouped, 1)
+                }
+                None => (value.clone(), 1),
+            }
         } else if !env.is_aggregate(&slot_ty) || env.fills_whole(value, &slot_ty) {
             // Already in the shape the emitter expects; recurse into a
             // brace list so nested elision is handled too.
@@ -2939,30 +2959,9 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 let Some(first) = env.first_step(&slot_ty) else {
                     return Ok(());
                 };
-                designate_positional(&mut out, &keys);
-                let mut earlier = Vec::new();
-                let mut mergeable = true;
-                let mut k = 0;
-                out.retain(|item| {
-                    k += 1;
-                    if keys[k - 1] != key {
-                        return true;
-                    }
-                    let inner = match item {
-                        ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value.as_ref(),
-                        other => other,
-                    };
-                    match inner {
-                        ast::Expr::InitList(items) => earlier.extend(items.iter().cloned()),
-                        d if is_designator(d) => earlier.push(d.clone()),
-                        _ => mergeable = false,
-                    }
-                    false
-                });
-                if !mergeable {
+                let Some(mut earlier) = take_earlier(&mut out, &mut keys, &key) else {
                     return Ok(());
-                }
-                keys.retain(|k| *k != key);
+                };
                 let head = Box::new(run[0].clone());
                 run[0] = match first {
                     InitStep::Element(at) => ast::Expr::ArrayDesignator { index: Box::new(ast::Expr::IntLit(at, crate::token::IntSuffix::None)), value: head },
@@ -3002,6 +3001,40 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     // u[4]; }` are.
     *init = ast::Expr::InitList(out);
     Ok(())
+}
+
+/// The items of `out` for the subobject `key` names, taken out as the
+/// items of a list for that subobject, the others left in their places;
+/// none when there is no key, or an earlier one is a value that is no
+/// list (a string, a structure's value), and then `out` is untouched.
+fn take_earlier(out: &mut Vec<ast::Expr>, keys: &mut Vec<Option<InitKey>>, key: &Option<InitKey>) -> Option<Vec<ast::Expr>> {
+    key.as_ref()?;
+    let inner = |item: &ast::Expr| match item {
+        ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value.as_ref().clone(),
+        other => other.clone(),
+    };
+    let mut earlier = Vec::new();
+    for (item, k) in out.iter().zip(keys.iter()) {
+        if k != key {
+            continue;
+        }
+        match inner(item) {
+            ast::Expr::InitList(items) => earlier.extend(items),
+            d if is_designator(&d) => earlier.push(d),
+            _ => return None,
+        }
+    }
+    if !keys.contains(key) {
+        return Some(earlier);
+    }
+    designate_positional(out, keys);
+    let mut k = 0;
+    out.retain(|_| {
+        k += 1;
+        keys[k - 1] != *key
+    });
+    keys.retain(|k| k != key);
+    Some(earlier)
 }
 
 /// Each positional item of `out` with the designator its key gives it, so

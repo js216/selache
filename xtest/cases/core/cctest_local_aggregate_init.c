@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x38840f00 */
-/* @exp_ticks 0x84 */
+/* @exp_ticks 0x85 */
 /* @sim_err 8 */
 static unsigned acc = 2166136261u;
 static void mix(unsigned v) { acc ^= v; acc *= 16777619u; }

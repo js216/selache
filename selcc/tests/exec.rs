@@ -2223,3 +2223,19 @@ fn a_static_designator_names_its_own_member() {
     let run = run(src);
     assert_eq!(run.r0, 3 + 40 + 500 + 253000, "{}", run.asm);
 }
+
+/// A designator chain in an automatic object sets the member it names,
+/// a scalar for an array member there its first element (C99 6.7.8p17,
+/// p20): `{[1].m1 = 5}` of short members left 0, and one of char members
+/// was refused.
+#[test]
+fn a_local_designator_chain_reaches_its_member() {
+    let src = "struct sh { short m0; short m1[1]; };
+               struct ch { char m0[2]; char m1[1]; };
+               int main(void) {
+                 struct sh a[2] = { [1].m1 = 5 };
+                 struct ch c[2] = { [0].m0[0] = 120 };
+                 return a[1].m1[0] + c[0].m0[0] * 10; }";
+    let run = run(src);
+    assert_eq!(run.r0, 5 + 1200, "{}", run.asm);
+}
