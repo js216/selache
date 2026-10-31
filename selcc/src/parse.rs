@@ -2230,6 +2230,36 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Consume a synthetic `#pragma pack(...)` marker the preprocessor
+    /// emitted, if one is at hand, and apply it.  Each marker is `IDENT ;`
+    /// (`__selcc_pragma_pack_push`, `__selcc_pragma_pack_pop`,
+    /// `__selcc_pragma_pack_set_<N>`; see `selcc/src/preproc.rs`).
+    fn take_pack_marker(&mut self) -> Result<bool, Error> {
+        let Token::Ident(name) = &self.current else {
+            return Ok(false);
+        };
+        let Some(rest) = name.strip_prefix("__selcc_pragma_pack_") else {
+            return Ok(false);
+        };
+        let rest = rest.to_string();
+        self.advance()?;
+        self.expect(&Token::Semicolon)?;
+        if rest == "push" {
+            self.pack_stack.push(self.current_pack);
+        } else if rest == "pop" {
+            // `pack(pop)` without a matching `push` is a no-op (gcc
+            // behaviour).
+            if let Some(prev) = self.pack_stack.pop() {
+                self.current_pack = prev;
+            }
+        } else if let Some(num) = rest.strip_prefix("set_") {
+            if let Ok(n) = num.parse::<u8>() {
+                self.current_pack = n;
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether `t` is a structure whose last member is a flexible array.
     /// A union holding such a structure, however deep, counts too (C99
     /// 6.7.2.1p2).
@@ -2520,34 +2550,8 @@ impl<'a> Parser<'a> {
                 self.pending_aligned = std::mem::take(&mut self.pending_declarator_aligned);
             }
             self.skip_attributes()?;
-            // Consume synthetic `#pragma pack(...)` markers emitted by
-            // the preprocessor.  Each marker is `IDENT ;` so it shows
-            // up as a top-level token-stream `Ident("...")` followed by
-            // `Semicolon`.  See `selcc/src/preproc.rs` for the encoding
-            // (`__selcc_pragma_pack_push`, `__selcc_pragma_pack_pop`,
-            // `__selcc_pragma_pack_set_<N>`).  Without this the
-            // identifiers would fall through to declaration parsing
-            // and error out with a missing-type complaint.
-            if let Token::Ident(name) = &self.current {
-                if let Some(rest) = name.strip_prefix("__selcc_pragma_pack_") {
-                    let rest = rest.to_string();
-                    self.advance()?;
-                    self.expect(&Token::Semicolon)?;
-                    if rest == "push" {
-                        self.pack_stack.push(self.current_pack);
-                    } else if rest == "pop" {
-                        // `pack(pop)` without a matching `push` is a
-                        // no-op (gcc behaviour).
-                        if let Some(prev) = self.pack_stack.pop() {
-                            self.current_pack = prev;
-                        }
-                    } else if let Some(num) = rest.strip_prefix("set_") {
-                        if let Ok(n) = num.parse::<u8>() {
-                            self.current_pack = n;
-                        }
-                    }
-                    continue;
-                }
+            if self.take_pack_marker()? {
+                continue;
             }
             if self.at_static_assert() {
                 self.parse_static_assert()?;
@@ -3309,6 +3313,10 @@ impl<'a> Parser<'a> {
             self.defining_tags.extend(name.clone());
             let mut fields = Vec::new();
             while self.current != Token::RBrace {
+                // A `#pragma` may stand among the members (C99 6.10.6).
+                if self.take_pack_marker()? {
+                    continue;
+                }
                 self.skip_attributes()?;
                 // A member's specifiers take no storage class and no
                 // inline; the declaration around the struct keeps its own.
@@ -5261,6 +5269,9 @@ impl<'a> Parser<'a> {
         self.open_ordinary_scope();
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
+            if self.take_pack_marker()? {
+                continue;
+            }
             stmts.push(self.parse_stmt()?);
         }
         self.expect(&Token::RBrace)?;

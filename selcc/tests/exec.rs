@@ -2511,3 +2511,17 @@ fn a_bit_field_across_two_words_is_stored_and_initialized_whole() {
     let run = run(src);
     assert_eq!(run.r0, 3, "{}", run.asm);
 }
+
+/// A `#pragma pack` among a struct's members packs the struct defined
+/// after it (C99 6.10.6): `struct T` is 5 bytes, `struct S` 12.
+#[test]
+fn a_pragma_pack_among_members_packs_the_struct_after_it() {
+    let src = "struct S { char a[3];
+               #pragma pack(1)
+               struct T { char b; int c; } d;
+               #pragma pack()
+               int e; } s;
+               int main(void) { return sizeof s + 100 * sizeof(struct T); }";
+    let run = run(src);
+    assert_eq!(run.r0, 512, "{}", run.asm);
+}
