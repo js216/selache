@@ -199,7 +199,8 @@ impl<'a> Lexer<'a> {
             if self.line_marker() {
                 continue;
             }
-            if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' {
+            // White space includes vertical tab and form feed (C99 6.4p3).
+            if matches!(ch, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c') {
                 self.advance();
             } else if ch == b'/' {
                 if self.peek2() == Some(b'/') {

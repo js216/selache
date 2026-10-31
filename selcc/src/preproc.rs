@@ -1109,7 +1109,10 @@ impl Preprocessor {
                 }
             }
 
-            if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
+            // An object-like macro whose expansion ends in a function-like
+            // one's name takes the `(` that follows as that call's argument
+            // list, so it runs on just as a direct call does.
+            if !matches!(self.defines.get(name), Some(MacroDef::Function(..))) && !self.expands_to_function_name(name, 0) {
                 continue;
             }
 

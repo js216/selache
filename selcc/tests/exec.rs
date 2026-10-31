@@ -2171,3 +2171,10 @@ fn address_constants_of_every_shape_initialize_globals() {
     let run = run(src);
     assert_eq!(run.r0, 31, "{}", run.asm);
 }
+
+#[test]
+fn macro_rescan_call_args_span_lines_and_form_feed_is_space() {
+    let src = "#define FOO PRINT\n#define PRINT(m) m\nint x = FOO(\n\n1\n);\n\x0c/* ff */\x0bint y = 2;\nint main(void) { return x + 2 * y; }\n";
+    let run = run(src);
+    assert_eq!(run.r0, 5, "{}", run.asm);
+}
