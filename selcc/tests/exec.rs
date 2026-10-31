@@ -2151,3 +2151,23 @@ fn declarator_forms_and_their_scopes() {
     let run = run(src);
     assert_eq!(run.r0, 12 + 100 + 6000 + 50000, "{}", run.asm);
 }
+
+/// Address constants made from an integer cast to a pointer, a function
+/// designator under `*`, a string literal under `&`, and `&(&lit[2])[1]`,
+/// and an arithmetic constant holding a conditional, were all refused in
+/// a file-scope initializer (C99 6.6p8, p9).
+#[test]
+fn address_constants_of_every_shape_initialize_globals() {
+    let src = "static int first(const char *s) { return s[0]; }
+               void *p = (void *)&((char *)50)[2];
+               int (*f1)(const char *) = *first;
+               char (*c)[] = &\"Hello\";
+               int *b = &(&((int []){1, 2, 3, 4, 5}[2]))[1];
+               double g = 0.0 ? 55 : 11.0;
+               int main(void) {
+                 return ((unsigned long)p == 52) + 2 * (f1(\"A\") == 'A') + 4 * ((*c)[1] == 'e')
+                        + 8 * (*b == 4) + 16 * (g == 11.0);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 31, "{}", run.asm);
+}

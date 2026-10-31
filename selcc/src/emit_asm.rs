@@ -2080,7 +2080,8 @@ fn collect_init_symbol_refs(
         Expr::Ident(name) if fn_names.contains(name) && reachable.insert(name.clone()) => {
             worklist.push(name.clone());
         }
-        Expr::AddrOf(inner) => {
+        // `*f` and `&*f` designate `f` as much as `f` does.
+        Expr::AddrOf(inner) | Expr::Deref(inner) => {
             collect_init_symbol_refs(inner, fn_names, reachable, worklist);
         }
         Expr::Cast(_, inner) => {
@@ -4074,12 +4075,15 @@ fn resolve_const_lvalue(
             if i < 0 {
                 return None;
             }
-            // `p[i]` on a constant pointer is a chain root of its own.
+            // `p[i]` on a constant pointer is a chain root of its own,
+            // stepping by what the pointer points at: the root's type is
+            // the pointer's, so `((char *)50)[2]` is 52 and not refused
+            // for a `char` that is no array.
             let (addr, off, base_ty) = match resolve_const_lvalue(base, tctx) {
                 Some(found) => found,
                 None => {
                     let (addr, pointee) = const_pointer_value(base, tctx)?;
-                    (addr, 0, pointee)
+                    (addr, 0, Type::Pointer(Box::new(pointee)))
                 }
             };
             let elem_ty = match strip_type(&base_ty, tctx) {
@@ -4503,11 +4507,67 @@ fn strip_addr_of(expr: &Expr) -> &Expr {
     }
 }
 
+/// The function an initializer's `*f`, `&*f`, `**f` designates: each is
+/// the function itself, and converts to its address like a bare `f` (C99
+/// 6.3.2.1p4, 6.5.3.2p4).  `= *puts` was refused as arithmetic on an
+/// object's value.
+fn function_designator<'a>(expr: &'a Expr, ictx: &InitCtx<'_>) -> Option<&'a str> {
+    match expr {
+        Expr::Ident(name) if ictx.functions.contains(name) => Some(name),
+        Expr::Deref(inner) | Expr::AddrOf(inner) => function_designator(inner, ictx),
+        _ => None,
+    }
+}
+
+/// An address chain with each `&` that a subscript or `*` takes straight
+/// back out of folded away: `(&a[2])[1]` is `a[3]` and `*&x` is `x` (C99
+/// 6.5.2.1p2, 6.5.3.2p3), so the chain reaches its root again.  `&(&((int
+/// []){1, 2, 3, 4, 5}[2]))[1]` was refused because the root walk stopped
+/// at the inner `&`.
+fn fold_addr_chain(expr: &Expr) -> Expr {
+    match expr {
+        Expr::Index(base, idx) => {
+            let base = fold_addr_chain(base);
+            if let Expr::AddrOf(inner) = &base {
+                match inner.as_ref() {
+                    Expr::Index(root, i) => {
+                        if let (Some(i), Some(k)) = (eval_const_expr_i64(i), eval_const_expr_i64(idx)) {
+                            return Expr::Index(root.clone(), Box::new(Expr::IntLit(i + k, crate::token::IntSuffix::None)));
+                        }
+                    }
+                    other if eval_const_expr_i64(idx) == Some(0) => return other.clone(),
+                    _ => {}
+                }
+            }
+            Expr::Index(Box::new(base), idx.clone())
+        }
+        Expr::Deref(inner) => match fold_addr_chain(inner) {
+            Expr::AddrOf(x) => *x,
+            other => Expr::Deref(Box::new(other)),
+        },
+        Expr::Member(base, field) => Expr::Member(Box::new(fold_addr_chain(base)), field.clone()),
+        Expr::Arrow(base, field) => Expr::Arrow(Box::new(fold_addr_chain(base)), field.clone()),
+        Expr::AddrOf(inner) => Expr::AddrOf(Box::new(fold_addr_chain(inner))),
+        other => other.clone(),
+    }
+}
+
 fn eval_init_word(
     expr: &Expr,
     tctx: &dyn crate::types::TypeCtx,
     ictx: &mut InitCtx<'_>,
 ) -> Result<InitWord> {
+    if let Some(name) = function_designator(expr, ictx) {
+        return Ok(InitWord::Sym(name.to_string()));
+    }
+    if let Expr::AddrOf(inner) = expr {
+        if matches!(inner.as_ref(), Expr::Index(..) | Expr::Deref(_)) {
+            let folded = fold_addr_chain(inner);
+            if folded != **inner {
+                return eval_init_word(&Expr::AddrOf(Box::new(folded)), tctx, ictx);
+            }
+        }
+    }
     match expr {
         // C99 6.7.8p4: a file-scope initializer must be a constant
         // expression, and a bare object name is not one -- gcc says
@@ -4533,6 +4593,23 @@ fn eval_init_word(
         }
         Expr::AddrOf(inner) => match inner.as_ref() {
             Expr::Ident(name) => Ok(InitWord::Sym(name.clone())),
+            // `&"Hello"`: the string literal is an array object of static
+            // storage (C99 6.4.5p5), and its address is an address
+            // constant like any other array's.
+            Expr::StringLit(text) => {
+                let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
+                bytes.push(0);
+                let root = format!(".strinit{}", *ictx.complit_counter);
+                *ictx.complit_counter += 1;
+                ictx.extra_data.push(DataEntry {
+                    name: root.clone(),
+                    values: pack_bytes_le(&bytes).into_iter().map(InitWord::Num).collect(),
+                    interior: Vec::new(),
+                    subword_syms: Vec::new(),
+                    is_static: true,
+                });
+                Ok(InitWord::Sym(root))
+            }
             // C99 6.5.2.5p6: a compound literal at file scope has
             // static storage duration. `&(T){...}` therefore means the
             // address of an unnamed object that we must materialise in
@@ -5055,6 +5132,21 @@ fn eval_const_real(expr: &Expr) -> Option<(f64, RealKind)> {
         Expr::Comma(_, rhs) => eval_const_real(rhs),
         Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => {
             eval_const_real(value)
+        }
+        // An arithmetic constant expression may hold a conditional (C99
+        // 6.6p8): the arm the condition takes, in the type both arms
+        // convert to (6.5.15p5).  `double g = 0.0 ? 55 : 11.0;` was
+        // refused as not constant.
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            let (c, _) = eval_const_real(cond)?;
+            let (t, tk) = eval_const_real(then_expr)?;
+            let (e, ek) = eval_const_real(else_expr)?;
+            let kind = if tk > ek { tk } else { ek };
+            let v = if c != 0.0 { t } else { e };
+            Some(match kind {
+                RealKind::Float => (f64::from(v as f32), kind),
+                _ => (v, kind),
+            })
         }
         _ => None,
     }
