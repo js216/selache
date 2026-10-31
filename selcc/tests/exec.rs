@@ -2133,3 +2133,21 @@ fn a_floating_constant_cast_to_bool_is_one() {
     let run = run(src);
     assert_eq!(run.r0, 37, "{}", run.asm);
 }
+
+/// Declarators and their scopes (C99 6.7.5, 6.2.1p4, 6.9.1p6, 6.7.5.2p4):
+/// `char (x[3])[4]` is 12 bytes, a parameter list's enumerator leaves the
+/// file's of that name alone, a K&R length names another parameter, and
+/// a block's array of pointers to rows may have a run-time length.
+#[test]
+fn declarator_forms_and_their_scopes() {
+    let src = "enum { FOO = 1 };
+               extern int takes(enum { FOO = 4 } pp);
+               static int knr(n, a) int n; int a[][n]; { return a[1][n - 1]; }
+               static int ptrs(int x) { int (*p[x])[x + 1]; return (int)(sizeof p / sizeof p[0]); }
+               int main(void) {
+                 char (x[3])[4];
+                 int m[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };
+                 return (int)sizeof x + FOO * 100 + knr(3, m) * 1000 + ptrs(5) * 10000; }";
+    let run = run(src);
+    assert_eq!(run.r0, 12 + 100 + 6000 + 50000, "{}", run.asm);
+}

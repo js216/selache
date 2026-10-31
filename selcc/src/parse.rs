@@ -31,6 +31,9 @@ struct ParamList {
     is_kr: bool,
     /// `(void)`: a prototype of no parameters.
     void_list: bool,
+    /// The enumerators the list declares, in its own scope: a
+    /// definition's body sees them (C99 6.2.1p4).
+    enums: Vec<(String, i64)>,
 }
 
 /// Whether the type specifiers of one declaration, in any order, are one
@@ -331,6 +334,13 @@ fn grouping_close(rest: &[u8]) -> Option<usize> {
     if rest.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'(') {
         return None;
     }
+    let i = matching_paren(rest)?;
+    let next = rest.get(i + 1..)?.iter().find(|c| !c.is_ascii_whitespace())?;
+    matches!(next, b';' | b',' | b'=' | b':' | b')' | b'{').then_some(i)
+}
+
+/// Where in `rest`, the source after a `(`, the `)` closing it is.
+fn matching_paren(rest: &[u8]) -> Option<usize> {
     let mut depth = 1;
     let mut i = 0;
     while i < rest.len() {
@@ -352,8 +362,7 @@ fn grouping_close(rest: &[u8]) -> Option<usize> {
         }
         i += 1;
     }
-    let next = rest.get(i + 1..)?.iter().find(|c| !c.is_ascii_whitespace())?;
-    matches!(next, b';' | b',' | b'=' | b':' | b')' | b'{').then_some(i)
+    (i < rest.len()).then_some(i)
 }
 
 /// `t` with each tagged structure or union down to its tag: one tag in
@@ -439,6 +448,12 @@ struct Parser<'a> {
     /// For each open block, the names its declarations bound, with whether
     /// each was a visible typedef name before: undone as the block ends.
     typedef_undo: Vec<Vec<(String, bool)>>,
+    /// The run-time length of the array a parenthesized declarator made.
+    paren_vla: Option<VlaDims>,
+    /// The enumerators of each parameter list being parsed, innermost last.
+    proto_enums: Vec<Vec<(String, i64)>>,
+    /// A definition's parameter enumerators, for its body's block.
+    body_enums: Vec<(String, i64)>,
     /// The name each block typedef goes by, `T`1` for a block's `T`: one
     /// apart from every other typedef's, so what it names ends with its
     /// block and is never what a file-scope `T` names (C99 6.2.1p4).  With
@@ -639,6 +654,9 @@ impl<'a> Parser<'a> {
             current,
             typedef_names: std::collections::HashSet::new(),
             typedef_undo: Vec::new(),
+            proto_enums: Vec::new(),
+            paren_vla: None,
+            body_enums: Vec::new(),
             typedef_alias: std::collections::HashMap::new(),
             alias_undo: Vec::new(),
             block_typedef_count: 0,
@@ -1164,6 +1182,21 @@ impl<'a> Parser<'a> {
                         if i32::try_from(next_val).is_err() {
                             return Err(self.err(format!("enumerator {const_name} = {next_val} is outside int (C99 6.7.2.2p2)")));
                         }
+                        // In a parameter list, an enumerator is of the list's
+                        // own scope, hiding the file's (C99 6.2.1p4).
+                        if let Some(scope) = self.proto_enums.last_mut() {
+                            if scope.iter().any(|(n, _)| *n == const_name) {
+                                return Err(self.err(format!("enumerator `{const_name}` declared twice in one scope (C99 6.7p3)")));
+                            }
+                            scope.push((const_name, next_val));
+                            next_val += 1;
+                            if self.current == Token::Comma {
+                                self.advance()?;
+                            } else if self.current != Token::RBrace {
+                                self.expect(&Token::Comma)?;
+                            }
+                            continue;
+                        }
                         let twice = if self.block_depth > 0 {
                             self.pending_block_enum_consts.iter().chain(self.block_enums.last().into_iter().flatten()).any(|(n, _)| *n == const_name)
                         } else {
@@ -1419,6 +1452,9 @@ impl<'a> Parser<'a> {
                 .rev()
                 .find(|(n, _)| n == name)
             {
+                return Some((*v, CONST_INT));
+            }
+            if let Some((_, v)) = self.proto_enums.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name) {
                 return Some((*v, CONST_INT));
             }
             if let Some((_, v)) = self.block_enums.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name) {
@@ -1848,7 +1884,7 @@ impl<'a> Parser<'a> {
                 self.advance()?; // (
                 let (stars, alias, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
                 let final_ty = self.finish_paren_ptr_type(base, stars, has_brackets, array_dim)?;
-                (alias, final_ty, None)
+                (alias, final_ty, self.paren_vla.take())
             } else {
                 // A parenthesized name declares the same as a bare one
                 // (C99 6.7.5p6).
@@ -2517,6 +2553,10 @@ impl<'a> Parser<'a> {
                         if classes > 0 {
                             return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                         }
+                        // The qualifiers before the specifiers are the
+                        // type's (C99 6.7p2): `const char typedef *p`.
+                        let ty = if is_volatile && !ty.is_volatile() { Type::Volatile(Box::new(ty)) } else { ty };
+                        let ty = if is_const && !ty.is_const() { Type::Const(Box::new(ty)) } else { ty };
                         record_tag(&ty, &mut struct_defs, &mut struct_packs);
                         if !self.declares_only_its_tag(&ty)? {
                             self.parse_typedef_declarators(ty, &mut typedefs)?;
@@ -2647,7 +2687,7 @@ impl<'a> Parser<'a> {
                 }
                 let is_inline = self.spec_inline;
                 let stars_before = self.vla_stars;
-                let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry, is_kr, void_list } =
+                let ParamList { mut params, param_vla_dims, restrict_params, is_variadic, size_exprs, mut kr_entry, is_kr, void_list, enums } =
                     match preparsed.take() {
                         Some(p) => p,
                         None => {
@@ -2728,10 +2768,14 @@ impl<'a> Parser<'a> {
                     for (n, _) in &params {
                         self.bind_ordinary(n, false);
                     }
+                    self.body_enums.clone_from(&enums);
                     let body = self.parse_block_stmts();
                     self.close_ordinary_scope();
                     self.object_types.pop();
                     let mut body = body?;
+                    if !enums.is_empty() {
+                        body.insert(0, Stmt::EnumDecl(enums));
+                    }
                     if self.func_name_used {
                         body.insert(0, Stmt::VarDecl {
                             name: "__func__".to_string(),
@@ -3216,7 +3260,7 @@ impl<'a> Parser<'a> {
                         self.parse_paren_ptr_decl()?;
                     let final_ty =
                         self.finish_paren_ptr_type(field_ty, stars, has_brackets, array_dim)?;
-                    if self.variably_modified(&final_ty) {
+                    if self.paren_vla.take().is_some() || self.variably_modified(&final_ty) {
                         return Err(self.err(format!("`{field_name}`, a member of variably modified type (C99 6.7.5.2p2)")));
                     }
                     self.expect(&Token::Semicolon)?;
@@ -3426,10 +3470,25 @@ impl<'a> Parser<'a> {
     fn drop_grouping_parens(&mut self) {
         while self.current == Token::LParen {
             let rest = self.lexer.remaining_bytes();
-            let Some(close) = grouping_close(rest) else { break };
+            let Some(close) = grouping_close(rest).or_else(|| self.named_group(rest).then(|| matching_paren(rest)).flatten()) else { break };
             self.grouping_closes.push(rest.len() - close - 1);
             self.advance().expect("a `(` follows");
         }
+    }
+
+    /// Whether the `(` at a declarator's start holds the declarator's
+    /// name first, `(x[3])[4]` or a parameter's `(y)`: no `*` is inside to
+    /// bind apart from what follows, so the parentheses group nothing and
+    /// declare the same as the declarator bare (C99 6.7.5p6).  A typedef
+    /// name there starts a parameter list (6.7.5.3p11).
+    fn named_group(&self, rest: &[u8]) -> bool {
+        let start = rest.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(rest.len());
+        let end = rest[start..].iter().position(|c| !(c.is_ascii_alphanumeric() || *c == b'_')).map_or(rest.len(), |n| start + n);
+        let Ok(word) = std::str::from_utf8(&rest[start..end]) else { return false };
+        !word.is_empty()
+            && !word.as_bytes()[0].is_ascii_digit()
+            && !self.typedef_names.contains(word)
+            && matches!(crate::lex::Lexer::new(word).next_token(), Ok(Token::Ident(_)))
     }
 
     /// A function declarator's parameter list, after its `(` and up to
@@ -3437,10 +3496,12 @@ impl<'a> Parser<'a> {
     fn parse_param_list(&mut self) -> Result<ParamList, Error> {
         self.param_depth += 1;
         let outer = self.params_before.replace(Vec::new());
+        self.proto_enums.push(Vec::new());
         let list = self.parse_param_list_in();
+        let enums = self.proto_enums.pop().expect("a parameter list");
         self.params_before = outer;
         self.param_depth -= 1;
-        list
+        list.map(|l| ParamList { enums, ..l })
     }
 
     fn parse_param_list_in(&mut self) -> Result<ParamList, Error> {
@@ -3473,7 +3534,10 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::RParen)?;
                     // The declarations of the identifier list: each name
                     // in it declared once, and nothing else (C99 6.9.1p6).
+                    // The list declares them all, so a length may name any:
+                    // `int n; int a[][n];`.
                     let mut declared = std::collections::HashSet::new();
+                    self.params_before = Some(params.iter().map(|(n, _)| n.clone()).collect());
                     while is_type_start(&self.current)
                         || matches!(self.current, Token::Register | Token::Auto)
                         || (matches!(&self.current, Token::Ident(n) if self.typedef_names.contains(n)))
@@ -3495,6 +3559,7 @@ impl<'a> Parser<'a> {
                             let kr_ty = self.parse_pointer_type(kr_base.clone());
                             // `void *(*f)();` and `char s[];` as in a
                             // prototype, the array decaying (C99 6.9.1p10).
+                            let mut kr_vla = None;
                             let (kr_name, kr_ty) = if self.current == Token::LParen && self.is_fnptr_declarator() {
                                 self.advance()?;
                                 let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
@@ -3503,8 +3568,11 @@ impl<'a> Parser<'a> {
                             } else {
                                 let name = self.expect_declarator_name()?;
                                 if self.current == Token::LBracket {
-                                    let (ty, _) = self.parse_param_array_decay(kr_ty)?;
+                                    // The run-time lengths of its rows, as a
+                                    // prototype's parameter keeps them.
+                                    let (ty, vla) = self.parse_param_array_decay(kr_ty)?;
                                     self.param_outer_size = None;
+                                    kr_vla = vla;
                                     (name, ty)
                                 } else {
                                     (name, self.decay_parameter_type(kr_ty))
@@ -3517,11 +3585,9 @@ impl<'a> Parser<'a> {
                                 return Err(self.err(format!("parameter `{kr_name}` declared twice (C99 6.9.1p6)")));
                             }
                             // Update param type by name
-                            for (pn, pt) in &mut params {
-                                if *pn == kr_name {
-                                    *pt = kr_ty.clone();
-                                    break;
-                                }
+                            if let Some(at) = params.iter().position(|(pn, _)| *pn == kr_name) {
+                                params[at].1 = kr_ty.clone();
+                                param_vla_dims[at] = kr_vla;
                             }
                             if self.current != Token::Comma {
                                 break;
@@ -3723,7 +3789,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err(format!("parameter `{name}` declared twice (C99 6.7p3)")));
             }
         }
-        Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry, is_kr, void_list })
+        Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry, is_kr, void_list, enums: Vec::new() })
     }
 
     /// A block-scope function declarator from its `(`: `name` returning
@@ -4009,7 +4075,11 @@ impl<'a> Parser<'a> {
             (false, None)
         };
         self.expect(&Token::RParen)?;
-        self.finish_paren_ptr_type(base_ty, stars, has_brackets, array_dim)
+        let ty = self.finish_paren_ptr_type(base_ty, stars, has_brackets, array_dim)?;
+        if self.paren_vla.take().is_some() {
+            return Err(self.err("selcc cannot take a type name of variable length here".to_string()));
+        }
+        Ok(ty)
     }
 
     /// Build the final type for a parenthesized pointer declarator.
@@ -4017,6 +4087,24 @@ impl<'a> Parser<'a> {
     /// `array_dim` is the optional array dimension inside parens, and
     /// we look at the next token to determine if this is a function pointer
     /// or a pointer to array.
+    /// The length of the array a parenthesized declarator's brackets
+    /// make, `(*p[n])`: an integer constant expression's value, or for an
+    /// object of a block a run-time one, left in `paren_vla` for its
+    /// declaration to evaluate (C99 6.7.5.2p2, p4).  In a parameter the
+    /// array is a pointer and its length no matter.
+    fn paren_array_dim(&mut self, dim: Option<Expr>) -> Result<Option<usize>, Error> {
+        let Some(dim) = dim else { return Ok(None) };
+        match self.array_bound(dim)? {
+            (Some(n), _) => Ok(Some(n)),
+            (None, Some(e)) if self.param_depth == 0 && self.block_depth > 0 => {
+                self.paren_vla = Some(VlaDims { total: e.clone(), dims: vec![e] });
+                Ok(None)
+            }
+            (None, _) if self.param_depth > 0 => Ok(None),
+            (None, _) => Err(self.err("a variable length array at file scope (C99 6.7.5.2p2)".to_string())),
+        }
+    }
+
     fn finish_paren_ptr_type(
         &mut self,
         base_ty: Type,
@@ -4070,13 +4158,7 @@ impl<'a> Parser<'a> {
                 ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), quals.next().unwrap_or_default());
             }
             if has_brackets {
-                let dim = array_dim
-                    .map(|d| match d {
-                        Expr::IntLit(n, _) => Ok(n as usize),
-                        _ => Err(self
-                            .err("non-constant array dimension for function pointer array".into())),
-                    })
-                    .transpose()?;
+                let dim = self.paren_array_dim(array_dim)?;
                 Ok(Type::Array(Box::new(ty), dim))
             } else {
                 Ok(ty)
@@ -4111,13 +4193,7 @@ impl<'a> Parser<'a> {
             // applied them; this one dropped them, so `sizeof p` came
             // back 4 rather than 8 and `p[1]` read the wrong object.
             if has_brackets {
-                let dim = array_dim
-                    .map(|d| match d {
-                        Expr::IntLit(n, _) => Ok(n as usize),
-                        _ => Err(self
-                            .err("non-constant array dimension for pointer array".into())),
-                    })
-                    .transpose()?;
+                let dim = self.paren_array_dim(array_dim)?;
                 ty = Type::Array(Box::new(ty), dim);
             }
             Ok(ty)
@@ -4142,7 +4218,9 @@ impl<'a> Parser<'a> {
     fn parse_fnptr_params_list(&mut self) -> Result<(Vec<Type>, bool, bool), Error> {
         self.param_depth += 1;
         let outer = self.params_before.take();
+        self.proto_enums.push(Vec::new());
         let list = self.parse_fnptr_params_list_in();
+        self.proto_enums.pop();
         self.params_before = outer;
         self.param_depth -= 1;
         list
@@ -4646,6 +4724,7 @@ impl<'a> Parser<'a> {
             Expr::Ident(n) => {
                 self.pending_block_enum_consts.iter().any(|(c, _)| c == n)
                     || self.block_enums.iter().flatten().any(|(c, _)| c == n)
+                    || self.proto_enums.iter().flatten().any(|(c, _)| c == n)
                     || self.enum_constants.iter().any(|(c, _)| c == n)
             }
             Expr::Cast(ty, inner) => {
@@ -4975,7 +5054,7 @@ impl<'a> Parser<'a> {
         // bind per-block rather than leak out to the translation-unit
         // enum table (C99 6.2.1).
         self.block_depth += 1;
-        self.block_enums.push(Vec::new());
+        self.block_enums.push(std::mem::take(&mut self.body_enums));
         self.block_tags.push(std::collections::HashMap::new());
         self.enum_scopes.push(std::collections::HashSet::new());
         self.block_typedefs.push(std::collections::HashSet::new());
@@ -5410,7 +5489,8 @@ impl<'a> Parser<'a> {
             if self.spec_inline {
                 return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
             }
-            (name, self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?, None)
+            let ty = self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
+            (name, ty, self.paren_vla.take())
         } else {
             let name = self.expect_declarator_name()?;
             if name == "__func__" {
@@ -6818,6 +6898,28 @@ mod tests {
         for src in ["typedef int;", "typedef struct { int a; };", "int f(void) { typedef int; return 0; }", "int f(void) { extern int; return 0; }"] {
             assert!(parse(src).is_err(), "taken: {src}");
         }
+    }
+
+    /// A parenthesized name with its suffix, a parameter's `(y)`, a
+    /// parameter list's own enumerators, a typedef with its qualifiers
+    /// first, a K&R length naming another parameter and a block's array of
+    /// pointers of run-time length all declare (C99 6.7.5, 6.2.1p4, 6.7p2,
+    /// 6.9.1p6, 6.7.5.2p4).
+    #[test]
+    fn declarator_forms_and_their_scopes() {
+        for src in [
+            "int f(void) { char (x[3])[4]; return sizeof(x); }",
+            "static int id(int x) { return x; } int (*c2)(int (y)) = id;",
+            "enum { FOO = 1 }; extern int foo(enum { FOO = 4 } pp); int g = FOO;",
+            "int h(enum { BAR = 7 } b) { return b + BAR; }",
+            "const char typedef *strptr; const char *string = \"x\"; strptr f(void) { return string; }",
+            "int foo(n, a) int n; int a[][n]; { return a[0][n - 1]; }",
+            "int f(int x) { int (*p[x])[x + 1]; return sizeof(p) / sizeof(p[0]); }",
+        ] {
+            assert!(parse(src).is_ok(), "refused: {src}: {:?}", parse(src).err());
+        }
+        let unit = parse("enum { FOO = 1 }; extern int foo(enum { FOO = 4 } pp);").unwrap();
+        assert_eq!(unit.enum_constants, vec![("FOO".to_string(), 1)]);
     }
 
     /// `int a, b;` declares two K&R parameters (920604-1).
