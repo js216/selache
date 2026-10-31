@@ -32,8 +32,38 @@ enum MacroDef {
     Function(Vec<String>, String, bool),
 }
 
+/// The macros by name, a UCN and the character it names one name.
+#[derive(Default)]
+struct Macros(HashMap<String, MacroDef>);
+
+impl Macros {
+    fn key(name: &str) -> std::borrow::Cow<'_, str> {
+        if name.contains(UCN) {
+            name.replace(UCN, "").into()
+        } else {
+            name.into()
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&MacroDef> {
+        self.0.get(Self::key(name).as_ref())
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.0.contains_key(Self::key(name).as_ref())
+    }
+
+    fn insert(&mut self, name: String, def: MacroDef) -> Option<MacroDef> {
+        self.0.insert(Self::key(&name).into_owned(), def)
+    }
+
+    fn remove(&mut self, name: &str) -> Option<MacroDef> {
+        self.0.remove(Self::key(name).as_ref())
+    }
+}
+
 pub struct Preprocessor {
-    defines: HashMap<String, MacroDef>,
+    defines: Macros,
     include_dirs: Vec<String>,
     date: String,
     time: String,
@@ -93,7 +123,7 @@ impl Preprocessor {
         let (date, time) = format_date_time(secs);
 
         let mut pp = Preprocessor {
-            defines: HashMap::new(),
+            defines: Macros::default(),
             include_dirs: Vec::new(),
             deps: Vec::new(),
             sections: HashMap::new(),
@@ -161,7 +191,7 @@ impl Preprocessor {
     /// Process source text, resolving all preprocessor directives.
     /// Returns the processed source text.
     pub fn process(&mut self, source: &str, filename: &str) -> Result<String> {
-        self.process_inner(source, filename, 0)
+        Ok(self.process_inner(source, filename, 0)?.replace(UCN, ""))
     }
 
     fn process_inner(&mut self, source: &str, filename: &str, depth: u32) -> Result<String> {
@@ -185,7 +215,7 @@ impl Preprocessor {
                 msg: "a backslash before the file's last new-line (C99 5.1.1.2p1)".to_string(),
             });
         }
-        let source = join_line_continuations(&source);
+        let source = ucns_in_identifiers(&join_line_continuations(&source));
 
         let mut output = String::new();
         // A line marker, `# LINE "FILE"` as gcc writes them, tells the lexer
@@ -563,7 +593,7 @@ impl Preprocessor {
                 {
                     let section = pending_section.take().unwrap();
 
-                    self.sections.insert(name, section);
+                    self.sections.insert(name.replace(UCN, ""), section);
                 }
             }
 
@@ -702,7 +732,7 @@ impl Preprocessor {
             if let Some(name) =
                 scan_object_decl_ident(&bare).or_else(|| scan_function_decl_ident(&bare))
             {
-                self.sections.insert(name, pending_section.take().unwrap());
+                self.sections.insert(name.replace(UCN, ""), pending_section.take().unwrap());
             }
         }
         text.to_string()
@@ -719,7 +749,7 @@ impl Preprocessor {
 
         // Extract the macro name.
         let name_end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .find(|c: char| !ident_char(c))
             .unwrap_or(rest.len());
         let name = &rest[..name_end];
         let after_name = &rest[name_end..];
@@ -984,7 +1014,7 @@ impl Preprocessor {
         };
         let call = format!("{}{}", &expanded[start..], &text[*i..]);
         let b = call.as_bytes();
-        let mut j = b.iter().position(|c| !(c.is_ascii_alphanumeric() || *c == b'_')).unwrap_or(b.len());
+        let mut j = b.iter().position(|&c| !ident_byte(c)).unwrap_or(b.len());
         while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
             j += 1;
         }
@@ -1009,13 +1039,13 @@ impl Preprocessor {
                 i = literal_end(b, i);
             } else if let Some(len) = pp_number_len(b, i) {
                 i += len;
-            } else if c.is_ascii_alphabetic() || c == b'_' {
+            } else if ident_start(c) {
                 let start = i;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                while i < b.len() && ident_byte(b[i]) {
                     i += 1;
                 }
                 let name = &text[start..i];
-                if expanding.contains(name) || !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
+                if expanding.contains(Macros::key(name).as_ref()) || !matches!(self.defines.get(name), Some(MacroDef::Function(..))) {
                     continue;
                 }
                 let mut j = i;
@@ -1040,7 +1070,7 @@ impl Preprocessor {
         };
         let body = body.trim_end();
         let start = body
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .rfind(|c: char| !ident_char(c))
             .map_or(0, |k| k + 1);
         let last = &body[start..];
         if last.is_empty() || last == name || depth > 16 {
@@ -1069,14 +1099,14 @@ impl Preprocessor {
                 continue;
             }
 
-            if !(c.is_ascii_alphabetic() || c == '_') {
+            if !ident_start(b[i]) {
                 i += 1;
                 continue;
             }
 
             let start = i;
 
-            while i < b.len() && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'_') {
+            while i < b.len() && ident_byte(b[i]) {
                 i += 1;
             }
 
@@ -1191,7 +1221,7 @@ impl Preprocessor {
     fn no_call_left_open(&self, text: &str, expanding: &HashSet<String>, filename: &str, line_num: u32) -> Result<()> {
         match self.open_call(text, expanding) {
             Some(start) if text[start..].contains('(') => {
-                let name = text[start..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+                let name = text[start..].split(|c: char| !ident_char(c)).next().unwrap_or("");
                 Err(Error::Preprocess {
                     file: filename.to_string(),
                     line: line_num,
@@ -1273,7 +1303,7 @@ impl Preprocessor {
             if bytes[i] == PAINT as u8 {
                 let start = i;
                 i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < bytes.len() && ident_byte(bytes[i]) {
                     i += 1;
                 }
                 result.push_str(&text[start..i]);
@@ -1281,9 +1311,9 @@ impl Preprocessor {
             }
 
             // Identifier?
-            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            if ident_start(bytes[i]) {
                 let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < bytes.len() && ident_byte(bytes[i]) {
                     i += 1;
                 }
                 let ident = &text[start..i];
@@ -1354,7 +1384,7 @@ impl Preprocessor {
                     _ => {}
                 }
 
-                if expanding.contains(ident) {
+                if expanding.contains(Macros::key(ident).as_ref()) {
                     // Already expanding this macro: the name is never
                     // replaced again, wherever the text goes (C99
                     // 6.10.3.4p2), so it goes out painted.
@@ -1368,7 +1398,7 @@ impl Preprocessor {
                         MacroDef::Object(value) => {
                             let value = paste_object_body(&value);
                             let mut new_expanding = expanding.clone();
-                            new_expanding.insert(ident.to_string());
+                            new_expanding.insert(Macros::key(ident).into_owned());
                             let expanded = self.expand_macros_inner(
                                 &value,
                                 filename,
@@ -1467,7 +1497,7 @@ impl Preprocessor {
                                     variadic,
                                 );
                                 let mut new_expanding = expanding.clone();
-                                new_expanding.insert(ident.to_string());
+                                new_expanding.insert(Macros::key(ident).into_owned());
                                 let expanded = self.expand_macros_inner(
                                     &expanded_body,
                                     filename,
@@ -1540,10 +1570,10 @@ impl Preprocessor {
             if i + 7 <= bytes.len() && &expr[i..i + 7] == "defined" {
                 // Check that it's a word boundary.
                 let before_ok =
-                    i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+                    i == 0 || !ident_byte(bytes[i - 1]);
                 let after_pos = i + 7;
                 let after_ok = after_pos >= bytes.len()
-                    || !bytes[after_pos].is_ascii_alphanumeric() && bytes[after_pos] != b'_';
+                    || !ident_byte(bytes[after_pos]);
 
                 if before_ok && after_ok {
                     let mut j = after_pos;
@@ -1558,7 +1588,7 @@ impl Preprocessor {
                         }
                         let name_start = j;
                         while j < bytes.len()
-                            && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
+                            && ident_byte(bytes[j])
                         {
                             j += 1;
                         }
@@ -1579,12 +1609,12 @@ impl Preprocessor {
                         i = j;
                         continue;
                     } else if j < bytes.len()
-                        && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'_')
+                        && ident_start(bytes[j])
                     {
                         // defined NAME (without parens).
                         let name_start = j;
                         while j < bytes.len()
-                            && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
+                            && ident_byte(bytes[j])
                         {
                             j += 1;
                         }
@@ -1609,9 +1639,9 @@ impl Preprocessor {
                 continue;
             }
 
-            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            if ident_start(bytes[i]) {
                 let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < bytes.len() && ident_byte(bytes[i]) {
                     i += 1;
                 }
                 result.push_str(&expr[start..i]);
@@ -1696,9 +1726,25 @@ fn join_line_continuations(source: &str) -> String {
 }
 
 /// Whether `s` is one identifier and nothing else.
+/// A byte of an identifier: a character in UTF-8 is one of its bytes
+/// all through, and the lexer checks the character against annex D.
+fn ident_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
+}
+
+fn ident_start(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_' || c >= 0x80
+}
+
+fn ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()
+}
+
 fn is_identifier(s: &str) -> bool {
     let b = s.as_bytes();
-    !b.is_empty() && (b[0].is_ascii_alphabetic() || b[0] == b'_') && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    !b.is_empty()
+        && ident_start(b[0])
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == UCN || crate::lex::identifier_ucn(u32::from(c)))
 }
 
 /// A directive whose identifier is missing (C99 6.10p1, 6.10.1, 6.10.3.5).
@@ -1810,12 +1856,12 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
 /// name being declared.
 fn without_attributes(line: &str) -> String {
     let b = line.as_bytes();
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let ident = ident_byte;
     let mut out = String::with_capacity(line.len());
     let mut i = 0usize;
 
     while i < b.len() {
-        if !(b[i].is_ascii_alphabetic() || b[i] == b'_') || (i > 0 && ident(b[i - 1])) {
+        if !ident_start(b[i]) || (i > 0 && ident(b[i - 1])) {
             push_char_at(&mut out, b, &mut i);
             continue;
         }
@@ -1878,10 +1924,10 @@ fn scan_object_decl_ident(line: &str) -> Option<String> {
     let mut i = 0usize;
 
     while i < b.len() {
-        if (b[i] as char).is_ascii_alphabetic() || b[i] == b'_' {
+        if ident_start(b[i]) {
             let start = i;
 
-            while i < b.len() && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'_') {
+            while i < b.len() && ident_byte(b[i]) {
                 i += 1;
             }
 
@@ -1899,13 +1945,13 @@ fn scan_function_decl_ident(line: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if b.is_ascii_alphabetic() || b == b'_' {
+        if ident_start(b) {
             // Start of an identifier.
             let start = i;
             i += 1;
             while i < bytes.len() {
                 let c = bytes[i];
-                if c.is_ascii_alphanumeric() || c == b'_' {
+                if ident_byte(c) {
                     i += 1;
                 } else {
                     break;
@@ -2007,7 +2053,7 @@ fn strip_directive<'a>(directive: &'a str, keyword: &str) -> Option<&'a str> {
     // `#ifdef` is not `#if`.
     let rest = directive.strip_prefix(keyword)?;
     match rest.bytes().next() {
-        Some(c) if c.is_ascii_alphanumeric() || c == b'_' => None,
+        Some(c) if ident_byte(c) => None,
         _ => Some(rest.trim_start()),
     }
 }
@@ -2106,6 +2152,66 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
 
 /// Wrap argument text in double quotes, escaping each double quote and each
 /// backslash of a string or character literal (C99 6.10.3.2p2).
+/// Marks a character written as a UCN, before it: the character makes the
+/// identifier, and `#` spells it back as the UCN.  U+E000 is outside annex D,
+/// so it is in no identifier of its own.
+const UCN: char = '\u{E000}';
+
+/// Every UCN of an identifier as `UCN` and the character it names, in all
+/// but comments and literals: one spelling of a name for the macros, and
+/// one identifier byte run for the scans.  A UCN annex D lacks stays as
+/// written, for the lexer to refuse.
+fn ucns_in_identifiers(source: &str) -> String {
+    if !source.contains("\\u") && !source.contains("\\U") {
+        return source.to_string();
+    }
+    let b = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0usize;
+    let mut from = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i = source[i + 2..].find("*/").map_or(b.len(), |k| i + 2 + k + 2);
+            }
+            b'"' | b'\'' => {
+                let quote = b[i];
+                i += 1;
+                while i < b.len() && b[i] != quote && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'\\' if matches!(b.get(i + 1), Some(b'u' | b'U')) => {
+                let n = if b[i + 1] == b'u' { 4 } else { 8 };
+                let digits = source.get(i + 2..i + 2 + n).filter(|d| d.bytes().all(|c| c.is_ascii_hexdigit()));
+                let ch = digits
+                    .and_then(|d| u32::from_str_radix(d, 16).ok())
+                    .filter(|&v| crate::lex::identifier_ucn(v))
+                    .and_then(char::from_u32);
+                match ch {
+                    Some(ch) => {
+                        out.push_str(&source[from..i]);
+                        out.push(UCN);
+                        out.push(ch);
+                        i += 2 + n;
+                        from = i;
+                    }
+                    None => i += 2,
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&source[from.min(b.len())..]);
+    out
+}
+
 fn stringify_arg(arg: &str) -> String {
     let arg = &unpaint(arg).replace(APART, "");
     let mut s = String::with_capacity(arg.len() + 2);
@@ -2119,7 +2225,19 @@ fn stringify_arg(arg: &str) -> String {
     let mut in_char = false;
     let mut escaped = false;
     let mut pending_space = false;
+    let mut ucn = false;
     for ch in arg.trim().chars() {
+        if ch == UCN {
+            ucn = true;
+            continue;
+        }
+        if std::mem::take(&mut ucn) {
+            match u32::from(ch) {
+                v if v <= 0xFFFF => s.push_str(&format!("\\u{v:04X}")),
+                v => s.push_str(&format!("\\U{v:08X}")),
+            }
+            continue;
+        }
         if !in_string && !in_char && ch.is_whitespace() {
             pending_space = true;
             continue;
@@ -2220,9 +2338,9 @@ fn macro_body_tokens(body: &str) -> Vec<&str> {
         } else if c == b'#' {
             out.push("#");
             i += 1;
-        } else if c.is_ascii_alphabetic() || c == b'_' {
+        } else if ident_start(c) {
             let s = i;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            while i < b.len() && ident_byte(b[i]) {
                 i += 1;
             }
             out.push(&body[s..i]);
@@ -2310,9 +2428,9 @@ fn param_used_plain(body: &str, name: &str) -> bool {
                 }
                 i += 1;
             }
-            c if c.is_ascii_alphabetic() || c == b'_' => {
+            c if ident_start(c) => {
                 let start = i;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                while i < b.len() && ident_byte(b[i]) {
                     i += 1;
                 }
                 if &body[start..i] == name {
@@ -2386,9 +2504,9 @@ fn substitute_params(
                 i += 1;
             }
             // Check if followed by an identifier.
-            if i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            if i < bytes.len() && ident_start(bytes[i]) {
                 let id_start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < bytes.len() && ident_byte(bytes[i]) {
                     i += 1;
                 }
                 let ident = &body[id_start..i];
@@ -2419,9 +2537,9 @@ fn substitute_params(
             continue;
         }
 
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+        if ident_start(bytes[i]) {
             let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            while i < bytes.len() && ident_byte(bytes[i]) {
                 i += 1;
             }
             let ident = &body[start..i];
@@ -2516,7 +2634,7 @@ fn paste(subst: &str) -> String {
             if result.ends_with(PLACEMARKER) {
                 result.pop();
             }
-            if let Some(at) = result.rfind(PAINT).filter(|&at| result[at + 1..].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')) {
+            if let Some(at) = result.rfind(PAINT).filter(|&at| result[at + 1..].bytes().all(ident_byte)) {
                 result.remove(at);
             }
             // Skip the ## (or %:%:) and any following whitespace; an
@@ -2569,9 +2687,9 @@ fn replace_remaining_idents(expr: &str) -> String {
         } else if let Some(len) = pp_number_len(bytes, i) {
             result.push_str(&expr[i..i + len]);
             i += len;
-        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+        } else if ident_start(bytes[i]) {
             let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            while i < bytes.len() && ident_byte(bytes[i]) {
                 i += 1;
             }
             // `L` before a quote is a wide character constant's prefix,
@@ -2811,7 +2929,7 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 tokens.push(ExprToken::Num(val, false));
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < bytes.len() && ident_byte(bytes[i]) {
                     i += 1;
                 }
                 tokens.push(ExprToken::Num(0, false));
@@ -3308,7 +3426,7 @@ fn unpaint(text: &str) -> String {
             continue;
         }
         if c == PAINT {
-            if out.ends_with(|p: char| p.is_ascii_alphanumeric() || p == '_') {
+            if out.ends_with(ident_char) {
                 out.push(' ');
             }
         } else {
@@ -3328,7 +3446,7 @@ const PASTE: char = '\u{5}';
 /// one (`- -` read as `--`), a comment opened, `L` made a wide literal.
 fn joins(prev: &str, next: char) -> bool {
     let Some(last) = prev.chars().last() else { return false };
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let word = ident_char;
     let tail = &prev[prev.trim_end_matches(|c: char| word(c) || c == '.').len()..];
     let number = tail.starts_with(|c: char| c.is_ascii_digit())
         || (tail.starts_with('.') && tail[1..].starts_with(|c: char| c.is_ascii_digit()));
@@ -3435,6 +3553,14 @@ mod tests {
         let mut pp = Preprocessor::new();
         let r = pp.process("#define k(a) #a\nchar *s = k(k(1,2));\n", "test.c").unwrap();
         assert!(r.contains("char *s = \"k(1,2)\";"), "{r}");
+    }
+
+    #[test]
+    fn a_macro_name_is_the_same_in_a_ucn_and_in_utf_8() {
+        let mut pp = Preprocessor::new();
+        let r = pp.process("#define \\u00C0 1\n#define s(a) #a\nint x = \\U000000c0 + \u{C0};\nchar *t = s(\\u00c0);\n", "test.c").unwrap();
+        assert!(r.contains("int x = 1 + 1;"), "{r}");
+        assert!(r.contains("char *t = \"\\u00C0\";"), "{r}");
     }
 
     #[test]

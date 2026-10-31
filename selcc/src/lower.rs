@@ -14671,7 +14671,7 @@ fn emit_string_into_byte_array(
         return false;
     }
     let declared = n.unwrap_or(0);
-    let bytes = s.as_bytes();
+    let bytes = crate::lex::literal_bytes(s);
     let total = declared.max(bytes.len());
     let packed_words = total.div_ceil(4).max(1);
     for wi in 0..packed_words {
@@ -15586,7 +15586,7 @@ fn lower_subword_aggregate_init(
             };
             if let Some(lit) = string {
                 if crate::types::size_bytes_ctx(elem, ctx) == 1 {
-                    let bytes = lit.as_bytes();
+                    let bytes = crate::lex::literal_bytes(&lit);
                     for i in 0..*n {
                         let byte = bytes.get(i).copied().unwrap_or(0);
                         let val = ctx.alloc_vreg();

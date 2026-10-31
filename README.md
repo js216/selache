@@ -65,7 +65,7 @@ Example workflow:
 - 5.1.2.1: startup calls `main(void)` with `argc` 0 and `argv` null
 - 5.1.2.1: termination halts the core; `main` returning skips `atexit`
 - 5.1.2.3: no interactive devices
-- 6.4.2: identifiers may use UCNs; all characters are significant
+- 6.4.2: identifiers may use UCNs, or UTF-8 for the same name; all count
 - 3.6: 8-bit bytes
 - 5.1.1.2, 5.2.1, 5.2.2, 6.4.4.4: ASCII; characters keep their codes
 - 6.2.5: plain `char` behaves as `signed char` and holds a character's byte

@@ -7445,7 +7445,8 @@ fn eval_scoped_const_vararg_deref(
 }
 
 fn const_scalar_string_bytes(s: &str, elem_ty: &types::Type) -> Vec<i64> {
-    s.bytes()
+    crate::lex::literal_bytes(s)
+        .into_iter()
         .chain(std::iter::once(0))
         .map(|b| eval_integer_cast(elem_ty, i64::from(b)))
         .collect()
@@ -8229,9 +8230,10 @@ fn eval_scoped_const_char_byte(
 ) -> Option<u8> {
     match expr {
         ast::Expr::StringLit(s) => {
-            let byte = match s.as_bytes().get(offset).copied() {
+            let bytes = crate::lex::literal_bytes(s);
+            let byte = match bytes.get(offset).copied() {
                 Some(byte) => byte,
-                None if offset == s.len() => 0,
+                None if offset == bytes.len() => 0,
                 None => return None,
             };
             Some(byte)
@@ -10786,9 +10788,10 @@ fn const_string_array_bytes(ty: &types::Type, init: Option<&ast::Expr>) -> Optio
     if !is_char_array_element_type(elem) {
         return None;
     }
-    let len = len.unwrap_or(s.len() + 1);
+    let lit = crate::lex::literal_bytes(s);
+    let len = len.unwrap_or(lit.len() + 1);
     let mut bytes = Vec::with_capacity(len);
-    for b in s.bytes().chain(std::iter::once(0)).take(len) {
+    for b in lit.into_iter().chain(std::iter::once(0)).take(len) {
         bytes.push(eval_integer_cast(elem, i64::from(b)));
     }
     bytes.resize(len, 0);
@@ -15421,7 +15424,7 @@ fn fold_const_stdlib_int_call(expr: &ast::Expr, tu_functions: &HashSet<String>) 
             let [ast::Expr::StringLit(s)] = args.as_slice() else {
                 return None;
             };
-            Some(s.len() as i64)
+            Some(crate::lex::literal_len(s) as i64)
         }
         _ => None,
     }
@@ -15487,9 +15490,10 @@ fn fold_const_string_literal_index(expr: &ast::Expr) -> Option<i64> {
         return None;
     };
     let index = usize::try_from(eval_const_int_expr(index)?).ok()?;
-    let byte = match s.as_bytes().get(index).copied() {
+    let bytes = crate::lex::literal_bytes(s);
+    let byte = match bytes.get(index).copied() {
         Some(byte) => byte,
-        None if index == s.len() => 0,
+        None if index == bytes.len() => 0,
         None => return None,
     };
     Some(sign_extend(i64::from(byte), 8))
@@ -15507,7 +15511,7 @@ fn eval_memchr_literal_found(expr: &ast::Expr) -> Option<bool> {
     };
     let needle = eval_const_int_expr(needle)? as u8;
     let len = usize::try_from(eval_const_int_expr(len)?).ok()?;
-    let bytes: Vec<u8> = s.bytes().chain(std::iter::once(0)).collect();
+    let bytes: Vec<u8> = crate::lex::literal_bytes(s).into_iter().chain(std::iter::once(0)).collect();
     if len > bytes.len() {
         return None;
     }
@@ -15576,10 +15580,17 @@ fn eval_strto_literal(s: &str, mut base: i64) -> Option<i64> {
 
 fn eval_memcmp_literal(lhs: &str, rhs: &str, len: i64) -> Option<i64> {
     let len = usize::try_from(len).ok()?;
+    // Each literal's object holds its terminator too.
+    let object = |s: &str| {
+        let mut b = crate::lex::literal_bytes(s);
+        b.push(0);
+        b
+    };
+    let (lhs, rhs) = (object(lhs), object(rhs));
     if lhs.len() < len || rhs.len() < len {
         return None;
     }
-    for (&a, &b) in lhs.as_bytes().iter().zip(rhs.as_bytes()).take(len) {
+    for (&a, &b) in lhs.iter().zip(&rhs).take(len) {
         if a != b {
             return Some(a as i64 - b as i64);
         }
@@ -15588,10 +15599,11 @@ fn eval_memcmp_literal(lhs: &str, rhs: &str, len: i64) -> Option<i64> {
 }
 
 fn eval_strcmp_literal(lhs: &str, rhs: &str) -> i64 {
+    let (lhs, rhs) = (crate::lex::literal_bytes(lhs), crate::lex::literal_bytes(rhs));
     let len = lhs.len().max(rhs.len()) + 1;
     for idx in 0..len {
-        let a = lhs.as_bytes().get(idx).copied().unwrap_or(0);
-        let b = rhs.as_bytes().get(idx).copied().unwrap_or(0);
+        let a = lhs.get(idx).copied().unwrap_or(0);
+        let b = rhs.get(idx).copied().unwrap_or(0);
         if a != b {
             return a as i64 - b as i64;
         }
@@ -15604,9 +15616,10 @@ fn eval_strcmp_literal(lhs: &str, rhs: &str) -> i64 {
 
 fn eval_strncmp_literal(lhs: &str, rhs: &str, len: i64) -> Option<i64> {
     let len = usize::try_from(len).ok()?;
+    let (lhs, rhs) = (crate::lex::literal_bytes(lhs), crate::lex::literal_bytes(rhs));
     for idx in 0..len {
-        let a = lhs.as_bytes().get(idx).copied().unwrap_or(0);
-        let b = rhs.as_bytes().get(idx).copied().unwrap_or(0);
+        let a = lhs.get(idx).copied().unwrap_or(0);
+        let b = rhs.get(idx).copied().unwrap_or(0);
         if a != b {
             return Some(a as i64 - b as i64);
         }
@@ -15618,19 +15631,13 @@ fn eval_strncmp_literal(lhs: &str, rhs: &str, len: i64) -> Option<i64> {
 }
 
 fn eval_strcspn_literal(s: &str, reject: &str) -> usize {
-    let reject = reject.as_bytes();
-    s.as_bytes()
-        .iter()
-        .position(|byte| reject.contains(byte))
-        .unwrap_or(s.len())
+    let (s, reject) = (crate::lex::literal_bytes(s), crate::lex::literal_bytes(reject));
+    s.iter().position(|byte| reject.contains(byte)).unwrap_or(s.len())
 }
 
 fn eval_strspn_literal(s: &str, accept: &str) -> usize {
-    let accept = accept.as_bytes();
-    s.as_bytes()
-        .iter()
-        .position(|byte| !accept.contains(byte))
-        .unwrap_or(s.len())
+    let (s, accept) = (crate::lex::literal_bytes(s), crate::lex::literal_bytes(accept));
+    s.iter().position(|byte| !accept.contains(byte)).unwrap_or(s.len())
 }
 
 fn preserves_suffixed_int_type_context(expr: &ast::Expr) -> bool {

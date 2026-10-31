@@ -88,6 +88,11 @@ const IDENTIFIER_UCNS: [(u32, u32); 249] = [
 ];
 
 /// The digits among them, which no identifier starts with (C99 6.4.2.1p3).
+/// A character a UCN may name in an identifier (C99 6.4.2.1p3, annex D).
+pub(crate) fn identifier_ucn(v: u32) -> bool {
+    IDENTIFIER_UCNS.iter().any(|&(lo, hi)| (lo..=hi).contains(&v))
+}
+
 const DIGIT_UCNS: [(u32, u32); 14] = [
     (0x0660, 0x0669), (0x06F0, 0x06F9), (0x0966, 0x096F), (0x09E6, 0x09EF),
     (0x0A66, 0x0A6F), (0x0AE6, 0x0AEF), (0x0B66, 0x0B6F), (0x0BE7, 0x0BEF),
@@ -453,8 +458,10 @@ impl<'a> Lexer<'a> {
     fn read_ident_or_keyword(&mut self) -> Result<Token, Error> {
         let start = self.pos;
         let mut has_ucn = false;
-        // Check if the first char is a UCN (\u or \U).
-        if self.peek() == Some(b'\\') && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')) {
+        // Check if the first char is a UCN (\u or \U) or a UTF-8 one.
+        if self.peek().is_some_and(|c| c >= 0x80)
+            || (self.peek() == Some(b'\\') && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')))
+        {
             has_ucn = true;
         } else {
             self.advance();
@@ -465,6 +472,10 @@ impl<'a> Lexer<'a> {
                     self.advance();
                 }
                 Some(b'\\') if matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')) => {
+                    has_ucn = true;
+                    break;
+                }
+                Some(ch) if ch >= 0x80 => {
                     has_ucn = true;
                     break;
                 }
@@ -532,18 +543,34 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    /// Continue reading an identifier that contains universal character names.
-    /// `prefix` is the ASCII portion already consumed before the first \u/\U.
+    /// Continue reading an identifier that contains universal character
+    /// names or characters written in UTF-8, the same characters (README:
+    /// source files are UTF-8).  `prefix` is the ASCII portion already
+    /// consumed before the first of them.
     fn read_ident_with_ucn(&mut self, prefix: String) -> Result<Token, Error> {
         let (line, col) = (self.line, self.col);
         let mut name = prefix;
         loop {
-            if self.peek() == Some(b'\\') && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U'))
-            {
+            let val = if self.peek() == Some(b'\\') && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')) {
                 self.advance(); // consume '\'
                 let count = if self.peek() == Some(b'u') { 4 } else { 8 };
                 self.advance(); // consume 'u' or 'U'
-                let val = self.read_ucn_digits(count, line, col)?;
+                Some(self.read_ucn_digits(count, line, col)?)
+            } else if self.peek().is_some_and(|c| c >= 0x80) {
+                let rest = &self.src[self.pos..];
+                let len = rest.iter().skip(1).take_while(|&&c| c & 0xC0 == 0x80).count() + 1;
+                let ch = std::str::from_utf8(&rest[..len]).ok().and_then(|t| t.chars().next());
+                let Some(ch) = ch else {
+                    return Err(Error::Lex { line, col, msg: "a byte that is not UTF-8 in an identifier".to_string() });
+                };
+                for _ in 0..len {
+                    self.advance();
+                }
+                Some(ch as u32)
+            } else {
+                None
+            };
+            if let Some(val) = val {
                 let within = |table: &[(u32, u32)]| table.iter().any(|&(lo, hi)| (lo..=hi).contains(&val));
                 if !within(&IDENTIFIER_UCNS) {
                     return Err(Error::Lex {
@@ -953,6 +980,7 @@ impl<'a> Lexer<'a> {
         // Identifiers and keywords (including UCN \uXXXX / \UXXXXXXXX start)
         if ch.is_ascii_alphabetic()
             || ch == b'_'
+            || ch >= 0x80
             || (ch == b'\\' && matches!(self.src.get(self.pos + 1), Some(b'u' | b'U')))
         {
             return self.read_ident_or_keyword();
@@ -2086,6 +2114,13 @@ mod tests {
     fn lex_ucn_in_identifier() {
         let tokens = tokenize(r"caf\u00E9").unwrap();
         assert_eq!(tokens, vec![Token::Ident("caf\u{00E9}".into())]);
+    }
+
+    #[test]
+    fn lex_utf_8_in_identifier() {
+        let tokens = tokenize("caf\u{E9} \u{C0}x").unwrap();
+        assert_eq!(tokens, vec![Token::Ident("caf\u{00E9}".into()), Token::Ident("\u{00C0}x".into())]);
+        assert!(tokenize("a\u{A7}").is_err());
     }
 
     #[test]
