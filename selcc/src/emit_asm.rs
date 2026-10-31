@@ -1826,7 +1826,7 @@ fn flatten_narrow_array_init(
                 }
                 other => other,
             };
-            let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
+            let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_i64(scalar, Some(tctx))).ok_or_else(|| Error::Compile {
                 msg: format!(
                     "narrow array element requires a numeric constant initializer; \
                      got {init:?}"
@@ -2512,7 +2512,7 @@ fn flatten_subword_aggregate_const_int(
                     ),
                 }),
                 _ => {
-                    let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
+                    let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_i64(scalar, Some(tctx))).ok_or_else(|| Error::Compile {
                         msg: format!(
                             "field {field}: nested aggregate leaf at sub-word offset is \
                              not a compile-time constant integer"
@@ -2890,7 +2890,7 @@ fn flatten_const_aggregate_bytes(
                         Expr::InitList(items) if items.len() == 1 => &items[0],
                         other => other,
                     };
-                    let n = float_init_as_integer(scalar, fty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
+                    let n = float_init_as_integer(scalar, fty, tctx).or_else(|| eval_i64(scalar, Some(tctx))).ok_or_else(|| Error::Compile {
                         msg: format!("field {field}: bit-field initializer is not constant"),
                     })?;
                     place_const_bits(v, field, (byte_off + field_off) * 8 + bit as u32, *width as u32, n as u64)?;
@@ -3139,7 +3139,7 @@ fn flatten_const_aggregate_bytes(
                     );
                 }
             }
-            let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_const_expr_i64(scalar)).ok_or_else(|| Error::Compile {
+            let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_i64(scalar, Some(tctx))).ok_or_else(|| Error::Compile {
                 msg: format!("field {field}: nested aggregate leaf is not constant"),
             })? as u64;
             place_const_int_bytes(v, field, byte_off, nbytes, n)
@@ -3590,7 +3590,7 @@ fn build_init_words(
                                         &mut v, field, value, fty, byte_off, tctx, ictx,
                                     )?;
                                 } else {
-                                    let n = float_init_as_integer(value, fty, tctx).or_else(|| eval_const_expr_i64(value)).ok_or_else(|| {
+                                    let n = float_init_as_integer(value, fty, tctx).or_else(|| eval_i64(value, Some(tctx))).ok_or_else(|| {
                                         Error::Compile {
                                             msg: format!(
                                                 "field {field}: non-constant initializer at \
@@ -3711,7 +3711,7 @@ fn build_init_words(
                                         flatten_const_aggregate_bytes(
                                             &mut v, &fname, other, fty, byte_off, tctx, ictx,
                                         )?;
-                                    } else if let Some(n) = float_init_as_integer(other, fty, tctx).or_else(|| eval_const_expr_i64(other)) {
+                                    } else if let Some(n) = float_init_as_integer(other, fty, tctx).or_else(|| eval_i64(other, Some(tctx))) {
                                         place_const_int_bytes(
                                             &mut v, &fname, byte_off, fsize, n as u64,
                                         )?;
@@ -3797,7 +3797,7 @@ fn build_init_words(
             // matching `Load64` (low at offset 0, high at offset 1)
             // sees the full literal.
             if words >= 2 {
-                if let Some((lo, hi)) = const_i64_words(other) {
+                if let Some((lo, hi)) = const_i64_words(other, tctx) {
                     v[0] = InitWord::Num(lo);
                     v[1] = InitWord::Num(hi);
                     return Ok(v);
@@ -4041,7 +4041,7 @@ fn const_pointer_value(
     match expr {
         Expr::Cast(ty, inner) => match strip_type(ty, tctx) {
             Type::Pointer(pointee) => {
-                let addr = eval_const_expr_i64(inner)?;
+                let addr = eval_i64(inner, Some(tctx))?;
                 Some((addr, (**pointee).clone()))
             }
             _ => None,
@@ -4080,7 +4080,7 @@ fn resolve_const_lvalue(
             Some((addr, off + foff, fty))
         }
         Expr::Index(base, idx) => {
-            let i = eval_const_expr_i64(idx)?;
+            let i = eval_i64(idx, Some(tctx))?;
             // `p[i]` on a constant pointer is a chain root of its own,
             // stepping by what the pointer points at, either way:
             // `((char *)50)[2]` is 52 and `((char *)50)[-2]` 48.
@@ -4366,11 +4366,11 @@ fn const_literal_plus_offset<'a>(expr: &'a Expr, tctx: &dyn crate::types::TypeCt
         matches!(strip_casts(e), Expr::StringLit(_) | Expr::WideStringLit(_))
     };
     if is_literal(lhs) {
-        let disp = eval_const_expr_i64(rhs)?;
+        let disp = eval_i64(rhs, Some(tctx))?;
         return Some((strip_casts(lhs), if op == BinaryOp::Sub { -disp } else { disp }));
     }
     if op == BinaryOp::Add && is_literal(rhs) {
-        let disp = eval_const_expr_i64(lhs)?;
+        let disp = eval_i64(lhs, Some(tctx))?;
         return Some((strip_casts(rhs), disp));
     }
     let _ = tctx;
@@ -4420,7 +4420,7 @@ fn const_address_plus_offset(
     // `n + &a[i]` is an address too; `n - &a[i]` is not.
     let (base_expr, disp) = match (
         resolve_static_lvalue(strip_addr_of(lhs), tctx, globals),
-        eval_const_expr_i64(rhs),
+        eval_i64(rhs, Some(tctx)),
     ) {
         (Some(_), Some(disp)) => (lhs, disp),
         _ => {
@@ -4428,7 +4428,7 @@ fn const_address_plus_offset(
                 return None;
             }
             match (
-                eval_const_expr_i64(lhs),
+                eval_i64(lhs, Some(tctx)),
                 resolve_static_lvalue(strip_addr_of(rhs), tctx, globals),
             ) {
                 (Some(disp), Some(_)) => (rhs, disp),
@@ -4935,8 +4935,8 @@ fn eval_init_word(
 /// split `0x1021F5EB7F464F61LL` style literals across the two words of
 /// a `uint64_t` global; without this the high word would stay zero
 /// because `eval_const_expr` truncates to i32.
-fn const_i64_words(expr: &Expr) -> Option<(u32, u32)> {
-    let v = eval_const_expr_i64(expr)?;
+fn const_i64_words(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Option<(u32, u32)> {
+    let v = eval_i64(expr, Some(tctx))?;
     let u = v as u64;
     Some((u as u32, (u >> 32) as u32))
 }
@@ -4947,59 +4947,135 @@ fn const_i64_words(expr: &Expr) -> Option<(u32, u32)> {
 /// Only the operations that appear in file-scope
 /// initialisers are implemented; extending the set is mechanical.
 fn eval_const_expr_i64(expr: &Expr) -> Option<i64> {
+    eval_i64(expr, None)
+}
+
+fn eval_i64(expr: &Expr, tctx: Option<&dyn crate::types::TypeCtx>) -> Option<i64> {
+    eval_typed(expr, tctx).map(|(v, _)| v)
+}
+
+/// The type of an integer constant's value as `eval_i64` keeps it: 64 bits
+/// or 32, unsigned or not, after the integer promotions.
+#[derive(Clone, Copy)]
+struct IntKind {
+    wide: bool,
+    unsigned: bool,
+}
+
+impl IntKind {
+    const INT: IntKind = IntKind { wide: false, unsigned: false };
+
+    fn of(ty: &crate::types::Type) -> Option<IntKind> {
+        use crate::types::Type;
+        let t = ty.unqualified();
+        match t {
+            Type::Pointer(_) | Type::FunctionPtr { .. } => Some(IntKind { wide: false, unsigned: true }),
+            _ if t.is_integer() && t.size_bytes() < 4 => Some(IntKind::INT),
+            _ if t.is_integer() => Some(IntKind { wide: t.size_bytes() == 8, unsigned: t.is_unsigned() }),
+            _ => None,
+        }
+    }
+
+    /// `v` held in this type.
+    fn hold(self, v: i64) -> i64 {
+        match (self.wide, self.unsigned) {
+            (true, _) => v,
+            (false, true) => i64::from(v as u32),
+            (false, false) => i64::from(v as i32),
+        }
+    }
+
+    /// The usual arithmetic conversions of two promoted operands (C99
+    /// 6.3.1.8): a long long holds every unsigned int.
+    fn common(self, other: IntKind) -> IntKind {
+        let wide = self.wide || other.wide;
+        let unsigned = if self.wide == other.wide {
+            self.unsigned || other.unsigned
+        } else if self.wide {
+            self.unsigned
+        } else {
+            other.unsigned
+        };
+        IntKind { wide, unsigned }
+    }
+}
+
+/// `v` converted to `ty` (C99 6.3.1.3), a pointer being 32 bits unsigned;
+/// `None` for a type not known without `tctx`, or one no integer is.
+fn narrow_i64(ty: &crate::types::Type, v: i64, tctx: Option<&dyn crate::types::TypeCtx>) -> Option<(i64, IntKind)> {
+    use crate::types::Type;
+    let resolved = match tctx {
+        Some(tctx) => strip_type(ty, tctx).clone(),
+        None => ty.unqualified().clone(),
+    };
+    match resolved.unqualified() {
+        Type::Bool => Some((i64::from(v != 0), IntKind::INT)),
+        t => {
+            let kind = IntKind::of(t)?;
+            let bits = match tctx {
+                Some(tctx) => crate::types::size_bytes_ctx(t, tctx),
+                None => t.size_bytes(),
+            } * 8;
+            if bits >= 64 || t.is_pointer() || matches!(t, Type::FunctionPtr { .. }) {
+                return Some((kind.hold(v), kind));
+            }
+            let low = (v as u64) & ((1u64 << bits) - 1);
+            let n = if t.is_unsigned() || low >> (bits - 1) == 0 { low as i64 } else { (low | !((1u64 << bits) - 1)) as i64 };
+            Some((n, kind))
+        }
+    }
+}
+
+/// Evaluate an integer constant expression in the types C gives it, its
+/// value and its type: `(unsigned)16 - 32` is 0xFFFFFFF0, not -16, and
+/// `(int)0x80000000u` is negative.  An address constant is an unsigned
+/// 32-bit value where `tctx` resolves it.
+fn eval_typed(expr: &Expr, tctx: Option<&dyn crate::types::TypeCtx>) -> Option<(i64, IntKind)> {
+    let ev = |e: &Expr| eval_typed(e, tctx);
+    let bin = |op: fn(i64, i64) -> i64, lhs: &Expr, rhs: &Expr| -> Option<(i64, IntKind)> {
+        let ((a, ka), (b, kb)) = (ev(lhs)?, ev(rhs)?);
+        let k = ka.common(kb);
+        Some((k.hold(op(a, b)), k))
+    };
     match expr {
-        Expr::IntLit(n, _) => Some(*n),
-        Expr::CharLit(n) => Some(*n),
-        Expr::Unary {
-            op: UnaryOp::Neg,
-            operand,
-        } => Some(eval_const_expr_i64(operand)?.wrapping_neg()),
-        Expr::Unary {
-            op: UnaryOp::BitNot,
-            operand,
-        } => Some(!eval_const_expr_i64(operand)?),
-        Expr::Cast(_, inner) => eval_const_expr_i64(inner),
-        Expr::Binary {
-            op: BinaryOp::Add,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)?.wrapping_add(eval_const_expr_i64(rhs)?)),
-        Expr::Binary {
-            op: BinaryOp::Sub,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)?.wrapping_sub(eval_const_expr_i64(rhs)?)),
-        Expr::Binary {
-            op: BinaryOp::Mul,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)?.wrapping_mul(eval_const_expr_i64(rhs)?)),
-        Expr::Binary {
-            op: BinaryOp::BitOr,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)? | eval_const_expr_i64(rhs)?),
-        Expr::Binary {
-            op: BinaryOp::BitAnd,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)? & eval_const_expr_i64(rhs)?),
-        Expr::Binary {
-            op: BinaryOp::BitXor,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)? ^ eval_const_expr_i64(rhs)?),
-        Expr::Binary {
-            op: BinaryOp::Shl,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)? << (eval_const_expr_i64(rhs)? & 63)),
-        Expr::Binary {
-            op: BinaryOp::Shr,
-            lhs,
-            rhs,
-        } => Some(eval_const_expr_i64(lhs)? >> (eval_const_expr_i64(rhs)? & 63)),
-        Expr::Comma(_l, r) => eval_const_expr_i64(r),
+        Expr::IntLit(n, suffix) => {
+            let k = IntKind::of(&crate::lower::int_literal_type(*n, *suffix)).unwrap_or(IntKind::INT);
+            Some((k.hold(*n), k))
+        }
+        Expr::CharLit(n) => Some((*n, IntKind::INT)),
+        // Without the unit's types a typedef's value goes through as is.
+        Expr::Cast(ty, inner) if tctx.is_none() && matches!(ty.unqualified(), crate::types::Type::Typedef(_)) => ev(inner),
+        Expr::Cast(ty, inner) => narrow_i64(ty, ev(inner)?.0, tctx),
+        Expr::AddrOf(inner) => {
+            let (addr, off, _) = resolve_const_lvalue(inner, tctx?)?;
+            Some((i64::from((addr + i64::from(off)) as u32), IntKind { wide: false, unsigned: true }))
+        }
+        Expr::Unary { op: UnaryOp::Neg, operand } => {
+            let (v, k) = ev(operand)?;
+            Some((k.hold(v.wrapping_neg()), k))
+        }
+        Expr::Unary { op: UnaryOp::BitNot, operand } => {
+            let (v, k) = ev(operand)?;
+            Some((k.hold(!v), k))
+        }
+        Expr::Binary { op: BinaryOp::Add, lhs, rhs } => bin(i64::wrapping_add, lhs, rhs),
+        Expr::Binary { op: BinaryOp::Sub, lhs, rhs } => bin(i64::wrapping_sub, lhs, rhs),
+        Expr::Binary { op: BinaryOp::Mul, lhs, rhs } => bin(i64::wrapping_mul, lhs, rhs),
+        Expr::Binary { op: BinaryOp::BitOr, lhs, rhs } => bin(|a, b| a | b, lhs, rhs),
+        Expr::Binary { op: BinaryOp::BitAnd, lhs, rhs } => bin(|a, b| a & b, lhs, rhs),
+        Expr::Binary { op: BinaryOp::BitXor, lhs, rhs } => bin(|a, b| a ^ b, lhs, rhs),
+        // A shift has the type of its promoted left operand (C99 6.5.7p3).
+        Expr::Binary { op: BinaryOp::Shl, lhs, rhs } => {
+            let ((a, k), (n, _)) = (ev(lhs)?, ev(rhs)?);
+            Some((k.hold(a.wrapping_shl((n & 63) as u32)), k))
+        }
+        Expr::Binary { op: BinaryOp::Shr, lhs, rhs } => {
+            let ((a, k), (n, _)) = (ev(lhs)?, ev(rhs)?);
+            let n = (n & 63) as u32;
+            let v = if k.unsigned && k.wide { ((a as u64) >> n) as i64 } else { a >> n };
+            Some((k.hold(v), k))
+        }
+        Expr::Comma(_l, r) => ev(r),
         _ => None,
     }
 }

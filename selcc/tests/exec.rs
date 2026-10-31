@@ -2525,3 +2525,13 @@ fn a_pragma_pack_among_members_packs_the_struct_after_it() {
     let run = run(src);
     assert_eq!(run.r0, 512, "{}", run.asm);
 }
+
+/// A long long static's initializer is computed in the types C gives it:
+/// `(int)0x80000000u` is negative, so its high word is all ones.
+#[test]
+fn a_wide_static_takes_its_constant_in_its_types() {
+    let src = "long long b = (int)0x80000000u;
+               int main(void) { return b < 0; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}
