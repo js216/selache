@@ -2339,3 +2339,22 @@ fn an_abstract_pointer_to_a_function_returning_an_array_pointer_is_a_type_name()
     let run = run(src);
     assert_eq!(run.r0, 456, "{}", run.asm);
 }
+
+/// An array whose element is a VLA typedef has the typedef's rows, `B
+/// b[n]` with `typedef int B[x]` being `int b[n][x]`; and each length of
+/// a declarator of more than one level is evaluated once (C99 6.7.5.2p4).
+#[test]
+fn an_array_of_a_vla_typedef_counts_its_rows() {
+    let src = "static int f(int x, int n) {
+                 typedef int B[x];
+                 B b[n++], *p = b;
+                 int a[++x][2];
+                 b[n - 2][x - 2] = 5;
+                 a[0][0] = 0;
+                 return (sizeof b == 17 * 7 * sizeof(int)) + 2 * (sizeof b[0] == 7 * sizeof(int)) + 4 * (p[16][6] == 5)
+                        + 8 * (n == 18) + 16 * (x == 8) + 32 * (sizeof a == 8 * 2 * sizeof(int)) + a[0][0];
+               }
+               int main(void) { volatile int x = 7, n = 17; return f(x, n); }";
+    let run = run(src);
+    assert_eq!(run.r0, 63, "{}", run.asm);
+}

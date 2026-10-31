@@ -3597,7 +3597,7 @@ pub fn lower_function_with_known(
                 bounds.reverse();
                 if bounds.len() == dynamic {
                     let whole = Type::Array(row.clone(), Some(1));
-                    levels = vla_level_vregs(&mut ctx, &whole, &bounds)?;
+                    levels = vla_level_vregs(&mut ctx, &whole, &bounds, false)?;
                 }
             }
         }
@@ -4569,26 +4569,16 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 } else {
                     None
                 };
-                let count_vreg = match (vla_dim, &of_typedef) {
-                    (Some(v), _) => lower_expr(ctx, &v.total)?,
-                    (None, Some(levels)) => vla_levels_product(ctx, levels).expect("a level at least"),
-                    (None, None) => typedef_vla_count(ctx, ty).expect("checked above"),
-                };
-                // With a second run-time dimension the object's element
-                // count is not the stride of a row: `a[i]` steps over
-                // the dimensions *after* the first, so their product is
-                // what indexing and `sizeof(a[0])` need.
-                // Each run-time dimension in its own vreg: an index
-                // steps by the product of the ones after it, so every
-                // level needs its own.
                 // One vreg per array level, so the list and a
                 // subscript's depth stay in step even where a fixed
-                // dimension sits beside a variable one.
+                // dimension sits beside a variable one: an index steps by
+                // the product of the levels after it.
+                let from_typedef = of_typedef.is_some();
                 let mut dim_vregs: Vec<VReg> = Vec::new();
                 if let Some(levels) = of_typedef {
                     dim_vregs = levels;
                 } else if let Some(v) = vla_dim {
-                    if let Some(levels) = vla_level_vregs(ctx, ty, &v.dims)? {
+                    if let Some(levels) = vla_level_vregs(ctx, ty, &v.dims, true)? {
                         dim_vregs = levels;
                     }
                 } else if let Some(dims) = typedef_vla_dims(ctx, ty) {
@@ -4598,12 +4588,17 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                     dim_vregs = dims;
                 }
                 // With every level known, the object's element count is
-                // their product, counted in the scalar at the bottom --
-                // `v.total` is only the run-time bounds and misses the
-                // fixed ones.
-                let count_vreg = match vla_levels_product(ctx, &dim_vregs) {
-                    Some(total) if vla_dim.is_some() => total,
-                    _ => count_vreg,
+                // their product, counted in the scalar at the bottom;
+                // `v.total`, only the run-time bounds, is lowered where
+                // the levels are not, so that each length is evaluated
+                // once (C99 6.7.5.2p4).
+                let count_vreg = match vla_dim {
+                    Some(v) => match vla_levels_product(ctx, &dim_vregs) {
+                        Some(total) => total,
+                        None => lower_expr(ctx, &v.total)?,
+                    },
+                    None if from_typedef => vla_levels_product(ctx, &dim_vregs).expect("a level at least"),
+                    None => typedef_vla_count(ctx, ty).expect("checked above"),
                 };
                 if type_has_unsized_array(&resolve_type(ty, ctx)) && dim_vregs.is_empty() {
                     return Err(Error::Compile {
@@ -5035,7 +5030,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // every level is known the count is their product, so
                 // that it counts the same scalar the declarator path
                 // counts.
-                let levels = vla_level_vregs(ctx, ty, &v.dims)?;
+                let levels = vla_level_vregs(ctx, ty, &v.dims, false)?;
                 let count = match levels
                     .as_ref()
                     .and_then(|l| vla_levels_product(ctx, &l.clone()))
@@ -7130,21 +7125,42 @@ fn scale_index_by_elem(ctx: &mut LowerCtx, index: VReg, elem_ty: &Type) -> VReg 
 /// contributes its own size as a constant, which keeps the list and
 /// the subscript depth in step and lets one product serve both the
 /// stride and the object's element count.
+///
+/// For an object, `of_typedefs` takes an element that is a VLA typedef
+/// as the levels captured with it; a typedef of one keeps counting its
+/// rows, which its own lowering sizes.
 fn vla_level_vregs(
     ctx: &mut LowerCtx,
     ty: &Type,
     dims: &[Expr],
+    of_typedefs: bool,
 ) -> Result<Option<Vec<VReg>>> {
     // The shape first: a length is evaluated once, by whoever takes it,
     // so nothing is lowered here unless every level is.
+    // An element that is a VLA typedef, `B b1[n]` with `typedef int
+    // B[x]`, brings the levels captured at the typedef.
     let mut sizes: Vec<Option<usize>> = Vec::new();
-    let mut cur = resolve_type(ty, ctx);
-    while let Type::Array(inner, size) = cur.unqualified() {
-        sizes.push(*size);
-        cur = resolve_type(&inner.clone(), ctx);
+    let mut cur = ty.clone();
+    let mut typedef_levels: Option<Vec<VReg>> = None;
+    loop {
+        if of_typedefs && !sizes.is_empty() && typedef_vla_count(ctx, cur.unqualified()).is_some() {
+            typedef_levels = array_of_vla_typedef_levels(ctx, cur.unqualified());
+            if typedef_levels.is_none() {
+                return Ok(None);
+            }
+            break;
+        }
+        match resolve_type(&cur, ctx).unqualified() {
+            Type::Array(inner, size) => {
+                sizes.push(*size);
+                cur = (**inner).clone();
+            }
+            _ => break,
+        }
     }
     let dynamic = sizes.iter().filter(|s| s.is_none()).count();
-    if dynamic == 0 || sizes.len() < 2 || dynamic != dims.len() {
+    let depth = sizes.len() + typedef_levels.as_ref().map_or(0, Vec::len);
+    if (dynamic == 0 && typedef_levels.is_none()) || depth < 2 || dynamic != dims.len() {
         return Ok(None);
     }
     let mut levels: Vec<VReg> = Vec::new();
@@ -7162,6 +7178,7 @@ fn vla_level_vregs(
             }
         }
     }
+    levels.extend(typedef_levels.unwrap_or_default());
     Ok(Some(levels))
 }
 
