@@ -1565,6 +1565,9 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 let v = match inner.as_ref() {
+                    // To _Bool a value is 1 unless it compares equal to 0
+                    // (C99 6.3.1.2): `(_Bool)0.1` is 1, not 0.1 cut to 0.
+                    Expr::FloatLit(f) | Expr::DoubleLit(f) if matches!(ty, Type::Bool) => i64::from(*f != 0.0),
                     Expr::FloatLit(f) | Expr::DoubleLit(f) if f.is_finite() && f.abs() < 9.2e18 => f.trunc() as i64,
                     _ => self.const_eval_typed(inner)?.0,
                 };
@@ -4709,6 +4712,20 @@ impl<'a> Parser<'a> {
             Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => self.operand_type_here(t),
             // size_t (C99 6.5.3.4p4), `unsigned int` here as in stddef.h.
             Expr::Sizeof(_) => Some(Type::Unsigned(Box::new(Type::Int))),
+            // A cast's type, or a compound literal's (C99 6.5.4p4,
+            // 6.5.2.5p4): `sizeof((char)1)` is 1.
+            Expr::Cast(ty, _) => (!matches!(self.resolve_typedefs(ty).unqualified(), Type::Void)).then(|| ty.clone()),
+            // `!` gives an int, `-`, `+` and `~` their promoted operand's
+            // type (C99 6.5.3.3).
+            Expr::Unary { op: UnaryOp::LogNot, .. } => Some(Type::Int),
+            Expr::Unary { operand, .. } => {
+                let t = self.resolve_typedefs(&self.operand_type_here(operand)?).unqualified().clone();
+                (t.is_integer() || t.is_float()).then(|| if t.is_integer() { t.integer_promoted() } else { t })
+            }
+            Expr::Deref(inner) => match self.resolve_typedefs(&self.operand_type_here(inner)?).unqualified() {
+                Type::Pointer(elem) | Type::Array(elem, _) => Some((**elem).clone()),
+                _ => None,
+            },
             Expr::Member(base, field) => self.member_offset(&self.operand_type_here(base)?, field).ok().map(|(_, t)| t),
             Expr::Arrow(base, field) => match self.resolve_typedefs(&self.operand_type_here(base)?) {
                 Type::Pointer(p) => self.member_offset(&p, field).ok().map(|(_, t)| t),
@@ -8170,6 +8187,19 @@ mod tests {
     #[test]
     fn alignof_is_refused() {
         assert!(parse("int a = __alignof__(int);").is_err());
+    }
+
+    /// `sizeof` of a cast, of `!` and of an object through a compound
+    /// literal's pointer is an integer constant (C99 6.6p6), and a
+    /// floating constant cast to _Bool is 1 unless it is 0 (6.3.1.2).
+    #[test]
+    fn sizeof_operators_and_bool_casts_are_constants() {
+        let widths = |src: &str| -> Vec<Type> {
+            parse(src).unwrap().struct_defs.iter().flat_map(|(_, f)| f.iter().map(|(_, t)| t.clone())).collect()
+        };
+        let fields = widths("typedef int *p0; struct s { unsigned a : sizeof((char)1); unsigned b : sizeof(!(char)0); unsigned c : sizeof(*(p0){0}); unsigned d : (_Bool)0.1 ? 3 : 5; };");
+        let w: Vec<u8> = fields.iter().map(|t| match t { Type::Bitfield(_, w) => *w, _ => 0 }).collect();
+        assert_eq!(w, vec![1, 4, 4, 3]);
     }
 
     #[test]

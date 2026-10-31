@@ -2883,7 +2883,10 @@ fn parse_conditional(
     }
     *pos += 1;
     let else_val = pp_maybe_unevaluated(cond.truthy(), || parse_conditional(tokens, pos, filename, line))?;
-    Ok(if cond.truthy() { then_val } else { else_val })
+    // The result has the type both operands convert to (C99 6.5.15p5):
+    // `1 ? -1 : 0u` is unsigned, so not below 0.
+    let uns = then_val.uns || else_val.uns;
+    Ok(PpVal { uns, ..if cond.truthy() { then_val } else { else_val } })
 }
 
 fn parse_lor(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
@@ -4127,6 +4130,16 @@ mod tests {
         let src = "#if '\\n' == 10\nint newline = 1;\n#endif\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int newline = 1;"), "got: {result}");
+    }
+
+    /// A conditional has its operands' common type (C99 6.5.15p5), in
+    /// `#if` as anywhere: an unsigned arm makes -1 the largest value.
+    #[test]
+    fn test_conditional_in_if_takes_unsigned_arm() {
+        let mut pp = Preprocessor::new();
+        let src = "#if (1 ? -1 : (0, 0u)) < 0\nint wrong;\n#else\nint right;\n#endif\n#if (0 ? 0u : -1) > 0\nint big;\n#endif\n";
+        let result = pp.process(src, "test.c").unwrap();
+        assert!(result.contains("int right;") && result.contains("int big;") && !result.contains("wrong"), "got: {result}");
     }
 
     #[test]

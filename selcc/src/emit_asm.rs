@@ -4700,7 +4700,7 @@ fn eval_init_word(
         // `(float)3` as the integer 3.
         Expr::Cast(ty, inner) if ty.is_integer() && is_floating_const_expr(inner) => {
             match eval_const_float(inner) {
-                Some(v) => Ok(InitWord::Num(v.trunc() as i64 as u32)),
+                Some(v) => Ok(InitWord::Num(float_to_integer(v, ty) as u32)),
                 None => eval_init_word(inner, tctx, ictx),
             }
         }
@@ -5067,6 +5067,17 @@ fn eval_const_float(expr: &Expr) -> Option<f64> {
 const NOT_ARITHMETIC_CONSTANT: &str = "an address or an object's value in the arithmetic of a constant initializer (C99 6.6p7, p8)";
 
 /// Evaluate a constant expression at compile time (for initializers).
+/// A floating constant converted to the integer type `ty`: its value cut
+/// toward zero, or to _Bool whether it compares unequal to 0 (C99
+/// 6.3.1.2, 6.3.1.4p1): `(_Bool)0.5` is 1.
+fn float_to_integer(v: f64, ty: &crate::types::Type) -> i64 {
+    if matches!(ty.unqualified(), crate::types::Type::Bool) {
+        i64::from(v != 0.0)
+    } else {
+        v.trunc() as i64
+    }
+}
+
 fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32> {
     if is_floating_const_expr(expr) {
         if let Some(v) = eval_const_float(expr) {
@@ -5148,7 +5159,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         // the target type made `(int)1.5f` the bit pattern of 1.5f.
         Expr::Cast(ty, inner) if ty.is_integer() && is_floating_const_expr(inner) => {
             match eval_const_float(inner) {
-                Some(v) => Ok(v.trunc() as i64 as i32),
+                Some(v) => Ok(float_to_integer(v, ty) as i32),
                 None => eval_const_expr(inner, tctx),
             }
         }

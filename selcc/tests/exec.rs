@@ -2122,3 +2122,14 @@ fn elision_reaches_unions_and_string_rows() {
     let run = run(src);
     assert_eq!(run.r0, 7 + 120 + 12000 + 'y' as u32, "{}", run.asm);
 }
+
+/// A floating constant cast to _Bool is 1 unless it compares equal to 0
+/// (C99 6.3.1.2): `(_Bool)0.1` and `(_Bool)-0.5` at file scope were 0.
+#[test]
+fn a_floating_constant_cast_to_bool_is_one() {
+    let src = "static int g = (_Bool)0.1 + (_Bool)-0.5 * 2 + (_Bool)0.0 * 4;
+               struct s { unsigned f : (_Bool)0.25 ? 3 : 5; };
+               int main(void) { struct s v; v.f = 7; return g * 10 + v.f; }";
+    let run = run(src);
+    assert_eq!(run.r0, 37, "{}", run.asm);
+}
