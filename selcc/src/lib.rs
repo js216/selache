@@ -2711,6 +2711,13 @@ fn size_by_initializer(ty: &mut types::Type, init: &ast::Expr) {
     }
 }
 
+/// What one item of an initializer list initializes, by name or index.
+#[derive(Clone, PartialEq)]
+enum InitKey {
+    Member(String),
+    Index(i64),
+}
+
 fn is_designator(e: &ast::Expr) -> bool {
     matches!(e, ast::Expr::DesignatedInit { .. } | ast::Expr::ArrayDesignator { .. })
 }
@@ -2728,6 +2735,8 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         _ => return Ok(()),
     };
     let mut out: Vec<ast::Expr> = Vec::with_capacity(items.len());
+    // The member or element each item of `out` initializes.
+    let mut keys: Vec<Option<InitKey>> = Vec::with_capacity(items.len());
     let mut i = 0usize;
     let mut slot = 0usize;
     // Where the last item went, when a designator took it below this
@@ -2769,7 +2778,12 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         // A designator moves the cursor to the subobject it names, and its
         // value starts there as a positional item would (C99 6.7.8p17).
         let (slot_ty, value) = match (&items[i], &elem) {
-            (ast::Expr::ArrayDesignator { value, .. }, Some(elem)) => (elem.clone(), value.as_ref()),
+            (ast::Expr::ArrayDesignator { index, value }, Some(elem)) => {
+                if let Some(at) = eval_const_int_expr(index).and_then(|v| usize::try_from(v).ok()) {
+                    slot = at;
+                }
+                (elem.clone(), value.as_ref())
+            }
             (ast::Expr::DesignatedInit { field, value }, None) => {
                 // A member of an unnamed one is not modelled here.
                 let Some(k) = members.iter().position(|(n, _)| n == field) else {
@@ -2804,6 +2818,24 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             normalize_elided_init_expr(&mut grouped, &slot_ty, env)?;
             (grouped, take)
         };
+        let key = match &items[i] {
+            ast::Expr::ArrayDesignator { index, .. } => eval_const_int_expr(index).map(InitKey::Index),
+            ast::Expr::DesignatedInit { field, .. } => Some(InitKey::Member(field.clone())),
+            _ if elem.is_some() => i64::try_from(slot).ok().map(InitKey::Index),
+            _ => members.get(slot).map(|(n, _)| InitKey::Member(n.clone())),
+        };
+        // An initializer for the whole subobject overrides every earlier
+        // one for it or for a part of it (C99 6.7.8p19): after
+        // `.d = {[0] = 3, [2] = 5}, .d = {[0] = 4}`, d[2] is 0.
+        if key.is_some() && !is_designator(&value) {
+            let mut k = 0;
+            out.retain(|_| {
+                k += 1;
+                keys[k - 1] != key
+            });
+            keys.retain(|k| *k != key);
+        }
+        keys.push(key);
         out.push(match &items[i] {
             ast::Expr::ArrayDesignator { index, .. } => ast::Expr::ArrayDesignator { index: index.clone(), value: Box::new(value) },
             ast::Expr::DesignatedInit { field, .. } => ast::Expr::DesignatedInit { field: field.clone(), value: Box::new(value) },
@@ -24468,6 +24500,15 @@ mod tests {
         let asm = crate::compile_to_asm(src, "complit-elision.c", &Default::default())
             .expect("compile complit elision");
         assert!(returns_const(&asm, "0xE"), "x[1] 6 and y 8:\n{asm}");
+    }
+
+    #[test]
+    fn a_later_list_for_a_member_overrides_the_earlier() {
+        let src = "struct S { int a; int d[3]; };
+                   int f(void) { struct S s = {.d = {[0] = 3, [2] = 5}, .d = {[0] = 4}}; return s.d[2]; }";
+        let asm = crate::compile_to_asm(src, "desig-override.c", &Default::default())
+            .expect("compile desig override");
+        assert!(returns_const(&asm, "0x0"), "d[2] is 0 (C99 6.7.8p19):\n{asm}");
     }
 
     #[test]
