@@ -2239,3 +2239,23 @@ fn a_local_designator_chain_reaches_its_member() {
     let run = run(src);
     assert_eq!(run.r0, 5 + 1200, "{}", run.asm);
 }
+
+/// A negative index on a constant pointer, a braced string for a pointer
+/// and `->` through a pointer cast of `&x` are address constants too
+/// (C99 6.6p9, 6.7.8p11).
+#[test]
+fn address_constants_through_casts_and_braces_initialize_globals() {
+    let src = "void *q = (void *)&((char *)50)[-2];
+               struct S2 { int i, j; };
+               struct S3 { int k; struct S2 arr[2]; } s3 = { 1, { { 3, 7 }, { 9, 11 } } };
+               struct S2 *s2p = { (struct S2 *)((struct S2 const *)&((struct S3 const *)&s3)->arr + 1) };
+               int *pk = &((struct S3 *)&s3)->k;
+               char *g44 = { \"foo\" };
+               struct S2 *s2q = &((struct S2 *)&s3.arr)[1];
+               int main(void) {
+                 return ((unsigned long)q == 48) + 2 * (s2p->j == 11) + 4 * (*pk == 1) + 8 * (g44[1] == 'o')
+                        + 16 * (s2q->i == 9);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 31, "{}", run.asm);
+}

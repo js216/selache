@@ -3208,6 +3208,14 @@ fn build_init_words(
         }
     }
     match init {
+        // A scalar's initializer may sit in braces (C99 6.7.8p11):
+        // `char *p = {"foo"};` points at the literal as without them.
+        Expr::InitList(items)
+            if items.len() == 1
+                && ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Pointer(_))) =>
+        {
+            build_init_words(&items[0], size_bytes, tctx, ty, ictx)
+        }
         // `(struct U *) ""`: a pointer cast of a literal is still its
         // address, the cast's type standing in for the declared one.
         Expr::Cast(cty, inner)
@@ -3971,6 +3979,13 @@ fn resolve_static_lvalue(
             if i < 0 {
                 return None;
             }
+            // `((struct T *)&x)[1]` steps by the T the cast points at.
+            if let (None, Some((root, off, elem_ty))) =
+                (resolve_static_lvalue(base, tctx, global_types), static_pointer_target(base, tctx, global_types))
+            {
+                let elem_size = crate::types::size_bytes_ctx(&elem_ty, tctx);
+                return Some((root, off + (i as u32) * elem_size, elem_ty));
+            }
             let (root, off, base_ty) = resolve_static_lvalue(base, tctx, global_types)?;
             let elem_ty = match strip_type(&base_ty, tctx) {
                 Type::Array(elem, _) => (**elem).clone(),
@@ -3999,13 +4014,32 @@ fn resolve_static_lvalue(
             };
             Some((root, off + foff, fty))
         }
-        // `(&x)->m` is `x.m`, and `*&x` is `x` (C99 6.5.3.2p3).
-        Expr::Arrow(base, field) => match base.as_ref() {
-            Expr::AddrOf(inner) => resolve_static_lvalue(&Expr::Member(inner.clone(), field.clone()), tctx, global_types),
-            _ => None,
-        },
-        Expr::Deref(base) => match base.as_ref() {
-            Expr::AddrOf(inner) => resolve_static_lvalue(inner, tctx, global_types),
+        // `(&x)->m` is `x.m`, and `*&x` is `x` (C99 6.5.3.2p3); through a
+        // pointer cast, `((struct T *)&x)->m` is the m of a T at x.
+        Expr::Arrow(base, field) => {
+            let (root, off, ty) = static_pointer_target(base, tctx, global_types)?;
+            let (foff, fty) = const_field_offset(strip_type(&ty, tctx), field, tctx)?;
+            Some((root, off + foff, fty))
+        }
+        Expr::Deref(base) => static_pointer_target(base, tctx, global_types),
+        _ => None,
+    }
+}
+
+/// The object a constant pointer `&x`, or `&x` under pointer casts,
+/// points at: where it is and, after a cast, the type the cast says.
+fn static_pointer_target(
+    expr: &Expr,
+    tctx: &dyn crate::types::TypeCtx,
+    global_types: &HashMap<String, crate::types::Type>,
+) -> Option<(String, u32, crate::types::Type)> {
+    match expr {
+        Expr::AddrOf(inner) => resolve_static_lvalue(inner, tctx, global_types),
+        Expr::Cast(ty, inner) => match strip_type(ty, tctx) {
+            crate::types::Type::Pointer(pointee) => {
+                let (root, off, _) = static_pointer_target(inner, tctx, global_types)?;
+                Some((root, off, (**pointee).clone()))
+            }
             _ => None,
         },
         _ => None,
@@ -4083,20 +4117,20 @@ fn resolve_const_lvalue(
         }
         Expr::Index(base, idx) => {
             let i = eval_const_expr_i64(idx)?;
-            if i < 0 {
-                return None;
-            }
             // `p[i]` on a constant pointer is a chain root of its own,
-            // stepping by what the pointer points at: the root's type is
-            // the pointer's, so `((char *)50)[2]` is 52 and not refused
-            // for a `char` that is no array.
+            // stepping by what the pointer points at, either way:
+            // `((char *)50)[2]` is 52 and `((char *)50)[-2]` 48.
             let (addr, off, base_ty) = match resolve_const_lvalue(base, tctx) {
                 Some(found) => found,
                 None => {
                     let (addr, pointee) = const_pointer_value(base, tctx)?;
-                    (addr, 0, Type::Pointer(Box::new(pointee)))
+                    let elem_size = crate::types::size_bytes_ctx(&pointee, tctx);
+                    return Some((addr.wrapping_add(i.wrapping_mul(i64::from(elem_size))), 0, pointee));
                 }
             };
+            if i < 0 {
+                return None;
+            }
             let elem_ty = match strip_type(&base_ty, tctx) {
                 Type::Array(elem, _) => (**elem).clone(),
                 Type::Pointer(elem) => (**elem).clone(),
