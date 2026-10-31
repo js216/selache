@@ -2259,3 +2259,15 @@ fn address_constants_through_casts_and_braces_initialize_globals() {
     let run = run(src);
     assert_eq!(run.r0, 31, "{}", run.asm);
 }
+
+#[test]
+fn dereferenced_address_of_a_function_is_that_function() {
+    let src = "static int seven(void) { return 7; }
+               int main(void) {
+                 int (*p)(void) = *&seven;
+                 int (*q)(void) = **&*&seven;
+                 return p() + 2 * (*&seven)() + 4 * q();
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 49, "{}", run.asm);
+}

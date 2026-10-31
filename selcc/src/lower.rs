@@ -7470,8 +7470,11 @@ fn names_function(ctx: &LowerCtx, n: &str) -> bool {
 fn function_designator(ctx: &LowerCtx, e: &Expr) -> bool {
     match e {
         Expr::Ident(n) => names_function(ctx, n),
+        // `*&f` too: `&f` points at the function f (C99 6.5.3.2p3).
         Expr::Deref(inner) => {
-            function_designator(ctx, inner) || expr_type(inner, ctx).is_some_and(|t| is_direct_function_ptr_type(&t, ctx))
+            function_designator(ctx, inner)
+                || matches!(inner.as_ref(), Expr::AddrOf(f) if function_designator(ctx, f))
+                || expr_type(inner, ctx).is_some_and(|t| is_direct_function_ptr_type(&t, ctx))
         }
         _ => false,
     }
@@ -8994,7 +8997,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if ptr_ty
                 .as_ref()
                 .is_some_and(|t| is_direct_function_ptr_type(t, ctx))
-                || function_designator(ctx, inner)
+                || function_designator(ctx, expr)
             {
                 return lower_expr(ctx, inner);
             }
