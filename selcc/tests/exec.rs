@@ -2017,3 +2017,32 @@ fn a_block_typedef_ends_with_its_block() {
     let run = run(src);
     assert_eq!(run.r0, 1600 + 16 + 10000, "{}", run.asm);
 }
+
+/// What a `_Bool` bit-field holds is the value converted to `_Bool`, 1
+/// for anything not 0 (C99 6.7.2.1p9, 6.3.1.2), not the value's low bit:
+/// `s.b++` from 1 stored 0, and `{2}`, `= 2` and `{2.31f}` initialized
+/// or set 0.  A plain `_Bool` initializer was stored as given, 2 for 2.
+#[test]
+fn a_bool_bitfield_holds_the_value_converted_to_bool() {
+    let src = "struct B { unsigned pad : 7; _Bool b : 1; unsigned rest : 8; };
+               struct B g_int = {0, 2, 0};
+               struct B g_flt = {0, 2.31f, 0};
+               _Bool g_two = 2;
+               _Bool g_quarter = 0.25;
+               volatile int two = 2;
+               int main(void) {
+                 struct B s = {0, 0, 0};
+                 struct B l = {0, 4, 0};
+                 int r = g_int.b + 2 * g_flt.b + 4 * g_two + 8 * g_quarter + 16 * l.b;
+                 s.b = two;
+                 r += 32 * s.b;
+                 s.b = 1;
+                 s.b++;
+                 r += 64 * s.b;
+                 s.b = 0;
+                 s.b += two;
+                 return r + 128 * s.b + 256 * (s.pad == 0 && s.rest == 0);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 511, "{}", run.asm);
+}

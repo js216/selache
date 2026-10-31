@@ -2794,7 +2794,32 @@ fn is_designator(e: &ast::Expr) -> bool {
     matches!(e, ast::Expr::DesignatedInit { .. } | ast::Expr::ArrayDesignator { .. })
 }
 
+/// A constant that initializes a `_Bool`, or a `_Bool` bit-field, written
+/// as the value it converts to (C99 6.7.8p11, 6.3.1.2): 1 for anything not
+/// 0.  The emitters store an initializer's bits as they find them, so 2
+/// was stored as 2 and 0.25 as 0, and a one-bit field kept 2's low bit.
+fn convert_bool_init(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
+    let ty = match env.resolve(ty) {
+        types::Type::Bitfield(inner, _) => env.resolve(inner),
+        other => other,
+    };
+    if *ty != types::Type::Bool {
+        return;
+    }
+    let value = match init {
+        ast::Expr::InitList(items) if items.len() == 1 => &mut items[0],
+        other => other,
+    };
+    if matches!(value, ast::Expr::InitList(_)) || is_designator(value) {
+        return;
+    }
+    if let Some(b) = eval_const_int_expr(&ast::Expr::Cast(types::Type::Bool, Box::new(value.clone()))) {
+        *value = ast::Expr::IntLit(b, token::IntSuffix::None);
+    }
+}
+
 fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) -> Result<()> {
+    convert_bool_init(init, ty, env);
     let ast::Expr::InitList(items) = init else {
         return Ok(());
     };

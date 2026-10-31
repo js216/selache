@@ -6528,6 +6528,9 @@ struct BitfieldInfo {
     bit_offset: u32,
     bit_width: u8,
     signed: bool,
+    /// A `_Bool` field: what it holds is the value converted to `_Bool`,
+    /// 1 for anything not 0 (C99 6.3.1.2), not the value's low bit.
+    boolean: bool,
 }
 
 fn direct_local_member_key(expr: &Expr) -> Option<(String, String)> {
@@ -6573,6 +6576,9 @@ fn direct_local_member_frame_slot(ctx: &LowerCtx, expr: &Expr) -> Option<(u32, T
 }
 
 fn const_int_to_bitfield(val: i64, info: &BitfieldInfo) -> i64 {
+    if info.boolean {
+        return i64::from(val != 0);
+    }
     let width = info.bit_width as u32;
     if width == 0 || width >= 32 {
         return val as i32 as i64;
@@ -6613,6 +6619,7 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
                 bit_offset: 0,
                 bit_width: *width,
                 signed: !ty_is_unsigned(base, ctx),
+                boolean: resolve_type(base, ctx) == Type::Bool,
             });
         }
         return None;
@@ -6647,14 +6654,15 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
         })?;
     // `is_unsigned` alone stops at a `Type::Typedef`, so `uint32_t f : 3`
     // read back sign-extended: 5 in three bits came out as -3.
-    let signed = match &fty {
-        Type::Bitfield(base, _) => !ty_is_unsigned(base, ctx),
+    let (signed, boolean) = match &fty {
+        Type::Bitfield(base, _) => (!ty_is_unsigned(base, ctx), resolve_type(base, ctx) == Type::Bool),
         _ => return None,
     };
     Some(BitfieldInfo {
         bit_offset,
         bit_width: width,
         signed,
+        boolean,
     })
 }
 
@@ -17621,6 +17629,13 @@ fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty:
 /// the expression carries: `coerce_vreg` alone has to assume signed, and
 /// on a 32-bit value with its top bit set that is a different number.
 fn coerce_vreg_for(ctx: &mut LowerCtx, val: VReg, src: &Expr, dst_ty: &Type) -> VReg {
+    // A value stored in a bit-field converts to the field's declared type
+    // (C99 6.7.2.1p9); the store cuts it to the width afterwards.  For a
+    // `_Bool` field that is 1 for anything not 0: cutting the raw value
+    // to its one bit stored 0 for 2.
+    if let Type::Bitfield(inner, _) = dst_ty {
+        return coerce_vreg_for(ctx, val, src, inner);
+    }
     if ty_is_double(dst_ty, ctx) {
         return emit_to_double_for(ctx, val, src);
     }
@@ -17659,10 +17674,14 @@ fn narrow_value_fits(ctx: &LowerCtx, src: &Expr, dst_ty: &Type) -> bool {
 }
 
 fn coerce_vreg(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
+    // As in `coerce_vreg_for`: a bit-field converts as its declared type.
+    if let Type::Bitfield(inner, _) = dst_ty {
+        return coerce_vreg(ctx, val, inner);
+    }
     // C99 6.3.1.2: any scalar conversion to _Bool yields 0 or 1.
     // Without this, `_Bool b = 42;` would store the raw 42 byte and a
     // later `b == 1` test would fail.
-    if *dst_ty == Type::Bool {
+    if resolve_type(dst_ty, ctx) == Type::Bool {
         return lower_to_bool(ctx, val);
     }
     // No source expression here: an integer converts as signed.
