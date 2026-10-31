@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+// cctest_lacc_c89_vararg.c --- test/c89/vararg.c
+// Copyright (c) 2015 Lars Kirkholt Melhus (cases/lacc/LICENSE)
+// Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
+
+/* @expect 0x0 */
+/* @exp_ticks 0x21f90 */
+/* @sim_err 8 */
+/* @expect_out */
+
+#include <stdarg.h>
+#include <stdio.h>
+
+int sum(int n, ...) {
+	int value = 0, i;
+	va_list args;
+
+	va_start(args, n);
+	for (i = 0; i < n; ++i)
+		value += va_arg(args, int);
+
+	va_end(args);
+
+	return value;
+}
+
+struct car {
+	char a, b, c;
+};
+
+int foo(int n, ...) {
+	struct car c;
+	va_list args;
+
+	va_start(args, n);
+	c = va_arg(args, struct car);
+	n = c.a + c.b + c.c;
+	va_end(args);
+	return n;
+}
+
+int test_main(void) {
+	struct car c = {1, 2, 3};
+	printf("sum: %d\n", sum(7, 10, 8, 42, 1, 2, 3, 4));
+	printf("car: %d\n", foo(1, c));
+	return 0;
+}

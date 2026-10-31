@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+// cctest_lacc_c89_main.c --- test/c89/main.c
+// Copyright (c) 2015 Lars Kirkholt Melhus (cases/lacc/LICENSE)
+// Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
+
+/* @expect 0x2a */
+/* @exp_ticks 0xf */
+/* @sim_err 8 */
+
+int test_main(void) {
+	int a;
+	a = 42;
+	return a;
+}
