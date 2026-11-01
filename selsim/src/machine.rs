@@ -596,6 +596,9 @@ pub struct Machine<'p> {
     /// When each write in the L2 write buffer has gone out.
     l2_wbuf: Vec<u64>,
     l2_writes: Vec<(u32, u64)>,
+    /// When the L2 port, merging a byte or short write into its word,
+    /// holds back a read: from and until, one span a write.
+    l2_merges: Vec<(u64, u64)>,
     /// The last L2 read had its data before it executed; when it issued.
     l2_read_early: bool,
     l2_read_issue: u64,
@@ -779,6 +782,7 @@ impl<'p> Machine<'p> {
             l2_write_second: false,
             l2_wbuf: Vec::new(),
             l2_writes: Vec::new(),
+            l2_merges: Vec::new(),
             l2_read_early: false,
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
@@ -995,6 +999,18 @@ impl<'p> Machine<'p> {
     const L2_PM_SAME_WAIT: u64 = 2;
     const L2_PM_SAME_INTERVAL: u64 = 11;
 
+    /// A byte or short write to L2 holds back a read of any other word
+    /// requested from 6 to 9 cycles after the store until 10, and a
+    /// second such write's span starts 6 cycles after the first's at the
+    /// soonest (xtest/simcal_mb.py set 140: a load 7 to 12 instructions
+    /// after a byte store waits for the same cycle, one after two byte
+    /// stores a second span later, after a word store none; set 141, the
+    /// same model against two short stores, four byte and short stores and
+    /// two byte stores three apart, every count exact).
+    const L2_MERGE_FROM: u64 = 6;
+    const L2_MERGE_HOLD: u64 = 4;
+    const L2_MERGE_EVERY: u64 = 6;
+
     /// A read of an L2 word waits for a write of that word still under
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
     /// word after the one just stored does not wait).
@@ -1030,6 +1046,9 @@ impl<'p> Machine<'p> {
             formed
         };
         let mut request = early.max(pending).max(self.addr_ready.saturating_sub(3));
+        while let Some(m) = self.l2_merges.iter().find(|m| m.0 <= request && request < m.1) {
+            request = m.1;
+        }
         let same_pm = self.l2_pm && word == self.l2_read_word.0;
         if word != self.l2_read_word.0 {
             request = request.max(self.l2_read_word.1 + Self::L2_READ_INTERVAL);
@@ -1052,7 +1071,7 @@ impl<'p> Machine<'p> {
     /// The L2 port takes back-to-back writes two in three cycles, 1 and 2
     /// apart in turn (xtest/simcal_mb.py set 47: 1 to 8 stores in line,
     /// to one word or to successive ones; a pause starts it over).
-    fn l2_write(&mut self, p: u32) {
+    fn l2_write(&mut self, p: u32, sub_word: bool) {
         let mut back_to_back = self.cycles <= self.l2_write_free;
         if self.cycles < self.l2_write_free {
             let wait = self.l2_write_free - self.cycles;
@@ -1081,6 +1100,11 @@ impl<'p> Machine<'p> {
         let now = self.cycles;
         self.l2_writes.retain(|w| w.1 > now);
         self.l2_writes.push((p >> 2, done));
+        if sub_word {
+            self.l2_merges.retain(|m| m.1 + Self::L2_READ_LATENCY > now);
+            let from = (now + Self::L2_MERGE_FROM).max(self.l2_merges.last().map_or(0, |m| m.0 + Self::L2_MERGE_EVERY));
+            self.l2_merges.push((from, from + Self::L2_MERGE_HOLD));
+        }
     }
 
     /// Bring FIR0 up to the present: what it has written by now is in
@@ -1131,7 +1155,7 @@ impl<'p> Machine<'p> {
                 self.note_block(p);
                 self.data_blocks |= DATA_WRITTEN;
                 if is_l2(p) {
-                    self.l2_write(p);
+                    self.l2_write(p, false);
                 }
                 for (k, b) in v.to_le_bytes().iter().enumerate() {
                     self.poke8(p + k as u32, *b);
@@ -1588,7 +1612,7 @@ impl<'p> Machine<'p> {
         self.check_code_store(p, k)?;
         self.note_block(p);
         if is_l2(p) {
-            self.l2_write(p);
+            self.l2_write(p, true);
         }
         for j in 0..k {
             self.poke8(p + j, (v >> (8 * j)) as u8);
