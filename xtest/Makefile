@@ -32,6 +32,11 @@ V     ?= 0
 Q     := $(if $(filter 0,$(V)),@,)
 MAKEFILE_DEPS := $(lastword $(MAKEFILE_LIST))
 
+SELCC_ENV := $(SELCC_NO)|$(SELCC_SKIP_PASSES)|$(SELCC_SKIP_IR_PASSES)|$(SELCC_SKIP_IR_ONLY_FNS)|$(SELCC_SKIP_PEEPHOLE)|$(SELCC_REGALLOC)|$(SELCC_GRAPH_ONLY_FNS)|$(SELCC_INLINE_ONLY)
+ENV_STAMP := $(BUILD)/sel/selcc_env
+$(shell mkdir -p $(BUILD)/sel; [ "$$(cat $(ENV_STAMP) 2>/dev/null)" = '$(SELCC_ENV)' ] || printf '%s' '$(SELCC_ENV)' > $(ENV_STAMP))
+MAKEFILE_DEPS += $(ENV_STAMP)
+
 LIBSEL_SUBS   := $(notdir $(patsubst %/,%,$(dir $(wildcard $(LIBSEL_SRC)/*/.))))
 LIBSEL_C_SRCS := $(filter-out $(LIBSEL_SRC)/support/exit.c,$(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.c)))
 LIBSEL_S_SRCS := $(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.s))
