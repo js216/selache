@@ -2557,3 +2557,35 @@ fn rows_of_an_unsized_array_step_by_their_run_time_length() {
     let run = run(src);
     assert_eq!(run.r0, 2312, "{}", run.asm);
 }
+
+/// A global read first and last, with a busy stretch between: the
+/// allocator loads it again rather than hold it in a register it would
+/// have to save (SELCC_NO=load_remat), and the sum is the same.
+#[test]
+fn a_global_loaded_again_reads_its_value() {
+    let src = "static int data[80];
+               static int gv = 12345;
+               static unsigned mix(const int *p, unsigned q) {
+                 const unsigned a = (unsigned)gv * 3u + q;
+                 const unsigned b = a * 3u + (unsigned)p[1] + (q << 1);
+                 const unsigned c = b * 5u + (unsigned)p[2] + (q << 2);
+                 const unsigned d = c * 7u + (unsigned)p[3] + (q << 3);
+                 const unsigned e = d * 9u + (unsigned)p[4] + (q << 4);
+                 return a * 3u + b * 5u + c * 7u + d * 9u + e * 11u + (unsigned)gv;
+               }
+               static unsigned (*volatile mixer)(const int *, unsigned) = mix;
+               int main(void) {
+                 unsigned acc = 0;
+                 for (int i = 0; i < 80; i++)
+                   data[i] = i * 37 - 500;
+                 for (int r = 0; r < 3; r++)
+                   for (int i = 0; i < 10; i++)
+                     acc = acc * 31u + mixer(&data[i], (unsigned)r);
+                 return (int)acc;
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 0x5b1c_eaea, "{}", run.asm);
+    let mix = &run.asm[run.asm.find("mix.:").expect("mix emitted")..];
+    let mix = &mix[..mix.find("RFRAME").expect("mix returns")];
+    assert_eq!(mix.matches("=DM (gv.)").count(), 2, "gv read twice in mix:\n{mix}");
+}

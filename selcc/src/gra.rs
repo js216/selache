@@ -1090,6 +1090,7 @@ fn colour(
     label_at: &BTreeMap<u32, usize>,
     unspillable: &BTreeSet<u32>,
     temporaries: &BTreeSet<u32>,
+    reloads: &BTreeSet<(u32, u32)>,
 ) -> Result<HashMap<u32, u8>, Vec<u32>> {
     let eff = effects(instrs);
     // Dense numbering of the vregs.
@@ -1305,15 +1306,19 @@ fn colour(
         }
         x
     }
-    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+    // A copy that stands for a load (`Reload`) coalesces whatever Briggs
+    // says: where the merged value cannot be coloured, the allocator puts
+    // the load back rather than spill, which leaves no copy to keep.
+    let mut pairs: Vec<(f64, usize, usize, bool)> = Vec::new();
     for &(i, copy) in &copies {
         if let (Slot::Virt(a), Slot::Virt(b)) = copy {
-            pairs.push((10f64.powi(depth[i].min(6) as i32), ids[&a], ids[&b]));
+            let reload = reloads.contains(&(a, b)) || reloads.contains(&(b, a));
+            pairs.push((10f64.powi(depth[i].min(6) as i32), ids[&a], ids[&b], reload));
         }
     }
     pairs.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
     let k_all = ALLOCATABLE.len();
-    for &(_, a, b) in &pairs {
+    for &(_, a, b, reload) in &pairs {
         let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
         if ra == rb || g.adj[ra].contains(&rb) {
             continue;
@@ -1321,7 +1326,7 @@ fn colour(
         let merged_forbid = g.forbid[ra] | g.forbid[rb];
         let allowed = ALLOCATABLE.iter().filter(|&&r| merged_forbid & (1 << r) == 0).count();
         let significant = g.adj[ra].union(&g.adj[rb]).filter(|&&n| g.adj[n].len() >= k_all).count();
-        if allowed == 0 || significant >= allowed {
+        if allowed == 0 || (significant >= allowed && !reload) {
             continue;
         }
         // Merge rb into ra.
@@ -1689,6 +1694,49 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
     false
 }
 
+/// A copy that stands for a load: `avail` found the value the load would
+/// read already in `src` (IR `SameAs`), and instruction selection copied
+/// it into `dst` instead.  Where the copy is, `load` reads the same value
+/// into `dst`, so the allocator may put it back: rather than spill `src`,
+/// or give it a register saved for the caller, that only this hold needs.
+#[derive(Clone, Debug)]
+pub struct Reload {
+    pub dst: u32,
+    pub src: u32,
+    pub load: Vec<MachInstr>,
+}
+
+/// Where the copy `reload` became is in `stream`, if it is there as it was
+/// made and none of the registers its load reads has gone to the frame.
+fn reload_at(stream: &[MachInstr], reload: &Reload, slots: &BTreeMap<u32, u32>) -> Option<usize> {
+    let copy = MachInstr::compute_pass(reload.dst, reload.src);
+    let reads_spilled = reload
+        .load
+        .iter()
+        .flat_map(|mi| fields(&mi.instr))
+        .any(|(v, _)| matches!(classify(v), Slot::Virt(x) | Slot::Twin(x) if slots.contains_key(&x)));
+    if reads_spilled || slots.contains_key(&reload.dst) {
+        return None;
+    }
+    let mut at = stream.iter().enumerate().filter(|(_, mi)| mi.instr == copy.instr && mi.reloc.is_none()).map(|(i, _)| i);
+    let first = at.next();
+    // Made once, by the one copy.
+    if at.next().is_some() {
+        return None;
+    }
+    first
+}
+
+/// `stream` with the copy at `at` replaced by `reload`'s load, and the
+/// positions in `index` that came after it moved down.
+fn put_back(stream: &mut Vec<MachInstr>, index: &mut [usize], at: usize, reload: &Reload) {
+    let grow = reload.load.len() - 1;
+    stream.splice(at..=at, reload.load.iter().cloned());
+    for x in index.iter_mut().filter(|x| **x > at) {
+        *x += grow;
+    }
+}
+
 /// Allocate registers for a function.  See `regalloc::allocate` for the
 /// contract.
 pub fn allocate(
@@ -1697,7 +1745,7 @@ pub fn allocate(
     reserves_r1: bool,
     label_positions: &[(u32, usize)],
 ) -> (Vec<MachInstr>, u32, Vec<usize>) {
-    try_allocate(instrs.to_vec(), num_params, reserves_r1, label_positions)
+    try_allocate(instrs.to_vec(), num_params, reserves_r1, label_positions, &[])
         .expect("regalloc: a SIMD pair would have to be spilled")
 }
 
@@ -1710,6 +1758,7 @@ pub fn try_allocate(
     num_params: u32,
     _reserves_r1: bool,
     label_positions: &[(u32, usize)],
+    reloads: &[Reload],
 ) -> Option<(Vec<MachInstr>, u32, Vec<usize>)> {
     let paired: BTreeSet<u32> = instrs
         .iter()
@@ -1759,17 +1808,110 @@ pub fn try_allocate(
     let mut unspillable: BTreeSet<u32> = paired.clone();
     let mut temporaries: BTreeSet<u32> = BTreeSet::new();
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
-    let map = loop {
-        let mut label_at = label_of(&index);
+    // The copies standing for loads not put back yet.
+    let mut held: Vec<&Reload> = reloads.iter().collect();
+    let labels_at = |index: &[usize], len: usize| -> BTreeMap<u32, usize> {
+        let mut label_at = label_of(index);
         // Labels past the end land at the end.
         for v in label_at.values_mut() {
-            if *v > stream.len() {
-                *v = stream.len();
+            if *v > len {
+                *v = len;
             }
         }
-        match colour(&stream, &label_at, &unspillable, &temporaries) {
-            Ok(m) => break m,
+        label_at
+    };
+    let map = loop {
+        let label_at = labels_at(&index, stream.len());
+        let pending: BTreeSet<(u32, u32)> = held.iter().map(|r| (r.dst, r.src)).collect();
+        match colour(&stream, &label_at, &unspillable, &temporaries, &pending) {
+            Ok(m) => {
+                // A register saved for the caller, wanted only while a
+                // copy outside any loop holds a value a load can read
+                // again: load it again, where the loads put back cost
+                // fewer instructions than the saves and restores they
+                // spare, one each.
+                // Counted over the instructions left, a copy within one
+                // register being none.
+                let saved_in = |stream: &[MachInstr], m: &HashMap<u32, u8>| -> usize {
+                    let reg = |v: u32| match classify(v) {
+                        Slot::Virt(x) | Slot::Twin(x) => m.get(&x).copied(),
+                        Slot::Phys(p) => Some(p),
+                        Slot::Other => None,
+                    };
+                    let mut used: BTreeSet<u8> = BTreeSet::new();
+                    for mi in stream.iter().filter(|mi| !mi.is_asm()) {
+                        if let Instruction::Compute { compute: ComputeOp::Alu(AluOp::Pass { rn, rx }), .. } = mi.instr {
+                            if reg(rn).is_some() && reg(rn) == reg(rx) {
+                                continue;
+                            }
+                        }
+                        used.extend(fields(&mi.instr).into_iter().filter_map(|(v, _)| reg(v)).filter(|r| target::CALLEE_SAVED.contains(r)));
+                    }
+                    used.len()
+                };
+                let succ = successors(&stream, &label_at);
+                let mut cover = vec![0i32; stream.len() + 1];
+                for (i, s) in succ.iter().enumerate() {
+                    for &t in s.iter().filter(|&&t| t <= i) {
+                        cover[t] += 1;
+                        cover[i + 1] -= 1;
+                    }
+                }
+                let mut depth = 0;
+                let looped: Vec<bool> = (0..stream.len())
+                    .map(|i| {
+                        depth += cover[i];
+                        depth > 0
+                    })
+                    .collect();
+                let outside: Vec<(usize, &Reload)> = held
+                    .iter()
+                    .filter_map(|r| reload_at(&stream, r, &slots).filter(|&at| !looped[at]).map(|at| (at, *r)))
+                    .collect();
+                if outside.is_empty() || saved_in(&stream, &m) == 0 {
+                    break m;
+                }
+                let mut trial = stream.clone();
+                let mut trial_index = index.clone();
+                // From the last, so the positions before stay.
+                let mut at_desc = outside.clone();
+                at_desc.sort_by(|a, b| b.0.cmp(&a.0));
+                for (at, r) in &at_desc {
+                    put_back(&mut trial, &mut trial_index, *at, r);
+                }
+                let trial_labels = labels_at(&trial_index, trial.len());
+                let rest: BTreeSet<(u32, u32)> = held
+                    .iter()
+                    .filter(|r| !outside.iter().any(|(_, o)| std::ptr::eq(*o, **r)))
+                    .map(|r| (r.dst, r.src))
+                    .collect();
+                match colour(&trial, &trial_labels, &unspillable, &temporaries, &rest) {
+                    Ok(t) if saved_in(&trial, &t) < saved_in(&stream, &m)
+                        && outside.len() < 2 * (saved_in(&stream, &m) - saved_in(&trial, &t)) =>
+                    {
+                        stream = trial;
+                        index = trial_index;
+                        break t;
+                    }
+                    _ => break m,
+                }
+            }
             Err(vs) => {
+                // A value held for a copy that a load can stand in for is
+                // not spilled: the load goes back instead.
+                let mut back: Vec<(usize, &Reload)> = held
+                    .iter()
+                    .filter(|r| vs.contains(&r.dst) || vs.contains(&r.src))
+                    .filter_map(|r| reload_at(&stream, r, &slots).map(|at| (at, *r)))
+                    .collect();
+                if !back.is_empty() {
+                    back.sort_by(|a, b| b.0.cmp(&a.0));
+                    for (at, r) in &back {
+                        put_back(&mut stream, &mut index, *at, r);
+                    }
+                    held.retain(|r| !back.iter().any(|(_, b)| std::ptr::eq(*b, *r)));
+                    continue;
+                }
                 let mut new_spills = BTreeMap::new();
                 for v in vs {
                     if paired.contains(&v) {

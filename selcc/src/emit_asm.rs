@@ -5636,6 +5636,9 @@ struct FnEmitResult {
     cost: f64,
     /// Whether allocation steered any operand into a multifunction group.
     steered: bool,
+    /// Whether any load was left for the allocator to choose between
+    /// loading and copying (`avail::Held::Mark`).
+    marked: bool,
     /// Each jump table's symbol and the labels it holds.
     jump_tables: Vec<(String, Vec<Label>)>,
 }
@@ -5720,6 +5723,22 @@ fn emit_function_instrs(
             other => other,
         })
     };
+    // A load left for the allocator to choose (SELCC_NO=load_remat) can
+    // still cost more than the copy it stood for, by how the allocator
+    // places the rest: compare with the function compiled with each such
+    // load a copy, and keep that unless the other is cheaper.
+    let once = |steer: bool| -> Result<FnEmitResult> {
+        LOAD_REMAT.with(|r| r.set(!crate::switches::off("load_remat")));
+        let marked = once(steer)?;
+        if !marked.marked {
+            return Ok(marked);
+        }
+        LOAD_REMAT.with(|r| r.set(false));
+        let copied = once(steer);
+        LOAD_REMAT.with(|r| r.set(true));
+        let copied = copied?;
+        Ok(if marked.cost < copied.cost { marked } else { copied })
+    };
     crate::gra::took_steering();
     let steered = once(true)?;
     // Steering operands into the multifunction groups can cost more than
@@ -5766,6 +5785,12 @@ fn volatile_loads_known(ir: &[crate::ir::IrOp], volatile: &HashSet<crate::ir::VR
     volatile.iter().all(|v| loaded.contains(v))
 }
 
+thread_local! {
+    /// Whether this compilation of a function leaves loads to the
+    /// allocator (`avail::Held`); `emit_function_instrs` compares.
+    static LOAD_REMAT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 /// `emit_function_instrs`, with SIMD regions allowed or not.
 fn emit_function_with(
     func: &Function,
@@ -5777,6 +5802,7 @@ fn emit_function_with(
     // The passes start from `lowered.ops` and make their own copies; a
     // second one held here for the whole function was the largest thing
     // alive in a function of many thousand operations.
+    crate::avail::take_left();
     let lower_result = lower::LowerResult { ops: Vec::new(), ..lowered.clone() };
     let strings = lower_result.strings;
     let wide_strings = lower_result.wide_strings;
@@ -5995,6 +6021,9 @@ fn emit_function_with(
             plain: &|n: &str| !off("avail_loads") && plain(n),
             restrict: if off("restrict_loads") { &[] } else { &lower_result.restrict },
             volatile: &volatile,
+            // A load whose register is dead waits for the reuse below,
+            // which leaves the allocator to choose.
+            held: if LOAD_REMAT.with(|r| r.get()) { crate::avail::Held::Leave } else { crate::avail::Held::Copy },
         };
         crate::avail::reuse(&ir, &r)
     } else {
@@ -6069,6 +6098,10 @@ fn emit_function_with(
             plain: &plain,
             restrict: if off("restrict_loads") { &[] } else { &lower_result.restrict },
             volatile: &volatile,
+            // SELCC_NO=load_remat: a load whose register is dead is a copy
+            // of it all the same, the register held to it whatever that
+            // costs the allocator.
+            held: if LOAD_REMAT.with(|r| r.get()) { crate::avail::Held::Mark } else { crate::avail::Held::Copy },
         };
         crate::avail::reuse(&ir, &r)
     } else {
@@ -6165,8 +6198,11 @@ fn emit_function_with(
         } else {
             regalloc::allocate
         };
+    // Kept or marked by either reuse, the loads make this compilation one
+    // to compare (`emit_function_instrs`).
+    let marked = crate::avail::take_left() > 0;
     let (allocated, _spill_count, alloc_map) = if graph_allocator_for(&func.name) {
-        crate::gra::try_allocate(std::mem::take(&mut isel_result.instrs), num_params, reserves_r1, &isel_result.label_positions)
+        crate::gra::try_allocate(std::mem::take(&mut isel_result.instrs), num_params, reserves_r1, &isel_result.label_positions, &isel_result.reloads)
             .ok_or(Error::SimdRetry)?
     } else {
         allocator(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
@@ -6447,6 +6483,7 @@ fn emit_function_with(
         label_insertions: new_label_insertions,
         cost,
         steered,
+        marked,
         jump_tables,
     })
 }

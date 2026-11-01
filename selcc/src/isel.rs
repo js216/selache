@@ -27,6 +27,10 @@ pub struct IselResult {
     /// marks a position immediately after a CJUMP's delay slots where
     /// the return-address ImmStore's relocation should resolve.
     pub call_return_labels: Vec<(usize, String)>,
+    /// The loads `IrOp::SameAs` made copies: each copy's destination and
+    /// source, and the instructions of the load it stands for, which read
+    /// the same value where the copy is.
+    pub reloads: Vec<crate::gra::Reload>,
 }
 
 thread_local! {
@@ -134,10 +138,30 @@ pub fn select_with_name(
     let mut region_bits = target::MODE1_PEYEN;
     let mut held_bits = 0u32;
 
+    let mut reloads: Vec<crate::gra::Reload> = Vec::new();
+    // Where the instructions of the operation before began.
+    let mut op_start = 0usize;
     for (ir_idx, op) in ir.iter().enumerate() {
+        let prev_start = std::mem::replace(&mut op_start, instrs.len());
         match op {
             // A DCE anchor only: the load it pins was already emitted.
             IrOp::KeepAlive(_) => {}
+
+            // The load before, into `d`, reads what `v` holds: copy `v`
+            // instead, and keep the load for the allocator to put back.
+            IrOp::SameAs(d, v) => {
+                let loaded = ir_idx > 0
+                    && match &ir[ir_idx - 1] {
+                        IrOp::Load(x, ..) | IrOp::LoadSub(x, ..) | IrOp::ReadGlobal(x, _) => x == d,
+                        _ => false,
+                    };
+                let labelled = label_positions.iter().any(|&(_, at)| at > prev_start);
+                if loaded && !labelled && prev_start < instrs.len() {
+                    let load: Vec<MachInstr> = instrs.drain(prev_start..).collect();
+                    instrs.push(MachInstr::compute_pass(*d as u32, *v as u32));
+                    reloads.push(crate::gra::Reload { dst: *d as u32, src: *v as u32, load });
+                }
+            }
 
             IrOp::Dag(d) => select_dag(&mut instrs, d),
 
@@ -3146,6 +3170,7 @@ pub fn select_with_name(
         instrs,
         label_positions,
         call_return_labels,
+        reloads,
     }
 }
 
@@ -4765,6 +4790,10 @@ fn max_ir_vreg(ir: &[IrOp]) -> u32 {
     };
     for op in ir {
         match op {
+            IrOp::SameAs(d, v) => {
+                bump(*d);
+                bump(*v);
+            }
             IrOp::Dag(d) => {
                 for v in d.dests().into_iter().chain(d.sources()) {
                     bump(v);

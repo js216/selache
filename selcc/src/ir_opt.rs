@@ -4324,7 +4324,7 @@ pub(crate) fn dest_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Test(_) => Vec::new(),
         IrOp::Simd(_) | IrOp::Mode1(..) | IrOp::SetTwin(..) => Vec::new(),
         IrOp::GetTwin(b, _) => vec![*b],
-        IrOp::KeepAlive(_) => Vec::new(),
+        IrOp::KeepAlive(_) | IrOp::SameAs(..) => Vec::new(),
         IrOp::AsmOut(d, _) => vec![*d],
         IrOp::BitFieldExtract { dst, .. } | IrOp::BitFieldDeposit { dst, .. } => vec![*dst],
         IrOp::LoadImm(d, _)
@@ -4440,7 +4440,7 @@ pub(crate) fn source_vregs(op: &IrOp) -> Vec<VReg> {
         IrOp::Simd(_) | IrOp::Mode1(..) => Vec::new(),
         IrOp::SetTwin(a, b) => vec![*a, *b],
         IrOp::GetTwin(_, a) => vec![*a],
-        IrOp::KeepAlive(v) => vec![*v],
+        IrOp::KeepAlive(v) | IrOp::SameAs(_, v) => vec![*v],
         IrOp::BitFieldExtract { src, .. } => vec![*src],
         // The deposit ORs into `base`, so it reads it as well.
         IrOp::BitFieldDeposit { base, src, .. } => vec![*base, *src],

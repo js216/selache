@@ -188,6 +188,16 @@ impl State {
         }
     }
 
+    /// The register `have` would give, but of the facts held the one
+    /// learnt last.
+    fn have_newest(&self, key: &Key, cx: &Facts) -> Option<VReg> {
+        let i = cx.have.get(key)?.iter().copied().rev().find(|&i| self.has(i))?;
+        match &cx.list[i] {
+            Fact::Have(_, v) => Some(*v),
+            _ => None,
+        }
+    }
+
     fn have(&self, key: &Key, cx: &Facts) -> Option<VReg> {
         match cx.held(cx.have.get(key), self) {
             Some(Fact::Have(_, v)) => Some(*v),
@@ -292,6 +302,25 @@ pub struct Reuse<'a> {
     pub plain: &'a dyn Fn(&str) -> bool,
     pub restrict: &'a [VReg],
     pub volatile: &'a HashSet<VReg>,
+    /// What becomes of a load whose value a register holds that is read no
+    /// more: reused all the same, left as it is, or marked.
+    pub held: Held,
+}
+
+/// A load whose value a register already holds, where that register is
+/// dead: holding it to the load costs a register for the stretch between,
+/// which only the allocator can price.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Held {
+    /// A copy of the register, as any reused load.
+    Copy,
+    /// Outside loops the load as it is, for a later `Mark` to see; in a
+    /// loop a copy, for the loop passes to see.
+    Leave,
+    /// The load as it is, followed by `IrOp::SameAs`: instruction selection
+    /// copies the register, and the allocator loads again where holding it
+    /// would cost a spill or a register saved for the caller.
+    Mark,
 }
 
 /// Which `restrict` parameters the pointers stores and loads go through
@@ -309,6 +338,125 @@ struct Alias<'a> {
     /// The place of the operation stepped.
     at: usize,
     known: HashMap<VReg, (u64, bool)>,
+    /// Which registers are read after which operation, for `Held`.
+    live: Option<Live>,
+    /// An operation `step` puts after the one it returns.
+    then: Option<IrOp>,
+}
+
+/// The registers read after each operation before being written, as the
+/// program stood before any reuse: each block's live-out set, over the
+/// registers live between blocks, and a scan to the block's end.
+struct Live {
+    ops: Vec<IrOp>,
+    block_of: Vec<usize>,
+    ends: Vec<usize>,
+    out: Vec<Vec<u64>>,
+    index: HashMap<VReg, usize>,
+    /// Whether each operation is in a loop: between a back edge's target
+    /// and the jump.
+    looped: Vec<bool>,
+}
+
+impl Live {
+    fn new(ops: &[IrOp], starts: &[usize], block_of: &[usize], succ: &crate::loops::Successors) -> Live {
+        let n = ops.len();
+        let ends: Vec<usize> = (0..starts.len()).map(|b| starts.get(b + 1).copied().unwrap_or(n)).collect();
+        // Only a register some block reads before writing it, or several
+        // blocks touch, can be live between blocks: the sets are of those,
+        // so that a switch's thousand blocks, each loading and reading a
+        // constant of its own, keep no set of all of them.
+        let mut home: HashMap<VReg, Option<usize>> = HashMap::new();
+        for (i, op) in ops.iter().enumerate() {
+            let b = block_of[i];
+            for v in source_vregs(op) {
+                if home.get(&v) != Some(&Some(b)) {
+                    home.insert(v, None);
+                }
+            }
+            for v in dest_vregs(op) {
+                let h = home.entry(v).or_insert(Some(b));
+                if *h != Some(b) {
+                    *h = None;
+                }
+            }
+        }
+        let mut index: HashMap<VReg, usize> = HashMap::new();
+        for (&v, h) in &home {
+            if h.is_none() {
+                let k = index.len();
+                index.insert(v, k);
+            }
+        }
+        let words = index.len() / 64 + 1;
+        let has = |set: &[u64], k: usize| set[k / 64] >> (k % 64) & 1 == 1;
+        let mut uses = vec![vec![0u64; words]; starts.len()];
+        let mut defs = vec![vec![0u64; words]; starts.len()];
+        for (b, &s) in starts.iter().enumerate() {
+            for op in &ops[s..ends[b]] {
+                for &k in source_vregs(op).iter().filter_map(|v| index.get(v)) {
+                    if !has(&defs[b], k) {
+                        uses[b][k / 64] |= 1 << (k % 64);
+                    }
+                }
+                for &k in dest_vregs(op).iter().filter_map(|v| index.get(v)) {
+                    defs[b][k / 64] |= 1 << (k % 64);
+                }
+            }
+        }
+        let block_succ: Vec<Vec<usize>> =
+            (0..starts.len()).map(|b| succ[ends[b] - 1].iter().map(|&t| block_of[t]).collect()).collect();
+        let mut live_in = vec![vec![0u64; words]; starts.len()];
+        let mut out = vec![vec![0u64; words]; starts.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in (0..starts.len()).rev() {
+                let mut o = vec![0u64; words];
+                for &t in &block_succ[b] {
+                    for (w, x) in o.iter_mut().zip(&live_in[t]) {
+                        *w |= x;
+                    }
+                }
+                let i: Vec<u64> = (0..words).map(|w| uses[b][w] | (o[w] & !defs[b][w])).collect();
+                if i != live_in[b] || o != out[b] {
+                    live_in[b] = i;
+                    out[b] = o;
+                    changed = true;
+                }
+            }
+        }
+        let mut cover = vec![0i32; n + 1];
+        for i in 0..n {
+            for &t in succ[i].iter().filter(|&&t| t <= i) {
+                cover[t] += 1;
+                cover[i + 1] -= 1;
+            }
+        }
+        let mut depth = 0;
+        let looped = (0..n)
+            .map(|i| {
+                depth += cover[i];
+                depth > 0
+            })
+            .collect();
+        Live { ops: ops.to_vec(), block_of: block_of.to_vec(), ends, out, index, looped }
+    }
+
+    /// Whether the program reads `v` after the operation at `at`, before
+    /// writing it again.
+    fn after(&self, at: usize, v: VReg) -> bool {
+        let b = self.block_of[at];
+        for op in &self.ops[at + 1..self.ends[b]] {
+            if source_vregs(op).contains(&v) {
+                return true;
+            }
+            if dest_vregs(op).contains(&v) {
+                return false;
+            }
+        }
+        self.index.get(&v).is_some_and(|&k| self.out[b][k / 64] >> (k % 64) & 1 == 1)
+    }
 }
 
 impl Alias<'_> {
@@ -414,6 +562,46 @@ fn writes_memory(op: &IrOp) -> bool {
     }
 }
 
+thread_local! {
+    /// How many loads `Held::Leave` or `Held::Mark` has kept since the
+    /// count was last taken.
+    static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many loads were kept as they are, or marked, rather than copied,
+/// since the last call; and zero again.
+pub fn take_left() -> usize {
+    LEFT.with(|n| n.replace(0))
+}
+
+/// A load into `d` whose value `v` holds, where `v` is read no more and
+/// the load's own base, if it has one, is read after it anyway: the load
+/// as it is, newest of what holds the value, and under `Held::Mark` a
+/// `SameAs` after it.  None where the load is to be reused as usual.
+#[allow(clippy::too_many_arguments)]
+fn held_load(st: &mut State, cx: &mut Facts, al: &mut Alias, r: &Reuse, op: &IrOp, d: VReg, base: Option<VReg>, key: &Key) -> Option<IrOp> {
+    let live = al.live.as_ref().filter(|l| r.held == Held::Mark || !l.looped[al.at])?;
+    // The newest register holding it: from an older one, a run of such
+    // loads would hold that one through all of them.
+    let v = st.have_newest(key, cx).filter(|&v| v != d)?;
+    let src = st.canon(v, cx);
+    if live.after(al.at, v) || live.after(al.at, src) || base.is_some_and(|b| !live.after(al.at, b)) {
+        return None;
+    }
+    st.kill(d, cx);
+    LEFT.with(|n| n.set(n.get() + 1));
+    if !key.reads(d) {
+        st.learn(Fact::Have(key.clone(), d), cx);
+    }
+    if r.held == Held::Mark {
+        // Loaded again or copied, `d` is `src`'s value: what is computed
+        // from one is what is computed from the other.
+        st.learn(Fact::Eq(d, src), cx);
+        al.then = Some(IrOp::SameAs(d, v));
+    }
+    Some(op.clone())
+}
+
 /// The state after `op`, and what `op` becomes.
 fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) -> IrOp {
     // A value computed before: a copy of where it is.
@@ -483,14 +671,24 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
         }
         IrOp::Load(d, b, k) if r.loads && !r.volatile.contains(d) => {
             let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k, None) };
+            if let Some(op) = held_load(st, cx, al, r, op, *d, (*b != 0).then_some(*b), &key) {
+                return op;
+            }
             return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
         IrOp::LoadSub(d, b, k, w) if r.loads && !r.volatile.contains(d) => {
             let key = Key::Load(st.operand(*b, cx), *k, Some(*w));
+            if let Some(op) = held_load(st, cx, al, r, op, *d, Some(*b), &key) {
+                return op;
+            }
             return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
         IrOp::ReadGlobal(d, n) if (r.plain)(n) => {
-            return known(st, cx, *d, Key::Global(n.clone())).unwrap_or_else(|| op.clone());
+            let key = Key::Global(n.clone());
+            if let Some(op) = held_load(st, cx, al, r, op, *d, None, &key) {
+                return op;
+            }
+            return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
         IrOp::Store(v, b, k) => {
             st.kill_stored((*b != 0).then_some(*b), cx, al);
@@ -571,7 +769,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
     if restrict.len() > 64 {
         (restrict, blocks) = (Vec::new(), Vec::new());
     }
-    let mut al = Alias { ops, defs: HashMap::new(), restrict, blocks, at: 0, known: HashMap::new() };
+    let mut al = Alias { ops, defs: HashMap::new(), restrict, blocks, at: 0, known: HashMap::new(), live: None, then: None };
     for (i, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
             al.defs.entry(d).or_default().push(i);
@@ -607,6 +805,9 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         b
     };
     let end = |b: usize| starts.get(b + 1).copied().unwrap_or(n);
+    if r.loads && r.held != Held::Copy {
+        al.live = Some(Live::new(ops, &starts, &block_of, &succ));
+    }
     // The operations that jump or fall to each block's start.
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); starts.len()];
     for (i, s) in succ.iter().enumerate() {
@@ -689,6 +890,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
         for (k, op) in ops.iter().enumerate().take(end(b)).skip(starts[b]) {
             al.at = k;
             step(&mut st, op, r, &mut cx, &mut al);
+            al.then = None;
         }
         for &v in &local[b] {
             st.drop_local(v, &cx);
@@ -708,6 +910,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
                 for (k, op) in ops.iter().enumerate().take(end(b)).skip(starts[b]) {
                     al.at = k;
                     out.push(step(&mut st, op, r, &mut cx, &mut al));
+                    out.extend(al.then.take());
                 }
             }
             // Reached by no path: leave it be.
@@ -730,6 +933,7 @@ mod tests {
             plain: &|_| true,
             restrict: &[],
             volatile: Box::leak(Box::default()),
+            held: Held::Copy,
         }
     }
 
@@ -782,7 +986,7 @@ mod tests {
         assert_eq!(reuse(&join, &all()), join);
         let moved = vec![IrOp::Load(3, 1, 0), IrOp::Add(1, 1, 9), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
         assert_eq!(reuse(&moved, &all()), moved);
-        let no_loads = Reuse { values: true, loads: false, plain: &|_| true, restrict: &[], volatile: &HashSet::new() };
+        let no_loads = Reuse { values: true, loads: false, plain: &|_| true, restrict: &[], volatile: &HashSet::new(), held: Held::Copy };
         let plain = vec![IrOp::Load(3, 1, 0), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
         assert_eq!(reuse(&plain, &no_loads), plain);
     }
@@ -792,7 +996,7 @@ mod tests {
     /// through a pointer loaded from memory, or with no restrict at all.
     #[test]
     fn restrict_keeps_a_load_past_a_store() {
-        let r = Reuse { values: true, loads: true, plain: &|_| true, restrict: &[1], volatile: &HashSet::new() };
+        let r = Reuse { values: true, loads: true, plain: &|_| true, restrict: &[1], volatile: &HashSet::new(), held: Held::Copy };
         for store in [IrOp::Store(8, 7, 0), IrOp::Store(8, 0, 2), IrOp::StoreGlobal(8, "g".into())] {
             let ops = vec![IrOp::Load(3, 1, 0), store.clone(), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
             assert_eq!(reuse(&ops, &r)[2], IrOp::Copy(4, 3), "{store:?}");
@@ -895,6 +1099,36 @@ mod tests {
         let out = reuse(&ops, &all());
         assert_eq!(out[2], IrOp::LoadImm(2, 0));
         assert_eq!(out[4], IrOp::LoadImm(3, 0));
+    }
+
+    /// A load whose value a dead register holds: a copy under `Held::Copy`;
+    /// under `Held::Mark` the load stays, with `SameAs` after it for the
+    /// allocator, where its base is read later anyway; a copy where the
+    /// base is not, for loading again would hold the base instead.  A
+    /// register read later is copied whatever `held` says.
+    #[test]
+    fn a_load_a_dead_register_holds_is_marked() {
+        let mark = Reuse { held: Held::Mark, ..all() };
+        let dead = vec![IrOp::Load(3, 1, 0), IrOp::Cmp(3, 9), IrOp::Load(4, 1, 0), IrOp::Add(5, 4, 1), IrOp::Ret(Some(5))];
+        assert_eq!(reuse(&dead, &all())[2], IrOp::Copy(4, 3));
+        let marked = reuse(&dead, &mark);
+        assert_eq!(&marked[2..4], &[IrOp::Load(4, 1, 0), IrOp::SameAs(4, 3)], "{marked:?}");
+        let base_dead = vec![IrOp::Load(3, 1, 0), IrOp::Cmp(3, 9), IrOp::Load(4, 1, 0), IrOp::Ret(Some(4))];
+        assert_eq!(reuse(&base_dead, &mark)[2], IrOp::Copy(4, 3));
+        let frame = vec![
+            IrOp::Load(3, 0, 5),
+            IrOp::Cmp(3, 9),
+            IrOp::Load(4, 0, 5),
+            IrOp::Call(8, "f".into(), Vec::new()),
+            IrOp::Load(6, 0, 5),
+            IrOp::Add(7, 4, 6),
+            IrOp::Ret(Some(7)),
+        ];
+        assert_eq!(&reuse(&frame, &mark)[2..4], &[IrOp::Load(4, 0, 5), IrOp::SameAs(4, 3)]);
+        let live = vec![IrOp::Load(3, 0, 5), IrOp::Load(4, 0, 5), IrOp::Add(5, 3, 4), IrOp::Ret(Some(5))];
+        assert_eq!(reuse(&live, &mark)[1], IrOp::Copy(4, 3));
+        let leave = Reuse { held: Held::Leave, ..all() };
+        assert_eq!(reuse(&frame, &leave)[2], IrOp::Load(4, 0, 5));
     }
 
     /// A load after a store to the same place is the value stored.

@@ -269,6 +269,12 @@ pub enum IrOp {
     /// delete the load that C99 5.1.2.3 requires to happen.  Anchoring the
     /// loaded vreg here keeps it.  Emits no machine code.
     KeepAlive(VReg),
+
+    /// `SameAs(d, v)`, right after the load into `d`: what the load reads
+    /// there, `v` holds already.  Instruction selection copies `v` rather
+    /// than load, and the allocator loads after all where holding `v` would
+    /// cost a spill or a register saved for the caller (`avail`).
+    SameAs(VReg, VReg),
     /// dst = I6 + offset (compute absolute address of a frame slot).
     /// Used by address-of for local variables so that the resulting pointer
     /// is an absolute memory address usable for indirect load/store.
@@ -587,6 +593,10 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
     for op in ir {
         match op {
             IrOp::KeepAlive(v) => {
+                used.insert(*v);
+            }
+            IrOp::SameAs(d, v) => {
+                used.insert(*d);
                 used.insert(*v);
             }
             IrOp::AsmOut(d, _) => record_used(*d, &mut used),
@@ -952,6 +962,7 @@ pub fn renumber_vregs(ir: &[IrOp], num_params: u32) -> crate::error::Result<Vec<
 pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
     match op {
         IrOp::KeepAlive(v) => IrOp::KeepAlive(apply(*v)),
+        IrOp::SameAs(d, v) => IrOp::SameAs(apply(*d), apply(*v)),
         IrOp::AsmOut(d, r) => IrOp::AsmOut(apply(*d), *r),
         IrOp::BitFieldExtract {
             dst,
