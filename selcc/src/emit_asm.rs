@@ -6890,7 +6890,10 @@ fn load_index(instr: &Instruction) -> Vec<u8> {
 /// away), lands on the loop's end, the first instruction after the loop,
 /// and a jump to it from the body leaves the loop (YARPGen seed
 /// 534123150).  The body never jumps out, so such a label is the body's
-/// last point: a NOP there keeps it inside.
+/// last point: a NOP there keeps it inside.  A call whose delay slots end
+/// the body returns to the loop's end the same way (YARPGen seed
+/// 2178338179, a call of ___udiv64 whose result's copy went), and a NOP
+/// there takes its return.
 fn pad_loop_ends(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
     let mut out = instrs.to_vec();
     let mut d = 0;
@@ -6911,7 +6914,10 @@ fn pad_loop_ends(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) ->
             })
             .filter(|l| *l != end_pc && label_map.get(l) == Some(&e))
             .collect();
-        if !inside.is_empty() {
+        let returns_at_end = e > d + 1
+            && matches!(out[e - 1].instr, Instruction::ImmStore { .. })
+            && out[e - 1].reloc.as_ref().is_some_and(|r| r.symbol.starts_with(".L_ret_"));
+        if !inside.is_empty() || returns_at_end {
             out.insert(e, MachInstr { instr: Instruction::Nop, reloc: None });
             for (l, v) in label_map.iter_mut() {
                 if *v > e || (*v == e && !inside.contains(l)) {
