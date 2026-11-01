@@ -74,8 +74,12 @@ def report(args):
     rec = {"seed": seed, "profile": "yarpgen", "stem": stem}
     with tempfile.TemporaryDirectory(prefix="yarpgen_") as t:
         d = pathlib.Path(t)
-        g = subprocess.run([YARPGEN, *YARPGEN_ARGS, "-s", str(seed), "-o", str(d)],
-                           capture_output=True, text=True, timeout=120)
+        g, over = new_csmith.run_cpu([YARPGEN, *YARPGEN_ARGS, "-s", str(seed), "-o", str(d)],
+                                     new_csmith.GEN_CPU_LIMIT, capture_output=True, text=True)
+        if over:
+            rec.update(status="reject", reason=f"yarpgen: past {new_csmith.GEN_CPU_LIMIT} s of CPU")
+            print(json.dumps(rec))
+            return
         if g.returncode != 0 or not (d / "driver.c").exists():
             rec.update(status="reject", reason=f"yarpgen: {(g.stderr.strip().splitlines() or ['no output'])[-1][:120]}")
             print(json.dumps(rec))
