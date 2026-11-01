@@ -856,32 +856,111 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     };
-    let apply = |b: usize, inn: &HashMap<VReg, Reach>| -> HashMap<VReg, Reach> {
-        let mut out = inn.clone();
-        for (v, (killed, gen)) in &transfer[b] {
-            let mut g: Vec<usize> = gen.clone();
-            g.sort_unstable();
-            let gen_reach = if g.len() > REACH_CAP { Reach::All } else { Reach::Sites(g) };
-            if *killed {
-                out.insert(*v, gen_reach);
-            } else {
-                join(out.entry(*v).or_default(), &gen_reach);
+    // A block's facts matter only for the vregs live at its edges: a read
+    // asks for them only where nothing in its own block defined it first,
+    // and facts reach that block only through blocks where it is live.
+    // Keeping every multi-defined vreg in every block cost blocks times
+    // vregs, gigabytes for a long YARPGen function.  Live sets are sorted
+    // lists of dense numbers, `inn` and `out` lists alongside them.
+    let mut multi: Vec<VReg> = sites_of_vreg.keys().copied().collect();
+    multi.sort_unstable();
+    let id_of: HashMap<VReg, u32> = multi.iter().enumerate().map(|(k, &v)| (v, k as u32)).collect();
+    let mut exposed: Vec<Vec<u32>> = vec![Vec::new(); multi.len()];
+    let mut killed_in = vec![usize::MAX; multi.len()];
+    for b in 0..nb {
+        for i in range(b) {
+            for v in source_vregs(&ops[i]) {
+                if let Some(&k) = id_of.get(&v) {
+                    let k = k as usize;
+                    if killed_in[k] != b && exposed[k].last() != Some(&(b as u32)) {
+                        exposed[k].push(b as u32);
+                    }
+                }
+            }
+            if kills(&ops[i]) {
+                for d in dest_vregs(&ops[i]) {
+                    if let Some(&k) = id_of.get(&d) {
+                        killed_in[k as usize] = b;
+                    }
+                }
             }
         }
-        out
+    }
+    let block_kills = |b: usize, v: VReg| transfer[b].get(&v).is_some_and(|e| e.0);
+    let mut live_in: Vec<Vec<u32>> = vec![Vec::new(); nb];
+    let mut live_out: Vec<Vec<u32>> = vec![Vec::new(); nb];
+    let mut todo: Vec<usize> = Vec::new();
+    for (k, blocks) in exposed.iter().enumerate() {
+        let k32 = k as u32;
+        for &b in blocks {
+            let b = b as usize;
+            if live_in[b].last() != Some(&k32) {
+                live_in[b].push(k32);
+                todo.push(b);
+            }
+        }
+        while let Some(b) = todo.pop() {
+            for &p in &bpred[b] {
+                if live_out[p].last() != Some(&k32) {
+                    live_out[p].push(k32);
+                    if live_in[p].last() != Some(&k32) && !block_kills(p, multi[k]) {
+                        live_in[p].push(k32);
+                        todo.push(p);
+                    }
+                }
+            }
+        }
+    }
+    let gen_reach: Vec<HashMap<VReg, (bool, Reach)>> = transfer
+        .iter()
+        .map(|m| {
+            m.iter()
+                .map(|(v, (killed, gen))| {
+                    let mut g = gen.clone();
+                    g.sort_unstable();
+                    (*v, (*killed, if g.len() > REACH_CAP { Reach::All } else { Reach::Sites(g) }))
+                })
+                .collect()
+        })
+        .collect();
+    let apply = |b: usize, inn: &[Reach]| -> Vec<Reach> {
+        let mut at = 0;
+        live_out[b]
+            .iter()
+            .map(|&k| {
+                let came = match live_in[b][at..].binary_search(&k) {
+                    Ok(x) => {
+                        at += x;
+                        inn.get(at).cloned().unwrap_or_default()
+                    }
+                    Err(_) => Reach::None,
+                };
+                match gen_reach[b].get(&multi[k as usize]) {
+                    Some((true, g)) => g.clone(),
+                    Some((false, g)) => {
+                        let mut r = came;
+                        join(&mut r, g);
+                        r
+                    }
+                    None => came,
+                }
+            })
+            .collect()
     };
     // Blocks in program order first, which is nearly the order the facts
     // flow in, then again only where a predecessor's changed.
-    let mut inn: Vec<HashMap<VReg, Reach>> = vec![HashMap::new(); nb];
-    let mut out: Vec<HashMap<VReg, Reach>> = (0..nb).map(|b| apply(b, &HashMap::new())).collect();
+    let mut inn: Vec<Vec<Reach>> = vec![Vec::new(); nb];
+    let mut out: Vec<Vec<Reach>> = (0..nb).map(|b| apply(b, &[])).collect();
     let mut work: Vec<usize> = (0..nb).rev().collect();
     let mut queued = vec![true; nb];
     while let Some(b) = work.pop() {
         queued[b] = false;
-        let mut i_b: HashMap<VReg, Reach> = HashMap::new();
+        let mut i_b: Vec<Reach> = vec![Reach::None; live_in[b].len()];
         for &p in &bpred[b] {
-            for (v, r) in &out[p] {
-                join(i_b.entry(*v).or_default(), r);
+            for (x, k) in live_in[b].iter().enumerate() {
+                if let Ok(y) = live_out[p].binary_search(k) {
+                    join(&mut i_b[x], &out[p][y]);
+                }
             }
         }
         let o = apply(b, &i_b);
@@ -896,10 +975,14 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
+    let inn_of = |b: usize, v: VReg| -> Option<&Reach> {
+        let k = *id_of.get(&v)?;
+        live_in[b].binary_search(&k).ok().map(|x| &inn[b][x])
+    };
     // Whether site k of v reaches block b's entry.  Of a vreg reached by
     // all its sites, one in b itself reaches only round a loop, which the
     // reader settles.
-    let reaches_site = |b: usize, v: VReg, k: usize| match inn[b].get(&v) {
+    let reaches_site = |b: usize, v: VReg, k: usize| match inn_of(b, v) {
         Some(Reach::All) => block_of[sites[k]] != b,
         Some(Reach::Sites(ks)) => ks.binary_search(&k).is_ok(),
         _ => false,
@@ -1021,7 +1104,7 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
                     }
                 }
                 for &k in sites_of_vreg.get(&v).map(|x| x.as_slice()).unwrap_or(&[]) {
-                    let all = matches!(inn[b].get(&v), Some(Reach::All));
+                    let all = matches!(inn_of(b, v), Some(Reach::All));
                     if reaches_site(b, v, k) || (all && block_of[sites[k]] == b && reaches(b, b)) {
                         reach(sites[k], &mut live, &mut stack);
                     }
