@@ -132,10 +132,14 @@ set 139 a PM store right before a DM store through an I4 just written;
 set 140 an L2 load of another word k instructions after a byte or word
 store to L2, or two byte stores, against the system clock; set 141 the
 same after short stores, four byte and short stores, or two bytes three
-apart.
+apart; set 150 libsel's exp_out digit loop, code in L2 or block 0;
+set 151 code in L2 waiting on a DAG write, a product or an L1 load,
+then 0 to 8 NOPs; set 152 hardware loops of 2 to 32 instructions in L2,
+NOPs alone or behind an L2 or L1 load; set 153 set 150's loop moved by 0
+to 7 NOPs.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|150|151|152|153 <case.c>
 """
 
 import sys
@@ -3387,13 +3391,72 @@ def set141():
               + " R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141"):
+def set150():
+    # libsel's exp_out digit loop: a byte load from L2 the counter
+    # addresses, a word load and store of a count in L2, the byte stored
+    # last through the I4 the count addresses; code in L2 or block 0, 0
+    # to 2 NOPs at the top, 16 passes, 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for sec, tag in ((L2, "cl2"), (B0, "c0")):
+        for k in range(3):
+            v(f"eo_{tag}_k{k}", sec, "raw", q("R5 = I2; I0 = I2; I0 = MODIFY(I0, 0x40)(NW); R4 = 1;"
+              + " LCNTR = 64, DO {L}o UNTIL LCE; R0 = 32; LCNTR = 16, DO {L}i UNTIL LCE;" + " NOP;" * k
+              + " R0 = R0 - R4; R1 = R5 + R0; I4 = R1; R2 = DM(0x0, I4) (BWSE); R3 = DM(0x0, I0);"
+              + " R1 = R3 + R4; R1 = R5 + R3, DM(0x0, I0) = R1; I4 = R1; R0 = PASS R0;"
+              + " {L}i: DM(0x10, I4) = R2 (BW); {L}o: NOP; I0 = R8;"))
+
+
+def set151():
+    # Code in L2: a DAG write used at once, a product used at once, an L1
+    # load used at once, or nothing, then 0 to 8 NOPs; jump loops (16-bit
+    # NOPs) and hardware loops (48-bit): how much of the fetch the wait
+    # covers.
+    waits = {"none": "", "dag": "I4 = R3; R0 = DM(0x0, I4);", "mul": "R5 = R1 * R4 (SSI); R0 = R5 + R1;",
+             "ld": "R0 = DM(I0, M5); R1 = R0 + R1;"}
+    for wn, w in waits.items():
+        for k in range(9):
+            for style in ("j", "h"):
+                v(f"ov_{wn}_{style}_k{k}", L2, style, w + N * k)
+
+
+def set152():
+    # Code in L2: hardware loops of 2 to 32 instructions, NOPs alone, with
+    # an L2 load first, or an L1 load first, 64 passes, 16 runs: what an
+    # instruction costs in a short loop against a long one.
+    def q(text):
+        return '"' + text + ' "'
+
+    for n in (2, 3, 4, 6, 8, 12, 16, 24, 32):
+        for fn, first in (("nop", "NOP;"), ("l2", "R0 = DM(I2, M5);"), ("l1", "R0 = DM(I0, M5);")):
+            v(f"sl_{fn}_n{n}", L2, "raw", q("LCNTR = 16, DO {L}o UNTIL LCE; LCNTR = 64, DO {L}i UNTIL LCE; " + first
+              + " NOP;" * (n - 2) + " {L}i: NOP; {L}o: NOP;"))
+
+
+def set153():
+    # Set 150's loop in L2 with 0 to 2 NOPs at its top, moved by 0 to 7
+    # NOPs run once before it: how much of a NOP's cost is where the loop
+    # falls.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(8):
+        for k in range(3):
+            v(f"eoa_k{k}_p{pad}", L2, "raw", q("NOP; " * pad + "R5 = I2; I0 = I2; I0 = MODIFY(I0, 0x40)(NW); R4 = 1;"
+              + " LCNTR = 64, DO {L}o UNTIL LCE; R0 = 32; LCNTR = 16, DO {L}i UNTIL LCE;" + " NOP;" * k
+              + " R0 = R0 - R4; R1 = R5 + R0; I4 = R1; R2 = DM(0x0, I4) (BWSE); R3 = DM(0x0, I0);"
+              + " R1 = R3 + R4; R1 = R5 + R3, DM(0x0, I0) = R1; I4 = R1; R0 = PASS R0;"
+              + " {L}i: DM(0x10, I4) = R2 (BW); {L}o: NOP; I0 = R8;"))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "150", "151", "152", "153"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "150": set150, "151": set151, "152": set152, "153": set153}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

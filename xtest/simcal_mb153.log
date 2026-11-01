@@ -1,0 +1,27 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb eoa_k0_p0 10025
+mb eoa_k1_p0 10511
+mb eoa_k2_p0 10918
+mb eoa_k0_p1 9689
+mb eoa_k1_p1 10511
+mb eoa_k2_p1 11394
+mb eoa_k0_p2 9447
+mb eoa_k1_p2 10325
+mb eoa_k2_p2 11394
+mb eoa_k0_p3 10101
+mb eoa_k1_p3 10662
+mb eoa_k2_p3 10922
+mb eoa_k0_p4 10104
+mb eoa_k1_p4 10645
+mb eoa_k2_p4 10550
+mb eoa_k0_p5 9450
+mb eoa_k1_p5 10647
+mb eoa_k2_p5 11497
+mb eoa_k0_p6 9693
+mb eoa_k1_p6 10666
+mb eoa_k2_p6 11512
+mb eoa_k0_p7 10030
+mb eoa_k1_p7 10335
+mb eoa_k2_p7 10553
+
+got 55 ticks 473991

@@ -1,0 +1,30 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sl_nop_n2 2044
+mb sl_l2_n2 2602
+mb sl_l1_n2 3228
+mb sl_nop_n3 2966
+mb sl_l2_n3 3439
+mb sl_l1_n3 2966
+mb sl_nop_n4 2968
+mb sl_l2_n4 3794
+mb sl_l1_n4 3526
+mb sl_nop_n6 4840
+mb sl_l2_n6 6024
+mb sl_l1_n6 6043
+mb sl_nop_n8 5779
+mb sl_l2_n8 6842
+mb sl_l1_n8 6334
+mb sl_nop_n12 9524
+mb sl_l2_n12 9347
+mb sl_l1_n12 9136
+mb sl_nop_n16 11958
+mb sl_l2_n16 13334
+mb sl_l1_n16 11411
+mb sl_nop_n24 17584
+mb sl_l2_n24 18113
+mb sl_l1_n24 17972
+mb sl_nop_n32 22675
+mb sl_l2_n32 23740
+mb sl_l1_n32 23222
+
+got 55 ticks 4d1b97

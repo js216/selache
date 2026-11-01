@@ -1,0 +1,9 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb eo_cl2_k0 10025
+mb eo_cl2_k1 10511
+mb eo_cl2_k2 10918
+mb eo_c0_k0 5990
+mb eo_c0_k1 6006
+mb eo_c0_k2 5974
+
+got 55 ticks 13f712
