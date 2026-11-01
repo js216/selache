@@ -610,6 +610,11 @@ pub struct Machine<'p> {
     /// When the instruction before formed its address: the running one
     /// forms its own a cycle later at the soonest.
     prev_addr: u64,
+    /// The last instruction that stored over the PM bus.
+    pm_store_at: u64,
+    /// Per I register, the instruction that loaded it from memory with a
+    /// PM store among the two before it.
+    pm_store_load: [u64; 16],
     /// When the address registers the instruction running now uses were
     /// ready.
     addr_ready: u64,
@@ -781,6 +786,8 @@ impl<'p> Machine<'p> {
             l2_pm_same: 0,
             dag_held: 0,
             prev_addr: 0,
+            pm_store_at: 0,
+            pm_store_load: [0; 16],
             addr_ready: 0,
             compute_held: 0,
             l2_fetch_part: 0,
@@ -1702,6 +1709,9 @@ impl<'p> Machine<'p> {
     }
 
     fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
+        if (ureg >> 4) & 0xF == 1 && self.pm_store_at + 2 >= self.instret && self.pm_store_at < self.instret {
+            self.pm_store_load[(ureg & 15) as usize] = self.instret;
+        }
         let w = self.read32(addr)?;
         if lw {
             let w2 = self.read32(addr + if is_byte_space(addr) { 4 } else { 1 })?;
@@ -2595,6 +2605,19 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// Whether the instruction stores over the PM bus.
+    fn stores_over_pm(instr: &Instruction) -> bool {
+        use Instruction::*;
+        match instr {
+            DualMove { pm, .. } => pm.write,
+            UregDagMove { pm, write, .. } | UregMemAccess { pm, write, .. } => *pm && *write,
+            ImmStore { pm, .. } => *pm,
+            ComputeLoadStore { access, .. } => access.pm && access.write,
+            SubWordMove { write, addr: SubAddr::Dag { pm, .. } | SubAddr::Imm { pm, .. }, .. } => *pm && *write,
+            _ => false,
+        }
+    }
+
     /// Whether the instruction moves data over the PM bus.
     fn uses_pm_bus(instr: &Instruction) -> bool {
         use Instruction::*;
@@ -3422,6 +3445,9 @@ impl<'p> Machine<'p> {
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        if Self::stores_over_pm(&instr) {
+            self.pm_store_at = self.instret;
+        }
         // A miss with no branch taken since its access does not overlap a
         // wait of the instruction it falls on for a DAG register, as a
         // block conflict does not (set 65): on the board libsel's first
@@ -4109,6 +4135,17 @@ impl<'p> Machine<'p> {
                     // indirect branch too.
                     self.dag_wait(8 + (pm_i & 7) as usize);
                     self.dag_wait(24 + (pm_m & 7) as usize);
+                    // Right after a load of its I register that a PM store
+                    // came at most two instructions before, the jump takes
+                    // a cycle more on the board: not with a DM store, a
+                    // write of the I register or a PM load there instead,
+                    // nor with an instruction between the load and the
+                    // jump (llvm-bench stanford towers' Push returning, 23
+                    // variants of its end timed on the board; why is not
+                    // established).
+                    if self.pm_store_load[8 + (pm_i & 7) as usize] + 1 == self.instret {
+                        self.cycles += 1;
+                    }
                     self.flush(delayed);
                     let t = self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]);
                     if call {
@@ -4815,6 +4852,31 @@ mod tests {
             cycles(&["R3 = 0x20000000", "NOP", "NOP", "NOP", set_i4, "R1 = DM(I4, M5)"])
         };
         assert_eq!(with("I4 = R3"), with("I4 = 0x20000000") + 4);
+    }
+
+    /// An indirect jump right after a load of its I register takes a
+    /// cycle more when a PM store came just before the load, and not with
+    /// an instruction between the load and the jump (llvm-bench stanford
+    /// towers' Push returning, timed on the board).
+    #[test]
+    fn a_jump_through_an_i_register_loaded_after_a_pm_store_waits() {
+        let run = |store: &str, gap: bool| {
+            let mut v: Vec<String> = ["I4 = 0x2C0000", "I13 = 0x2C0010", "M5 = 0", "M13 = 0", "", "DM(I4, M5) = R0"]
+                .map(String::from)
+                .to_vec();
+            v.extend(std::iter::repeat_n("NOP".to_string(), 6));
+            v.extend([store, "I12 = DM(I4, M5)"].map(String::from));
+            if gap {
+                v.push("NOP".into());
+            }
+            v.extend(["JUMP (M13, I12) (DB)", "NOP", "NOP", "NOP"].map(String::from));
+            v[4] = format!("R0 = 0x{:x}", 0x100 + v.len());
+            v.push("NOP".into());
+            let lines: Vec<&str> = v.iter().map(String::as_str).collect();
+            cycles(&lines)
+        };
+        let pm = |gap| run("PM(I13, M13) = R1", gap) as i64 - run("DM(0x4, I4) = R1", gap) as i64;
+        assert_eq!(pm(false), pm(true) + 1);
     }
 
     /// A store that waited for its I4 holds the L2 read behind it until a
