@@ -197,9 +197,11 @@ fn build(p: &Parts) -> Option<Instruction> {
             else {
                 return None;
             };
-            // One over each bus; both loads or both stores, so neither
-            // reads a word the other writes in the same cycle.
-            if pa == pb || wa != wb {
+            // One over each bus, and both loads: nothing here tells the
+            // two addresses apart, and of two writes to one word in a
+            // cycle no manual says which stays, or with a read whether it
+            // sees the word before the write.
+            if pa == pb || wa || wb {
                 return None;
             }
             let (dm, pm) = if pa {
@@ -408,6 +410,20 @@ mod tests {
         })
     }
 
+    fn store(pm: bool, i: u8, m: u8, dreg: u32) -> MachInstr {
+        plain(Instruction::UregDagMove {
+            pm,
+            write: true,
+            ureg: dreg,
+            i_reg: i,
+            m_reg: m,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+            lw: false,
+        })
+    }
+
     fn fmul(rn: u32, rx: u32, ry: u32) -> MachInstr {
         plain(Instruction::Compute {
             cond: target::COND_TRUE,
@@ -455,6 +471,14 @@ mod tests {
     #[test]
     fn a_read_after_a_write_stays_apart() {
         let run = vec![fmul(8, 0, 4), fadd(12, 8, 12)];
+        assert_eq!(pack(&run, &mut HashMap::new()).len(), 2);
+    }
+
+    /// A DM store and a PM store may write one word: each stays its own
+    /// instruction, in order (csmith seed 1932584552).
+    #[test]
+    fn two_stores_stay_apart() {
+        let run = vec![store(true, 12, 13, 1), store(false, 4, 5, 0)];
         assert_eq!(pack(&run, &mut HashMap::new()).len(), 2);
     }
 
