@@ -299,6 +299,11 @@ pub struct TranslationUnit {
     /// types still see the cap.  See `selcc/src/types.rs`
     /// `Type::Struct::packed` for the full rationale.
     pub struct_packs: Vec<(String, u8)>,
+    /// Whether a struct or union with members was declared under
+    /// `#pragma pack(1)`, the only way an object can sit below its type's
+    /// alignment, and a pointer to it, as `&packed.member` gives, below
+    /// what it points at.
+    pub packs_to_bytes: bool,
     pub enum_constants: Vec<(String, i64)>,
     /// Names of functions known to be variadic (declared with `...`),
     /// including forward declarations of externs. Looked up by call

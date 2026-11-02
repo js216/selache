@@ -149,6 +149,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             variadic_functions: &unit.variadic_functions,
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &unit.asm_specs,
         };
         if let Err(e) = lower::lower_function_with_known(func, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
@@ -205,6 +206,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             variadic_functions: &unit.variadic_functions,
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &unit.asm_specs,
         };
         if let Err(Error::Compile { msg }) = lower::lower_function_with_known(&probe, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
@@ -389,6 +391,7 @@ pub fn emit_module_sections(
             variadic_functions: &unit.variadic_functions,
         check_constraints: false,
         struct_packs: &unit.struct_packs,
+        packs_to_bytes: unit.packs_to_bytes,
         asm_specs: &unit.asm_specs,
     };
     let mut lowered: Vec<crate::inline::Fn> = Vec::new();

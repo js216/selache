@@ -651,6 +651,8 @@ struct Parser<'a> {
     /// `try_consume_pack_marker` decodes; see
     /// `selcc/src/preproc.rs::PRAGMA_PACK_MARKER_PREFIX`.
     current_pack: u8,
+    /// See `TranslationUnit::packs_to_bytes`.
+    packs_to_bytes: bool,
     /// `#pragma pack(push)` / `pack(pop)` stack of pack values.  Each
     /// `push` records the value to restore on the next `pop`.
     pack_stack: Vec<u8>,
@@ -738,6 +740,7 @@ impl<'a> Parser<'a> {
             params_before: None,
             aligned_names: std::collections::HashMap::new(),
             current_pack: 0,
+            packs_to_bytes: false,
             pack_stack: Vec::new(),
         })
     }
@@ -3098,6 +3101,7 @@ impl<'a> Parser<'a> {
             globals,
             typedefs,
             struct_packs,
+            packs_to_bytes: self.packs_to_bytes,
             struct_defs,
             enum_constants: self
                 .enum_constants
@@ -3439,6 +3443,7 @@ impl<'a> Parser<'a> {
         } else {
             self.current_pack
         };
+        self.packs_to_bytes |= packed == 1 && !fields.is_empty();
         if let Some(n) = &name {
             if !fields.is_empty() {
                 self.known_struct_defs.insert(n.clone(), fields.clone());

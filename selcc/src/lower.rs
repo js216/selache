@@ -206,6 +206,8 @@ struct LowerCtx<'u> {
     /// translation unit. Storage sizing still uses the existing natural
     /// window policy, but member offsets must honor the cap.
     struct_packs: Vec<(String, u8)>,
+    /// See `ast::TranslationUnit::packs_to_bytes`.
+    packs_to_bytes: bool,
     /// Enum constants: name -> value.
     enum_constants: HashMap<String, i64>,
     /// Typedef mappings: name -> resolved type.
@@ -411,6 +413,7 @@ impl LowerCtx<'_> {
             goto_labels: HashMap::new(),
             struct_defs: Vec::new(),
             struct_packs: Vec::new(),
+            packs_to_bytes: false,
             enum_constants: HashMap::new(),
             typedefs: Vec::new(),
             func_name: String::new(),
@@ -2133,6 +2136,7 @@ pub fn lower_function(
         variadic_functions: &HashSet::new(),
         check_constraints: true,
         struct_packs: &[],
+        packs_to_bytes: false,
         asm_specs: &[],
     };
     lower_function_with_known(
@@ -2164,6 +2168,8 @@ pub struct LowerUnitCtx<'a> {
     /// what the AST passes made of it.
     pub check_constraints: bool,
     pub struct_packs: &'a [(String, u8)],
+    /// See `ast::TranslationUnit::packs_to_bytes`.
+    pub packs_to_bytes: bool,
 }
 
 /// A name used where no declaration before it is in scope.
@@ -3196,6 +3202,7 @@ pub fn lower_function_with_known(
     ctx.globals = Globals { unit: global_types, own: HashMap::new() };
     ctx.struct_defs = struct_defs.to_vec();
     ctx.struct_packs = unit.struct_packs.to_vec();
+    ctx.packs_to_bytes = unit.packs_to_bytes;
     ctx.typedefs = typedefs.to_vec();
     ctx.func_name = func.name.clone();
     ctx.return_type = func.return_type.clone();
@@ -6622,8 +6629,10 @@ fn lvalue_indexed_base_can_shift_alignment(expr: &Expr, ctx: &LowerCtx, align: u
     }
 }
 
+/// A short through a pointer is aligned (C99 6.3.2.3p7), but where the unit
+/// packs a type to bytes, a pointer to a packed member may point anywhere.
 fn lvalue_short_access_may_be_unaligned(expr: &Expr, ctx: &LowerCtx) -> bool {
-    matches!(expr, Expr::Deref(_) | Expr::Index(..) | Expr::Arrow(..))
+    (ctx.packs_to_bytes && matches!(expr, Expr::Deref(_) | Expr::Index(..) | Expr::Arrow(..)))
         || lvalue_needs_unaligned_short_access(expr, ctx)
         || lvalue_indexed_base_can_shift_alignment(expr, ctx, 2)
 }
@@ -9188,13 +9197,15 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     return Ok(emit_byte_load(ctx, ptr, signed));
                 }
                 if is_short_scalar(pt, ctx) {
-                    // Short pointee: byte-packed `short[N]` puts two
-                    // halves per word, so the addressed half (low or
-                    // high) must be extracted by mask+shift just like
-                    // a char element.  Sign-extend per the resolved
+                    // Short pointee: one 16-bit load where the short is
+                    // aligned, two byte loads where a packed type may
+                    // have put it anywhere.  Sign-extend per the resolved
                     // pointee signedness so an `int16_t` load surfaces
                     // negative values correctly through the int-promote.
                     let signed = !resolve_type(pt, ctx).is_unsigned();
+                    if !lvalue_short_access_may_be_unaligned(expr, ctx) {
+                        return Ok(emit_short_load(ctx, ptr, signed));
+                    }
                     return Ok(emit_unaligned_short_load(ctx, ptr, signed));
                 }
             }
@@ -9296,12 +9307,13 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     return Ok(emit_byte_load(ctx, addr, signed));
                 }
                 if is_short_scalar(et, ctx) {
-                    // Short element: byte-packed two halves per word, so
-                    // the addressed half must be extracted by mask+shift
-                    // (see `emit_short_load`).  Sign-extend per resolved
-                    // signedness so a signed `int16_t` element promotes
-                    // correctly.
+                    // Short element: as the Deref branch above.
+                    // Sign-extend per resolved signedness so a signed
+                    // `int16_t` element promotes correctly.
                     let signed = !resolve_type(et, ctx).is_unsigned();
+                    if !lvalue_short_access_may_be_unaligned(expr, ctx) {
+                        return Ok(emit_short_load(ctx, addr, signed));
+                    }
                     return Ok(emit_unaligned_short_load(ctx, addr, signed));
                 }
             }
@@ -18186,6 +18198,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         lower_function_with_known(
@@ -18744,6 +18757,7 @@ mod tests {
             variadic_functions: &known,
             check_constraints: false,
             struct_packs: &[],
+            packs_to_bytes: false,
             asm_specs: &[],
         };
         let ops = lower_function_with_known(&unit.functions[0], &none, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit)
@@ -19968,6 +19982,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let f = unit.functions.iter().find(|f| f.name == "f").unwrap();
@@ -20560,6 +20575,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let ops = lower_function_with_known(
@@ -21118,6 +21134,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let ops = lower_function_with_known(
@@ -21259,6 +21276,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let ops = lower_function(
@@ -21380,6 +21398,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let ops = lower_function_with_known(
@@ -22019,6 +22038,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let f = unit.functions.iter().find(|f| f.name == "f").unwrap();
@@ -22068,6 +22088,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let test_main = unit
@@ -22131,6 +22152,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let test_main = unit
@@ -22190,6 +22212,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let sum = unit.functions.iter().find(|f| f.name == "sum").unwrap();
@@ -22260,6 +22283,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let ops = lower_function_with_known(
@@ -22312,6 +22336,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let ops = lower_function_with_known(
@@ -22348,6 +22373,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let result = lower_function_with_known(
@@ -22388,6 +22414,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &[],
         };
         let result = lower_function_with_known(
@@ -22434,6 +22461,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &unit.asm_specs,
         };
         lower_function_with_known(
@@ -22678,6 +22706,7 @@ mod tests {
             variadic_functions: &HashSet::new(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &unit.asm_specs,
         };
         let func = unit.functions.iter().find(|f| f.name == name).expect("function");
