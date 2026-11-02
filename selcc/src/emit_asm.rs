@@ -6335,6 +6335,7 @@ fn emit_function_with(
     } else {
         crate::simd::fill_mode_slots(&optimized, &mut label_map)
     };
+    optimized = drop_empty_hw_loops(&optimized, &mut label_map);
     optimized = pad_loop_ends(&optimized, &mut label_map);
     optimized = pad_loop_tops(&optimized, &mut label_map);
     if debug_fn {
@@ -6931,6 +6932,25 @@ fn load_index(instr: &Instruction) -> Vec<u8> {
         } => vec![dag(pm, i_reg)],
         _ => Vec::new(),
     }
+}
+
+/// A hardware loop whose body the passes after the IR's have emptied (its
+/// copies coalesced away) would end on its own DO, which selsim refuses
+/// and no manual defines (csmith seed 3813059200): it does nothing, so it
+/// goes, and an outer loop it leaves empty after it.
+fn drop_empty_hw_loops(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
+    let mut out = instrs.to_vec();
+    while let Some(d) = (0..out.len()).find(|&d| {
+        matches!(out[d].instr, Instruction::DoLoop { end_pc, .. } if label_map.get(&end_pc) == Some(&(d + 1)))
+    }) {
+        out.remove(d);
+        for v in label_map.values_mut() {
+            if *v > d {
+                *v -= 1;
+            }
+        }
+    }
+    out
 }
 
 /// A label inside a hardware loop's body that nothing follows before the
