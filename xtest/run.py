@@ -289,12 +289,19 @@ def prepare_corpus(key, src, board_too):
 
 
 def resolve(args):
-    """Cases named on the command line: corpus names, or paths to .c files."""
+    """Cases named on the command line: corpus names, or paths to .c files.
+    A case named twice runs once; two files of one name are refused, as
+    both would build into the same build/ files at once."""
     out = []
     for a in args:
         p = Path(a).resolve() if a.endswith(".c") else caselist.path(a)
         if p is None or not p.exists():
             sys.exit(f"run.py: no case {a}")
+        same = next((q for q in out if q.stem == p.stem), None)
+        if same == p:
+            continue
+        if same:
+            sys.exit(f"run.py: {same} and {p} share the name {p.stem}")
         out.append(p)
     return out
 
