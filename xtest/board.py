@@ -30,8 +30,11 @@ MARK = "--- sel-board-output ---"
 
 
 class Board:
-    def __init__(self, host=BOARD, spool=SPOOL):
+    def __init__(self, host=BOARD, spool=SPOOL, first=False):
+        """`first`: this client's jobs go ahead of those of the clients
+        without it (fuzz_board.sh serves first/ before in/)."""
         self.host, self.spool = host, spool
+        self.queue = f"{spool}/first" if first else f"{spool}/in"
         self.id = re.sub(r"[^A-Za-z0-9-]", "-", f"{socket.gethostname()}-{os.getpid()}")
         self.seq = 0
         self.unshipped = {}
@@ -50,14 +53,14 @@ class Board:
                               stdin=stdin, capture_output=True, text=True, errors="replace", env=self.env)
 
     def serving(self):
-        return self.ssh(f"test -d {self.spool}/in && echo yes") == "yes"
+        return self.ssh(f"test -d {self.queue} && echo yes") == "yes"
 
     def ship(self, ldr):
         """Queue one boot stream; returns the job name its result comes back under."""
         self.seq += 1
         job = f"{self.id}-{self.seq}.{Path(ldr).name}"
         with open(ldr, "rb") as f:
-            p = self.ssh_run(f"cat > {self.spool}/in/.{job} && mv {self.spool}/in/.{job} {self.spool}/in/{job}", f)
+            p = self.ssh_run(f"cat > {self.queue}/.{job} && mv {self.queue}/.{job} {self.queue}/{job}", f)
         name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", job)
         if p.returncode != 0:
             self.unshipped[name] = f"ssh exit {p.returncode}: {p.stderr.strip() or 'no message'}"
@@ -83,7 +86,7 @@ class Board:
         if not res:
             # Where the job stands on the board, for telling a stream the
             # board never took from one it ran and lost.
-            seen = self.ssh(f"cd {self.spool} && ls -a in out failed | grep -F '{job.split('.', 1)[0]}.' | tr '\\n' ' '")
+            seen = self.ssh(f"cd {self.spool} && ls -a {self.queue} out failed | grep -F '{job.split('.', 1)[0]}.' | tr '\\n' ' '")
             self.text = f"board: {seen.strip() or 'no trace of the job'}\n{self.text}"
         return res
 
@@ -93,7 +96,7 @@ class Board:
 
     def close(self):
         """Withdraw whatever of this client's is still queued, and disconnect."""
-        self.ssh(f"rm -f {self.spool}/in/{self.id}-* {self.spool}/in/.{self.id}-* {self.spool}/out/{self.id}-*")
+        self.ssh(f"rm -f {self.queue}/{self.id}-* {self.queue}/.{self.id}-* {self.spool}/out/{self.id}-*")
         self.close_connection()
 
     def run(self, ldrs):

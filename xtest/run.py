@@ -418,8 +418,8 @@ def ensure_archive():
 class BoardFeed:
     """Ship prepared cases to the board keeping two queued, and hand each
     back with its result, in the order shipped."""
-    def __init__(self):
-        self.board = boardlib.Board()
+    def __init__(self, first=False):
+        self.board = boardlib.Board(first=first)
         self.pending = []
 
     def serving(self):
@@ -524,7 +524,7 @@ def corpus(args):
             print(f"[{ran}/{len(todo)}] {ran / el:.1f}/s ETA {int(eta) // 60}m{int(eta) % 60:02d}s ",
                   end="", flush=True)
 
-    feed = BoardFeed()
+    feed = BoardFeed(first=True)
     if not feed.serving():
         sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
     ensure_archive()

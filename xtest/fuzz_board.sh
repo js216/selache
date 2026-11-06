@@ -10,7 +10,9 @@
 # so any number of them can queue at once and each collects only its own.
 #
 # A client drops a boot stream named
-# <name>.0x<expect>.ldr into <spool>/in and this boots it, reads the
+# <name>.0x<expect>.ldr into <spool>/in, or <spool>/first to go ahead of
+# every job in <spool>/in (run.py corpus does, its fuzz does not), and this
+# boots it, reads the
 # harness's "got <hex> ticks <hex>" line back, compares against the expect
 # that travelled in the filename, and writes <spool>/out/<name>.res for the
 # host to collect.  A case that does not pass leaves its .ldr and the end of
@@ -121,7 +123,20 @@ summary()
       "$n" "$pass" "$((el / 60))" "$((el % 60))"
 }
 
+# What the loader printed for the try just made, into its log, ended
+# with a line break as each try's section is.
+log_output()
+{
+   cat "$DSP_OUT" >> "$LOADER_LOG"
+   if [ -n "$(tail -c 1 "$DSP_OUT")" ]; then
+      echo >> "$LOADER_LOG"
+   fi
+}
+
 # One case, given its .ldr.  Sets `verdict` and `why`, and counts it.
+# What the loader printed stays in $DSP_OUT byte for byte, a NUL the
+# program printed among them, for the client; a shell variable cannot
+# hold a NUL, so `out`, which the answer is read from, has them removed.
 run_case()
 {
    f=$1
@@ -133,21 +148,24 @@ run_case()
 
    t0=$(now_cs)
    : > "$LOADER_LOG"
-   out=$(locked "$loader" -b "$baud" "$cmd" "$f" "$wait_ms" 2>> "$LOADER_LOG")
+   locked "$loader" -b "$baud" "$cmd" "$f" "$wait_ms" > "$DSP_OUT" 2>> "$LOADER_LOG"
    t1=$(now_cs)
    ms=$(((t1 - t0) * 10))
    try1_ms=$ms
-   printf '== try 1, %s ms budget, %s ms elapsed ==\n%s\n' \
-      "$wait_ms" "$try1_ms" "$out" >> "$LOADER_LOG"
+   printf '== try 1, %s ms budget, %s ms elapsed ==\n' "$wait_ms" "$try1_ms" >> "$LOADER_LOG"
+   log_output
 
+   out=$(tr -d '\000' < "$DSP_OUT")
    got=$(echo "$out" | awk '/^got /{print $2; exit}')
    faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
    # No answer yet: give it the long wait once.  If it answers now it was
    # slow, not hung.  A fault is no slow case.
    slow=
    if [ -z "$got" ] && [ -z "$faulted" ]; then
-      out=$(locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" 2>> "$LOADER_LOG")
-      printf '== try 2, %s ms budget ==\n%s\n' "$slow_wait_ms" "$out" >> "$LOADER_LOG"
+      locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" > "$DSP_OUT" 2>> "$LOADER_LOG"
+      printf '== try 2, %s ms budget ==\n' "$slow_wait_ms" >> "$LOADER_LOG"
+      log_output
+      out=$(tr -d '\000' < "$DSP_OUT")
       got=$(echo "$out" | awk '/^got /{print $2; exit}')
       faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
       [ -n "$got" ] && slow=1
@@ -202,15 +220,18 @@ prune()
    done
    ls -1t "$SPOOL"/failed/*.slow.loader 2>/dev/null | tail -n +$((FAILED_KEEP + 1)) |
    while read -r old; do rm -f "$old"; done
+   ls -1t "$SPOOL"/failed/*.loader 2>/dev/null | grep -v '\.slow\.loader$' | tail -n +$((FAILED_KEEP + 1)) |
+   while read -r old; do rm -f "$old"; done
    find "$SPOOL/out" -type f -mmin +60 -exec rm -f {} +
-   find "$SPOOL/in" -type f -mmin +60 \( -name '.*' -o ! -name '*.0x*.ldr' \) -exec rm -f {} +
+   find "$SPOOL/first" "$SPOOL/in" -type f -mmin +60 \( -name '.*' -o ! -name '*.0x*.ldr' \) -exec rm -f {} +
 }
 
 # Names the fields of every case line below, in order.
 HEADER="# time verdict wall_ms dsp_us cycles got job [why]"
 
-mkdir -p "$SPOOL/in" "$SPOOL/out" "$SPOOL/failed" || exit 2
+mkdir -p "$SPOOL/first" "$SPOOL/in" "$SPOOL/out" "$SPOOL/failed" || exit 2
 LOADER_LOG=$SPOOL/.loader
+DSP_OUT=$SPOOL/.dsp_out
 
 # One server per spool.  Two of them race for the same case: both see it,
 # one boots it and deletes it, and the other calls the loader on a file that
@@ -229,8 +250,11 @@ echo "fuzz_board: spool $SPOOL, loader $loader, $cmd, waiting for cases"
 printf '%s\n' "$HEADER"
 
 while :; do
-   # Oldest first: every client is served in the order its jobs arrived.
-   f=$(ls -1tr "$SPOOL"/in/*.0x*.ldr 2>/dev/null | head -1)
+   # first/ before in/: a corpus run's jobs before the fuzzers'.  Within
+   # each, oldest first: its clients are served in the order their jobs
+   # arrived.
+   f=$(ls -1tr "$SPOOL"/first/*.0x*.ldr 2>/dev/null | head -1)
+   [ -z "$f" ] && f=$(ls -1tr "$SPOOL"/in/*.0x*.ldr 2>/dev/null | head -1)
    if [ -z "$f" ]; then
       sleep 0.2
       continue
@@ -241,7 +265,7 @@ while :; do
    res=$SPOOL/out/$name.res
    # What the DSP sent, for a client that checks what a program prints;
    # there before the result, which is what the client waits for.
-   printf '%s\n' "$out" > "$SPOOL/out/$name.txt"
+   cp "$DSP_OUT" "$SPOOL/out/$name.txt"
    # Written under a temporary name and moved into place: the driver polls
    # for $res with `test -f`, which is true the moment the shell creates it,
    # and an empty answer reads as a board that never replied.
