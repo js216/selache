@@ -3609,7 +3609,11 @@ impl<'p> Machine<'p> {
             // (set 106, nb_pm_st_*), as a taken branch's refill does.
             self.cache_due.push((self.instret + 5, key, if in_loop { u64::MAX } else { self.flushes }));
         }
-        let dm_blocks = if pm_bus && !matches!(instr, Instruction::DualMove { .. }) { 0 } else { self.data_blocks };
+        // Nor does the DM half of a dual move: the PM access puts the fetch
+        // off, so the block is free for it (set 185: a load from the
+        // code's block beside a PM load costs what the PM load alone does;
+        // dsp/chain_asm.s's tap loop, 24 % high before).
+        let dm_blocks = if pm_bus { 0 } else { self.data_blocks };
         // A data access takes the block the fetch is in: in a delayed
         // branch's slots the target's (on the board a call from block 0 to
         // block 1, its frame pushed in the slots, costs a cycle less than
@@ -6144,6 +6148,23 @@ mod tests {
         };
         let per8 = |last: &str| at(16, last) - at(8, last);
         assert_eq!(per8("F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14)"), per8("F1 = F4 * F3, R4 = DM(I0, M6)"));
+    }
+
+    /// A dual move whose DM half is in the code's block and PM half in
+    /// another takes no block conflict: a pass costs what the PM half
+    /// alone does (set 185, cf_dmpm_k* against cf_pm_k*).
+    #[test]
+    fn a_dual_move_with_only_its_dm_half_in_the_code_block_is_free() {
+        let at = |passes: u32, last: &str| {
+            let lc = format!("LCNTR = {passes} , DO (PC, 2) UNTIL LCE");
+            let lines = ["I0 = 0x2C0100", "I8 = 0x300200", "M6 = 1", "M14 = 1", "NOP", &lc, "F0 = F0 + F2", last];
+            let p = Box::leak(Box::new(program_at(0x16_0000, &lines)));
+            let mut m = zeroed(p);
+            assert_eq!(m.run(1000), Stop::Halted);
+            m.cycles
+        };
+        let per8 = |last: &str| at(16, last) - at(8, last);
+        assert_eq!(per8("F1 = F4 * F3, R4 = DM(I0, M6), R3 = PM(I8, M14)"), per8("F1 = F4 * F3, R3 = PM(I8, M14)"));
     }
 
     /// A MODE1 switch of more than PEYEN waits: six cycles, five right
