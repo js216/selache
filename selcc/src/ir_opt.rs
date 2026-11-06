@@ -2003,27 +2003,48 @@ fn frame_addr_calc_vregs(ops: &[IrOp]) -> (HashSet<VReg>, HashSet<VReg>) {
     (addr_defs, offset_consts)
 }
 
-fn remove_dead_frame_addr_calcs(mut current: Vec<IrOp>) -> Vec<IrOp> {
-    loop {
-        let mut used = HashSet::new();
-        for op in &current {
-            for vreg in source_vregs(op) {
-                used.insert(vreg);
-            }
+fn remove_dead_frame_addr_calcs(current: Vec<IrOp>) -> Vec<IrOp> {
+    // An address calculation goes when nothing reads its result, and its
+    // operands' uses go with it, which can leave them unread in turn: one
+    // pass with a count of uses, not a pass a link of the chain (a 129000
+    // op function took minutes).  What counts as an address calculation
+    // only shrinks as they go, so it is found once.
+    let (addr_defs, offset_consts) = frame_addr_calc_vregs(&current);
+    let removable = |op: &IrOp| match op {
+        IrOp::FrameAddr(dst, _) => Some(*dst),
+        IrOp::Copy(dst, _) | IrOp::Add(dst, _, _) if addr_defs.contains(dst) => Some(*dst),
+        IrOp::LoadImm(dst, _) if offset_consts.contains(dst) => Some(*dst),
+        _ => None,
+    };
+    let mut uses: HashMap<VReg, usize> = HashMap::new();
+    let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
+    for (i, op) in current.iter().enumerate() {
+        for v in source_vregs(op) {
+            *uses.entry(v).or_default() += 1;
         }
-
-        let (addr_defs, offset_consts) = frame_addr_calc_vregs(&current);
-        let before = current.len();
-        current.retain(|op| match op {
-            IrOp::FrameAddr(dst, _) => used.contains(dst),
-            IrOp::Copy(dst, _) | IrOp::Add(dst, _, _) if addr_defs.contains(dst) => used.contains(dst),
-            IrOp::LoadImm(dst, _) if offset_consts.contains(dst) => used.contains(dst),
-            _ => true,
-        });
-        if current.len() == before {
-            return current;
+        if let Some(d) = removable(op) {
+            defs.entry(d).or_default().push(i);
         }
     }
+    let mut dead = vec![false; current.len()];
+    let mut work: Vec<usize> = defs
+        .iter()
+        .filter(|(d, _)| !uses.contains_key(d))
+        .flat_map(|(_, is)| is.iter().copied())
+        .collect();
+    while let Some(i) = work.pop() {
+        if std::mem::replace(&mut dead[i], true) {
+            continue;
+        }
+        for v in source_vregs(&current[i]) {
+            let n = uses.get_mut(&v).expect("a source is counted");
+            *n -= 1;
+            if *n == 0 {
+                work.extend(defs.get(&v).into_iter().flatten().copied());
+            }
+        }
+    }
+    current.into_iter().zip(dead).filter_map(|(op, d)| (!d).then_some(op)).collect()
 }
 
 /// Rewrite indirect accesses through a known frame address back to direct
@@ -4660,6 +4681,21 @@ pub fn fold_readonly_global_loads(ops: &[IrOp], words: &HashMap<String, Vec<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chain of dead address steps goes in one pass, not a pass a link:
+    /// 20000 links took minutes the old way.
+    #[test]
+    fn a_long_dead_address_chain_goes_at_once() {
+        let mut ops = vec![IrOp::FrameAddr(1, 5), IrOp::LoadImm(2, 4), IrOp::Add(3, 1, 2)];
+        for v in 4..20_003 {
+            ops.push(IrOp::Add(v, v - 1, 2));
+        }
+        ops.push(IrOp::Ret(None));
+        let t = std::time::Instant::now();
+        let out = canonicalize_frame_indirect_accesses(&ops);
+        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        assert_eq!(out, vec![IrOp::Ret(None)]);
+    }
     use crate::ir::IrOp;
 
     /// A word load at a known offset into a read-only object is its
