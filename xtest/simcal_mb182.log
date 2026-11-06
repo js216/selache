@@ -1,0 +1,52 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb pb_sw_p0 256
+mb pb_sw_p1 272
+mb pb_sw_p2 256
+mb pb_sw_p3 272
+mb pb_sw_p4 273
+mb pb_sw_p5 273
+mb pb_sw_p6 273
+mb pb_sw_p7 257
+mb pb_sw_p8 257
+mb pb_sw_p9 273
+mb pb_sw_p10 273
+mb pb_sw_p11 273
+mb pb_sw_p12 274
+mb pb_sw_p13 258
+mb pb_sw_p14 274
+mb pb_sw_p15 258
+mb pb_sw_p16 274
+mb pb_sw_p17 258
+mb pb_sw_p18 258
+mb pb_sw_p19 274
+mb pb_sw_p20 259
+mb pb_sw_p21 275
+mb pb_sw_p22 275
+mb pb_sw_p23 275
+mb pb_w_p0 256
+mb pb_w_p1 272
+mb pb_w_p2 272
+mb pb_w_p3 256
+mb pb_w_p4 273
+mb pb_w_p5 257
+mb pb_w_p6 273
+mb pb_w_p7 273
+mb pb_w_p8 273
+mb pb_w_p9 273
+mb pb_w_p10 257
+mb pb_w_p11 273
+mb pb_w_p12 258
+mb pb_w_p13 274
+mb pb_w_p14 274
+mb pb_w_p15 258
+mb pb_w_p16 274
+mb pb_w_p17 274
+mb pb_w_p18 274
+mb pb_w_p19 274
+mb pb_w_p20 275
+mb pb_w_p21 259
+mb pb_w_p22 259
+mb pb_w_p23 259
+
+got 55 ticks 77ef93
