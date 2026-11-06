@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa13a9da6 */
-/* @exp_ticks 0xcf0 */
+/* @exp_ticks 0xcfc */
 /* @sim_err 16 */
 
 static int rank(double a, double b)

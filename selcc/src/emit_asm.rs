@@ -6916,27 +6916,6 @@ fn build_prologue(
     instrs
 }
 
-/// The I registers (0-15) an instruction loads from memory through.
-fn load_index(instr: &Instruction) -> Vec<u8> {
-    let dag = |pm: bool, i: u8| i + if pm { 8 } else { 0 };
-    match *instr {
-        Instruction::ComputeLoadStore { access, .. } if !access.write => vec![dag(access.pm, access.i_reg)],
-        Instruction::UregDagMove { pm, i_reg, write: false, .. } | Instruction::UregMemAccess { pm, i_reg, write: false, .. } => {
-            vec![dag(pm, i_reg)]
-        }
-        Instruction::DualMove { dm, pm, .. } => {
-            [(!dm.write).then_some(dm.i_reg), (!pm.write).then_some(dag(true, pm.i_reg))].into_iter().flatten().collect()
-        }
-        Instruction::ImmShiftMem { i_reg, write: false, .. } => vec![i_reg],
-        Instruction::SubWordMove {
-            write: false,
-            addr: SubAddr::Dag { pm, i_reg, .. } | SubAddr::Imm { pm, i_reg, .. },
-            ..
-        } => vec![dag(pm, i_reg)],
-        _ => Vec::new(),
-    }
-}
-
 /// A hardware loop whose body the passes after the IR's have emptied (its
 /// copies coalesced away) would end on its own DO, which selsim refuses
 /// and no manual defines (csmith seed 3813059200): it does nothing, so it
@@ -7021,29 +7000,111 @@ fn hardware_loops(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Ve
         .collect()
 }
 
+/// The DAG registers an instruction forms the address of a load from,
+/// and the I registers it moves, each with the DAG registers its new value
+/// is formed from: a pre-modify reads its M register, a post-modify moves
+/// its I register by its M register through its B and L.  Universal
+/// codes name them (I 0x10, M 0x20, L 0x30, B 0x40, DAG2 from index 8).
+fn dag_reads(instr: &Instruction) -> (Vec<u32>, Vec<(u32, Vec<u32>)>) {
+    let (mut addr, mut moved) = (Vec::new(), Vec::new());
+    let mut access = |pm: bool, i: u8, m: Option<u8>, post: bool, load: bool| {
+        let g = if pm { 8 } else { 0 };
+        let i_reg = 0x10 | (i as u32 + g);
+        let m_reg = m.map(|m| 0x20 | (m as u32 + g));
+        if load {
+            addr.push(i_reg);
+            if !post {
+                addr.extend(m_reg);
+            }
+        }
+        if post {
+            let mut from = vec![i_reg, 0x30 | (i as u32 + g), 0x40 | (i as u32 + g)];
+            from.extend(m_reg);
+            moved.push((i_reg, from));
+        }
+    };
+    match *instr {
+        Instruction::ComputeLoadStore { access: a, .. } => access(a.pm, a.i_reg, None, a.post_modify, !a.write),
+        Instruction::UregDagMove { pm, write, i_reg, m_reg, post_modify, .. } => access(pm, i_reg, Some(m_reg), post_modify, !write),
+        Instruction::DualMove { dm, pm, .. } => {
+            access(false, dm.i_reg, Some(dm.m_reg), true, !dm.write);
+            access(true, pm.i_reg, Some(pm.m_reg), true, !pm.write);
+        }
+        Instruction::UregMemAccess { pm, i_reg, write, .. } => access(pm, i_reg, None, false, !write),
+        Instruction::ImmStore { pm, i_reg, m_reg, .. } => access(pm, i_reg, Some(m_reg), true, false),
+        Instruction::ImmShiftMem { i_reg, m_reg, write, .. } => {
+            // Taken as both forms: its address and its move read I and M.
+            access(false, i_reg, Some(m_reg), false, !write);
+            access(false, i_reg, Some(m_reg), true, false);
+        }
+        Instruction::SubWordMove { write, addr: a, .. } => match a {
+            SubAddr::Dag { pm, i_reg, m_reg, post_modify } => access(pm, i_reg, Some(m_reg), post_modify, !write),
+            SubAddr::Imm { pm, i_reg, post_modify, .. } => access(pm, i_reg, None, post_modify, !write),
+            SubAddr::Abs { .. } => {}
+        },
+        Instruction::Modify { i_reg, dst, .. } => {
+            let (i, d) = (0x10 | i_reg as u32, 0x10 | dst as u32);
+            moved.push((d, vec![i, 0x30 | i_reg as u32, 0x40 | i_reg as u32]));
+        }
+        Instruction::DagModify { pm, i_reg, dst, m_reg, .. } => {
+            let g = if pm { 8 } else { 0 };
+            let i = i_reg as u32 + g;
+            moved.push((0x10 | (dst as u32 + g), vec![0x10 | i, 0x20 | (m_reg as u32 + g), 0x30 | i, 0x40 | i]));
+        }
+        Instruction::URegMove { dest, src } | Instruction::UregTransfer { dst_ureg: dest, src_ureg: src, .. }
+            if matches!(dest & 0x70, 0x10..=0x40) =>
+        {
+            moved.push((dest, vec![src]));
+        }
+        _ => {}
+    }
+    (addr, moved)
+}
+
 /// The stale-address loads at the top of the loop body `body`: for each,
-/// the transfer into the I register, its data register, the last of the
-/// five before it to compute that register, and the last load through
-/// the I register among the five.  `Rn = PASS Rn` leaves the value at the
-/// loop's end what the five see, and computes nothing.
+/// the transfer into a DAG register, its data register, the last of the
+/// five before it to compute that register, and the first load among the
+/// five whose address the register reaches.  An I register so set, or a B
+/// register, which sets its I register too, is the address of a load
+/// through it; an M register moves the address of a pre-modify load, and
+/// a post-modify by it moves its I register for a load after it; an L
+/// register moves a post-modify's wrap.  `Rn = PASS Rn` leaves the value
+/// at the loop's end what the five see, and computes nothing.
 fn stale_top_loads(body: &[MachInstr]) -> Vec<(usize, u32, Option<usize>, usize)> {
     let top = &body[..body.len().min(LOOP_TOP)];
     let mut found = Vec::new();
     for (p, t) in top.iter().enumerate() {
-        let (ireg, src, compute) = match t.instr {
+        let (dag, src, compute) = match t.instr {
             Instruction::URegMove { dest, src } => (dest, src, None),
             Instruction::UregTransfer { dst_ureg, src_ureg, compute, .. } => (dst_ureg, src_ureg, compute),
             _ => continue,
         };
-        if ireg & 0x70 != 0x10 || src >= 0x10 {
+        if !matches!(dag & 0x70, 0x10..=0x40) || src >= 0x10 {
             continue;
         }
         let sets = |u: &MachInstr| regalloc::instr_defs(&u.instr).contains(&src);
         let def = (0..p).rev().find(|&k| sets(&top[k]) && is_pass_copy(&top[k].instr) != Some((src, src)));
         let computed = def.is_some() || compute.is_some_and(|c| regalloc::compute_defs(&c).contains(&src));
-        let reused = body[p + 1..].iter().any(sets);
-        let i = (ireg & 0xF) as u8;
-        if let Some(q) = (p + 1..top.len()).rev().find(|&q| computed && reused && load_index(&top[q].instr).contains(&i)) {
+        if !computed || !body[p + 1..].iter().any(sets) {
+            continue;
+        }
+        let mut stale = vec![dag];
+        if dag & 0x70 == 0x40 {
+            stale.push(0x10 | (dag & 0xF));
+        }
+        let mut first = None;
+        for (q, u) in top.iter().enumerate().skip(p + 1) {
+            let (addr, moved) = dag_reads(&u.instr);
+            if first.is_none() && addr.iter().any(|r| stale.contains(r)) {
+                first = Some(q);
+            }
+            for (r, from) in moved {
+                if from.iter().any(|f| stale.contains(f)) && !stale.contains(&r) {
+                    stale.push(r);
+                }
+            }
+        }
+        if let Some(q) = first {
             found.push((p, src, def.filter(|_| compute.is_none()), q));
         }
     }
@@ -10170,6 +10231,67 @@ mod tests {
         assert_eq!(out[2].instr, set_index(target::SCRATCH_I, 9).instr);
         let out = rename_loop_top_sources(&body(2), &labels, &regs, &[9]);
         assert_eq!(out[1].instr, add_regs(0, 13, 15).instr);
+    }
+
+    /// Two loads after a stale I transfer: the one found is the first of
+    /// them, which the pad must move past the fifth instruction, not only
+    /// the second (one NOP left the first at the fifth place, and the
+    /// board took the parity interrupt there).
+    #[test]
+    fn the_first_load_after_a_stale_index_is_found() {
+        let body = vec![
+            add_regs(0, 13, 15),
+            add_regs(2, 6, 6),
+            set_index(target::SCRATCH_I, 0),
+            load_through(false, 4),
+            load_through(false, 5),
+            add_regs(0, 6, 6),
+        ];
+        assert_eq!(stale_top_loads(&body), vec![(2, 0, Some(0), 3)]);
+    }
+
+    fn dag_access(m_reg: u8, post_modify: bool) -> MachInstr {
+        plain_mi(Instruction::UregDagMove {
+            pm: false,
+            write: false,
+            ureg: 1,
+            i_reg: 4,
+            m_reg,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify,
+            lw: false,
+        })
+    }
+
+    fn load_at(i_reg: u8) -> MachInstr {
+        plain_mi(Instruction::UregMemAccess { pm: false, i_reg, write: false, lw: false, ureg: 2, offset: 0 })
+    }
+
+    /// Every DAG register set at a loop's top from a data register
+    /// computed there and set again later is found with the load it moves:
+    /// B4 (which sets I4) before a load through I4, M4 before a pre-modify
+    /// by M4, and M4 or L4 before a post-modify of I4 that a load through
+    /// I4 follows.  A post-modify by M4 with no load after it, and a
+    /// pre-modify by another M, are not.
+    #[test]
+    fn every_dag_register_from_a_stale_value_is_found() {
+        let set = |dest: u32| plain_mi(Instruction::URegMove { dest, src: 0 });
+        let cases: [(u32, Vec<MachInstr>, Option<usize>); 6] = [
+            (0x44, vec![load_at(4), add_regs(5, 5, 5)], Some(2)),
+            (0x24, vec![dag_access(4, false), add_regs(5, 5, 5)], Some(2)),
+            (0x24, vec![dag_access(4, true), load_at(4)], Some(3)),
+            (0x34, vec![dag_access(7, true), load_at(4)], Some(3)),
+            (0x24, vec![dag_access(4, true), add_regs(5, 5, 5)], None),
+            (0x24, vec![dag_access(6, false), add_regs(5, 5, 5)], None),
+        ];
+        for (dag, rest, q) in cases {
+            let mut body = vec![add_regs(0, 13, 15), set(dag)];
+            body.extend(rest.iter().cloned());
+            body.push(add_regs(0, 6, 6));
+            let found: Vec<usize> = stale_top_loads(&body).iter().map(|&(.., q)| q).collect();
+            assert_eq!(found, q.into_iter().collect::<Vec<_>>(), "{dag:#x} {:?}", rest[0].instr);
+        }
     }
 
     fn add_regs(rn: u32, rx: u32, ry: u32) -> MachInstr {
