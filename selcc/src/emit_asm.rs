@@ -7226,6 +7226,7 @@ fn rename_loop_top_sources(instrs: &[MachInstr], label_map: &HashMap<Label, usiz
     let positions: Vec<(u32, usize)> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
     let succ = regalloc::compute_successors_pub(instrs, &positions);
     let live = data_regs_live_in(instrs, &succ, label_map);
+    let simd = simd_mode(instrs);
     for (d, e) in loops {
         let entered = |j: usize| !(d..e).contains(&j) && succ[j].iter().any(|&t| t > d + 1 && t < e);
         if (0..instrs.len()).any(entered) {
@@ -7234,6 +7235,11 @@ fn rename_loop_top_sources(instrs: &[MachInstr], label_map: &HashMap<Label, usiz
         for (p, src, def, _) in stale_top_loads(&out[d + 1..e]) {
             let (Some(k), Instruction::URegMove { dest, .. }) = (def, out[d + 1 + p].instr) else { continue };
             let (k, p) = (d + 1 + k, d + 1 + p);
+            // In SIMD mode the renamed compute would write the new
+            // register's S register in place of the old one's.
+            if simd[k] {
+                continue;
+            }
             let dead = (k + 1..e)
                 .filter(|&j| j != p)
                 .find_map(|j| {
@@ -9280,6 +9286,24 @@ fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &std::collections
     false
 }
 
+/// Whether each instruction, and the code's end, is reached in SIMD mode,
+/// by the PEYEN switches in program order as [`simd_regions_clean`] reads
+/// them.
+fn simd_mode(instrs: &[MachInstr]) -> Vec<bool> {
+    let mut on = false;
+    let mut out = Vec::with_capacity(instrs.len() + 1);
+    for mi in instrs {
+        out.push(on);
+        if let Instruction::BitOp { op, sreg: 0x02, data } = mi.instr {
+            if data & target::MODE1_PEYEN != 0 {
+                on = op == 0;
+            }
+        }
+    }
+    out.push(on);
+    out
+}
+
 /// Whether each SIMD region holds only what the pairing put there.  In
 /// SIMD mode a store also writes the word after its address from the S
 /// register: a spill store there would overwrite the next slot, and a
@@ -10216,6 +10240,29 @@ mod tests {
         }));
         let mut labels = HashMap::from([(end, 7), (skip, 4)]);
         assert_eq!(pad_loop_tops(&entered, &mut labels).len(), 10);
+    }
+
+    /// In SIMD mode the computed register's S register is half of a pair:
+    /// renamed, the compute would write another one's.  The loop keeps its
+    /// NOPs.
+    #[test]
+    fn a_simd_loop_top_index_keeps_its_register() {
+        let end = 7;
+        let peyen = |op| plain_mi(Instruction::BitOp { op, sreg: 0x02, data: target::MODE1_PEYEN });
+        let code = vec![
+            peyen(0),
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(4), end_pc: end }),
+            add_regs(0, 13, 15),
+            set_index(target::SCRATCH_I, 0),
+            load_through(false, 4),
+            add_regs(5, 5, 5),
+            add_regs(0, 6, 6),
+            peyen(1),
+        ];
+        let mut labels = HashMap::from([(end, 7)]);
+        let out = pad_loop_tops(&code, &mut labels);
+        assert_eq!(out.iter().filter(|mi| mi.instr == Instruction::Nop).count(), 3, "{out:?}");
+        assert_eq!(out.iter().filter(|mi| mi.instr != Instruction::Nop).map(|mi| mi.instr).collect::<Vec<_>>(), code.iter().map(|mi| mi.instr).collect::<Vec<_>>());
     }
 
     /// With no caller-saved register free, a callee-saved one the
