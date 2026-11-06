@@ -6977,7 +6977,10 @@ fn eval_scoped_const_comparison(
             }
             Some(eval_signed_comparison(op, a, b))
         }
-        _ => Some(eval_signed_comparison(op, a, b)),
+        // Values of one sign compare alike signed or unsigned; of two,
+        // which conversion applies decides, and it is not known.
+        _ if (a < 0) == (b < 0) => Some(eval_signed_comparison(op, a, b)),
+        _ => None,
     }
 }
 
@@ -7041,6 +7044,14 @@ fn scoped_const_int_expr_type(
             let rty = scoped_const_int_expr_type(rhs, scopes, ctx)?;
             Some(types::Type::usual_arithmetic_conversion(&lty, &rty))
         }
+        // C99 6.5.16p3, 6.5.2.4, 6.5.3.1: an assignment, ++ and -- have
+        // the type of the object they write.
+        ast::Expr::Assign { target, .. }
+        | ast::Expr::CompoundAssign { target, .. }
+        | ast::Expr::PreInc(target)
+        | ast::Expr::PreDec(target)
+        | ast::Expr::PostInc(target)
+        | ast::Expr::PostDec(target) => scoped_const_int_expr_type(target, scopes, ctx),
         ast::Expr::Ident(name) => scoped_const_int_ty(name, scopes),
         ast::Expr::Index(base, _) => match base.as_ref() {
             ast::Expr::Ident(name) => scoped_const_array_elem_ty(name, scopes),
@@ -7058,6 +7069,20 @@ fn scoped_const_int_expr_type(
             let field_ref = eval_const_pointer_field(ptr_base, field, scopes, ctx)?;
             Some(field_ref.field_ty)
         }
+        // The library calls the folder works out itself, where the unit
+        // does not define them: memcmp, strcmp and vsnprintf give an int,
+        // strlen a size_t.
+        ast::Expr::Call { name, .. } if !ctx.tu_functions.contains(name) => match name.as_str() {
+            "memcmp" | "strcmp" | "vsnprintf" => Some(types::Type::Int),
+            "strlen" => Some(types::Type::Unsigned(Box::new(types::Type::Int))),
+            _ => None,
+        },
+        ast::Expr::Call { name, .. } => ctx
+            .const_functions
+            .get(name)
+            .map(|f| resolve_const_scalar_typedefs(&f.return_type, ctx))
+            .filter(types::Type::is_integer)
+            .map(|ty| ty.integer_promoted()),
         _ => None,
     }
 }
