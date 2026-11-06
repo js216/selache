@@ -3597,9 +3597,22 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                 | IrOp::FrameAddr(_, slot) => *slot == info.counter_slot,
                 _ => false,
             };
+            // So does a read before the loop: an enclosing loop's back
+            // edge reaches it with the value this loop left (csmith seed
+            // 3245430327: `for (p = 0; p < 54; p++)` inside a loop whose
+            // top reads p).  So does an address taken there, which any
+            // later read may go through.  The counter's own init is a
+            // store there.
+            let reads_counter_slot = |op: &IrOp| match op {
+                IrOp::Load(_, _, slot) | IrOp::Load64(_, _, slot) | IrOp::LoadSub(_, _, slot, _) | IrOp::FrameAddr(_, slot) => {
+                    *slot == info.counter_slot
+                }
+                _ => false,
+            };
             let body_uses_counter = info.keep_counter_state
                 || body.iter().any(&touches_counter_slot)
-                || ops[back_edge_idx + 1..].iter().any(&touches_counter_slot);
+                || ops[back_edge_idx + 1..].iter().any(&touches_counter_slot)
+                || ops[..label_top_idx].iter().any(reads_counter_slot);
 
             // Reject loops with an empty body. SHARC+ hardware DO
             // requires the body to span at least one instruction so
