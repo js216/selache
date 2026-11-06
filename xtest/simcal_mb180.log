@@ -1,0 +1,28 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb bl_w0_k0 648
+mb bl_w0_k1 656
+mb bl_w0_k4 680
+mb bl_w0_k8 712
+mb bl_w1_k0 648
+mb bl_w1_k1 656
+mb bl_w1_k4 680
+mb bl_w1_k8 712
+mb bl_w2_k0 648
+mb bl_w2_k1 656
+mb bl_w2_k4 680
+mb bl_w2_k8 712
+mb bl_w3_k0 648
+mb bl_w3_k1 656
+mb bl_w3_k4 680
+mb bl_w3_k8 712
+mb bl_w5_k0 648
+mb bl_w5_k1 656
+mb bl_w5_k4 680
+mb bl_w5_k8 712
+mb bl_w8_k0 648
+mb bl_w8_k1 656
+mb bl_w8_k4 680
+mb bl_w8_k8 712
+
+got 55 ticks 3d9892
