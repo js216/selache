@@ -1,0 +1,22 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb hk_ld_k1 26
+mb hk_nop_k1 17
+mb hk_ld_k2 42
+mb hk_nop_k2 25
+mb hk_ld_k3 58
+mb hk_nop_k3 33
+mb hk_ld_k4 74
+mb hk_nop_k4 41
+mb hk_ld_k5 90
+mb hk_nop_k5 49
+mb hk_ld_k6 106
+mb hk_nop_k6 57
+mb hk_ld_k8 138
+mb hk_nop_k8 73
+mb hk_ld_k12 202
+mb hk_nop_k12 105
+mb hk_ld_k16 266
+mb hk_nop_k16 137
+
+got 55 ticks 2f4b59

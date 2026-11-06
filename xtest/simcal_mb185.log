@@ -1,0 +1,16 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb cf_dm_k2 42
+mb cf_dmpm_k2 26
+mb cf_pm_k2 26
+mb cf_nop_k2 25
+mb cf_dm_k4 74
+mb cf_dmpm_k4 42
+mb cf_pm_k4 42
+mb cf_nop_k4 41
+mb cf_dm_k16 266
+mb cf_dmpm_k16 141
+mb cf_pm_k16 141
+mb cf_nop_k16 137
+
+got 55 ticks 216ad1
