@@ -1,0 +1,56 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb fw_c0_p1_w0_t 237
+mb fw_c0_p1_w0_n 189
+mb fw_c0_p2_w0_t 239
+mb fw_c0_p2_w0_n 191
+mb fw_c0_p2_w1_t 229
+mb fw_c0_p2_w1_n 181
+mb fw_c0_p3_w0_t 241
+mb fw_c0_p3_w0_n 193
+mb fw_c0_p3_w1_t 231
+mb fw_c0_p3_w1_n 183
+mb fw_c0_p4_w0_t 243
+mb fw_c0_p4_w0_n 195
+mb fw_c0_p4_w1_t 233
+mb fw_c0_p4_w1_n 185
+mb fw_c0_p5_w0_t 235
+mb fw_c0_p5_w0_n 187
+mb fw_c0_p5_w1_t 227
+mb fw_c0_p5_w1_n 179
+mb fw_c0_p6_w0_t 233
+mb fw_c0_p6_w0_n 185
+mb fw_c0_p6_w1_t 225
+mb fw_c0_p6_w1_n 177
+mb fw_c0_p7_w0_t 233
+mb fw_c0_p7_w0_n 185
+mb fw_c0_p7_w1_t 225
+mb fw_c0_p7_w1_n 177
+mb fw_cl2_p1_w0_t 1041
+mb fw_cl2_p1_w0_n 801
+mb fw_cl2_p2_w0_t 1136
+mb fw_cl2_p2_w0_n 756
+mb fw_cl2_p2_w1_t 1136
+mb fw_cl2_p2_w1_n 755
+mb fw_cl2_p3_w0_t 1064
+mb fw_cl2_p3_w0_n 757
+mb fw_cl2_p3_w1_t 1040
+mb fw_cl2_p3_w1_n 757
+mb fw_cl2_p4_w0_t 1033
+mb fw_cl2_p4_w0_n 754
+mb fw_cl2_p4_w1_t 1032
+mb fw_cl2_p4_w1_n 757
+mb fw_cl2_p5_w0_t 1151
+mb fw_cl2_p5_w0_n 797
+mb fw_cl2_p5_w1_t 1151
+mb fw_cl2_p5_w1_n 754
+mb fw_cl2_p6_w0_t 1152
+mb fw_cl2_p6_w0_n 755
+mb fw_cl2_p6_w1_t 1151
+mb fw_cl2_p6_w1_n 755
+mb fw_cl2_p7_w0_t 1215
+mb fw_cl2_p7_w0_n 757
+mb fw_cl2_p7_w1_t 1168
+mb fw_cl2_p7_w1_n 757
+
+got 55 ticks ab5657

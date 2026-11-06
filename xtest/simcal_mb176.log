@@ -1,0 +1,25 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb lu_st_k0 221
+mb lu_st_k1 395
+mb lu_st_k2 399
+mb lu_st_k3 427
+mb lu_st_k4 431
+mb lu_rd_k0 203
+mb lu_rd_k1 221
+mb lu_rd_k2 395
+mb lu_rd_k3 399
+mb lu_rd_k4 427
+mb lu_in_k0 203
+mb lu_in_k1 221
+mb lu_in_k2 395
+mb lu_in_k3 399
+mb lu_in_k4 427
+mb lh_n 540
+mb lh_0 556
+mb lh_1 540
+mb lh_2 874
+mb lh_3 874
+mb lh_4 556
+mb lh_5 556
+
+got 55 ticks 34d115

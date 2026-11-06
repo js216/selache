@@ -1,0 +1,56 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb l2t_none_k1_n1 1223
+mb l2t_none_k1_n4 1607
+mb l2t_none_k2_n1 1255
+mb l2t_none_k2_n4 1639
+mb l2t_ld_k1_n1 1287
+mb l2t_ld_k1_n4 1671
+mb l2t_ld_k2_n1 1319
+mb l2t_ld_k2_n4 1703
+mb l2t_nld_k1_n1 1319
+mb l2t_nld_k1_n4 1671
+mb l2t_nld_k2_n1 1351
+mb l2t_nld_k2_n4 1735
+mb l2t_st_k1_n1 1287
+mb l2t_st_k1_n4 1671
+mb l2t_st_k2_n1 1319
+mb l2t_st_k2_n4 1703
+mb l2t_nst_k1_n1 1319
+mb l2t_nst_k1_n4 1671
+mb l2t_nst_k2_n1 1351
+mb l2t_nst_k2_n4 1735
+mb l2t_ld2_k1_n1 1863
+mb l2t_ld2_k1_n4 2247
+mb l2t_ld2_k2_n1 1927
+mb l2t_ld2_k2_n4 2311
+mb l2m_k1_m0_n1 1223
+mb l2m_k1_m0_n4 1607
+mb l2m_k1_m1_n1 1255
+mb l2m_k1_m1_n4 1639
+mb l2m_k1_m2_n1 1287
+mb l2m_k1_m2_n4 1767
+mb l2m_k1_m3_n1 1319
+mb l2m_k1_m3_n4 1895
+mb l2m_k3_m0_n1 1287
+mb l2m_k3_m0_n4 1767
+mb l2m_k3_m1_n1 1319
+mb l2m_k3_m1_n4 1895
+mb l2m_k3_m2_n1 1351
+mb l2m_k3_m2_n4 2023
+mb l2m_k3_m3_n1 1383
+mb l2m_k3_m3_n4 2151
+mb l2s_b0_j1_n1 1288
+mb l2s_b0_j1_n4 1768
+mb l2s_b0_j2_n1 1352
+mb l2s_b0_j2_n4 2024
+mb l2s_b0_j8_n1 1736
+mb l2s_b0_j8_n4 3560
+mb l2s_b1_j1_n1 1256
+mb l2s_b1_j1_n4 1640
+mb l2s_b1_j2_n1 1288
+mb l2s_b1_j2_n4 1768
+mb l2s_b1_j8_n1 1480
+mb l2s_b1_j8_n4 2536
+
+got 55 ticks a8a593

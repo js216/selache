@@ -1,0 +1,31 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb lux_cj_stl_l1 503
+mb lux_cj_stl_l2 503
+mb lux_cj_stf_l1 503
+mb lux_cj_stf_l2 503
+mb lux_cj_ldl_l1 503
+mb lux_cj_ldl_l2 1799
+mb lux_cj_ldf_l1 503
+mb lux_cj_ldf_l2 1799
+mb lux_cj_nop_l1 503
+mb lux_nj_stl_l1 460
+mb lux_nj_stl_l2 460
+mb lux_nj_stf_l1 460
+mb lux_nj_stf_l2 460
+mb lux_nj_ldl_l1 460
+mb lux_nj_ldl_l2 1749
+mb lux_nj_ldf_l1 460
+mb lux_nj_ldf_l2 1764
+mb lux_nj_nop_l1 460
+mb lux_cjn_stl_l1 509
+mb lux_cjn_stl_l2 509
+mb lux_cjn_stf_l1 509
+mb lux_cjn_stf_l2 509
+mb lux_cjn_ldl_l1 509
+mb lux_cjn_ldl_l2 1797
+mb lux_cjn_ldf_l1 509
+mb lux_cjn_ldf_l2 1813
+mb lux_cjn_nop_l1 509
+
+got 55 ticks 5a0ed9

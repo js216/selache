@@ -193,6 +193,41 @@ struct HwLoop {
     exit: LoopExit,
 }
 
+/// The I registers (0 to 15) an instruction loads through.
+fn load_i_regs(instr: &Instruction) -> Vec<u32> {
+    let g = |pm: bool| if pm { 8 } else { 0 };
+    match *instr {
+        Instruction::ComputeLoadStore { access, .. } if !access.write => vec![access.i_reg as u32 + g(access.pm)],
+        Instruction::UregDagMove { pm, write: false, i_reg, .. } | Instruction::UregMemAccess { pm, write: false, i_reg, .. } => {
+            vec![i_reg as u32 + g(pm)]
+        }
+        Instruction::DualMove { dm, pm, .. } => {
+            [(!dm.write).then_some(dm.i_reg as u32), (!pm.write).then_some(pm.i_reg as u32 + 8)].into_iter().flatten().collect()
+        }
+        Instruction::ImmShiftMem { i_reg, write: false, .. } => vec![i_reg as u32],
+        Instruction::SubWordMove { write: false, addr: SubAddr::Dag { pm, i_reg, .. } | SubAddr::Imm { pm, i_reg, .. }, .. } => {
+            vec![i_reg as u32 + g(pm)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The I registers an instruction sets outright, not by a post-modify:
+/// a move into I or B, or a load of one.
+fn i_regs_set(instr: &Instruction) -> u16 {
+    let ureg = match *instr {
+        Instruction::URegMove { dest, .. } | Instruction::UregTransfer { dst_ureg: dest, .. } | Instruction::LoadImm { ureg: dest, .. } => dest,
+        Instruction::UregDagMove { write: false, ureg, .. } | Instruction::UregMemAccess { write: false, ureg, .. } => ureg,
+        Instruction::Modify { dst, .. } => 0x10 | dst as u32,
+        _ => return 0,
+    };
+    if matches!(ureg & 0x70, 0x10 | 0x40) && ureg < 0x50 {
+        1 << (ureg & 15)
+    } else {
+        0
+    }
+}
+
 /// The first pass's extra, kept for the loop's end.
 #[derive(Debug, Clone, Copy, Default)]
 struct LoopExit {
@@ -221,6 +256,10 @@ struct LoopExit {
     l2_read: bool,
     l2_first: bool,
     l2_write: bool,
+    /// Instructions of the first five places that read L2 through an I
+    /// register none of them set, and the I registers they set.
+    l2_reads: u8,
+    i_set: u16,
     /// A wait at place 1 of the first pass, and the extra it was charged;
     /// a wait at place 2.
     wait_1: Option<u64>,
@@ -342,8 +381,12 @@ impl LoopExit {
         let one = if self.len == 1 && self.one_slow_dm { 2 } else { 0 };
         // A loop that reads L2 in the first five places of its body ends a
         // cycle later (sets 48 and 80: every place in bodies of 4 and 5,
-        // places 0 to 4 in bodies of 6 to 12, every pass count).
-        let l2 = u64::from(self.l2_read);
+        // places 0 to 4 in bodies of 6 to 12, every pass count), and one
+        // more when two of the five read it through I registers none of the
+        // five set (set 172: every pair of places in bodies of 5 to 8, but
+        // for three in bodies of 5 and 6; set 173 whatever stores end the
+        // body; set 174: through an I4 set 1 to 3 places before, none).
+        let l2 = u64::from(self.l2_read).max(u64::from(self.l2_reads));
         // In a body of three or fewer a wait at place 1 costs one cycle
         // more than itself, however long, unless place 2 waits too
         // (xtest/simcal_mb.py set 41; sets 34 and 35).
@@ -588,6 +631,14 @@ pub struct Machine<'p> {
     /// When the running instruction entered the stage where it issued
     /// its memory request, three instructions earlier.
     cur_x: u64,
+    /// When the instruction before formed its address in the DAG's own
+    /// order: held by DAG waits and fetch conflicts, not by the L2 write
+    /// port; whether that instruction had a conflict; and `cur_x` before
+    /// the write port's waits moved it.
+    addr_chain: u64,
+    addr_base: u64,
+    addr_conflict: bool,
+    cur_x0: u64,
     /// When the L2 port takes the next write, and the L2 words written
     /// and when each write completes.
     l2_write_free: u64,
@@ -778,6 +829,10 @@ impl<'p> Machine<'p> {
             smmr_write_done: 0,
             refill: false,
             cur_x: 0,
+            addr_chain: 0,
+            addr_base: 0,
+            addr_conflict: false,
+            cur_x0: 0,
             l2_write_free: 0,
             l2_write_second: false,
             l2_wbuf: Vec::new(),
@@ -1039,7 +1094,12 @@ impl<'p> Machine<'p> {
         // (set 138, wrd_reg_st_* and wrd_ld_st_*: 2 cycles a run later at
         // every other phase of the system clock than with the store's
         // address formed early, wrd_far_st_*; cctest_llvm_bench_dhrystone_dry).
-        let formed = (self.cur_x + self.dag_held).max(self.prev_addr + 1);
+        // Addresses form in order, so a read forms its address after the
+        // instruction before did even where that one waited for nothing
+        // itself, and a fetch conflict holds the stage a cycle (set 169,
+        // spd_iw_*_010: an L2 load held for I4, a stack store, a second L2
+        // load; sp_s0_s0, heat_3d's spill of a double).
+        let formed = (self.cur_x + self.dag_held).max(self.prev_addr + 1).max(self.addr_chain + 1);
         let early = if self.l2_pm && word != self.l2_read_word.0 {
             self.cycles.saturating_sub(1).max(formed)
         } else {
@@ -3434,7 +3494,14 @@ impl<'p> Machine<'p> {
             self.held_pipeline = false;
         }
         self.prev_addr = self.cur_x + self.dag_held;
+        // The chain runs ahead of an instruction's own address time only
+        // as far as the instructions before it held the stage.
+        let base = self.cur_x0 + self.dag_held;
+        let conflict = u64::from(std::mem::take(&mut self.addr_conflict));
+        self.addr_chain = if self.addr_chain > self.addr_base { base.max(self.addr_chain + 1) } else { base } + conflict;
+        self.addr_base = self.cur_x0;
         self.cur_x = self.y_hist[2];
+        self.cur_x0 = self.cur_x;
         self.dag_held = 0;
         self.addr_ready = 0;
         self.dag_waited_on = 0;
@@ -3578,6 +3645,15 @@ impl<'p> Machine<'p> {
         }
         if blocked && !last_of_loop || self.dual_reads_one_block && alone {
             self.cycles += 1;
+            // The fetch the conflict puts off holds the instructions behind
+            // it, and with them the requests the L2 reads among them make
+            // three stages early (xtest/simcal_mb.py set 176, lu_st_k1:
+            // an L2 load, a NOP and a stack store, code in block 0, a
+            // copy 25 cycles where a block 1 store leaves it 14).
+            if conflict {
+                self.y_hist = [self.y_hist[0] + 1, self.y_hist[0], self.y_hist[1]];
+                self.addr_conflict = true;
+            }
         }
         // A dual move in one block last in a body of two takes no cycle
         // for it on the last pass (set 105, d_b2p1: one a pass less one a
@@ -3634,6 +3710,11 @@ impl<'p> Machine<'p> {
                 }
                 lp.exit.late_last_dual = pc == lp.end && !conflict && dual_conflict && t > 4;
                 lp.exit.l2_read |= fp.place < 5 && self.data_blocks & DATA_L2_READ != 0;
+                if fp.place < 5 {
+                    let fresh = load_i_regs(&instr).iter().all(|&n| lp.exit.i_set & 1 << n == 0);
+                    lp.exit.l2_reads += u8::from(at < 5 && self.data_blocks & DATA_L2_READ != 0 && fresh);
+                    lp.exit.i_set |= i_regs_set(&instr);
+                }
                 lp.exit.l2_write |= self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN) == DATA_IN_L2 | DATA_WRITTEN;
                 lp.exit.l2_first |= fp.place == 0 && self.data_blocks & DATA_L2_READ != 0;
                 if fp.place == 0 {
@@ -3713,8 +3794,9 @@ impl<'p> Machine<'p> {
                     // A loop whose last L2 store was the second of a
                     // back-to-back pair ends a cycle later, the port's turn
                     // run out first (set 27 of_b1, set 26 ls_l1_*_b1: even
-                    // pass counts).
-                    if self.l2_write_second && lp.exit.l2_write {
+                    // pass counts), in a body of 1 or 2: not in one of 3 to
+                    // 8 ending on two stores (sets 173 and 175).
+                    if self.l2_write_second && lp.exit.l2_write && lp.exit.len <= 2 {
                         self.cycles += 1;
                     }
                     // The next pass, fetched already, sends the L2 read of
@@ -5049,6 +5131,40 @@ mod tests {
         let mut m = zeroed(p);
         assert!(matches!(m.run(100_000), Stop::Halted));
         m.cycles
+    }
+
+    /// Cycles of a two-pass stamp loop with `body` (EMUCLK stamps where
+    /// it says "T"): I2 and I4 in L2, R3 holding I4's address.
+    fn l2_body_loop(body: &[&str]) -> u64 {
+        let t = "DM(I0, M6) = EMUCLK";
+        let mut src: Vec<String> =
+            ["I0 = 0x2C0000", "I2 = 0x20000000", "R3 = 0x20000400", "I4 = 0x20000400", "M6 = 1", t].map(String::from).to_vec();
+        src.push(format!("LCNTR = 2 , DO (PC, {}) UNTIL LCE", body.len()));
+        src.extend(body.iter().map(|&s| if s == "T" { t } else { s }.to_owned()));
+        src.push(t.to_owned());
+        let src: Vec<&str> = src.iter().map(String::as_str).collect();
+        let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+        let mut m = zeroed(p);
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        m.cycles
+    }
+
+    /// Two L2 reads in a loop's first five end it a cycle later than one,
+    /// wherever they fall (set 172: the board's exit stamps 65 and 67 for
+    /// one and two reads in a body of 6, 69 and 70 in a body of 8), but
+    /// not when an earlier one of the five set their I register (set 174:
+    /// 74 and 75 behind `I4 = R3`); two L2 stores ending a body of 6 cost
+    /// the exit nothing (set 173, 25 either way).
+    #[test]
+    fn two_l2_reads_the_exit_runs_again_cost_it_a_cycle() {
+        let r = "R1 = DM(I2, M6)";
+        let diff = |a: &[&str], b: &[&str]| l2_body_loop(b) as i64 - l2_body_loop(a) as i64;
+        assert_eq!(diff(&["T", r, "T", "T", "T", "T"], &["T", r, r, "T", "T", "T"]), 67 - 65);
+        assert_eq!(diff(&["T", r, "T", "T", "T", "T", "T", "T"], &["T", r, "T", r, "T", "T", "T", "T"]), 70 - 69);
+        let (d0, d1) = ("R2 = DM(0x0, I4)", "R1 = DM(0x1, I4)");
+        assert_eq!(diff(&["I4 = R3", d0, "T", "T", "T", "T"], &["I4 = R3", d0, d1, "T", "T", "T"]), 75 - 74);
+        let (s0, s1) = ("DM(0x0, I4) = R1", "DM(0x1, I4) = R1");
+        assert_eq!(diff(&["T", "T", "T", "T", "T", "T"], &["T", "T", "T", "T", s0, s1]), 0);
     }
 
     /// A loop holding an L2 load ends as on the board for every place of

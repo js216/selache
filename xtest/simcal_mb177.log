@@ -1,0 +1,31 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb lx_s0_r0_k0 221
+mb lx_s0_r0_k1 395
+mb lx_s0_r0_k2 399
+mb lx_s0_r0_k3 427
+mb lx_s0_r5_k0 221
+mb lx_s0_r5_k1 395
+mb lx_s0_r5_k2 399
+mb lx_s0_r5_k3 427
+mb lx_s1_r0_k0 203
+mb lx_s1_r0_k1 221
+mb lx_s1_r0_k2 395
+mb lx_s1_r0_k3 399
+mb lx_s1_r5_k0 203
+mb lx_s1_r5_k1 221
+mb lx_s1_r5_k2 395
+mb lx_s1_r5_k3 399
+mb lx_sl_r0_k0 203
+mb lx_sl_r0_k1 221
+mb lx_sl_r0_k2 395
+mb lx_sl_r0_k3 399
+mb lx_sl_r5_k0 203
+mb lx_sl_r5_k1 221
+mb lx_sl_r5_k2 395
+mb lx_sl_r5_k3 399
+mb lx_l0_r0_k0 221
+mb lx_l0_r0_k1 395
+mb lx_l0_r0_k2 399
+mb lx_l0_r0_k3 427
+
+got 55 ticks 531e96

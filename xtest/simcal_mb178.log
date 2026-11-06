@@ -1,0 +1,30 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ps_sw_k0 256
+mb ps_sw_k1 280
+mb ps_sw_k2 272
+mb ps_sw_k3 296
+mb ps_sw_k4 304
+mb ps_sw_k5 312
+mb ps_sw_k6 320
+mb ps_sw_k7 312
+mb ps_sw_k8 320
+mb ps_bw_k0 256
+mb ps_bw_k1 280
+mb ps_bw_k2 288
+mb ps_bw_k3 296
+mb ps_bw_k4 304
+mb ps_bw_k5 296
+mb ps_bw_k6 304
+mb ps_bw_k7 312
+mb ps_bw_k8 320
+mb ps_w_k0 272
+mb ps_w_k1 264
+mb ps_w_k2 272
+mb ps_w_k3 296
+mb ps_w_k4 288
+mb ps_w_k5 312
+mb ps_w_k6 320
+mb ps_w_k7 312
+mb ps_w_k8 320
+
+got 55 ticks 438b14

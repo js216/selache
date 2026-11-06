@@ -1,0 +1,55 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb l2pair_k0_n1 1127
+mb l2pair_k0_n2 1223
+mb l2pair_k0_n4 1479
+mb l2pair_k1_n1 1063
+mb l2pair_k1_n2 1159
+mb l2pair_k1_n4 1415
+mb l2pair_k2_n1 1095
+mb l2pair_k2_n2 1223
+mb l2pair_k2_n4 1479
+mb l2pair_k3_n1 1127
+mb l2pair_k3_n2 1287
+mb l2pair_k3_n4 1607
+mb l2pair_k4_n1 1159
+mb l2pair_k4_n2 1351
+mb l2pair_k4_n4 1735
+mb l2pair_k5_n1 1191
+mb l2pair_k5_n2 1415
+mb l2pair_k5_n4 1863
+mb l2pair_k6_n1 1223
+mb l2pair_k6_n2 1479
+mb l2pair_k6_n4 1991
+mb l2one_k0_n1 1063
+mb l2one_k0_n2 1127
+mb l2one_k0_n4 1223
+mb l2one_k1_n1 1031
+mb l2one_k1_n2 1095
+mb l2one_k1_n4 1223
+mb l2f_plain_dw_k1_n1 1288
+mb l2f_plain_dw_k1_n2 1544
+mb l2f_plain_dw_k1_n4 2056
+mb l2f_plain_dw_k3_n1 1416
+mb l2f_plain_dw_k3_n2 1736
+mb l2f_plain_dw_k3_n4 2376
+mb l2f_plain_no_k1_n1 1096
+mb l2f_plain_no_k1_n2 1224
+mb l2f_plain_no_k1_n4 1480
+mb l2f_plain_no_k3_n1 1160
+mb l2f_plain_no_k3_n2 1352
+mb l2f_plain_no_k3_n4 1736
+mb l2f_add_dw_k1_n1 1288
+mb l2f_add_dw_k1_n2 1544
+mb l2f_add_dw_k1_n4 2056
+mb l2f_add_dw_k3_n1 1416
+mb l2f_add_dw_k3_n2 1736
+mb l2f_add_dw_k3_n4 2376
+mb l2f_add_no_k1_n1 1096
+mb l2f_add_no_k1_n2 1224
+mb l2f_add_no_k1_n4 1480
+mb l2f_add_no_k3_n1 1160
+mb l2f_add_no_k3_n2 1352
+mb l2f_add_no_k3_n4 1736
+
+got 55 ticks b2d791

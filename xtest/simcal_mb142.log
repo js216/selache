@@ -1,0 +1,40 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb lu_dp_c4_none 265
+mb lu_dp_c4_n0 265
+mb lu_dp_c4_n1 265
+mb lu_dp_c4_n2 265
+mb lu_dp_c4_n3 265
+mb lu_dp_c4_n4 263
+mb lu_dp_c4_n5 267
+mb lu_dp_c4_n6 267
+mb lu_dp_c4_n7 267
+mb lu_dp_c16_none 3007
+mb lu_dp_c16_n0 3013
+mb lu_dp_c16_n1 3013
+mb lu_dp_c16_n2 3013
+mb lu_dp_c16_n3 3013
+mb lu_dp_c16_n4 3005
+mb lu_dp_c16_n5 3015
+mb lu_dp_c16_n6 3015
+mb lu_dp_c16_n7 3015
+mb lu_fx_c4_none 159
+mb lu_fx_c4_n0 159
+mb lu_fx_c4_n1 159
+mb lu_fx_c4_n2 159
+mb lu_fx_c4_n3 159
+mb lu_fx_c4_n4 157
+mb lu_fx_c4_n5 161
+mb lu_fx_c4_n6 161
+mb lu_fx_c4_n7 161
+mb lu_fx_c16_none 1431
+mb lu_fx_c16_n0 1437
+mb lu_fx_c16_n1 1437
+mb lu_fx_c16_n2 1437
+mb lu_fx_c16_n3 1437
+mb lu_fx_c16_n4 1429
+mb lu_fx_c16_n5 1439
+mb lu_fx_c16_n6 1439
+mb lu_fx_c16_n7 1439
+
+got 55 ticks 700196

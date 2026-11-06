@@ -132,14 +132,43 @@ set 139 a PM store right before a DM store through an I4 just written;
 set 140 an L2 load of another word k instructions after a byte or word
 store to L2, or two byte stores, against the system clock; set 141 the
 same after short stores, four byte and short stores, or two bytes three
-apart; set 150 libsel's exp_out digit loop, code in L2 or block 0;
-set 151 code in L2 waiting on a DAG write, a product or an L1 load,
-then 0 to 8 NOPs; set 152 hardware loops of 2 to 32 instructions in L2,
-NOPs alone or behind an L2 or L1 load; set 153 set 150's loop moved by 0
-to 7 NOPs.
+apart; set 142 polybench lu's init_array loops, an outer loop that tests
+its count around an inner one; set 143 the same with lu's own inner
+body, in L1 or L2; set 144 that outer loop around an inner loop of one
+L2 access; set 145 lu's inner body taken apart; set 146 two L2 stores
+back to back last in a loop body; set 147 those in bodies of 2 to 4,
+pass by pass; set 148 the same with runs far apart and a load after; set
+149 what follows such a pair in the body or after the loop; set 150
+libsel's exp_out digit loop, code in L2 or block 0; set 151 code in L2
+waiting on a DAG write, a product or an L1 load, then 0 to 8 NOPs; set
+152 hardware loops of 2 to 32 instructions in L2, NOPs alone or behind
+an L2 or L1 load; set 153 set 150's loop moved by 0 to 7 NOPs; set 160
+the SYSCLK phase of L2 reads first in a loop, run by run; set 161 two L2
+loads 0 to 6 NOPs apart, in line and first in a loop; set 162 L2 loads
+first in long bodies; set 163 polybench heat_3d's inner loop taken
+apart; set 164 that loop's end; set 165 an L2 load after one to four L2
+stores; set 166 an L2 load at a pass's top after stores to the code's
+block; set 167 a conditional jump right after its flags' setter early in
+a loop, in L1 and L2 code; set 168 heat_3d's address reloads, a load of
+an address from the stack or block 1 then I4 written from it and a load
+through it, NOPs between; set 169 heat_3d's spill of a double with what
+follows each L2 load varied; set 170 polybench 2mm's nest: an L2 load at
+an outer loop's top after an inner loop that reads L2 at its top and
+ends on an L2 store; set 171 one or two L2 loads at places of a loop's
+first five, bodies of 2 to 10, 1, 2 or 9 passes; set 172 set 48's stamp
+loops with one or two L2 loads in the first five, bodies of 5 to 8; set
+173 stamp loops ending on two L2 stores, one or none, with L2 reads in
+the first five of the words stored or of others; set 174 those reads
+through an I4 the body writes just before; set 175 stamp loops of 2 to 6
+ending on two L2 stores back to back; set 176 an L2 load and the
+instructions up to its first use, and heat_3d's spill of a double
+through the frame; set 177 that load and a store after it, of the loaded
+register or another, to L1 or L2; set 178 a short-word, byte or word
+store to the stack, k NOPs and a one-pass loop of one PM store; set 179
+those with the code moved by 0 to 7 NOPs.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|150|151|152|153 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179 <case.c>
 """
 
 import sys
@@ -3391,6 +3420,240 @@ def set141():
               + " R5 = R5 - 1; IF NE JUMP {L}t;"))
 
 
+def set142():
+    # polybench lu's init_array: an outer hardware loop whose body tests
+    # its count, jumps past an inner loop when it is not positive, and
+    # runs an inner loop of a double multiply-add or a fixed-point one, a
+    # NOP at each place of the outer body before the inner DO or none.
+    # The outer and inner counts are both 4 or both 16; four runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    heads = ["R0 = 0x0;", "R1 = PASS R0;", "R0 = PASS R15;", "COMP (R1,R15);", "IF GE JUMP {L}s;",
+             "R3 = PASS R12;", "R8 = R13 + R12;"]
+    bodies = {"dp": "F5:4 = F5:4 * F11:10; R10 = PASS R4; F5:4 = F5:4 + F11:10; I4 = R3; {L}i: DM (0x0,I4)=R4;",
+              "fx": "R5 = R4 * R11 (SSI); R10 = PASS R4; R5 = R5 + R10; I4 = R3; {L}i: DM (0x0,I4)=R4;"}
+    for bn, body in bodies.items():
+        for n in (4, 16):
+            for at in [None] + list(range(len(heads) + 1)):
+                head = list(heads)
+                if at is not None:
+                    head.insert(at, "NOP;")
+                tag = "none" if at is None else f"n{at}"
+                v(f"lu_{bn}_c{n}_{tag}", B0, "raw",
+                  q(f"R15 = {n}; R12 = I0; R13 = 0; R9 = 0; R4 = 0; R5 = 0; R10 = 0; R11 = 0; R2 = 4; {{L}}t: "
+                    + "LCNTR = R15, DO {L}e UNTIL LCE; " + " ".join(head) + " LCNTR = R0, DO {L}i UNTIL LCE; " + body
+                    + " {L}s: R0 = 0x50; R12 = R12 + R13; R0 = 0x50; {L}e: R9 = R9 + R0;"
+                    + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set143():
+    # Set 142's loops with polybench lu's own inner body: three pairs of
+    # words loaded through I4, each I4 written just before, a double
+    # multiply and add, a pair stored; the words in L1 block 1 or in L2.
+    # A NOP at each place of the outer body before the inner DO or none;
+    # counts 16, four runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    heads = ["R0 = 0x0;", "R1 = PASS R0;", "R0 = PASS R15;", "COMP (R1,R15);", "IF GE JUMP {L}s;",
+             "R3 = PASS R12;", "R8 = R13 + R12;"]
+    body = ("I4=R3; R1=DM (0x0,I4); R0=DM (0x1,I4); I4=R9; R4=DM (0x0,I4); R5=DM (0x1,I4); I4=R8; "
+            "R10=DM (0x0,I4); R11=DM (0x1,I4); F5:4 = F5:4 * F11:10; R10 = PASS R4; R11 = PASS R5; R4 = PASS R1; "
+            "R5 = PASS R0; F5:4 = F5:4 + F11:10; R0 = PASS R3; R3 = R3 + R13; R8 = R8 + R13; I4=R0; "
+            "DM (0x0,I4)=R4; {L}i: DM (0x1,I4)=R5;")
+    for mn, base in (("l1", "I0"), ("l2", "I2")):
+        for at in [None] + list(range(len(heads) + 1)):
+            head = list(heads)
+            if at is not None:
+                head.insert(at, "NOP;")
+            tag = "none" if at is None else f"n{at}"
+            v(f"lub_{mn}_{tag}", B0, "raw",
+              q(f"R15 = 16; R12 = {base}; R9 = {base}; R13 = 0; R2 = 4; {{L}}t: "
+                + "LCNTR = R15, DO {L}e UNTIL LCE; " + " ".join(head) + " LCNTR = R0, DO {L}i UNTIL LCE; " + body
+                + " {L}s: R0 = 0x50; R12 = R12 + R13; R0 = 0x0; {L}e: R9 = R9 + R0;"
+                + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set144():
+    # What set 143 misses in L2: an outer loop of 16 whose body tests its
+    # count and jumps on it (or does not), then runs an inner loop of 16
+    # whose body is a NOP and a store or a load in L1 block 1 or L2, the
+    # access last or first; a NOP at the top of the outer body or not.
+    # Four runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    heads = {"cj": "R0 = 0x0; R1 = PASS R0; R0 = PASS R15; COMP (R1,R15); IF GE JUMP {L}s;",
+             "nj": "R0 = 0x0; R1 = PASS R0; R0 = PASS R15; COMP (R1,R15); NOP;",
+             "cjn": "NOP; R0 = 0x0; R1 = PASS R0; R0 = PASS R15; COMP (R1,R15); IF GE JUMP {L}s;"}
+    bodies = {"stl": "NOP; {L}i: DM (0x0,I4)=R4;", "stf": "DM (0x0,I4)=R4; {L}i: NOP;",
+              "ldl": "NOP; {L}i: R4 = DM (0x0,I4);", "ldf": "R4 = DM (0x0,I4); {L}i: NOP;",
+              "nop": "NOP; {L}i: NOP;"}
+    for hn, head in heads.items():
+        for bn, body in bodies.items():
+            for mn, base in (("l1", "I0"), ("l2", "I2")):
+                if bn == "nop" and mn == "l2":
+                    continue
+                v(f"lux_{hn}_{bn}_{mn}", B0, "raw",
+                  q(f"R15 = 16; R4 = 0; R2 = 4; I4 = {base}; {{L}}t: "
+                    + "LCNTR = R15, DO {L}e UNTIL LCE; " + head + " R3 = PASS R12; R8 = R13 + R12;"
+                    + " LCNTR = R0, DO {L}i UNTIL LCE; " + body
+                    + " {L}s: R0 = 0x50; R12 = R12 + R13; R0 = 0x0; {L}e: R9 = R9 + R0;"
+                    + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set145():
+    # Set 143's L2 loop taken apart (lus_*): its inner body whole, its
+    # double multiply and add made NOPs, its loads or its stores made
+    # NOPs, or its loads alone; the outer test with a NOP before it or
+    # not; four runs.  Then the body lus_nold leaves (lun_*): a double
+    # multiply and add and a pair of words stored to L2 through I4 written
+    # just before, each piece taken out or changed (the stores of other
+    # registers, the multiply or the add left out, one store, the words in
+    # L1), the inner count 1, 2 or 16; four runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    ld = "I4=R3; R1=DM (0x0,I4); R0=DM (0x1,I4); I4=R9; R4=DM (0x0,I4); R5=DM (0x1,I4); I4=R8; R10=DM (0x0,I4); R11=DM (0x1,I4); "
+    ldn = "I4=R3; NOP; NOP; I4=R9; NOP; NOP; I4=R8; NOP; NOP; "
+    mid = "F5:4 = F5:4 * F11:10; R10 = PASS R4; R11 = PASS R5; R4 = PASS R1; R5 = PASS R0; F5:4 = F5:4 + F11:10; "
+    midn = "NOP; R10 = PASS R4; R11 = PASS R5; R4 = PASS R1; R5 = PASS R0; NOP; "
+    tail = "R0 = PASS R3; R3 = R3 + R13; R8 = R8 + R13; I4=R0; "
+    st = "DM (0x0,I4)=R4; {L}i: DM (0x1,I4)=R5;"
+    stn = "NOP; {L}i: NOP;"
+    bodies = {"all": ld + mid + tail + st, "nodp": ld + midn + tail + st, "nold": ldn + mid + tail + st,
+              "nost": ld + mid + tail + stn, "ldonly": ld + midn + tail + stn}
+    for bn, body in bodies.items():
+        for hn, pre in (("none", ""), ("n0", "NOP; ")):
+            v(f"lus_{bn}_{hn}", B0, "raw",
+              q("R15 = 16; R12 = I2; R9 = I2; R13 = 0; R2 = 4; {L}t: LCNTR = R15, DO {L}e UNTIL LCE; " + pre
+                + "R0 = 0x0; R1 = PASS R0; R0 = PASS R15; COMP (R1,R15); IF GE JUMP {L}s; R3 = PASS R12; R8 = R13 + R12;"
+                + " LCNTR = R0, DO {L}i UNTIL LCE; " + body
+                + " {L}s: R0 = 0x50; R12 = R12 + R13; R0 = 0x0; {L}e: R9 = R9 + R0;"
+                + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+    pre = "I4=R3; NOP; NOP; I4=R9; NOP; NOP; I4=R8; NOP; NOP; "
+    mul, add = "F5:4 = F5:4 * F11:10; ", "F5:4 = F5:4 + F11:10; "
+    mid = "R10 = PASS R4; R11 = PASS R5; R4 = PASS R1; R5 = PASS R0; "
+    tail = "R0 = PASS R3; R3 = R3 + R13; R8 = R8 + R13; I4=R0; "
+    st = "DM (0x0,I4)=R4; {L}i: DM (0x1,I4)=R5;"
+    bodies = {"base": pre + mul + mid + add + tail + st,
+              "other": pre + mul + mid + add + tail + "DM (0x0,I4)=R10; {L}i: DM (0x1,I4)=R11;",
+              "nomul": pre + "NOP; " + mid + add + tail + st,
+              "noadd": pre + mul + mid + "NOP; " + tail + st,
+              "one": pre + mul + mid + add + tail + "NOP; {L}i: DM (0x1,I4)=R5;"}
+    for bn, body in bodies.items():
+        for mn, base in (("l2", "I2"), ("l1", "I0")):
+            for n in (1, 2, 16):
+                v(f"lun_{bn}_{mn}_c{n}", B0, "raw",
+                  q(f"R15 = 16; R12 = {base}; R9 = {base}; R13 = 0; R2 = 4; {{L}}t: LCNTR = R15, DO {{L}}e UNTIL LCE; "
+                    + "R0 = 0x0; R1 = PASS R0; R0 = PASS R15; COMP (R1,R15); IF GE JUMP {L}s; R3 = PASS R12; R8 = R13 + R12;"
+                    + f" LCNTR = {n}, DO {{L}}i UNTIL LCE; " + body
+                    + " {L}s: R0 = 0x50; R12 = R12 + R13; R0 = 0x0; {L}e: R9 = R9 + R0;"
+                    + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set146():
+    # Two stores to L2 back to back last in a loop body after 0 to 6 NOPs,
+    # 1, 2 or 4 passes, against one store last in a body of one or two
+    # (set 26's case, l2pair_* and l2one_*); and the pair as selcc writes
+    # it (l2f_*): the second store with an add beside it or not, I4 set
+    # from a register right before the first or long before, after 1 or 3
+    # NOPs.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for k in range(7):
+        for n in (1, 2, 4):
+            v(f"l2pair_k{k}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; {L}t: NOP; NOP; NOP; NOP; NOP; "
+              + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + "NOP; " * k + "DM (0x0,I4)=R0; {L}e: DM (0x1,I4)=R1;"
+              + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+    for k in (0, 1):
+        for n in (1, 2, 4):
+            v(f"l2one_k{k}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; {L}t: NOP; NOP; NOP; NOP; NOP; "
+              + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + "NOP; " * k + "{L}e: DM (0x1,I4)=R1;"
+              + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    for fn_, second in (("plain", "DM (0x1,I4)=R1;"), ("add", "R0 = R0 + R2 , DM (0x1,I4)=R1;")):
+        for dn, dw in (("dw", "I4=R3; "), ("no", "NOP; ")):
+            for k in (1, 3):
+                for n in (1, 2, 4):
+                    v(f"l2f_{fn_}_{dn}_k{k}_n{n}", B0, "raw", q("R5 = 256; R3 = I2; I4 = I2; R2 = 0; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                      + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + "NOP; " * k + dw + "DM (0x0,I4)=R0; {L}e: " + second
+                      + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set147():
+    # Set 146's short bodies pass by pass: two stores to L2 last in a body
+    # of 2, 3 or 4, or a store and a NOP in a body of 2 either way round,
+    # 1 to 6 passes.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    bodies = {"p2": "DM (0x0,I4)=R0; {L}e: DM (0x1,I4)=R1;", "p3": "NOP; DM (0x0,I4)=R0; {L}e: DM (0x1,I4)=R1;",
+              "p4": "NOP; NOP; DM (0x0,I4)=R0; {L}e: DM (0x1,I4)=R1;",
+              "sn": "DM (0x0,I4)=R0; {L}e: NOP;", "ns": "NOP; {L}e: DM (0x1,I4)=R1;"}
+    for bn, body in bodies.items():
+        for n in range(1, 7):
+            v(f"l2b_{bn}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; {L}t: NOP; NOP; NOP; NOP; NOP; "
+              + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set148():
+    # Set 147's bodies of two L2 stores in 2 or 3 instructions, 1 to 6
+    # passes, the runs 40 NOPs apart instead of 5, and with a load of the
+    # last stored word right after the loop.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    bodies = {"p2": "DM (0x0,I4)=R0; {L}e: DM (0x1,I4)=R1;", "p3": "NOP; DM (0x0,I4)=R0; {L}e: DM (0x1,I4)=R1;"}
+    for bn, body in bodies.items():
+        for n in range(1, 7):
+            v(f"l2g_{bn}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; {L}t: " + "NOP; " * 40
+              + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+            v(f"l2r_{bn}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; {L}t: " + "NOP; " * 40
+              + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body + " R2 = DM (0x1,I4); R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set149():
+    # Two stores to L2 back to back in a loop body of 3 to 6, then right
+    # after the loop nothing, a load or a store in L1 (after a NOP or not)
+    # or a load from L2 (l2t_*); 0 to 3 NOPs after the pair before the
+    # body's end (l2m_*); or 1, 2 or 8 stores to the stack or to block 1
+    # after it, the last ending the body (l2s_*); 1 or 4 passes.  256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    tails = {"none": "", "ld": "R2 = DM (0x0,I3);", "nld": "NOP; R2 = DM (0x0,I3);", "st": "DM (0x0,I3) = R2;",
+             "nst": "NOP; DM (0x0,I3) = R2;", "ld2": "R2 = DM (0x8,I2);"}
+    for tn, tail in tails.items():
+        for k in (1, 2):
+            for n in (1, 4):
+                v(f"l2t_{tn}_k{k}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                  + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + "NOP; " * k + "DM (0x0,I4)=R0; {L}e: DM (0x1,I4)=R1; " + tail
+                  + " NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    for k in (1, 3):
+        for m in range(4):
+            for n in (1, 4):
+                tail = "NOP; " * m
+                body = "NOP; " * k + "DM (0x0,I4)=R0; DM (0x1,I4)=R1; " + tail
+                body = body.rstrip()
+                last = body.rfind(" ") if " " in body else 0
+                body = body[:body.rfind(";", 0, len(body) - 1) + 1] + " {L}e:" + body[body.rfind(";", 0, len(body) - 1) + 1:]
+                v(f"l2m_k{k}_m{m}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                  + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body + " NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    for bn, base in (("b0", "I3"), ("b1", "I0")):
+        for j in (1, 2, 8):
+            for n in (1, 4):
+                stores = [f"DM (0x{k:x},{base}) = R2;" for k in range(j)]
+                body = "NOP; DM (0x0,I4)=R0; DM (0x1,I4)=R1; " + " ".join(stores[:-1]) + " {L}e: " + stores[-1]
+                v(f"l2s_{bn}_j{j}_n{n}", B0, "raw", q("R5 = 256; I4 = I2; R2 = 0; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                  + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body + " NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
 def set150():
     # libsel's exp_out digit loop: a byte load from L2 the counter
     # addresses, a word load and store of a count in L2, the byte stored
@@ -3450,13 +3713,459 @@ def set153():
               + " {L}i: DM(0x10, I4) = R2 (BW); {L}o: NOP; I0 = R8;"))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "150", "151", "152", "153"):
+def set160():
+    # The SYSCLK phase an L2 read keeps from run to run: 12 runs of a loop
+    # of one pass whose body starts with one L2 load, or two of successive
+    # words g = 0 to 6 NOPs apart, padded to 12, then 30 + k NOPs (k = 0
+    # to 3, the run's period swept a cycle at a time); EMUCLK stamped at
+    # each run's start.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for g in [None] + list(range(7)):
+        for k in range(4):
+            loads = ["R0 = DM (0x8,I4);"] + ([] if g is None else ["NOP;"] * g + ["R1 = DM (0x9,I4);", "R2 = R1;"])
+            body = loads + ["NOP;"] * (12 - len(loads))
+            tag = "one" if g is None else f"g{g}"
+            v(f"ph_{tag}_k{k}", B0, "trace", q("R5 = 12; I4 = I2; {L}t: " + T + " LCNTR = 1, DO {L}e UNTIL LCE; "
+              + " ".join(body[:-1]) + " {L}e: " + body[-1] + " NOP;" * (30 + k) + " R5 = R5 - 1; IF NE JUMP {L}t; " + T))
+
+
+def set161():
+    # Two loads of successive L2 words, g = 0 to 6 NOPs apart, in line
+    # (L2 idle before each run) or first in a loop body of 12, 1 or 2
+    # passes; the second load's data used right after it or not.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for g in range(7):
+        for un, use in (("use", " R2 = R1;"), ("nouse", " NOP;")):
+            pair = "R0 = DM (0x8,I4);" + " NOP;" * g + " R1 = DM (0x9,I4);" + use
+            v(f"rr_line_g{g}_{un}", B0, "raw", q("R5 = 64; I4 = I2; {L}t: " + pair + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+            for n in (1, 2):
+                body = pair.split(";")[:-1]
+                body = [b.strip() + ";" for b in body] + ["NOP;"] * (12 - len(body))
+                v(f"rr_loop_g{g}_{un}_n{n}", B0, "raw", q("R5 = 64; I4 = I2; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                  + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+                  + " NOP;" * 30 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set162():
+    # Loads from L2 first in a loop body of 6, 12 or 24 NOPs: one load, two
+    # loads of successive words back to back, or two a NOP apart, by an
+    # offset from I4 or post-modifying I2; 1 or 2 passes.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    loads = {"one": ["R0 = DM (0x8,I4);"], "two": ["R0 = DM (0x8,I4);", "R1 = DM (0x9,I4);"],
+             "gap": ["R0 = DM (0x8,I4);", "NOP;", "R1 = DM (0x9,I4);"], "pm": ["R0 = DM (I2,M6);", "R1 = DM (I2,M6);"]}
+    for ln in (6, 12, 24):
+        for name, ld in loads.items():
+            for n in (1, 2):
+                body = ld + ["NOP;"] * (ln - len(ld))
+                v(f"l2e_l{ln}_{name}_n{n}", B0, "raw", q("R5 = 64; I4 = I2; R3 = I2; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                  + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+                  + " NOP; NOP; NOP; NOP; NOP; I2 = R3; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set163():
+    # Set 164's loop taken apart: two loads from L2 at place 0 or after 2
+    # or 5 NOPs, the 24-instruction body ending with two stores to L2 (back
+    # to back), one, or none, and the eight stack stores or NOPs in their
+    # place; 1, 2 or 4 passes.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    stack = [f"DM (0x{k:x},I3) = R2;" for k in range(8)]
+    for at in (0, 2, 5):
+        for pn, pair in (("pair", "DM (0x0,I4)=R0; DM (0x1,I4)=R1; "), ("one", "NOP; DM (0x1,I4)=R1; "), ("none", "NOP; NOP; ")):
+            for sn, tail in (("stk", stack), ("nop", ["NOP;"] * 8)):
+                for n in (1, 2, 4):
+                    body = ("NOP; " * at + "R0 = DM (0x8,I4); R1 = DM (0x9,I4); " + "NOP; " * (10 - at) + pair
+                            + " ".join(tail[:-1]) + " {L}e: " + tail[-1])
+                    v(f"h3x_p{at}_{pn}_{sn}_n{n}", B0, "raw", q("R5 = 64; I4 = I2; R2 = 0; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                      + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body + " NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set164():
+    # polybench heat_3d's inner loop end: a pass of 24 instructions with
+    # two words loaded from L2 early, then two stores to L2 back to back
+    # and eight stores to the stack, the last ending the body, or a NOP
+    # between the two L2 stores; 1 to 6 passes.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    stack = " ".join(f"DM (0x{k:x},I3) = R2;" for k in range(8))
+    for pn, pair in (("pair", "DM (0x0,I4)=R0; DM (0x1,I4)=R1; "), ("split", "DM (0x0,I4)=R0; NOP; DM (0x1,I4)=R1; ")):
+        for ln, load in (("ld", "R0 = DM (0x8,I4); R1 = DM (0x9,I4); "), ("nold", "NOP; NOP; ")):
+            for n in range(1, 7):
+                body = load + "NOP; " * 10 + pair + stack.rsplit(" DM", 1)[0] + " {L}e: DM" + stack.rsplit(" DM", 1)[1]
+                v(f"h3_{pn}_{ln}_n{n}", B0, "raw", q("R5 = 64; I4 = I2; R2 = 0; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                  + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + body + " NOP; NOP; NOP; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set165():
+    # Set 33 with more than one store: one, two back to back or two a NOP
+    # apart to L2, then k NOPs and a load of another L2 word; 64 runs, each
+    # starting with L2 idle.
+    def q(text):
+        return '"' + text + ' "'
+
+    stores = {"one": "DM(0x0, I2) = R0;", "pair": "DM(0x0, I2) = R0; DM(0x1, I2) = R0;",
+              "split": "DM(0x0, I2) = R0; NOP; DM(0x1, I2) = R0;", "four": "DM(0x0, I2) = R0; DM(0x1, I2) = R0; DM(0x2, I2) = R0; DM(0x3, I2) = R0;"}
+    for sn, st in stores.items():
+        for k in range(0, 20, 2):
+            v(f"wl_{sn}_k{k}", B0, "raw", q("R5 = 64; {L}t: " + st + " NOP;" * k + " R1 = DM(0x8, I2); R0 = R1;"
+                                           + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set166():
+    # An L2 load first in a loop body of 12 whose last j = 1, 2 or 8
+    # instructions are stores to the stack (the code's block), to block 1
+    # or NOPs, the load at place 0 or 1; 1, 2 or 4 passes.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for bn, base in (("b0", "I3"), ("b1", "I0"), ("nop", None)):
+        for j in (1, 2, 8):
+            for at in (0, 1):
+                for n in (1, 2, 4):
+                    tail = ["NOP;"] * j if base is None else [f"DM (0x{k:x},{base}) = R2;" for k in range(j)]
+                    head = ["NOP;"] * at + ["R0 = DM (0x8,I4);"]
+                    body = head + ["NOP;"] * (12 - len(head) - j) + tail
+                    v(f"lw_{bn}_j{j}_p{at}_n{n}", B0, "raw", q("R5 = 64; I4 = I2; R2 = 0; {L}t: NOP; NOP; NOP; NOP; NOP; "
+                      + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+                      + " NOP;" * 30 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set167():
+    # A conditional jump right after the ALU operation that sets its
+    # flags (or a NOP after it) at place 1 to 7 of a ten-instruction loop
+    # body, jumping to the next instruction or not, the loop 4 passes in a
+    # jump loop; code in L1 block 0 or in L2.  16 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for sec, sn in ((B0, "c0"), (L2, "cl2")):
+        for at in range(1, 8):
+            for w in (0, 1):
+                for tk, r in (("t", "R4 = 0;"), ("n", "R4 = 1;")):
+                    body = ["NOP;"] * 10
+                    if at - 1 - w < 0:
+                        continue
+                    body[at - 1 - w] = "R1 = R4 AND R4;"
+                    body[at] = "IF EQ JUMP {L}j{k};"
+                    text = " ".join(b.replace("{k}", str(i)) + (f" {{L}}j{i}:" if b.startswith("IF") else "")
+                                    for i, b in enumerate(body))
+                    v(f"fw_{sn}_p{at}_w{w}_{tk}", sec, "raw", q(r + " R5 = 16; {L}t: LCNTR = 4, DO {L}e UNTIL LCE; "
+                      + text.replace(" NOP; {L}j", " NOP; {L}j") + " {L}e: NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set168():
+    # heat_3d's address reload: a load of an address from the stack (the
+    # code's block 0) or from block 1, g NOPs, I4 written from it, h NOPs
+    # and a load through I4 from L1 block 1 or L2; eight copies a pass of
+    # a hardware loop of 16.
+    def q(text):
+        return '"' + text + ' "'
+
+    for an, (pre, ld) in (("b0", ("R3 = I2; DM(0x0, I3) = R3; R3 = I0; DM(0x1, I3) = R3; ", "R0 = DM({o}, I3);")),
+                          ("b1", ("R3 = I2; DM(0x20, I0) = R3; R3 = I0; DM(0x21, I0) = R3; ", "R0 = DM({p}, I0);"))):
+        for tn, o, p_ in (("l2", "0x0", "0x20"), ("l1", "0x1", "0x21")):
+            for g in range(3):
+                for h in range(3):
+                    one = ld.format(o=o, p=p_) + " NOP;" * g + " I4 = R0;" + " NOP;" * h
+                    body = " ".join(one + f" R1 = DM({4 * j:#x}, I4);" for j in range(8))
+                    v(f"ar_{an}_{tn}_g{g}_h{h}", B0, "raw", q(pre + "LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+
+
+def set169():
+    # Set 176's heat_3d spill with what follows each L2 load varied: a
+    # store to the stack (the code's block), to block 1, a NOP or a sum,
+    # after the first load and after the second; eight copies a pass of a
+    # hardware loop of 16.
+    def q(text):
+        return '"' + text + ' "'
+
+    after = {"s0": "DM(0x2, I3) = R0;", "s1": "DM(0x2, I0) = R0;", "n": "NOP;", "c": "R1 = R0 + R1;"}
+    for xn, x in after.items():
+        for yn, y in (("s0", "DM(0x3, I3) = R0;"), ("s1", "DM(0x3, I0) = R0;")):
+            one = "R0 = DM(0x0, I3); I4 = R0; R0 = DM({a}, I4); " + x + " R0 = DM({b}, I4); " + y
+            body = " ".join(one.format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+            v(f"sp_{xn}_{yn}", B0, "raw", q("R3 = I2; DM(0x0, I3) = R3; LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+    # The same with both stores to the stack: the words in L1 block 1, or
+    # the address loaded from block 1.
+    for vn, pre, ld in (("l1", "R3 = I0; DM(0x0, I3) = R3; ", "R0 = DM(0x0, I3);"),
+                        ("a1", "R3 = I2; DM(0x30, I0) = R3; ", "R0 = DM(0x30, I0);")):
+        one = ld + " I4 = R0; R0 = DM({a}, I4); DM(0x2, I3) = R0; R0 = DM({b}, I4); DM(0x3, I3) = R0;"
+        body = " ".join(one.format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+        v(f"sp_{vn}_s0_s0", B0, "raw", q(pre + "LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+    # The address from block 1, I4 written from it, then one instruction
+    # before the L2 load through I4: a NOP, a sum, a store or a load
+    # through I0 (DAG1, block 1), a store through I5 with an offset (DAG1,
+    # I5 not moved) or a PM store through I8 (DAG2).
+    mids = {"nop": "NOP;", "sum": "R2 = R2 + R3;", "st0": "DM(I0, M5) = R2;", "ld0": "R2 = DM(I0, M5);",
+            "st5": "DM(0x7, I5) = R2;", "pm8": "PM(I8, M13) = R2;"}
+    for mn, mid in mids.items():
+        one = "R0 = DM(0x30, I0); I4 = R0; " + mid + " R1 = DM({a}, I4); R1 = DM({b}, I4);"
+        body = " ".join(one.format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+        v(f"spm_{mn}", B0, "raw", q("R3 = I2; DM(0x30, I0) = R3; LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+    # sp_s0_s0 taken apart, three accesses to the stack kept: one of the
+    # two L2 loads from block 1 instead (through I5), I4 written from R3,
+    # not from the load, and the first access a store.
+    parts = {"b": "R0 = DM(0x0, I3); I4 = R0; R0 = DM({a}, I4); DM(0x2, I3) = R0; R1 = DM(0x1, I0); DM(0x3, I3) = R0;",
+             "c": "R0 = DM(0x0, I3); I4 = R0; R1 = DM(0x1, I0); DM(0x2, I3) = R0; R0 = DM({b}, I4); DM(0x3, I3) = R0;",
+             "d": "DM(0x4, I3) = R2; I4 = R3; R0 = DM({a}, I4); DM(0x2, I3) = R0; R0 = DM({b}, I4); DM(0x3, I3) = R0;",
+             "e": "R0 = DM(0x0, I3); I4 = R3; R0 = DM({a}, I4); DM(0x2, I3) = R0; R0 = DM({b}, I4); DM(0x3, I3) = R0;"}
+    for pn, one in parts.items():
+        body = " ".join(one.format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+        v(f"spx_{pn}", B0, "raw", q("R3 = I2; DM(0x0, I3) = R3; LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+    # Copies of six: L2 loads at places 2 and 4 (I4 fixed), and a store
+    # to the stack (the code's block) or to block 1 at each of places 0,
+    # 1, 3 and 5, every combination.
+    for mask in range(16):
+        one = [None, None, "R0 = DM({a}, I4);", None, "R1 = DM({b}, I4);", None]
+        for bit, at in enumerate((0, 1, 3, 5)):
+            one[at] = f"DM({0x8 + at:#x}, I3) = R2;" if mask >> bit & 1 else f"DM({0x8 + at:#x}, I0) = R2;"
+        body = " ".join(" ".join(one).format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+        v(f"spc_{mask:04b}", B0, "raw", q("R3 = I2; I4 = R3; LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+    # The same with I4 written from R3 at place 1, each store's register
+    # R2 or the one the load before it loaded.
+    for mask in range(8):
+        for rn in ("r2", "ld"):
+            for wn in ("iw", "st1"):
+                one = [None, "I4 = R3;" if wn == "iw" else "DM(0x9, I0) = R2;", "R0 = DM({a}, I4);", None, "R1 = DM({b}, I4);", None]
+                for bit, at in enumerate((0, 3, 5)):
+                    r = "R2" if rn == "r2" else {0: "R2", 3: "R0", 5: "R1"}[at]
+                    one[at] = f"DM({0x8 + at:#x}, I3) = {r};" if mask >> bit & 1 else f"DM({0x8 + at:#x}, I0) = {r};"
+                body = " ".join(" ".join(one).format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+                v(f"spd_{wn}_{rn}_{mask:03b}", B0, "raw", q("R3 = I2; I4 = R3; LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+    # sp_s0_s0 stamped: an EMUCLK stamp to block 1 after one piece of each
+    # copy, two passes of eight copies.
+    pieces = ["R0 = DM(0x0, I3);", "I4 = R0;", "R0 = DM({a}, I4);", "DM(0x2, I3) = R0;", "R0 = DM({b}, I4);", "DM(0x3, I3) = R0;"]
+    for at in range(6):
+        one = list(pieces)
+        one.insert(at + 1, "DM(I0, M6) = EMUCLK;")
+        body = " ".join(" ".join(one).format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+        v(f"spt_{at}", B0, "trace", q("R3 = I2; DM(0x0, I3) = R3; DM(I0, M6) = EMUCLK; LCNTR = 2, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+
+
+def set170():
+    # polybench 2mm's nest: an outer loop of 32 passes whose top, after
+    # k NOPs, sets I4 and loads two words through it (L2 or block 1),
+    # then runs an inner loop of 9 passes that reads L2 or block 1 at its
+    # top and ends on a store to L2 or block 1 or a NOP, its body 4 or 10
+    # long; 0 or 3 NOPs follow the inner loop.
+    def q(text):
+        return '"' + text + ' "'
+
+    lasts = {"l2st": "DM(I2, M6) = R5;", "l1st": "DM(I0, M5) = R5;", "nop": "NOP;"}
+    itops = {"l2": "R1 = DM(I2, M6); R0 = DM(I2, M6);", "l1": "R1 = DM(I0, M5); R0 = DM(I0, M5);"}
+    otops = {"l2": "R3 = I2; R2 = 0x200; R3 = R3 + R2;", "l1": "R3 = I0;"}
+    for on, otop in otops.items():
+        for itn, itop in itops.items():
+            for ln, last in lasts.items():
+                for pad in (0, 6):
+                    for t in (0, 3):
+                        for k in range(5):
+                            v(f"nx_o{on}_i{itn}_{ln}_p{pad}_t{t}_k{k}", B0, "raw",
+                              q(otop + " R2 = 8; LCNTR = 32, DO {L}o UNTIL LCE;" + " NOP;" * k
+                                + " I4 = R3; R4 = DM(0x0, I4); R5 = DM(0x1, I4); R4 = R4 + R5; LCNTR = 9, DO {L}i UNTIL LCE; "
+                                + itop + " R0 = R0 + R1;" + " NOP;" * pad + " {L}i: " + last
+                                + " R3 = R3 + R2;" + " NOP;" * t + " {L}o: NOP;"))
+
+
+def set171():
+    # A loop of NOPs with one or two L2 loads at chosen places of its first
+    # five, bodies of 2 to 10, 1, 2 or 9 passes, run 64 times from a jump
+    # loop: what the loads the exit runs again cost against the places
+    # they take.
+    def q(text):
+        return '"' + text + ' "'
+
+    LD = "R1 = DM(I2, M6);"
+    for ln in (2, 3, 4, 5, 6, 7, 8, 10):
+        pats = [(a,) for a in range(min(5, ln))] + [(a, b) for a in range(5) for b in range(a + 1, 5) if b < ln]
+        for pat in pats:
+            for n in (1, 2, 9):
+                body = ["NOP;"] * ln
+                for a in pat:
+                    body[a] = LD
+                v(f"xr_l{ln}_p{''.join(map(str, pat))}_n{n}", B0, "raw",
+                  q("R4 = I2; R5 = 64; {L}t: " + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: "
+                    + body[-1] + " I2 = R4; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set172():
+    # Set 48's stamp loops with two L2 loads at places of the first five,
+    # or one, bodies of 5 to 8, 2 passes: where the exit's wait for the
+    # loads it runs again falls.
+    def q(text):
+        return '"' + text + ' "'
+
+    LD = "R1 = DM(I2, M6);"
+    T = "DM(I0, M6) = EMUCLK;"
+    for ln in (5, 6, 7, 8):
+        for pat in [(a,) for a in range(5)] + [(a, b) for a in range(5) for b in range(a + 1, 5)]:
+            body = [T] * ln
+            for a in pat:
+                body[a] = LD
+            v(f"xs_l{ln}_p{''.join(map(str, pat))}", B0, "trace", q("R4 = I2; " + T + " LCNTR = 2, DO {L}e UNTIL LCE; "
+                                                                    + " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+
+
+def set173():
+    # Stamp loops of 6 or 8 that end on two L2 stores, one or none, with
+    # no L2 read, one at place 0, or two at places 0 and 1 or 1 and 2,
+    # of the words stored (through I4) or of others (I2), 2 passes:
+    # what the exit charges a pair of stores and the reads it runs again.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ends = {"pp": ["DM(0x0, I4) = R1;", "DM(0x1, I4) = R1;"], "p1": ["DM(0x1, I4) = R1;"], "pn": []}
+    for ln in (6, 8):
+        for en, end in ends.items():
+            for pn, places in (("n", ()), ("0", (0,)), ("01", (0, 1)), ("12", (1, 2))):
+                for tn, ld in (("same", ["R2 = DM(0x0, I4);", "R2 = DM(0x1, I4);"]), ("other", ["R2 = DM(I2, M6);", "R2 = DM(I2, M6);"])):
+                    if not places and tn == "other":
+                        continue
+                    body = [T] * ln
+                    for k, a in enumerate(places):
+                        body[a] = ld[k]
+                    body[ln - len(end):] = end
+                    v(f"xp_l{ln}_{en}_r{pn}_{tn}", B0, "trace", q("R4 = I2; R3 = I2; R5 = 0x100; R3 = R3 + R5; I4 = R3; " + T
+                      + " LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+
+
+def set174():
+    # Set 173's stamp loops of 6 and 8 with one or two L2 reads through
+    # I4, which the body writes from a data register 1, 2 or 3 places
+    # before the first read, or not at all; and as 2mm's inner loop has
+    # it, I4 written, two reads, I4 written again and a third read.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    R = ["R2 = DM(0x0, I4);", "R1 = DM(0x1, I4);"]
+    for ln in (6, 8):
+        for nr in (1, 2):
+            for gap in (0, 1, 2, 3):
+                body = [T] * ln
+                at = 0 if gap == 0 else gap
+                if gap:
+                    body[0] = "I4 = R3;"
+                for k in range(nr):
+                    body[at + k] = R[k]
+                v(f"xd_l{ln}_r{nr}_g{gap}", B0, "trace", q("R4 = I2; R3 = I2; R5 = 0x100; R3 = R3 + R5; I4 = R3; " + T
+                  + " LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+        body = [T] * ln
+        body[:5] = ["I4 = R3;", "R1 = DM(0x0, I4);", "R0 = DM(0x1, I4);", "I4 = R5;", "R2 = DM(0x0, I4);"]
+        v(f"xd_l{ln}_r3_mm", B0, "trace", q("R4 = I2; R3 = I2; R5 = 0x100; R3 = R3 + R5; R5 = R3 + R5; I4 = R3; " + T
+          + " LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+
+
+def set175():
+    # Stamp loops of 2 to 6 ending on two L2 stores back to back, with no
+    # L2 read in the first five or one at place 0, 1 to 3 passes: which
+    # loops the exit charges for the pair.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    for ln in (2, 3, 4, 5, 6):
+        for rn in ("n", "0"):
+            if rn == "0" and ln < 3:
+                continue
+            for n in (1, 2, 3):
+                body = [T] * ln
+                if rn == "0":
+                    body[0] = "R2 = DM(I2, M6);"
+                body[ln - 2:] = ["DM(0x0, I4) = R1;", "DM(0x1, I4) = R1;"]
+                v(f"xq_l{ln}_r{rn}_n{n}", B0, "trace", q("R4 = I2; R3 = I2; R5 = 0x100; R3 = R3 + R5; I4 = R3; " + T
+                  + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1] + " " + T + " I2 = R4;"))
+
+
+def set176():
+    # An L2 load and what follows it, eight copies a pass of a hardware
+    # loop of 16, each copy on words of its own: k NOPs and then a store
+    # of the loaded register to the stack, a sum that reads it or one that
+    # does not; and polybench heat_3d's spill of a double, a frame load of
+    # the address, I4 written from it, two L2 loads each stored to the
+    # frame, with a NOP at each place or none.
+    def q(text):
+        return '"' + text + ' "'
+
+    pre = "R3 = I2; DM(0x0, I3) = R3; "
+    for un, use in (("st", "DM(0x1, I3) = R0;"), ("rd", "R1 = R0 + R1;"), ("in", "R1 = R4 + R1;")):
+        for k in range(5):
+            body = " ".join(f"R0 = DM({4 * j:#x}, I2); " + "NOP; " * k + use for j in range(8))
+            v(f"lu_{un}_k{k}", B0, "raw", q(pre + "LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+    chain = ["R0 = DM(0x0, I3);", "I4 = R0;", "R0 = DM({a}, I4);", "DM(0x2, I3) = R0;", "R0 = DM({b}, I4);", "DM(0x3, I3) = R0;"]
+    for at in [None] + list(range(len(chain))):
+        one = list(chain)
+        if at is not None:
+            one.insert(at + 1, "NOP;")
+        body = " ".join(" ".join(one).format(a=f"{8 * j:#x}", b=f"{8 * j + 1:#x}") for j in range(8))
+        v(f"lh_{'n' if at is None else at}", B0, "raw", q(pre + "LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+
+
+def set177():
+    # Set 176's L2 load, k NOPs and a store, eight copies a pass of a
+    # hardware loop of 16: the store of the loaded register or of another,
+    # to the stack (block 0), block 1 or L2, or a load from the stack in
+    # its place.
+    def q(text):
+        return '"' + text + ' "'
+
+    pre = "R3 = I2; DM(0x0, I3) = R3; "
+    for sn, st in (("s0", "DM(0x1, I3) = {r};"), ("s1", "DM(0x1, I0) = {r};"), ("sl", "DM(0x3F0, I2) = {r};"), ("l0", "R2 = DM(0x1, I3);")):
+        for rn in ("R0", "R5"):
+            if sn == "l0" and rn == "R5":
+                continue
+            for k in range(4):
+                body = " ".join(f"R0 = DM({4 * j:#x}, I2); " + "NOP; " * k + st.format(r=rn) for j in range(8))
+                v(f"lx_{sn}_{rn.lower()}_k{k}", B0, "raw", q(pre + "LCNTR = 16, DO {L}e UNTIL LCE; " + body + " {L}e: NOP;"))
+
+
+def set178():
+    # csmith 811ee517's func_1 piece: a short-word store to the stack (the
+    # code's block), k NOPs, and a one-pass loop of one PM store to the
+    # stack through I10 (M13, so that the 64 runs store to one word); a
+    # byte or a word store in its place.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for wn, w in (("sw", " (SW)"), ("bw", " (BW)"), ("w", "")):
+        for k in range(9):
+            v(f"ps_{wn}_k{k}", B0, "raw", q("R3 = I3; I4 = R3; R2 = 8; R2 = R3 + R2; I10 = R2; R1 = 7; R5 = 64; {L}t: "
+              + f"DM(0x0, I4) = R0{w}; " + "NOP; " * k + "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; "
+              + "R0 = 0x8; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set179():
+    # Set 178's short-word and word stores with k = 0, 1 and 4, the code
+    # moved by 0 to 7 NOPs before the timed loop: whether the cycles set
+    # 178 finds at some k follow the code's place.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for wn, w in (("sw", " (SW)"), ("w", "")):
+        for k in (0, 1, 4):
+            for pad in range(8):
+                v(f"pa_{wn}_k{k}_p{pad}", B0, "raw", q("R3 = I3; I4 = R3; R2 = 8; R2 = R3 + R2; I10 = R2; R1 = 7; R5 = 64; " + "NOP; " * pad + "{L}t: "
+                  + f"DM(0x0, I4) = R0{w}; " + "NOP; " * k + "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; "
+                  + "R0 = 0x8; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "150": set150, "151": set151, "152": set152, "153": set153}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

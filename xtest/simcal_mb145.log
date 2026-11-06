@@ -1,0 +1,44 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb lus_all_none 16759
+mb lus_all_n0 16773
+mb lus_nodp_none 15223
+mb lus_nodp_n0 15222
+mb lus_nold_none 5111
+mb lus_nold_n0 5117
+mb lus_nost_none 14087
+mb lus_nost_n0 14101
+mb lus_ldonly_none 12551
+mb lus_ldonly_n0 12549
+mb lun_base_l2_c1 551
+mb lun_base_l2_c2 855
+mb lun_base_l2_c16 5111
+mb lun_base_l1_c1 551
+mb lun_base_l1_c2 855
+mb lun_base_l1_c16 5111
+mb lun_other_l2_c1 551
+mb lun_other_l2_c2 855
+mb lun_other_l2_c16 5111
+mb lun_other_l1_c1 551
+mb lun_other_l1_c2 855
+mb lun_other_l1_c16 5111
+mb lun_nomul_l2_c1 503
+mb lun_nomul_l2_c2 759
+mb lun_nomul_l2_c16 4343
+mb lun_nomul_l1_c1 503
+mb lun_nomul_l1_c2 759
+mb lun_nomul_l1_c16 4343
+mb lun_noadd_l2_c1 495
+mb lun_noadd_l2_c2 743
+mb lun_noadd_l2_c16 4215
+mb lun_noadd_l1_c1 495
+mb lun_noadd_l1_c2 743
+mb lun_noadd_l1_c16 4215
+mb lun_one_l2_c1 543
+mb lun_one_l2_c2 839
+mb lun_one_l2_c16 4983
+mb lun_one_l1_c1 543
+mb lun_one_l1_c2 839
+mb lun_one_l1_c16 4983
+
+got 55 ticks 8aa092

@@ -1,0 +1,28 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb l2g_p2_n1 2247
+mb l2r_p2_n1 3399
+mb l2g_p2_n2 2343
+mb l2r_p2_n2 3527
+mb l2g_p2_n3 2439
+mb l2r_p2_n3 3655
+mb l2g_p2_n4 2567
+mb l2r_p2_n4 3783
+mb l2g_p2_n5 2695
+mb l2r_p2_n5 3911
+mb l2g_p2_n6 2823
+mb l2r_p2_n6 4039
+mb l2g_p3_n1 2183
+mb l2r_p3_n1 3336
+mb l2g_p3_n2 2279
+mb l2r_p3_n2 3464
+mb l2g_p3_n3 2375
+mb l2r_p3_n3 3592
+mb l2g_p3_n4 2567
+mb l2r_p3_n4 3720
+mb l2g_p3_n5 2695
+mb l2r_p3_n5 3848
+mb l2g_p3_n6 2823
+mb l2r_p3_n6 3976
+
+got 55 ticks 446498

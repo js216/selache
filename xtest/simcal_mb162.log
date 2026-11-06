@@ -1,0 +1,28 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb l2e_l6_one_n1 504
+mb l2e_l6_one_n2 712
+mb l2e_l6_two_n1 520
+mb l2e_l6_two_n2 728
+mb l2e_l6_gap_n1 520
+mb l2e_l6_gap_n2 728
+mb l2e_l6_pm_n1 520
+mb l2e_l6_pm_n2 728
+mb l2e_l12_one_n1 552
+mb l2e_l12_one_n2 808
+mb l2e_l12_two_n1 568
+mb l2e_l12_two_n2 824
+mb l2e_l12_gap_n1 568
+mb l2e_l12_gap_n2 824
+mb l2e_l12_pm_n1 568
+mb l2e_l12_pm_n2 824
+mb l2e_l24_one_n1 648
+mb l2e_l24_one_n2 1000
+mb l2e_l24_two_n1 664
+mb l2e_l24_two_n2 1016
+mb l2e_l24_gap_n1 664
+mb l2e_l24_gap_n2 1016
+mb l2e_l24_pm_n1 664
+mb l2e_l24_pm_n2 1016
+
+got 55 ticks 509215

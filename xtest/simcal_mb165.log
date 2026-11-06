@@ -1,0 +1,44 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb wl_one_k0 615
+mb wl_one_k2 631
+mb wl_one_k4 647
+mb wl_one_k6 663
+mb wl_one_k8 679
+mb wl_one_k10 695
+mb wl_one_k12 711
+mb wl_one_k14 727
+mb wl_one_k16 743
+mb wl_one_k18 759
+mb wl_pair_k0 615
+mb wl_pair_k2 631
+mb wl_pair_k4 647
+mb wl_pair_k6 663
+mb wl_pair_k8 679
+mb wl_pair_k10 695
+mb wl_pair_k12 711
+mb wl_pair_k14 727
+mb wl_pair_k16 743
+mb wl_pair_k18 759
+mb wl_split_k0 631
+mb wl_split_k2 647
+mb wl_split_k4 663
+mb wl_split_k6 679
+mb wl_split_k8 695
+mb wl_split_k10 711
+mb wl_split_k12 727
+mb wl_split_k14 743
+mb wl_split_k16 759
+mb wl_split_k18 775
+mb wl_four_k0 631
+mb wl_four_k2 663
+mb wl_four_k4 679
+mb wl_four_k6 695
+mb wl_four_k8 711
+mb wl_four_k10 727
+mb wl_four_k12 743
+mb wl_four_k14 759
+mb wl_four_k16 775
+mb wl_four_k18 791
+
+got 55 ticks 724594

@@ -1,0 +1,28 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb h3_pair_ld_n1 696
+mb h3_pair_ld_n2 1096
+mb h3_pair_ld_n3 1496
+mb h3_pair_ld_n4 1896
+mb h3_pair_ld_n5 2296
+mb h3_pair_ld_n6 2696
+mb h3_pair_nold_n1 520
+mb h3_pair_nold_n2 760
+mb h3_pair_nold_n3 1000
+mb h3_pair_nold_n4 1240
+mb h3_pair_nold_n5 1480
+mb h3_pair_nold_n6 1720
+mb h3_split_ld_n1 712
+mb h3_split_ld_n2 1128
+mb h3_split_ld_n3 1544
+mb h3_split_ld_n4 1960
+mb h3_split_ld_n5 2376
+mb h3_split_ld_n6 2792
+mb h3_split_nold_n1 528
+mb h3_split_nold_n2 776
+mb h3_split_nold_n3 1024
+mb h3_split_nold_n4 1272
+mb h3_split_nold_n5 1520
+mb h3_split_nold_n6 1768
+
+got 55 ticks 563c14

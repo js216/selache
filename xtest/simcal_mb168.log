@@ -1,0 +1,39 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ar_b0_l2_g0_h0 460
+mb ar_b0_l2_g0_h1 460
+mb ar_b0_l2_g0_h2 458
+mb ar_b0_l2_g1_h0 464
+mb ar_b0_l2_g1_h1 462
+mb ar_b0_l2_g1_h2 462
+mb ar_b0_l2_g2_h0 490
+mb ar_b0_l2_g2_h1 490
+mb ar_b0_l2_g2_h2 490
+mb ar_b0_l1_g0_h0 141
+mb ar_b0_l1_g0_h1 141
+mb ar_b0_l1_g0_h2 140
+mb ar_b0_l1_g1_h0 157
+mb ar_b0_l1_g1_h1 156
+mb ar_b0_l1_g1_h2 156
+mb ar_b0_l1_g2_h0 172
+mb ar_b0_l1_g2_h1 172
+mb ar_b0_l1_g2_h2 172
+mb ar_b1_l2_g0_h0 432
+mb ar_b1_l2_g0_h1 432
+mb ar_b1_l2_g0_h2 432
+mb ar_b1_l2_g1_h0 460
+mb ar_b1_l2_g1_h1 460
+mb ar_b1_l2_g1_h2 458
+mb ar_b1_l2_g2_h0 464
+mb ar_b1_l2_g2_h1 462
+mb ar_b1_l2_g2_h2 462
+mb ar_b1_l1_g0_h0 124
+mb ar_b1_l1_g0_h1 124
+mb ar_b1_l1_g0_h2 124
+mb ar_b1_l1_g1_h0 140
+mb ar_b1_l1_g1_h1 140
+mb ar_b1_l1_g1_h2 140
+mb ar_b1_l1_g2_h0 156
+mb ar_b1_l1_g2_h1 156
+mb ar_b1_l1_g2_h2 156
+
+got 55 ticks 791192

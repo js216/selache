@@ -1,0 +1,46 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb rr_line_g0_use 616
+mb rr_loop_g0_use_n1 759
+mb rr_loop_g0_use_n2 1015
+mb rr_line_g0_nouse 616
+mb rr_loop_g0_nouse_n1 759
+mb rr_loop_g0_nouse_n2 1015
+mb rr_line_g1_use 616
+mb rr_loop_g1_use_n1 759
+mb rr_loop_g1_use_n2 1015
+mb rr_line_g1_nouse 616
+mb rr_loop_g1_nouse_n1 759
+mb rr_loop_g1_nouse_n2 1015
+mb rr_line_g2_use 632
+mb rr_loop_g2_use_n1 759
+mb rr_loop_g2_use_n2 1015
+mb rr_line_g2_nouse 632
+mb rr_loop_g2_nouse_n1 759
+mb rr_loop_g2_nouse_n2 1015
+mb rr_line_g3_use 792
+mb rr_loop_g3_use_n1 919
+mb rr_loop_g3_use_n2 1335
+mb rr_line_g3_nouse 792
+mb rr_loop_g3_nouse_n1 919
+mb rr_loop_g3_nouse_n2 1335
+mb rr_line_g4_use 792
+mb rr_loop_g4_use_n1 903
+mb rr_loop_g4_use_n2 1303
+mb rr_line_g4_nouse 792
+mb rr_loop_g4_nouse_n1 903
+mb rr_loop_g4_nouse_n2 1303
+mb rr_line_g5_use 808
+mb rr_loop_g5_use_n1 903
+mb rr_loop_g5_use_n2 1319
+mb rr_line_g5_nouse 808
+mb rr_loop_g5_nouse_n1 903
+mb rr_loop_g5_nouse_n2 1319
+mb rr_line_g6_use 808
+mb rr_loop_g6_use_n1 903
+mb rr_loop_g6_use_n2 1303
+mb rr_line_g6_nouse 808
+mb rr_loop_g6_nouse_n1 903
+mb rr_loop_g6_nouse_n2 1303
+
+got 55 ticks a06f13

@@ -1,0 +1,22 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb lub_l1_none 6655
+mb lub_l1_n0 6661
+mb lub_l1_n1 6661
+mb lub_l1_n2 6661
+mb lub_l1_n3 6661
+mb lub_l1_n4 6653
+mb lub_l1_n5 6663
+mb lub_l1_n6 6663
+mb lub_l1_n7 6663
+mb lub_l2_none 16759
+mb lub_l2_n0 16773
+mb lub_l2_n1 16773
+mb lub_l2_n2 16773
+mb lub_l2_n3 16773
+mb lub_l2_n4 16757
+mb lub_l2_n5 16775
+mb lub_l2_n6 16775
+mb lub_l2_n7 16775
+
+got 55 ticks 361759
