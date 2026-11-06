@@ -421,6 +421,11 @@ pub fn instr_defs(instr: &Instruction) -> Vec<u32> {
     collect_instr_refs(instr).defs.into_iter().collect()
 }
 
+/// The registers an instruction reads; see [`instr_defs`].
+pub fn instr_uses(instr: &Instruction) -> Vec<u32> {
+    collect_instr_refs(instr).uses.into_iter().collect()
+}
+
 /// The registers a compute op writes; see [`instr_defs`].
 pub fn compute_defs(compute: &ComputeOp) -> Vec<u32> {
     let mut refs = VRegRefs::default();

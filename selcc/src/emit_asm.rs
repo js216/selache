@@ -9768,6 +9768,18 @@ fn source_regs(instr: &Instruction) -> Vec<u32> {
         } => regs.push(ureg as u32),
         _ => {}
     }
+    // And every data register the allocator counts as read that the arms
+    // above do not list, for the reason given on [`dest_regs`]: they
+    // missed the compute of a load, `R0=DM(I4,M5), R1=R6+R3`, so the
+    // loop-top rename took R6 for a register the body did not read and
+    // overwrote a base address held across the loop (YARPGen seed
+    // 2902906256).  Only those: eliminate_copies counts the reads, and a
+    // register listed twice keeps a copy it could forward.
+    for r in crate::regalloc::instr_uses(instr) {
+        if r < 0x10 && !regs.contains(&r) {
+            regs.push(r);
+        }
+    }
     regs
 }
 
@@ -10292,6 +10304,27 @@ mod tests {
             let found: Vec<usize> = stale_top_loads(&body).iter().map(|&(.., q)| q).collect();
             assert_eq!(found, q.into_iter().collect::<Vec<_>>(), "{dag:#x} {:?}", rest[0].instr);
         }
+    }
+
+    /// A load beside a compute reads the compute's operands: `R11 = R6 -
+    /// R5 , R10 = PM(I8, M14)` reads R5 and R6 (cctest_vla_2d_dynamic, its
+    /// R5 taken for a loop-top copy while the body read it).
+    #[test]
+    fn a_load_beside_a_compute_reads_its_operands() {
+        let instr = Instruction::UregDagMove {
+            pm: true,
+            write: false,
+            ureg: 10,
+            i_reg: 0,
+            m_reg: 6,
+            cond: target::COND_TRUE,
+            compute: Some(ComputeOp::Alu(AluOp::Sub { rn: 11, rx: 6, ry: 5 })),
+            post_modify: true,
+            lw: false,
+        };
+        let regs = source_regs(&instr);
+        assert!(regs.contains(&5) && regs.contains(&6), "{regs:?}");
+        assert!(!regs.contains(&10), "{regs:?}");
     }
 
     fn add_regs(rn: u32, rx: u32, ry: u32) -> MachInstr {
