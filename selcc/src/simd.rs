@@ -820,7 +820,7 @@ fn entry_constant(ops: &[IrOp], h: usize, v: VReg) -> Option<i64> {
         match &ops[k] {
             // Past a join only a value set once is known.
             IrOp::Label(_) | IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => {
-                return crate::loops::constant(ops, &defs, v)
+                return crate::loops::constant(&defs, v)
             }
             op if dest_vregs(op).contains(&v) => match *op {
                 IrOp::LoadImm(_, c) => return Some(c),

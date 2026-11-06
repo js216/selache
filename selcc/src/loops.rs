@@ -162,15 +162,32 @@ pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
     need_out
 }
 
-/// Number of definitions of each vreg in the whole function.
-pub(crate) fn def_counts(ops: &[IrOp]) -> HashMap<VReg, usize> {
-    let mut m = HashMap::new();
+/// Number of definitions of each vreg in the whole function, and the
+/// value of each defined once, by a `LoadImm`.
+pub(crate) struct Defs {
+    counts: HashMap<VReg, usize>,
+    imms: HashMap<VReg, i64>,
+}
+
+impl Defs {
+    pub(crate) fn get(&self, v: &VReg) -> Option<&usize> {
+        self.counts.get(v)
+    }
+}
+
+pub(crate) fn def_counts(ops: &[IrOp]) -> Defs {
+    let mut counts = HashMap::new();
+    let mut imms = HashMap::new();
     for op in ops {
         for d in dest_vregs(op) {
-            *m.entry(d).or_insert(0) += 1;
+            *counts.entry(d).or_insert(0) += 1;
+        }
+        if let IrOp::LoadImm(d, k) = op {
+            imms.entry(*d).or_insert(*k);
         }
     }
-    m
+    imms.retain(|v, _| counts.get(v) == Some(&1));
+    Defs { counts, imms }
 }
 
 /// A loop in the linear IR: `Label(top)` at `top`, the back edge
@@ -209,6 +226,12 @@ fn hardware_depth(ops: &[IrOp]) -> usize {
 /// with `nested`, also those with a hardware loop inside.
 fn find_loops(ops: &[IrOp], nested_ok: bool) -> Vec<Loop> {
     let labels = label_positions(ops);
+    let mut jumps_to: HashMap<Label, Vec<usize>> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        for l in op.targets() {
+            jumps_to.entry(l).or_default().push(i);
+        }
+    }
     let mut out = Vec::new();
     for (back, op) in ops.iter().enumerate() {
         let IrOp::Branch(t) = op else { continue };
@@ -276,9 +299,10 @@ fn find_loops(ops: &[IrOp], nested_ok: bool) -> Vec<Loop> {
         }
         // Nothing outside may jump into the body, nor to the top past
         // what goes before it: the preheader.
-        let entered = ops.iter().enumerate().any(|(i, o)| {
-            (i <= top || i > back) && o.targets().iter().any(|l| inner_labels.contains(l) || (*l == *t && i != back))
-        });
+        let entered = inner_labels
+            .iter()
+            .chain([t])
+            .any(|l| jumps_to.get(l).is_some_and(|from| from.iter().any(|&i| i <= top || i > back)));
         if entered {
             continue;
         }
@@ -320,11 +344,11 @@ pub fn drop_known_masks(ops: &[IrOp]) -> Vec<IrOp> {
                 IrOp::Copy(d, s) => (d, get(&may, s)),
                 IrOp::BitAnd(d, a, b) => (d, get(&may, a) & get(&may, b)),
                 IrOp::BitOr(d, a, b) | IrOp::BitXor(d, a, b) => (d, get(&may, a) | get(&may, b)),
-                IrOp::Shl(d, a, b) | IrOp::Lshr(d, a, b) => match constant(ops, &defs, b) {
+                IrOp::Shl(d, a, b) | IrOp::Lshr(d, a, b) => match constant(&defs, b) {
                     Some(n) => (d, shift(get(&may, a), n, false)),
                     None => continue,
                 },
-                IrOp::Shr(d, a, b) => match constant(ops, &defs, b) {
+                IrOp::Shr(d, a, b) => match constant(&defs, b) {
                     Some(n) => (d, shift(get(&may, a), n, true)),
                     None => continue,
                 },
@@ -344,7 +368,7 @@ pub fn drop_known_masks(ops: &[IrOp]) -> Vec<IrOp> {
     ops.iter()
         .map(|op| match *op {
             IrOp::BitAnd(d, a, b) => {
-                let keeps = |x: VReg, k: VReg| constant(ops, &defs, k).is_some_and(|m| get(&may, x) & !(m as u32) == 0);
+                let keeps = |x: VReg, k: VReg| constant(&defs, k).is_some_and(|m| get(&may, x) & !(m as u32) == 0);
                 if keeps(a, b) {
                     IrOp::Copy(d, a)
                 } else if keeps(b, a) {
@@ -441,14 +465,8 @@ struct Induction {
 }
 
 /// The constant a vreg holds, when its only definition is a `LoadImm`.
-pub(crate) fn constant(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg) -> Option<i64> {
-    if defs.get(&v) != Some(&1) {
-        return None;
-    }
-    ops.iter().find_map(|op| match op {
-        IrOp::LoadImm(d, k) if *d == v => Some(*k),
-        _ => None,
-    })
+pub(crate) fn constant(defs: &Defs, v: VReg) -> Option<i64> {
+    defs.imms.get(&v).copied()
 }
 
 /// The vreg `v` is a copy of at `at`, following copies back within the
@@ -462,7 +480,7 @@ pub(crate) fn copy_source(ops: &[IrOp], lo: usize, at: usize, v: VReg) -> Option
 }
 
 /// Recognise `k` as a counter updated once in the loop body.
-fn induction(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, k: VReg) -> Option<Induction> {
+fn induction(ops: &[IrOp], lp: &Loop, defs: &Defs, k: VReg) -> Option<Induction> {
     let body = lp.top + 1..lp.back;
     let updates: Vec<usize> = body.clone().filter(|&i| dest_vregs(&ops[i]).contains(&k)).collect();
     if updates.len() != 1 {
@@ -482,9 +500,9 @@ fn induction(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, k: VReg) -> O
         v == k || matches!(copy_source(ops, lp.top + 1, tdef, v), Some((s, _)) if s == k)
     };
     let (step, from_k) = if is_k(a) {
-        (constant(ops, defs, b)?, true)
+        (constant(defs, b)?, true)
     } else if !sub && is_k(b) {
-        (constant(ops, defs, a)?, true)
+        (constant(defs, a)?, true)
     } else {
         (0, false)
     };
@@ -526,7 +544,7 @@ pub fn counted_loops(ops: &[IrOp]) -> Vec<IrOp> {
     }
 }
 
-fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mut Label) -> Option<Vec<IrOp>> {
+fn convert(ops: &[IrOp], lp: &Loop, defs: &Defs, next_label: &mut Label) -> Option<Vec<IrOp>> {
     let body = lp.top + 1..lp.back;
     // The test: `Cmp/UCmp(x, y); BranchCond(c, exit)`, with only pure
     // operations before it.
@@ -591,7 +609,7 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
         }
     };
     let defined_in: HashSet<VReg> = body.clone().flat_map(|i| dest_vregs(&ops[i])).collect();
-    let invariant = |v: VReg| !defined_in.contains(&v) || constant(ops, defs, v).is_some();
+    let invariant = |v: VReg| !defined_in.contains(&v) || constant(defs, v).is_some();
     let (xk, xat) = resolve(x);
     let (yk, yat) = resolve(y);
     let (ind, read_at, bound, swapped) = if let Some(ind) = induction(ops, lp, defs, xk) {
@@ -665,7 +683,7 @@ fn convert(ops: &[IrOp], lp: &Loop, defs: &HashMap<VReg, usize>, next_label: &mu
     // not see it: set it again here.
     let bound = if defined_in.contains(&bound) {
         let b = fresh();
-        pre.push(IrOp::LoadImm(b, constant(ops, defs, bound)?));
+        pre.push(IrOp::LoadImm(b, constant(defs, bound)?));
         b
     } else {
         bound
@@ -1505,7 +1523,7 @@ pub fn fold_bitfields(ops: &[IrOp]) -> Vec<IrOp> {
     // `x`, or what `x` masks when the mask keeps the low `n` bits.
     let unmasked = |x: VReg, n: i64| -> VReg {
         let keeps = |c: VReg| {
-            constant(ops, &defs, c).is_some_and(|c| {
+            constant(&defs, c).is_some_and(|c| {
                 let kept = (1u64 << n) - 1;
                 (c as u64) & kept == kept
             })
@@ -1518,7 +1536,7 @@ pub fn fold_bitfields(ops: &[IrOp]) -> Vec<IrOp> {
     };
     let shift_of = |t: VReg| -> Option<(VReg, u8)> {
         match *def_of(t)? {
-            IrOp::Shl(_, x, k) => match constant(ops, &defs, k) {
+            IrOp::Shl(_, x, k) => match constant(&defs, k) {
                 Some(k @ 1..=31) => Some((unmasked(x, 32 - k), k as u8)),
                 _ => None,
             },
@@ -1528,7 +1546,7 @@ pub fn fold_bitfields(ops: &[IrOp]) -> Vec<IrOp> {
     let mut out = Vec::with_capacity(ops.len());
     for op in ops {
         let new = match *op {
-            IrOp::Shl(t, m, k) => match constant(ops, &defs, k) {
+            IrOp::Shl(t, m, k) => match constant(&defs, k) {
                 Some(n @ 1..=31) => IrOp::Shl(t, unmasked(m, 32 - n), k),
                 _ => op.clone(),
             },
@@ -1650,7 +1668,7 @@ fn guarded(
     at: usize,
     cond: Cond,
     flags_free: bool,
-    defs: &HashMap<VReg, usize>,
+    defs: &Defs,
     uses: &HashMap<VReg, Vec<usize>>,
 ) -> Option<IrOp> {
     let end = at + region.len();
@@ -1728,14 +1746,14 @@ fn conditional_arith_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
     let no_label = |a: usize, b: usize| !(a..b).any(|k| matches!(ops[k], IrOp::Label(_)));
     for (m, op) in ops.iter().enumerate() {
         let IrOp::CondMove(t, one, cond) = *op else { continue };
-        if constant(ops, &defs, one) != Some(1) || defs.get(&t) != Some(&2) {
+        if constant(&defs, one) != Some(1) || defs.get(&t) != Some(&2) {
             continue;
         }
         // The 0 it started from.
         let Some(i0) = (0..m).rev().find(|&k| dest_vregs(&ops[k]).contains(&t)) else { continue };
         let zero = match ops[i0] {
             IrOp::LoadImm(_, 0) => true,
-            IrOp::Copy(_, z) => constant(ops, &defs, z) == Some(0),
+            IrOp::Copy(_, z) => constant(&defs, z) == Some(0),
             _ => false,
         };
         if !zero || !no_label(i0 + 1, m + 1) {
@@ -1951,12 +1969,12 @@ struct Walk {
 /// is exact there, where `x` could have changed since.
 fn words_of(
     ops: &[IrOp],
-    defs: &HashMap<VReg, usize>,
+    defs: &Defs,
     v: VReg,
     pre: &mut Vec<IrOp>,
     fresh: &mut dyn FnMut() -> VReg,
 ) -> Option<VReg> {
-    if let Some(c) = constant(ops, defs, v) {
+    if let Some(c) = constant(defs, v) {
         if c % 4 != 0 {
             return None;
         }
@@ -1967,18 +1985,18 @@ fn words_of(
     // Visibly four times something: through copies, each of a vreg defined
     // once, to what computes it.  `v` itself is shifted below, as a copy's
     // source may change after the copy.
-    fn times_four(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: usize) -> bool {
+    fn times_four(ops: &[IrOp], defs: &Defs, v: VReg, depth: usize) -> bool {
         if depth > 8 || defs.get(&v) != Some(&1) {
             return false;
         }
         let Some(def) = ops.iter().find(|op| dest_vregs(op).contains(&v)) else { return false };
         match *def {
             IrOp::Copy(_, s) => {
-                constant(ops, defs, s).is_some_and(|c| c % 4 == 0) || times_four(ops, defs, s, depth + 1)
+                constant(defs, s).is_some_and(|c| c % 4 == 0) || times_four(ops, defs, s, depth + 1)
             }
-            IrOp::Shl(_, _, k) => constant(ops, defs, k).is_some_and(|k| (2..=30).contains(&k)),
+            IrOp::Shl(_, _, k) => constant(defs, k).is_some_and(|k| (2..=30).contains(&k)),
             IrOp::Mul(_, x, k) => {
-                constant(ops, defs, k).is_some_and(|k| k % 4 == 0) || constant(ops, defs, x).is_some_and(|x| x % 4 == 0)
+                constant(defs, k).is_some_and(|k| k % 4 == 0) || constant(defs, x).is_some_and(|x| x % 4 == 0)
             }
             _ => false,
         }
@@ -1996,7 +2014,7 @@ fn words_of(
 /// how it moves.  `None` when anything else reads it.
 fn trace_walk(
     ops: &[IrOp],
-    defs: &HashMap<VReg, usize>,
+    defs: &Defs,
     lo: usize,
     hi: usize,
     top: &[bool],
@@ -2039,7 +2057,7 @@ fn trace_walk(
     // Vregs holding the pointer at some offset, `p` itself included.
     let mut at: HashMap<VReg, Offset> = HashMap::from([(p, Offset::ZERO)]);
     let stride_of = |w: &mut Walk, v: VReg, sign: i64| -> Option<Offset> {
-        if let Some(c) = constant(ops, defs, v) {
+        if let Some(c) = constant(defs, v) {
             return Some(Offset { bytes: sign * c, steps: 0 });
         }
         // SELCC_NO=down_walks: a pointer stepped down by a stride passed
@@ -2711,8 +2729,8 @@ fn address_loop(ops: &[IrOp], h: usize, e: usize, free: &mut Vec<u8>) -> Option<
         for _ in 0..4 {
             let Some(d) = ops.iter().position(|op| dest_vregs(op).contains(&b)).filter(|_| defs.get(&b) == Some(&1)) else { break };
             match ops[d] {
-                IrOp::Add(_, x, c) | IrOp::Add(_, c, x) if constant(ops, &defs, c).is_some() && constant(ops, &defs, x).is_none() => {
-                    off += constant(ops, &defs, c).unwrap_or(0);
+                IrOp::Add(_, x, c) | IrOp::Add(_, c, x) if constant(&defs, c).is_some() && constant(&defs, x).is_none() => {
+                    off += constant(&defs, c).unwrap_or(0);
                     b = x;
                 }
                 _ => break,
@@ -2887,7 +2905,7 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         }
         let i = def_at[&a];
         let IrOp::Add(_, x, y) = ops[i] else { continue };
-        let (base, c) = match (constant(ops, &defs, y), constant(ops, &defs, x)) {
+        let (base, c) = match (constant(&defs, y), constant(&defs, x)) {
             (Some(c), _) => (x, c),
             (None, Some(c)) => (y, c),
             _ => continue,
@@ -2929,7 +2947,7 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         while local && !crate::switches::off("offset_chains") {
             let Some(&i2) = def_at.get(&base).filter(|_| base != 0 && defs.get(&base) == Some(&1)) else { break };
             let IrOp::Add(_, x, y) = ops[i2] else { break };
-            let (b2, c2) = match (constant(ops, &defs, y), constant(ops, &defs, x)) {
+            let (b2, c2) = match (constant(&defs, y), constant(&defs, x)) {
                 (Some(c), _) => (x, c),
                 (None, Some(c)) => (y, c),
                 _ => break,
@@ -3102,7 +3120,7 @@ fn rename_dest(op: &IrOp, t: VReg) -> IrOp {
 /// register rather than an address per offset.
 fn fixed_base(
     ops: &[IrOp],
-    defs: &HashMap<VReg, usize>,
+    defs: &Defs,
     def_at: &HashMap<VReg, usize>,
     base: VReg,
     i: usize,
@@ -3685,9 +3703,9 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
         }
         let Some(td) = (lo..i).rev().find(|&j| dest_vregs(&ops[j]).contains(&t)).filter(|&td| top[td - lo]) else { continue };
         let step = match ops[td] {
-            IrOp::Add(_, x, c) if root(x, td).0 == k => constant(ops, &defs, c),
-            IrOp::Add(_, c, x) if root(x, td).0 == k => constant(ops, &defs, c),
-            IrOp::Sub(_, x, c) if root(x, td).0 == k => constant(ops, &defs, c).map(|c| -c),
+            IrOp::Add(_, x, c) if root(x, td).0 == k => constant(&defs, c),
+            IrOp::Add(_, c, x) if root(x, td).0 == k => constant(&defs, c),
+            IrOp::Sub(_, x, c) if root(x, td).0 == k => constant(&defs, c).map(|c| -c),
             _ => None,
         };
         if let Some(step) = step {
@@ -3732,7 +3750,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             if defined_in.contains(&base) || !defined_in.contains(&t) {
                 continue;
             }
-            if walked.contains(&root(t, j).0) && constant(ops, &defs, base).is_some() {
+            if walked.contains(&root(t, j).0) && constant(&defs, base).is_some() {
                 walked.insert(a);
                 break;
             }
@@ -3896,7 +3914,7 @@ struct Affine {
 #[allow(clippy::too_many_arguments)]
 fn affine(
     ops: &[IrOp],
-    defs: &HashMap<VReg, usize>,
+    defs: &Defs,
     defined_in: &HashSet<VReg>,
     top: &[bool],
     lo: usize,
@@ -3910,7 +3928,7 @@ fn affine(
     let Some(d) = (lo..at).rev().find(|&i| dest_vregs(&ops[i]).contains(&v)).filter(|&d| top[d - lo]) else {
         return Some(Affine { k: v, a: 1, inv: None, b: 0, add: None, read: at });
     };
-    let konst = |x: VReg| constant(ops, defs, x);
+    let konst = |x: VReg| constant(defs, x);
     let inner = |x: VReg| affine(ops, defs, defined_in, top, lo, x, d, depth + 1);
     let scaled = |f: Affine, m: i64| {
         let add = match f.add {
@@ -3977,6 +3995,47 @@ fn op_is_runtime_call(op: &IrOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A function of 20000 loops: finding them looks at each jump once,
+    /// not every op once a loop (the csmith case of Performance 5).
+    #[test]
+    fn many_loops_are_found_at_once() {
+        let mut ops = Vec::new();
+        for k in 0..20_000u32 {
+            ops.extend([
+                IrOp::Label(2 * k),
+                IrOp::Cmp(1, 2),
+                IrOp::BranchCond(Cond::Ge, 2 * k + 1),
+                IrOp::Branch(2 * k),
+                IrOp::Label(2 * k + 1),
+            ]);
+        }
+        ops.push(IrOp::Ret(None));
+        let t = std::time::Instant::now();
+        let loops = find_loops(&ops, false);
+        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        assert_eq!(loops.len(), 20_000);
+    }
+
+    /// A vreg's constant is its one `LoadImm`'s; set twice, or by
+    /// anything else, it has none.
+    #[test]
+    fn a_constant_is_a_vreg_loaded_once() {
+        let ops = vec![
+            IrOp::LoadImm(1, 7),
+            IrOp::LoadImm(2, 3),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 1),
+            IrOp::LoadImm(4, 5),
+            IrOp::Copy(4, 1),
+        ];
+        let defs = def_counts(&ops);
+        assert_eq!(constant(&defs, 1), Some(7));
+        assert_eq!(constant(&defs, 2), None);
+        assert_eq!(constant(&defs, 3), None);
+        assert_eq!(constant(&defs, 4), None);
+        assert_eq!(constant(&defs, 9), None);
+    }
 
     /// `if (k >= n) k -= n;`, through the front end's temporaries, is one
     /// subtract under the opposite condition.

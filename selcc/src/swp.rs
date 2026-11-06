@@ -26,7 +26,7 @@ use crate::loops::{each_hardware_loop, is_pure, label_positions};
 
 /// The value `v` holds wherever it is read, worked out of constants by
 /// copies, adds and subtracts, each the only definition of its vreg.
-pub(crate) fn known(ops: &[IrOp], defs: &HashMap<VReg, usize>, v: VReg, depth: usize) -> Option<i64> {
+pub(crate) fn known(ops: &[IrOp], defs: &crate::loops::Defs, v: VReg, depth: usize) -> Option<i64> {
     if depth > 8 || defs.get(&v) != Some(&1) {
         return None;
     }
@@ -106,7 +106,7 @@ const SPLIT_HELD: usize = 12;
 /// What M register `m` holds at the loop at `h`: M5-M7 and M13-M15 their
 /// fixed 0, 1 and -1, another what its last setting before the loop, with
 /// no label between, set it to, worked out of constants.
-fn m_value(ops: &[IrOp], defs: &HashMap<VReg, usize>, h: usize, m: u8) -> Option<i64> {
+fn m_value(ops: &[IrOp], defs: &crate::loops::Defs, h: usize, m: u8) -> Option<i64> {
     match m % 8 {
         5 => return Some(0),
         6 => return Some(1),
