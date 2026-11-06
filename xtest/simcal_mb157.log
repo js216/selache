@@ -1,0 +1,15 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb lr_cl2_dep 2406
+mb lr_cl2_ind 2350
+mb lr_cl2_dep_n 3177
+mb lr_cl2_ind_n 3177
+mb lr_cl2_mdep 2406
+mb lr_cl2_mind 2350
+mb lr_c0_dep 417
+mb lr_c0_ind 289
+mb lr_c0_dep_n 545
+mb lr_c0_ind_n 417
+mb lr_c0_mdep 417
+mb lr_c0_mind 289
+
+got 55 ticks 25ce97
