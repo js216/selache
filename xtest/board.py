@@ -9,7 +9,7 @@ exp=... cyc=... us=... ms=...` per stream, in order; exit status 1 when any
 did not PASS.  Any number of clients may run at once: each queues at most
 two jobs in fuzz_board.sh's spool under names of its own and collects only
 its own results, so the board is shared first come, first served.  Needs
-fuzz_board.sh running on the board.  $BOARD (default 192.168.0.104),
+fuzz_board.sh running on the board.  $BOARD (default 192.168.0.105),
 $SPOOL (default /tmp/fuzz) and $BOARD_PW (default root) select the board.
 """
 import collections
@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BOARD = os.environ.get("BOARD", "192.168.0.104")
+BOARD = os.environ.get("BOARD", "192.168.0.105")
 SPOOL = os.environ.get("SPOOL", "/tmp/fuzz")
 DEPTH = 2
 # Outlasts fuzz_board.sh's own two tries (120 s, then 240 s) at 0.1 s a poll.
