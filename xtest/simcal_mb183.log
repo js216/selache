@@ -1,0 +1,52 @@
+start
+cmmr sysctl 0 l1c 0 btb 9
+mb pc_b1_p0 264
+mb pc_b1_p1 264
+mb pc_b1_p2 264
+mb pc_b1_p3 264
+mb pc_b1_p4 248
+mb pc_b1_p5 249
+mb pc_b1_p6 265
+mb pc_b1_p7 249
+mb pc_b1_p8 249
+mb pc_b1_p9 249
+mb pc_b1_p10 249
+mb pc_b1_p11 249
+mb pc_b1_p12 249
+mb pc_b1_p13 266
+mb pc_b1_p14 250
+mb pc_b1_p15 250
+mb pc_b1_p16 266
+mb pc_b1_p17 266
+mb pc_b1_p18 266
+mb pc_b1_p19 266
+mb pc_b1_p20 266
+mb pc_b1_p21 251
+mb pc_b1_p22 267
+mb pc_b1_p23 267
+mb pc_none_p0 240
+mb pc_none_p1 256
+mb pc_none_p2 240
+mb pc_none_p3 240
+mb pc_none_p4 256
+mb pc_none_p5 241
+mb pc_none_p6 257
+mb pc_none_p7 257
+mb pc_none_p8 241
+mb pc_none_p9 241
+mb pc_none_p10 257
+mb pc_none_p11 257
+mb pc_none_p12 257
+mb pc_none_p13 258
+mb pc_none_p14 242
+mb pc_none_p15 242
+mb pc_none_p16 258
+mb pc_none_p17 258
+mb pc_none_p18 242
+mb pc_none_p19 258
+mb pc_none_p20 242
+mb pc_none_p21 243
+mb pc_none_p22 259
+mb pc_none_p23 243
+
+got 55 ticks 822197
