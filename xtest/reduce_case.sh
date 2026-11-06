@@ -44,7 +44,7 @@ if [ -z "${BOARD_LOCK_HELD:-}" ]; then
 fi
 SRC=$1
 W=$2
-B=${3:-192.168.0.104}
+B=${3:-192.168.0.105}
 KEEP=${4:-}
 # Where the board keeps dsp_load.  A board that keeps its tools elsewhere
 # answered nothing at all, and the oracle read that as "not interesting":

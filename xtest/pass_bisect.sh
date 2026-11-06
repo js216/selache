@@ -28,7 +28,7 @@ if [ -z "${BOARD_LOCK_HELD:-}" ]; then
 fi
 SRC=$1
 W=$2
-B=${3:-192.168.0.104}
+B=${3:-192.168.0.105}
 SEL=$(cd "$(dirname "$0")/.." && pwd)
 T=$SEL/target/release
 export SSHPASS=root
