@@ -2322,7 +2322,7 @@ pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
 /// qualifier represented in the IR first.
 pub fn cse_pure_computations(ops: &[IrOp]) -> Vec<IrOp> {
     let mut out = Vec::with_capacity(ops.len());
-    let mut seen: HashMap<PureKey, VReg> = HashMap::new();
+    let mut seen = PureTable::default();
     let mut flags_live = false;
 
     for op in ops {
@@ -2352,12 +2352,12 @@ pub fn cse_pure_computations(ops: &[IrOp]) -> Vec<IrOp> {
                     Some(src) if src != dst => out.push(IrOp::Copy(dst, src)),
                     _ => out.push(op.clone()),
                 }
-                seen.retain(|k, v| *v != dst && !k.reads(dst));
-                seen.entry(key).or_insert(dst);
+                seen.forget(dst);
+                seen.insert(key, dst);
             }
             _ => {
                 for d in dest_vregs(op) {
-                    seen.retain(|k, v| *v != d && !k.reads(d));
+                    seen.forget(d);
                 }
                 out.push(op.clone());
             }
@@ -2365,6 +2365,56 @@ pub fn cse_pure_computations(ops: &[IrOp]) -> Vec<IrOp> {
     }
 
     out
+}
+
+/// `cse_pure_computations`' table of the pure results in registers, with
+/// the keys each register holds the value of and the keys that read it,
+/// so that a register written drops what it ends without a pass over the
+/// whole table (csmith's long initializer blocks made that quadratic).
+#[derive(Default)]
+struct PureTable {
+    map: HashMap<PureKey, VReg>,
+    held_in: HashMap<VReg, Vec<PureKey>>,
+    read_by: HashMap<VReg, Vec<PureKey>>,
+}
+
+impl PureTable {
+    fn get(&self, key: &PureKey) -> Option<&VReg> {
+        self.map.get(key)
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.held_in.clear();
+        self.read_by.clear();
+    }
+
+    /// The key's value is in `v`, unless a value of it is known already.
+    fn insert(&mut self, key: PureKey, v: VReg) {
+        if self.map.contains_key(&key) {
+            return;
+        }
+        if let PureKey::Bin(_, a, b) = key {
+            self.read_by.entry(a).or_default().push(key.clone());
+            if b != a {
+                self.read_by.entry(b).or_default().push(key.clone());
+            }
+        }
+        self.held_in.entry(v).or_default().push(key.clone());
+        self.map.insert(key, v);
+    }
+
+    /// `d` is written: every key held in it or reading it goes.
+    fn forget(&mut self, d: VReg) {
+        for key in self.held_in.remove(&d).unwrap_or_default() {
+            if self.map.get(&key) == Some(&d) {
+                self.map.remove(&key);
+            }
+        }
+        for key in self.read_by.remove(&d).unwrap_or_default() {
+            self.map.remove(&key);
+        }
+    }
 }
 
 /// The identity of a pure computation: what it does and what it reads.
@@ -2382,15 +2432,6 @@ enum PureKey {
     WideStringAddr(usize),
     /// The address of a frame slot.
     FrameAddr(i32),
-}
-
-impl PureKey {
-    fn reads(&self, vreg: VReg) -> bool {
-        match self {
-            PureKey::Bin(_, a, b) => *a == vreg || *b == vreg,
-            _ => false,
-        }
-    }
 }
 
 fn pure_key(op: &IrOp) -> Option<PureKey> {
@@ -4694,6 +4735,22 @@ pub fn fold_readonly_global_loads(ops: &[IrOp], words: &HashMap<String, Vec<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block of 100000 pure results is numbered without a pass over the
+    /// table at each one: the old scan made it quadratic.
+    #[test]
+    fn a_long_block_of_pure_results_is_numbered_at_once() {
+        let mut ops = vec![IrOp::LoadImm(1, 3), IrOp::LoadImm(2, 5)];
+        for v in 3..100_003 {
+            ops.push(IrOp::Add(v, v - 1, 2));
+        }
+        ops.push(IrOp::Add(100_003, 100_001, 2));
+        ops.push(IrOp::Ret(Some(100_003)));
+        let t = std::time::Instant::now();
+        let out = cse_pure_computations(&ops);
+        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        assert_eq!(out[out.len() - 2], IrOp::Copy(100_003, 100_002));
+    }
 
     /// A chain of dead address steps goes in one pass, not a pass a link:
     /// 20000 links took minutes the old way.
