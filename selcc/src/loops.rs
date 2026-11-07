@@ -2606,8 +2606,9 @@ fn walk_loop(
 /// computes, or one fixed for the loop, each through an I register of its
 /// own that holds nothing there: set where the address is made, or before
 /// the loop, where isel set I4 right before the access, which then waited
-/// for it.  Accesses at one address share it.  Not in a SIMD region.
-/// SELCC_NO=address_regs.
+/// for it.  Accesses at one address share it.  In a SIMD region too: an
+/// I register is set as it is outside one, and a load or store through it
+/// moves the pair as through I4.  SELCC_NO=address_regs.
 pub fn address_regs(ops: &[IrOp]) -> Vec<IrOp> {
     if crate::switches::off("address_regs") {
         return ops.to_vec();
@@ -2714,11 +2715,7 @@ fn address_loop(ops: &[IrOp], h: usize, e: usize, free: &mut Vec<u8>) -> Option<
         | IrOp::Mode1(..) => false,
         op => !matches!(op, IrOp::Div(..) | IrOp::UDiv(..) | IrOp::Mod(..) | IrOp::UMod(..) | IrOp::FDiv(..)) && !op_is_runtime_call(op),
     });
-    let in_region = ops[..h].iter().rev().find_map(|op| match op {
-        IrOp::Simd(on) => Some(*on),
-        _ => None,
-    }) == Some(true);
-    if !plain || in_region {
+    if !plain {
         return None;
     }
     let defs_in = |v: VReg| (lo..hi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
@@ -2971,7 +2968,13 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
     // A loop takes its fixed bases' folds only where they are a fair share
     // of its values: each frees about a register, which among many others
     // the allocator spends no better than before, and the base held through
-    // the loop costs one.
+    // the loop costs one.  In a SIMD region, where a spill loses the
+    // pairing (simd_regions_clean), they are taken too where the values held
+    // across the loop -- set before it or carried from one pass to the next
+    // -- already fill the registers, each fold freeing one the loop would
+    // spill (cctest_perf_oct_sections' paired filter: nine coefficient
+    // pointers and seven states); elsewhere the allocator does better with
+    // the pointers (csmith e9784a09, ed03bb46).
     let mut fixed_in: HashMap<usize, usize> = HashMap::new();
     for &(_, _, _, _, f) in &folds {
         if let Some(m) = f {
@@ -2987,7 +2990,17 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
                 values.extend(dest_vregs(o));
                 values.extend(source_vregs(o));
             }
-            n * FIXED_BASE_SHARE >= values.len()
+            let mut written: HashSet<VReg> = HashSet::new();
+            let mut held: HashSet<VReg> = HashSet::new();
+            for o in &ops[m + 1..e] {
+                held.extend(source_vregs(o).into_iter().filter(|v| *v != 0 && !written.contains(v)));
+                written.extend(dest_vregs(o));
+            }
+            let in_region = ops[..m].iter().rev().find_map(|op| match op {
+                IrOp::Simd(on) => Some(*on),
+                _ => None,
+            }) == Some(true);
+            n * FIXED_BASE_SHARE >= values.len() || (in_region && held.len() >= FIXED_BASE_HELD)
         })
         .map(|(m, _)| m)
         .collect();
@@ -3073,6 +3086,11 @@ const FIXED_BASE_OFFSETS: usize = 2;
 /// A loop's fixed-base folds must number at least one in this many of the
 /// values it uses (fold_address_offsets).
 const FIXED_BASE_SHARE: usize = 5;
+
+/// Or, in a SIMD region, the values it holds across must number this
+/// many: the data registers but R2, which holds the frame link
+/// (fold_address_offsets).
+const FIXED_BASE_HELD: usize = 14;
 
 /// For each op that opens a loop, where the loop ends: a hardware loop's
 /// end label, or the last branch back to a label.
@@ -3472,7 +3490,7 @@ fn unswitch_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
 /// dependences: registers read and written, memory accesses in program
 /// order, a DAG register's accesses in their order.
 pub fn schedule_loops(ops: &[IrOp]) -> Vec<IrOp> {
-    each_hardware_loop(ops, &mut |ops, h, e, _| schedule_body(ops, h + 1, e))
+    each_hardware_loop(ops, &mut |ops, h, e, _| if crate::swp::kept_in_order(ops, h) { None } else { schedule_body(ops, h + 1, e) })
 }
 
 fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {

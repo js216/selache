@@ -5721,8 +5721,13 @@ fn emit_function_instrs(
     unit: &UnitCtx<'_>,
 ) -> Result<FnEmitResult> {
     let once = |steer: bool| {
+        // A spill in a SIMD region: again with its loops not pipelined,
+        // then with no regions.
         crate::gra::with_steering(steer, || match emit_function_with(func, lowered, global_types, unit, true) {
-            Err(Error::SimdRetry) => emit_function_with(func, lowered, global_types, unit, false),
+            Err(Error::SimdRetry) => match crate::swp::in_regions(false, || emit_function_with(func, lowered, global_types, unit, true)) {
+                Err(Error::SimdRetry) => emit_function_with(func, lowered, global_types, unit, false),
+                other => other,
+            },
             other => other,
         })
     };

@@ -39,6 +39,34 @@ pub(crate) fn known(ops: &[IrOp], defs: &crate::loops::Defs, v: VReg, depth: usi
     }
 }
 
+thread_local! {
+    /// Whether loops in SIMD regions are pipelined and scheduled
+    /// (`loops::schedule_loops`): a spill there is refused (a store in SIMD
+    /// mode writes the next word too), and overlapping passes or loads
+    /// moved early to wait less can make one where the loop holds many
+    /// values, so the function is compiled again with them in their order
+    /// before it is given up unpaired (`emit_asm::emit_function_instrs`).
+    static IN_REGIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// `f` with loops in SIMD regions reordered or not.
+pub fn in_regions<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let was = IN_REGIONS.with(|r| r.replace(on));
+    let out = f();
+    IN_REGIONS.with(|r| r.set(was));
+    out
+}
+
+/// Whether the loop at `h` is in a SIMD region this compilation leaves in
+/// its order.
+pub fn kept_in_order(ops: &[IrOp], h: usize) -> bool {
+    !IN_REGIONS.with(|r| r.get())
+        && ops[..h].iter().rev().find_map(|op| match op {
+            IrOp::Simd(on) => Some(*on),
+            _ => None,
+        }) == Some(true)
+}
+
 /// Modulo-schedule the hardware loops of `ops` where that shortens them.
 /// `restrict` holds the incoming values of the function's `restrict`
 /// pointer parameters (LowerResult::restrict).
@@ -55,6 +83,9 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
             restrict.extend(restrict_blocks(ops).into_iter().filter(|&(_, i, j)| i < h && j > e).map(|(d, _, _)| d));
         }
         let restrict = restrict.as_slice();
+        if kept_in_order(ops, h) {
+            return None;
+        }
         pipeline_loop(ops, h, e, end, restrict, usize::MAX).or_else(|| {
             let (mut split, mut h, mut e) = split_walk(ops, h, e)?;
             while let Some(more) = split_walk(&split, h, e) {
