@@ -697,6 +697,10 @@ pub struct Machine<'p> {
     dp_imposed: u64,
     /// A per-instruction trace on stderr.
     pub trace: bool,
+    /// With `trace`, only the instructions at addresses in this range.
+    pub trace_pc: Option<std::ops::Range<u32>>,
+    /// Trace and store lines not yet written to stderr.
+    notes: String,
     /// Called with the PC before each instruction; used to meter code.
     pub watch: Option<Box<dyn FnMut(u32, u64) + 'p>>,
     /// Report every store to this address on stderr.
@@ -857,6 +861,8 @@ impl<'p> Machine<'p> {
             compute_held: 0,
             l2_fetch_part: 0,
             trace: false,
+            trace_pc: None,
+            notes: String::new(),
             watch: None,
             watch_store: None,
             log_stores: false,
@@ -1205,11 +1211,13 @@ impl<'p> Machine<'p> {
     pub fn write32(&mut self, a: u32, v: u32) -> Result<(), String> {
         let a = self.implicit(a);
         if self.log_stores {
-            eprintln!("store {a:08x} {v:08x} pc {:x}", self.pc);
+            let pc = self.pc;
+            self.note(format_args!("store {a:08x} {v:08x} pc {pc:x}"));
         }
         if let Some(w) = self.watch_store {
             if a <= w + 3 && w <= a + 3 {
-                eprintln!("store 0x{v:08x} to 0x{a:08x} by instruction {}", self.instret);
+                let n = self.instret;
+                self.note(format_args!("store 0x{v:08x} to 0x{a:08x} by instruction {n}"));
             }
         }
         if self.fir.busy() {
@@ -1475,6 +1483,28 @@ impl<'p> Machine<'p> {
         self.fetch_dec = self.ahead_of(pc, Self::FETCH_DECODE);
     }
 
+    /// A line for stderr, written in batches: one write per line made
+    /// a long trace cost more in system time than the run itself.
+    fn note(&mut self, line: std::fmt::Arguments) {
+        use std::fmt::Write;
+        let _ = writeln!(self.notes, "{line}");
+        if self.notes.len() >= 1 << 16 {
+            self.flush_notes();
+        }
+    }
+
+    /// Writes the lines `note` holds.
+    pub fn flush_notes(&mut self) {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(self.notes.as_bytes());
+        self.notes.clear();
+    }
+
+    /// Whether the trace prints the instruction at `pc`.
+    fn traces(&self, pc: u32) -> bool {
+        self.trace && self.trace_pc.as_ref().is_none_or(|r| r.contains(&pc))
+    }
+
     /// The F1 address `d` cycles after the current instruction's start.
     fn fetch_peek(&self, d: u64) -> u32 {
         let (mut a, mut r) = (self.fetch_addr, self.fetch_run);
@@ -1665,11 +1695,13 @@ impl<'p> Machine<'p> {
 
     fn write_sub_word(&mut self, a: u32, v: u32, k: u32) -> Result<(), String> {
         if self.log_stores {
-            eprintln!("store {a:08x} {v:08x} ({k} bytes) pc {:x}", self.pc);
+            let pc = self.pc;
+            self.note(format_args!("store {a:08x} {v:08x} ({k} bytes) pc {pc:x}"));
         }
         if let Some(w) = self.watch_store {
             if a <= w + 3 && w < a + k {
-                eprintln!("store 0x{v:08x} ({k} bytes) to 0x{a:08x} by instruction {}", self.instret);
+                let n = self.instret;
+                self.note(format_args!("store 0x{v:08x} ({k} bytes) to 0x{a:08x} by instruction {n}"));
             }
         }
         let p = self
@@ -3472,19 +3504,14 @@ impl<'p> Machine<'p> {
             w(pc, self.cycles);
         }
         self.fetch_to(pc);
-        if self.trace {
+        if self.traces(pc) {
             let regs: Vec<String> = (0..16).map(|k| format!("{:x}", self.rf(k))).collect();
-            eprintln!(
-                "{:>8} {pc:08x} {:<24} {:<40} i4={:x} i6={:x} i7={:x} r={} c={}",
-                self.instret,
-                self.prog.locate(pc),
+            let (instret, at, i4, i6, i7, cycles) = (self.instret, self.prog.locate(pc), self.i[4], self.i[6], self.i[7], self.cycles);
+            self.note(format_args!(
+                "{instret:>8} {pc:08x} {at:<24} {:<40} i4={i4:x} i6={i6:x} i7={i7:x} r={} c={cycles}",
                 dec.text,
-                self.i[4],
-                self.i[6],
-                self.i[7],
-                regs.join(","),
-                self.cycles
-            );
+                regs.join(",")
+            ));
         }
         let next = pc + dec.len;
         self.fetch_seq = next;
@@ -4659,14 +4686,22 @@ impl<'p> Machine<'p> {
     /// have executed.
     pub fn run(&mut self, budget: u64) -> Stop {
         let stop_at = self.instret + budget;
+        let mut stop = Stop::Budget;
         while self.instret < stop_at {
             match self.step() {
                 Ok(true) => {}
-                Ok(false) => return Stop::Halted,
-                Err(s) => return s,
+                Ok(false) => {
+                    stop = Stop::Halted;
+                    break;
+                }
+                Err(s) => {
+                    stop = s;
+                    break;
+                }
             }
         }
-        Stop::Budget
+        self.flush_notes();
+        stop
     }
 }
 
@@ -6853,6 +6888,18 @@ mod tests {
             assert_eq!(after(gap, "IF NE R4 = PASS R3"), plain, "false, gap {gap:?}");
             assert_eq!(after(gap, "IF EQ R4 = PASS R3"), plain, "true, gap {gap:?}");
         }
+    }
+
+    /// -trace-pc limits the trace to its address range.
+    #[test]
+    fn the_trace_window_takes_only_its_range() {
+        let prog = Program::default();
+        let mut m = Machine::new(&prog);
+        assert!(!m.traces(0x120010));
+        m.trace = true;
+        assert!(m.traces(0x120010));
+        m.trace_pc = Some(0x120000..0x120010);
+        assert!(m.traces(0x12000f) && !m.traces(0x120010) && !m.traces(0x11ffff));
     }
 
     /// An add, subtract, compare or multiply stalls the next instruction

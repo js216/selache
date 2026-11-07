@@ -6,9 +6,11 @@ use std::process;
 
 use selsim::machine::{Machine, Stop};
 
-const USAGE: &str = "usage: selsim [-trace] [-max N] [-stats] file.dxe
+const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] file.dxe
 Runs the program, writing what it sends to UART0 on stdout.
   -trace   print every instruction on stderr, with the cycles before it
+  -trace-pc LO-HI
+           trace only the instructions at hex addresses LO up to HI
   -max N   stop after N instructions (default 200000000)
   -stats   print instructions and cycles on stderr
   -watch A report every store to hex address A on stderr
@@ -19,6 +21,7 @@ Exit status: 0 halted, 2 fault, 3 instruction budget exhausted.";
 
 fn main() {
     let mut trace = false;
+    let mut trace_pc = None;
     let mut stats = false;
     let mut max: u64 = 200_000_000;
     let mut file = None;
@@ -32,6 +35,17 @@ fn main() {
             "-stats" => stats = true,
             "-stores" => stores = true,
             "-profile" => profile = true,
+            "-trace-pc" => {
+                trace = true;
+                let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
+                trace_pc = match args.next().as_deref().and_then(|v| v.split_once('-')).map(|(lo, hi)| (hex(lo), hex(hi))) {
+                    Some((Some(lo), Some(hi))) => Some(lo..hi),
+                    _ => {
+                        eprintln!("{USAGE}");
+                        process::exit(1);
+                    }
+                }
+            }
             "-watch" => {
                 watch = match args.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
                     Some(v) => Some(v),
@@ -86,6 +100,7 @@ fn main() {
         m.watch = Some(Box::new(move |pc, cycles| log.borrow_mut().step(pc, cycles)));
     }
     m.trace = trace;
+    m.trace_pc = trace_pc;
     m.watch_store = watch;
     m.log_stores = stores;
     let stop = m.run(max);
