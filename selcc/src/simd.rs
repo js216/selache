@@ -113,9 +113,15 @@ impl Pairing<'_> {
         (self.lo..self.hi).filter(|&k| source_vregs(&self.ops[k]).contains(&v)).collect()
     }
 
-    /// The address of a load or store at `k`: the vreg it is an offset
-    /// from as the body found it, and the offset in bytes.
-    fn address(&self, k: usize) -> Option<(VReg, i64)> {
+    /// The address of a load or store at `k`: what it is an offset from
+    /// and the offset in bytes.  What it is an offset from is a vreg as
+    /// the body found it, with a step of 0; or one the body does not set,
+    /// as the value it was made from before the loop ([`Self::start`]),
+    /// with a step of 0; or a walk's start with its step: a pointer the
+    /// body steps once by a constant after the access, set once before
+    /// the loop.  Two pointers made alike before the loop, or set from one
+    /// another, are then known a word apart however they were made.
+    fn address(&self, k: usize) -> Option<((String, i64), i64)> {
         let (mut v, mut off) = match self.ops[k] {
             IrOp::Load(_, b, o) | IrOp::Store(_, b, o) => (b, o as i64),
             _ => return None,
@@ -126,7 +132,14 @@ impl Pairing<'_> {
         let mut at = k;
         loop {
             let Some(d) = (self.lo..at).rev().find(|&j| dest_vregs(&self.ops[j]).contains(&v)) else {
-                return Some((v, off));
+                if let Some((root, from, step)) = self.walk(v) {
+                    return Some(((root, step), off + from));
+                }
+                if self.defined_in_body(v) {
+                    return Some(((format!("v{v}"), 0), off));
+                }
+                let (root, from) = self.start(v, self.lo, 0);
+                return Some(((root, 0), off + from));
             };
             match self.ops[d] {
                 IrOp::Copy(_, s) => v = s,
@@ -134,9 +147,121 @@ impl Pairing<'_> {
                     off += self.constant(c)?;
                     v = a;
                 }
-                _ => return Some((v, off)),
+                _ => return Some(((format!("v{v}"), 0), off)),
             }
             at = d;
+        }
+    }
+
+    /// The value `v` holds when the code reaches `at`, before the loop, as
+    /// an expression and a constant added to it: through copies, adds,
+    /// subtracts, multiplies and shifts, constants folded into the offset.
+    /// A value no expression gives is named by its vreg and the definition
+    /// that reaches `at` (the only one, or the last before it with no label
+    /// between), so that two expressions are equal only where their values
+    /// are.
+    fn start(&self, v: VReg, at: usize, depth: usize) -> (String, i64) {
+        let defs: Vec<usize> = (0..self.ops.len()).filter(|&j| dest_vregs(&self.ops[j]).contains(&v)).collect();
+        let reaching = match defs[..] {
+            [] => return (format!("p{v}"), 0),
+            [j] if j < at => Some(j),
+            _ => {
+                let mut found = None;
+                for j in (0..at).rev() {
+                    if matches!(self.ops[j], IrOp::Label(_)) {
+                        break;
+                    }
+                    if dest_vregs(&self.ops[j]).contains(&v) {
+                        found = Some(j);
+                        break;
+                    }
+                }
+                found
+            }
+        };
+        let Some(j) = reaching else { return (format!("v{v}@?{at}"), 0) };
+        let leaf = (format!("v{v}@{j}"), 0);
+        if depth > 8 || (self.lo..self.hi).contains(&j) {
+            return leaf;
+        }
+        let full = |e: (String, i64)| format!("{}{:+}", e.0, e.1);
+        let sorted = |a: String, b: String| if a <= b { (a, b) } else { (b, a) };
+        match self.ops[j] {
+            IrOp::LoadImm(_, c) => (String::new(), c),
+            IrOp::Copy(_, s) if s != 0 => self.start(s, j, depth + 1),
+            IrOp::Add(_, a, b) => {
+                let (ea, eb) = (self.start(a, j, depth + 1), self.start(b, j, depth + 1));
+                if ea.0.is_empty() {
+                    (eb.0, eb.1 + ea.1)
+                } else if eb.0.is_empty() {
+                    (ea.0, ea.1 + eb.1)
+                } else {
+                    let (x, y) = sorted(full(ea), full(eb));
+                    (format!("+({x},{y})"), 0)
+                }
+            }
+            IrOp::Sub(_, a, b) => {
+                let (ea, eb) = (self.start(a, j, depth + 1), self.start(b, j, depth + 1));
+                if eb.0.is_empty() {
+                    (ea.0, ea.1 - eb.1)
+                } else {
+                    (format!("-({},{})", full(ea), full(eb)), 0)
+                }
+            }
+            IrOp::Mul(_, a, b) => {
+                let (x, y) = sorted(full(self.start(a, j, depth + 1)), full(self.start(b, j, depth + 1)));
+                (format!("*({x},{y})"), 0)
+            }
+            IrOp::Shl(_, a, b) => (format!("<<({},{})", full(self.start(a, j, depth + 1)), full(self.start(b, j, depth + 1))), 0),
+            _ => leaf,
+        }
+    }
+
+    /// A pointer the body steps: its start as [`Self::start`] gives it at
+    /// the loop, and the step.  The body sets it once, `v = t` from `t = v +
+    /// step` or as `v = v + step` itself, the step a constant, and the code
+    /// before the loop once.
+    fn walk(&self, v: VReg) -> Option<(String, i64, i64)> {
+        let [d] = self.defs(v)[..] else { return None };
+        let step = match self.ops[d] {
+            IrOp::Add(_, a, c) | IrOp::Add(_, c, a) if a == v => self.constant(c)?,
+            IrOp::Copy(_, t) => {
+                let [td] = self.defs(t)[..] else { return None };
+                match self.ops[td] {
+                    IrOp::Add(_, a, c) | IrOp::Add(_, c, a) if a == v && td < d => self.constant(c)?,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let outside: Vec<usize> = (0..self.ops.len()).filter(|&j| (j < self.lo || j >= self.hi) && dest_vregs(&self.ops[j]).contains(&v)).collect();
+        let [j] = outside[..] else { return None };
+        if j >= self.lo || (j + 1..self.lo).any(|m| matches!(self.ops[m], IrOp::Label(_))) {
+            return None;
+        }
+        let (root, from) = self.start_of_def(j);
+        Some((root, from, step))
+    }
+
+    /// [`Self::start`] of what the definition at `j` sets.
+    fn start_of_def(&self, j: usize) -> (String, i64) {
+        let [d] = dest_vregs(&self.ops[j])[..] else { return (format!("d{j}"), 0) };
+        // Its own definition, as `start` would find it reaching past it.
+        let full = |e: (String, i64)| format!("{}{:+}", e.0, e.1);
+        match self.ops[j] {
+            IrOp::Copy(_, s) if s != 0 => self.start(s, j, 1),
+            IrOp::Add(_, a, b) => {
+                let (ea, eb) = (self.start(a, j, 1), self.start(b, j, 1));
+                if ea.0.is_empty() {
+                    (eb.0, eb.1 + ea.1)
+                } else if eb.0.is_empty() {
+                    (ea.0, ea.1 + eb.1)
+                } else {
+                    let (x, y) = if full(ea.clone()) <= full(eb.clone()) { (full(ea), full(eb)) } else { (full(eb), full(ea)) };
+                    (format!("+({x},{y})"), 0)
+                }
+            }
+            _ => (format!("v{d}@{j}"), 0),
         }
     }
 
@@ -351,7 +476,7 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label) -> Option<Vec<IrOp>> 
         let Some((ri, xi)) = p.address(i) else { continue };
         let Some(&j) = loads
             .iter()
-            .find(|&&j| j != i && !p.in_pair.contains(&j) && p.address(j) == Some((ri, xi + 4)))
+            .find(|&&j| j != i && !p.in_pair.contains(&j) && p.address(j) == Some((ri.clone(), xi + 4)))
         else {
             continue;
         };
@@ -871,6 +996,52 @@ mod tests {
         assert!(out.contains(&IrOp::Simd(true)) && out.contains(&IrOp::Simd(false)), "{out:?}");
         assert!(out.contains(&IrOp::SetTwin(2, 3)) && out.contains(&IrOp::GetTwin(3, 2)), "{out:?}");
         assert!(!out.iter().any(|op| matches!(op, IrOp::Load(6, ..))), "{out:?}");
+    }
+
+    /// Two pointers the body steps alike, set before the loop from values
+    /// made alike, the second a word on (index_walks' `x[2 i]` and `x[2 i +
+    /// 1]` from a start index), walk neighbouring words; so do loads at
+    /// constant offsets from one base made before the loop.
+    #[test]
+    fn walks_made_alike_pair() {
+        let ops = vec![
+            IrOp::LoadImm(20, 8),
+            IrOp::Mul(21, 30, 20),
+            IrOp::Add(22, 31, 21),
+            IrOp::Mul(23, 30, 20),
+            IrOp::Add(24, 31, 23),
+            IrOp::LoadImm(25, 4),
+            IrOp::Add(26, 24, 25),
+            IrOp::Add(40, 32, 25),
+            IrOp::LoadImm(1, 0),
+            IrOp::Copy(2, 1),
+            IrOp::Copy(3, 1),
+            IrOp::HardwareLoop { count: 4, end_label: 9 },
+            IrOp::Load(4, 22, 0),
+            IrOp::Load(41, 32, 0),
+            IrOp::FMul(42, 4, 41),
+            IrOp::FAdd(5, 2, 42),
+            IrOp::Copy(2, 5),
+            IrOp::Load(6, 26, 0),
+            IrOp::Load(43, 40, 0),
+            IrOp::FMul(44, 6, 43),
+            IrOp::FAdd(7, 3, 44),
+            IrOp::Copy(3, 7),
+            IrOp::Add(27, 22, 20),
+            IrOp::Copy(22, 27),
+            IrOp::Add(28, 26, 20),
+            IrOp::Copy(26, 28),
+            IrOp::Label(9),
+            IrOp::FAdd(8, 2, 3),
+            IrOp::Ret(Some(8)),
+        ];
+        let out = pair_lanes(&ops);
+        assert!(out.contains(&IrOp::Simd(true)) && out.contains(&IrOp::GetTwin(3, 2)), "{out:?}");
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Load(6, ..) | IrOp::Load(43, ..))), "{out:?}");
+        // A start read again after its value changes is another value.
+        let mut moved = ops.clone();
+        moved.insert(3, IrOp::LoadImm(30, 1));
+        assert!(!pair_lanes(&moved).contains(&IrOp::Simd(true)));
     }
 
     /// Sums that both start at zero start in SIMD mode, one immediate
