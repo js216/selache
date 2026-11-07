@@ -439,6 +439,11 @@ struct ConflictCache {
 }
 
 impl ConflictCache {
+    /// Whether the set the address falls in holds anything.
+    fn any_in_set(&self, addr: u32) -> bool {
+        self.sets[(addr & 15) as usize].iter().any(Option::is_some)
+    }
+
     /// Whether the unit is cached; a miss caches it.
     fn fetch(&mut self, unit: u32) -> bool {
         let k = (unit & 15) as usize;
@@ -3652,6 +3657,24 @@ impl<'p> Machine<'p> {
             // and 29 within 3 %; set 101: a PM read in a loop of 8
             // costs nothing a pass).
             let in_loop = self.loops.last().is_some_and(|lp| (lp.start..=lp.end).contains(&pc));
+            // A one-pass counter loop of this one instruction leaves
+            // through the E2 flush with the fetch gone back to its top:
+            // besides the fetch the access meets, it looks in the set of
+            // its own address for whatever entry the set holds, whatever
+            // its address, and caches nothing.  An empty set costs two
+            // cycles, which a wait of the access for its DAG register
+            // covers (xtest/simcal_mb.py sets 182 to 205: never learnt
+            // over 64 runs, always paid after FLUSH CACHE, never after a
+            // two-pass loop of a PM access or a lone PM access whose fetch
+            // falls in that set, however far away; set 110,
+            // no_pm_*_n1_e0, its register written just before the DO).
+            let only = self.loops.last().is_some_and(|lp| {
+                lp.start == pc && lp.end == pc && lp.term == 15 && !lp.f1 && lp.first.is_some()
+            }) && self.curlcntr.last() == Some(&1)
+                && self.mode2 & MODE2_CADIS == 0;
+            if only && !self.conflict_cache.any_in_set(pc) {
+                self.cycles += 2u64.saturating_sub(self.dag_held);
+            }
             let key = if in_loop { None } else { Some(self.fetch_peek(1)) };
             // In a hardware loop the refetch from the top takes the miss
             // (set 106, nb_pm_st_*), as a taken branch's refill does.
@@ -6055,6 +6078,31 @@ mod tests {
         let st = "DM (I3, M5) = R0";
         assert_eq!(first_pass(&[], &[(0, st)], 1), first_pass(&[], &[(1, st)], 2) + 1);
         assert_eq!(first_pass(&[], &[], 1) + 1, first_pass(&[], &[], 2));
+    }
+
+    /// A one-pass loop of one PM store pays two cycles when the conflict
+    /// cache's set of the store's address is empty, whatever the other
+    /// sets hold; a two-pass loop does not (xtest/simcal_mb.py sets 193
+    /// and 205).
+    #[test]
+    fn a_one_pass_loop_of_a_pm_access_looks_in_its_own_set() {
+        let one = |n: u32, filled: bool| {
+            let src = ["I10 = 0x2C0100".to_owned(), "M13 = 0".to_owned(), "R1 = 7".to_owned(), "NOP".to_owned(), "NOP".to_owned(),
+                       "NOP".to_owned(), "NOP".to_owned(), format!("LCNTR = {n} , DO (PC, 1) UNTIL LCE"), "PM (I10, M13) = R1".to_owned(),
+                       "NOP".to_owned()];
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            if filled {
+                for (k, set) in m.conflict_cache.sets.iter_mut().enumerate() {
+                    set[0] = Some(0x10_0000 + k as u32);
+                }
+            }
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(one(1, false), one(1, true) + 2);
+        assert_eq!(one(2, false), one(2, true));
     }
 
     /// A loop of one load from the code's block ends as late as one of a
