@@ -1884,6 +1884,27 @@ pub fn flag_tests(ops: &[IrOp]) -> Vec<IrOp> {
     out
 }
 
+/// A hardware loop of one pass as its body run once: the pipeliner's
+/// kernel of a short loop can be left with one (cctest_perf_adec_pairs7's
+/// seven pairs), and a DO costs its set-up and its exit, and as a loop
+/// the NOPs pad_loop_tops gives the top of one that may run once.  The end
+/// label stays, where a jump out of the body still lands.
+/// SELCC_NO=one_pass_loops.
+pub fn straighten_one_pass_loops(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("one_pass_loops") {
+        return ops.to_vec();
+    }
+    let labels = label_positions(ops);
+    ops.iter()
+        .enumerate()
+        .filter(|&(i, op)| match op {
+            IrOp::HardwareLoop { count: 1, end_label } => labels.get(end_label).is_none_or(|&e| e <= i),
+            _ => true,
+        })
+        .map(|(_, op)| op.clone())
+        .collect()
+}
+
 /// Delete hardware loops left with nothing to run.  `remove_dead` can
 /// empty a body -- a store to a promoted local that nothing reads was all
 /// of it -- and a DO must end on an instruction of its own body.

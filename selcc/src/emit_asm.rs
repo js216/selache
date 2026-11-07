@@ -6056,6 +6056,7 @@ fn emit_function_with(
     ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.
     ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
+    ir = crate::loops::straighten_one_pass_loops(&ir);
     // No pass after the pipeliner tells a block's restrict pointers apart:
     // each is the value it was set to, for load reuse and the allocator.
     ir = ir
