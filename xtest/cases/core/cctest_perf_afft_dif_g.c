@@ -3,10 +3,10 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xc54ea535 */
-/* @exp_ticks 0x9dc7 */
+/* @exp_ticks 0x9644 */
 /* @sim_err 8 */
-/* @max_ticks 326359 */
-/* @slow_without address_regs,dag_walks,derived_walks,forward_copies,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,offset_walks,remove_dead,schedule_loops */
+/* @max_ticks 310821 */
+/* @slow_without dag_walks,derived_walks,forward_copies,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,offset_walks,remove_dead,schedule_loops,two_offsets */
 
 /* The SR835 analyzer's transform's stages (dsp/afft_fft.s's afft_dif_g in C):
    one stage, in place and planar, its butterflies in turn, each through every group with its twiddle held: a + b into a, (a - b) w into b.

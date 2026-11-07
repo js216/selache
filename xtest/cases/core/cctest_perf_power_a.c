@@ -5,7 +5,7 @@
 /* @expect 0xc96a5aba */
 /* @exp_ticks 0x4cfc */
 /* @sim_err 8 */
-/* @max_ticks 162472 */
+/* @max_ticks 159240 */
 /* @slow_without address_regs,ccp,dag_walks,fixed_counts,fuse,graph,hoist,hwloops,index_walks,inline_calls,outer_loops,outer_walks,pipeline,remove_dead,schedule_loops */
 
 /* The SR835 analyzer's averaging of A's power alone (dsp/fftk_asm.s's

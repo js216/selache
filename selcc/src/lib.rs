@@ -25327,6 +25327,19 @@ mod tests {
         assert!(!asm.contains("JUMP .L") && asm.contains("IF LT R0 = PASS"), "{asm}");
     }
 
+    /// An index that adds two values the loop does not change to its
+    /// counter's multiple, `2 h g + j + h`, walks: no shift in the loop.
+    #[test]
+    fn an_index_adding_two_invariants_walks() {
+        let asm = asm_of(
+            "void f(float *re, unsigned h, unsigned j, unsigned n) {\n\
+             for (unsigned g = 0; g < n; g++) re[2 * h * g + j + h] += 1.0f; }",
+        );
+        let top = asm.find("UNTIL LCE").unwrap();
+        let body = &asm[top..top + asm[top..].find(":\n").unwrap()];
+        assert!(!body.contains("LSHIFT"), "{asm}");
+    }
+
     /// A select on a float comparison moves on the comparison's flags,
     /// not on its value tested against zero.
     #[test]

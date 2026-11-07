@@ -3802,13 +3802,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             }
             let Some(f) = affine(ops, &defs, &defined_in, &top, lo, t, j, 0) else { continue };
             let f = if minus {
-                let add = match f.add {
-                    Some((v, m)) => match m.checked_neg() {
-                        Some(n) => Some((v, n)),
-                        None => continue,
-                    },
-                    None => None,
-                };
+                let Some(add) = scale_adds(f.add, -1) else { continue };
                 let Some((a, b)) = f.a.checked_neg().zip(f.b.checked_neg()) else { continue };
                 Affine { a, b, add, ..f }
             } else {
@@ -3816,13 +3810,19 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             };
             // A counter added unscaled is its own update, or a pointer's
             // step: left as it is.
-            if f.a == 1 && f.inv.is_none() && f.b == 0 && f.add.is_none() {
+            if f.a == 1 && f.inv.is_none() && f.b == 0 && f.add == NO_ADDS {
                 continue;
             }
             // Unscaled, the walk saves no multiply: it pays only where
             // dag_walks takes it, as the address of loads and stores.  In
             // an R register it holds one more value across the loop.
             if f.a.abs() == 1 && f.inv.is_none() && !only_addresses(ops, a, 0) {
+                continue;
+            }
+            // A second value added saves an add a pass, and in an R
+            // register the walk holds one more value across the loop than
+            // the sum made afresh: only where dag_walks takes it.
+            if f.add[1].is_some() && !dag_addresses(ops, &defined_in, a, 0) {
                 continue;
             }
             let Some(&(_, upd)) = ivs.get(&f.k) else { continue };
@@ -3880,7 +3880,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             pre.push(IrOp::LoadImm(bv, w.b));
             terms.push(bv);
         }
-        if let Some((v, m)) = w.add {
+        for (v, m) in w.add.into_iter().flatten() {
             let (mv, t) = (fresh(), fresh());
             pre.extend([IrOp::LoadImm(mv, m), IrOp::Mul(t, v, mv)]);
             terms.push(t);
@@ -3952,17 +3952,34 @@ struct IndexWalk {
     a: i64,
     inv: Option<VReg>,
     b: i64,
-    add: Option<(VReg, i64)>,
+    add: Adds,
+}
+
+/// Up to two vregs the loop does not change, each times a constant:
+/// `ar[2 h g + j + h]` adds j and h.
+type Adds = [Option<(VReg, i64)>; 2];
+const NO_ADDS: Adds = [None, None];
+
+/// `add` times `m`, if no product overflows.
+fn scale_adds(add: Adds, m: i64) -> Option<Adds> {
+    let mut out = NO_ADDS;
+    for (o, a) in out.iter_mut().zip(add) {
+        *o = match a {
+            Some((v, c)) => Some((v, c.checked_mul(m)?)),
+            None => None,
+        };
+    }
+    Some(out)
 }
 
 /// What affine finds a value to be: `a k inv + b + m add`, `k` read at
-/// `read`, `add` a vreg the loop does not change (`ar[j + h]`).
+/// `read`, `add` vregs the loop does not change (`ar[j + h]`).
 struct Affine {
     k: VReg,
     a: i64,
     inv: Option<VReg>,
     b: i64,
-    add: Option<(VReg, i64)>,
+    add: Adds,
     read: usize,
 }
 
@@ -3985,17 +4002,11 @@ fn affine(
         return None;
     }
     let Some(d) = (lo..at).rev().find(|&i| dest_vregs(&ops[i]).contains(&v)).filter(|&d| top[d - lo]) else {
-        return Some(Affine { k: v, a: 1, inv: None, b: 0, add: None, read: at });
+        return Some(Affine { k: v, a: 1, inv: None, b: 0, add: NO_ADDS, read: at });
     };
     let konst = |x: VReg| constant(defs, x);
     let inner = |x: VReg| affine(ops, defs, defined_in, top, lo, x, d, depth + 1);
-    let scaled = |f: Affine, m: i64| {
-        let add = match f.add {
-            Some((v, c)) => Some((v, c.checked_mul(m)?)),
-            None => None,
-        };
-        Some(Affine { a: f.a.checked_mul(m)?, b: f.b.checked_mul(m)?, add, ..f })
-    };
+    let scaled = |f: Affine, m: i64| Some(Affine { a: f.a.checked_mul(m)?, b: f.b.checked_mul(m)?, add: scale_adds(f.add, m)?, ..f });
     match ops[d] {
         IrOp::Copy(_, s) => {
             let f = inner(s)?;
@@ -4009,11 +4020,11 @@ fn affine(
         IrOp::Mul(_, x, m) | IrOp::Mul(_, m, x) if konst(m).is_some_and(|m| m > 0 && m <= 64) => scaled(inner(x)?, konst(m)?),
         IrOp::Mul(_, x, m) if !defined_in.contains(&m) => {
             let f = inner(x)?;
-            (f.inv.is_none() && f.b == 0 && f.add.is_none()).then_some(Affine { inv: Some(m), ..f })
+            (f.inv.is_none() && f.b == 0 && f.add == NO_ADDS).then_some(Affine { inv: Some(m), ..f })
         }
         IrOp::Mul(_, m, x) if !defined_in.contains(&m) => {
             let f = inner(x)?;
-            (f.inv.is_none() && f.b == 0 && f.add.is_none()).then_some(Affine { inv: Some(m), ..f })
+            (f.inv.is_none() && f.b == 0 && f.add == NO_ADDS).then_some(Affine { inv: Some(m), ..f })
         }
         IrOp::Add(_, x, c) | IrOp::Add(_, c, x) if konst(c).is_some() => {
             let f = inner(x)?;
@@ -4027,22 +4038,24 @@ fn affine(
         // negated.  SELCC_NO=minus_walks: not followed.
         IrOp::Sub(_, c, x) if konst(c).is_some() && !crate::switches::off("minus_walks") => {
             let f = inner(x)?;
-            let add = match f.add {
-                Some((v, m)) => Some((v, m.checked_neg()?)),
-                None => None,
-            };
-            Some(Affine { a: f.a.checked_neg()?, b: konst(c)?.checked_sub(f.b)?, add, ..f })
+            Some(Affine { a: f.a.checked_neg()?, b: konst(c)?.checked_sub(f.b)?, add: scale_adds(f.add, -1)?, ..f })
         }
-        // A value the loop does not change, added once: `j + h`.  The
-        // counter is the side the loop defines.
-        // SELCC_NO=offset_walks: computed afresh each pass.
+        // A value the loop does not change, added: `j + h`.  The counter
+        // is the side the loop defines.  SELCC_NO=offset_walks: computed
+        // afresh each pass; SELCC_NO=two_offsets: one such value at most.
         IrOp::Add(_, x, y) | IrOp::Add(_, y, x)
             if defined_in.contains(&x) && !defined_in.contains(&y) && !crate::switches::off("offset_walks") =>
         {
-            let f = inner(x)?;
-            (f.add.is_none()).then_some(Affine { add: Some((y, 1)), ..f })
+            let mut f = inner(x)?;
+            let slots = if crate::switches::off("two_offsets") { 1 } else { 2 };
+            if f.add.iter().flatten().any(|&(v, _)| v == y) {
+                return None;
+            }
+            let slot = f.add[..slots].iter_mut().find(|a| a.is_none())?;
+            *slot = Some((y, 1));
+            Some(f)
         }
-        _ => Some(Affine { k: v, a: 1, inv: None, b: 0, add: None, read: at }),
+        _ => Some(Affine { k: v, a: 1, inv: None, b: 0, add: NO_ADDS, read: at }),
     }
 }
 
