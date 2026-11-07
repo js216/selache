@@ -1,0 +1,27 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb fs_t_n_p0 2356
+mb fs_t_s_p0 2220
+mb fs_t_w_p0 2100
+mb fs_n_n_p0 1307
+mb fs_n_s_p0 1236
+mb fs_n_w_p0 1268
+mb fs_t_n_p1 2300
+mb fs_t_s_p1 2212
+mb fs_t_w_p1 2420
+mb fs_n_n_p1 1306
+mb fs_n_s_p1 1212
+mb fs_n_w_p1 1067
+mb fs_t_n_p2 2357
+mb fs_t_s_p2 2212
+mb fs_t_w_p2 2103
+mb fs_n_n_p2 1284
+mb fs_n_s_p2 1239
+mb fs_n_w_p2 1068
+mb fs_t_n_p3 2304
+mb fs_t_s_p3 2222
+mb fs_t_w_p3 2422
+mb fs_n_n_p3 1287
+mb fs_n_s_p3 1216
+mb fs_n_w_p3 1270
+
+got 55 ticks 446496

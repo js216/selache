@@ -1,0 +1,19 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ud_n1_p0 473
+mb ud_n1_p1 491
+mb ud_n1_p2 512
+mb ud_n1_p3 514
+mb ud_n2_p0 803
+mb ud_n2_p1 762
+mb ud_n2_p2 804
+mb ud_n2_p3 805
+mb ud_n9_p0 2857
+mb ud_n9_p1 2987
+mb ud_n9_p2 3104
+mb ud_n9_p3 3106
+mb ud_n33_p0 10475
+mb ud_n33_p1 10010
+mb ud_n33_p2 10475
+mb ud_n33_p3 10477
+
+got 55 ticks 2c9a97
