@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x24 */
+/* @exp_ticks 0x22 */
 /* @sim_err 8 */
 
 /* C99 6.7.8p17, p20, p22: items with their braces elided fill a block

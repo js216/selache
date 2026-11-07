@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x6cd945b6 */
-/* @exp_ticks 0x7a8 */
+/* @exp_ticks 0x786 */
 /* @sim_err 8 */
 
 /* Switches with more cases than are tested one after another: the

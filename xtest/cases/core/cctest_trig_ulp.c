@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x19af */
+/* @exp_ticks 0x18bc */
 /* @sim_err 8 */
 
 /* The Cody-Waite reduction held pi/2 in three floats that summed to it

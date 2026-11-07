@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x2029 */
+/* @exp_ticks 0x1f6a */
 /* @sim_err 8 */
 
 /* The base of arr_30 stays in a register across the inner loop, read by

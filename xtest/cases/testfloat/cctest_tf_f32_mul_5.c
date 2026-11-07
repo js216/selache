@@ -5,7 +5,7 @@
 // Copyright 2011-2018 The Regents of the University of California)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x5a405 */
+/* @exp_ticks 0x5a0cb */
 /* @sim_err 1241 */
 
 #include <stdint.h>

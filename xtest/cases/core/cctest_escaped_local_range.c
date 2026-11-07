@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3f */
-/* @exp_ticks 0x29 */
+/* @exp_ticks 0x27 */
 /* @sim_err 8 */
 
 /* A store through a pointer names the pointer, not what it points at, so

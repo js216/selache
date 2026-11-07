@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3ff */
-/* @exp_ticks 0x1f5 */
+/* @exp_ticks 0x1ed */
 /* @sim_err 8 */
 
 /* Each bit of the answer is one function setting errno as C99 7.12.1

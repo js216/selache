@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x39 */
+/* @exp_ticks 0x34 */
 /* @sim_err 8 */
 
 /* C99 6.7.8p17-p20: a chain of designators names a member deep in the

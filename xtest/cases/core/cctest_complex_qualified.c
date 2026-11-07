@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x80 */
+/* @exp_ticks 0x7d */
 /* @sim_err 8 */
 
 /* `Type::is_complex` looked through `volatile` but not `const`, while

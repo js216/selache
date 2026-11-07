@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1a */
+/* @exp_ticks 0x19 */
 /* @sim_err 8 */
 
 /* C99 6.4.4.4p11, 6.4.5p5: a multibyte character of the source in a wide

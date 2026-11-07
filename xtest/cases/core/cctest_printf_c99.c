@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x7133a */
+/* @exp_ticks 0x710d2 */
 /* @sim_err 440 */
 
 /* Formats at random over every conversion, flag, width, precision and

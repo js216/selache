@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x43a02c79 */
-/* @exp_ticks 0x21a */
+/* @exp_ticks 0x217 */
 /* @sim_err 56 */
 
 /* Loops of constant counts whose kernels take more than one register per

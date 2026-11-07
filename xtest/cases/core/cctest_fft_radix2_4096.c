@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x13d19 */
+/* @exp_ticks 0x11487 */
 /* @sim_err 8 */
 
 /* The transform the SR835's FFT mode runs, as plain C: radix-2 stages in

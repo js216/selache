@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x31 */
+/* @exp_ticks 0x2f */
 /* @sim_err 8 */
 
 /* C99 6.7.8p17, p19: the items of an automatic structure's list set their

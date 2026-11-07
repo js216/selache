@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-project ca7570a)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x4b1a */
+/* @exp_ticks 0x49d3 */
 /* @sim_err 8 */
 
 /* The vectors with a subnormal operand are left out: the part reads a

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x10 */
-/* @exp_ticks 0x1a */
+/* @exp_ticks 0x19 */
 /* @sim_err 8 */
 /* A narrow local owns a whole DM word and only its low byte is the
  * object.  A store through a `char *` is a read-modify-write of one byte

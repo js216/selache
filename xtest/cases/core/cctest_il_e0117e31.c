@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3e4246bd */
-/* @exp_ticks 0x2f */
+/* @exp_ticks 0x2b */
 /* @sim_err 8 */
 static volatile int gv[6] = {3, 7, 20, -14, 16, 10};
 static volatile unsigned wide[6] = {3977573892u, 624270284u, 1346455401u, 2089043326u, 2170028519u, 2231412961u};

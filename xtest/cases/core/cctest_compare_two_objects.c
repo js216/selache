@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x203 */
-/* @exp_ticks 0x20 */
+/* @exp_ticks 0x1c */
 /* @sim_err 8 */
 
 /* Two different array elements may hold equal values: a compare between

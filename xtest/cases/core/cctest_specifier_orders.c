@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x18 */
+/* @exp_ticks 0x16 */
 /* @sim_err 8 */
 
 unsigned extern short counts[];

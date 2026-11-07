@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1efb */
+/* @exp_ticks 0x1e64 */
 /* @sim_err 8 */
 
 /* powf was `expf(y * logf(x))`, and the rounding of logf is multiplied

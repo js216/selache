@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0xaa6 */
+/* @exp_ticks 0xa8c */
 /* @sim_err 16 */
 /* C99 7.19.6.1 p6: for o, # raises the precision only as far as it takes
  * to make the first digit a zero -- judged after the precision has been

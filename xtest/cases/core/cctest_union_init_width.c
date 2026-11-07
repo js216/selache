@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x22 */
+/* @exp_ticks 0x1e */
 /* @sim_err 8 */
 
 /* C99 6.3.1.3: an initializer converts to the object's type, so only that

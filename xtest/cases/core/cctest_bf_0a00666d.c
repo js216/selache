@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x17d2e */
-/* @exp_ticks 0x1a */
+/* @exp_ticks 0x18 */
 /* @sim_err 8 */
 struct S {
    signed int f0 : 15;

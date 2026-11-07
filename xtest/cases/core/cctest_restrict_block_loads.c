@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x17 */
+/* @exp_ticks 0x15 */
 /* @sim_err 8 */
 
 float a[4] = {1.0f, 2.0f, 3.0f, 4.0f};

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x37 */
+/* @exp_ticks 0x2c */
 /* @sim_err 8 */
 volatile float b = -2.5F, c = 3.0F;
 volatile unsigned qn = 0x7FC00000u, nqn = 0xFFC00000u;

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x28a6 */
+/* @exp_ticks 0x2527 */
 /* @sim_err 8 */
 
 /* atanf reduces to |a| <= tan(pi/8) and evaluates a polynomial there.

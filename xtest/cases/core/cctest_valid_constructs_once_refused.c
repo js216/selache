@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7ff */
-/* @exp_ticks 0x2a */
+/* @exp_ticks 0x26 */
 /* @sim_err 8 */
 
 /* Each of these is valid C99, and selcc refused it: an address constant

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x503 */
+/* @exp_ticks 0x3be */
 /* @sim_err 16 */
 
 static float a[64], b[64];
