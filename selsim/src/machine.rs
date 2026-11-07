@@ -583,6 +583,10 @@ pub struct Machine<'p> {
     /// The cycle each data register's last producer ran in, its waits
     /// before it included.
     produced_cycle: [u64; 16],
+    /// Operand waits so far, all instructions', and their count when each
+    /// register's value was made.
+    compute_waits: u64,
+    produced_waits: [u64; 16],
     /// Whether each data register's last producer gave a late result its
     /// time: it lost a cycle to a block conflict, or it ended a counter
     /// loop.
@@ -803,6 +807,8 @@ impl<'p> Machine<'p> {
             dag_waited_on: 0,
             sysreg_written: None,
             produced_cycle: [0; 16],
+            compute_waits: 0,
+            produced_waits: [0; 16],
             produced_settled: [false; 16],
             fetch_addr: 0,
             fetch_run: false,
@@ -2869,8 +2875,21 @@ impl<'p> Machine<'p> {
         if let Some((x, y)) = Self::mul_operands(op) {
             let (px, py) = (self.producers[(x & 15) as usize], self.producers[(y & 15) as usize]);
             if px.compute && py.compute {
-                let near = |p: Producer| self.instret - p.at.min(self.instret);
-                match (near(px), near(py)) {
+                // How near: the instructions between, and the operand waits
+                // among them, in which results go on being made (board:
+                // `F10 = F2 * F2` waits a cycle for F2 made two
+                // instructions back, and `F14 = F3 * F3` after it, F3 also
+                // two back, then none), not other waits, which hold them
+                // too (cctest_csmith_47ae4a88: `R0 = R1 * R0 (SSI)`, R1 two
+                // back across a wait for a stack load, waits a cycle).
+                let near = |r: u32, p: Producer| {
+                    let by_instructions = self.instret - p.at.min(self.instret);
+                    if by_instructions == 0 {
+                        return 0;
+                    }
+                    by_instructions + self.compute_waits.saturating_sub(self.produced_waits[(r & 15) as usize])
+                };
+                match (near(x, px), near(y, py)) {
                     (1, 1) => stall = stall.max(2),
                     (a, b) if a <= 2 && b <= 2 => stall = stall.max(1),
                     _ => {}
@@ -3553,9 +3572,11 @@ impl<'p> Machine<'p> {
         if self.dag_held > 0 {
             self.cycles += missed_in_line;
         }
+        self.compute_waits += self.compute_held;
         for (r, p) in self.producers.iter().enumerate() {
             if p.at == self.instret {
                 self.produced_cycle[r] = self.cycles;
+                self.produced_waits[r] = self.compute_waits;
             }
         }
         // A 64-bit compute its condition skips stalls the next instruction
@@ -6333,6 +6354,17 @@ mod tests {
     fn dual_forwarding_to_the_multiplier_stalls_twice() {
         let m = run(&["R0 = 0x40000000", "R1 = 0x3F800000", "F2 = F0 + F1, F3 = F0 - F1", "F4 = F2 * F3"]);
         assert_eq!(m.cycles - m.instret, 2);
+    }
+
+    /// Two products of values made two instructions back by the ALU:
+    /// the first waits a cycle, and the second, its operand three cycles
+    /// back after that wait, none (board, a loop of the four 64 times:
+    /// 64 cycles over the same loop without the products' operands made
+    /// there, where counting instructions charged 128).
+    #[test]
+    fn a_wait_puts_the_next_products_operands_further_back() {
+        let m = run(&["F2 = F8 + F12", "F3 = F9 - F13", "F10 = F2 * F2", "F14 = F3 * F3"]);
+        assert_eq!(m.cycles - m.instret, 1);
     }
 
     /// A late result made last in a counter loop is ready for the
