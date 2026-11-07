@@ -13984,10 +13984,15 @@ fn substitute_single_use_pure_locals_in_stmt_header(
                 }
             }
         }
-        ast::Stmt::If { cond, .. }
-        | ast::Stmt::While { cond, .. }
-        | ast::Stmt::DoWhile { cond, .. } => {
+        ast::Stmt::If { cond, .. } => {
             substitute_single_use_pure_locals_in_expr(cond, stmt_idx, candidates, substituted);
+        }
+        // A loop's test and step run every pass: a value read from memory
+        // once before it stays the one read, not a load each pass, which
+        // no later pass takes out of a loop that is not yet a hardware loop
+        // (cctest_perf_oct_sections' count, `m = r->m`).
+        ast::Stmt::While { cond, .. } | ast::Stmt::DoWhile { cond, .. } => {
+            substitute_single_use_pure_locals_in_expr(cond, stmt_idx, &once_read(candidates), substituted);
         }
         ast::Stmt::For {
             init, cond, step, ..
@@ -14000,11 +14005,12 @@ fn substitute_single_use_pure_locals_in_stmt_header(
                     substituted,
                 );
             }
+            let each_pass = once_read(candidates);
             if let Some(expr) = cond {
-                substitute_single_use_pure_locals_in_expr(expr, stmt_idx, candidates, substituted);
+                substitute_single_use_pure_locals_in_expr(expr, stmt_idx, &each_pass, substituted);
             }
             if let Some(expr) = step {
-                substitute_single_use_pure_locals_in_expr(expr, stmt_idx, candidates, substituted);
+                substitute_single_use_pure_locals_in_expr(expr, stmt_idx, &each_pass, substituted);
             }
         }
         ast::Stmt::Switch { expr, .. } => {
@@ -14028,6 +14034,12 @@ fn substitute_single_use_pure_locals_in_stmt_header(
         | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
+}
+
+/// The candidates whose initializers read no memory, the ones a loop's
+/// test or step may take in place of the local.
+fn once_read(candidates: &HashMap<String, PureLocalCandidate>) -> HashMap<String, PureLocalCandidate> {
+    candidates.iter().filter(|(_, c)| !expr_reads_memory(&c.init)).map(|(n, c)| (n.clone(), c.clone())).collect()
 }
 
 fn substitute_single_use_pure_locals_in_expr(
@@ -25306,6 +25318,22 @@ mod tests {
 
     fn asm_of(src: &str) -> String {
         crate::compile_to_asm(src, "double.c", &Default::default()).unwrap()
+    }
+
+    /// A local read once from memory before a loop is not read again in
+    /// the loop's test: there it is a load each pass, which kept the loop
+    /// from being a hardware loop (cctest_perf_oct_sections' `m = r->m`).
+    #[test]
+    fn a_count_read_before_its_loop_is_not_read_again_in_the_test() {
+        let asm = crate::compile_to_asm(
+            "struct s { const unsigned *a; unsigned m; };\n\
+             unsigned f(const struct s *r) { const unsigned *a = r->a; const unsigned m = r->m; unsigned t = 0;\n\
+             for (unsigned i = 0; i < m; i++) t += a[i] * a[i]; return t; }",
+            "count.c",
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(asm.contains("LCNTR"), "{asm}");
     }
 
     /// The operand constraints of C99 6.5 lowering can see, and the uses of
