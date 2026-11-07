@@ -8108,6 +8108,196 @@ fn entry_points(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Hash
         .collect()
 }
 
+/// The flag units an instruction's compute writes, ALU 1, multiplier 2,
+/// shifter 4, and those it reads: a conditional instruction may read any.
+fn flag_units(instr: &Instruction) -> (u8, u8) {
+    let unit = |c: &ComputeOp| match c {
+        ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_) => 1,
+        ComputeOp::Mul(_) | ComputeOp::Dmul(_) => 2,
+        ComputeOp::Shift(_) => 4,
+        _ => 7,
+    };
+    let (compute, cond) = match *instr {
+        Instruction::Compute { compute, cond } => (Some(compute), cond),
+        Instruction::ComputeLoadStore { compute, cond, .. }
+        | Instruction::UregDagMove { compute, cond, .. }
+        | Instruction::DagModify { compute, cond, .. }
+        | Instruction::RegisterSwap { compute, cond, .. }
+        | Instruction::UregTransfer { compute, cond, .. } => (compute, cond),
+        Instruction::DualMove { compute, .. } => (compute, target::COND_TRUE),
+        Instruction::ImmShift { cond, .. } => return (4, if cond == target::COND_TRUE { 0 } else { 7 }),
+        Instruction::ImmShiftMem { cond, .. } | Instruction::SubWordMove { cond, .. } => (None, cond),
+        _ => (None, target::COND_TRUE),
+    };
+    (compute.as_ref().map_or(0, unit), if cond == target::COND_TRUE { 0 } else { 7 })
+}
+
+/// The registers an instruction reads and writes, data and DAG ones by
+/// their universal codes, or None for one that touches any other.
+fn moved_regs(mi: &MachInstr) -> Option<(Vec<u32>, Vec<u32>)> {
+    let instr = &mi.instr;
+    let plain = |r: u32| r < 0x50;
+    let mut reads = regalloc::instr_uses(instr);
+    reads.extend(source_regs(instr));
+    let (addr, moved) = dag_reads(instr);
+    reads.extend(addr);
+    for (r, from) in &moved {
+        reads.push(*r);
+        reads.extend(from.iter().copied());
+    }
+    let mut writes = regalloc::instr_defs(instr);
+    writes.extend(data_writes(instr));
+    writes.extend(dag_writes(instr).into_iter().map(|(r, _)| r));
+    writes.extend(moved.iter().map(|(r, _)| *r));
+    match *instr {
+        Instruction::URegMove { dest, src } | Instruction::UregTransfer { dst_ureg: dest, src_ureg: src, .. } => {
+            reads.push(src);
+            writes.push(dest);
+        }
+        Instruction::LoadImm { ureg, .. } => writes.push(ureg),
+        Instruction::UregDagMove { write, ureg, .. } | Instruction::UregMemAccess { write, ureg, .. } | Instruction::UregAbsAccess { write, ureg, .. } | Instruction::SubWordMove { write, ureg, .. } => {
+            if write {
+                reads.push(ureg);
+            } else {
+                writes.push(ureg);
+            }
+        }
+        _ => {}
+    }
+    (reads.iter().chain(&writes).all(|&r| plain(r))).then_some((reads, writes))
+}
+
+/// Whether an instruction writes memory, or None for one whose memory
+/// access this does not know.
+fn stores(instr: &Instruction) -> Option<bool> {
+    Some(match *instr {
+        Instruction::ComputeLoadStore { access, .. } => access.write,
+        Instruction::UregDagMove { write, .. }
+        | Instruction::UregMemAccess { write, .. }
+        | Instruction::UregAbsAccess { write, .. }
+        | Instruction::SubWordMove { write, .. }
+        | Instruction::ImmShiftMem { write, .. } => write,
+        Instruction::DualMove { dm, pm, .. } => dm.write || pm.write,
+        Instruction::ImmStore { .. } => true,
+        Instruction::Nop | Instruction::Compute { .. } | Instruction::LoadImm { .. } | Instruction::URegMove { .. } | Instruction::UregTransfer { .. } | Instruction::ImmShift { .. } | Instruction::Modify { .. } | Instruction::DagModify { .. } | Instruction::RegisterSwap { .. } => false,
+        _ => return None,
+    })
+}
+
+/// Whether an instruction reads memory.
+fn loads(instr: &Instruction) -> bool {
+    match *instr {
+        Instruction::ComputeLoadStore { access, .. } => !access.write,
+        Instruction::UregDagMove { write, .. }
+        | Instruction::UregMemAccess { write, .. }
+        | Instruction::UregAbsAccess { write, .. }
+        | Instruction::SubWordMove { write, .. }
+        | Instruction::ImmShiftMem { write, .. } => !write,
+        Instruction::DualMove { dm, pm, .. } => !dm.write || !pm.write,
+        _ => false,
+    }
+}
+
+/// Whether `x` may run before `y` with the same result: neither reads
+/// what the other writes nor writes what the other writes, their flags
+/// keep apart, and a load does not pass a store.
+fn may_pass(x: &MachInstr, y: &MachInstr) -> bool {
+    let (Some((rx, wx)), Some((ry, wy))) = (moved_regs(x), moved_regs(y)) else { return false };
+    let (Some(sx), Some(sy)) = (stores(&x.instr), stores(&y.instr)) else { return false };
+    let meets = |a: &[u32], b: &[u32]| a.iter().any(|r| b.contains(r));
+    let ((fwx, frx), (fwy, fry)) = (flag_units(&x.instr), flag_units(&y.instr));
+    !meets(&wx, &ry) && !meets(&wx, &wy) && !meets(&rx, &wy) && fwx & (fwy | fry) == 0 && frx & fwy == 0 && !sx && !(loads(&x.instr) && sy)
+}
+
+/// What may move up a loop's body past a stale load: an unconditional
+/// compute, a constant or a move of data and DAG registers alone, written
+/// by no `asm`.  Not a load: the board runs the five again at every exit
+/// from the loop, and a load moved among them costs it each time
+/// (cctest_gcc_dg_loop_unswitch_4: 9 cycles an exit, its inner loop
+/// leaving 65536 times).
+fn movable_up(mi: &MachInstr) -> bool {
+    !mi.is_asm()
+        && mi.reloc.is_none()
+        && flag_units(&mi.instr).1 == 0
+        && moved_regs(mi).is_some()
+        && matches!(mi.instr, Instruction::Compute { .. } | Instruction::LoadImm { .. } | Instruction::URegMove { .. } | Instruction::ImmShift { .. })
+}
+
+/// Moves a load among a loop's first five instructions whose address
+/// would be stale when the board runs them again at the loop's end
+/// ([`stale_window_load`]) further down the body, past the fifth where it
+/// can, by running before it the nearest later instructions it does not
+/// depend on and that do not depend on it or on what they pass
+/// ([`may_pass`]), within the straight run after it.  What it cannot
+/// move [`pad_loop_tops`] pads.  It costs no instruction and no register;
+/// a body in SIMD mode, where computes write S registers too, is left
+/// alone.  A loop it cannot move the load out of at all is left as it was,
+/// and with `whole` one it cannot move every stale load out of: before
+/// the copies and splits, which leave such a loop no NOPs, only a whole
+/// move saves anything.  `split` holds the DOs of loops split on their
+/// count, which run two passes or more.
+fn hoist_past_loop_top_loads(instrs: Vec<MachInstr>, label_map: &HashMap<Label, usize>, split: &HashSet<usize>, whole: bool) -> Vec<MachInstr> {
+    let loops = hardware_loops(&instrs, label_map);
+    if loops.is_empty() {
+        return instrs;
+    }
+    let mut out = instrs;
+    let entries = entry_points(&out, label_map);
+    let simd = simd_mode(&out);
+    let mut consts = register_constants(&out, label_map);
+    for (d, e) in loops {
+        if (d..=e.min(out.len())).any(|j| simd[j]) {
+            continue;
+        }
+        let passes = if split.contains(&d) { 2 } else { loop_passes(&out, label_map, &consts, d) };
+        let stale = |out: &[MachInstr], consts: &[Option<[Option<i64>; 32]>]| {
+            let body = &out[d + 1..e];
+            let known = |w: usize, r: u32| constant_before(consts, d + 1 + w, r);
+            stale_window_load(&body[..body.len().min(LOOP_TOP)], body, &known, passes, label_map, d + 1)
+        };
+        let Some(first) = stale(&out, &consts) else { continue };
+        let saved = out[d + 1..e].to_vec();
+        let mut q = first;
+        let mut moved = false;
+        for _ in 0..2 * LOOP_TOP {
+            let n = e - d - 1;
+            let mut pick = None;
+            for j in q + 1..n.saturating_sub(1) {
+                let at = d + 1 + j;
+                if entries.contains(&at) {
+                    break;
+                }
+                let x = &out[at];
+                if movable_up(x) && (d + 1 + q..at).all(|k| may_pass(x, &out[k])) {
+                    pick = Some(j);
+                    break;
+                }
+                let y = &out[at];
+                if moved_regs(y).is_none() || stores(&y.instr).is_none() || y.is_asm() || is_any_call(y) {
+                    break;
+                }
+            }
+            let Some(j) = pick else { break };
+            let x = out.remove(d + 1 + j);
+            out.insert(d + 1 + q, x);
+            moved = true;
+            consts = register_constants(&out, label_map);
+            match stale(&out, &consts) {
+                Some(nq) => q = nq,
+                None => {
+                    q = LOOP_TOP;
+                    break;
+                }
+            }
+        }
+        if moved && (q <= first || whole && q < LOOP_TOP) {
+            out.splice(d + 1..e, saved);
+            consts = register_constants(&out, label_map);
+        }
+    }
+    out
+}
+
 /// When a hardware loop ends, the board runs the first five instructions
 /// of its body once more before dropping them, far enough that a load
 /// among them goes out to memory.  An I register set there from a data
@@ -8123,8 +8313,11 @@ fn entry_points(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Hash
 fn pad_loop_tops(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
     let caller_saved: Vec<u32> = target::CALLER_SAVED.iter().map(|&r| r as u32).collect();
     let renamed = rename_loop_top_sources(instrs, label_map, &caller_saved, &[]);
-    let copied = copy_loop_top_sources(renamed, label_map, &caller_saved);
+    let hoist = !crate::switches::off("loop_top_hoist");
+    let hoisted = if hoist { hoist_past_loop_top_loads(renamed, label_map, &HashSet::new(), true) } else { renamed };
+    let copied = copy_loop_top_sources(hoisted, label_map, &caller_saved);
     let (versioned, split) = version_loop_counts(copied, label_map, &caller_saved);
+    let versioned = if hoist { hoist_past_loop_top_loads(versioned, label_map, &split, false) } else { versioned };
     let instrs = &versioned;
     let mut pad = vec![0usize; instrs.len()];
     let loops = hardware_loops(instrs, label_map);
@@ -11023,7 +11216,7 @@ mod tests {
                 first,
                 set_index(target::SCRATCH_I, 0),
                 load_through(false, 4),
-                add_regs(5, 5, 5),
+                add_regs(5, 4, 5),
                 last,
                 add_regs(8, 3, 7),
             ]
@@ -11060,7 +11253,7 @@ mod tests {
                 first,
                 set_index(target::SCRATCH_I, 0),
                 load_through(false, 4),
-                add_regs(5, 5, 5),
+                add_regs(5, 4, 5),
                 add_regs(0, 6, 6),
             ]
         };
@@ -11486,6 +11679,55 @@ mod tests {
         let consts = register_constants(&code, &HashMap::new());
         assert_eq!(constant_before(&consts, 3, 9), Some(4));
         assert_eq!(constant_before(&consts, 3, 4), None);
+    }
+
+    /// A stale load at a loop's top with no register free for its address
+    /// (csmith's CRC byte loop) moves past the fifth instruction by the
+    /// later instructions it does not depend on, and needs no NOPs.  A load
+    /// does not pass a store, a compute does not pass a conditional
+    /// instruction, nor moves off a label a jump names: those keep NOPs.
+    #[test]
+    fn a_stale_loop_top_load_moves_down_past_independent_instructions() {
+        let (end, into) = (7, 8);
+        let imm = |ureg: u32, value: u32| plain_mi(Instruction::LoadImm { ureg, value });
+        let load = |rd: u32| plain_mi(Instruction::UregDagMove { pm: false, write: false, ureg: rd, i_reg: target::SCRATCH_I, m_reg: 5, cond: target::COND_TRUE, compute: None, post_modify: false, lw: false });
+        let body = |rest: Vec<MachInstr>| {
+            let mut v = vec![
+                plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(8), end_pc: end }),
+                add_regs(0, 12, 13),
+                set_index(target::SCRATCH_I, 0),
+                load(3),
+            ];
+            v.extend(rest);
+            v.extend([add_regs(5, 3, 1), add_regs(4, 6, 7)]);
+            v
+        };
+        let crc = body(vec![imm(1, 0xFFFF_FFE1), alu(AluOp::Pass { rn: 0, rx: 11 }), imm(14, 8)]);
+        let mut labels = HashMap::from([(end, crc.len())]);
+        let out = pad_loop_tops(&crc, &mut labels);
+        assert!(out.iter().all(|mi| mi.instr != Instruction::Nop), "{out:?}");
+        assert_eq!(out[6].instr, load(3).instr);
+        let mut sorted = |v: &[MachInstr]| {
+            let mut s: Vec<String> = v.iter().map(|mi| format!("{:?}", mi.instr)).collect();
+            s.sort();
+            s
+        };
+        assert_eq!(sorted(&out), sorted(&crc));
+        let store = plain_mi(Instruction::UregDagMove { pm: true, write: true, ureg: 9, i_reg: 12, m_reg: 13, cond: target::COND_TRUE, compute: None, post_modify: true, lw: false });
+        let loads_after_store = body(vec![store, plain_mi(Instruction::UregDagMove { pm: true, write: false, ureg: 1, i_reg: 13, m_reg: 13, cond: target::COND_TRUE, compute: None, post_modify: false, lw: false }), load(14), add_regs(0, 3, 3)]);
+        let mut labels = HashMap::from([(end, loads_after_store.len())]);
+        let out = pad_loop_tops(&loads_after_store, &mut labels);
+        assert!(out.iter().any(|mi| mi.instr == Instruction::Nop), "{out:?}");
+        let cond = plain_mi(Instruction::Compute { cond: target::COND_EQ, compute: ComputeOp::Alu(AluOp::Pass { rn: 9, rx: 8 }) });
+        let flags = body(vec![cond, alu(AluOp::Pass { rn: 0, rx: 11 }), alu(AluOp::Add { rn: 14, rx: 14, ry: 14 })]);
+        let mut labels = HashMap::from([(end, flags.len())]);
+        let out = pad_loop_tops(&flags, &mut labels);
+        assert_eq!(out.iter().filter(|mi| mi.instr == Instruction::Nop).count(), 3, "{out:?}");
+        let mut entered = crc.clone();
+        entered.push(jump_to(target::COND_TRUE, into));
+        let mut labels = HashMap::from([(end, crc.len()), (into, 4)]);
+        let out = pad_loop_tops(&entered, &mut labels);
+        assert_eq!(out.iter().filter(|mi| mi.instr == Instruction::Nop).count(), 3, "{out:?}");
     }
 
     fn add_regs(rn: u32, rx: u32, ry: u32) -> MachInstr {
