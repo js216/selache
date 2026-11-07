@@ -459,11 +459,16 @@ pub struct Fir {
     sticky: u32,
     curchnl: u32,
     run: Option<Run>,
+    /// A run enabled while a disabled one's channel finishes: it starts
+    /// the cycle after that channel ends, the core going on at once.
+    pending: Option<Run>,
+    /// CHNPTR was written since the last disable.
+    chnptr_moved: bool,
 }
 
 impl Fir {
     pub fn busy(&self) -> bool {
-        self.run.is_some()
+        self.run.is_some() || self.pending.is_some()
     }
 
     /// Bring the accelerator up to cycle `now`.
@@ -488,10 +493,10 @@ impl Fir {
                 if run.done == run.chans {
                     self.sticky |= STAT_ACDONE;
                     self.curchnl = 0;
-                    self.run = None;
+                    self.run = self.pending.take().map(|p| Run { next_start: end + 1, ..p });
                 } else if run.stopping {
                     self.curchnl = run.chans - 1 - run.done;
-                    self.run = None;
+                    self.run = self.pending.take().map(|p| Run { next_start: end + 1, ..p });
                 } else {
                     if next == 0 {
                         return Err("FIR0 chain ends before its channel count".into());
@@ -600,18 +605,20 @@ impl Fir {
     }
 
     /// A write of a FIR0 register at `now`.  Returns the cycle the core
-    /// may go on from: enabling while a disabled channel still runs waits
-    /// for it.
+    /// may go on from, which is `now`: enabling while a disabled channel
+    /// still runs queues the new chain behind it.
     pub fn write(&mut self, a: u32, v: u32, now: u64, bus: &mut dyn Bus) -> Result<u64, String> {
         self.advance(now, bus)?;
         match a {
             CHNPTR => {
                 self.chnptr = v & 0x3FFF_FFFF;
+                self.chnptr_moved = true;
                 Ok(now)
             }
             CTL1 => {
                 if v & CTL1_EN == 0 {
-                    if let Some(run) = self.run.as_mut() {
+                    self.chnptr_moved = false;
+                    if let Some(run) = self.pending.as_mut().or(self.run.as_mut()) {
                         run.stopping = true;
                         if v & CTL1_BURSTEN == 0 {
                             run.singles = true;
@@ -629,25 +636,10 @@ impl Fir {
                 if v & (CTL1_DMAEN | CTL1_BURSTEN) != CTL1_DMAEN | CTL1_BURSTEN {
                     return Err(format!("FIR0_CTL1 0x{v:08x}: only DMA with bursts is modelled"));
                 }
-                let mut now = now;
-                if let Some(run) = &self.run {
-                    if !run.stopping {
-                        return Err("FIR0 enabled again while it runs, not modelled".into());
-                    }
-                    // The core waits for the channel left running (board:
-                    // a restart 5000 cycles into a 300000-cycle pass went
-                    // on when the pass was done).
-                    let next = run.next_start;
-                    self.advance(now.max(next), bus)?;
-                    if let Some(ch) = self.run.as_ref().and_then(|r| r.cur.as_ref()) {
-                        now = now.max(ch.start + ch.phases.unwrap().end);
-                    }
-                } else if self.ctl1 & CTL1_EN != 0 {
-                    return Err("FIR0 enabled again without a disable, not modelled".into());
+                if self.pending.is_some() {
+                    return Err("FIR0 enabled again before its restart began, not modelled".into());
                 }
-                self.advance(now, bus)?;
-                self.ctl1 = v;
-                self.run = Some(Run {
+                let fresh = Run {
                     chans: ((v >> 1) & 0x1F) + 1,
                     done: 0,
                     stopping: false,
@@ -655,8 +647,30 @@ impl Fir {
                     tcb: self.chnptr,
                     next_start: now + 1,
                     cur: None,
-                });
-                Ok(now)
+                };
+                let was = std::mem::replace(&mut self.ctl1, v);
+                match &self.run {
+                    Some(run) if !run.stopping => Err("FIR0 enabled again while it runs, not modelled".into()),
+                    // The channel left running finishes, and the new run
+                    // starts after it; the core goes on (board: the write
+                    // takes 34 cycles whatever is left of the pass, the
+                    // wait falls on the DMASTAT polls after it, CHNPTR
+                    // moved to another chain first).  Enabled again on the
+                    // TCBs it was stopped in, the board continues the pass
+                    // as if never disabled within some 200 cycles of the
+                    // disable, never finishes it from 500 to 4000, and from
+                    // 6000 finishes it alone: not modelled.
+                    Some(_) if !self.chnptr_moved => Err("FIR0 enabled again on the chain it was stopped in, not modelled".into()),
+                    Some(_) => {
+                        self.pending = Some(fresh);
+                        Ok(now)
+                    }
+                    None if was & CTL1_EN != 0 => Err("FIR0 enabled again without a disable, not modelled".into()),
+                    None => {
+                        self.run = Some(fresh);
+                        Ok(now)
+                    }
+                }
             }
             _ => Err(format!("write of FIR0 register 0x{a:08x}, not modelled")),
         }

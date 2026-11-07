@@ -6576,18 +6576,49 @@ mod tests {
         assert_eq!(fir_word(&mut m, fir_out(1)), -1.0);
     }
 
-    /// Enabling again while a disabled channel still runs holds the core
-    /// until that channel is done (board e14).
+    /// Enabled again on the chain it was stopped in, the board goes on
+    /// with the pass, stalls in it or finishes it alone by when (a sweep
+    /// of the delay after the disable): not modelled.
     #[test]
-    fn enabling_fir0_while_a_pass_runs_waits_for_it() {
+    fn enabling_fir0_again_on_its_stopped_chain_is_not_modelled() {
         let mut m = fir_setup(1, 64, 200);
         m.cycles += 1_000;
         m.write32(FIR0_CTL1, 0).unwrap();
+        assert!(m.write32(FIR0_CTL1, FIR_GO).is_err());
+    }
+
+    /// Enabled again on another chain while the disabled channel still
+    /// runs, the core goes on at once and the new chain runs after it
+    /// (board, data in L2: the write 34 cycles, done and idle 13015
+    /// cycles after the disable whatever the delay between, 0 to 9000,
+    /// the disabled 64-tap pass alone 11946).
+    #[test]
+    fn enabling_fir0_on_another_chain_while_a_pass_runs_goes_on_at_once() {
+        let mut m = fir_setup(1, 64, 200);
+        m.write32(FIR0_CTL1, 0).unwrap();
+        let alone = fir_until_done(&mut m);
+        let mut m = fir_setup(1, 64, 200);
+        let tcb = FIR_TCB + 52;
+        let words = [0, 4, 1, FIR_COEF >> 2, fir_out(1) >> 2, 256, 1, fir_out(1) >> 2, FIR_IN >> 2, 1024, 1, FIR_IN >> 2, 3 | 6 << 14];
+        for (k, w) in words.iter().enumerate() {
+            m.write32(tcb + 4 * k as u32, *w).unwrap();
+        }
+        for k in 0..256 {
+            m.write32(fir_out(1) + 4 * k, (-1f32).to_bits()).unwrap();
+        }
+        m.write32(FIR0_CTL1, 0).unwrap();
+        let off = m.cycles;
+        m.write32(FIR0_CHNPTR, (tcb + 48) >> 2).unwrap();
         let before = m.cycles;
         m.write32(FIR0_CTL1, FIR_GO).unwrap();
-        let waited = m.cycles - before;
-        assert!(waited > 5_000, "{waited}");
-        assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0x61);
+        assert!(m.cycles - before < 100, "{}", m.cycles - before);
+        let mut seen = 0;
+        while seen & 0x40 == 0 || m.read32(FIR0_DMASTAT).unwrap() & 0x1F != 0 {
+            seen |= m.read32(FIR0_DMASTAT).unwrap();
+            m.cycles += 40;
+        }
+        assert!(m.cycles - off > alone, "{} {alone}", m.cycles - off);
+        assert_ne!(fir_word(&mut m, fir_out(1)), -1.0);
     }
 
     /// Cycles from now until DMASTAT shows ACDONE, polled every 100.
@@ -6614,16 +6645,13 @@ mod tests {
         assert!((16_400..16_900).contains(&en_only), "{en_only}");
     }
 
-    /// The same when the disable comes before the channel has even
-    /// loaded its TCB (board e5: it still runs to the end).
+    /// The same refusal when the enable follows the disable at once
+    /// (board: the pass then runs as if never disabled).
     #[test]
-    fn enabling_fir0_at_once_after_a_disable_waits_for_the_pass() {
+    fn enabling_fir0_at_once_after_a_disable_is_not_modelled() {
         let mut m = fir_setup(1, 64, 200);
         m.write32(FIR0_CTL1, 0).unwrap();
-        let before = m.cycles;
-        m.write32(FIR0_CTL1, FIR_GO).unwrap();
-        assert!(m.cycles - before > 5_000, "{}", m.cycles - before);
-        assert_ne!(fir_word(&mut m, fir_out(0) + 4 * 200), -1.0);
+        assert!(m.write32(FIR0_CTL1, FIR_GO).is_err());
     }
 
     /// A channel reads what the one before it wrote (board e9).
