@@ -13677,22 +13677,17 @@ fn initializer_shape(ctx: &LowerCtx, ty: &Type, init: &Expr) -> Option<&'static 
     }
 }
 
+/// A float comparison's value, 0 or 1, without a branch, as a double's
+/// is (lower_binary_double): 0, and 1 by a conditional move where the
+/// relation holds, the immediates loaded before the compare, which they
+/// leave the flags of.
 fn lower_float_comparison(ctx: &mut LowerCtx, op: BinaryOp, l: VReg, r: VReg) -> Result<VReg> {
     let dst = ctx.alloc_vreg();
-    let zero = ctx.alloc_vreg();
     let one = ctx.alloc_vreg();
-    ctx.emit(IrOp::LoadImm(zero, 0));
     ctx.emit(IrOp::LoadImm(one, 1));
+    ctx.emit(IrOp::LoadImm(dst, 0));
     let cond = emit_float_compare(ctx, op, l, r, true);
-
-    let lbl_true = ctx.alloc_label();
-    let lbl_end = ctx.alloc_label();
-    ctx.emit(IrOp::BranchCond(cond, lbl_true));
-    ctx.emit(IrOp::Copy(dst, zero));
-    ctx.emit(IrOp::Branch(lbl_end));
-    ctx.emit(IrOp::Label(lbl_true));
-    ctx.emit(IrOp::Copy(dst, one));
-    ctx.emit(IrOp::Label(lbl_end));
+    ctx.emit(IrOp::CondMove(dst, one, cond));
     Ok(dst)
 }
 
@@ -16478,13 +16473,12 @@ fn lower_ternary(
         return lower_ternary_arm(ctx, chosen, result_ty.as_ref(), result_is_64);
     }
 
-    // Branchless select for a 32-bit integer result whose arms are both safe
-    // to evaluate unconditionally: compute both arms, then a conditional move
+    // Branchless select for a 32-bit result whose arms are both safe to
+    // evaluate unconditionally: compute both arms, then a conditional move
     // picks the right one based on the condition's flags. Removes the two
-    // branches a ternary otherwise needs (common in inlined shift guards).
-    let result_is_float = result_ty.as_ref().is_some_and(|t| t.is_float());
+    // branches a ternary otherwise needs (common in inlined shift guards,
+    // and in a float's `a > b ? a : b`, the move a copy of its bits).
     if !result_is_64
-        && !result_is_float
         && speculatable_after(ctx, cond, then_expr)
         && speculatable_after(ctx, cond, else_expr)
     {

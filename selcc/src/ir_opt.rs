@@ -3092,6 +3092,94 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)], doubles: &[u32]
         .collect()
 }
 
+/// A select on a comparison, `c ? t : e`, as one conditional move on the
+/// comparison's own flags.  Lowering makes the comparison's value first,
+/// 0 and a conditional 1 (`lower_comparison`, `lower_float_comparison`),
+/// then tests it against 0 for the move of `t` (`lower_ternary`): where
+/// the value is read by that test alone, the move of `t` takes the place
+/// of the move of 1, right after the compare, and the test goes; a move
+/// on its being 0 takes the condition's complement, which an unordered
+/// float pair also meets.  Only constants are loaded in between, which
+/// leave the flags.  SELCC_NO=select_flags.
+pub fn select_on_compares(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("select_flags") {
+        return ops.to_vec();
+    }
+    let mut defs: HashMap<VReg, Vec<&IrOp>> = HashMap::new();
+    for op in ops {
+        for d in dest_vregs(op) {
+            defs.entry(d).or_default().push(op);
+        }
+    }
+    // The constant a vreg set once holds, through copies.
+    let konst = |v: VReg| -> Option<i64> {
+        let mut v = v;
+        for _ in 0..8 {
+            match defs.get(&v).map(|d| &d[..]) {
+                Some([IrOp::LoadImm(_, c)]) => return Some(*c),
+                Some([IrOp::Copy(_, s)]) => v = *s,
+                _ => return None,
+            }
+        }
+        None
+    };
+    // Reads of v but by the op at `at`: a conditional move reads what it
+    // writes.
+    let reads = |v: VReg, at: usize| ops.iter().enumerate().filter(|&(k, op)| k != at && source_vregs(op).contains(&v)).count();
+    let complement = |c: Cond| match c {
+        Cond::Eq => Some(Cond::Ne),
+        Cond::Ne => Some(Cond::Eq),
+        Cond::Lt => Some(Cond::Ge),
+        Cond::Ge => Some(Cond::Lt),
+        Cond::Le => Some(Cond::Gt),
+        Cond::Gt => Some(Cond::Le),
+        Cond::Ult => Some(Cond::Uge),
+        Cond::Uge => Some(Cond::Ult),
+        Cond::NonZero => None,
+    };
+    let mut out = ops.to_vec();
+    let mut gone: HashSet<usize> = HashSet::new();
+    for i in 0..ops.len() {
+        let IrOp::CondMove(b, one, c) = ops[i] else { continue };
+        // b is 0 but where the condition holds, where it is `one`.
+        if konst(one).is_none_or(|v| v == 0) || reads(b, i) != 1 {
+            continue;
+        }
+        let zero_else = defs.get(&b).is_some_and(|d| {
+            d.len() == 2
+                && d.iter().any(|op| match op {
+                    IrOp::LoadImm(_, 0) => true,
+                    IrOp::Copy(_, s) => konst(*s) == Some(0),
+                    _ => false,
+                })
+        });
+        if !zero_else {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < ops.len() && matches!(ops[j], IrOp::LoadImm(..)) {
+            j += 1;
+        }
+        let (Some(IrOp::Cmp(x, z)), Some(IrOp::CondMove(r, t, m))) = (ops.get(j), ops.get(j + 1)) else { continue };
+        if *x != b || konst(*z) != Some(0) {
+            continue;
+        }
+        let cond = match m {
+            Cond::Ne | Cond::NonZero => Some(c),
+            Cond::Eq => complement(c),
+            _ => None,
+        };
+        let Some(cond) = cond else { continue };
+        if (i + 1..j).any(|k| dest_vregs(&ops[k]).iter().any(|d| d == r || d == t)) {
+            continue;
+        }
+        out[i] = IrOp::CondMove(*r, *t, cond);
+        gone.insert(j);
+        gone.insert(j + 1);
+    }
+    out.into_iter().enumerate().filter(|(k, _)| !gone.contains(k)).map(|(_, op)| op).collect()
+}
+
 pub fn detect_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     // Build a map of known immediate values.
     let mut known: HashMap<VReg, i64> = HashMap::new();

@@ -25320,6 +25320,21 @@ mod tests {
         crate::compile_to_asm(src, "double.c", &Default::default()).unwrap()
     }
 
+    /// A float comparison's value is a conditional move, not a branch.
+    #[test]
+    fn a_float_comparison_value_takes_no_branch() {
+        let asm = asm_of("int f(float a, float b) { return a > b; }");
+        assert!(!asm.contains("JUMP .L") && asm.contains("IF LT R0 = PASS"), "{asm}");
+    }
+
+    /// A select on a float comparison moves on the comparison's flags,
+    /// not on its value tested against zero.
+    #[test]
+    fn a_float_select_moves_on_the_comparison() {
+        let asm = asm_of("void m(float *p, float a, float b) { *p = a > b ? a : b; }");
+        assert!(!asm.contains("JUMP .L") && asm.matches("PASS").count() == 1, "{asm}");
+    }
+
     /// A local read once from memory before a loop is not read again in
     /// the loop's test: there it is a load each pass, which kept the loop
     /// from being a hardware loop (cctest_perf_oct_sections' `m = r->m`).

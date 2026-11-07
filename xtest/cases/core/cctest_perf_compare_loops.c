@@ -5,7 +5,7 @@
 /* @expect 0x389b73f4 */
 /* @exp_ticks 0xa42b */
 /* @sim_err 16 */
-/* @max_ticks 340000 */
+/* @max_ticks 200000 */
 /* @slow_without compare_loops */
 
 #include <math.h>
