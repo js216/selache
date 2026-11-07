@@ -133,6 +133,20 @@ log_output()
    fi
 }
 
+# Sets `got` and `ticks` from the harness's "got %x ticks %x" line, and
+# `garbled` when a line starts "got " but is not that: the line is printed
+# through the case's own libsel, and a broken formatter breaks it too.
+read_answer()
+{
+   out=$(tr -d '\000\r' < "$DSP_OUT")
+   line=$(echo "$out" | grep -a -m 1 -E '^got [0-9a-fA-F]{1,8} ticks [0-9a-fA-F]{1,8}')
+   got=$(echo "$line" | awk '{print $2}')
+   ticks=$(echo "$line" | awk '{print $4}')
+   garbled=
+   [ -z "$got" ] && echo "$out" | grep -a -q '^got ' && garbled=1
+   faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
+}
+
 # One case, given its .ldr.  Sets `verdict` and `why`, and counts it.
 # What the loader printed stays in $DSP_OUT byte for byte, a NUL the
 # program printed among them, for the client; a shell variable cannot
@@ -155,24 +169,19 @@ run_case()
    printf '== try 1, %s ms budget, %s ms elapsed ==\n' "$wait_ms" "$try1_ms" >> "$LOADER_LOG"
    log_output
 
-   out=$(tr -d '\000' < "$DSP_OUT")
-   got=$(echo "$out" | awk '/^got /{print $2; exit}')
-   faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
+   read_answer
    # No answer yet: give it the long wait once.  If it answers now it was
-   # slow, not hung.  A fault is no slow case.
+   # slow, not hung.  A fault or a garbled answer is no slow case.
    slow=
-   if [ -z "$got" ] && [ -z "$faulted" ]; then
+   if [ -z "$got" ] && [ -z "$faulted" ] && [ -z "$garbled" ]; then
       locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" > "$DSP_OUT" 2>> "$LOADER_LOG"
       printf '== try 2, %s ms budget ==\n' "$slow_wait_ms" >> "$LOADER_LOG"
       log_output
-      out=$(tr -d '\000' < "$DSP_OUT")
-      got=$(echo "$out" | awk '/^got /{print $2; exit}')
-      faulted=$(echo "$out" | sed -n 's/^dsp_load: \(~SYS_FAULT asserted .*\)/\1/p')
+      read_answer
       [ -n "$got" ] && slow=1
       t1=$(now_cs)
       ms=$(((t1 - t0) * 10))
    fi
-   ticks=$(echo "$out" | awk '/^got /{print $4; exit}')
    if [ -n "$ticks" ]; then
       cyc=$((0x$ticks)); us=$((cyc * 1000 / ticks_per_ms))
    else
@@ -184,6 +193,8 @@ run_case()
       verdict=FAULT; why=$faulted
    elif ! fault_clear; then
       verdict=FAULT; why="~SYS_FAULT asserted after the answer"
+   elif [ -n "$garbled" ]; then
+      verdict=GARBLED; why="a 'got' line with no hex result in it"
    elif [ -z "$got" ]; then
       verdict=NORESULT; why="no 'got' line in ${ms} ms over two tries"
    elif [ $((0x$got)) -eq $((exp)) ]; then
