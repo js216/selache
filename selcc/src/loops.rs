@@ -3758,21 +3758,41 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
     // walk of its own, and so is a constant added to that.
     let mut walked: HashSet<VReg> = HashSet::new();
     for j in lo..hi {
-        let IrOp::Add(a, x, y) = ops[j] else { continue };
+        // An index taken from a base, `l - 2 w j` walking down, is the
+        // same walk with its function negated.  SELCC_NO=minus_walks:
+        // computed afresh each pass.
+        let (a, sides, minus) = match ops[j] {
+            IrOp::Add(a, x, y) => (a, vec![(x, y), (y, x)], false),
+            IrOp::Sub(a, x, y) if !crate::switches::off("minus_walks") => (a, vec![(x, y)], true),
+            _ => continue,
+        };
         if defs.get(&a) != Some(&1) || !top[j - lo] {
             continue;
         }
-        for (base, t) in [(x, y), (y, x)] {
+        for (base, t) in sides {
             // Vreg 0 here is the first parameter: only a load's or a
             // store's base 0 means the frame.
             if defined_in.contains(&base) || !defined_in.contains(&t) {
                 continue;
             }
-            if walked.contains(&root(t, j).0) && constant(&defs, base).is_some() {
+            if !minus && walked.contains(&root(t, j).0) && constant(&defs, base).is_some() {
                 walked.insert(a);
                 break;
             }
             let Some(f) = affine(ops, &defs, &defined_in, &top, lo, t, j, 0) else { continue };
+            let f = if minus {
+                let add = match f.add {
+                    Some((v, m)) => match m.checked_neg() {
+                        Some(n) => Some((v, n)),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let Some((a, b)) = f.a.checked_neg().zip(f.b.checked_neg()) else { continue };
+                Affine { a, b, add, ..f }
+            } else {
+                f
+            };
             // A counter added unscaled is its own update, or a pointer's
             // step: left as it is.
             if f.a == 1 && f.inv.is_none() && f.b == 0 && f.add.is_none() {
@@ -3781,7 +3801,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
             // Unscaled, the walk saves no multiply: it pays only where
             // dag_walks takes it, as the address of loads and stores.  In
             // an R register it holds one more value across the loop.
-            if f.a == 1 && f.inv.is_none() && !only_addresses(ops, a, 0) {
+            if f.a.abs() == 1 && f.inv.is_none() && !only_addresses(ops, a, 0) {
                 continue;
             }
             let Some(&(_, upd)) = ivs.get(&f.k) else { continue };
@@ -3853,7 +3873,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize) -> Option<Vec<IrOp>> {
         }
         pre.push(IrOp::Add(p, at, x));
         for &j in adds {
-            let IrOp::Add(a, ..) = ops[j] else { unreachable!() };
+            let (IrOp::Add(a, ..) | IrOp::Sub(a, ..)) = ops[j] else { unreachable!() };
             replace.insert(j, IrOp::Copy(a, p));
         }
         after.entry(upd).or_default().extend([IrOp::Add(u, p, c), IrOp::Copy(p, u)]);
@@ -3981,6 +4001,16 @@ fn affine(
         IrOp::Sub(_, x, c) if konst(c).is_some() => {
             let f = inner(x)?;
             Some(Affine { b: f.b.checked_sub(konst(c)?)?, ..f })
+        }
+        // A constant less the value, `999 - i`: the value's function
+        // negated.  SELCC_NO=minus_walks: not followed.
+        IrOp::Sub(_, c, x) if konst(c).is_some() && !crate::switches::off("minus_walks") => {
+            let f = inner(x)?;
+            let add = match f.add {
+                Some((v, m)) => Some((v, m.checked_neg()?)),
+                None => None,
+            };
+            Some(Affine { a: f.a.checked_neg()?, b: konst(c)?.checked_sub(f.b)?, add, ..f })
         }
         // A value the loop does not change, added once: `j + h`.  The
         // counter is the side the loop defines.
