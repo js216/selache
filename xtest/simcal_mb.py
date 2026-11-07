@@ -182,10 +182,41 @@ set 157 a late result read next or not, code in L2 or block 0;
 set 158 libsel's unsigned-to-decimal digit loop in L2, 1 to 33 passes,
 at four places;
 set 159 a conditional jump over one instruction, taken or not, code in
-L2 at four places.
+L2 at four places;
+set 190 set 183's loop with no store, its body, passes and the store's
+block varied, at 16 places;
+set 191 set 190's loop with NOPs more after it, a DM store in it, and
+its PM store to block 1 or PM load at 32 places;
+set 192 set 191's loop of a PM store to block 1 with NOPs after it or
+before its DO, the conflict cache off, or in a hardware loop, at 32
+places;
+set 193 set 192's loop with the conflict cache flushed before the runs
+or in each, at 32 places;
+set 194 set 193's loop run 8 times, each run stamped by EMUCLK, the
+conflict cache flushed before or not, at 16 places;
+set 195 set 194's loop after a flush and one PM store 0 to 4
+instructions before its top;
+set 196 set 195's loop after 40 PM stores in a row, near its top or
+not;
+set 197 set 195's loop after one PM store far before it, its conflict
+at 16 places;
+set 198 set 197 with a two-pass loop of the store in place of the lone
+one;
+set 199 set 198 near its good place with 32-bit or 48-bit instructions
+between the loops;
+set 200 set 198 near its good place, at 6 places;
+set 201 set 198's good place with 16 to 4096 NOPs more between the
+loops;
+set 202 set 198 with a one-pass loop of the store in place of the
+two-pass one;
+set 203 set 197's lone PM store against two of them 16 parcels apart;
+set 204 set 197's lone PM store 40 to 87 parcels before the timed one,
+at 3 places;
+set 205 set 194's loop of 1 to 8 passes after a flush or after every
+set is filled.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205 <case.c>
 """
 
 import sys
@@ -4359,13 +4390,279 @@ def set159():
                 v(f"fs_{kind}_{kn}_p{pad}", L2, "raw", q("NOP; " * pad + "R2 = 32; {L}t: " + body + "R2 = R2 - 1; IF NE JUMP {L}t;"))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159"):
+def set190():
+    # Set 183's loop with no store, varied: the one-pass loop's PM store
+    # to block 0 or block 1, a NOP, a PM load or two passes in its place;
+    # the store in line with no loop; a body of two with the store first
+    # or last; the code moved by 0 to 15 NOPs.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    kinds = {"pm": ("R2 = R3 + R2;", "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; "),
+             "pmb1": ("R2 = I0; R2 = R2 + R0;", "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; "),
+             "nop": ("R2 = R3 + R2;", "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: NOP; "),
+             "pml": ("R2 = R3 + R2;", "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: R4 = PM(I10, M13); "),
+             "pm2": ("R2 = R3 + R2;", "LCNTR = 0x2, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; "),
+             "inl": ("R2 = R3 + R2;", "R4 = 0x12345678; PM(I10, M13) = R1; "),
+             "bl": ("R2 = R3 + R2;", "LCNTR = 0x1, DO {L}e UNTIL LCE; NOP; {L}e: PM(I10, M13) = R1; "),
+             "bf": ("R2 = R3 + R2;", "LCNTR = 0x1, DO {L}e UNTIL LCE; PM(I10, M13) = R1; {L}e: NOP; ")}
+    for kn, (base, loop) in kinds.items():
+        for pad in range(16):
+            v(f"lp_{kn}_p{pad}", B0, "raw", q("R3 = I3; R2 = 8; " + base + " I10 = R2; R1 = 7; R5 = 64; " + "NOP; " * pad + "{L}t: "
+              + loop + "R0 = 0x8; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set191():
+    # Set 190's one-pass loop of a PM store to block 0 with k = 0 to 4
+    # NOPs more after the loop; a DM store to block 1 in its place; the
+    # PM store to block 1 and a PM load from block 0 at 32 places.  64
+    # runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def lp(name, base, body, k, pad):
+        v(name, B0, "raw", q("R3 = I3; R2 = 8; " + base + " I10 = R2; R1 = 7; R5 = 64; " + "NOP; " * pad + "{L}t: "
+          + "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: " + body + " R0 = 0x8; NOP; NOP; " + "NOP; " * k + "R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    for k in range(5):
+        for pad in range(16):
+            lp(f"lq_pm_k{k}_p{pad}", "R2 = R3 + R2;", "PM(I10, M13) = R1;", k, pad)
+    for pad in range(16):
+        lp(f"lq_dm_k0_p{pad}", "R2 = R3 + R2;", "DM(I0, M5) = R1;", 0, pad)
+    for pad in range(32):
+        lp(f"lq_pmb1_k0_p{pad}", "R2 = I0; R2 = R2 + R0;", "PM(I10, M13) = R1;", 0, pad)
+    for pad in range(32):
+        lp(f"lq_pml_k0_p{pad}", "R2 = R3 + R2;", "R4 = PM(I10, M13);", 0, pad)
+
+
+def set192():
+    # Set 191's one-pass loop of a PM store to block 1, at 32 places:
+    # with k = 0 to 4 NOPs after it, with j = 1 or 2 NOPs between the
+    # jump's target and the DO, with the instruction-conflict cache
+    # disabled, and with a hardware loop of 64 for the jump loop.  64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def lp(name, pre, post, k, j, pad):
+        v(name, B0, "raw", q("R3 = I3; R2 = I0; R2 = R2 + R0; I10 = R2; R1 = 7; R5 = 64; " + pre + "NOP; " * pad + "{L}t: " + "NOP; " * j
+          + "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; " + "NOP; " * k
+          + "R5 = R5 - 1; IF NE JUMP {L}t;" + post))
+
+    for pad in range(32):
+        for k in range(5):
+            lp(f"lr_k{k}_p{pad}", "", "", k, 0, pad)
+        for j in (1, 2):
+            lp(f"lr_j{j}_p{pad}", "", "", 0, j, pad)
+        lp(f"lr_cd_p{pad}", "BIT SET MODE2 0x10; NOP; ", " BIT CLR MODE2 0x10; NOP;", 0, 0, pad)
+        v(f"lr_hw_p{pad}", B0, "raw", q("R3 = I3; R2 = I0; R2 = R2 + R0; I10 = R2; R1 = 7; " + "NOP; " * pad
+          + "LCNTR = 64, DO {L}o UNTIL LCE; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; {L}o: NOP;"))
+
+
+def set193():
+    # Set 192's loop (k = 0) with the instruction-conflict cache flushed
+    # once before the runs, or at the top of every run, at 32 places.  64
+    # runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(32):
+        for fn, pre, top in (("f1", "FLUSH CACHE; NOP; ", ""), ("fr", "", "FLUSH CACHE; NOP; "), ("no", "", "")):
+            v(f"lf_{fn}_p{pad}", B0, "raw", q("R3 = I3; R2 = I0; R2 = R2 + R0; I10 = R2; R1 = 7; R5 = 64; " + pre + "NOP; " * pad + "{L}t: " + top
+              + "LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set194():
+    # Set 193's loop, 8 runs, each stamped by EMUCLK at its top: the cost
+    # of each run, with the instruction-conflict cache as it was or
+    # flushed before, at 16 places.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(16):
+        for fn, pre in (("no", ""), ("f1", "FLUSH CACHE; NOP; ")):
+            v(f"le_{fn}_p{pad}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; " + pre + "NOP; " * pad
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set195():
+    # Set 194's loop after a flush of the instruction-conflict cache and
+    # one PM store m = 0 to 4 instructions before the loop's top, or none:
+    # which fetch, cached by that store's conflict, the loop's PM store
+    # finds.  4 places.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(4):
+        for m in (None, 0, 1, 2, 3, 4):
+            prime = "" if m is None else "PM(I10, M13) = R1; " + "NOP; " * m
+            v(f"lm_{'x' if m is None else m}_p{pad}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + prime
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set196():
+    # Set 195's loop after a flush and 40 PM stores in a row, right before
+    # the loop's top or 32 NOPs before it, or after the flush alone: whether
+    # any valid entry in a set saves the loop's PM store the 2 cycles.  4
+    # places.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(4):
+        for pn, prime in (("x", ""), ("near", "PM(I10, M13) = R1; " * 40), ("far", "PM(I10, M13) = R1; " * 40 + "NOP; " * 32)):
+            v(f"ln_{pn}_p{pad}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + prime
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set197():
+    # Set 195's loop after a flush and one PM store far before it, whose
+    # conflict caches a NOP at one of 16 places, the loop fixed: which set
+    # of the instruction-conflict cache the loop's PM store looks in.  2
+    # places of the loop.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(2):
+        for s in range(16):
+            v(f"lo_p{pad}_s{s}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + "NOP; " * s + "PM(I10, M13) = R1; " + "NOP; " * 5 + "NOP; " * (15 - s) + "NOP; " * 32
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set198():
+    # Set 197 with a two-pass loop of the same PM store far before the
+    # loop, in place of the lone store, at 16 places against it.  2 places
+    # of the loop.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(2):
+        for s in range(16):
+            v(f"lw_p{pad}_s{s}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + "NOP; " * s + "LCNTR = 0x2, DO {L}w UNTIL LCE; {L}w: PM(I10, M13) = R1; " + "NOP; " * (15 - s) + "NOP; " * 32
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set199():
+    # Set 198 near its one good place (s = 7), the 32 parcels between the
+    # two loops 32 NOPs, 16 32-bit or 10 48-bit instructions and 2 NOPs:
+    # whether the place is a distance in code or in instructions.  2
+    # places of the loop.
+    def q(text):
+        return '"' + text + ' "'
+
+    gaps = {"n": "NOP; " * 32, "s": "R4 = 0x7; " * 16, "w": "R4 = 0x12345678; " * 10 + "NOP; NOP; "}
+    for pad in range(2):
+        for gn, gap in gaps.items():
+            for s in range(5, 10):
+                v(f"lg_{gn}_p{pad}_s{s}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+                  + "NOP; " * pad + "NOP; " * s + "LCNTR = 0x2, DO {L}w UNTIL LCE; {L}w: PM(I10, M13) = R1; " + "NOP; " * (15 - s) + gap
+                  + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+                  + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set200():
+    # Set 198 near its good place (s = 5 to 9), at 6 places of the pair.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(6):
+        for s in range(5, 10):
+            v(f"lh_p{pad}_s{s}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + "NOP; " * s + "LCNTR = 0x2, DO {L}w UNTIL LCE; {L}w: PM(I10, M13) = R1; " + "NOP; " * (15 - s) + "NOP; " * 32
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set201():
+    # Set 198's good place (s = 7) with 16 to 4096 NOPs more between the
+    # two loops: which address bits the instruction-conflict cache
+    # compares.  2 places.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(2):
+        for g in (0, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096):
+            v(f"lb_p{pad}_g{g}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + "NOP; " * 7 + "LCNTR = 0x2, DO {L}w UNTIL LCE; {L}w: PM(I10, M13) = R1; " + "NOP; " * (8 + 32 + g)
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set202():
+    # Set 198 with a one-pass loop of the store, like the timed one, for
+    # the two-pass one, at 16 places against it.  2 places.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(2):
+        for s in range(16):
+            v(f"l1_p{pad}_s{s}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + "NOP; " * s + "LCNTR = 0x1, DO {L}w UNTIL LCE; {L}w: PM(I10, M13) = R1; " + "NOP; " * (15 - s) + "NOP; " * 32
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set203():
+    # Set 197's lone PM store against the same store twice, 16 parcels
+    # apart (one set, both ways), at 16 places against the loop.  2 places.
+    def q(text):
+        return '"' + text + ' "'
+
+    pm = "PM(I10, M13) = R1; " + "NOP; " * 13
+    for pad in range(2):
+        for n in (1, 2):
+            for s in range(16):
+                v(f"l2_n{n}_p{pad}_s{s}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+                  + "NOP; " * pad + "NOP; " * s + pm * n + "NOP; " * (16 * (2 - n)) + "NOP; " * (15 - s) + "NOP; " * 32
+                  + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+                  + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set204():
+    # Set 197's lone PM store at d = 40 to 87 parcels before the timed
+    # loop's store, at 3 places.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(3):
+        for d in range(40, 88):
+            v(f"ld_p{pad}_d{d}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+              + "NOP; " * pad + "PM(I10, M13) = R1; " + "NOP; " * (d - 8)
+              + "{L}t: DM(I0, M6) = EMUCLK; LCNTR = 0x1, DO {L}e UNTIL LCE; {L}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+              + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+def set205():
+    # Set 194's loop with 1, 2, 3 or 8 passes, after a flush of the
+    # instruction-conflict cache or after 40 PM stores that fill every
+    # set, 8 runs each stamped: what a lone loop's passes and its exit pay.
+    # 4 places.
+    def q(text):
+        return '"' + text + ' "'
+
+    for pad in range(4):
+        for pn, prime in (("f", ""), ("a", "PM(I10, M13) = R1; " * 40 + "NOP; " * 32)):
+            for n in (1, 2, 3, 8):
+                v(f"lc_{pn}_n{n}_p{pad}", B0, "trace1", q("R3 = I3; R2 = I0; R4 = 0x80; R2 = R2 + R4; I10 = R2; R1 = 7; R5 = 8; FLUSH CACHE; NOP; NOP; "
+                  + prime + "NOP; " * pad
+                  + f"{{L}}t: DM(I0, M6) = EMUCLK; LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: PM(I10, M13) = R1; R0 = 0x8; NOP; NOP; R5 = R5 - 1;"
+                  + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
