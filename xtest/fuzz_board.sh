@@ -157,6 +157,9 @@ run_case()
    base=$(basename "$f" .ldr)
    exp=$(echo "$base" | sed 's/.*\.\(0x[0-9a-fA-F]*\)$/\1/')
    name=$(echo "$base" | sed 's/\.0x[0-9a-fA-F]*$//')
+   # Tells the client the job has left the queue: its wait for the answer
+   # runs from here, not from when it queued the job.
+   : > "$SPOOL/out/$name.run"
 
    n=$((n + 1))
 
@@ -283,6 +286,7 @@ while :; do
    printf 'status=%s got=0x%s exp=%s cyc=%d us=%d ms=%d\n' \
       "$verdict" "${got:-0}" "$exp" "$cyc" "$us" "$ms" > "$res.part"
    mv "$res.part" "$res"
+   rm -f "$SPOOL/out/$name.run"
 
    if [ $ok -eq 0 ]; then
       rm -f "$f"

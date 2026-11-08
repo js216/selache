@@ -23,8 +23,12 @@ from pathlib import Path
 BOARD = os.environ.get("BOARD", "192.168.0.105")
 SPOOL = os.environ.get("SPOOL", "/tmp/fuzz")
 DEPTH = 2
-# Outlasts fuzz_board.sh's own two tries (120 s, then 240 s) at 0.1 s a poll.
+# Outlasts fuzz_board.sh's own two tries (120 s, then 240 s) at 0.1 s a poll,
+# counted from when the spool takes the job.
 POLLS = 4000
+# How long a job may wait in the queue before it is given up as lost: six
+# hours at 0.1 s a poll, for a spool that has stopped.
+QUEUE_POLLS = 216000
 # Separates a job's result line from what the DSP sent.
 MARK = "--- sel-board-output ---"
 
@@ -47,7 +51,8 @@ class Board:
 
     def ssh_run(self, cmd, stdin=None):
         opts = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", "ControlMaster=auto",
+                "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30",
+                "-o", "ControlMaster=auto",
                 "-o", f"ControlPath={self.ctl}", "-o", "ControlPersist=120"]
         return subprocess.run(["sshpass", "-e", "ssh", *opts, f"root@{self.host}", cmd],
                               stdin=stdin, capture_output=True, text=True, errors="replace", env=self.env)
@@ -73,7 +78,13 @@ class Board:
             self.text = f"board: the stream never reached the board ({self.unshipped.pop(job)})\n"
             return ""
         out = f"{self.spool}/out/{job}"
-        cmd = (f"n=0; while [ ! -f {out}.res ] && [ $n -lt {POLLS} ]; do sleep 0.1; n=$((n+1)); done; "
+        queued = f"{self.queue}/{job}.0x*.ldr"
+        # The answer's wait counts only once the spool has taken the job
+        # (its .run marker); a job still queued waits up to QUEUE_POLLS.
+        cmd = (f"n=0; q=0; while [ ! -f {out}.res ]; do "
+               f"if [ -f {out}.run ]; then n=$((n+1)); [ $n -ge {POLLS} ] && break; "
+               f"elif ls {queued} > /dev/null 2>&1; then q=$((q+1)); [ $q -ge {QUEUE_POLLS} ] && break; "
+               f"else n=$((n+1)); [ $n -ge {POLLS} ] && break; fi; sleep 0.1; done; "
                f"cat {out}.res 2>/dev/null; echo {MARK}; cat {out}.txt 2>/dev/null; rm -f {out}.res {out}.txt")
         reply = self.ssh(cmd)
         if not reply.split(MARK)[0].strip():
