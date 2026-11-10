@@ -1,0 +1,66 @@
+csmith_valid_c.patch --- csmith that writes only valid C99 pointer code
+
+Stock csmith treats pointers to same-size integers of either signedness
+as interchangeable, and builds the right side of a pointer comparison
+without the left side's qualifiers; gcc -pedantic-errors refuses about
+three hard or max cases in four for it.  Applies to csmith 30dccd7
+(2.3.0, github.com/csmith-project/csmith, BSD):
+
+    git checkout 30dccd7 && git apply csmith_valid_c.patch
+    cmake -DCMAKE_BUILD_TYPE=Release . && make
+
+new_csmith.py runs $CSMITH, or csmith on the path.
+
+diff --git a/src/FunctionInvocation.cpp b/src/FunctionInvocation.cpp
+index c47668c..f037890 100644
+--- a/src/FunctionInvocation.cpp
++++ b/src/FunctionInvocation.cpp
+@@ -307,6 +307,11 @@ FunctionInvocation::make_random_binary_ptr_comparison(CGContext &cg_context)
+ 	}
+ 	Expression *rhs = 0;
+ 
++	// C99 6.5.9p2: below the pointee, both sides' qualifiers must match.
++	CVQualifiers lhs_qfer = lhs->get_qualifiers();
++	bool prev_flag = CGOptions::match_exact_qualifiers();
++	CGOptions::match_exact_qualifiers(true);
++
+ 	// If we are guaranteed that the LHS will be evaluated before the RHS,
+ 	// or if the LHS is pure (not merely side-effect-free),
+ 	// then we can generate the RHS under the original effect context.
+@@ -315,7 +320,7 @@ FunctionInvocation::make_random_binary_ptr_comparison(CGContext &cg_context)
+ 		// need to pass in NO_DANGLING_PTR flag
+ 		unsigned int old_flag = cg_context.flags;
+ 		cg_context.flags |= NO_DANGLING_PTR;
+-		rhs = Expression::make_random(cg_context, type, 0, true, false, tt);
++		rhs = Expression::make_random(cg_context, type, &lhs_qfer, true, false, tt);
+ 		cg_context.flags = old_flag;
+ 	} else {
+ 		// Otherwise, the RHS must be generated under the combined effect
+@@ -326,9 +331,10 @@ FunctionInvocation::make_random_binary_ptr_comparison(CGContext &cg_context)
+ 
+ 		CGContext rhs_cg_context(cg_context, rhs_eff_context, &rhs_eff_accum);
+ 		rhs_cg_context.flags |= NO_DANGLING_PTR;
+-		rhs = Expression::make_random(rhs_cg_context, type, 0, true, false, tt);
++		rhs = Expression::make_random(rhs_cg_context, type, &lhs_qfer, true, false, tt);
+ 		cg_context.merge_param_context(rhs_cg_context, true);
+ 	}
++	CGOptions::match_exact_qualifiers(prev_flag);
+ 	ERROR_GUARD_AND_DEL2(NULL, fi, lhs);
+ 
+ 	// typecast, if needed.
+diff --git a/src/Type.cpp b/src/Type.cpp
+index 73f7858..dac5b9d 100644
+--- a/src/Type.cpp
++++ b/src/Type.cpp
+@@ -1496,7 +1496,10 @@ Type::is_convertable(const Type* t) const
+ 		else if (CGOptions::lang_cpp())
+ 			return false;	// or we need an explicit cast here
+ 		else
+-		    return ptr_type->SizeInBytes() == t->ptr_type->SizeInBytes();
++		    // C99 6.7.5.1p2: pointers to integers of another signedness
++		    // are not compatible; same sign and size is the same intN_t.
++		    return ptr_type->is_equivalent(t->ptr_type) &&
++			   ptr_type->is_float() == t->ptr_type->is_float();
+ 	}
+         //return ptr_type->is_convertable(t->ptr_type);
+ 	//return t->ptr_type->is_promotable(ptr_type);

@@ -34,6 +34,9 @@ import tempfile
 import time
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+# csmith 2.3.0 with csmith_valid_c.patch: stock csmith compares and assigns
+# pointers C99 calls incompatible, and gcc refuses most hard and max cases.
+CSMITH = os.environ.get("CSMITH", "csmith")
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
 # The board's stack, libsel's default reservation (link.ldf).
 STACK_BYTES = int(re.search(r"#define STACK_BYTES (\d+)",
@@ -564,7 +567,7 @@ def csmith_argv(seed, profile):
              "max": CSMITH_MAX_FLAGS}.get(profile, CSMITH_FLAGS)
     lo, hi = PROFILE_FUNCS.get(profile, PROFILE_FUNCS["aggregate"])
     funcs = random.Random(seed).randint(lo, hi)
-    return ["csmith", "-s", str(seed), *flags, *swarm_flags(seed, profile),
+    return [CSMITH, "-s", str(seed), *flags, *swarm_flags(seed, profile),
             "--max-funcs", str(funcs)]
 
 
