@@ -96,9 +96,7 @@ pub struct Options {
     pub verbose: bool,
     pub show_help: bool,
     pub show_version: bool,
-    pub suppress_warnings: bool,
     pub no_fill_block: bool,
-    pub si_revision: Option<String>,
 }
 
 /// Derive the output filename from the input filename by replacing the
@@ -141,9 +139,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     let mut verbose = false;
     let mut show_help = false;
     let mut show_version = false;
-    let mut suppress_warnings = false;
     let mut no_fill_block = false;
-    let mut si_revision: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -158,12 +154,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "-v" => {
                 verbose = true;
             }
-            "-W" => {
-                // Accepted for compatibility; not used in stream generation.
-                suppress_warnings = true;
-            }
             "-NoFillBlock" => {
-                // Accepted for compatibility; not used in stream generation.
                 no_fill_block = true;
             }
             "-proc" => {
@@ -229,7 +220,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 max_image_size = Some(val as usize);
             }
             "-Width" => {
-                // Accepted for compatibility; not used in stream generation.
+                // The stream is in bytes; 8 is the only width there is.
                 i += 1;
                 if i >= args.len() {
                     return Err(Error::Usage("missing value after -Width".into()));
@@ -239,30 +230,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                     return Err(Error::Usage("only -Width 8 is supported".into()));
                 }
                 width = Some(val);
-            }
-            "-si-revision" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::Usage("missing version after -si-revision".into()));
-                }
-                si_revision = Some(args[i].clone());
-            }
-            // Stubs: parsed but unused
-            "-callback" | "-init" | "-M" | "-MM" | "-Mo" | "-Mt" | "-core0" | "-core1"
-            | "-core2" => {
-                // Consume trailing arguments for switches that take them
-                match args[i].as_str() {
-                    "-callback" | "-init" => {
-                        // Skip until next flag or end
-                        while i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                            i += 1;
-                        }
-                    }
-                    "-Mo" | "-Mt" => {
-                        i += 1; // These take one argument
-                    }
-                    _ => {}
-                }
             }
             other => {
                 if other.starts_with('-') {
@@ -290,9 +257,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             verbose,
             show_help,
             show_version,
-            suppress_warnings,
             no_fill_block,
-            si_revision,
         });
     }
 
@@ -338,9 +303,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
         verbose,
         show_help,
         show_version,
-        suppress_warnings,
         no_fill_block,
-        si_revision,
     })
 }
 
@@ -433,10 +396,7 @@ mod tests {
             "-Width",
             "8",
             "-v",
-            "-W",
             "-NoFillBlock",
-            "-si-revision",
-            "1.0",
             "input.dxe",
         ]))
         .unwrap();
@@ -451,9 +411,7 @@ mod tests {
         assert_eq!(opts.max_image_size, Some(65536));
         assert_eq!(opts.width, Some(8));
         assert!(opts.verbose);
-        assert!(opts.suppress_warnings);
         assert!(opts.no_fill_block);
-        assert_eq!(opts.si_revision, Some("1.0".into()));
     }
 
     #[test]
@@ -490,8 +448,25 @@ mod tests {
 
     #[test]
     fn test_unknown_option() {
-        let result = parse_args(&args(&["-proc", "ADSP-21569", "-zzz", "input.dxe"]));
-        assert!(matches!(result.unwrap_err(), Error::Usage(_)));
+        for sw in [
+            "-zzz",
+            "-W",
+            "-si-revision",
+            "-callback",
+            "-init",
+            "-M",
+            "-MM",
+            "-Mo",
+            "-Mt",
+            "-core0",
+            "-core1",
+            "-core2",
+        ] {
+            match parse_args(&args(&["-proc", "ADSP-21569", sw, "input.dxe"])).unwrap_err() {
+                Error::Usage(msg) => assert_eq!(msg, format!("unknown option: {sw}")),
+                e => panic!("{sw}: {e}"),
+            }
+        }
     }
 
     #[test]
@@ -523,14 +498,6 @@ mod tests {
         assert_eq!(default_output_name("foo.dxe"), "foo.ldr");
         assert_eq!(default_output_name("bar"), "bar.ldr");
         assert_eq!(default_output_name("path/to/test.elf"), "path/to/test.ldr");
-    }
-
-    #[test]
-    fn test_stub_options_accepted() {
-        // Make sure stub options don't cause errors
-        let opts =
-            parse_args(&args(&["-proc", "ADSP-21569", "-core0", "-M", "input.dxe"])).unwrap();
-        assert_eq!(opts.input_file, "input.dxe");
     }
 
     #[test]

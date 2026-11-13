@@ -85,3 +85,17 @@ fn missing_input_file_errors() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn unknown_option_errors() {
+    let out = Command::new(selload_bin())
+        .args(["-proc", "ADSP-21569", "-core0", "x.dxe"])
+        .output()
+        .expect("failed to spawn selload");
+    assert_eq!(out.status.code(), Some(255));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("selload: error: unknown option: -core0"),
+        "stderr: {stderr}"
+    );
+}

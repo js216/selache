@@ -18,9 +18,6 @@ pub struct Options {
     pub output: Option<String>,
     pub stop_after: StopAfter,
     pub processor: Option<String>,
-    pub si_revision: Option<String>,
-    pub optimize: u8,
-    pub debug: bool,
     pub include_dirs: Vec<String>,
     pub defines: Vec<String>,
     pub undefines: Vec<String>,
@@ -28,10 +25,6 @@ pub struct Options {
     /// List the features this build has, one per line, for a Makefile probe.
     pub show_features: bool,
     pub verbose: bool,
-    pub save_temps: bool,
-    pub char_size: u8,
-    pub double_size: u8,
-    pub swc: bool,
     pub ldf_file: Option<String>,
     pub lib_paths: Vec<String>,
     pub no_std_inc: bool,
@@ -55,19 +48,12 @@ impl Default for Options {
             output: None,
             stop_after: StopAfter::Link,
             processor: None,
-            si_revision: None,
-            optimize: 0,
-            debug: false,
             include_dirs: Vec::new(),
             defines: Vec::new(),
             undefines: Vec::new(),
             show_version: false,
             show_features: false,
             verbose: false,
-            save_temps: false,
-            char_size: 32,
-            double_size: 64,
-            swc: false,
             ldf_file: None,
             lib_paths: Vec::new(),
             no_std_inc: false,
@@ -89,17 +75,9 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "-c" => opts.stop_after = StopAfter::Assemble,
             "-S" => opts.stop_after = StopAfter::Compile,
             "-E" | "-P" => opts.stop_after = StopAfter::Preprocess,
-            "-g" => opts.debug = true,
-            "-O" => opts.optimize = 1,
-            "-O0" => opts.optimize = 0,
-            "-O1" => opts.optimize = 1,
-            "-Oa" => opts.optimize = 2,
-            "-Os" => opts.optimize = 3,
             "-verbose" => opts.verbose = true,
-            "-save-temps" => opts.save_temps = true,
             "-version" => opts.show_version = true,
             "-help" => opts.show_version = true,
-            "-swc" => opts.swc = true,
             "-no-std-inc" => opts.no_std_inc = true,
             "-o" => {
                 i += 1;
@@ -114,13 +92,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                     return Err(Error::MissingArgument("-proc".into()));
                 }
                 opts.processor = Some(args[i].clone());
-            }
-            "-si-revision" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::MissingArgument("-si-revision".into()));
-                }
-                opts.si_revision = Some(args[i].clone());
             }
             "-I" => {
                 i += 1;
@@ -157,14 +128,8 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 }
                 opts.lib_paths.push(args[i].clone());
             }
-            "-char-size-8" => opts.char_size = 8,
-            "-char-size-32" => opts.char_size = 32,
-            "-double-size-32" => {
-                return Err(Error::NotImplemented(
-                    "-double-size-32: selcc's double is IEEE double precision".into(),
-                ))
-            }
-            "-double-size-64" => opts.double_size = 64,
+            // char is 8 bits whether or not this is given.
+            "-char-size-8" => {}
             "-features" | "-print-features" => {
                 opts.show_features = true;
             }
@@ -202,42 +167,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 opts.undefines.push(s[2..].to_string());
             }
             s if s.starts_with('-') => {
-                // Switches that mean nothing here are
-                // accepted and ignored, taking their argument with them.
-                // Anything else is rejected: a switch that is silently
-                // dropped is one whose absence is discovered much later.
-                if matches!(
-                    s,
-                    "-l" | "-R"
-                        | "-Map"
-                        | "-flags-compiler"
-                        | "-flags-asm"
-                        | "-flags-link"
-                        | "-flags-mem"
-                        | "-flags-pp"
-                        | "-Werror"
-                        | "-Wsuppress"
-                        | "-Wremarks"
-                        | "-section-id"
-                        | "-overlay-group"
-                        | "-pgo-session"
-                        | "-misra-suppress-advisory"
-                ) {
-                    i += 1;
-                } else if !matches!(
-                    s,
-                    "-Wall"
-                        | "-Wextra"
-                        | "-Wpedantic"
-                        | "-pedantic"
-                        | "-w"
-                        | "-fno-builtin"
-                        | "-ffreestanding"
-                        | "-nostdlib"
-                ) && !s.starts_with("-std=")
-                {
-                    return Err(Error::UnknownOption(s.to_string()));
-                }
+                return Err(Error::UnknownOption(s.to_string()));
             }
             _ => {
                 opts.inputs.push(arg.clone());
@@ -289,20 +219,27 @@ mod tests {
 
     #[test]
     fn unknown_option_is_rejected() {
-        assert!(parse_args(&args("-fno-such-thing test.c")).is_err());
+        for sw in [
+            "-fno-such-thing",
+            "-Wall",
+            "-std=c99",
+            "-O1",
+            "-g",
+            "-swc",
+            "-save-temps",
+            "-char-size-32",
+            "-double-size-64",
+            "-flags-link",
+            "-si-revision",
+        ] {
+            let err = parse_args(&args(&format!("{sw} test.c"))).unwrap_err();
+            assert_eq!(err.to_string(), format!("error: unknown option: {sw}"));
+        }
     }
 
     #[test]
-    fn switches_that_mean_nothing_are_ignored() {
-        let opts = parse_args(&args("-Wall -Wextra -std=c99 test.c")).unwrap();
+    fn char_size_8_is_taken() {
+        let opts = parse_args(&args("-char-size-8 test.c")).unwrap();
         assert_eq!(opts.inputs, vec!["test.c"]);
-    }
-
-    #[test]
-    fn char_double_size() {
-        let opts = parse_args(&args("-char-size-8 -double-size-64 test.c")).unwrap();
-        assert_eq!(opts.char_size, 8);
-        assert_eq!(opts.double_size, 64);
-        assert!(parse_args(&args("-double-size-32 test.c")).is_err());
     }
 }

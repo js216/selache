@@ -13,7 +13,6 @@ pub enum Error {
     MissingLibrary,
     MissingArgument(String),
     UnknownOption(String),
-    NotImplemented(String),
 }
 
 impl fmt::Display for Error {
@@ -21,13 +20,12 @@ impl fmt::Display for Error {
         match self {
             Error::Shared(e) => write!(f, "{e}"),
             Error::MultipleActions => {
-                write!(f, "only one action switch (-a/-c/-d/-e/-p/-r/-s) allowed")
+                write!(f, "only one action switch (-a/-c/-d/-e/-p/-r) allowed")
             }
             Error::NoAction => write!(f, "no action switch specified"),
             Error::MissingLibrary => write!(f, "no library file specified"),
             Error::MissingArgument(what) => write!(f, "missing argument for {what}"),
-            Error::UnknownOption(opt) => write!(f, "unknown option {opt}"),
-            Error::NotImplemented(what) => write!(f, "{what}: not yet implemented"),
+            Error::UnknownOption(o) => write!(f, "unknown option: {o}"),
         }
     }
 }

@@ -53,7 +53,10 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                     }
                 }
             }
-            _ => {
+            other => {
+                if other.starts_with('-') {
+                    return Err(Error::Usage(format!("unknown option: {other}")));
+                }
                 opts.files.push(arg.clone());
             }
         }
@@ -139,6 +142,14 @@ mod tests {
     fn test_parse_exclude_long() {
         let opts = parse_args(&args(&["-exclude", "baz", "a.doj"])).unwrap();
         assert_eq!(opts.exclude_syms, vec!["baz"]);
+    }
+
+    #[test]
+    fn test_unknown_option_is_refused() {
+        match parse_args(&args(&["-x", "a.doj"])) {
+            Err(Error::Usage(msg)) => assert_eq!(msg, "unknown option: -x"),
+            _ => panic!("-x taken"),
+        }
     }
 
     #[test]

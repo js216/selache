@@ -444,6 +444,48 @@ fn version_flag_prints_banner() {
 }
 
 #[test]
+fn unknown_option_is_error() {
+    let work = make_workdir("unknown_option");
+    for sw in ["-xref", "-si-revision", "-W1234", "-e"] {
+        let (rc, _, err) = run_seld(&[sw, "-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+        assert_eq!(rc, 255, "{sw}: rc={rc}");
+        assert!(
+            err.contains(&format!("seld: error: unknown option: {sw}")),
+            "stderr: {err}"
+        );
+    }
+}
+
+#[test]
+fn proc_defines_the_processor_macro() {
+    let work = make_workdir("proc_macro");
+    write_main_doj(&work, &[0u8; 48]);
+    let ldf = format!(
+        "#ifdef __ADSP21565__\n#define CODE_START 0x00091000\n#else\n\
+         #define CODE_START 0x00090000\n#endif\n{}",
+        LDF_SINGLE_CODE.replace("START(0x00090000)", "START(CODE_START)")
+    );
+    write_text(&work, "test.ldf", &ldf);
+
+    let code_addr = |extra: &[&str]| {
+        let mut args = vec!["-T", "test.ldf", "-o", "out.dxe", "main.doj"];
+        args.extend_from_slice(extra);
+        let (rc, _, err) = run_seld(&args, &work);
+        assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
+        let dxe = std::fs::read(work.join("out.dxe")).expect("out.dxe missing");
+        let hdr = parse_elf_header(&dxe).expect("not a valid ELF");
+        let sections = parse_section_headers(&dxe, &hdr);
+        let names = get_section_names(&dxe, &hdr, &sections);
+        let i = names.iter().position(|n| n == "dxe_code").expect("no dxe_code");
+        sections[i].sh_addr
+    };
+    assert_eq!(code_addr(&[]), 0x0009_0000);
+    assert_eq!(code_addr(&["-proc", "ADSP-21565"]), 0x0009_1000);
+    assert_eq!(code_addr(&["-proc", "ADSP-21569"]), 0x0009_0000);
+    assert_eq!(code_addr(&["-proc", "ADSP-21565", "-MUD", "__ADSP21565__"]), 0x0009_0000);
+}
+
+#[test]
 fn no_args_is_error() {
     let work = make_workdir("no_args");
     let (rc, _, err) = run_seld(&[], &work);

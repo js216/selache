@@ -5,8 +5,6 @@
 use crate::error::{Error, Result};
 use selelf::elf::{self, Elf32Header, Elf32Shdr, Endian, SHF_ALLOC, SHT_NOBITS, SHT_PROGBITS};
 
-const SKIP_SECTIONS: &[&str] = &["seg_init", "seg_rth", "seg_pmco"];
-
 /// A section that needs to be initialized at boot.
 #[derive(Debug)]
 struct InitBlock {
@@ -66,18 +64,19 @@ fn section_name<'a>(ctx: &'a ElfContext, shdr: &Elf32Shdr) -> &'a str {
     elf::read_string_at(&ctx.shstrtab, shdr.sh_name)
 }
 
-/// Find the index of the seg_init section.
-fn find_seg_init(ctx: &ElfContext) -> Result<usize> {
+/// Find the index of the section the stream is written into.
+fn find_init_section(ctx: &ElfContext, name: &str) -> Result<usize> {
     for (i, shdr) in ctx.sections.iter().enumerate() {
-        if section_name(ctx, shdr) == "seg_init" {
+        if section_name(ctx, shdr) == name {
             return Ok(i);
         }
     }
-    Err(Error::SegInitMissing)
+    Err(Error::InitSectionMissing(name.to_string()))
 }
 
 /// Test whether a section should be processed for initialization.
-fn is_processable(ctx: &ElfContext, shdr: &Elf32Shdr) -> bool {
+/// `skip` names the init section and the sections to leave alone.
+fn is_processable(ctx: &ElfContext, shdr: &Elf32Shdr, skip: &[&str]) -> bool {
     if shdr.sh_flags & SHF_ALLOC == 0 {
         return false;
     }
@@ -88,14 +87,14 @@ fn is_processable(ctx: &ElfContext, shdr: &Elf32Shdr) -> bool {
         return false;
     }
     let name = section_name(ctx, shdr);
-    !SKIP_SECTIONS.contains(&name)
+    !skip.contains(&name)
 }
 
 /// Collect all sections that need initialization.
-fn collect_init_sections(ctx: &ElfContext, data: &[u8]) -> Vec<InitBlock> {
+fn collect_init_sections(ctx: &ElfContext, data: &[u8], skip: &[&str]) -> Vec<InitBlock> {
     let mut blocks = Vec::new();
     for shdr in &ctx.sections {
-        if !is_processable(ctx, shdr) {
+        if !is_processable(ctx, shdr, skip) {
             continue;
         }
         let is_nobits = shdr.sh_type == SHT_NOBITS;
@@ -151,13 +150,22 @@ fn build_stream(blocks: &[InitBlock], endian: Endian) -> Vec<u8> {
     stream
 }
 
-/// Process the input ELF: build init stream, write into seg_init, clear
-/// processed sections, and return the modified ELF bytes.
-pub fn process(input: &[u8], verbose: bool) -> Result<Vec<u8>> {
+/// Process the input ELF: build init stream, write into `init_section`,
+/// clear processed sections, and return the modified ELF bytes.  The
+/// sections named in `ignore` are left as they are.
+pub fn process(
+    input: &[u8],
+    init_section: &str,
+    ignore: &[String],
+    verbose: bool,
+) -> Result<Vec<u8>> {
     let ctx = parse_elf(input)?;
-    let seg_init_idx = find_seg_init(&ctx)?;
+    let seg_init_idx = find_init_section(&ctx, init_section)?;
 
-    let blocks = collect_init_sections(&ctx, input);
+    let mut skip: Vec<&str> = ignore.iter().map(String::as_str).collect();
+    skip.push(init_section);
+
+    let blocks = collect_init_sections(&ctx, input, &skip);
 
     if verbose {
         for block in &blocks {
@@ -173,7 +181,8 @@ pub fn process(input: &[u8], verbose: bool) -> Result<Vec<u8>> {
     let seg_init = &ctx.sections[seg_init_idx];
     let capacity = seg_init.sh_size as usize;
     if stream.len() > capacity {
-        return Err(Error::SegInitTooSmall {
+        return Err(Error::InitSectionTooSmall {
+            name: init_section.to_string(),
             need: stream.len(),
             have: capacity,
         });
@@ -181,17 +190,17 @@ pub fn process(input: &[u8], verbose: bool) -> Result<Vec<u8>> {
 
     let mut output = input.to_vec();
 
-    // Write init stream into seg_init
+    // Write init stream into the init section
     let init_off = seg_init.sh_offset as usize;
     output[init_off..init_off + stream.len()].copy_from_slice(&stream);
-    // Zero-pad remaining space in seg_init
+    // Zero-pad remaining space in the init section
     for b in &mut output[init_off + stream.len()..init_off + capacity] {
         *b = 0;
     }
 
     // Clear processed sections' data in the output
     for shdr in &ctx.sections {
-        if !is_processable(&ctx, shdr) {
+        if !is_processable(&ctx, shdr, &skip) {
             continue;
         }
         if shdr.sh_type == SHT_PROGBITS {
@@ -343,14 +352,33 @@ mod tests {
         u32::from_le_bytes([data[0], data[1], data[2], data[3]])
     }
 
+    fn ignored() -> Vec<String> {
+        vec!["seg_rth".to_string(), "seg_pmco".to_string()]
+    }
+
+    #[test]
+    fn test_only_named_sections_are_left_alone() {
+        let elf = TestElfBuilder::new()
+            .add_section("seg_rth", SHT_PROGBITS, SHF_ALLOC, 0x0009_0000, &[0x5a; 16])
+            .add_section("seg_init", SHT_PROGBITS, SHF_ALLOC, 0x0009_0200, &[0; 64])
+            .build();
+        let count = |out: &[u8]| {
+            let ctx = parse_elf(out).unwrap();
+            let idx = find_init_section(&ctx, "seg_init").unwrap();
+            read_u32_le(&out[ctx.sections[idx].sh_offset as usize..])
+        };
+        assert_eq!(count(&process(&elf, "seg_init", &ignored(), false).unwrap()), 0);
+        assert_eq!(count(&process(&elf, "seg_init", &[], false).unwrap()), 1);
+    }
+
     #[test]
     fn test_missing_seg_init() {
         let elf = TestElfBuilder::new()
             .add_section("seg_rth", SHT_PROGBITS, SHF_ALLOC, 0x0009_0000, &[0; 16])
             .build();
 
-        let result = process(&elf, false);
-        assert!(matches!(result.unwrap_err(), Error::SegInitMissing));
+        let result = process(&elf, "seg_init", &ignored(), false);
+        assert!(matches!(result.unwrap_err(), Error::InitSectionMissing(_)));
     }
 
     #[test]
@@ -362,11 +390,11 @@ mod tests {
             .add_section("seg_pmco", SHT_PROGBITS, SHF_ALLOC, 0x0009_0100, &[0; 32])
             .add_section("seg_init", SHT_PROGBITS, SHF_ALLOC, 0x0009_0200, &[0; 64]);
         let elf = builder.build();
-        let result = process(&elf, false).unwrap();
+        let result = process(&elf, "seg_init", &ignored(), false).unwrap();
 
         // seg_init should contain block_count=0 (4 bytes LE)
         let ctx = parse_elf(&result).unwrap();
-        let seg_init_idx = find_seg_init(&ctx).unwrap();
+        let seg_init_idx = find_init_section(&ctx, "seg_init").unwrap();
         let seg_init = &ctx.sections[seg_init_idx];
         let off = seg_init.sh_offset as usize;
         let count = read_u32_le(&result[off..]);
@@ -391,11 +419,11 @@ mod tests {
             )
             .add_section("seg_dmda", SHT_PROGBITS, SHF_ALLOC, 0x000B_0000, &dmda_data);
         let elf = builder.build();
-        let result = process(&elf, false).unwrap();
+        let result = process(&elf, "seg_init", &ignored(), false).unwrap();
 
         // Check init stream in seg_init
         let ctx = parse_elf(&result).unwrap();
-        let seg_init_idx = find_seg_init(&ctx).unwrap();
+        let seg_init_idx = find_init_section(&ctx, "seg_init").unwrap();
         let seg_init = &ctx.sections[seg_init_idx];
         let off = seg_init.sh_offset as usize;
 
@@ -433,10 +461,10 @@ mod tests {
             )
             .add_section("seg_bss", SHT_NOBITS, SHF_ALLOC, 0x000C_0000, &[0; 32]);
         let elf = builder.build();
-        let result = process(&elf, false).unwrap();
+        let result = process(&elf, "seg_init", &ignored(), false).unwrap();
 
         let ctx = parse_elf(&result).unwrap();
-        let seg_init_idx = find_seg_init(&ctx).unwrap();
+        let seg_init_idx = find_init_section(&ctx, "seg_init").unwrap();
         let seg_init = &ctx.sections[seg_init_idx];
         let off = seg_init.sh_offset as usize;
 
@@ -470,8 +498,8 @@ mod tests {
             )
             .add_section("seg_dmda", SHT_PROGBITS, SHF_ALLOC, 0x000B_0000, &dmda_data);
         let elf = builder.build();
-        let result = process(&elf, false);
-        assert!(matches!(result.unwrap_err(), Error::SegInitTooSmall { .. }));
+        let result = process(&elf, "seg_init", &ignored(), false);
+        assert!(matches!(result.unwrap_err(), Error::InitSectionTooSmall { .. }));
     }
 
     #[test]
@@ -494,10 +522,10 @@ mod tests {
             .add_section("seg_dmda", SHT_PROGBITS, SHF_ALLOC, 0x000B_0000, &data_a)
             .add_section("seg_pmda", SHT_PROGBITS, SHF_ALLOC, 0x000C_0000, &data_b);
         let elf = builder.build();
-        let result = process(&elf, false).unwrap();
+        let result = process(&elf, "seg_init", &ignored(), false).unwrap();
 
         let ctx = parse_elf(&result).unwrap();
-        let seg_init_idx = find_seg_init(&ctx).unwrap();
+        let seg_init_idx = find_init_section(&ctx, "seg_init").unwrap();
         let seg_init = &ctx.sections[seg_init_idx];
         let off = seg_init.sh_offset as usize;
 
@@ -541,10 +569,10 @@ mod tests {
                 &[0x41; 20],
             );
         let elf = builder.build();
-        let result = process(&elf, false).unwrap();
+        let result = process(&elf, "seg_init", &ignored(), false).unwrap();
 
         let ctx = parse_elf(&result).unwrap();
-        let seg_init_idx = find_seg_init(&ctx).unwrap();
+        let seg_init_idx = find_init_section(&ctx, "seg_init").unwrap();
         let seg_init = &ctx.sections[seg_init_idx];
         let off = seg_init.sh_offset as usize;
 

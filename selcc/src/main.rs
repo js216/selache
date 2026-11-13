@@ -32,8 +32,7 @@ fn print_usage() {
     eprintln!("  -D <name>[=<val>]   define a macro");
     eprintln!("  -U <name>           undefine a macro");
     eprintln!("  -no-std-inc         do not use the built-in headers");
-    eprintln!("  -char-size-8        8-bit char");
-    eprintln!("  -char-size-32       32-bit char (default)");
+    eprintln!("  -char-size-8        8-bit char, which it is without the switch too");
     eprintln!("  -T <file>           linker description file, required when linking");
     eprintln!("  -L <dir>            directory searched for libraries (repeatable)");
     eprintln!("  -verbose            report each link step");
@@ -43,8 +42,6 @@ fn print_usage() {
     eprintln!("  -MT <target>        target named in the dependency file (default: the object)");
     eprintln!("  -features           list the features of this build, one per line");
     eprintln!("  -version, -help     print the version");
-    eprintln!("  -O, -O0, -O1, -Oa, -Os, -g, -swc, -save-temps, -double-size-64, -si-revision <ver>");
-    eprintln!("                      accepted, ignored");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +212,6 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
         input_files: doj_paths,
         lib_paths: opts.lib_paths.clone(),
         processor: opts.processor.clone(),
-        si_revision: opts.si_revision.clone(),
         verbose: opts.verbose,
         ..Default::default()
     };

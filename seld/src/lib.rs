@@ -39,17 +39,19 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // this pass the source contains no preprocessor directives, so the
     // downstream lexer/parser does not need to cope with them.
     let mut preproc = ldf_preproc::Preproc::new();
-    // Predefine macros from the command line.
+    // -proc ADSP-21569 defines `__ADSP21569__`; -MD and -MUD come after
+    // it, so either can change it.
+    if let Some(p) = opts.processor.as_deref() {
+        let upper = p.to_ascii_uppercase();
+        let core_name = upper.strip_prefix("ADSP-").unwrap_or(&upper);
+        preproc.define_simple(&format!("__ADSP{}__", core_name.replace('-', "")), "1");
+    }
     for (k, v) in &opts.defines {
         preproc.define_simple(k, v);
     }
     for name in &opts.undefines {
         preproc.defines.remove(name);
     }
-    // Seed defaults for `-proc ADSP-21569 -si-revision any`. Only macros
-    // that control selection of header fragments and default code paths
-    // are seeded; everything else is left to explicit `-MD`.
-    seed_defaults_for_proc(&mut preproc, opts.processor.as_deref());
     // Include search paths: the -i/-I flag list plus the directory
     // containing the LDF itself (for resolving `#include "modules_sharc.ldf"`).
     for p in &opts.include_paths {
@@ -437,43 +439,6 @@ fn install_script_symbols(
                 .any(|a| symtab.symbols.contains_key(a))
     });
     Ok(())
-}
-
-/// Seed preprocessor definitions for the given processor. Users can
-/// still override with `-MD` or cancel with `-MUD` via the CLI, which
-/// are applied before this call.
-fn seed_defaults_for_proc(preproc: &mut ldf_preproc::Preproc, processor: Option<&str>) {
-    let only_if_unset = |pp: &mut ldf_preproc::Preproc, name: &str, value: &str| {
-        if !pp.defines.contains_key(name) {
-            pp.define_simple(name, value);
-        }
-    };
-
-    // Base macros an LDF may test. Always defined.
-    only_if_unset(preproc, "__SHARCPLUS__", "1");
-    only_if_unset(preproc, "__ADI_SHARCPLUS__", "1");
-    only_if_unset(preproc, "__SHORT_WORD_CODE__", "1");
-
-    // Processor-family macros. Selecting a 2156x chip turns on the 2156x
-    // family flag so included headers take the 2156x branch.
-    if let Some(p) = processor {
-        let upper = p.to_ascii_uppercase();
-        // Strip any `ADSP-` prefix for the canonical symbol, e.g. ADSP-21569
-        // becomes `__ADSP21569__`.
-        let core_name = upper.strip_prefix("ADSP-").unwrap_or(&upper);
-        let sym = format!("__{}__", core_name.replace('-', ""));
-        only_if_unset(preproc, &sym, "1");
-
-        // Chip-family flags referenced by the LDFs seld consumes.
-        if core_name.starts_with("2156") {
-            only_if_unset(preproc, "__ADSP2156X_FAMILY__", "1");
-            only_if_unset(preproc, "__ADSPSC58X_FAMILY__", "1");
-        }
-    } else {
-        // No `-proc` given: assume 21569 for the linker fuzz corpus.
-        only_if_unset(preproc, "__ADSP21569__", "1");
-        only_if_unset(preproc, "__ADSP2156X_FAMILY__", "1");
-    }
 }
 
 fn generate_map(

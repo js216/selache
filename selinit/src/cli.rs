@@ -8,9 +8,9 @@ use crate::error::{Error, Result};
 pub struct Options {
     pub input_file: String,
     pub output_file: Option<String>,
-    pub begin_init: String,
+    pub init_section: String,
+    pub begin_init: Option<String>,
     pub ignore_sections: Vec<String>,
-    pub init_files: Vec<String>,
     pub extra_sections: Vec<String>,
     pub no_auto: bool,
     pub no_erase: bool,
@@ -37,9 +37,9 @@ impl Options {
 pub fn parse_args(args: &[String]) -> Result<Options> {
     let mut input_file: Option<String> = None;
     let mut output_file: Option<String> = None;
-    let mut begin_init = "___inits".to_string();
+    let mut init_section: Option<String> = None;
+    let mut begin_init: Option<String> = None;
     let mut ignore_sections: Vec<String> = Vec::new();
-    let mut init_files: Vec<String> = Vec::new();
     let mut extra_sections: Vec<String> = Vec::new();
     let mut no_auto = false;
     let mut no_erase = false;
@@ -66,7 +66,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 if i >= args.len() {
                     return Err(Error::Usage("missing symbol name after -BeginInit".into()));
                 }
-                begin_init = args[i].clone();
+                begin_init = Some(args[i].clone());
             }
             "-IgnoreSection" => {
                 i += 1;
@@ -77,12 +77,12 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 }
                 ignore_sections.push(args[i].clone());
             }
-            "-Init" => {
+            "-InitSection" => {
                 i += 1;
                 if i >= args.len() {
-                    return Err(Error::Usage("missing filename after -Init".into()));
+                    return Err(Error::Usage("missing section name after -InitSection".into()));
                 }
-                init_files.push(args[i].clone());
+                init_section = Some(args[i].clone());
             }
             "-Section" => {
                 i += 1;
@@ -115,9 +115,9 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
         return Ok(Options {
             input_file: String::new(),
             output_file: None,
+            init_section: String::new(),
             begin_init,
             ignore_sections,
-            init_files,
             extra_sections,
             no_auto,
             no_erase,
@@ -127,13 +127,14 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     }
 
     let input_file = input_file.ok_or(Error::NoInput)?;
+    let init_section = init_section.ok_or(Error::NoInitSection)?;
 
     Ok(Options {
         input_file,
         output_file,
+        init_section,
         begin_init,
         ignore_sections,
-        init_files,
         extra_sections,
         no_auto,
         no_erase,
@@ -152,9 +153,10 @@ mod tests {
 
     #[test]
     fn test_parse_minimal() {
-        let opts = parse_args(&args(&["input.dxe"])).unwrap();
+        let opts = parse_args(&args(&["-InitSection", "seg_init", "input.dxe"])).unwrap();
         assert_eq!(opts.input_file, "input.dxe");
-        assert_eq!(opts.begin_init, "___inits");
+        assert_eq!(opts.init_section, "seg_init");
+        assert_eq!(opts.begin_init, None);
         assert!(!opts.no_auto);
         assert!(!opts.no_erase);
         assert!(!opts.verbose);
@@ -171,8 +173,8 @@ mod tests {
             "seg_rth",
             "-IgnoreSection",
             "seg_pmco",
-            "-Init",
-            "callback.dxe",
+            "-InitSection",
+            "my_init",
             "-Section",
             "my_data",
             "-NoAuto",
@@ -185,9 +187,9 @@ mod tests {
         .unwrap();
         assert_eq!(opts.input_file, "in.dxe");
         assert_eq!(opts.output_file.as_deref(), Some("out.dxe"));
-        assert_eq!(opts.begin_init, "my_sym");
+        assert_eq!(opts.begin_init.as_deref(), Some("my_sym"));
         assert_eq!(opts.ignore_sections, vec!["seg_rth", "seg_pmco"]);
-        assert_eq!(opts.init_files, vec!["callback.dxe"]);
+        assert_eq!(opts.init_section, "my_init");
         assert_eq!(opts.extra_sections, vec!["my_data"]);
         assert!(opts.no_auto);
         assert!(opts.no_erase);
@@ -221,19 +223,29 @@ mod tests {
 
     #[test]
     fn test_unknown_option() {
-        let result = parse_args(&args(&["-unknown", "in.dxe"]));
-        assert!(result.is_err());
+        for sw in ["-unknown", "-Init"] {
+            match parse_args(&args(&[sw, "in.dxe"])).unwrap_err() {
+                Error::Usage(msg) => assert_eq!(msg, format!("unknown option: {sw}")),
+                e => panic!("{sw}: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_missing_init_section() {
+        let result = parse_args(&args(&["in.dxe"]));
+        assert!(matches!(result.unwrap_err(), Error::NoInitSection));
     }
 
     #[test]
     fn test_default_output_no_extension() {
-        let opts = parse_args(&args(&["input"])).unwrap();
+        let opts = parse_args(&args(&["-InitSection", "seg_init", "input"])).unwrap();
         assert_eq!(opts.output_path(), "input1");
     }
 
     #[test]
     fn test_default_output_with_path() {
-        let opts = parse_args(&args(&["dir/sub/file.dxe"])).unwrap();
+        let opts = parse_args(&args(&["-InitSection", "seg_init", "dir/sub/file.dxe"])).unwrap();
         assert_eq!(opts.output_path(), "dir/sub/file1.dxe");
     }
 

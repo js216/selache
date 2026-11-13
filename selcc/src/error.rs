@@ -76,7 +76,7 @@ impl fmt::Display for Error {
                 write!(f, "{file}:{line}: error: {msg}")
             }
             Error::Compile { msg } => write!(f, "error: {msg}"),
-            Error::UnknownOption(o) => write!(f, "error: unrecognised option {o}"),
+            Error::UnknownOption(o) => write!(f, "error: unknown option: {o}"),
             Error::SimdRetry => write!(f, "error: a SIMD region needs spill code"),
             Error::InFile { file, inner } => write!(f, "{file}:{inner}"),
         }

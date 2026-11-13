@@ -69,8 +69,12 @@ fn main() {
                 return;
             }
             _ if file.is_none() && !a.starts_with('-') => file = Some(a),
+            _ if a.starts_with('-') => {
+                eprintln!("selsim: error: unknown option: {a}");
+                process::exit(1);
+            }
             _ => {
-                eprintln!("{USAGE}");
+                eprintln!("selsim: error: more than one input file: {a}");
                 process::exit(1);
             }
         }

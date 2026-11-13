@@ -91,3 +91,17 @@ fn missing_input_file_errors() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("selcc:"), "stderr: {stderr}");
 }
+
+#[test]
+fn unknown_option_errors() {
+    let out = Command::new(selcc_bin())
+        .args(["-Wall", "-c", "x.c"])
+        .output()
+        .expect("failed to spawn selcc");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("selcc: error: unknown option: -Wall"),
+        "stderr: {stderr}"
+    );
+}

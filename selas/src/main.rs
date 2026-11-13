@@ -26,5 +26,4 @@ fn print_usage() {
     eprintln!("  --preprocess-only   write the preprocessed source and stop");
     eprintln!("  -v                  report progress");
     eprintln!("  -version            print the version");
-    eprintln!("  other switches      accepted, ignored");
 }

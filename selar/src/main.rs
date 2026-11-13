@@ -132,10 +132,6 @@ fn run(args: &[String]) -> error::Result<()> {
             archive::replace_members(&mut arch, &new_members)?;
             archive::write_file(&arch, lib_path)?;
         }
-
-        Action::Encrypt => {
-            return Err(Error::NotImplemented("symbol encryption (-s)".into()));
-        }
     }
 
     Ok(())
@@ -150,12 +146,8 @@ fn print_usage() {
     eprintln!("  -d            remove the named members");
     eprintln!("  -e            write the named members to files (all members if none named)");
     eprintln!("  -p            list the members (only those matching the names, if any)");
-    eprintln!("  -s            not implemented");
     eprintln!("options:");
     eprintln!("  -i <file>     read more file names from <file>, separated by whitespace");
     eprintln!("  -v            name each file or member as it is handled");
-    eprintln!("  -w            accepted, ignored");
-    eprintln!("  -W<number>    accepted, ignored");
-    eprintln!("  -M, -MM       accepted, ignored");
     eprintln!("  -version      without an action, print the selar version");
 }

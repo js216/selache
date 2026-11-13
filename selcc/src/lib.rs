@@ -94,7 +94,7 @@ pub fn compile_to_asm_deps(
     let mut pp = make_preprocessor(opts);
     let processed = pp.process(src, filename).map_err(|e| e.in_file(filename))?;
     let sections = pp.sections().clone();
-    let asm = compile_to_asm_in(&processed, filename, opts, &sections)
+    let asm = compile_to_asm_in(&processed, filename, &sections)
         .map_err(|e| e.in_file(filename))?;
 
     Ok((asm, pp.deps().to_vec()))
@@ -144,7 +144,6 @@ float __builtin_copysignf(float, float); float __builtin_fminf(float, float); fl
 fn compile_to_asm_in(
     processed: &str,
     filename: &str,
-    opts: &cli::Options,
     sections: &std::collections::HashMap<String, String>,
 ) -> Result<String> {
     // Past the line markers, a translation unit has a declaration (C99
@@ -260,7 +259,7 @@ fn compile_to_asm_in(
         }
         run(&mut unit);
     }
-    let module = emit_asm::emit_module_sections(&mut unit, opts.char_size, sections)?;
+    let module = emit_asm::emit_module_sections(&mut unit, sections)?;
     Ok(module.text)
 }
 

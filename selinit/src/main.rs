@@ -43,19 +43,19 @@ fn run(args: &[String]) -> error::Result<()> {
 }
 
 fn print_usage() {
-    eprintln!("usage: selinit [options] <input.dxe>");
+    eprintln!("usage: selinit [options] -InitSection <name> <input.dxe>");
     eprintln!("  -h, -help              list all options");
 }
 
 fn print_help() {
-    println!("usage: selinit [options] <input.dxe>");
+    println!("usage: selinit [options] -InitSection <name> <input.dxe>");
     println!("  -o <file>              output file (default: input name with 1 before the extension)");
-    println!("  -BeginInit <symbol>    symbol that must exist in the input (default: ___inits)");
+    println!("  -InitSection <name>    section the stream is written into, required");
+    println!("  -BeginInit <symbol>    fail unless the input has this symbol");
     println!("  -Section <name>        also process this section (repeatable)");
     println!("  -IgnoreSection <name>  never process this section (repeatable)");
     println!("  -NoAuto                process only sections named with -Section");
     println!("  -NoErase               leave the processed sections' contents in the output");
-    println!("  -Init <file>           read the file; its contents are not used (repeatable)");
     println!("  -v, -verbose           report progress");
     println!("  -h, -help              print this text");
 }

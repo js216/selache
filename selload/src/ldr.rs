@@ -1234,9 +1234,7 @@ mod tests {
             verbose: false,
             show_help: false,
             show_version: false,
-            suppress_warnings: false,
             no_fill_block: false,
-            si_revision: None,
         }
     }
 

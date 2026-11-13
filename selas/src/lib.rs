@@ -28,8 +28,7 @@ pub fn find_toolchain_root(exe_path: &Path) -> Option<PathBuf> {
 /// instruction encoding.
 ///
 /// VISA arrived with the SHARC+ core, so the ADSP-215xx and ADSP-SC5xx parts
-/// have it and the older ADSP-214xx SHARC XI parts do not.  This is the same
-/// split `Preprocessor::add_proc_defines` uses to pick `__ADSPSHARC__`.
+/// have it and the older ADSP-214xx SHARC XI parts do not.
 pub fn supports_visa(proc: Option<&str>) -> bool {
     let Some(proc) = proc else {
         return false;

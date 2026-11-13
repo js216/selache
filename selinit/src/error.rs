@@ -12,8 +12,9 @@ pub enum Error {
     Usage(String),
     NoInput,
     SymbolNotFound(String),
-    SegInitMissing,
-    SegInitTooSmall { need: usize, have: usize },
+    NoInitSection,
+    InitSectionMissing(String),
+    InitSectionTooSmall { name: String, need: usize, have: usize },
 }
 
 impl fmt::Display for Error {
@@ -26,13 +27,14 @@ impl fmt::Display for Error {
             Error::SymbolNotFound(name) => {
                 write!(f, "symbol not found: {name}")
             }
-            Error::SegInitMissing => {
-                write!(f, "seg_init section not found in input executable")
+            Error::NoInitSection => write!(f, "no init section specified (-InitSection)"),
+            Error::InitSectionMissing(name) => {
+                write!(f, "section {name} not found in input executable")
             }
-            Error::SegInitTooSmall { need, have } => {
+            Error::InitSectionTooSmall { name, need, have } => {
                 write!(
                     f,
-                    "seg_init section too small: need {need} bytes, have {have}"
+                    "section {name} too small: need {need} bytes, have {have}"
                 )
             }
         }

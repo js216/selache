@@ -8,9 +8,6 @@ use selelf::elf::{
     self, Elf32Header, Elf32Shdr, Endian, SHF_ALLOC, SHT_NOBITS, SHT_PROGBITS, SHT_SYMTAB,
 };
 
-/// Default sections excluded from automatic processing.
-const AUTO_EXCLUDE: &[&str] = &["seg_init", "seg_rth", "seg_pmco"];
-
 /// Collected section data ready for stream building.
 #[derive(Debug)]
 pub struct SectionData {
@@ -107,7 +104,8 @@ pub fn collect_sections(data: &[u8], opts: &Options) -> Result<Vec<SectionData>>
 
 /// Determine if a section should be processed.
 fn should_process(name: &str, shdr: &Elf32Shdr, opts: &Options) -> bool {
-    if name.is_empty() {
+    // The section the stream goes into is never part of the stream.
+    if name.is_empty() || name == opts.init_section {
         return false;
     }
 
@@ -120,10 +118,6 @@ fn should_process(name: &str, shdr: &Elf32Shdr, opts: &Options) -> bool {
     }
 
     if opts.no_auto {
-        return false;
-    }
-
-    if AUTO_EXCLUDE.contains(&name) {
         return false;
     }
 
@@ -281,14 +275,14 @@ fn is_all_zeros(data: &[u8]) -> bool {
     data.iter().all(|&b| b == 0)
 }
 
-/// Find the index and offset of `seg_init` section.
-fn find_seg_init(ctx: &ElfCtx) -> Result<usize> {
+/// Find the index of the section the stream is written into.
+fn find_init_section(ctx: &ElfCtx, init_section: &str) -> Result<usize> {
     for (i, name) in ctx.section_names.iter().enumerate() {
-        if name == "seg_init" {
+        if name == init_section {
             return Ok(i);
         }
     }
-    Err(Error::SegInitMissing)
+    Err(Error::InitSectionMissing(init_section.to_string()))
 }
 
 /// Find a symbol by name in the symbol table. Returns its value (address).
@@ -350,23 +344,26 @@ pub fn patch_executable(
     opts: &Options,
 ) -> Result<Vec<u8>> {
     let ctx = parse_elf_ctx(elf_data)?;
-    let seg_init_idx = find_seg_init(&ctx)?;
+    let seg_init_idx = find_init_section(&ctx, &opts.init_section)?;
     let seg_init = &ctx.sections[seg_init_idx];
     let seg_init_off = seg_init.sh_offset as usize;
     let seg_init_sz = seg_init.sh_size as usize;
 
     if stream.len() > seg_init_sz {
-        return Err(Error::SegInitTooSmall {
+        return Err(Error::InitSectionTooSmall {
+            name: opts.init_section.clone(),
             need: stream.len(),
             have: seg_init_sz,
         });
     }
 
-    let _sym_value = find_symbol_value(elf_data, &ctx, &opts.begin_init)?;
+    if let Some(symbol) = &opts.begin_init {
+        find_symbol_value(elf_data, &ctx, symbol)?;
+    }
 
     let mut out = elf_data.to_vec();
 
-    // Write the init stream into seg_init, zero-padding the remainder.
+    // Write the init stream into the init section, zero-padding the remainder.
     out[seg_init_off..seg_init_off + stream.len()].copy_from_slice(stream);
     for b in &mut out[seg_init_off + stream.len()..seg_init_off + seg_init_sz] {
         *b = 0;
@@ -414,16 +411,6 @@ pub fn run(elf_data: &[u8], opts: &Options) -> Result<Vec<u8>> {
                 s.data.len(),
                 kind
             );
-        }
-    }
-
-    // Load callback init files.
-    let mut callbacks: Vec<Vec<u8>> = Vec::new();
-    for path in &opts.init_files {
-        let cb_data = std::fs::read(path)?;
-        callbacks.push(cb_data);
-        if opts.verbose {
-            eprintln!("selinit: loaded callback {path}");
         }
     }
 
@@ -648,9 +635,9 @@ mod tests {
         Options {
             input_file: "test.dxe".to_string(),
             output_file: None,
-            begin_init: "___inits".to_string(),
+            init_section: "seg_init".to_string(),
+            begin_init: Some("___inits".to_string()),
             ignore_sections: Vec::new(),
-            init_files: Vec::new(),
             extra_sections: Vec::new(),
             no_auto: false,
             no_erase: false,
@@ -777,7 +764,7 @@ mod tests {
 
         // seg_init should now contain the stream
         let ctx = parse_elf_ctx(&result).unwrap();
-        let seg_init_idx = find_seg_init(&ctx).unwrap();
+        let seg_init_idx = find_init_section(&ctx, "seg_init").unwrap();
         let seg_init = &ctx.sections[seg_init_idx];
         let off = seg_init.sh_offset as usize;
         assert_eq!(&result[off..off + stream.len()], &stream[..]);
@@ -843,7 +830,7 @@ mod tests {
         let data_content = [0x11u8, 0x22, 0x33, 0x44];
         let dxe = make_test_dxe("seg_dmda", &data_content, 256, "___inits");
         let mut opts = make_default_opts();
-        opts.begin_init = "nonexistent_symbol".to_string();
+        opts.begin_init = Some("nonexistent_symbol".to_string());
         let sections = collect_sections(&dxe, &opts).unwrap();
         let stream = build_init_stream(&sections, Endian::Little);
         let result = patch_executable(&dxe, &sections, &stream, &opts);

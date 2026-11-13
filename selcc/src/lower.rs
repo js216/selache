@@ -18170,10 +18170,7 @@ mod tests {
         let processed = crate::preprocess_only(
             src,
             "lower-packed-short-test.c",
-            &crate::cli::Options {
-                char_size: 8,
-                ..Default::default()
-            },
+            &crate::cli::Options::default(),
         )
         .unwrap();
         let unit = parse::parse(&processed).unwrap();

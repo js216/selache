@@ -18,14 +18,8 @@ pub fn run(opts: &cli::Options) -> error::Result<()> {
         if let Some(w) = opts.width {
             eprintln!("Width: {w}");
         }
-        if let Some(ref rev) = opts.si_revision {
-            eprintln!("Silicon revision: {rev}");
-        }
         if opts.no_fill_block {
             eprintln!("FILL blocks disabled");
-        }
-        if opts.suppress_warnings {
-            eprintln!("Warnings suppressed");
         }
     }
 

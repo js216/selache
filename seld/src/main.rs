@@ -15,7 +15,7 @@ fn print_usage() {
     eprintln!("usage: seld [options] <objects and libraries>");
     eprintln!("  -T <file>           linker description file");
     eprintln!("  -o <file>           output executable");
-    eprintln!("  -proc <name>        processor; defines its macros for the description file");
+    eprintln!("  -proc <name>        processor; ADSP-21569 defines __ADSP21569__ for the description file");
     eprintln!("  -L <dir>            directory searched for libraries (repeatable)");
     eprintln!("  -i <dir>, -I <dir>  directory searched for #include files (repeatable)");
     eprintln!("  -MD <name>[=<val>]  define a macro for the description file (value 1 if none)");
@@ -28,15 +28,6 @@ fn print_usage() {
     eprintln!("  -save-temps         keep the preprocessed description file as <file>.pre");
     eprintln!("  -v, -verbose        report each link step");
     eprintln!("  @<file>             read more arguments from <file>");
-    eprintln!("  -e                  accepted, ignored");
-    eprintln!("  -ek <section>       accepted, ignored");
-    eprintln!("  -S                  accepted, ignored");
-    eprintln!("  -selinit            accepted, ignored");
-    eprintln!("  -sp                 accepted, ignored");
-    eprintln!("  -xref               accepted, ignored");
-    eprintln!("  -si-revision <ver>  accepted, ignored");
-    eprintln!("  -W<number>          accepted, ignored");
-    eprintln!("  -Werror <number>    accepted, ignored");
     eprintln!("  -h, -help           print this text");
     eprintln!("  -version            print the version");
 }

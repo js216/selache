@@ -80,53 +80,10 @@ impl Preprocessor {
             body: s.to_string(),
         };
 
-        // Chip-specific: __ADSP21569__
+        // __ADSP21569__ for "ADSP-21569".
         let chip_upper = chip.to_uppercase();
         self.defines
             .insert(format!("__ADSP{chip_upper}__"), simple("1"));
-
-        // Family macro for 2156x parts
-        if chip_upper.starts_with("2156") {
-            self.defines
-                .insert("__ADSP2156x__".to_string(), simple("1"));
-            self.defines
-                .insert("__ADSP215xx__".to_string(), simple("1"));
-            self.defines
-                .insert("__ADSPSC5xx__".to_string(), simple("1"));
-        }
-
-        // Generic SHARC macros — value encodes processor generation
-        // (0x220 for 2156x/215xx).
-        let sharc_ver = if chip_upper.starts_with("215") {
-            "0x220"
-        } else if chip_upper.starts_with("214") {
-            "0x100"
-        } else {
-            "1"
-        };
-        self.defines
-            .insert("__ADSPSHARC__".to_string(), simple(sharc_ver));
-
-        // 215xx parts have a System Event Controller (SEC).
-        if chip_upper.starts_with("215") {
-            self.defines
-                .insert("__ADI_HAS_SEC__".to_string(), simple("1"));
-        }
-        self.defines
-            .insert("__ADSP21000__".to_string(), simple("1"));
-        self.defines
-            .insert("__SIMDSHARC__".to_string(), simple("1"));
-        self.defines.insert("__BA_SHARC__".to_string(), simple("1"));
-        self.defines
-            .insert("__BYTE_ADDRESSING__".to_string(), simple("1"));
-        self.defines
-            .insert("_LANGUAGE_ASM".to_string(), simple("1"));
-
-        // Core count (single-core parts default to 1/0)
-        self.defines
-            .insert("__NUM_CORES__".to_string(), simple("1"));
-        self.defines
-            .insert("__NUM_SEC_CORES__".to_string(), simple("0"));
     }
 
     /// Preprocess input source, returning the fully-expanded text.
@@ -1041,11 +998,9 @@ mod tests {
     #[test]
     fn test_proc_defines() {
         let pp = Preprocessor::new(Some("ADSP-21569"), &[], &[]);
-        assert!(pp.defines.contains_key("__ADSP21569__"));
-        assert!(pp.defines.contains_key("__ADSPSHARC__"));
-        assert!(pp.defines.contains_key("__BYTE_ADDRESSING__"));
-        assert!(pp.defines.contains_key("_LANGUAGE_ASM"));
-        assert!(pp.defines.contains_key("__ADSP2156x__"));
+        let names: Vec<&str> = pp.defines.keys().map(String::as_str).collect();
+        assert_eq!(names, ["__ADSP21569__"]);
+        assert!(Preprocessor::new(None, &[], &[]).defines.is_empty());
     }
 
     #[test]

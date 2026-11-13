@@ -99,3 +99,17 @@ fn assembles_minimal_source_to_doj() {
         "selas reported success but did not create {out_path:?}"
     );
 }
+
+#[test]
+fn unknown_option_errors() {
+    let out = Command::new(selas_bin())
+        .args(["-si-revision", "any", "x.s"])
+        .output()
+        .expect("failed to spawn selas");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("selas: error: unknown option: -si-revision"),
+        "stderr: {stderr}"
+    );
+}

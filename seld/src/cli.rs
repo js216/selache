@@ -15,24 +15,15 @@ pub struct Options {
     pub input_files: Vec<String>,
     pub entry: Option<String>,
     pub map_file: Option<String>,
-    pub eliminate: bool,
-    pub keep_sections: Vec<String>,
     pub strip_all: bool,
-    pub strip_debug: bool,
     pub trace: bool,
     pub trace_full: bool,
     pub verbose: bool,
     pub show_help: bool,
     pub show_version: bool,
-    pub mem_init: bool,
-    pub skip_preprocess: bool,
     pub save_temps: bool,
-    pub xref: bool,
     pub defines: HashMap<String, String>,
     pub undefines: Vec<String>,
-    pub si_revision: Option<String>,
-    pub disabled_warnings: Vec<u32>,
-    pub error_warnings: Vec<u32>,
 }
 
 /// Expand response files (@filename) into argument lists.
@@ -103,16 +94,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 }
                 opts.include_paths.push(args[i].clone());
             }
-            "-e" => {
-                opts.eliminate = true;
-            }
-            "-ek" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::Usage("missing section name after -ek".into()));
-                }
-                opts.keep_sections.push(args[i].clone());
-            }
             "-entry" => {
                 i += 1;
                 if i >= args.len() {
@@ -130,33 +111,14 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "-s" => {
                 opts.strip_all = true;
             }
-            "-S" => {
-                opts.strip_debug = true;
-            }
             "-t" => {
                 opts.trace = true;
             }
             "-tx" => {
                 opts.trace_full = true;
             }
-            "-selinit" => {
-                opts.mem_init = true;
-            }
-            "-sp" => {
-                opts.skip_preprocess = true;
-            }
             "-save-temps" => {
                 opts.save_temps = true;
-            }
-            "-xref" => {
-                opts.xref = true;
-            }
-            "-si-revision" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::Usage("missing version after -si-revision".into()));
-                }
-                opts.si_revision = Some(args[i].clone());
             }
             "-MD" => {
                 i += 1;
@@ -179,28 +141,11 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 }
                 opts.undefines.push(args[i].clone());
             }
-            "-Werror" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::Usage("missing number after -Werror".into()));
-                }
-                let n: u32 = args[i]
-                    .parse()
-                    .map_err(|_| Error::Usage(format!("invalid warning number: {}", args[i])))?;
-                opts.error_warnings.push(n);
-            }
             other => {
-                if let Some(rest) = other.strip_prefix("-W") {
-                    if let Ok(n) = rest.parse::<u32>() {
-                        opts.disabled_warnings.push(n);
-                    } else {
-                        return Err(Error::Usage(format!("unknown option: {other}")));
-                    }
-                } else if other.starts_with('-') {
+                if other.starts_with('-') {
                     return Err(Error::Usage(format!("unknown option: {other}")));
-                } else {
-                    opts.input_files.push(other.to_string());
                 }
+                opts.input_files.push(other.to_string());
             }
         }
         i += 1;
@@ -266,8 +211,6 @@ mod tests {
     fn strip_flags() {
         let opts = parse_args(&args(&["-s"])).unwrap();
         assert!(opts.strip_all);
-        let opts = parse_args(&args(&["-S"])).unwrap();
-        assert!(opts.strip_debug);
     }
 
     #[test]
@@ -303,41 +246,9 @@ mod tests {
     }
 
     #[test]
-    fn warning_control() {
-        let opts = parse_args(&args(&["-W1234", "-Werror", "5678"])).unwrap();
-        assert_eq!(opts.disabled_warnings, vec![1234]);
-        assert_eq!(opts.error_warnings, vec![5678]);
-    }
-
-    #[test]
     fn map_file() {
         let opts = parse_args(&args(&["-Map", "out.map"])).unwrap();
         assert_eq!(opts.map_file.as_deref(), Some("out.map"));
-    }
-
-    #[test]
-    fn eliminate_and_keep() {
-        let opts = parse_args(&args(&["-e", "-ek", "mysec"])).unwrap();
-        assert!(opts.eliminate);
-        assert_eq!(opts.keep_sections, vec!["mysec"]);
-    }
-
-    #[test]
-    fn si_revision() {
-        let opts = parse_args(&args(&["-si-revision", "1.0"])).unwrap();
-        assert_eq!(opts.si_revision.as_deref(), Some("1.0"));
-    }
-
-    #[test]
-    fn mem_init_flag() {
-        let opts = parse_args(&args(&["-selinit"])).unwrap();
-        assert!(opts.mem_init);
-    }
-
-    #[test]
-    fn skip_preprocess() {
-        let opts = parse_args(&args(&["-sp"])).unwrap();
-        assert!(opts.skip_preprocess);
     }
 
     #[test]
@@ -347,15 +258,24 @@ mod tests {
     }
 
     #[test]
-    fn xref_flag() {
-        let opts = parse_args(&args(&["-xref"])).unwrap();
-        assert!(opts.xref);
-    }
-
-    #[test]
     fn unknown_option() {
-        let result = parse_args(&args(&["-unknown"]));
-        assert!(matches!(result.unwrap_err(), Error::Usage(_)));
+        for sw in [
+            "-unknown",
+            "-e",
+            "-ek",
+            "-S",
+            "-selinit",
+            "-sp",
+            "-xref",
+            "-si-revision",
+            "-W1234",
+            "-Werror",
+        ] {
+            match parse_args(&args(&[sw])).unwrap_err() {
+                Error::Usage(msg) => assert_eq!(msg, format!("unknown option: {sw}")),
+                e => panic!("{sw}: {e}"),
+            }
+        }
     }
 
     #[test]

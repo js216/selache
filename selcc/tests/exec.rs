@@ -45,7 +45,6 @@ fn run(src: &str) -> Run {
     std::fs::create_dir_all(&dir).unwrap();
     let opts = selcc::cli::Options {
         processor: Some(PROC.into()),
-        char_size: 8,
         include_dirs: vec![root().join("libsel/include").to_string_lossy().into_owned()],
         ..Default::default()
     };
@@ -993,7 +992,6 @@ fn asm_control_must_stay_inside() {
         let src = format!("int main(void) {{ asm(\"{body}\"); return 0; }}");
         let opts = selcc::cli::Options {
             processor: Some(PROC.into()),
-            char_size: 8,
             ..Default::default()
         };
         assert!(selcc::compile_to_asm(&src, "t.c", &opts).is_err(), "{body} was taken");
@@ -1002,7 +1000,6 @@ fn asm_control_must_stay_inside() {
     let src = "int main(void) { asm(\"JUMP x; NOP; x: IF EQ JUMP y (DB); NOP; NOP; y: NOP\"); return 0; }";
     let opts = selcc::cli::Options {
         processor: Some(PROC.into()),
-        char_size: 8,
         ..Default::default()
     };
     assert!(selcc::compile_to_asm(src, "t.c", &opts).is_ok());

@@ -26,14 +26,8 @@ fn print_usage() {
     eprintln!("  -MaxBlockSize <n>    largest block in bytes, a multiple of 4");
     eprintln!("  -MaxImageSize <n>    fail if the output is larger than <n> bytes");
     eprintln!("  -NoFillBlock         write runs of zeros as data, not as fill blocks");
-    eprintln!("  -Width <n>           only 8 is accepted; otherwise ignored");
+    eprintln!("  -Width <n>           8, the only width there is");
     eprintln!("  -v                   report what is written");
-    eprintln!("  -si-revision <ver>   accepted, ignored");
-    eprintln!("  -W                   accepted, ignored");
-    eprintln!("  -callback, -init     accepted with their arguments, ignored");
-    eprintln!("  -Mo <x>, -Mt <x>     accepted, ignored");
-    eprintln!("  -M, -MM, -core0, -core1, -core2");
-    eprintln!("                       accepted, ignored");
     eprintln!("  -h, -help            print this text");
     eprintln!("  -version             print the version");
 }

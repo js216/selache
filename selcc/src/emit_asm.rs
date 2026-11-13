@@ -32,14 +32,6 @@ pub struct AsmModule {
     pub text: String,
 }
 
-/// Emit a complete translation unit as SHARC+ assembly text.
-///
-/// String literals and narrow-element data always land one byte per
-/// 32-bit word so the same whole-word `DM` load sequence the back end
-/// emits for stack-allocated `char[]` locals also works for pointer
-/// dereferences into rodata; the historical `char_size` knob that used
-/// to pack four bytes per word is kept in the signature for caller
-/// compatibility but no longer influences layout.
 /// Ctx view of a translation unit used to resolve struct tags and
 /// typedefs during size queries on global/static-local types.
 struct UnitTypeCtx<'a> {
@@ -218,8 +210,8 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
     Ok(())
 }
 
-pub fn emit_module(unit: &TranslationUnit, _char_size: u8) -> Result<AsmModule> {
-    emit_module_sections(&mut unit.clone(), _char_size, &std::collections::HashMap::new())
+pub fn emit_module(unit: &TranslationUnit) -> Result<AsmModule> {
+    emit_module_sections(&mut unit.clone(), &std::collections::HashMap::new())
 }
 
 /// libsel's symbol for printf's floating conversions.
@@ -246,7 +238,6 @@ struct CompiledFunction {
 /// lowered.
 pub fn emit_module_sections(
     unit: &mut TranslationUnit,
-    _char_size: u8,
     pragma_sections: &std::collections::HashMap<String, String>,
 ) -> Result<AsmModule> {
     let mut out = String::new();
@@ -11805,7 +11796,7 @@ mod tests {
     /// objects in this codebase are built.
     fn compile(src: &str) -> AsmModule {
         let unit = parse::parse(src).unwrap();
-        emit_module(&unit, 8).unwrap()
+        emit_module(&unit).unwrap()
     }
 
     /// `struct s { ... } *p;` defines the tag for the rest of the unit, so a
@@ -11833,7 +11824,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let m = emit_module_sections(&mut unit, 8, &sections).unwrap();
+        let m = emit_module_sections(&mut unit, &sections).unwrap();
         assert!(m.text.contains("hot."), "hot was copied into cold:\n{}", m.text);
         assert!(!m.text.contains("plain."), "plain stayed a call:\n{}", m.text);
     }
@@ -11889,7 +11880,7 @@ mod tests {
     #[test]
     fn a_return_without_a_value_needs_a_void_function() {
         let unit = parse::parse("int f(int a) { if (a) return; return 1; }\n").unwrap();
-        let err = emit_module(&unit, 8).err().map(|e| e.to_string()).unwrap_or_default();
+        let err = emit_module(&unit).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(err.contains("could not compile: f"), "{err}");
         compile("void g(int a) { if (a) return; }\n");
     }
@@ -12574,7 +12565,7 @@ mod tests {
         let src_global = "signed char arr[3] = { 0, {1}, 2 };
                           int main(void) { return arr[1]; }";
         let unit = parse::parse(src_global).expect("parse global");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for brace-elided scalar init");
+        let m = emit_module(&unit).expect("emit_module Ok for brace-elided scalar init");
         // Sanity: the value 1 must land in the second byte lane of the
         // packed word, i.e. 0x00020100 little-endian (lane0=0, lane1=1,
         // lane2=2).
@@ -12593,7 +12584,7 @@ mod tests {
                          }";
         let unit_l = parse::parse(src_local).expect("parse local");
         let _m_l =
-            emit_module(&unit_l, 8).expect("emit_module Ok for local brace-elided scalar init");
+            emit_module(&unit_l).expect("emit_module Ok for local brace-elided scalar init");
     }
 
     /// Sub-word struct fields packed into one 32-bit word.  The struct
@@ -12617,7 +12608,7 @@ mod tests {
                    int from_w = W;
                    int f(void) { static int s = X; return s; }";
         let unit = parse::parse(src).expect("parse enum initializers");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for enum initializers");
+        let m = emit_module(&unit).expect("emit_module Ok for enum initializers");
         for want in [
             ".VAR bare. = 0x00000005;",
             ".VAR compound. = 0x00000006;",
@@ -12642,7 +12633,7 @@ mod tests {
                    int n_str = sizeof(gstr);
                    int n_lit = sizeof(\"abcd\");";
         let unit = parse::parse(src).expect("parse sizeof initializers");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for sizeof initializers");
+        let m = emit_module(&unit).expect("emit_module Ok for sizeof initializers");
         for want in [
             ".VAR n_arr. = 0x00000005;",
             ".VAR n_struct. = 0x00000008;",
@@ -12667,7 +12658,7 @@ mod tests {
                    int n_arr = sizeof((*gp).b);
                    int n_field = sizeof(gp->a);";
         let unit = parse::parse(src).expect("parse pointer sizeof initializers");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for pointer sizeof initializers");
+        let m = emit_module(&unit).expect("emit_module Ok for pointer sizeof initializers");
         for want in [
             ".VAR n_char. = 0x00000001;",
             ".VAR n_arr. = 0x0000000C;",
@@ -12684,13 +12675,13 @@ mod tests {
     fn a_bare_object_name_is_not_a_constant_initializer() {
         let unit = parse::parse("int xy = 5; int probe = xy;").expect("parse non-constant init");
         assert!(
-            emit_module(&unit, 8).is_err(),
+            emit_module(&unit).is_err(),
             "expected `int probe = xy;` to be refused"
         );
 
         let unit = parse::parse("int arr[3]; int *p = arr; int f(int); int (*fp)(int) = f;")
             .expect("parse decaying inits");
-        let m = emit_module(&unit, 8).expect("array and function names still decay");
+        let m = emit_module(&unit).expect("array and function names still decay");
         assert!(m.text.contains(".VAR p. = arr.;"), "got:\n{}", m.text);
     }
 
@@ -12706,7 +12697,7 @@ mod tests {
                    static unsigned short *pb = &b.f2;
                    int main(void) { return (int)(*pa + *pb); }";
         let unit = parse::parse(src).expect("parse interior pointers");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for interior pointers");
+        let m = emit_module(&unit).expect("emit_module Ok for interior pointers");
         let defs: Vec<&str> = m
             .text
             .lines()
@@ -12737,7 +12728,7 @@ mod tests {
                    static unsigned short *arr[2] = { [1] = &a.f2 };
                    int main(void) { return (int)(*h.p + *arr[1]); }";
         let unit = parse::parse(src).expect("parse designated address leaves");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for designated address leaves");
+        let m = emit_module(&unit).expect("emit_module Ok for designated address leaves");
         let addr_words = m
             .text
             .lines()
@@ -12759,7 +12750,7 @@ mod tests {
                    static struct H h = { .w = L\"ef\", .tag = 2 };
                    int main(void) { return (int)h.w[0]; }";
         let unit = parse::parse(src).expect("parse designated wide literal");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for a designated wide literal");
+        let m = emit_module(&unit).expect("emit_module Ok for a designated wide literal");
         assert!(
             m.text.contains(".wstrinit"),
             "expected a materialised wide literal, got:\n{}",
@@ -12779,7 +12770,7 @@ mod tests {
                    static int d_char = (int)(&buf[6] - &buf[2]);
                    int main(void) { return d_int + d_decay + d_char; }";
         let unit = parse::parse(src).expect("parse pointer differences");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for pointer differences");
+        let m = emit_module(&unit).expect("emit_module Ok for pointer differences");
         for want in [
             ".VAR d_int. = 0x00000004;",
             ".VAR d_decay. = 0x00000003;",
@@ -12794,7 +12785,7 @@ mod tests {
                    int main(void) { return d; }";
         let unit = parse::parse(src).expect("parse cross-object difference");
         assert!(
-            emit_module(&unit, 8).is_err(),
+            emit_module(&unit).is_err(),
             "a difference across two objects is not a constant expression"
         );
     }
@@ -12814,7 +12805,7 @@ mod tests {
                    static char *p4 = buf + 5;
                    int main(void) { return *p1 + *p2 + *p3 + (int)*p4; }";
         let unit = parse::parse(src).expect("parse address displacements");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for address displacements");
+        let m = emit_module(&unit).expect("emit_module Ok for address displacements");
         for want in [
             ".VAR p1. = .addrof_arr_2.;",
             ".VAR p2. = .addrof_arr_2.;",
@@ -12839,7 +12830,7 @@ mod tests {
                    static struct Outer o = { .in.p = arr + 3, .a = 2 };
                    int main(void) { return *h.p + *tbl[1] + *o.in.p; }";
         let unit = parse::parse(src).expect("parse designated displacements");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for designated displacements");
+        let m = emit_module(&unit).expect("emit_module Ok for designated displacements");
         for want in [".addrof_arr_2.", ".addrof_arr_3."] {
             assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
         }
@@ -12856,7 +12847,7 @@ mod tests {
                    static struct H h = { .s = \"world\" + 1, .tag = 1 };
                    int main(void) { return (int)p[0] + (int)h.s[0]; }";
         let unit = parse::parse(src).expect("parse literal displacements");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for literal displacements");
+        let m = emit_module(&unit).expect("emit_module Ok for literal displacements");
         for want in [
             ".VAR p. = .addrof_.strinit0_b2.;",
             ".SET .addrof_.strinit0_b2. = .strinit0. + 2;",
@@ -12882,7 +12873,7 @@ mod tests {
                    static struct M m = { .diff = (int)(&arr[6] - &arr[2]), .pad = 1 };
                    int main(void) { return m.diff + m.pad; }";
         let unit = parse::parse(src).expect("parse designated pointer difference");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for a designated pointer difference");
+        let m = emit_module(&unit).expect("emit_module Ok for a designated pointer difference");
         assert!(
             m.text.contains(".VAR m. = 0x00000004;"),
             "expected the difference folded to 4, got:\n{}",
@@ -12903,7 +12894,7 @@ mod tests {
                    static char *cp = bytes + 5;
                    int main(void) { return *p + (int)*cp; }";
         let unit = parse::parse(src).expect("parse pointers into zero-filled globals");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for zero-filled targets");
+        let m = emit_module(&unit).expect("emit_module Ok for zero-filled targets");
         for label in [".addrof_small_2.", ".addrof_bytes_b5."] {
             let defined = m
                 .text
@@ -12923,7 +12914,7 @@ mod tests {
                    int main(void) { return g.a + g.b + g.w; }";
         let unit = parse::parse(src).expect("parse sub-word struct global");
         let m =
-            emit_module(&unit, 8).expect("emit_module Ok for sub-word struct field global init");
+            emit_module(&unit).expect("emit_module Ok for sub-word struct field global init");
         assert!(
             m.text.contains(".VAR g. = 0x00003412;"),
             "expected packed first word .VAR g. = 0x00003412 in asm, got:\n{}",
@@ -12947,14 +12938,11 @@ mod tests {
         let processed = crate::preprocess_only(
             src,
             "packed-struct-array-init-test.c",
-            &crate::cli::Options {
-                char_size: 8,
-                ..Default::default()
-            },
+            &crate::cli::Options::default(),
         )
         .unwrap();
         let unit = parse::parse(&processed).expect("parse packed struct array global");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for packed struct array global init");
+        let m = emit_module(&unit).expect("emit_module Ok for packed struct array global init");
         assert!(
             m.text.contains(".VAR g. = 0x44331122;"),
             "expected first packed-array word in asm, got:\n{}",
@@ -12985,10 +12973,7 @@ mod tests {
         let asm = crate::compile_to_asm(
             src,
             "static-template-two-byte-struct-array.c",
-            &crate::cli::Options {
-                char_size: 8,
-                ..Default::default()
-            },
+            &crate::cli::Options::default(),
         )
         .expect("compile static template for two-byte packed struct array");
         assert!(
@@ -13019,7 +13004,7 @@ mod tests {
                    int main(void) { return g.w; }";
         let unit = parse::parse(src).expect("parse bitfield struct global");
         let m =
-            emit_module(&unit, 8).expect("emit_module Ok for bitfield struct field global init");
+            emit_module(&unit).expect("emit_module Ok for bitfield struct field global init");
         assert!(
             m.text.contains(".VAR g. = 0x0000A923,") || m.text.contains(".VAR g. = 0x0000A923;"),
             "expected packed first word 0x0000A923 in asm, got:\n{}",
@@ -13055,7 +13040,7 @@ mod tests {
                    struct Outer g = { 0x12, { 0x34, 0x56 }, 0x78 };
                    int main(void) { return g.pad + g.inner.a + g.inner.b + g.tail; }";
         let unit = parse::parse(src).expect("parse nested-aggregate sub-word struct global");
-        let m = emit_module(&unit, 8)
+        let m = emit_module(&unit)
             .expect("emit_module Ok for nested-aggregate sub-word struct field global init");
         assert!(
             m.text.contains("0x78563412"),
@@ -13084,7 +13069,7 @@ mod tests {
                    int main(void) { return *g_interior; }";
         let unit = parse::parse(src).expect("parse sub-word interior addr global");
         let m =
-            emit_module(&unit, 8).expect("emit_module Ok for sub-word interior addr global init");
+            emit_module(&unit).expect("emit_module Ok for sub-word interior addr global init");
         // The pointer slot resolves to the synthetic alias label that
         // points one byte past `g_root.` (byte 1 of word 0). The
         // emitted asm must contain the `.SET ... = <owner> + 1;`
@@ -13110,7 +13095,7 @@ mod tests {
                    static unsigned short *p = &g[1].f1;
                    int main(void) { return *p; }";
         let unit = parse::parse(src).expect("parse union member addr global");
-        let m = emit_module(&unit, 8).expect("emit_module Ok for union member addr global init");
+        let m = emit_module(&unit).expect("emit_module Ok for union member addr global init");
         assert!(
             m.text.contains(".VAR .addrof_g_2. = 0x275FD976;"),
             "expected union member address to label g[1]'s first word, got:\n{}",
@@ -13134,10 +13119,10 @@ mod tests {
     #[test]
     fn static_local_initializers_resolve_or_fail() {
         let ok = "int f(void) { static int gx[4]; static int *px = &gx[2]; return *px; }";
-        let m = emit_module(&parse::parse(ok).unwrap(), 8).unwrap();
+        let m = emit_module(&parse::parse(ok).unwrap()).unwrap();
         assert!(m.text.contains("_f_px. = .addrof__f_gx_2."), "{}", m.text);
         let bad = "int f(void) { static int a[3]; static int *p = &a[1] + (int)&a; return *p; }";
-        assert!(emit_module(&parse::parse(bad).unwrap(), 8).is_err());
+        assert!(emit_module(&parse::parse(bad).unwrap()).is_err());
     }
 
     /// A designated bit-field takes its own bits, not the bytes its
@@ -13146,7 +13131,7 @@ mod tests {
     fn designated_bitfield_takes_its_own_bits() {
         let src = "static struct { unsigned int : 1; unsigned int s : 1; } v = { .s = 1 };
                    static struct { unsigned a : 3; unsigned b : 3; } w = { .b = 5, .a = 2 };";
-        let m = emit_module(&parse::parse(src).unwrap(), 8).unwrap();
+        let m = emit_module(&parse::parse(src).unwrap()).unwrap();
         assert!(m.text.contains("v. = 0x00000002"), "{}", m.text);
         assert!(m.text.contains("w. = 0x0000002A"), "{}", m.text);
     }
@@ -13156,7 +13141,7 @@ mod tests {
     #[test]
     fn string_fills_a_char_array_member_off_a_word() {
         let src = "struct { char c; char p[2]; } a2 = { 'v', \"cq\" };";
-        let m = emit_module(&parse::parse(src).unwrap(), 8).unwrap();
+        let m = emit_module(&parse::parse(src).unwrap()).unwrap();
         assert!(m.text.contains("a2. = 0x00716376"), "{}", m.text);
     }
 
@@ -13173,7 +13158,7 @@ mod tests {
                    struct S g = { 1415, 171, 39, 21, 543 };
                    int main(void) { return g.f2 + g.f3 + g.f4; }";
         let unit = parse::parse(src).expect("parse anonymous bitfield struct global");
-        let m = emit_module(&unit, 8)
+        let m = emit_module(&unit)
             .expect("emit_module Ok for anonymous bitfield struct global init");
         assert!(
             m.text.contains("0x00015027"),
@@ -13202,7 +13187,7 @@ mod tests {
                    int main(void) { return g.inner.x != 0; }";
         let unit = parse::parse(src).expect("parse zero-width bitfield aggregate global");
         let m =
-            emit_module(&unit, 8).expect("emit_module Ok for aggregate after zero-width bitfield");
+            emit_module(&unit).expect("emit_module Ok for aggregate after zero-width bitfield");
         assert!(
             m.text.contains("0xFA7AD11E") && m.text.contains("0xD8D34108"),
             "expected following aggregate to emit as full words, got:\n{}",
@@ -13233,10 +13218,7 @@ mod tests {
         let asm = crate::compile_to_asm(
             src,
             "zero_width_bitfield_after_short.c",
-            &crate::cli::Options {
-                char_size: 8,
-                ..Default::default()
-            },
+            &crate::cli::Options::default(),
         )
         .expect("compile style aggregate after zero-width bitfield");
         // The words of the SHARC+ ABI layout: B7 26 12 00, 04 00 00 00,
@@ -14316,10 +14298,7 @@ mod tests {
         crate::compile_to_asm(
             src,
             "inline_asm.c",
-            &crate::cli::Options {
-                char_size: 8,
-                ..Default::default()
-            },
+            &crate::cli::Options::default(),
         )
     }
 
@@ -14408,7 +14387,7 @@ mod tests {
     /// unprototyped one anything.
     #[test]
     fn a_call_with_the_wrong_argument_count_is_refused() {
-        let opts = crate::cli::Options { char_size: 8, ..Default::default() };
+        let opts = crate::cli::Options::default();
         let run = |src: &str| crate::compile_to_asm(src, "arity.c", &opts).map(|_| ()).map_err(|e| e.to_string());
         let head = "static int f(int a, int b) { return a + b; }\nint v(int n, ...);\nint u();\n";
         assert!(run(&format!("{head}int g(void) {{ return f(1); }}")).unwrap_err().contains("too few arguments"));
@@ -14477,10 +14456,7 @@ mod tests {
         let asm = crate::compile_to_asm(
             "struct B { unsigned f : (unsigned)(4UL); };\nint s = (int)sizeof(struct B);\n",
             "bitfield_width_cast.c",
-            &crate::cli::Options {
-                char_size: 8,
-                ..Default::default()
-            },
+            &crate::cli::Options::default(),
         )
         .expect("compile a bitfield whose width is written with a cast");
 

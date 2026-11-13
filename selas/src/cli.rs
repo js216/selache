@@ -76,19 +76,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 defines.push((name, value));
             }
             other if other.starts_with('-') => {
-                // Silently ignore unknown flags.
-                // Consume the next argument if it looks like a value
-                // (i.e. does not start with '-' and is not the last arg).
-                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                    // Peek: if the next arg looks like a file that could be
-                    // our input (ends in .s or .asm), don't consume it.
-                    let next = &args[i + 1];
-                    let looks_like_input =
-                        next.ends_with(".s") || next.ends_with(".asm") || next.ends_with(".S");
-                    if !looks_like_input {
-                        i += 1; // consume the value argument
-                    }
-                }
+                return Err(Error::UnknownOption(other.to_string()));
             }
             other => {
                 if input.is_none() {
@@ -198,15 +186,10 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_flags_ignored() {
-        let opts = parse_args(&args(&[
-            "-si-revision",
-            "any",
-            "-flags-link",
-            "-e",
-            "test.s",
-        ]))
-        .unwrap();
-        assert_eq!(opts.input, "test.s");
+    fn test_unknown_option_is_refused() {
+        for sw in ["-si-revision", "-flags-link", "-e", "--no-such"] {
+            let err = parse_args(&args(&[sw, "test.s"])).unwrap_err();
+            assert_eq!(err.to_string(), format!("error: unknown option: {sw}"));
+        }
     }
 }

@@ -19,10 +19,12 @@ fn print_banner() {
 fn print_usage() {
     print_banner();
     eprintln!();
-    eprintln!("usage: selmem [options] -o <output> <input>");
-    eprintln!("  -o <file>   output file, required");
-    eprintln!("  -v          name each section as it is processed");
-    eprintln!("  -h, --help  print this text");
+    eprintln!("usage: selmem [options] -o <output> -InitSection <name> <input>");
+    eprintln!("  -o <file>              output file, required");
+    eprintln!("  -InitSection <name>    section the stream is written into, required");
+    eprintln!("  -IgnoreSection <name>  never process this section (repeatable)");
+    eprintln!("  -v                     name each section as it is processed");
+    eprintln!("  -h, --help             print this text");
 }
 
 fn fatal(msg: &str) -> ! {
@@ -59,7 +61,7 @@ fn main() {
 
 fn run(opts: &cli::Options) -> error::Result<()> {
     let input_data = std::fs::read(&opts.input_file)?;
-    let output_data = init::process(&input_data, opts.verbose)?;
+    let output_data = init::process(&input_data, &opts.init_section, &opts.ignore_sections, opts.verbose)?;
     std::fs::write(&opts.output_file, &output_data)?;
     Ok(())
 }

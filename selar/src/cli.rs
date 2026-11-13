@@ -12,7 +12,6 @@ pub enum Action {
     Extract,
     Print,
     Replace,
-    Encrypt,
 }
 
 #[derive(Debug)]
@@ -41,12 +40,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "-e" => set_action(&mut action, Action::Extract)?,
             "-p" => set_action(&mut action, Action::Print)?,
             "-r" => set_action(&mut action, Action::Replace)?,
-            "-s" => set_action(&mut action, Action::Encrypt)?,
             "-v" => verbose = true,
-            "-w" | "-m" | "-mm" => {
-                // Accepted but not yet implemented: -w (suppress warnings),
-                // -M (print deps), -MM (print deps + create)
-            }
             "-version" | "--version" => show_version = true,
             "-i" => {
                 i += 1;
@@ -60,18 +54,9 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 }
             }
             other => {
-                // Check for -Wnnnn (selective warning suppression, accepted but ignored)
-                let lower = other.to_lowercase();
-                if let Some(num_str) = lower.strip_prefix("-w") {
-                    if num_str.parse::<u32>().is_ok() {
-                        i += 1;
-                        continue;
-                    }
-                }
                 if other.starts_with('-') {
                     return Err(Error::UnknownOption(args[i].clone()));
                 }
-                // Otherwise it's a positional argument (library or file)
                 if library.is_none() && (action.is_some() || show_version) {
                     library = Some(args[i].clone());
                 } else {
@@ -155,10 +140,10 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_option() {
-        for sw in ["-pv", "-pva", "-anv", "-dnv", "-tnv", "-t", "-tx", "-twc"] {
-            let result = parse_args(&args(&["-c", sw, "lib.dlb", "a.doj"]));
-            assert!(matches!(result, Err(Error::UnknownOption(ref s)) if s == sw), "{sw}");
+    fn test_unknown_option_is_refused() {
+        for sw in ["-s", "-w", "-W1234", "-M", "-MM", "-zzz", "-pv", "-pva", "-anv", "-dnv", "-tnv", "-t", "-tx", "-twc"] {
+            let err = parse_args(&args(&["-c", sw, "lib.dlb", "a.doj"])).unwrap_err();
+            assert_eq!(err.to_string(), format!("unknown option: {sw}"));
         }
     }
 }
