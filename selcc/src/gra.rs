@@ -45,7 +45,7 @@ fn call_clobbers(mi: &MachInstr) -> u16 {
     if let Some(reloc) = &mi.reloc {
         if matches!(
             reloc.symbol.as_str(),
-            "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__divrem_s32" | "__divrem_u32"
+            "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__sel_divrem_s32" | "__sel_divrem_u32"
         ) {
             mask |= (1 << 8) | (1 << 12);
         }

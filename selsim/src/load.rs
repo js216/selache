@@ -230,8 +230,8 @@ mod tests {
     #[test]
     fn a_name_stays_in_its_memory() {
         let mut p = Program::default();
-        p.names.insert(0x0012_0000, "__lib_fdiv".to_owned());
-        assert_eq!(p.locate(0x0012_0004), "__lib_fdiv+0x4");
+        p.names.insert(0x0012_0000, "___div32".to_owned());
+        assert_eq!(p.locate(0x0012_0004), "___div32+0x4");
         assert_eq!(p.locate(0x00b8_0000), "0xb80000");
         p.names.insert(0x00b8_0000, "test_main".to_owned());
         assert_eq!(p.locate(0x00b8_0010), "test_main+0x10");

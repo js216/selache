@@ -430,7 +430,7 @@ pub fn select_with_name(
 
             IrOp::Div(dst, lhs, rhs) => {
                 // Signed 32-bit integer divide: runtime call to the
-                // hand-written `___div32` core (tail-jumps `__divrem_s32`,
+                // hand-written `___div32` core (tail-jumps `__sel_divrem_s32`,
                 // a single hardware DO-loop with a non-negative fast path).
                 // Its scratch is confined to caller-saved registers, so it
                 // honours selcc's CALLEE_SAVED set -- far cheaper than the
@@ -448,7 +448,7 @@ pub fn select_with_name(
 
             IrOp::UDiv(dst, lhs, rhs) => {
                 // Unsigned 32-bit integer divide: runtime call to the
-                // `___udiv32` asm core (tail-jumps `__divrem_u32`).
+                // `___udiv32` asm core (tail-jumps `__sel_divrem_u32`).
                 let mut ctx = CallSiteCtx {
                     func_name,
                     counter: &mut call_site_counter,

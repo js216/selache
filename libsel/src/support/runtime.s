@@ -7,17 +7,17 @@
 // `/` and `%` lower (via isel) to calls into the small set of helpers
 // below:
 //
-//    __divrem_u32 -- unsigned 32-bit divmod
-//    __divrem_s32 -- signed 32-bit divmod
-//    __divrem_u64 -- unsigned 64-bit divmod
-//    __divrem_s64 -- signed 64-bit divmod
+//    __sel_divrem_u32 -- unsigned 32-bit divmod
+//    __sel_divrem_s32 -- signed 32-bit divmod
+//    __sel_divrem_u64 -- unsigned 64-bit divmod
+//    __sel_divrem_s64 -- signed 64-bit divmod
 //
 // Register conventions match the SHARC+ C calling convention
 // (per the SHARC+ Core Programming Reference, chapter 6), so
-// selcc can issue `cjump __divrem_X.` with no
+// selcc can issue `cjump __sel_divrem_X.` with no
 // pre-call shuffling:
 //
-//   __divrem_u32. / __divrem_s32.
+//   __sel_divrem_u32. / __sel_divrem_s32.
 //     In:  R4 = dividend,  R8 = divisor
 //     Out: R0 = quotient,  R1 = remainder
 //     Clobbers: R0, R1, R3, R4, R5, R6, R8
@@ -27,7 +27,7 @@
 //     of which only the R8 argument is touched) survives the call. The
 //     selcc isel lowers `/` and `%` straight to these helpers.
 //
-//   __divrem_u64. / __divrem_s64.
+//   __sel_divrem_u64. / __sel_divrem_s64.
 //     In:  R12:R13 = dividend low:high
 //          R14:R15 = divisor  low:high
 //     Out: R12:R13 = quotient low:high
@@ -49,7 +49,7 @@
 .SECTION/PM seg_pmco_divrem_u32;
 
 // =====================================================================
-// __divrem_u32: unsigned 32-bit divide and remainder
+// __sel_divrem_u32: unsigned 32-bit divide and remainder
 // =====================================================================
 // Standard shift-and-subtract loop, 32 iterations.  Register roles:
 //   R4  -- dividend in, working dividend (rotates into R0 bit by bit)
@@ -70,8 +70,8 @@
 // IF AC misses the conceptual bit 32. In that case the quotient is
 // 0 or 1 so we short-circuit it.
 
-.GLOBAL __divrem_u32.;
-__divrem_u32.:
+.GLOBAL __sel_divrem_u32.;
+__sel_divrem_u32.:
       DM(I7, M7) = R2;                 // spill caller's R2
 
       R8 = PASS R8;                    // test divisor's bit 31
@@ -147,11 +147,11 @@ __divrem_u32.:
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
-.__divrem_u32..end:
-      .type __divrem_u32.,STT_FUNC;
+.__sel_divrem_u32..end:
+      .type __sel_divrem_u32.,STT_FUNC;
 
 // =====================================================================
-// __divrem_s32: signed 32-bit divide and remainder
+// __sel_divrem_s32: signed 32-bit divide and remainder
 // =====================================================================
 // C11 6.5.5: integer division truncates toward zero. Consequences:
 //   sign(quotient)  = sign(dividend) XOR sign(divisor)
@@ -166,10 +166,10 @@ __divrem_u32.:
 
 .SECTION/PM seg_pmco_divrem_s32;
 
-.GLOBAL __divrem_s32.;
-__divrem_s32.:
+.GLOBAL __sel_divrem_s32.;
+__sel_divrem_s32.:
       R0 = R4 OR R8;
-      IF GE JUMP __divrem_u32.;        // fast path: both operands non-negative
+      IF GE JUMP __sel_divrem_u32.;        // fast path: both operands non-negative
 
       DM(I7, M7) = R2;                 // spill caller's R2
 
@@ -201,7 +201,7 @@ __divrem_s32.:
       R1 = R4;
       JUMP .s32_fixup_signs;
 .s32_div_loop:
-      // One step per quotient bit, as in __divrem_u32.  R5/R6 hold the sign
+      // One step per quotient bit, as in __sel_divrem_u32.  R5/R6 hold the sign
       // masks across the loop, so the counts live in R1 and R2 (spilled at
       // entry).  Reaching here implies |R4| >= |R8| >= 1 and |R8| < 2**31.
       R3 = LEFTZ R4;                   // leading zeros of |dividend|
@@ -242,11 +242,11 @@ __divrem_s32.:
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
-.__divrem_s32..end:
-      .type __divrem_s32.,STT_FUNC;
+.__sel_divrem_s32..end:
+      .type __sel_divrem_s32.,STT_FUNC;
 
 // =====================================================================
-// __divrem_u64: unsigned 64-bit divide and remainder
+// __sel_divrem_u64: unsigned 64-bit divide and remainder
 // =====================================================================
 // Same shift-and-subtract scheme widened to 64 bits. The running
 // remainder lives in R1:R0 (high:low); the dividend/quotient pair is
@@ -265,8 +265,8 @@ __divrem_s32.:
 
 .SECTION/PM seg_pmco_divrem_u64;
 
-.GLOBAL __divrem_u64.;
-__divrem_u64.:
+.GLOBAL __sel_divrem_u64.;
+__sel_divrem_u64.:
       DM(I7, M7) = R2;
 
       // Fast path: dividend (R13:R12) < divisor (R15:R14) -> quotient 0,
@@ -296,10 +296,10 @@ __divrem_u64.:
       // here means dividend >= divisor.
       R4 = R13 OR R15;
       IF NE JUMP .u64_full;
-      // One step per quotient bit, as in __divrem_u32: the divisor (R14)
+      // One step per quotient bit, as in __sel_divrem_u32: the divisor (R14)
       // is shifted up under the dividend's (R12) top bit, subtracted where
       // it fits and shifted back down.  Only R5/R6 are off-limits inside
-      // __divrem_u64 (not in its clobber set); R2 was spilled at entry.
+      // __sel_divrem_u64 (not in its clobber set); R2 was spilled at entry.
       // Reaching here means dividend >= divisor >= 1.  A divisor at or
       // above 2**31 shifted up could not be held in 32 bits, so the quotient
       // (0 or 1 there) is left to the full loop.
@@ -333,7 +333,7 @@ __divrem_u64.:
 .u64_full:
       R15 = PASS R15;
       IF LT JUMP .u64_big_divisor;
-      // One step per quotient bit, as in __divrem_u32: the divisor (R15:R14)
+      // One step per quotient bit, as in __sel_divrem_u32: the divisor (R15:R14)
       // is shifted up under the dividend's top bit, subtracted from what is
       // left of the dividend (R1:R0) where it fits, and shifted back down.
       // The quotient builds in R13:R12.  Reaching here means dividend >=
@@ -430,11 +430,11 @@ __divrem_u64.:
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
-.__divrem_u64..end:
-      .type __divrem_u64.,STT_FUNC;
+.__sel_divrem_u64..end:
+      .type __sel_divrem_u64.,STT_FUNC;
 
 // =====================================================================
-// __divrem_s64: signed 64-bit divide and remainder
+// __sel_divrem_s64: signed 64-bit divide and remainder
 // =====================================================================
 // Structure mirrors the 32-bit signed helper: record sign masks,
 // absolute-value both operands, run the unsigned core inline, then
@@ -449,13 +449,13 @@ __divrem_u64.:
 
 .SECTION/PM seg_pmco_divrem_s64;
 
-.GLOBAL __divrem_s64.;
-__divrem_s64.:
+.GLOBAL __sel_divrem_s64.;
+__sel_divrem_s64.:
       DM(I7, M7) = R2;
 
       // Sign masks via the register-count shifter form; the immediate-count
       // `ASHIFT BY -31` is miscompiled on this target and hangs the core
-      // (see __divrem_s32).
+      // (see __sel_divrem_s32).
       R0 = -31;
       R8 = ASHIFT R13 BY R0;           // dividend sign
       R4 = ASHIFT R15 BY R0;           // divisor sign
@@ -551,49 +551,8 @@ __divrem_s64.:
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
-.__divrem_s64..end:
-      .type __divrem_s64.,STT_FUNC;
-
-// ___shl64  -- 64-bit left shift
-// Input:  R0:R1 = value (lo:hi), R2:R3 = shift count (lo only used)
-// Output: R0:R1 = result (lo:hi)
-//
-// Matches the selcc runtime-call ABI used by ___div64/___mod64
-// (R0:R1 = lhs lo:hi, R2:R3 = rhs lo:hi, result in R0:R1).  Shift
-// amount must be treated as unsigned in [0, 63]; counts outside that
-// range invoke C undefined behaviour and the caller is responsible
-// for masking.
-.SECTION/PM seg_pmco_shl64;
-
-      .GLOBAL ___shl64.;
-___shl64.:
-      // R4 through R7, not R8 upward: R8-R15 are the callee's to
-      // preserve and this saves nothing.  Nothing calls it today --
-      // selcc emits no reference and no C in libsel names it -- so the
-      // clobber has never been reached, which is exactly what makes it
-      // worth removing before something does.
-      R4 = PASS R2;                  // shift count
-      R5 = 32;
-      COMP(R4, R5);
-      IF GE JUMP .shl64_big;
-      // shift < 32:
-      //   new_hi = (hi << shift) | (lo >> (32 - shift))
-      //   new_lo =  lo << shift
-      R1 = LSHIFT R1 BY R4;          // hi <<= shift
-      R5 = R5 - R4;                  // 32 - shift
-      R5 = -R5;                      // negate for SHARC right-shift
-      R6 = LSHIFT R0 BY R5;          // lo >> (32 - shift)
-      R1 = R1 OR R6;                 // merge into new hi
-      R0 = LSHIFT R0 BY R4;          // new lo
-      RTS;
-.shl64_big:
-      // shift >= 32:  new_hi = lo << (shift - 32), new_lo = 0
-      R4 = R4 - R5;
-      R1 = LSHIFT R0 BY R4;
-      R0 = 0;
-      RTS;
-.___shl64..end:
-      .type ___shl64.,STT_FUNC;
+.__sel_divrem_s64..end:
+      .type __sel_divrem_s64.,STT_FUNC;
 
 // ===== 64-bit divide/modulo wrappers (selcc CJUMP ABI) ===============
 // These four wrappers are the entry points selcc emits for `long long`
@@ -604,7 +563,7 @@ ___shl64.:
 //
 // They are entered via CJUMP (selcc pushes the caller's R2 and the
 // return PC in the two CJUMP delay slots). Internally each wrapper
-// CJUMPs to `__divrem_[us]64.` (which uses R12:R13 for dividend and
+// CJUMPs to `__sel_divrem_[us]64.` (which uses R12:R13 for dividend and
 // R14:R15 for divisor and returns quotient in R12:R13 / remainder in
 // R14:R15) and then moves the wanted half into R0:R1 before returning
 // via the standard `JUMP (M14,I12) (DB); RFRAME` epilogue.
@@ -616,7 +575,7 @@ ___shl64.:
 // reinterpreted as the saved frame link by the wrapper's epilogue.
 
 // Signed 64-bit public wrappers (selcc divmod ABI), routed through the
-// assembly __divrem_s64 so they are immune to compiler miscompiles.
+// assembly __sel_divrem_s64 so they are immune to compiler miscompiles.
 .SECTION/PM seg_pmco_div64_asm;
 
 
@@ -629,13 +588,13 @@ ___shl64.:
       DM(I7, M7) = R13;
       DM(I7, M7) = R14;
       DM(I7, M7) = R15;
-      // Move to __divrem_s64 ABI: R12:R13 = dividend, R14:R15 = divisor
+      // Move to __sel_divrem_s64 ABI: R12:R13 = dividend, R14:R15 = divisor
       R12 = R4;
       R13 = R5;
       R14 = R8;
       R15 = R9;
       R2 = I6;
-      CJUMP __divrem_s64. (DB);
+      CJUMP __sel_divrem_s64. (DB);
       DM(I7, M7) = R2;
       DM(I7, M7) = .___div64_ret - 1;
 .___div64_ret:
@@ -672,7 +631,7 @@ ___shl64.:
       R14 = R8;
       R15 = R9;
       R2 = I6;
-      CJUMP __divrem_s64. (DB);
+      CJUMP __sel_divrem_s64. (DB);
       DM(I7, M7) = R2;
       DM(I7, M7) = .___mod64_ret - 1;
 .___mod64_ret:
@@ -712,7 +671,7 @@ ___udiv64.:
       R14 = R8;
       R15 = R9;
       R2 = I6;
-      CJUMP __divrem_u64. (DB);
+      CJUMP __sel_divrem_u64. (DB);
       DM(I7, M7) = R2;
       DM(I7, M7) = .___udiv64_ret - 1;
 .___udiv64_ret:
@@ -751,7 +710,7 @@ ___umod64.:
       R14 = R8;
       R15 = R9;
       R2 = I6;
-      CJUMP __divrem_u64. (DB);
+      CJUMP __sel_divrem_u64. (DB);
       DM(I7, M7) = R2;
       DM(I7, M7) = .___umod64_ret - 1;
 .___umod64_ret:
@@ -791,7 +750,7 @@ ___umod64.:
 
       .GLOBAL ___div32.;
 ___div32.:
-      JUMP __divrem_s32.;
+      JUMP __sel_divrem_s32.;
       NOP;
 .___div32..end:
       .type ___div32.,STT_FUNC;
@@ -811,7 +770,7 @@ ___mod32.:
       //
       // The sign mask (0 or -1) is computed with the register-count shifter
       // form `ASHIFT Rx BY Rm`; the immediate-count form `ASHIFT Rx BY -31`
-      // is miscompiled on this target and hangs the core (see __divrem_s32).
+      // is miscompiled on this target and hangs the core (see __sel_divrem_s32).
       R3 = -31;
       R9 = ASHIFT R4 BY R3;            // dividend sign mask
 
@@ -828,7 +787,7 @@ ___mod32.:
       R1 = R4;
       JUMP .mod32_fixup_signs;
 .mod32_div_loop:
-      // One step per quotient bit, as in __divrem_u32, with no quotient
+      // One step per quotient bit, as in __sel_divrem_u32, with no quotient
       // kept. R9 holds the dividend sign mask across the loop; R5/R6 are free
       // scratch here. Reaching here implies |R4| >= |R8| >= 1 and
       // |R8| < 2**31.
@@ -877,7 +836,7 @@ ___mod32.:
 
       .GLOBAL ___udiv32.;
 ___udiv32.:
-      JUMP __divrem_u32.;
+      JUMP __sel_divrem_u32.;
       NOP;
 .___udiv32..end:
       .type ___udiv32.,STT_FUNC;
@@ -906,7 +865,7 @@ ___umod32.:
       RFRAME;
       NOP;
 .umod32_div_loop:
-      // One step per quotient bit, as in __divrem_u32, with no quotient
+      // One step per quotient bit, as in __sel_divrem_u32, with no quotient
       // kept. R5/R6 are free scratch.
       R5 = LEFTZ R4;
       R6 = LEFTZ R8;
@@ -943,58 +902,3 @@ ___umod32.:
       NOP;
 .___umod32..end:
       .type ___umod32.,STT_FUNC;
-
-// =====================================================================
-// __lib_fdiv -- single-precision float divide runtime helper
-// =====================================================================
-// The float divide helper of the C ABI.
-//
-// ABI (single-precision float convention):
-//   In:  F4 = numerator a
-//        F8 = denominator b
-//   Out: F0 = a / b
-//   Scratch only; no frame; called via cjump and returns via RTS.
-//
-// Algorithm: SHARC+ has a hardware float reciprocal seed instruction
-// `Fn = RECIPS Fy` that yields ~8 mantissa bits of 1/b. Two
-// Newton-Raphson refinements,
-//
-//     r' = r * (2.0 - b * r),
-//
-// converge quadratically to single-precision 1/b (~16 bits, then ~24
-// bits accurate). The final quotient is a * r. Two iterations are the
-// standard count for 24-bit mantissa convergence from an 8-bit seed.
-//
-// Register roles (all caller-clobber per SHARC+ C convention):
-//   F0  = running reciprocal r (also return value)
-//   F1  = scratch t = b*r and 2 - b*r
-//   F12 = constant 2.0f (loaded via integer-side R12 = 0x40000000;
-//         R and F views share the register file).
-//
-// Edge cases (denormals, signed zero, exact NaN/Inf semantics, rounding
-// modes other than round-to-nearest, and the Markstein last-bit
-// correction) are not handled: the test corpus exercises only normal
-// finite operands, matching the contract of this minimal helper.
-
-.SECTION/PM seg_pmco_fdiv;
-
-      .GLOBAL __lib_fdiv.;
-__lib_fdiv.:
-      F0  = RECIPS F8;                 // 8-bit accurate seed of 1/b
-      R12 = 0x40000000;                // F12 = 2.0f (IEEE bit pattern)
-
-      // Newton iteration 1: r <- r * (2 - b*r)
-      F1 = F8 * F0;
-      F1 = F12 - F1;
-      F0 = F0 * F1;
-
-      // Newton iteration 2: r <- r * (2 - b*r)
-      F1 = F8 * F0;
-      F1 = F12 - F1;
-      F0 = F0 * F1;
-
-      // q = a * r
-      F0 = F4 * F0;
-      RTS;
-.__lib_fdiv..end:
-      .type __lib_fdiv.,STT_FUNC;

@@ -148,11 +148,10 @@ PROCESSOR p0
                                   seg_swco____div64 seg_swco____mod64
                                   seg_pmco_divrem_u32 seg_pmco_divrem_s32
                                   seg_pmco_divrem_u64 seg_pmco_divrem_s64
-                                  seg_pmco_shl64 seg_pmco_div64_asm
+                                  seg_pmco_div64_asm
                                   seg_pmco_udiv64 seg_pmco_umod64
                                   seg_pmco_div32 seg_pmco_mod32
-                                  seg_pmco_udiv32 seg_pmco_umod32
-                                  seg_pmco_fdiv) )
+                                  seg_pmco_udiv32 seg_pmco_umod32) )
       } > mem_l1_block2
 
       // Buffers a DMA engine or the FIR accelerator streams through, in

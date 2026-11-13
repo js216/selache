@@ -6605,7 +6605,7 @@ fn runtime_helper_clobbers_reg(mi: &MachInstr, reg: u32) -> bool {
     }
     matches!(
         reloc.symbol.as_str(),
-        "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__divrem_s32" | "__divrem_u32"
+        "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__sel_divrem_s32" | "__sel_divrem_u32"
     ) && reg == 12
 }
 fn instr_writes_reg(instr: &Instruction, reg: u32) -> bool {
