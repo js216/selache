@@ -10,4 +10,3 @@ pub mod extnames;
 pub mod glob;
 pub mod symindex;
 pub mod testutil;
-pub mod version;

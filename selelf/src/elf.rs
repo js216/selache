@@ -107,9 +107,7 @@ pub const R_SHARC_ADDR_VAR: u32 = 0x1a;
 
 // SHARC processor-specific section types
 pub const SHT_LOPROC: u32 = 0x7000_0000;
-pub const SHT_SHARC_ALIGN: u32 = SHT_LOPROC;
 pub const SHT_SHARC_SYMCONSTR: u32 = SHT_LOPROC + 1;
-pub const SHT_SHARC_ATTR: u32 = SHT_LOPROC + 2;
 pub const SHT_SHARC_SEG_INFO: u32 = SHT_LOPROC + 3;
 
 // Section header flag constants
@@ -393,9 +391,7 @@ pub fn section_type_name(sh_type: u32) -> &'static str {
         SHT_DYNSYM => "DYNSYM",
         SHT_INIT_ARRAY => "INIT_ARRAY",
         SHT_FINI_ARRAY => "FINI_ARRAY",
-        SHT_SHARC_ALIGN => "ALIGN",
         SHT_SHARC_SYMCONSTR => "SYMCONSTR",
-        SHT_SHARC_ATTR => "PROC_ATTR",
         SHT_SHARC_SEG_INFO => "SEG_INFO",
         _ => "UNKNOWN",
     }
@@ -434,26 +430,6 @@ pub fn phdr_type_name(p_type: u32) -> &'static str {
         PT_PHDR => "PHDR",
         _ => "UNKNOWN",
     }
-}
-
-/// Decode a ULEB128 (Unsigned Little-Endian Base 128) value from `data`
-/// starting at `*pos`. Advances `*pos` past the encoded bytes.
-pub fn decode_uleb128(data: &[u8], pos: &mut usize) -> u64 {
-    let mut result: u64 = 0;
-    let mut shift: u32 = 0;
-    loop {
-        if *pos >= data.len() {
-            break;
-        }
-        let byte = data[*pos];
-        *pos += 1;
-        result |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            break;
-        }
-        shift += 7;
-    }
-    result
 }
 
 /// Return a human-readable name for a symbol binding value.
@@ -642,9 +618,7 @@ mod tests {
         assert_eq!(section_type_name(SHT_PROGBITS), "PROGBITS");
         assert_eq!(section_type_name(SHT_SYMTAB), "SYMTAB");
         assert_eq!(section_type_name(SHT_STRTAB), "STRTAB");
-        assert_eq!(section_type_name(SHT_SHARC_ALIGN), "ALIGN");
         assert_eq!(section_type_name(SHT_SHARC_SYMCONSTR), "SYMCONSTR");
-        assert_eq!(section_type_name(SHT_SHARC_ATTR), "PROC_ATTR");
         assert_eq!(section_type_name(0xffff_ffff), "UNKNOWN");
     }
 
@@ -668,56 +642,5 @@ mod tests {
         assert_eq!(phdr_type_name(PT_LOAD), "LOAD");
         assert_eq!(phdr_type_name(PT_NULL), "NULL");
         assert_eq!(phdr_type_name(0xffff_ffff), "UNKNOWN");
-    }
-
-    #[test]
-    fn test_decode_uleb128_single_byte() {
-        let data = [0x05];
-        let mut pos = 0;
-        assert_eq!(decode_uleb128(&data, &mut pos), 5);
-        assert_eq!(pos, 1);
-    }
-
-    #[test]
-    fn test_decode_uleb128_two_bytes() {
-        // 0x80 | 0x01 followed by 0x01 => 128
-        let data = [0x80, 0x01];
-        let mut pos = 0;
-        assert_eq!(decode_uleb128(&data, &mut pos), 128);
-        assert_eq!(pos, 2);
-    }
-
-    #[test]
-    fn test_decode_uleb128_multibyte() {
-        // 624485 = 0xE5 0x8E 0x26
-        let data = [0xe5, 0x8e, 0x26];
-        let mut pos = 0;
-        assert_eq!(decode_uleb128(&data, &mut pos), 624485);
-        assert_eq!(pos, 3);
-    }
-
-    #[test]
-    fn test_decode_uleb128_zero() {
-        let data = [0x00];
-        let mut pos = 0;
-        assert_eq!(decode_uleb128(&data, &mut pos), 0);
-        assert_eq!(pos, 1);
-    }
-
-    #[test]
-    fn test_decode_uleb128_at_offset() {
-        let data = [0xff, 0x05, 0x03];
-        let mut pos = 1;
-        assert_eq!(decode_uleb128(&data, &mut pos), 5);
-        assert_eq!(pos, 2);
-    }
-
-    #[test]
-    fn test_decode_uleb128_max_single() {
-        // 127 = 0x7f
-        let data = [0x7f];
-        let mut pos = 0;
-        assert_eq!(decode_uleb128(&data, &mut pos), 127);
-        assert_eq!(pos, 1);
     }
 }

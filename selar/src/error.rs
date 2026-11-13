@@ -12,6 +12,7 @@ pub enum Error {
     NoAction,
     MissingLibrary,
     MissingArgument(String),
+    UnknownOption(String),
     NotImplemented(String),
 }
 
@@ -25,6 +26,7 @@ impl fmt::Display for Error {
             Error::NoAction => write!(f, "no action switch specified"),
             Error::MissingLibrary => write!(f, "no library file specified"),
             Error::MissingArgument(what) => write!(f, "missing argument for {what}"),
+            Error::UnknownOption(opt) => write!(f, "unknown option {opt}"),
             Error::NotImplemented(what) => write!(f, "{what}: not yet implemented"),
         }
     }

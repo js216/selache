@@ -5,15 +5,13 @@
 mod archive;
 mod cli;
 mod error;
-mod version;
 
 use std::io::{self, Write};
 use std::path::Path;
 use std::process;
 
-use cli::{Action, VersionTag};
+use cli::Action;
 use error::Error;
-use selelf::version::VersionInfo;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -51,7 +49,6 @@ fn run(args: &[String]) -> error::Result<()> {
             }
             let mut arch = selelf::archive::Archive::new();
             arch.members = members;
-            apply_version_tag(&mut arch.version_info, &opts.version_tag)?;
             archive::write_file(&arch, lib_path)?;
             if opts.verbose {
                 eprintln!("created {}", opts.library);
@@ -70,10 +67,6 @@ fn run(args: &[String]) -> error::Result<()> {
                 }
             }
             arch.members.extend(new_members);
-            if opts.clear_version {
-                arch.version_info = VersionInfo::default();
-            }
-            apply_version_tag(&mut arch.version_info, &opts.version_tag)?;
             archive::write_file(&arch, lib_path)?;
         }
 
@@ -88,10 +81,6 @@ fn run(args: &[String]) -> error::Result<()> {
                 }
             }
             archive::delete_members(&mut arch, &opts.files)?;
-            if opts.clear_version {
-                arch.version_info = VersionInfo::default();
-            }
-            apply_version_tag(&mut arch.version_info, &opts.version_tag)?;
             archive::write_file(&arch, lib_path)?;
         }
 
@@ -129,13 +118,6 @@ fn run(args: &[String]) -> error::Result<()> {
             }
         }
 
-        Action::PrintVersion => {
-            let arch = selelf::archive::read_file(lib_path)?;
-            let stdout = io::stdout();
-            let mut out = stdout.lock();
-            archive::print_version(&arch, opts.print_all_version, &mut out)?;
-        }
-
         Action::Replace => {
             if opts.files.is_empty() {
                 return Err(Error::MissingArgument("object files".into()));
@@ -148,7 +130,6 @@ fn run(args: &[String]) -> error::Result<()> {
                 }
             }
             archive::replace_members(&mut arch, &new_members)?;
-            apply_version_tag(&mut arch.version_info, &opts.version_tag)?;
             archive::write_file(&arch, lib_path)?;
         }
 
@@ -157,23 +138,6 @@ fn run(args: &[String]) -> error::Result<()> {
         }
     }
 
-    Ok(())
-}
-
-fn apply_version_tag(info: &mut VersionInfo, tag: &Option<VersionTag>) -> error::Result<()> {
-    match tag {
-        Some(VersionTag::Simple(s)) => {
-            info.user_version = Some(s.clone());
-        }
-        Some(VersionTag::File(path)) => {
-            let content = std::fs::read_to_string(path)?;
-            info.apply_tx_file(&content);
-        }
-        Some(VersionTag::Validated(ver)) => {
-            info.set_validated_version(ver)?;
-        }
-        None => {}
-    }
     Ok(())
 }
 
@@ -186,17 +150,9 @@ fn print_usage() {
     eprintln!("  -d            remove the named members");
     eprintln!("  -e            write the named members to files (all members if none named)");
     eprintln!("  -p            list the members (only those matching the names, if any)");
-    eprintln!("  -pv           print the library's version tag");
-    eprintln!("  -pva          print every version field of the library");
-    eprintln!("  -anv          like -a, and drop the version information");
-    eprintln!("  -dnv          like -d, and drop the version information");
     eprintln!("  -s            not implemented");
     eprintln!("options:");
     eprintln!("  -i <file>     read more file names from <file>, separated by whitespace");
-    eprintln!("  -t <text>     set the version tag to <text>");
-    eprintln!("  -tx <file>    set version fields from <file>");
-    eprintln!("  -twc <n.n.n>  set a checked numeric version tag");
-    eprintln!("  -tnv          with -a or -d, drop the version information");
     eprintln!("  -v            name each file or member as it is handled");
     eprintln!("  -w            accepted, ignored");
     eprintln!("  -W<number>    accepted, ignored");

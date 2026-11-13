@@ -10,7 +10,7 @@ use crate::elf::ELFDATA2LSB;
 
 /// Build a minimal ELF32 relocatable object file.
 ///
-/// - `machine`: ELF e_machine value (0x85 for SHARC, 0x0 for version objects)
+/// - `machine`: ELF e_machine value (0x85 for SHARC)
 /// - `endian`: ELFDATA2LSB (1) or ELFDATA2MSB (2)
 /// - `symbols`: list of (name, is_global_defined). If `is_global_defined` is true,
 ///   the symbol gets STB_GLOBAL binding and sh_shndx pointing to .text.
@@ -246,14 +246,6 @@ pub fn make_archive_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
         }
     }
 
-    // Version member (minimal)
-    let version_elf = make_minimal_version_elf();
-    let version_member_start = cursor;
-    cursor += member_hdr_size + version_elf.len();
-    if !cursor.is_multiple_of(2) {
-        cursor += 1;
-    }
-
     let mut member_offsets: Vec<u32> = Vec::with_capacity(members.len());
     for &(_, data) in members {
         member_offsets.push(cursor as u32);
@@ -288,12 +280,6 @@ pub fn make_archive_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
         out.extend_from_slice(&ext_table.data);
         pad_to_even(&mut out);
     }
-
-    // Version member
-    debug_assert_eq!(out.len(), version_member_start);
-    write_test_member_header(&mut out, "__version.doj/", version_elf.len(), ar_fmag);
-    out.extend_from_slice(&version_elf);
-    pad_to_even(&mut out);
 
     // Object members
     for (i, &(name, data)) in members.iter().enumerate() {
@@ -347,48 +333,6 @@ fn pad_to_even(out: &mut Vec<u8>) {
     }
 }
 
-/// Build a minimal version ELF for test archives.
-fn make_minimal_version_elf() -> Vec<u8> {
-    use crate::elf::{ELFDATA2MSB, ELF_MAGIC, SHT_STRTAB};
-
-    let e = crate::elf::Endian::Big;
-
-    // Minimal: ELF header + null section + shstrtab section
-    let mut shstrtab = vec![0u8];
-    let strtab_name_off = shstrtab.len();
-    shstrtab.extend_from_slice(b".strtab\0");
-
-    let ehdr_size: usize = 52;
-    let shstrtab_file_off = ehdr_size;
-    let sh_table_off = shstrtab_file_off + shstrtab.len();
-    let total_sections = 2; // NULL + .strtab
-    let total_size = sh_table_off + total_sections * 40;
-    let mut out = vec![0u8; total_size];
-
-    out[0..4].copy_from_slice(&ELF_MAGIC);
-    out[4] = 1;
-    out[5] = ELFDATA2MSB;
-    out[6] = 1;
-    out[16..18].copy_from_slice(&e.write_u16(2)); // ET_EXEC
-    out[20..24].copy_from_slice(&e.write_u32(1)); // e_version
-    out[32..36].copy_from_slice(&e.write_u32(sh_table_off as u32));
-    out[44..46].copy_from_slice(&e.write_u16(52));
-    out[46..48].copy_from_slice(&e.write_u16(40));
-    out[48..50].copy_from_slice(&e.write_u16(total_sections as u16));
-    out[50..52].copy_from_slice(&e.write_u16(1)); // shstrndx
-
-    out[shstrtab_file_off..shstrtab_file_off + shstrtab.len()].copy_from_slice(&shstrtab);
-
-    // Section [1]: .strtab (shstrtab)
-    let base = sh_table_off + 40;
-    out[base..base + 4].copy_from_slice(&e.write_u32(strtab_name_off as u32));
-    out[base + 4..base + 8].copy_from_slice(&e.write_u32(SHT_STRTAB));
-    out[base + 16..base + 20].copy_from_slice(&e.write_u32(shstrtab_file_off as u32));
-    out[base + 20..base + 24].copy_from_slice(&e.write_u32(shstrtab.len() as u32));
-
-    out
-}
-
 fn write_u16(buf: &mut [u8], val: u16, is_le: bool) {
     let bytes = if is_le {
         val.to_le_bytes()
@@ -415,154 +359,6 @@ struct ShdrFields {
     sh_link: u32,
     sh_info: u32,
     sh_entsize: u32,
-}
-
-/// Build an ELF32 relocatable object with an alignment section.
-///
-/// The resulting ELF contains:
-///   [0] NULL, [1] .shstrtab, [2] .text, [3] .strtab, [4] .symtab,
-///   [5] .align.text (SHT_SHARC_ALIGN, sh_link=4, sh_info=2)
-///
-/// `align_data` is the raw bytes for the alignment section content.
-pub fn make_elf_with_align(align_data: &[u8], entsize: u32) -> Vec<u8> {
-    let is_le = true;
-    let endian: u8 = ELFDATA2LSB;
-
-    // Build .shstrtab
-    let mut shstrtab = vec![0u8]; // initial null
-    let shstrtab_name_off = shstrtab.len();
-    shstrtab.extend_from_slice(b".shstrtab\0");
-    let text_name_off = shstrtab.len();
-    shstrtab.extend_from_slice(b".text\0");
-    let strtab_name_off = shstrtab.len();
-    shstrtab.extend_from_slice(b".strtab\0");
-    let symtab_name_off = shstrtab.len();
-    shstrtab.extend_from_slice(b".symtab\0");
-    let align_name_off = shstrtab.len();
-    shstrtab.extend_from_slice(b".align.text\0");
-
-    // Build .strtab (empty, just null)
-    let strtab = vec![0u8];
-
-    // Build .text (4 bytes dummy)
-    let text_data = vec![0u8; 4];
-
-    // Build .symtab (just the null symbol)
-    let symtab = vec![0u8; 16];
-
-    // Layout
-    let ehdr_size = 52usize;
-    let shstrtab_off = ehdr_size;
-    let text_off = shstrtab_off + shstrtab.len();
-    let strtab_off = text_off + text_data.len();
-    let symtab_off = strtab_off + strtab.len();
-    let align_off = symtab_off + symtab.len();
-    let shtab_off = align_off + align_data.len();
-
-    let num_sections = 6u16;
-    let total_size = shtab_off + num_sections as usize * 40;
-    let mut out = vec![0u8; total_size];
-
-    // ELF header
-    out[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
-    out[4] = 1; // ELFCLASS32
-    out[5] = endian;
-    out[6] = 1;
-    write_u16(&mut out[16..], 1, is_le); // ET_REL
-    write_u16(&mut out[18..], 0x85, is_le); // SHARC
-    write_u32(&mut out[20..], 1, is_le);
-    write_u32(&mut out[32..], shtab_off as u32, is_le);
-    write_u16(&mut out[44..], 52, is_le);
-    write_u16(&mut out[46..], 40, is_le);
-    write_u16(&mut out[48..], num_sections, is_le);
-    write_u16(&mut out[50..], 1, is_le); // shstrndx
-
-    // Copy section data
-    out[shstrtab_off..shstrtab_off + shstrtab.len()].copy_from_slice(&shstrtab);
-    out[text_off..text_off + text_data.len()].copy_from_slice(&text_data);
-    out[strtab_off..strtab_off + strtab.len()].copy_from_slice(&strtab);
-    out[symtab_off..symtab_off + symtab.len()].copy_from_slice(&symtab);
-    out[align_off..align_off + align_data.len()].copy_from_slice(align_data);
-
-    // Section headers
-    // [0] NULL (zeros)
-    // [1] .shstrtab
-    write_shdr(
-        &mut out,
-        shtab_off + 40,
-        &ShdrFields {
-            sh_name: shstrtab_name_off as u32,
-            sh_type: 3,
-            sh_offset: shstrtab_off as u32,
-            sh_size: shstrtab.len() as u32,
-            sh_link: 0,
-            sh_info: 0,
-            sh_entsize: 0,
-        },
-        is_le,
-    );
-    // [2] .text
-    write_shdr(
-        &mut out,
-        shtab_off + 2 * 40,
-        &ShdrFields {
-            sh_name: text_name_off as u32,
-            sh_type: 1,
-            sh_offset: text_off as u32,
-            sh_size: text_data.len() as u32,
-            sh_link: 0,
-            sh_info: 0,
-            sh_entsize: 0,
-        },
-        is_le,
-    );
-    // [3] .strtab
-    write_shdr(
-        &mut out,
-        shtab_off + 3 * 40,
-        &ShdrFields {
-            sh_name: strtab_name_off as u32,
-            sh_type: 3,
-            sh_offset: strtab_off as u32,
-            sh_size: strtab.len() as u32,
-            sh_link: 0,
-            sh_info: 0,
-            sh_entsize: 0,
-        },
-        is_le,
-    );
-    // [4] .symtab
-    write_shdr(
-        &mut out,
-        shtab_off + 4 * 40,
-        &ShdrFields {
-            sh_name: symtab_name_off as u32,
-            sh_type: 2,
-            sh_offset: symtab_off as u32,
-            sh_size: symtab.len() as u32,
-            sh_link: 3,
-            sh_info: 1,
-            sh_entsize: 16,
-        },
-        is_le,
-    );
-    // [5] .align.text (SHT_SHARC_ALIGN = 0x70000000)
-    write_shdr(
-        &mut out,
-        shtab_off + 5 * 40,
-        &ShdrFields {
-            sh_name: align_name_off as u32,
-            sh_type: 0x7000_0000,
-            sh_offset: align_off as u32,
-            sh_size: align_data.len() as u32,
-            sh_link: 4, // symtab
-            sh_info: 2, // .text section
-            sh_entsize: entsize,
-        },
-        is_le,
-    );
-
-    out
 }
 
 /// Build an ELF32 relocatable object with a symconstraint section.

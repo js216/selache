@@ -14,7 +14,6 @@ use selelf::extnames;
 use selelf::symindex;
 
 use crate::error::Result;
-use crate::version;
 
 const AR_FMAG: &[u8; 2] = b"`\n";
 
@@ -33,13 +32,6 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
         ext_table.data.push(0);
     }
 
-    // Synthesize __version.doj only if there is version data to store
-    let version_elf = if archive.version_info.has_version_data() {
-        Some(version::synthesize_version_elf(&archive.version_info))
-    } else {
-        None
-    };
-
     // Two-pass: first compute sizes, then write
 
     // Compute symbol index
@@ -48,7 +40,6 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
     //   8 bytes: magic
     //   60 + symtab_size [+ pad]: symbol table member
     //   60 + extnames_size [+ pad]: extended names member (if non-empty)
-    //   60 + version_size [+ pad]: __version.doj member
     //   For each member: 60 + member_size [+ pad]
 
     // Symbol table placeholder - we'll compute its size after scanning symbols
@@ -83,15 +74,6 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
     let extnames_member_start = cursor;
     if !ext_table.data.is_empty() {
         cursor += MEMBER_HDR_SIZE + ext_table.data.len();
-        if !cursor.is_multiple_of(2) {
-            cursor += 1;
-        }
-    }
-
-    // __version.doj member (only if version data exists)
-    let version_member_start = cursor;
-    if let Some(ref ver_elf) = version_elf {
-        cursor += MEMBER_HDR_SIZE + ver_elf.len();
         if !cursor.is_multiple_of(2) {
             cursor += 1;
         }
@@ -143,22 +125,6 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
         debug_assert_eq!(out.len(), extnames_member_start);
         write_member_header(&mut out, "//", now, 0, 0, 0, ext_table.data.len());
         out.extend_from_slice(&ext_table.data);
-    }
-
-    // __version.doj member (only if version data exists)
-    if let Some(ref ver_elf) = version_elf {
-        debug_assert_eq!(out.len(), version_member_start);
-        write_member_header(
-            &mut out,
-            "__version.doj",
-            now,
-            0,
-            0,
-            0o100666,
-            ver_elf.len(),
-        );
-        out.extend_from_slice(ver_elf);
-        pad_to_even(&mut out);
     }
 
     // Object members
@@ -290,28 +256,10 @@ fn current_timestamp() -> u64 {
 /// Standard file mode: regular file + rw-rw-rw- (0o100666).
 const MEMBER_FILE_MODE: u32 = 0o100666;
 
-/// Print member list to stdout, with version info header.
+/// Print the member list.
 pub fn print_members(archive: &Archive, writer: &mut dyn Write) -> io::Result<()> {
-    // Version info header comes first
-    let ver_str = archive.version_info.format_version();
-    if !ver_str.is_empty() {
-        writeln!(writer, "{ver_str}")?;
-    }
     for member in &archive.members {
         writeln!(writer, "{}", member.name)?;
-    }
-    Ok(())
-}
-
-/// Print version info.
-pub fn print_version(archive: &Archive, all: bool, writer: &mut dyn Write) -> io::Result<()> {
-    if all {
-        writeln!(writer, "{}", archive.version_info.format_all())?;
-    } else {
-        let ver_str = archive.version_info.format_version();
-        if !ver_str.is_empty() {
-            writeln!(writer, "{ver_str}")?;
-        }
     }
     Ok(())
 }

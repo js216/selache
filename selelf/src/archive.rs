@@ -8,7 +8,6 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::extnames;
 use crate::symindex;
-use crate::version::{self, VersionInfo};
 
 pub const ELFA_MAGIC: &[u8; 8] = b"!<elfa>\n";
 pub const MEMBER_HDR_SIZE: usize = 60;
@@ -29,7 +28,6 @@ pub struct Member {
 #[derive(Debug, Clone, Default)]
 pub struct Archive {
     pub members: Vec<Member>,
-    pub version_info: VersionInfo,
     /// Symbol index entries parsed from the `/` symbol-table member.
     /// Each entry is (symbol_name, member_index) where member_index
     /// refers to `members[member_index]`. Empty if the archive has no
@@ -59,7 +57,7 @@ pub fn read(data: &[u8]) -> Result<Archive> {
     // `archive.members`. The symbol index stores header offsets; we
     // resolve them to member indices once the archive has been fully
     // walked so that indices remain stable regardless of how many
-    // special members (`/`, `//`, `__version.doj`) were skipped.
+    // special members (`/`, `//`) were skipped.
     let mut header_offset_to_member: Vec<(usize, usize)> = Vec::new();
 
     while pos + MEMBER_HDR_SIZE <= data.len() {
@@ -119,15 +117,6 @@ pub fn read(data: &[u8]) -> Result<Archive> {
         // Resolve member name
         let name = resolve_name(name_str, &extnames_data);
 
-        if name == "__version.doj" {
-            // Parse version info
-            if let Ok(info) = version::parse_version_elf(content) {
-                archive.version_info = info;
-            }
-            pos = content_end;
-            continue;
-        }
-
         let member_idx = archive.members.len();
         header_offset_to_member.push((header_pos, member_idx));
         archive.members.push(Member {
@@ -144,10 +133,10 @@ pub fn read(data: &[u8]) -> Result<Archive> {
 
     // Parse the symbol index and translate archive byte-offsets to
     // member indices in the retained member list. Offsets that point
-    // at non-retained members (symbol table, extended names table,
-    // `__version.doj`) are silently dropped; this preserves the
-    // invariant that every entry in `symbol_index` can be dereferenced
-    // as `members[member_index]`.
+    // at non-retained members (symbol table, extended names table)
+    // are silently dropped; this preserves the invariant that every
+    // entry in `symbol_index` can be dereferenced as
+    // `members[member_index]`.
     if !sym_index_raw.is_empty() {
         if let Ok(entries) = symindex::parse(&sym_index_raw) {
             for (name, offset) in entries {

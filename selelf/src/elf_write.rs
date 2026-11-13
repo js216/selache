@@ -9,7 +9,7 @@
 
 use crate::elf::{
     Endian, ELFDATA2LSB, ELF_MAGIC, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_NOBITS,
-    SHT_PROGBITS, SHT_RELA, SHT_SHARC_ALIGN, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_LOCAL,
+    SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_LOCAL,
     STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION,
 };
 
@@ -30,15 +30,11 @@ struct Section {
     data: Vec<u8>,
     /// For SHT_NOBITS, the logical size (no file data).
     nobits_size: u32,
-    /// Section alignment (sh_addralign). Default is 4.
+    /// Section alignment (sh_addralign), 4 unless set: the one carrier of
+    /// `.ALIGN`, which seld reads to place the section (layout.rs).
     alignment: u32,
     /// Entry size (sh_entsize). 0 for most sections; 1 for SW code.
     entsize: u32,
-    /// Section link (sh_link). Written as-is; 0 means "use symtab"
-    /// when the `link_to_symtab` flag is set.
-    link_to_symtab: bool,
-    /// Section info (sh_info). Points to another user section index.
-    info_section: u16,
 }
 
 /// A symbol to be emitted in the symbol table.
@@ -100,8 +96,6 @@ impl ElfWriter {
             nobits_size: 0,
             alignment: 1,
             entsize: 1,
-            link_to_symtab: false,
-            info_section: 0,
         });
         self.sections.len() as u16
     }
@@ -116,8 +110,6 @@ impl ElfWriter {
             nobits_size: 0,
             alignment: 2,
             entsize: 0,
-            link_to_symtab: false,
-            info_section: 0,
         });
         self.sections.len() as u16
     }
@@ -157,8 +149,6 @@ impl ElfWriter {
             nobits_size: size,
             alignment: 4,
             entsize: 0,
-            link_to_symtab: false,
-            info_section: 0,
         });
         // Section indices: 0 = NULL, 1..N = user sections
         self.sections.len() as u16
@@ -174,31 +164,6 @@ impl ElfWriter {
             nobits_size: 0,
             alignment: 4,
             entsize: 0,
-            link_to_symtab: false,
-            info_section: 0,
-        });
-        self.sections.len() as u16
-    }
-
-    /// Add an alignment section (`.align.<name>`) that the linker
-    /// uses for section placement metadata.
-    pub fn add_align_section(&mut self, code_section_name: &str, code_section_idx: u16) -> u16 {
-        let name = format!(".align.{code_section_name}");
-        // Single entry: offset=0, info=0, addend=0x001000c0
-        let mut data = Vec::with_capacity(12);
-        data.extend_from_slice(&0u32.to_le_bytes()); // offset
-        data.extend_from_slice(&0u32.to_le_bytes()); // info
-        data.extend_from_slice(&0x001000c0u32.to_le_bytes()); // addend
-        self.sections.push(Section {
-            name,
-            sh_type: SHT_SHARC_ALIGN,
-            sh_flags: 0,
-            data,
-            nobits_size: 0,
-            alignment: 1,
-            entsize: 12,
-            link_to_symtab: true,
-            info_section: code_section_idx,
         });
         self.sections.len() as u16
     }
@@ -611,16 +576,6 @@ impl ElfWriter {
             } else {
                 user_section_offsets[i] as u32
             };
-            let sh_link = if sec.link_to_symtab {
-                symtab_shidx as u32
-            } else {
-                0
-            };
-            let sh_info = if sec.info_section > 0 {
-                sec.info_section as u32
-            } else {
-                0
-            };
             write_shdr(
                 &mut out,
                 base,
@@ -630,8 +585,8 @@ impl ElfWriter {
                     sh_flags: sec.sh_flags,
                     sh_offset,
                     sh_size,
-                    sh_link,
-                    sh_info,
+                    sh_link: 0,
+                    sh_info: 0,
                     sh_addralign: sec.alignment,
                     sh_entsize: sec.entsize,
                 },

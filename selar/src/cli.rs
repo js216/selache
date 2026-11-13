@@ -13,17 +13,6 @@ pub enum Action {
     Print,
     Replace,
     Encrypt,
-    PrintVersion,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum VersionTag {
-    /// -t "string"
-    Simple(String),
-    /// -tx filename
-    File(String),
-    /// -twc nn.nn.nn
-    Validated(String),
 }
 
 #[derive(Debug)]
@@ -32,9 +21,6 @@ pub struct Options {
     pub library: String,
     pub files: Vec<String>,
     pub verbose: bool,
-    pub version_tag: Option<VersionTag>,
-    pub clear_version: bool,
-    pub print_all_version: bool,
     pub show_version: bool,
 }
 
@@ -43,9 +29,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     let mut library: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
     let mut verbose = false;
-    let mut version_tag: Option<VersionTag> = None;
-    let mut clear_version = false;
-    let mut print_all_version = false;
     let mut show_version = false;
 
     let mut i = 0;
@@ -59,51 +42,12 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "-p" => set_action(&mut action, Action::Print)?,
             "-r" => set_action(&mut action, Action::Replace)?,
             "-s" => set_action(&mut action, Action::Encrypt)?,
-            "-pv" => {
-                set_action(&mut action, Action::PrintVersion)?;
-            }
-            "-pva" => {
-                set_action(&mut action, Action::PrintVersion)?;
-                print_all_version = true;
-            }
-            "-anv" => {
-                set_action(&mut action, Action::Append)?;
-                clear_version = true;
-            }
-            "-dnv" => {
-                set_action(&mut action, Action::Delete)?;
-                clear_version = true;
-            }
-            "-tnv" => {
-                clear_version = true;
-            }
             "-v" => verbose = true,
             "-w" | "-m" | "-mm" => {
                 // Accepted but not yet implemented: -w (suppress warnings),
                 // -M (print deps), -MM (print deps + create)
             }
             "-version" | "--version" => show_version = true,
-            "-t" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::MissingArgument("-t".into()));
-                }
-                version_tag = Some(VersionTag::Simple(args[i].clone()));
-            }
-            "-tx" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::MissingArgument("-tx".into()));
-                }
-                version_tag = Some(VersionTag::File(args[i].clone()));
-            }
-            "-twc" => {
-                i += 1;
-                if i >= args.len() {
-                    return Err(Error::MissingArgument("-twc".into()));
-                }
-                version_tag = Some(VersionTag::Validated(args[i].clone()));
-            }
             "-i" => {
                 i += 1;
                 if i >= args.len() {
@@ -124,6 +68,9 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                         continue;
                     }
                 }
+                if other.starts_with('-') {
+                    return Err(Error::UnknownOption(args[i].clone()));
+                }
                 // Otherwise it's a positional argument (library or file)
                 if library.is_none() && (action.is_some() || show_version) {
                     library = Some(args[i].clone());
@@ -141,9 +88,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             library: String::new(),
             files,
             verbose,
-            version_tag,
-            clear_version,
-            print_all_version,
             show_version,
         });
     }
@@ -163,9 +107,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
         library: library.unwrap_or_default(),
         files,
         verbose,
-        version_tag,
-        clear_version,
-        print_all_version,
         show_version,
     })
 }
@@ -214,23 +155,10 @@ mod tests {
     }
 
     #[test]
-    fn test_version_switches() {
-        let opts = parse_args(&args(&["-c", "-t", "1.0", "lib.dlb", "a.doj"])).unwrap();
-        assert_eq!(opts.action, Action::Create);
-        assert_eq!(opts.version_tag, Some(VersionTag::Simple("1.0".into())));
-    }
-
-    #[test]
-    fn test_pv_switch() {
-        let opts = parse_args(&args(&["-pv", "lib.dlb"])).unwrap();
-        assert_eq!(opts.action, Action::PrintVersion);
-        assert!(!opts.print_all_version);
-    }
-
-    #[test]
-    fn test_pva_switch() {
-        let opts = parse_args(&args(&["-pva", "lib.dlb"])).unwrap();
-        assert_eq!(opts.action, Action::PrintVersion);
-        assert!(opts.print_all_version);
+    fn test_unknown_option() {
+        for sw in ["-pv", "-pva", "-anv", "-dnv", "-tnv", "-t", "-tx", "-twc"] {
+            let result = parse_args(&args(&["-c", sw, "lib.dlb", "a.doj"]));
+            assert!(matches!(result, Err(Error::UnknownOption(ref s)) if s == sw), "{sw}");
+        }
     }
 }
