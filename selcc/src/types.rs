@@ -414,7 +414,7 @@ pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
 /// themselves); otherwise the outer `pack` falls through.
 /// A bitfield sits at the next free bit after the member before it, and
 /// moves on only when it would cross a storage unit of its own base type
-/// (the rule cc21k follows: `struct { unsigned char m0; unsigned int m1:8; }`
+/// (the SHARC+ ABI rule: `struct { unsigned char m0; unsigned int m1:8; }`
 /// is four bytes with m1 in byte 1, not eight with m1 in byte 4).
 pub fn struct_size_bytes_ctx(fields: &[(String, Type)], pack: u8, ctx: &dyn TypeCtx) -> u32 {
     // Bits from the start of the struct, so a unit boundary is a multiple
@@ -443,9 +443,9 @@ pub fn struct_size_bytes_ctx(fields: &[(String, Type)], pack: u8, ctx: &dyn Type
                     max_align = align;
                 }
 
-                // A pack packs: cc21k runs the bits straight on across
-                // what would otherwise be a unit boundary, and warns that
-                // this is its own choice rather than gcc's.
+                // A pack packs: the bits run straight on across what
+                // would otherwise be a unit boundary, which is not what
+                // gcc does.
                 if pack == 0 && (bitpos % storage_bits) + w > storage_bits {
                     bitpos = align_up(bitpos, storage_bits);
                 }
@@ -1204,7 +1204,6 @@ mod tests {
         assert_eq!(width, Some(5));
     }
 
-    /// Measured against cc21k, which is the ABI selcc has to match.
     #[test]
     fn bitfield_follows_a_plain_member() {
         let u = |t: Type| Type::Unsigned(Box::new(t));

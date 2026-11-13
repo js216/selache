@@ -6,7 +6,7 @@
 /* @exp_ticks 0x11487 */
 /* @sim_err 8 */
 
-/* The transform the SR835's FFT mode runs, as plain C: radix-2 stages in
+/* The transform an FFT analyzer runs, as plain C: radix-2 stages in
  * place on bit-reversed input, the longer of a group's butterflies or a
  * twiddle's groups inside.  Its budget holds selcc to walking every
  * pointer on the DAGs, the twiddles by a variable stride among them.  The

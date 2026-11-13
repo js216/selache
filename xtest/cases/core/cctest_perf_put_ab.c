@@ -8,7 +8,7 @@
 /* @max_ticks 101969 */
 /* @slow_without compare_loops,dag_walks,derived_walks,forward_copies,fuse,graph,hoist,hwloops,index_walks,inline_fabs,pipeline,select_flags */
 
-/* The SR835 analyzer's input gathering (dsp/fftk_asm.s's afft_put_ab in
+/* An FFT analyzer's input gathering (dsp/fftk_asm.s's afft_put_ab in
    C): count samples of A and B times a window walked by ws words, 1 or
    -1, into the real and imaginary parts, the peak raised to the largest
    |a| or |b|.  Built with -DPUT_AB_ASM, the assembly runs instead, and

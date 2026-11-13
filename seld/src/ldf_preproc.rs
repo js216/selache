@@ -941,9 +941,9 @@ mod tests {
 
     #[test]
     fn define_function_with_paste() {
-        let out = pp("#define RT(n) lib ## n ## .dlb\nRT(cc)\n");
-        // The expansion should contain libcc.dlb
-        assert!(out.contains("libcc.dlb"), "got: {out}");
+        let out = pp("#define RT(n) lib ## n ## .dlb\nRT(a)\n");
+        // The expansion should contain liba.dlb
+        assert!(out.contains("liba.dlb"), "got: {out}");
     }
 
     #[test]

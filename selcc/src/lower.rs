@@ -5259,7 +5259,7 @@ fn lower_discarded_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<()> {
 ///
 /// Without this `vs.a` on a `volatile struct` came back as plain `int`,
 /// so a discarded read of it was not recognised as a volatile access
-/// and dead-code elimination took it -- cc21k emits the load.
+/// and dead-code elimination took it.
 fn qualify_member_from_base(base: &Type, member: Type, ctx: &LowerCtx) -> Type {
     let resolved = resolve_type_chain(base, ctx);
     let mut out = member;
@@ -15486,7 +15486,7 @@ fn flatten_narrow_array_local(
 /// storage is written in one `Store` per word, accumulating multiple
 /// leaves with shift-and-or.  Used for both `char` (`leaf_bytes=1`)
 /// and `short` (`leaf_bytes=2`) leaf types so multi-dim layouts pack
-/// contiguously across row boundaries the way cces emits them.
+/// contiguously across row boundaries.
 fn lower_narrow_array_init(
     ctx: &mut LowerCtx,
     items: &[Expr],
@@ -17167,7 +17167,7 @@ fn function_ptr_variadic_named(ty: &Type, ctx: &LowerCtx) -> Option<usize> {
 /// How many argument slots an indirect call still passes in `ARG_REGS`;
 /// `None` for the default of all of them.  A variadic pointer cuts the
 /// sequence at its named count, and a `_Complex` parameter cuts it at
-/// that parameter -- the reference ABI pushes the complex and every
+/// that parameter -- the SHARC+ ABI pushes the complex and every
 /// argument after it.  Calling a complex-parameter callee through a
 /// pointer used to take the plain register path while the callee read
 /// its arguments off the stack.

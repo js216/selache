@@ -728,7 +728,7 @@ PROCESSOR core0 {
     assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
     let content = std::fs::read_to_string(work.join("out.map")).expect("out.map missing");
     // The reserve is placed at the HIGH end of the BW segment to
-    // match cc21k's behaviour and the SHARC+ stack-grows-down
+    // match the SHARC+ stack-grows-down
     // convention (startup.s sets `I7 = ldf_stack_space` and pushes
     // through wraparound, so `ldf_stack_space` must point at the
     // top of the buffer or the first push corrupts memory below

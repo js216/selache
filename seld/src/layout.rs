@@ -367,8 +367,8 @@ fn allocate_reserve(
     // expects `ldf_stack_space` to be the HIGH end of that region:
     // `I7 = ldf_stack_space; B7 = I7; L7 = ldf_stack_length;` sets
     // up a circular-buffer stack that wraps from B7 to B7+L7-1, so
-    // the first push writes at the top word of the buffer. cc21k
-    // anchors RESERVE at the high end of its target memory; a
+    // the first push writes at the top word of the buffer. RESERVE
+    // is anchored at the high end of its target memory; a
     // low-end placement leaves the wrap pointing into bytes outside
     // the reserved range and the first push corrupts whatever lives
     // immediately before the stack.

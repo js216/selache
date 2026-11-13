@@ -993,7 +993,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
     match *instr {
         Instruction::Nop => Ok(0),
         Instruction::Idle => Ok(1u64 << 39),
-        // 0x19 in bits[47:40], the word easm21k emits.  This used to
+        // 0x19 in bits[47:40].  This used to
         // return 0 on the reasoning that the VISA compressor catches
         // Rframe first and emits the 16-bit 0x1901 parcel, so the
         // placeholder was never written.  That holds only inside a VISA
@@ -1212,7 +1212,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
 }
 
 // ---------------------------------------------------------------------------
-// Types 3, 4 and 14d with a byte or short-word width.  easm21k 3.1.0:
+// Types 3, 4 and 14d with a byte or short-word width:
 //   r3=dm(i0,m4)(bw)      513e01b00000    r3=dm(i0,m4)(swse)  513e41b10000
 //   r3=dm(i1,0x3)(sw)     627e19b40000    r3=pm(i8,0x3)(bwse) 617e19b10000
 //   r2=dm(0x12456)(bw)    1a0200012456    dm(0x12456)=r2(sw)  1b4200012456
@@ -1508,10 +1508,10 @@ fn encode_mul(op: &MulOp) -> Result<u32, EncodeError> {
         MulOp::ClrMrf => (0x14, 0, 0, 0),
         MulOp::ClrMrb => (0x16, 0, 0, 0),
         // `Rn = sat mrf/mrb` at `0000 fNNx` with f=1 (fractional).
-        // easm21k: Rn=SAT 0x09/0x0B, MRx=SAT 0x0D/0x0F, Rn=RND
+        // Rn=SAT 0x09/0x0B, MRx=SAT 0x0D/0x0F, Rn=RND
         // 0x19/0x1B, MRx=RND 0x1D/0x1F.  These were 0x08/0x0A and the
         // rounding block was 0x18..0x1E under the name TRNC, which is
-        // not a mnemonic easm21k knows at all.
+        // not a mnemonic at all.
         MulOp::SatMrf { rn } => (0x09, rn, 0, 0),
         MulOp::SatMrb { rn } => (0x0B, rn, 0, 0),
         MulOp::SatMrfDest => (0x0D, 0, 0, 0),
@@ -1643,8 +1643,8 @@ fn encode_multi(op: &MultiOp) -> Result<u32, EncodeError> {
             //   bits[15:0]  = register fields
             // Fixed point: mf_op = (mul_sel + 1) << 2 | alu_sel, so the
             // plain `Rm = Rxm * Rym (SSFR)` is 0b000100.  Float: 0b011_aaa.
-            // Both as easm21k 3.1.0 assembles them; numbering the fixed
-            // multiplies from zero shifted each onto the next.
+            // Numbering the fixed multiplies from zero shifted each onto
+            // the next.
             let mf_op = if fp {
                 0b011_000u32 | (alu_sel as u32 & 7)
             } else {
@@ -1738,8 +1738,7 @@ fn encode_type11a(
     lr: bool,
     compute: Option<ComputeOp>,
 ) -> Result<u64, EncodeError> {
-    // RTS is 000_01010 and RTI 000_01011; (DB) is bit 26 and (LR) bit 24,
-    // as easm21k encodes them.
+    // RTS is 000_01010 and RTI 000_01011; (DB) is bit 26 and (LR) bit 24.
     let comp = encode_compute_opt(&compute)?;
     let x = if interrupt { 1u64 } else { 0u64 };
     let j = if delayed { 1u64 } else { 0u64 };
@@ -1777,8 +1776,8 @@ fn encode_type2(cond: u8, compute: ComputeOp) -> Result<u64, EncodeError> {
 //   bits[23:0] = offset24 (signed)
 // ---------------------------------------------------------------------------
 
-/// Type 8a/8b, as easm21k 3.1.0 assembles them: bit 39 CALL, bit 38
-/// (LA), bits[37:33] cond, bit 26 (DB), bit 24 (CI), then the address.
+/// Type 8a/8b: bit 39 CALL, bit 38 (LA), bits[37:33] cond, bit 26
+/// (DB), bit 24 (CI), then the address.
 fn encode_branch(
     call: bool,
     cond: u8,
@@ -1858,9 +1857,8 @@ fn encode_type11(
 // bit[25]     = ELSE (compute runs when the condition is false)
 // bits[22:0]  = compute
 //
-// Every field above is what CCES 3.1.0 easm21k emits.  The I register
-// and DB used to sit at bits[26:24] and bit[32], which put the I field
-// where the vendor reads DB and lost the top bit of I entirely; the
+// The I register and DB used to sit at bits[26:24] and bit[32], which
+// put the I field where DB belongs and lost the top bit of I entirely; the
 // disassembler read them back from the same wrong places, so the two
 // agreed with each other and nothing noticed.  Only the VISA-compressed
 // form of this instruction executes in practice -- it is built from the
@@ -1943,7 +1941,7 @@ fn encode_type3(a: &UregDagMoveArgs, compute: &Option<ComputeOp>) -> Result<u64,
     }
     // A store, and a post-modify load, take a universal register from
     // outside the addressing DAG (UREGXDAG1/2 in the Type 3a ACCESS
-    // table); easm21k refuses the rest.
+    // table); the rest are refused.
     if a.write || a.post_modify {
         refuse_same_dag("Type 3", a.pm, a.ureg)?;
     }
@@ -2019,8 +2017,7 @@ fn encode_type4(
     let g = if access.pm { 1u64 } else { 0u64 };
     let d = if access.write { 1u64 } else { 0u64 };
 
-    // Type 4a bit layout (Programming Reference, Figure 14-10; easm21k
-    // agrees byte for byte):
+    // Type 4a bit layout (Programming Reference, Figure 14-10):
     //   bits[47:45] = 011
     //   bit[44]     = 0 (distinguishes Type 4 from Type 5)
     //   bits[43:41] = i_addr (I register index, 0-7)
@@ -2148,8 +2145,7 @@ fn encode_type1(
 // bits[31:0] = data32 (32-bit immediate, treated as unsigned in encoding)
 // ---------------------------------------------------------------------------
 
-/// Type 19: `Ia = MODIFY(Ib, data32)` / `Ia = BITREV(Ib, data32)`, as
-/// easm21k 3.1.0 assembles them.
+/// Type 19: `Ia = MODIFY(Ib, data32)` / `Ia = BITREV(Ib, data32)`.
 ///
 ///   bits[47:40] = 0x16 (unscaled; bit 39 = BITREV) or
 ///                 0x15 (scaled; bit 39 = (NW), clear for (SW))
@@ -2191,8 +2187,7 @@ fn encode_type19(
     Ok((op << 40) | (b39 << 39) | (g << 38) | (dest_xor << 35) | (i_field << 32) | data32)
 }
 
-/// Type 7a: `IF cond compute, Ia = MODIFY(Ib, Mc)`, as easm21k 3.1.0
-/// assembles it.
+/// Type 7a: `IF cond compute, Ia = MODIFY(Ib, Mc)`.
 ///
 ///   bits[47:40] = 0x04
 ///   bit[39]     = (NW)
@@ -2283,8 +2278,8 @@ fn encode_type14(
 ) -> Result<u64, EncodeError> {
     let g = if pm { 1u64 } else { 0 };
     let d = if write { 1u64 } else { 0 };
-    // easm21k encodes `r1=dm(0x100)` as 10 01 00 00 01 00 and the same
-    // instruction with `(LW)` as 10 81 00 00 01 00, so the long-word
+    // `r1=dm(0x100)` is 10 01 00 00 01 00 and the same
+    // instruction with `(LW)` is 10 81 00 00 01 00, so the long-word
     // selector is bit 39 -- the top bit of the ureg field, which the
     // R0..R15 codes (0x00..0x0F) never use.
     let l = if lw { 1u64 } else { 0 };
@@ -2431,10 +2426,9 @@ fn type15_ureg_code(ureg: Ureg) -> Option<u16> {
 
 /// Op field (bits 23:16) of an immediate shift.
 ///
-/// Measured against easm21k 3.1.0, which assembles `LSHIFT` to 0x00,
-/// `ASHIFT` to 0x01, `FEXT` to 0x10, `FDEP` to 0x11, the `(SE)` forms
-/// to 0x12/0x13, `ROT` to 0x02, `Rn = Rn OR LSHIFT` to 0x08, `OR
-/// ASHIFT` to 0x09 and `OR FDEP` to 0x19/0x1B; it refuses `OR ROT` and
+/// `LSHIFT` is 0x00, `ASHIFT` 0x01, `FEXT` 0x10, `FDEP` 0x11, the
+/// `(SE)` forms 0x12/0x13, `ROT` 0x02, `Rn = Rn OR LSHIFT` 0x08, `OR
+/// ASHIFT` 0x09 and `OR FDEP` 0x19/0x1B; there is no `OR ROT` and no
 /// `OR FEXT`.  So the variant occupies all four low bits
 /// -- bit 3 is the `Rn OR` prefix, bit 1 the sign-extending form, bit
 /// 0 picks ASHIFT over LSHIFT and FDEP over FEXT -- and masking it to
@@ -2479,12 +2473,12 @@ mod tests {
     use super::*;
     use crate::disasm;
 
-    /// Every immediate shift spelling, with the word easm21k 3.1.0
-    /// assembles it to.  The op field is four bits wide, so masking it
+    /// Every immediate shift spelling, with its op field, which is four
+    /// bits wide, so masking it
     /// to two dropped the `Rn OR` prefix from three instructions and
     /// confused FDEP with its sign-extending form.
     #[test]
-    fn immediate_shifts_encode_the_way_easm21k_does() {
+    fn immediate_shifts_encode_all_four_op_bits() {
         // (shift_type, sub_op, imm, data_hi, expected op field)
         let cases: &[(u8, u8, u8, u8, u64)] = &[
             (0, 0x0, 5, 0x00, 0x00),    // LSHIFT Rx BY 5
@@ -2523,8 +2517,8 @@ mod tests {
         }
     }
 
-    /// `Rn = Rn OR FEXT` is not an instruction -- easm21k refuses the
-    /// spelling -- and 0x12 is the sign-extending extract.
+    /// `Rn = Rn OR FEXT` is not an instruction, and 0x12 is the
+    /// sign-extending extract.
     #[test]
     fn a_sign_extending_extract_is_not_an_or_extract() {
         let text = roundtrip(&Instruction::ImmShift {
@@ -2609,9 +2603,9 @@ mod tests {
 
     // -- Type 11a: RTS/RTI --
 
-    /// Returns as easm21k encodes them (48-bit, /NW section).
+    /// Returns in their 48-bit form (/NW section).
     #[test]
-    fn returns_match_easm21k() {
+    fn returns_encode() {
         let ret = |interrupt, cond, delayed, lr| {
             encode(&Instruction::Return { interrupt, cond, delayed, lr, compute: None }).unwrap()
         };
@@ -3026,8 +3020,8 @@ mod tests {
         assert_eq!(text, "MRF = 0");
     }
 
-    // The rounding block is RND: easm21k does not know TRNC, and puts
-    // `R5 = RND MRF` at 0x19, not the 0x1C this used to assert.
+    // The rounding block is RND: there is no TRNC, and
+    // `R5 = RND MRF` is at 0x19, not the 0x1C this used to assert.
     #[test]
     fn roundtrip_rnd_mrf_reg() {
         let text = roundtrip(&Instruction::Compute {
@@ -3038,8 +3032,8 @@ mod tests {
     }
 
     #[test]
-    fn sat_and_rnd_match_the_vendor_assembler() {
-        // Words easm21k emits, register field 3 where there is one.
+    fn sat_and_rnd_words() {
+        // Register field 3 where there is one.
         for (op, want) in [
             (MulOp::SatMrf { rn: 3 }, 0x013e00109300u64),
             (MulOp::SatMrb { rn: 3 }, 0x013e0010b300),
@@ -3316,10 +3310,10 @@ mod tests {
         assert_eq!(text, "PM (-0x3,I10)=R5");
     }
 
-    /// easm21k 3.1.0: `R1 = R1 * R5 (SSI), R3 = PM (0x1,I10)` is
+    /// `R1 = R1 * R5 (SSI), R3 = PM (0x1,I10)` is
     /// 653e09970115 -- G in bit 40, bit 38 the post-modify bit.
     #[test]
-    fn type4_pm_matches_easm21k() {
+    fn type4_pm_sets_g_in_bit_40() {
         let w = encode(&Instruction::ComputeLoadStore {
             compute: Some(ComputeOp::Mul(MulOp::MulSsi { rn: 1, rx: 1, ry: 5 })),
             access: MemAccess {
@@ -3919,11 +3913,11 @@ mod tests {
         }
     }
 
-    /// Type 3 words for PM accesses, as easm21k 3.1.0 assembles them.
+    /// Type 3 words for PM accesses.
     /// Bit 32 selects PM; without it every PM transfer was a DM one
     /// through the DAG1 register of the same number.
     #[test]
-    fn type3_pm_transfers_match_easm21k() {
+    fn type3_pm_transfers_set_bit_32() {
         // R5 = PM(M14, I12)
         assert_eq!(encode_word(&dag_move(true, false, 0x05, false)).unwrap(), 0x49bf_0280_0000);
         // PM(M14, I12) = R5
@@ -3938,8 +3932,8 @@ mod tests {
 
     /// A store, or a post-modify load, of a register from the DAG that
     /// forms the address is not an instruction (Programming Reference,
-    /// Types 3 and 15: the Ureg may not be from the same DAG); easm21k
-    /// refuses it.  A pre-modify load may name any register.
+    /// Types 3 and 15: the Ureg may not be from the same DAG).  A
+    /// pre-modify load may name any register.
     #[test]
     fn same_dag_transfers_are_refused() {
         // DM(M6, I4) = B0, B0 = DM(I4, M6)
@@ -4099,12 +4093,11 @@ mod tests {
     // instruction runs a different operation on real silicon.
     // ──────────────────────────────────────────────────────────
 
-    // Every word below is what CCES 3.1.0 easm21k emits for the same
-    // source line.  selas used to drop the ELSE compute and emit the
+    // Absolute words.  selas used to drop the ELSE compute and emit the
     // bare Type 10 jump (0x070000000002 for the first of these), which
     // silently ran a different program.
     #[test]
-    fn type11_matches_the_vendor_assembler() {
+    fn type11_encodes_the_else_compute() {
         let add = ComputeOp::Alu(AluOp::Add {
             rn: 0,
             rx: 1,
@@ -4112,8 +4105,8 @@ mod tests {
         });
         // EQ is condition 0; NE is 16, the NOT half of the encoding.
         // Bit 25 is ELSE, not "a compute is here": without the keyword
-        // the compute runs whatever the condition does, and easm21k
-        // leaves the bit clear.
+        // the compute runs whatever the condition does, and the
+        // bit is clear.
         let els = CondCompute { op: add, els: true };
         let always = CondCompute { op: add, els: false };
         let cases: [(bool, u8, i8, CondCompute, u64); 5] = [
@@ -4160,13 +4153,12 @@ mod tests {
         }
     }
 
-    // Absolute encodings from CCES 3.1.0 easm21k.  These have to be
+    // Absolute encodings.  These have to be
     // absolute: the encoder put the I register and DB in the wrong
     // fields and the disassembler read them back from the same wrong
-    // fields, so every round-trip agreed with itself.  Only a word from
-    // outside selache can tell the two apart.
+    // fields, so every round-trip agreed with itself.
     #[test]
-    fn type9a_matches_the_vendor_assembler() {
+    fn type9a_encodes_absolute_words() {
         // (call, cond, pm_i, pm_m, delayed, compute, want)
         let add = ComputeOp::Alu(AluOp::Add {
             rn: 0,
@@ -4230,7 +4222,7 @@ mod tests {
     // a NOP there leaves the caller's frame pointer unrestored.
     #[test]
     fn rframe_has_a_48_bit_form() {
-        // 0x190000000000 is what easm21k emits under .NOCOMPRESS.
+        // 0x190000000000 is the word under .NOCOMPRESS.
         assert_eq!(
             encode_word(&Instruction::Rframe).expect("encode"),
             0x190000000000

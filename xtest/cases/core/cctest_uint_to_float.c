@@ -12,11 +12,11 @@
    rounds to nearest -- on this part it truncates (known_bugs/README.md),
    and 0xFFFFFFFF came back 4294967040.0f where it should be 2^32.
 
-   cc21k is the oracle here, not the host: both toolchains truncate any
+   The host is not the oracle here: the SHARC+ FPU truncates any
    conversion needing more than 24 significant bits, so gcc and clang
-   answer 0x3353c93d for this and neither compiler on this silicon does.
-   Measured on the board 2026-09-14, selcc and cc21k both give
-   0x1e1caea2; before the fix selcc gave 0x0d769300. */
+   answer 0x3353c93d for this and the board does not.  Measured on the
+   board 2026-09-14, selcc gives 0x1e1caea2; before the fix it gave
+   0x0d769300. */
 
 #define NU 200
 union bits { float f; unsigned u; };

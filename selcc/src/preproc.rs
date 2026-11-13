@@ -996,8 +996,8 @@ impl Preprocessor {
     /// does not close, the arguments come from the source.
     /// Without this `#define ID(x) x` with `ID(ADD)(1,2)` left
     /// `ADD(1,2)` standing, which reads as a call to a function of that
-    /// name -- a different program from the one both cc21k and gcc
-    /// compile, and a silent one wherever such a function exists.
+    /// name -- a different program from the one gcc compiles, and a
+    /// silent one wherever such a function exists.
     #[allow(clippy::too_many_arguments)]
     fn take_args_from_source(
         &self,
@@ -2218,9 +2218,9 @@ fn stringify_arg(arg: &str) -> String {
     s.push('"');
     // C99 6.10.3.2p2: white space between the argument's tokens becomes
     // one space, and white space at either end is dropped.  Keeping the
-    // run verbatim turned `S(a  +  b)` into "a  +  b" where gcc and
-    // cc21k both give "a + b".  Inside a string or character literal the
-    // spacing is part of the token and stays as written.
+    // run verbatim turned `S(a  +  b)` into "a  +  b" where gcc gives
+    // "a + b".  Inside a string or character literal the spacing is
+    // part of the token and stays as written.
     let mut in_string = false;
     let mut in_char = false;
     let mut escaped = false;
@@ -3952,7 +3952,7 @@ mod tests {
 
     /// C99 6.10.3.2p2: a run of white space between the argument's
     /// tokens becomes one space; inside a literal it stays as written.
-    /// gcc and cc21k agree on every case here.
+    /// gcc gives the same in every case here.
     #[test]
     fn stringify_collapses_white_space_runs() {
         assert_eq!(stringify_arg("a  +  b"), "\"a + b\"");

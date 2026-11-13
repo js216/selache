@@ -1469,7 +1469,7 @@ fn seven_tap_pairs_over_restrict_pointers_overlap() {
 }
 
 /// An address before the start of an object in a static initializer
-/// (C99 6.5.6p8 leaves it undefined; gcc and cc21k fold it): the linker
+/// (C99 6.5.6p8 leaves it undefined; gcc folds it): the linker
 /// places it a word below the array, and a step forward reaches it.
 #[test]
 fn an_address_before_an_object_is_linked_below_it() {

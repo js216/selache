@@ -84,15 +84,14 @@ start:
       NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP;
       .COMPRESS;
 
-      // M-register defaults the the SHARC+ C compiler C calling convention
-      // expects. M14=+1 is load-bearing: it compensates the -1
+      // M-register defaults the C calling convention expects. M14=+1 is load-bearing: it compensates the -1
       // baked into the return PC pushed by `cjump x. (db)`, so
       // the callee's `jump (m14, i12)` lands on the right insn.
       M5  =  0;  M6  = +1;  M7  = -1;
       M13 =  0;  M14 = +1;  M15 = -1;
 
       // Zero every L register except L6/L7 (the stack length,
-      // set below). the SHARC+ C compiler expects the stack DAG to be a circular
+      // set below). C code expects the stack DAG to be a circular
       // buffer; non-zero L on any other DAG would also turn it
       // into a circular buffer, so we zero the rest.
       L0 = 0;  L1 = 0;  L2  = 0; L3  = 0;
@@ -117,7 +116,7 @@ start:
       // MODE1: enable circular buffer addressing (CBUFEN), the
       // 32-bit floating-point rounding boundary (RND32), and
       // nested interrupt mode (NESTM). These match the state
-      // the the SHARC+ C compiler C runtime expects.
+      // compiled C expects.
       BIT SET MODE1 (BIT_MODE1_CBUFEN | BIT_MODE1_RND32 | BIT_MODE1_NESTM);
       NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP;
       NOP; NOP; NOP;
@@ -125,9 +124,9 @@ start:
       // The instruction-conflict cache, which supplies the instruction
       // whose fetch an access to data over the PM bus displaces: the boot
       // ROM leaves it disabled (MODE2.CADIS), and every instruction that
-      // reads data over the PM bus then takes an extra cycle.  Invalidated
-      // and enabled as the CCES runtime does (set_c.asm); no PM data
-      // access may follow a cache enable directly (PRM, Cache Restrictions).
+      // reads data over the PM bus then takes an extra cycle.  Invalidated,
+      // then enabled; no PM data access may follow a cache enable
+      // directly (PRM, Cache Restrictions).
       BIT SET MODE2 BIT_MODE2_CADIS;
       FLUSH CACHE;
       BIT CLR MODE2 BIT_MODE2_CADIS;

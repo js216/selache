@@ -66,12 +66,9 @@ pub fn generate(
     let shstrtab_name_off = shstrtab.len() as u32;
     shstrtab.extend_from_slice(b".shstrtab\0");
 
-    // .adi.attributes -- the per-section encoding metadata the vendor
-    // loader needs.  selas puts one in every object it writes and the
-    // link used to drop it, so `elfloader` on a seld executable said
-    // "Unknown return value 0 for attribute tag Tag_Scn_bit_size" once
-    // per section and packed the loader stream as if every one of them
-    // were 32-bit data.
+    // .adi.attributes -- the per-section encoding metadata: how wide
+    // each section's words are.  selas puts one in every object it
+    // writes and the link used to drop it.
     let adi_name_off = shstrtab.len() as u32;
     shstrtab.extend_from_slice(b".adi.attributes\0");
 
@@ -436,9 +433,8 @@ pub fn generate(
 ///
 /// The same ARM-style envelope selas writes for an object: a file block
 /// naming the processor, then one section block per output section
-/// saying how wide its words are.  The vendor loader reads the section
-/// blocks to decide how to pack each section into the boot stream, and
-/// with none present it assumed 32-bit data for all of them.
+/// saying how wide its words are, which is what tells a loader how to
+/// pack each section into the boot stream.
 ///
 /// `Tag_Encoding` (0x12) is 3 for a short-word code section and 2 for a
 /// plain PM one; a data section has none.  `Tag_Scn_bit_size` (0x13) is
@@ -644,12 +640,8 @@ mod tests {
 
     #[test]
     fn adi_attributes_describe_every_output_section() {
-        // The vendor loader reads these to decide how wide each
-        // section's words are.  The link used to drop the section
-        // selas puts in every object, and `elfloader` then reported
-        // "Unknown return value 0 for attribute tag Tag_Scn_bit_size"
-        // once per section and packed the boot stream as if all of
-        // them were 32-bit data.
+        // The link used to drop the section selas puts in every
+        // object, leaving no word width for any section.
         let mk = |name: &str, q: SectionQualifier| PlacedSection {
             output_name: name.into(),
             object_idx: 0,

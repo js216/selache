@@ -331,7 +331,7 @@ def resolve_undefined(text, names):
     return "\n".join(out)
 
 
-# GCC's predefined macros as the SR835 has them, for deciding the
+# GCC's predefined macros as the target has them, for deciding the
 # conditionals a test tests them in; selcc predefines none of them.
 TARGET_MACROS = {"__CHAR_BIT__": 8, "__SIZEOF_SHORT__": 2, "__SIZEOF_INT__": 4, "__SIZEOF_LONG__": 4,
                  "__SIZEOF_LONG_LONG__": 8, "__SIZEOF_POINTER__": 4, "__SIZEOF_FLOAT__": 4,
@@ -340,7 +340,7 @@ TARGET_MACROS = {"__CHAR_BIT__": 8, "__SIZEOF_SHORT__": 2, "__SIZEOF_INT__": 4, 
                  "__ORDER_LITTLE_ENDIAN__": 1234, "__ORDER_BIG_ENDIAN__": 4321, "__ORDER_PDP_ENDIAN__": 3412,
                  "__SCHAR_MAX__": 127, "__SHRT_MAX__": 32767, "__INT_MAX__": 2147483647,
                  "__LONG_MAX__": 2147483647, "__LONG_LONG_MAX__": 9223372036854775807}
-# GCC's predefined macros the SR835 has no counterpart of.
+# GCC's predefined macros the target has no counterpart of.
 TARGET_UNDEFINED = {"__SIZEOF_INT128__", "__ELF__"}
 # Their C99 spellings outside a conditional, with the header that gives
 # each.
@@ -363,7 +363,7 @@ C99_MACROS = {"__CHAR_BIT__": ("CHAR_BIT", "limits.h"), "__SCHAR_MAX__": ("SCHAR
 
 def resolve_target(text):
     """text with each conditional that tests a GCC predefined macro decided
-    as the SR835 has it, and the macros elsewhere in their C99 spellings;
+    as the target has it, and the macros elsewhere in their C99 spellings;
     None when a conditional cannot be decided."""
     names = re.compile(r"\b__[A-Z0-9_]+__\b")
 

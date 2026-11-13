@@ -112,8 +112,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         // `.dlb` on the command line is an archive: route it through
         // the same on-demand-pull machinery that LDF-declared archives
         // use so seld interoperates with build systems that pass
-        // libxtest.dlb / libfoo.dlb directly to the linker (the same
-        // way cc21k does).
+        // libxtest.dlb / libfoo.dlb directly to the linker.
         if path.ends_with(".dlb") {
             cli_archives.push(libs::load_archive_at(std::path::PathBuf::from(path))?);
             continue;

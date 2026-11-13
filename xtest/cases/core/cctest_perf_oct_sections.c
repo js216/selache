@@ -8,7 +8,7 @@
 /* @max_ticks 44399 */
 /* @slow_without address_regs,dag_walks,field_offsets,forward_copies,fuse,graph,hoist,hwloops,index_walks,pair_lanes,remove_dead,twins */
 
-/* The SR835 octave bank's band filter (dsp/oct_asm.s's oct_sections in
+/* An octave bank's band filter (dsp/oct_asm.s's oct_sections in
    C): three direct form II transposed sections over the samples of two
    channels, A and B a word apart, u = g x, y = u + s, s = t + c y,
    t = d y - u, the last y squared and summed.  The band holds each

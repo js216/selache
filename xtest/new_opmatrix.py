@@ -62,9 +62,9 @@ TYPES = [
     ("long long", "sl", False, ["13LL", "-1048576LL"]),
     ("unsigned long long", "ul", False, ["17ULL", "9223372036854775808ULL"]),
     # The divisor is the first value, and a power of two keeps every
-    # quotient exact.  With 2.5f the quotients were inexact and selcc and
-    # cc21k agreed with each other against the host, which is the part's
-    # rounding and not a compiler difference.
+    # quotient exact.  With 2.5f the quotients were inexact and selcc
+    # differed from the host, which is the part's rounding and not a
+    # compiler bug.
     ("float", "fl", True, ["2.0f", "-1.25f"]),
 ]
 
@@ -162,9 +162,9 @@ def binop_cells(op, name, float_ok, nonzero_rhs, is_shift):
                     elif nonzero_rhs:
                         # `/` and `%` need a nonzero divisor, and where
                         # the result is a float it also has to be exact:
-                        # an inexact quotient puts selcc and cc21k
-                        # together against the host, which is the part's
-                        # division rounding and not a compiler difference.
+                        # an inexact quotient puts selcc against the
+                        # host, which is the part's division rounding
+                        # and not a compiler bug.
                         # Dividing each type's
                         # small value by four is exact for every pair
                         # here.

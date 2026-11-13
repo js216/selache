@@ -8,7 +8,7 @@
 /* @max_ticks 310821 */
 /* @slow_without dag_walks,derived_walks,forward_copies,fuse,graph,groups,hoist,hwloops,index_walks,multifunction,offset_walks,remove_dead,schedule_loops,two_offsets */
 
-/* The SR835 analyzer's transform's stages (dsp/afft_fft.s's afft_dif_g in C):
+/* An FFT analyzer's transform's stages (dsp/afft_fft.s's afft_dif_g in C):
    one stage, in place and planar, its butterflies in turn, each through every group with its twiddle held: a + b into a, (a - b) w into b.
    The assembly runs butterflies j and j + 1 at once in SIMD.  Built with
    -DDIF_G_ASM the assembly runs instead, and with -DDIF_G_STUB nothing,

@@ -97,7 +97,7 @@ pub(crate) fn ureg_name(code: u32) -> String {
         0x3 => format!("L{reg}"),
         0x4 => format!("B{reg}"),
         0x5 => format!("S{reg}"),
-        // 0x60..0x7F, matching what easm21k encodes.  These used to
+        // 0x60..0x7F.  These used to
         // read PC one code low, PX one high, and everything from MODE1
         // up displaced by the two timer registers missing from the
         // middle -- and USTAT1-4 and TPERIOD/TCOUNT were looked for in
@@ -159,8 +159,8 @@ pub(crate) fn cond_name(code: u32) -> &'static str {
         11 => "FLAG2_IN",
         12 => "FLAG3_IN",
         13 => "TF",
-        // easm21k names 14 SF and 30 NOT SF, and refuses BM and NBM
-        // in every position.  term_name keeps its own 15 => LCE: in a
+        // 14 is SF and 30 NOT SF, and there is no BM or NBM
+        // in any position.  term_name keeps its own 15 => LCE: in a
         // DO ... UNTIL that code is the loop counter expiring, where a
         // conditional instruction reads the same code as NOT LCE.
         14 => "SF",
@@ -393,8 +393,8 @@ fn decode_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
     let r = |i: u32| dreg(i, false);
     let f = |i: u32| dreg(i, true);
     match opcode {
-        // The rounding block is RND, not TRNC -- easm21k does not know
-        // that mnemonic -- and both blocks sat one code low.
+        // The rounding block is RND, not TRNC, which is not a
+        // mnemonic, and both blocks sat one code low.
         0x09 => format!("{} = SAT MRF", r(rn)),
         0x0B => format!("{} = SAT MRB", r(rn)),
         0x0D => "MRF = SAT MRF".into(),
@@ -435,9 +435,9 @@ fn decode_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0x40 => format!("{} = FEXT {} BY {}", r(rn), r(rx), r(ry)),
         0x44 => format!("{} = FDEP {} BY {}", r(rn), r(rx), r(ry)),
         // 0x48 is FEXT with sign-extend.  This said `Rn = Rn OR FEXT
-        // Rx BY Ry (SE)`; easm21k refuses that spelling and both of its
-        // OR-FEXT forms -- the instruction does not exist -- and emits
-        // this opcode for `Rn = FEXT Rx BY Ry (SE)`.
+        // Rx BY Ry (SE)`, an instruction that does not exist in
+        // either of its OR-FEXT forms; the opcode is
+        // `Rn = FEXT Rx BY Ry (SE)`.
         0x48 => format!("{} = FEXT {} BY {} (SE)", r(rn), r(rx), r(ry)),
         0x4C => format!("{} = FDEP {} BY {} (SE)", r(rn), r(rx), r(ry)),
         0x64 => format!("{} = {} OR FDEP {} BY {}", r(rn), r(rn), r(rx), r(ry)),
@@ -1084,7 +1084,7 @@ fn decode_type6b_body(word: u64) -> String {
             let len = (bits(word, 31, 27) << 2) | ((imm8 >> 6) & 3) as u32;
             let name = if op_field & 1 != 0 { "FDEP" } else { "FEXT" };
             let se = if op_field & 2 != 0 { " (SE)" } else { "" };
-            // easm21k refuses `Rn = Rn OR FEXT`, so an OR prefix on the
+            // There is no `Rn = Rn OR FEXT`, so an OR prefix on the
             // extract form is not an instruction; say so rather than
             // print a spelling that will not reassemble.
             if or_prefix && op_field & 1 == 0 {
@@ -1093,7 +1093,7 @@ fn decode_type6b_body(word: u64) -> String {
             format!("{}{name} R{rx} BY 0x{pos:X}:0x{len:X}{se}", pfx(rn))
         }
         _ => {
-            // easm21k refuses `Rn = Rn OR ROT`, so only LSHIFT and
+            // There is no `Rn = Rn OR ROT`, so only LSHIFT and
             // ASHIFT have an OR form here.
             let name = match (op_field & 0x7, or_prefix) {
                 (0, _) => "LSHIFT",
@@ -1116,7 +1116,7 @@ fn decode_type6b_body(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type7(word: u64) -> String {
-    // Type 7a, as easm21k 3.1.0 assembles it:
+    // Type 7a:
     //   bit39 = (NW), bit38 = g, bits[37:33] = cond,
     //   bits[32:30] = source I, bits[29:27] = M,
     //   bits[26:24] = destination XOR source, bit23 = (SW),
@@ -1389,7 +1389,7 @@ fn decode_type10b(word: u64) -> String {
 
 // ---------------------------------------------------------------------------
 // Type 11a: RTS (000_01010) and RTI (000_01011), with (DB) at bit 26,
-// (LR) at bit 24 and an optional compute, as easm21k encodes them.
+// (LR) at bit 24 and an optional compute.
 // ---------------------------------------------------------------------------
 
 fn decode_type11(word: u64, rti: bool) -> String {
@@ -1603,8 +1603,8 @@ fn decode_type18(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type19(word: u64) -> String {
-    // bit 39 is BITREV and bit 38 the DAG, as easm21k 3.1.0 assembles
-    // them; the other way round, a DAG2 MODIFY read as a DAG1 BITREV.
+    // bit 39 is BITREV and bit 38 the DAG; the other way round, a
+    // DAG2 MODIFY read as a DAG1 BITREV.
     let brev = bit(word, 39);
     let g = bit(word, 38);
     let i_src = bits(word, 34, 32);
@@ -1739,7 +1739,7 @@ fn decode_type19_nw(word: u64) -> String {
 
 // ---------------------------------------------------------------------------
 // Type 14d: Type 14 with bits 43 and 41 set, a byte or short-word access
-// (easm21k 3.1.0: `r2=dm(0x12456)(bw)` 1a0200012456, `(swse)` 1a52...,
+// (`r2=dm(0x12456)(bw)` 1a0200012456, `(swse)` 1a52...,
 // `dm(0x12456)=r2 (sw)` 1b42...)
 // ---------------------------------------------------------------------------
 
@@ -1788,10 +1788,9 @@ mod tests {
     }
 
     /// Float multifunctions print the float multiply and the ALU op
-    /// mf_op[2:0] names; fixed ones their (SSFR)/(SSF) multiply.  Words
-    /// from easm21k 3.1.0.
+    /// mf_op[2:0] names; fixed ones their (SSFR)/(SSF) multiply.
     #[test]
-    fn multifunctions_decode_as_easm21k_assembles_them() {
+    fn multifunctions_decode() {
         let cases: &[(u64, &str)] = &[
             (0x013e_0058_8c00, "F8 = F0 * F4 , F12 = F8 + F12"),
             (0x013e_005a_8c00, "F8 = F0 * F4 , F12 = FLOAT R8 BY R12"),
@@ -1990,7 +1989,7 @@ mod tests {
 
     #[test]
     fn test_rti() {
-        // Type 11a: 000_01011 (RTI), COND=31, easm21k's 0b3e00000000
+        // Type 11a: 000_01011 (RTI), COND=31, 0b3e00000000
         let word: u64 = (0x0Bu64 << 40) | (31u64 << 33);
         assert_eq!(dis(word), "RTI");
     }
@@ -2058,7 +2057,7 @@ mod tests {
 
     #[test]
     fn test_imm_load_mode1() {
-        // 0x0f7200001000 is what easm21k emits for `MODE1 = 0x1000`.
+        // 0x0f7200001000 is `MODE1 = 0x1000`.
         let word: u64 = (0x0Fu64 << 40) | (0x72u64 << 32) | 0x00001000;
         assert_eq!(word, 0x0f7200001000);
         assert_eq!(dis(word), "MODE1 = 0x1000");
@@ -2102,7 +2101,7 @@ mod tests {
 
     #[test]
     fn test_indirect_call_type9a() {
-        // The word CCES 3.1.0 easm21k emits for `CALL (M9,I10)`.  This
+        // The word for `CALL (M9,I10)`.  This
         // used to be built here from the field positions the decoder
         // itself used -- pmi at bits[26:24] -- so it asserted only that
         // the decoder agreed with itself, and went on passing while
@@ -2225,7 +2224,7 @@ mod tests {
         assert_eq!(ureg_name(0x20), "M0");
         assert_eq!(ureg_name(0x30), "L0");
         assert_eq!(ureg_name(0x40), "B0");
-        // Codes read back from easm21k.  These were 0x62/0x67/0x70/
+        // These were 0x62/0x67/0x70/
         // 0x79/0x80/0x90 here, which is the table the encoder used too,
         // so the pair agreed with each other and with nothing else.
         assert_eq!(ureg_name(0x63), "PC");
@@ -2251,9 +2250,8 @@ mod tests {
 
     #[test]
     fn test_type7_compute_modify() {
-        // easm21k 3.1.0: `R0 = R1 + R2, MODIFY(I3, M3)` and the same with
-        // a destination and a condition.  The word this test used to hold
-        // was built from a layout nothing checked against the assembler.
+        // `R0 = R1 + R2, MODIFY(I3, M3)` and the same with
+        // a destination and a condition, as absolute words.
         assert_eq!(dis(0x043e_d800_1012), "R0 = R1 + R2 , I3=MODIFY (I3,M3)");
         assert_eq!(dis(0x0400_d900_1012), "IF EQ R0 = R1 + R2 , I2=MODIFY (I3,M3)");
         assert_eq!(dis(0x0402_d800_0000), "IF LT I3=MODIFY (I3,M3)");

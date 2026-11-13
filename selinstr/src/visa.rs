@@ -194,7 +194,7 @@ fn compact_isa_output(s: &str) -> String {
     // Two ureg names used to be rewritten here -- pcstkp to pcstk and
     // flags to mode1 -- to paper over the 48-bit table having PCSTKP at
     // 0x64 and FLAGS at 0x72 where the compact form has PCSTK and
-    // MODE1.  e121d8f put the 48-bit table where easm21k has it and left
+    // MODE1.  e121d8f put the 48-bit table right and left
     // this behind, so it corrupted names that had become correct:
     // `FLAGS = 0x1234` disassembled as `mode1=0x1234`, and every `flags`
     // anywhere in a line with it.
@@ -276,7 +276,7 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
                 if bit7 == 1 { InstrWidth::W32 } else { InstrWidth::W48 }
             }
             // Type 7: the 32-bit form ends its second parcel in 0x3F
-            // (easm21k writes `043ed83f` for `MODIFY(I3, M3)`, and
+            // (`043ed83f` is `MODIFY(I3, M3)`, and
             // `043ed8000000` for the same instruction in 48 bits).  Bit 7
             // of the first parcel is the (NW) flag, which only the 48-bit
             // form carries; reading it as the width sized every unscaled
@@ -400,14 +400,13 @@ fn decode_type2c(parcel: u16) -> String {
 /// Layout: bits[12:8]=opcode, bits[7:4]=rn, bits[3:0]=ry.
 /// For most ops: rn is both destination and first source (rn = rn OP ry).
 ///
-/// Opcode mapping mirrors `try_type2c` in `visa_encode.rs`; both came
-/// from cross-checking against easm21k and ADI elfdump output. The
+/// Opcode mapping mirrors `try_type2c` in `visa_encode.rs`. The
 /// previous table had several rows in the wrong slot (op 4 was
 /// labelled FAdd, op 8 labelled int Neg, op 11 labelled FPass, op 15
 /// labelled int Not) which made encode/decode round-trip cleanly but
 /// disagreed with what the SHARC+ core actually executes.  Op 7 is
-/// `Rn = Rn * Ry (SSI)` and op 10 `Fn = FLOAT Ry`: easm21k 3.1.0 writes
-/// `R0 = R0 * R11 (SSI)` as 0xc70b and `F0 = FLOAT R0` as 0xca00.  Op 7
+/// `Rn = Rn * Ry (SSI)` and op 10 `Fn = FLOAT Ry`:
+/// `R0 = R0 * R11 (SSI)` is 0xc70b and `F0 = FLOAT R0` is 0xca00.  Op 7
 /// had been read as add-with-carry, which selas also wrote there, and on
 /// the board it multiplied.
 fn decode_short_compute(parcel: u16) -> String {
@@ -658,8 +657,8 @@ fn decode_32_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         // `MRF = Rx*Ry (UUI)` -- 3874 of them in the corpus, the most
         // common multiply selcc emits -- fell through to the catch-all
         // and printed `mul 0x44 r0 r3 r4`, naming a destination the
-        // instruction does not have.  The parcel was always right;
-        // easm21k emits the same word.  Only reading it back was wrong.
+        // instruction does not have.  The parcel was always right.
+        // Only reading it back was wrong.
         0x18 => "mrf=trnc mrf".into(),
         0x1A => "mrb=trnc mrb".into(),
         0x1C => format!("r{rn}=trnc mrf"),
@@ -693,7 +692,7 @@ fn decode_32_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0x40 => format!("r{rn}=fext r{rx} by r{ry}"),
         0x44 => format!("r{rn}=fdep r{rx} by r{ry}"),
         // The two OR-accumulating field forms the 48-bit table has.
-        // easm21k compresses `R3 = R3 OR FDEP R4 BY R5` to 0x01a64345
+        // `R3 = R3 OR FDEP R4 BY R5` compresses to 0x01a64345
         // and without these it read back as `shift 0x64 r3 r4 r5`.
         0x48 => format!("r{rn}=fext r{rx} by r{ry} (se)"),
         0x4C => format!("r{rn}=fdep r{rx} by r{ry} (se)"),
@@ -747,7 +746,7 @@ fn decode_32_type7b(p1: u16, p2: u16) -> String {
 
 /// Type 9b: 32-bit indirect jump/call.
 ///
-/// Layout, as easm21k 3.1.0 writes it:
+/// Layout:
 ///   - `p1[7]`     = CALL
 ///   - `p1[6]`     = LA
 ///   - `p1[5:1]`   = cond (5 bits, typically 31=TRUE)
@@ -807,8 +806,8 @@ fn decode_32_type17b(p1: u16, p2: u16) -> String {
 // ---------------------------------------------------------------------------
 
 /// Type 3b: ureg transfer with register modify, no compute -- the top
-/// 32 bits of Type 3a with compute bits 21:18 set (easm21k 3.1.0:
-/// `r3=dm(i0,m4)` 0x413e_01bf as `dm(m4,i0)`, `r3=pm(i8,m12)(bw)`
+/// 32 bits of Type 3a with compute bits 21:18 set
+/// (`r3=dm(i0,m4)` 0x413e_01bf as `dm(m4,i0)`, `r3=pm(i8,m12)(bw)`
 /// 0x513f_01bc).
 ///
 ///   - `p1[12]`   = 1 post-modify `(I,M)`, 0 pre-modify `(M,I)`
@@ -901,8 +900,8 @@ fn decode_32_ureg_move(p1: u16, p2: u16) -> String {
 }
 
 /// Type 4b: dreg <-> DM|PM with a 6-bit immediate, no compute -- the
-/// top 32 bits of Type 4a with compute bits 21:19 set (easm21k 3.1.0:
-/// `r3=dm(i1,0x3)` 0x627e_19bf, `pm(0x1f,i9)=r15 (sw)` 0x63be_ffbc).
+/// top 32 bits of Type 4a with compute bits 21:19 set
+/// (`r3=dm(i1,0x3)` 0x627e_19bf, `pm(0x1f,i9)=r15 (sw)` 0x63be_ffbc).
 ///
 ///   - `p1[11:9]` = I within the DAG, `p1[8]` = G (PM), `p1[7]` = write
 ///   - `p1[6]`    = U: 1 post-modify `(I,imm)`, 0 pre-modify `(imm,I)`
@@ -1067,7 +1066,7 @@ mod tests {
     use super::*;
 
     /// Type 11c, the 16-bit return: every condition and modifier, and the
-    /// plain `rts` cc21k ends a function with (0x0ABE), are one parcel and
+    /// plain `rts` a function ends with (0x0ABE), are one parcel and
     /// read back as written; the 48-bit form's length decoding took 0x0ABE
     /// for a 48-bit instruction and lost step with every one after it.
     #[test]
@@ -1096,17 +1095,17 @@ mod tests {
         }
     }
 
-    /// easm21k 3.1.0's short forms of an integer multiply and FLOAT.
+    /// The short forms of an integer multiply and FLOAT.
     #[test]
-    fn short_compute_ops_7_and_10_as_easm21k_writes_them() {
+    fn short_compute_ops_7_and_10() {
         assert_eq!(decode_short_compute(0xc70b), "r0=r0*r11 (ssi)");
         assert_eq!(decode_short_compute(0xca00), "f0=float r0");
     }
 
-    /// easm21k 3.1.0's 32-bit indirect branches: bit 7 of the first parcel
+    /// The 32-bit indirect branches: bit 7 of the first parcel
     /// is CALL, bit 6 LA, and bit 8 of the second CI.
     #[test]
-    fn indirect_branch_bits_as_easm21k_writes_them() {
+    fn indirect_branch_bits() {
         assert_eq!(decode_32(0x083f_283f), "jump (m13,i12)");
         assert_eq!(decode_32(0x08bf_283f), "call (m13,i12)");
         assert_eq!(decode_32(0x08bf_2c3f), "call (m13,i12) (db)");
@@ -1114,9 +1113,9 @@ mod tests {
         assert_eq!(decode_32(0x083f_293f), "jump (m13,i12) (ci)");
     }
 
-    /// easm21k's 32-bit form of `F8 = F0 * F4, F12 = F8 + F12` read as a
+    /// The 32-bit form of `F8 = F0 * F4, F12 = F8 + F12` read as a
     /// multiply until the short-form decoder learned bit 22.
-    /// easm21k writes `MODIFY(I3, M3)` as `043ed83f` in 32 bits and
+    /// `MODIFY(I3, M3)` is `043ed83f` in 32 bits and
     /// `043ed8000000` in 48; the six low bits of the second parcel tell
     /// them apart, as for the other two-width types.
     #[test]

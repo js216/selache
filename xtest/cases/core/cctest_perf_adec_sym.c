@@ -8,7 +8,7 @@
 /* @max_ticks 156638 */
 /* @slow_without avail_values,dag_setup,dag_walks,derived_walks,down_walks,early_index,fixed_counts,forward_copies,fuse,graph,hoist,hwloops,index_walks,outer_loops,outer_walks,pair_lanes,pipeline,remove_dead,schedule_loops,twins,unswitch */
 
-/* The SR835 analyzer's third's and fifth's decimation (dsp/adec_asm.s's
+/* An FFT analyzer's third's and fifth's decimation (dsp/adec_asm.s's
    adec_sym in C): m outputs of two streams a word apart, w words a
    sample, output q the sum over j < pairs of c_j (lo[q step + j w] +
    hi[q step - j w]), then the centre c_pairs lo[q step + pairs w], out q

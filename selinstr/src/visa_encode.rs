@@ -15,9 +15,8 @@ use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, Shif
 
 // Type 2c short-compute is a 16-bit `Rn = Rn OP Ry` family. The 5-bit
 // opcode field at bits[12:8] selects which compute operation runs on
-// real silicon. The mapping below comes from observing easm21k and ADI
-// `elfdump` round-trip behaviour, not from a self-consistency check
-// inside this crate. Several earlier entries (`AluOp::Add` at op 4 →
+// real silicon, which a self-consistency check inside this crate does
+// not establish. Several earlier entries (`AluOp::Add` at op 4 →
 // FAdd, `FaluOp::Pass` at op 11 → FPass, FMul missing) round-tripped
 // inside selas but the same bytes execute different operations on
 // hardware, silently turning `F6 = F6 + F14` into `R6 = NOT R14`.
@@ -30,7 +29,7 @@ use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, Shif
 //   op 5  Rn = Ry + 1   (Alu Inc)
 //   op 6  Rn = Ry - 1   (Alu Dec)
 //   op 7  Rn = Rn * Ry (SSI); `Rn = Rn + Ry + CI` has no short form,
-//         easm21k writes it as 32-bit Type 2b (`0180 5nry`)
+//         it is the 32-bit Type 2b (`0180 5nry`)
 //   op 8  Fn = Fn + Fy  (Falu Add)
 //   op 9  Fn = Fn - Fy  (Falu Sub)
 //   op 10 Fn = FLOAT Ry
@@ -42,8 +41,8 @@ use crate::encode::{AluOp, ComputeOp, FaluOp, Instruction, MemWidth, MulOp, Shif
 // Ops 7 and 10 are not emitted here.  The 8/9 int-Neg/int-Abs aliases the
 // older table contained round-trip cleanly inside this crate but do not
 // match hardware semantics, so they are absent from `try_type2c`.  Falu
-// Pass has no Type 2c form either: easm21k routes
-// `Fn = pass Fy` through the 32-bit Type 2b path (`018a 12rr`).
+// Pass has no Type 2c form either: `Fn = pass Fy` goes through the
+// 32-bit Type 2b path (`018a 12rr`).
 
 /// Result of VISA compression.
 #[derive(Debug, Clone)]
@@ -95,7 +94,7 @@ impl VisaEncoded {
 ///
 /// This used to translate, because the ISA table it translated *from*
 /// was wrong: PC sat at 0x62, MODE1 at 0x70, and the shifts here put
-/// them back where easm21k has them, 0x63 and 0x72.  e121d8f corrected
+/// them back where they belong, 0x63 and 0x72.  e121d8f corrected
 /// the ISA table and left this one, so the shift applied twice and a
 /// compressed `MODE1 = imm` wrote FLAGS, `FLAGS` wrote STKYx and
 /// `ASTATx` wrote STKYy.  Nothing emits a system-register load -- the
@@ -233,8 +232,8 @@ fn try_type3c(
 ) -> Option<u16> {
     // This parcel is the post-modify form only: it reads at Ii and then
     // adds Mm.  `DM(Mm,Ii)` addresses Ii+Mm and leaves Ii alone, which is
-    // a different instruction and has no 16-bit form -- easm21k emits the
-    // 48-bit 0x4fbe01000000 for it and compresses only `DM(Ii,Mm)`.
+    // a different instruction and has no 16-bit form -- it is the
+    // 48-bit 0x4fbe01000000, and only `DM(Ii,Mm)` compresses.
     //
     // The match above used to discard `post_modify` through `..`, so both
     // spellings compressed to this parcel and `R2 = DM(M6,I7)` came out
@@ -269,7 +268,7 @@ fn try_type3c(
 fn try_32bit(instr: &Instruction, isa: &[u8; 6]) -> Option<u32> {
     // Types 3b and 4b are the top 32 bits of 3a and 4a with no compute and
     // compute bits 21:18 (3b) or 21:19 (4b) set; on a byte or short-word
-    // access bits 21:20 and the width are set already.  easm21k 3.1.0:
+    // access bits 21:20 and the width are set already:
     // `r3=dm(m4,i0)` 0x413e_01bf (48 bits 0x413e_0180_0000),
     // `r3=dm(i0,m4)(bw)` 0x513e_01bc, `r3=dm(i1,0x3)` 0x627e_19bf,
     // `r3=dm(i1,0x3)(bw)` 0x627e_19b8.
@@ -340,7 +339,7 @@ fn try_32bit(instr: &Instruction, isa: &[u8; 6]) -> Option<u32> {
 
 /// Type 9a: 32-bit VISA indirect jump/call through a PM DAG register pair.
 ///
-/// Layout, as easm21k 3.1.0 writes it (`call (m13,i12)` is 0x08bf_283f,
+/// Layout (`call (m13,i12)` is 0x08bf_283f,
 /// `jump (m13,i12) (la)` 0x087f_283f, `(ci)` 0x083f_293f):
 ///   p1[15:13]=000, p1[12:8]=01000 (Type 9a), p1[7]=CALL, p1[6]=LA,
 ///   p1[5:1]=cond, p1[0]=1
@@ -396,7 +395,7 @@ fn try_type2b(cond: u8, compute: &ComputeOp) -> Option<u32> {
 ///         p2[15:14]=i_src[1:0], p2[13:11]=m, p2[10:8]=dest_xor
 /// Type 7b: 32-bit `IF cond Ia = MODIFY(Ib, Mc)` with no compute and no
 /// scaling: the first 32 bits of the Type 7a word with the low six bits
-/// set, as easm21k 3.1.0 writes it -- `043ed83f` for `MODIFY(I3, M3)`.
+/// set -- `043ed83f` for `MODIFY(I3, M3)`.
 /// Clear, those six bits are the top of a compute field and the parcel
 /// pair reads as the head of a 48-bit instruction.
 fn try_type7b(pm: bool, i_reg: u8, dst: u8, m_reg: u8, cond: u8) -> Option<u32> {
@@ -437,8 +436,8 @@ fn try_type17b(ureg: Ureg, value: u32) -> Option<u32> {
 /// their matching reloads in a single 32-bit slot. The Type 16b
 /// (`dm(Ii,Mm)=imm16`) sub-form within Group 4 is gated on p1[2]
 /// = 1; we leave that bit clear so the decoder routes back to the
-/// standard ureg-mem path. p1 bits 3:0 are fixed to 0x8 to match
-/// easm21k's encoding -- the ADSP-21569 ROM rejects forms with
+/// standard ureg-mem path. p1 bits 3:0 are fixed to 0x8:
+/// the ADSP-21569 ROM rejects forms with
 /// other lower-nibble values for this access type.
 fn try_type15b(write: bool, lw: bool, i_reg: u8, ureg: Ureg, offset: i32) -> Option<u32> {
     if i_reg > 7 {
@@ -457,7 +456,7 @@ fn try_type15b(write: bool, lw: bool, i_reg: u8, ureg: Ureg, offset: i32) -> Opt
     // silicon decodes the same byte stream as a 16-bit Type 3c
     // (DAG-register-addressed move) followed by a stray 16-bit
     // parcel, which writes the wrong dreg and corrupts the spill
-    // slot. easm21k always sets this bit for the standard ureg
+    // slot. This bit is always set for the standard ureg
     // <-> DM access form.
     let p1 = (0b100u16 << 13)
         | (1u16 << 12)
@@ -607,8 +606,7 @@ fn mul_to_23bit(mul: &MulOp) -> Option<u32> {
     // their own sub-encoding inside the 23-bit compute field rather
     // than in the MULOP opcode table. Detect them up front so the
     // 32-bit Type 2b short form picks up the correct bit pattern that
-    // matches the 48-bit ISA encoder (and easm21k/elfdump on
-    // hardware).
+    // matches the 48-bit ISA encoder.
     if let Some((t, ai, rk)) = mr_transfer_fields(mul) {
         if rk > 15 {
             return None;
@@ -714,9 +712,9 @@ mod tests {
     }
 
     /// A MODIFY with no compute and no scaling compresses to the 32-bit
-    /// form easm21k 3.1.0 writes; one with either stays 48 bits.
+    /// form; one with either stays 48 bits.
     #[test]
-    fn modify_compresses_as_easm21k_does() {
+    fn modify_compresses_to_32_bits() {
         let m = |dst: u8, width: MemWidth, compute: Option<ComputeOp>| Instruction::DagModify {
             pm: false,
             i_reg: 3,
@@ -816,10 +814,9 @@ mod tests {
     }
 
     /// An indirect CALL sets p1 bit 7; bit 6 is LA, so a CALL encoded
-    /// there ran as a JUMP (LA) that never returned.  Bytes from easm21k
-    /// 3.1.0.
+    /// there ran as a JUMP (LA) that never returned.
     #[test]
-    fn indirect_call_is_bit_7_as_easm21k_writes_it() {
+    fn indirect_call_is_bit_7() {
         let ij = |call: bool, delayed: bool| {
             let instr = Instruction::IndirectBranch {
                 call,
@@ -841,11 +838,11 @@ mod tests {
         assert_eq!(ij(true, true), 0x08bf_2c3f);
     }
 
-    /// `Rn = Rn + Ry + CI` has no short form: easm21k 3.1.0 writes
-    /// `R5 = R5 + R9 + CI` as 0x0180_5559, and the 16-bit op 7 lost the
+    /// `Rn = Rn + Ry + CI` has no short form:
+    /// `R5 = R5 + R9 + CI` is 0x0180_5559, and the 16-bit op 7 lost the
     /// carry of a 64-bit add on the board.
     #[test]
-    fn add_with_carry_stays_32_as_easm21k_writes_it() {
+    fn add_with_carry_stays_32() {
         let instr = Instruction::Compute {
             cond: 31,
             compute: ComputeOp::Alu(AluOp::AddCi { rn: 5, rx: 5, ry: 9 }),
@@ -895,7 +892,7 @@ mod tests {
         // The compact field holds the same code the 48-bit form does.
         // This used to assert the translation, with the arguments in the
         // numbering e121d8f corrected: 0x62 was PC and 0x73 ASTATx, and
-        // the right-hand side is where easm21k actually has them.
+        // the right-hand side is where they actually are.
         assert_eq!(visa_ureg_code(0x63), Some(0x63)); // PC
         assert_eq!(visa_ureg_code(0x72), Some(0x72)); // MODE1
         assert_eq!(visa_ureg_code(0x74), Some(0x74)); // MODE2
@@ -904,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn astatx_dag_move_matches_easm21k_swc() {
+    fn astatx_dag_move_compresses_to_32_bits() {
         let instr = Instruction::UregDagMove {
             pm: false,
             write: true,
@@ -924,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn astatx_stack_access_matches_easm21k_swc() {
+    fn astatx_stack_access_compresses_to_32_bits() {
         let instr = Instruction::UregMemAccess {
             pm: false,
             i_reg: 6,

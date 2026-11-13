@@ -25,12 +25,12 @@
      ("non-constant initializer: ImagLit"): the evaluator carries one
      f64 and has nowhere to put the imaginary part.
 
-   - The reference ABI passes arguments in R4/R8/R12 up to the first
+   - The SHARC+ ABI passes arguments in R4/R8/R12 up to the first
      `_Complex` parameter and pushes everything from there on.  selcc
      pushed *every* argument for such a callee while the callee still
      read the trailing scalars out of the argument registers, so
      `chk(z, re, im)` compared the value against register junk.  Both
-     sides now cut at the same parameter; cc21k's own code for
+     sides now cut at the same parameter:
      `g(unsigned, float _Complex, unsigned)` keeps the first argument in
      R4 and reads the rest off the stack.
 

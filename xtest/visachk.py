@@ -13,12 +13,9 @@ something else.  try_type3c did exactly that: its match dropped
 leave I7 alone -- compressed to the parcel for `R2 = DM(I7,M6)`, which
 reads at I7 and then moves it.
 
-vendorchk cannot see this.  It assembles one instruction into a section
-of its own and compares the word with easm21k, and at that size the
-compressor's choices are the same on both sides.  The bug only shows
-when the compressed form is compared against the meaning of the
-uncompressed one, which is what this does -- and it needs no oracle,
-because the 48-bit encoding is already checked against easm21k.
+A check of single instruction words cannot see this.  The bug only
+shows when the compressed form is compared against the meaning of the
+uncompressed one, which is what this does.
 
 usage: visachk.py <file.s>...
 """

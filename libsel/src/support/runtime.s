@@ -35,7 +35,7 @@
 //     Clobbers: R0, R1, R4, R8, R12, R13, R14, R15 (the caller has
 //     already spilled R13/R14/R15 across these helpers).
 //
-// IMPORTANT: R2 is NOT in the the SHARC+ C compiler clobber list -- it is callee-
+// IMPORTANT: R2 is NOT in the C ABI's clobber list -- it is callee-
 // preserved. Every helper here spills R2 at entry and reloads it
 // before the delayed-branch return. (The cjump prologue also does a
 // `dm(i7,m7) = r2` push, but that is the CALLER saving its own R2
@@ -947,11 +947,9 @@ ___umod32.:
 // =====================================================================
 // __lib_fdiv -- single-precision float divide runtime helper
 // =====================================================================
-// The SHARC+ C compiler lowers `float / float` to a call to
-// `__lib_fdiv`. With the standard library suppressed (-no-std-lib),
-// libsel must provide its own implementation of this helper.
+// The float divide helper of the C ABI.
 //
-// ABI (SHARC+ C compiler single-precision float convention):
+// ABI (single-precision float convention):
 //   In:  F4 = numerator a
 //        F8 = denominator b
 //   Out: F0 = a / b

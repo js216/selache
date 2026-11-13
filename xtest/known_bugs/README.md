@@ -68,8 +68,7 @@ shifts of 0 or 14 mod 16 short words (0, 14, 16, 32, 48, 96) and 4551
 at 2 to 12, 24, 44 and 52: the set follows short-word address bits 3:0,
 and the upper bits are not compared on this path.  Flushing the cache
 before the window changes nothing; MODE2.CADIS, or either side's PM
-access moved to DM, makes every placement 4551 (builds in
-~/.cache/sr835-scratch/btbx).  selsim keys the cache by `pc / 3`.  Not
+access moved to DM, makes every placement 4551.  selsim keys the cache by `pc / 3`.  Not
 established: whether the hit supplies an instruction or only finds the
 set occupied, and the key the loop's own miss writes.
 

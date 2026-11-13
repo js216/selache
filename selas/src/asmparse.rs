@@ -33,7 +33,7 @@ pub struct ParsedLine {
     /// one relocation against the same operand slot.  Each entry is
     /// `(symbol_name, addend)` and produces an `R_SHARC_PM_SW_BRANCHRETURN`
     /// (Add) relocation at the same byte offset as `label_ref`.  The
-    /// SHARC+ Tools dialect expresses two-symbol additions this way and
+    /// SHARC+ assembly syntax expresses two-symbol additions this way and
     /// libsel's startup.s uses it to seed `I7` with the top of the
     /// LDF-defined stack reserve.
     pub extra_label_refs: Vec<(String, i64)>,
@@ -44,7 +44,7 @@ pub struct ParsedLine {
 pub enum Directive {
     Section(String),
     /// `.GLOBAL foo, bar, baz;` — declare each name as a global
-    /// symbol.  The SHARC+ Tools dialect lets one directive list
+    /// symbol.  The SHARC+ assembly syntax lets one directive list
     /// several names separated by commas; selas splits at parse time
     /// so each name becomes its own symbol-table entry.
     Global(Vec<String>),
@@ -66,7 +66,7 @@ pub enum Directive {
     Set(String, String),
     /// `.NOCOMPRESS;` — suppress VISA compression for following
     /// instructions until a matching `.COMPRESS;` directive.  The
-    /// SHARC+ Tools dialect uses this to keep critical sequences (e.g.
+    /// SHARC+ assembly syntax uses this to keep critical sequences (e.g.
     /// the 12 instructions that the SHBTB_CFG-write errata requires
     /// after disabling the BTB) emitted in full 48-bit ISA form: the
     /// errata count is in 48-bit instruction units, and a 16/32-bit
@@ -479,11 +479,11 @@ fn parse_instruction_at_line(
 /// secondary label references produced by multi-symbol expressions like
 /// `I7 = ldf_stack_space + ldf_stack_length`.  The inner parser keeps
 /// its single-`label_ref` shape for the common path; this wrapper
-/// separately recognises the SHARC+ Tools `ureg = sym + sym + ...` and
+/// separately recognises the `ureg = sym + sym + ...` and
 /// `ureg = sym - sym` forms and surfaces every additional symbol as an
 /// extra `(name, addend)` pair.  Each pair becomes one
 /// `R_SHARC_PM_SW_BRANCHRETURN` (Add) relocation at the same byte
-/// offset, matching what easm21k emits.
+/// offset.
 #[allow(clippy::type_complexity)]
 fn parse_instruction_inner_with_extra(
     normalized: &str,
@@ -491,7 +491,7 @@ fn parse_instruction_inner_with_extra(
 ) -> Result<(Instruction, Option<String>, Vec<(String, i64)>)> {
     let (instr, label_ref) = parse_instruction_inner(normalized, line)?;
     // Only LoadImm with a label_ref is a candidate for multi-symbol
-    // expansion: the SHARC+ Tools dialect lets `ureg = symA + symB`
+    // expansion: the SHARC+ assembly syntax lets `ureg = symA + symB`
     // resolve at link time via two relocations against the same imm32
     // operand.  Other shapes (branches, ImmStore, etc.) carry at most
     // one symbolic operand in this dialect.
@@ -1710,9 +1710,9 @@ fn cond_code_base(name: &str) -> Option<u8> {
         "NFLAG2_IN" => Some(27),
         "NFLAG3_IN" => Some(28),
         "NTF" => Some(29),
-        // The N-prefixed spellings are selas's own: easm21k refuses
-        // NTF, NSV and NSZ too, and writes `NOT TF` and the rest.  Both
-        // reach the same code, and this one is kept in the family.
+        // The N-prefixed spellings are selas's own, beside `NOT TF`
+        // and the rest.  Both reach the same code, and this one is kept
+        // in the family.
         "NSF" => Some(30),
         "TRUE" => Some(31),
         _ => None,
@@ -3415,8 +3415,8 @@ struct MfMul {
 }
 
 /// The multiply half.  Fixed point takes the fractional forms only,
-/// (SSFR) into a register and (SSF) into MRF; easm21k refuses every
-/// other modifier.
+/// (SSFR) into a register and (SSF) into MRF; every other modifier is
+/// refused.
 fn mf_parse_mul(p: &str) -> Option<MfMul> {
     let (dst, rhs) = p.split_once('=')?;
     let product = |t: &str, fp: bool| -> Option<(Ureg, Ureg)> {
@@ -3633,10 +3633,9 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
                 // files they belong to.  `R4 = R0` was treated as
                 // shorthand for `R4 = PASS R0`, but those are different
                 // instructions: PASS is a compute and writes AZ/AN, a
-                // transfer leaves ASTAT alone.  easm21k encodes both
-                // `R4 = R0` and `F4 = F0` as the transfer
-                // 0x703e02000000, and spells the compute out when the
-                // flags are what is wanted.
+                // transfer leaves ASTAT alone.  Both `R4 = R0` and `F4 = F0`
+                // are the transfer 0x703e02000000, and the compute is
+                // spelled out when the flags are what is wanted.
                 //
                 // libsel's runtime.s carries the scar.  Its divide
                 // helpers set their defaults *before* the trial
@@ -3755,8 +3754,8 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
     // Try to parse as immediate
     if let Some(imm_val) = parse_signed_number(by_trimmed) {
         // The shift count is a 12-bit signed field split across
-        // bits[30:27] and bits[15:8]; easm21k fills the high nibble
-        // with the sign, so a right shift written `BY -5` assembles to
+        // bits[30:27] and bits[15:8]; the high nibble carries the
+        // sign, so a right shift written `BY -5` assembles to
         // 0x0F:0xFB and not 0x00:0xFB.
         let data_hi = if imm_val < 0 { 0x0F } else { 0x00 };
         return Ok(Some(Instruction::ImmShift {
@@ -3794,7 +3793,7 @@ fn try_parse_imm_fext_fields(text: &str, line: u32) -> Result<Option<ImmFextFiel
     let rhs = text[eq + 1..].trim();
 
     // Bit 0 picks FDEP over FEXT, bit 1 the (SE) form, bit 3 the `Rn
-    // OR` prefix; easm21k refuses `Rn = Rn OR FEXT`, so that
+    // OR` prefix; `Rn = Rn OR FEXT` is refused, as that
     // combination is not an instruction.
     let (keyword, sub_op) = if rhs.contains("OR FEXT") {
         return Err(Error::Parse {
@@ -4040,7 +4039,7 @@ fn parse_mr_op(text: &str, line: u32) -> Result<ComputeOp> {
 
         // MRF = RND MRF / MRB = RND MRB, and the saturating pair that
         // writes back to the accumulator.  TRNC is not a mnemonic
-        // easm21k knows; RND is what this opcode block is.
+        // selas takes; RND is what this opcode block is.
         if rhs == "RND MRF" {
             return Ok(ComputeOp::Mul(MulOp::RndMrf));
         }
@@ -4140,8 +4139,8 @@ fn mul_modifier(text: &str) -> String {
 /// Each of these parses used to end in a fallthrough that returned the
 /// signed-signed fractional form, so `(SUI)` assembled as `(SSF)` and an
 /// `MRB` destination with any modifier but SSF assembled as `MRF` --- a
-/// different accumulator, silently.  The encodings that do exist are
-/// checked against CCES easm21k; the rest are refused until they do.
+/// different accumulator, silently.  A form without an established
+/// encoding is refused.
 fn unsupported_mul(form: &str, modifier: &str, line: u32) -> Error {
     Error::Parse {
         line,
@@ -4215,10 +4214,10 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
     if rhs.starts_with("ROT ") {
         return parse_shift_op(rn, rhs, "ROT", 0x20, line);
     }
-    // OR FDEP — check before plain FDEP.  There is no OR FEXT:
-    // easm21k refuses it with and without (SE), and the opcode this
-    // parser used to give it, 0x48, is FEXT with sign-extend.  Accepting
-    // the spelling would silently drop the OR.
+    // OR FDEP — check before plain FDEP.  There is no OR FEXT, with or
+    // without (SE), and the opcode this parser used to give it, 0x48,
+    // is FEXT with sign-extend.  Accepting the spelling would silently
+    // drop the OR.
     if rhs.contains("OR FEXT") {
         return Err(Error::Parse {
             line,
@@ -4859,8 +4858,8 @@ fn parse_fext_fdep(rn: Ureg, rest: &str, kind: &str, line: u32) -> Result<Comput
         msg: "expected 'BY' in FEXT/FDEP".into(),
     })?;
     let rx = parse_dreg(rx_str.trim(), line)?;
-    // `(SE)` sign-extends the extracted field.  easm21k gives that
-    // opcode 0x48 and seldump prints it, so selas has to read it back;
+    // `(SE)` sign-extends the extracted field.  That is opcode
+    // 0x48 and seldump prints it, so selas has to read it back;
     // it used to reach parse_dreg with the suffix still attached and
     // fail with `unknown register: R5 (SE)`.
     let (ry_str, sign_extend) = match ry_str.trim().strip_suffix("(SE)") {
@@ -5224,7 +5223,7 @@ fn is_valid_label(s: &str) -> bool {
 }
 
 /// Split a `.GLOBAL` / `.WEAK` / `.EXTERN` operand list into individual
-/// symbol names.  The SHARC+ Tools dialect allows one directive to
+/// symbol names.  The SHARC+ assembly syntax allows one directive to
 /// list several names separated by commas, e.g.
 /// `.EXTERN ldf_stack_space, ldf_stack_length;`.  Empty entries (e.g.
 /// from a trailing comma) are dropped.
@@ -5243,7 +5242,7 @@ fn parse_symbol_list(rest: &str) -> Vec<String> {
 ///
 /// The dispatcher used to look for the literal `"=MODIFY"`, so
 /// `I4 = MODIFY (I4,0x10)` -- the same instruction spelled with spaces,
-/// which is how easm21k and hand-written listings write it -- missed
+/// which is how hand-written listings write it -- missed
 /// this arm and fell through to the label-expression arm below, which
 /// emitted a relocation against a symbol named MODIFY.  seld then
 /// stopped with `unresolved symbol: MODIFY`, naming the mnemonic as
@@ -5566,8 +5565,8 @@ fn expr_unary(bytes: &[u8], pos: &mut usize) -> Option<i64> {
         let val = expr_unary(bytes, pos)?;
         Some(val.wrapping_neg())
     } else if *pos < bytes.len() && bytes[*pos] == b'+' {
-        // Explicit positive sign, e.g. "M6 = +1" in the SHARC+ Tools
-        // dialect.  Treated as a no-op unary so "+1" parses the same as
+        // Explicit positive sign, e.g. "M6 = +1" in SHARC+
+        // assembly.  Treated as a no-op unary so "+1" parses the same as
         // "1".
         *pos += 1;
         expr_unary(bytes, pos)
@@ -5689,7 +5688,7 @@ fn ureg_code(name: &str) -> Option<Ureg> {
     // since names like MODE1 start with M which would otherwise match
     // modify registers.
     let named = match name {
-        // Codes 0x60..0x7F, every one read back from CCES 3.1.0 easm21k.
+        // Codes 0x60..0x7F.
         // The field is 0x60..0x7F and nothing else: USTAT1-4 used to be
         // 0x80..0x83 and TPERIOD/TCOUNT 0x90/0x91, which do not fit it
         // at all -- they truncated onto R0-R3 and I0-I1, so
@@ -5732,10 +5731,10 @@ fn ureg_code(name: &str) -> Option<Ureg> {
         "MODE1STK" => Some(0x7D),
         "USTAT3" => Some(0x7E),
         "USTAT4" => Some(0x7F),
-        // LIRPTL is deliberately absent: easm21k refuses it as a ureg
-        // operand, so its code here is not established, and the 0x7B it
-        // used to carry is IMASK's.  Refusing the name is a diagnostic;
-        // keeping it would silently assemble LIRPTL as IMASK.
+        // LIRPTL is deliberately absent: its code as a ureg operand is
+        // not established, and the 0x7B it used to carry is IMASK's.
+        // Refusing the name is a diagnostic; keeping it would silently
+        // assemble LIRPTL as IMASK.
         _ => None,
     };
     if named.is_some() {
@@ -5836,12 +5835,12 @@ mod tests {
         assert!(parse_instruction_at_line("I7 = top + len", 1).is_ok());
     }
 
-    // The universal-register codes easm21k emits.  USTAT1 used to be
+    // The universal-register codes.  USTAT1 used to be
     // 0x80 and TPERIOD 0x90, neither of which fits the 0x60..0x7F field:
     // they truncated onto R0 and I0, so `DM(I0,M0) = USTAT1` assembled
     // to the very word `DM(I0,M0) = R0` does.
     #[test]
-    fn ureg_codes_match_the_vendor_assembler() {
+    fn ureg_codes_stay_in_their_field() {
         for (name, want) in [
             ("FADDR", 0x60u32),
             ("PC", 0x63),
@@ -5885,12 +5884,12 @@ mod tests {
         }
     }
 
-    // Words from CCES 3.1.0 easm21k.  Each parse used to end in a
+    // The multiplier words.  Each parse used to end in a
     // fallthrough to the signed-signed fractional form, so a modifier it
     // did not recognise assembled as (SSF) and an MRB destination became
     // MRF -- a different accumulator, with nothing said.
     #[test]
-    fn multiplier_modifiers_match_the_vendor_or_are_refused() {
+    fn multiplier_modifiers_encode_or_are_refused() {
         for (text, want) in [
             ("MRF = R7 * R3 (UUI)", 0x013e00144073u64),
             ("MRF = R0 * R1 (SSI)", 0x013e00174001),
@@ -5924,7 +5923,7 @@ mod tests {
     // writes the no-space spelling, which is why the corpus never saw it.
     #[test]
     fn modify_parses_whatever_surrounds_the_equals() {
-        let want = 0x160400000010u64; // easm21k, `I4=MODIFY (I4,0x10)`
+        let want = 0x160400000010u64; // `I4=MODIFY (I4,0x10)`
         for text in [
             "I4=MODIFY (I4,0x10)",
             "I4 = MODIFY (I4,0x10)",
@@ -6345,11 +6344,11 @@ mod tests {
         });
     }
 
-    /// (LA) and (CI) are bits 38 and 24 of Types 8 and 9, with the words
-    /// easm21k 3.1.0 gives, and are not part of a label's name: `JUMP
-    /// .skip (LA)` used to look for a label called `.skip (LA)`.
+    /// (LA) and (CI) are bits 38 and 24 of Types 8 and 9, and are not
+    /// part of a label's name: `JUMP .skip (LA)` used to look for a
+    /// label called `.skip (LA)`.
     #[test]
-    fn loop_abort_and_clear_interrupt_encode_as_easm21k_does() {
+    fn loop_abort_and_clear_interrupt_encode() {
         let cases: &[(&str, u64)] = &[
             ("IF NE JUMP 0x123456 (LA)", 0x0660_0012_3456),
             ("IF NE JUMP 0x123456 (DB, LA)", 0x0660_0412_3456),
@@ -6361,7 +6360,7 @@ mod tests {
         for &(text, want) in cases {
             let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
             let got = selinstr::encode::encode_word(&instr).unwrap();
-            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+            assert_eq!(got, want, "{text}: 0x{got:012x}, expected 0x{want:012x}");
             let back = selinstr::disasm::decode_instruction(want);
             assert_eq!(parse_instruction(&back).unwrap(), instr, "{text} reads back as `{back}`");
         }
@@ -6701,13 +6700,13 @@ mod tests {
 
     // --- Phase 2: Batch B tests ---
 
-    /// MODIFY in both its forms, with the words easm21k 3.1.0 gives.
+    /// MODIFY in both its forms, each with its word.
     /// Type 7 had its fields at the wrong bits and dropped the
     /// destination and the scaling; Type 19 had the DAG and BITREV bits
     /// swapped and dropped the destination.  Each word also has to come
     /// back through the disassembler as the same instruction.
     #[test]
-    fn modify_encodes_as_easm21k_does() {
+    fn modify_encodes_in_both_forms() {
         let cases: &[(&str, u64)] = &[
             ("MODIFY(I3, M3)", 0x043e_d800_0000),
             ("I3 = MODIFY(I3, M3)", 0x043e_d800_0000),
@@ -6741,7 +6740,7 @@ mod tests {
         for &(text, want) in cases {
             let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
             let got = selinstr::encode::encode_word(&instr).unwrap();
-            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+            assert_eq!(got, want, "{text}: 0x{got:012x}, expected 0x{want:012x}");
             let back = selinstr::disasm::decode_instruction(want);
             let again = parse_instruction(&back).unwrap_or_else(|e| panic!("{back}: {e}"));
             assert_eq!(again, instr, "{text} disassembles as `{back}`");
@@ -7082,11 +7081,11 @@ mod tests {
     }
 
     /// A long-word access through a DAG modify, with a compute or not,
-    /// sets bit 30 as easm21k 3.1.0 does: the flag was dropped and the
+    /// sets bit 30: the flag was dropped and the
     /// access assembled as a 32-bit one.  Where no form carries it, it is
     /// refused, not dropped.
     #[test]
-    fn long_word_dag_moves_encode_as_easm21k_does() {
+    fn long_word_dag_moves_set_bit_30() {
         let cases: &[(&str, u64)] = &[
             ("F8 = DM(I0, M0) (LW)", 0x503e_4400_0000),
             ("DM(I1, M0) = F8 (LW)", 0x523e_c400_0000),
@@ -7097,20 +7096,20 @@ mod tests {
         for &(text, want) in cases {
             let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
             let got = selinstr::encode::encode_word(&instr).unwrap();
-            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+            assert_eq!(got, want, "{text}: 0x{got:012x}, expected 0x{want:012x}");
             let back = selinstr::disasm::decode_instruction(got);
             assert_eq!(back.contains("(LW)"), text.contains("(LW)"), "{text} reads back as {back}");
         }
         assert!(parse_instruction("F0 = DM(I0, M0), F4 = PM(I8, M8) (LW)").is_err(), "a dual move has no (LW)");
     }
 
-    /// Every multifunction and dual add/subtract easm21k 3.1.0 takes,
-    /// with the word it assembles, and forms it refuses.  The float ALU
+    /// The multifunctions and dual add/subtracts, each with its word,
+    /// and forms that are refused.  The float ALU
     /// ops past subtract were dropped, leaving a bare multiply, the
     /// average was encoded as FLOAT, and every fixed multiply sat one
     /// variant low.
     #[test]
-    fn multifunctions_encode_as_easm21k_does() {
+    fn multifunctions_encode() {
         let cases: &[(&str, u64)] = &[
             ("R8 = R0 * R4 (SSFR), R12 = R8 + R12", 0x013e_0044_8c00),
             ("R10 = R1 * R5 (SSFR), R2 = R9 - R13", 0x013e_0045_a255),
@@ -7136,7 +7135,7 @@ mod tests {
         for &(text, want) in cases {
             let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
             let got = selinstr::encode::encode_word(&instr).unwrap();
-            assert_eq!(got, want, "{text}: 0x{got:012x}, easm21k 0x{want:012x}");
+            assert_eq!(got, want, "{text}: 0x{got:012x}, expected 0x{want:012x}");
         }
         for text in [
             "F8 = F0 * F4, F12 = F12 + F8",
@@ -7368,9 +7367,9 @@ mod tests {
         assert_eq!(plus, bare);
     }
 
-    /// easm21k 3.1.0 on each line, `-proc ADSP-21569`, in a 48-bit section
-    /// and in a VISA one (empty where the VISA form is the 48-bit one).
-    const EASM21K_ACCESSES: &[(&str, u64, u32)] = &[
+    /// Each access with its word in a 48-bit section and in a VISA one
+    /// (empty where the VISA form is the 48-bit one).
+    const ACCESSES: &[(&str, u64, u32)] = &[
         ("r3=dm(i0,m4)(bw)", 0x513e01b00000, 0x513e01bc),
         ("r3=dm(i0,m4)(bwse)", 0x513e01b10000, 0x513e01bd),
         ("r3=dm(i0,m4)(sw)", 0x513e41b00000, 0x513e41bc),
@@ -7408,28 +7407,29 @@ mod tests {
         ("r3=pm(i9,0x3)", 0x637e19800000, 0x637e19bf),
     ];
 
-    /// easm21k writes a one-operand compute's unused Ry field as 0; selas
-    /// writes Rx there, as the core waits for the register Ry names
-    /// (xtest/simcal_mb.py sets 82 and 84).  Otherwise the same bytes.
+    /// A one-operand compute's Ry field is unused.  selas writes Rx
+    /// there, as the core waits for the register Ry names
+    /// (xtest/simcal_mb.py sets 82 and 84), and reads a word with 0 there
+    /// as the same instruction.
     #[test]
     fn a_one_operand_compute_names_rx_in_ry() {
-        for (text, easm21k, ours) in [
+        for (text, zero_ry, ours) in [
             ("r3=r3+1, dm(0x3,i2)=r4", 0x64be1a029330u64, 0x64be1a029333u64),
             ("r3=r3+1, r5=dm(i2,0x3)", 0x647e1a829330, 0x647e1a829333),
         ] {
             let instr = parse_standalone(text).unwrap();
             assert_eq!(encode::encode(&instr).unwrap(), ours.to_be_bytes()[2..], "{text}");
-            assert_eq!(parse_standalone(&disasm::decode_instruction(easm21k)).unwrap(), instr, "{text}");
+            assert_eq!(parse_standalone(&disasm::decode_instruction(zero_ry)).unwrap(), instr, "{text}");
         }
     }
 
     #[test]
-    fn byte_short_and_post_modify_accesses_match_easm21k() {
+    fn byte_short_and_post_modify_accesses_encode() {
         // Byte and short-word accesses used to be refused, `DM(Ii,imm)` was
         // assembled as `DM(imm,Ii)`, leaving I where it was, and the 32-bit
         // VISA Type 3b form dropped the post-modify, so `i8=dm(i1,m4)`
         // compressed to `i8=dm(m4,i1)`.
-        for &(text, isa, visa) in EASM21K_ACCESSES {
+        for &(text, isa, visa) in ACCESSES {
             let instr = parse_standalone(text).unwrap_or_else(|e| panic!("{text}: {e}"));
             let bytes = encode::encode(&instr).unwrap_or_else(|e| panic!("{text}: {e}"));
             assert_eq!(bytes, isa.to_be_bytes()[2..], "{text}: 48-bit 0x{:012x}", u64::from_be_bytes([0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]));
@@ -7449,7 +7449,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_and_short_word_forms_easm21k_refuses_are_refused() {
+    fn unencodable_byte_and_short_word_forms_are_refused() {
         for text in [
             "r3=dm(i0,m4)(bw), r1=r1+1",
             "r1=r1+1, r3=dm(i0,m4)(bw)",
@@ -7469,7 +7469,7 @@ mod tests {
 
     #[test]
     fn lw_on_an_absolute_address_access_sets_its_own_bit() {
-        // easm21k encodes `r1=dm(0x100)` as 10 01 00 00 01 00 and the `(LW)`
+        // `r1=dm(0x100)` is 10 01 00 00 01 00 and the `(LW)`
         // form as 10 81 00 00 01 00, so the selector is the top bit of the
         // ureg field.  This used to be dropped, which assembled a long-word
         // access as an ordinary one.

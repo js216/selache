@@ -414,7 +414,7 @@ fn is_type_start(t: &Token) -> bool {
 /// expression can resolve `sizeof(struct S)` while parsing.  The
 /// evaluators used to answer through `NullCtx`, which knows no tags, so
 /// `enum { Q = sizeof(struct S) }` came out 0 and `int a[sizeof(struct
-/// S)]` was sized 1 where gcc and cc21k both give 8.
+/// S)]` was sized 1 where gcc gives 8.
 struct ParserTypeCtx<'a> {
     structs: &'a std::collections::HashMap<String, Vec<(String, Type)>>,
     packs: &'a std::collections::HashMap<String, u8>,

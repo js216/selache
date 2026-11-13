@@ -2,7 +2,7 @@
 // fir.rs --- FIR0, the FIR accelerator
 // Copyright (c) 2026 Jakob Kastelic
 
-//! FIR0 as the SR835 firmware drives it (Hardware Reference chapter 38):
+//! FIR0 as the firmware drives it (Hardware Reference chapter 38):
 //! legacy mode, 32-bit float data, DMA and bursts on, chains of transfer
 //! control blocks.  What the HRM leaves open was settled on the board
 //! (2026-10-07 probes, numbers below); anything else the accelerator can

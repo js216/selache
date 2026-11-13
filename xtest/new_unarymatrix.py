@@ -172,9 +172,9 @@ def cast_cells():
                 if sfloat and dty.startswith("unsigned") and sv.startswith("-"):
                     continue
                 # An integer that needs more than 24 significant bits
-                # truncates on the way to a float on this part, and
-                # cc21k does the same (the README's Floating point), so the
-                # host is not the oracle for those.  The boundary values
+                # truncates on the way to a float on this part (the
+                # README's Floating point), so the host is not the
+                # oracle for those.  The boundary values
                 # the cast grid wants are exactly the ones that trip it,
                 # hence the check rather than a smaller value set.
                 if dfloat and not sfloat and not exactly_a_float(sv):

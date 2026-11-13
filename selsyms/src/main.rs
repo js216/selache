@@ -96,7 +96,7 @@ fn print_symbols(data: &[u8], opts: &cli::Options, w: &mut dyn Write) -> error::
             // printing one there defines the name at address 0 -- every
             // call to a library function an object had not yet been
             // linked against would resolve to the bottom of memory.
-            // elfsyms prints only what the file defines.
+            // Only what the file defines is printed.
             if sym.st_shndx == elf::SHN_UNDEF {
                 continue;
             }
@@ -114,10 +114,10 @@ fn print_symbols(data: &[u8], opts: &cli::Options, w: &mut dyn Write) -> error::
                 continue;
             }
 
-            // Upper case, as elfsyms writes it: this prints LDF
-            // symbol definitions and is read beside that tool's
-            // output, where 0x1a0 against 0x1A0 is a needless
-            // difference in every symbol whose value has a letter.
+            // Upper case: this prints LDF symbol definitions and is
+            // read beside other listings, where 0x1a0 against 0x1A0 is
+            // a needless difference in every symbol whose value has a
+            // letter.
             writeln!(w, "{name} = 0x{:X};", sym.st_value)?;
         }
     }
@@ -267,7 +267,7 @@ mod tests {
         let out = String::from_utf8(buf).unwrap();
         // An undefined symbol has FUNC type like any other; what
         // makes it a reference rather than a definition is SHN_UNDEF,
-        // and elfsyms leaves those out.
+        // and those are left out.
         assert!(out.contains("_defined = 0x0;"));
         assert!(
             !out.contains("_extern"),

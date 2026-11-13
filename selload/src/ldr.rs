@@ -581,10 +581,10 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             .unwrap_or("");
 
         // Choose the word-width encoding from the section's L1-alias
-        // range. The cc21k convention (sh_addralign == 1 for the IVT,
-        // == 2 for SW PM, name-suffix `_bw` for byte data) is honoured
+        // range. An sh_addralign of 1 for the IVT and 2 for SW PM, and a
+        // name suffix `_bw` for byte data, are honoured
         // when present, but seld currently emits a uniform sh_addralign
-        // of 4 and uses cc21k-style section names without `_bw`, so
+        // of 4 and section names without `_bw`, so
         // fall back to the SHARC+ memory-map ranges to classify a
         // section that the linker did not annotate.
         let in_pm_nw = L1_NW.contains(&shdr.sh_addr);
@@ -1246,9 +1246,8 @@ mod tests {
         // sh_addr 0x00090000 is in the PM-bus alias range; the boot
         // ROM walks NW (48-bit) instruction slots stored 4 bytes per
         // word in L1 BTRAM and accesses them via the system-fabric
-        // alias starting at 0x28000000. The translation matches
-        // elfloader's wire format so the same .ldr can be consumed
-        // by the on-chip boot kernel without further patching.
+        // alias starting at 0x28000000. The translation gives the
+        // wire format the on-chip boot kernel consumes.
         let elf = make_test_elf(0x0009_0000, &data);
         let opts = default_opts();
         let blocks = generate_boot_stream(&elf, &opts).unwrap();

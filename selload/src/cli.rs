@@ -317,8 +317,8 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     // "ignore this block" and leaves the boot stream parser sitting
     // on a marker that never advances, which the host UART loader
     // observes as a silent boot (the DSP starts but the IVT was not
-    // populated). elfloader uses 1 for SPI/OSPI/UARTHOST/LPHOST/SPIHOST
-    // alike, so default to 1 here too.
+    // populated). 1 serves SPI/OSPI/UARTHOST/LPHOST/SPIHOST
+    // alike, so default to 1.
     if bcode.is_none() {
         bcode = Some(1);
     }

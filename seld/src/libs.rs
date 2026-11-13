@@ -28,7 +28,7 @@ pub struct LoadedArchive {
 ///
 /// ```text
 /// $OBJECTS   = 21569_hdr.doj, $COMMAND_LINE_OBJECTS;
-/// $LIBRARIES = libcc.dlb, libc.dlb, ...;
+/// $LIBRARIES = liba.dlb, libc.dlb, ...;
 /// ```
 ///
 /// The CRT header is a plain object that must be loaded unconditionally;
@@ -242,14 +242,14 @@ mod tests {
     fn collect_expands_typical_style_ldf() {
         let ldf = mk_ldf(&[
             ("$OBJECTS", &["21569_hdr.doj", "$COMMAND_LINE_OBJECTS"]),
-            ("$LIBRARIES", &["libcc.dlb", "libc.dlb", "libio.dlb"]),
+            ("$LIBRARIES", &["liba.dlb", "libc.dlb", "libio.dlb"]),
         ]);
         let (crt, arcs) = collect_library_refs(&ldf);
         assert_eq!(crt, vec!["21569_hdr.doj".to_string()]);
         assert_eq!(
             arcs,
             vec![
-                "libcc.dlb".to_string(),
+                "liba.dlb".to_string(),
                 "libc.dlb".to_string(),
                 "libio.dlb".to_string()
             ]

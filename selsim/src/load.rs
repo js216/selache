@@ -89,8 +89,8 @@ const SHF_ALLOC: u32 = 2;
 /// Whether a code section holds VISA code, as either linker marks it.
 fn is_visa(sec: &Elf32Shdr) -> bool {
     // seld marks VISA code entsize 1 (align 4) and 48-bit code entsize 0;
-    // the vendor linker marks VISA code align 2 and 48-bit code align 1,
-    // both entsize 1.
+    // an executable may instead mark VISA code align 2 and 48-bit code
+    // align 1, both entsize 1.
     sec.sh_addralign == 2 || (sec.sh_entsize == 1 && sec.sh_addralign != 1)
 }
 

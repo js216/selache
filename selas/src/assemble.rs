@@ -131,7 +131,7 @@ enum VarInit {
 /// Parse a `.VAR` body string like `_name = 0x12345678`, `_name = sym`,
 /// or just `_name`. Returns `(name, optional_init_value)`.
 /// The local symbol a linker-time expression's operators and its final
-/// store name, as easm21k has it.
+/// store name.
 const OPERATOR: &str = ".__operator";
 
 fn parse_var_body(raw: &str) -> (String, Option<VarInit>) {
@@ -767,10 +767,9 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                             });
                         }
                         // The pushes added together and the sum stored in
-                        // the instruction's field, as easm21k writes the
-                        // group: without the operators and the store the
-                        // vendor linker finds its expression stack
-                        // corrupted.  seld takes the `.__operator`
+                        // the instruction's field: without the operators and
+                        // the store the group leaves its pushes on the
+                        // expression stack.  seld takes the `.__operator`
                         // entries as no-ops.
                         for _ in &pi.extra_label_refs {
                             relocs.push(PendingReloc {
@@ -1225,10 +1224,8 @@ fn emit_elf_bytes(
     // libsel/support/startup.s) often pairs a forward `.EXTERN start;`
     // with a later `.GLOBAL start;` + `start:` definition, so emitting
     // an UNDEF entry alongside the defined GLOBAL would produce two
-    // `start` symtab rows. cc21k and elfar's archive indexer both
-    // treat the duplicate as a multi-defined symbol, prevent the
-    // archive member from being pulled, and silently strand the
-    // entry point.
+    // `start` symtab rows, one undefined and one defined, for a
+    // single symbol.
     let defined_in_file: std::collections::HashSet<&str> = sections
         .iter()
         .flat_map(|(_, sd)| sd.symbols.iter().map(|(n, _)| n.as_str()))
@@ -1341,11 +1338,9 @@ fn emit_elf_bytes(
 /// An ARM-style build-attributes envelope carrying file-level tags
 /// (processor name, short-word mode, char size, silicon revision, tool
 /// version) and a per-section subsection for each PM section giving its
-/// Tag_Encoding: 0x02 for 48-bit (NW) code, 0x03 for VISA, as easm21k
-/// writes them.  With only the first section tagged, and that one 0x03
-/// whatever it was, the vendor linker dropped the whole object without a
-/// word: a startup object put no interrupt table and no `start` in the
-/// image.
+/// Tag_Encoding: 0x02 for 48-bit (NW) code, 0x03 for VISA.  Only the
+/// first section used to be tagged, and that one 0x03 whatever it
+/// was.
 fn build_adi_attributes(pm: &[(u8, bool)]) -> Vec<u8> {
     let proc_name = b"ADSP-21569\0";
 
@@ -1741,7 +1736,7 @@ mod tests {
     /// `.VAR p = sym - N` (and `+ N`) is a relocation against the symbol
     /// with N in its addend, not one against a symbol named `sym - N`,
     /// which nothing defines: selcc writes an address before an object
-    /// so, as easm21k takes it.
+    /// so.
     #[test]
     fn test_var_symbol_offset_is_an_addend() {
         for (src, want) in [("arr. - 4", -4), ("arr. + 8", 8)] {

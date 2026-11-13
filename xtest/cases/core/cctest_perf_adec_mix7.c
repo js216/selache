@@ -8,7 +8,7 @@
 /* @max_ticks 241196 */
 /* @slow_without avail_values,dag2,dag_reuse,dag_setup,dag_walks,field_offsets,fixed_counts,forward_copies,fuse,graph,groups,hoist,hwloops,index_walks,minus_walks,multifunction,number_values,outer_loops,outer_walks,pair_lanes,pipeline,remat,remove_dead,twins */
 
-/* The SR835 analyzer's zoom's first stage (dsp/adec_asm.s's adec_mix7 in
+/* An FFT analyzer's zoom's first stage (dsp/adec_asm.s's adec_mix7 in
    C): m outputs of A and B interleaved, output q's real part half of
    lo[4 q + 2] plus the sum over j < 7 of h_j cos(w k_j) (lo[4 q - 4 j]
    + hi[4 q + 4 j]), to out[4 q], its imaginary part 0 plus the sum of h_j

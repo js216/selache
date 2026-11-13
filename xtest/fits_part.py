@@ -16,7 +16,7 @@
 #
 # which on its own does not say whose fault it is.  If N exceeds the whole
 # span of M, no placement could have worked and the case is simply larger
-# than the hardware -- cc21k refuses the same programs.  If N fits in M and
+# than the hardware.  If N fits in M and
 # the run still ran out, the budget that decided what else went there is
 # wrong, and that is a compiler bug worth stopping a fuzz run for: a
 # 244-byte block0 overflow was exactly that.
@@ -57,9 +57,9 @@ def too_big(log, ldf=HERE / ".." / "libsel" / "link.ldf"):
         return None
     # `mem_l2` is where everything spills when the L1 blocks are full, and
     # nothing spills out of it -- so an overflow there means the program has
-    # exhausted the part, whatever the nominal span says.  cc21k refuses the
-    # same programs.  Every other segment has somewhere further to go, so an
-    # overflow in one is the placer failing to use it.
+    # exhausted the part, whatever the nominal span says.  Every other
+    # segment has somewhere further to go, so an overflow in one is the
+    # placer failing to use it.
     if segment == LAST_RESORT:
         return (f"{section} overflowed {segment}, which is the last resort: "
                 f"needs {need} units with {span} in the segment")

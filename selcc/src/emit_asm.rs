@@ -1731,8 +1731,7 @@ fn array_needs_byte_stride_flatten(
 /// can pack into 32-bit words via shift-and-merge.  Returning byte
 /// offsets — instead of word indices — is what makes a multi-dim
 /// short array (`int16_t m[2][3]`) span row boundaries within a single
-/// word: row 0's third short and row 1's first short share word 1,
-/// just as cces's `.byte` layout does.
+/// word: row 0's third short and row 1's first short share word 1.
 fn flatten_narrow_array_init(
     init: &Expr,
     ty: &crate::types::Type,
@@ -1852,7 +1851,7 @@ fn flatten_narrow_array_init(
 /// and OR; `bytes_per_leaf` controls the per-entry width (1 for char,
 /// 2 for short).  Used by `build_init_words` to emit byte-packed
 /// global storage for multi-dimensional narrow-element arrays so the
-/// runtime sees the same contiguous byte layout cces produces.
+/// storage is one contiguous run of bytes.
 fn pack_narrow_entries(
     entries: &[(u32, u32)],
     bytes_per_leaf: u32,
@@ -2973,7 +2972,7 @@ fn flatten_const_aggregate_bytes(
             // positional path already does this through
             // `eval_init_word`; the designated path came here instead
             // and refused `static struct H h = { .p = &a.f2 };`, which
-            // gcc and cc21k both accept.
+            // gcc accepts.
             // A pointer difference is an integer, not an address, so the
             // address predicate rightly says no -- but the byte packer
             // cannot compute it either, and `eval_init_word` can.  Send
@@ -4344,14 +4343,14 @@ fn subst_init_consts(
 
 /// A constant address with a constant displacement: `arr + 2`,
 /// `&arr[3] - 1`, `&s.a + 1`, `(char *)buf + 5`.  C99 6.6p9 makes these
-/// address constants, and gcc and cc21k both accept them; selcc refused
+/// address constants, and gcc accepts them; selcc refused
 /// the lot, because the initializer path resolves an address only when
 /// the whole expression is an lvalue chain.
 ///
 /// Returns the root object and the byte offset the address lands on, so
 /// the caller can plant the same interior label `&arr[3]` already uses.
 /// A string or wide literal with a constant displacement: `"hello" + 2`.
-/// C99 6.6p9 makes it an address constant, and gcc and cc21k fold it.
+/// C99 6.6p9 makes it an address constant, and gcc folds it.
 /// The literal has no name until it is materialised, so
 /// `resolve_static_lvalue` cannot see it and `const_address_plus_offset`
 /// returns None; `&"hello"[2]` works only because it has its own arm.
@@ -4474,8 +4473,8 @@ fn const_address_plus_offset(
     let stride = i64::from(crate::types::size_bytes_ctx(&pointee, tctx).max(1));
     let signed = if op == BinaryOp::Sub { -disp } else { disp };
     let off = i64::from(byte_off).checked_add(signed.checked_mul(stride)?)?;
-    // Before the object (C99 6.5.6p8 leaves it undefined, but gcc and
-    // cc21k both fold it) or within it, each as a 32-bit displacement.
+    // Before the object (C99 6.5.6p8 leaves it undefined, but gcc
+    // folds it) or within it, each as a 32-bit displacement.
     (off > -(1 << 31) && off < (1 << 32)).then_some((root, off))
 }
 
@@ -4483,10 +4482,10 @@ fn const_address_plus_offset(
 ///
 /// Neither address is known until link time, but the base cancels, so
 /// `&arr[5] - &arr[1]` is a constant expression -- C99 6.5.6p9, and
-/// both gcc and cc21k fold it.  `eval_const_expr` subtracts the two
+/// gcc folds it.  `eval_const_expr` subtracts the two
 /// sides as integers and neither side resolves, so the initializer was
 /// refused.  Roots that differ stay refused: that difference is not
-/// constant, and both references reject it too.
+/// constant, and gcc rejects it too.
 fn const_pointer_difference(
     lhs: &Expr,
     rhs: &Expr,
@@ -4604,8 +4603,8 @@ fn eval_init_word(
     match expr {
         // C99 6.7.8p4: a file-scope initializer must be a constant
         // expression, and a bare object name is not one -- gcc says
-        // "initializer element is not constant", cc21k "expression must
-        // have a constant value".  Treating it as a symbol reference
+        // "initializer element is not constant".  Treating it as a
+        // symbol reference
         // instead compiles `int xy = 5; int probe = xy;` quietly and
         // plants xy's *address* in probe.  An array name is
         // different: it decays to its address, which is a constant, and
@@ -12631,7 +12630,7 @@ mod tests {
 
     /// `sizeof` of an expression was answered with a flat 4, so the
     /// ordinary `sizeof(a) / sizeof(a[0])` came out 1 at file scope.
-    /// Values agreed with cc21k for this part: 5, 8, 6, 5.
+    /// The values for this part: 5, 8, 6, 5.
     #[test]
     fn sizeof_an_expression_folds_in_a_file_scope_initializer() {
         let src = "struct S { int a; int b; };
@@ -12727,8 +12726,8 @@ mod tests {
 
     /// A designated initializer whose leaf is an address has to reach
     /// the symbol path: the byte packer cannot hold a value the linker
-    /// only fills in later, and refusing it rejected code gcc and
-    /// cc21k both accept.
+    /// only fills in later, and refusing it rejected code gcc
+    /// accepts.
     #[test]
     fn a_designated_address_leaf_becomes_a_relocatable_word() {
         let src = "struct S0 { unsigned long long f0; short f1; unsigned short f2; };
@@ -13240,7 +13239,7 @@ mod tests {
             },
         )
         .expect("compile style aggregate after zero-width bitfield");
-        // The words cc21k lays this out as: B7 26 12 00, 04 00 00 00,
+        // The words of the SHARC+ ABI layout: B7 26 12 00, 04 00 00 00,
         // 1E D1 7A FA, 08 41 D3 D8.  f2 takes the ten bits after the two
         // chars rather than starting a fresh word of its own.
         assert!(
@@ -13306,8 +13305,7 @@ mod tests {
         // C99 6.5.2.3 p3: a member of a qualified struct has the
         // so-qualified type.  Without that `vs.a` typed as plain `int`,
         // a discarded read of it was not a volatile access and dead
-        // code elimination took it -- cc21k emits the load for all four
-        // of these.
+        // code elimination took it.
         let src = "struct S { int a; char c[4]; };\n\
                    typedef struct S ST;\n\
                    volatile struct S vs;\n\
@@ -13709,7 +13707,7 @@ mod tests {
     }
 
     /// `extern int ext[4]; static int *p = &ext[2];` is ordinary C that
-    /// both reference compilers accept.  The interior address is an
+    /// gcc accepts.  The interior address is an
     /// alias on a symbol this unit does not define, so the base has to
     /// be declared and the offset left for the assembler to move into
     /// the relocation's addend.
@@ -13911,9 +13909,9 @@ mod tests {
 
     #[test]
     fn immediate_scalar_return_lands_in_r0() {
-        // `R0 = 0x55` directly is fine: selas encodes it as easm21k 3.1.0
-        // does (0f800055), and whether the value passes through another
-        // register first is the allocator's business.
+        // `R0 = 0x55` directly is fine: selas encodes it as 0f800055,
+        // and whether the value passes through another register first
+        // is the allocator's business.
         let m = compile("int main(void) { return 0x55; }");
         assert!(
             m.text.contains("R0 = 0x55;")
@@ -14473,8 +14471,7 @@ mod tests {
 
     /// A cast in a bitfield width used to reach `const_eval`'s fallback
     /// and come back zero, which made the field zero-width and left the
-    /// struct with no members: `sizeof` was 0 where both cc21k and gcc
-    /// say 4.
+    /// struct with no members: `sizeof` was 0 where gcc says 4.
     #[test]
     fn bitfield_width_through_a_cast() {
         let asm = crate::compile_to_asm(

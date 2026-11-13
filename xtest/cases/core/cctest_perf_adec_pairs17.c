@@ -8,7 +8,7 @@
 /* @max_ticks 140091 */
 /* @slow_without avail_values,dag2,dag_reuse,dag_setup,dag_walks,derived_walks,fixed_counts,forward_copies,fuse,graph,groups,hoist,hwloops,index_walks,minus_walks,multifunction,mve,offset_walks,outer_loops,outer_walks,pair_lanes,pipeline,remove_dead,twins */
 
-/* The SR835 analyzer's half-band decimation (dsp/adec_asm.s's adec_pairs17 in
+/* An FFT analyzer's half-band decimation (dsp/adec_asm.s's adec_pairs17 in
    C): m outputs of two streams a word apart, w words a sample, output q
    half of lo[2 q w + w] plus the sum over j < 17 of c_j (lo[2 q w - 2 w
    j] + hi[2 q w + 2 w j]), out q w words on, the taps each twice.  The

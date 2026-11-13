@@ -25,7 +25,7 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
     // Collect member names for extended names table
     let names: Vec<&str> = archive.members.iter().map(|m| m.name.as_str()).collect();
     let mut ext_table = extnames::build(&names);
-    // elfar declares the padded size and keeps the NUL *inside* the member,
+    // The declared size is the padded one and the NUL is *inside* the member,
     // the same convention as the symbol index below.  Padding here rather
     // than at the write keeps the offset arithmetic and the member header
     // quoting one length.
@@ -125,8 +125,8 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
     // Magic
     out.extend_from_slice(selelf::archive::ELFA_MAGIC);
 
-    // Symbol table member.  elfar pads the index to an even length
-    // with a NUL *inside* the member and declares the padded size,
+    // Symbol table member.  The index is padded to an even length
+    // with a NUL *inside* the member and the padded size declared,
     // where an external `\n` pad would leave the size odd.  The layout
     // is the same either way; the bytes are not.
     let now = current_timestamp();
@@ -398,7 +398,7 @@ pub fn load_members_from_files(paths: &[String]) -> Result<Vec<Member>> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| p.clone());
-            // elfar records the file's own modification time and
+            // The member keeps the file's own modification time and
             // mode.  Stamping the current time instead loses the dates
             // and makes the same inputs produce a different archive
             // every run; a fixed 0o100666 loses the permissions.

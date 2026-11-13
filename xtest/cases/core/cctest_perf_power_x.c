@@ -8,7 +8,7 @@
 /* @max_ticks 1211022 */
 /* @slow_without avail_values,dag_walks,early_index,far_exits,flag_tests,forward_copies,graph,hoist,hwloops,index_reuse,index_walks,outer_walks,remat */
 
-/* The SR835 analyzer's linear averaging (dsp/fftk_asm.s's afft_power_x
+/* An FFT analyzer's linear averaging (dsp/fftk_asm.s's afft_power_x
    in C, its PX_LINEAR mode): count bins of A's and B's powers, and with
    `cross` the cross spectrum A* B, into their averages, each a moving to
    a (1 - w) + v c w.  Bin i's two points' offsets in words are packed in

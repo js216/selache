@@ -54,8 +54,8 @@ static void transparent_crc(unsigned long long val, const char *vname, int flag)
    representation is defined for every value.  csmith's own declaration
    takes char *; `const volatile void *` takes the `&g_n` it passes
    without the qualifier-dropping conversion that would be a
-   constraint violation -- cc21k rejects it outright, and the global
-   csmith hashes here is often volatile. */
+   constraint violation, and the global csmith hashes here is often
+   volatile. */
 static void transparent_crc_bytes(const volatile void *ptr, int nbytes,
                                   const char *vname, int flag)
 {

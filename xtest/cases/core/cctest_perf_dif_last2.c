@@ -8,7 +8,7 @@
 /* @max_ticks 293255 */
 /* @slow_without dag_walks,forward_copies,fuse,graph,hoist,hwloops,index_walks,number_values,remove_dead,schedule_loops */
 
-/* The SR835 analyzer's transform's last two stages at once (dsp/
+/* An FFT analyzer's transform's last two stages at once (dsp/
    afft_fft.s's afft_dif_last2 in C), decimation in frequency, in place,
    planar: on each run of four points, the butterflies of the last but
    one stage with twiddles 1 and -i, then the last's with 1.  Built with

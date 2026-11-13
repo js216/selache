@@ -143,8 +143,8 @@ PROFILE_FUNCS = {
 # `transparent_crc` accumulator over uint64_t values, and no-op
 # platform stubs. csmith's generated main() calls these by name; we
 # inline them so the case file does not need any external include
-# path. Keeping the runtime small also keeps it inside what selcc /
-# easm21k / cc21k all definitely accept.
+# path. Keeping the runtime small also keeps it inside what selcc
+# definitely accepts.
 CSMITH_RUNTIME = r"""static unsigned int crc32_tab[256];
 static unsigned int crc32_context = 0xFFFFFFFFUL;
 
@@ -182,8 +182,8 @@ static void transparent_crc(unsigned long long val, const char *vname, int flag)
    representation is defined for every value.  csmith's own declaration
    takes char *; `const volatile void *` takes the `&g_n` it passes
    without the qualifier-dropping conversion that would be a
-   constraint violation -- cc21k rejects it outright, and the global
-   csmith hashes here is often volatile. */
+   constraint violation, and the global csmith hashes here is often
+   volatile. */
 static void transparent_crc_bytes(const volatile void *ptr, int nbytes,
                                   const char *vname, int flag)
 {

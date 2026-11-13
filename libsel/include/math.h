@@ -34,7 +34,7 @@
 #define islessgreater(x, y)  __builtin_islessgreater(x, y)
 #define isunordered(x, y)    __builtin_isunordered(x, y)
 #else
-/* Portable fallbacks for compilers without gcc builtins (e.g. the SHARC+ C compiler).
+/* Portable fallbacks for compilers without gcc builtins.
    IEEE-754 single-precision bit patterns; assumes 32-bit float and float
    arguments. */
 #define HUGE_VALF (1.0e38f * 1.0e38f)

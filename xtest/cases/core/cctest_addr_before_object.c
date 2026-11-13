@@ -7,7 +7,7 @@
 /* @sim_err 8 */
 
 // `arr - 1` in a static initializer points one element below `arr`.
-// C99 6.5.6p8 leaves the address undefined, but gcc and cc21k fold it,
+// C99 6.5.6p8 leaves the address undefined, but gcc folds it,
 // and a step forward reaches the array; `arr + 2` is the in-range
 // control.
 

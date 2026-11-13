@@ -294,7 +294,7 @@ impl Parser {
     }
 
     /// Read a dotted name: `ident(.ident)*` -- handles filenames like
-    /// `libcc.dlb`. If the first token is a Number, also glues trailing
+    /// `liba.dlb`. If the first token is a Number, also glues trailing
     /// underscore-prefixed idents so names like `21569_hdr.doj` parse as a
     /// single token (the lexer splits them because the first char is a
     /// digit).
@@ -329,7 +329,7 @@ impl Parser {
                 }
             }
         }
-        // Consume .ident sequences (e.g., libcc.dlb)
+        // Consume .ident sequences (e.g., liba.dlb)
         while matches!(self.peek(), Token::Dot) {
             if self
                 .tokens
@@ -1460,10 +1460,10 @@ mod tests {
 
     #[test]
     fn parse_variable() {
-        let ldf = parse_str("$LIBRARIES = libcc.dlb, libc.dlb ;");
+        let ldf = parse_str("$LIBRARIES = liba.dlb, libc.dlb ;");
         assert_eq!(ldf.variables.len(), 1);
         assert_eq!(ldf.variables[0].name, "$LIBRARIES");
-        assert_eq!(ldf.variables[0].values, vec!["libcc.dlb", "libc.dlb"]);
+        assert_eq!(ldf.variables[0].values, vec!["liba.dlb", "libc.dlb"]);
     }
 
     #[test]
@@ -1581,7 +1581,7 @@ mod tests {
         let src = r#"
             ARCHITECTURE(ADSP-21569)
 
-            $LIBRARIES = libcc.dlb, libc.dlb, libio.dlb ;
+            $LIBRARIES = liba.dlb, libc.dlb, libio.dlb ;
             $OBJECTS = "app_startup.doj", $COMMAND_LINE_OBJECTS ;
             $OBJS_LIBS = $OBJECTS, $LIBRARIES ;
 
@@ -1669,7 +1669,7 @@ mod tests {
     }
 
     /// `.` in an output section's body is the section's start before its
-    /// input sections and its end after them, as the vendor's LDFs write
+    /// input sections and its end after them, as an LDF writes
     /// a region's bounds; between two input sections it is refused.
     #[test]
     fn the_location_counter_is_a_sections_start_or_end() {
