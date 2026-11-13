@@ -723,26 +723,16 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                     let sec = &sections[pi.section_idx].1;
                     let unit = if sec.is_visa { 2 } else { 6 };
                     let r_offset = (pi.byte_offset / unit) as u32;
-                    // For multi-symbol expressions like
-                    // `I7 = ldf_stack_space + ldf_stack_length;`,
-                    // emit the primary and each extra symbol as
-                    // `R_SHARC_PM_SW_BRANCHRETURN` (Add semantic).
-                    // The encoded imm32 field is zero, so the first
-                    // Add writes the primary symbol's value and each
-                    // subsequent Add accumulates.  Subtraction is
-                    // expressed via the addend: an extra entry with
-                    // sign=-1 carries `-symbol` by emitting the
-                    // primary-write reloc followed by an Add of the
-                    // negated symbol's resolved value, but seld's
-                    // Add path takes the symbol's positive address;
-                    // libsel only ever uses `+ symbol` between
-                    // externs, and a negative connector falls back
-                    // to a single-symbol relocation by leaving the
-                    // primary as a plain write.
+                    // A multi-symbol expression like
+                    // `I7 = ldf_stack_space + ldf_stack_length;` is a
+                    // relocation expression: each symbol pushed, the
+                    // pushes added, the sum stored in the field.  A
+                    // negative connector is not expressed; it leaves
+                    // the primary as a plain single-symbol relocation.
                     let has_extras = !pi.extra_label_refs.is_empty()
                         && pi.extra_label_refs.iter().all(|(_, s)| *s >= 0);
                     let primary_type = if has_extras {
-                        selelf::elf::R_SHARC_PM_SW_BRANCHRETURN as u8
+                        selelf::elf::R_SHARC_EXPR_PUSH as u8
                     } else {
                         reloc_type_for(&pi.instr)
                     };
@@ -762,21 +752,16 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                                 section_idx: pi.section_idx,
                                 byte_offset: r_offset,
                                 symbol: extra_sym.clone(),
-                                rela_type: selelf::elf::R_SHARC_PM_SW_BRANCHRETURN as u8,
+                                rela_type: selelf::elf::R_SHARC_EXPR_PUSH as u8,
                                 addend: 0,
                             });
                         }
-                        // The pushes added together and the sum stored in
-                        // the instruction's field: without the operators and
-                        // the store the group leaves its pushes on the
-                        // expression stack.  seld takes the `.__operator`
-                        // entries as no-ops.
                         for _ in &pi.extra_label_refs {
                             relocs.push(PendingReloc {
                                 section_idx: pi.section_idx,
                                 byte_offset: r_offset,
                                 symbol: OPERATOR.to_string(),
-                                rela_type: selelf::elf::R_SHARC_PM_EXPR_ADD as u8,
+                                rela_type: selelf::elf::R_SHARC_EXPR_ADD as u8,
                                 addend: 0,
                             });
                         }

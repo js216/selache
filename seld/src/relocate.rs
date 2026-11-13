@@ -5,8 +5,8 @@
 use selelf::elf::{
     self, Elf32Rela, R_SHARC_ADDR32, R_SHARC_ADDR_VAR, R_SHARC_DATA16, R_SHARC_DATA32,
     R_SHARC_DATA6, R_SHARC_DATA7, R_SHARC_DM_ADDR32, R_SHARC_NONE, R_SHARC_PCREL, R_SHARC_PM24,
-    R_SHARC_PM32, R_SHARC_PM32_SUB, R_SHARC_PM_EXPR_ADD, R_SHARC_PM_EXPR_MARKER, R_SHARC_PM_LOOP16,
-    R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, R_SHARC_PM_SW_BRANCHRETURN, SHN_UNDEF, SHT_RELA,
+    R_SHARC_EXPR_ADD, R_SHARC_EXPR_CONST, R_SHARC_EXPR_PUSH, R_SHARC_EXPR_SUB, R_SHARC_PM32,
+    R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHN_UNDEF, SHT_RELA,
 };
 
 use crate::error::{Error, Result};
@@ -14,32 +14,62 @@ use crate::layout::{sw_pm_address, PlacedSection};
 use crate::ldf_ast::SectionQualifier;
 use crate::resolve::{InputObject, SymbolTable};
 
-/// Classification of a relocation's effect on the target slot.
-/// `Write` is the default path: the computed value replaces (part of)
-/// the bits in the target slot. `Subtract` is used by the linker-time
-/// expression relocations emitted by the software-branch-return ABI:
-/// it decrements the existing 32-bit field by the value returned
-/// from `compute_reloc_value`, which was already set by an earlier
-/// reloc in the same expression group. `Noop` covers the expression
-/// marker relocations whose only job is to confirm the shape of the
-/// group.
+/// A relocation's effect on the target slot: its value written into
+/// the field, or nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RelocEffect {
     Write,
-    Add,
-    Subtract,
     Noop,
 }
 
-/// The ABI-internal symbol that marks the "operator" position in a
-/// linker-time expression. When a reloc's symbol name matches this,
-/// the reloc carries no numeric value and simply sequences the
-/// expression.
+/// The symbol of a relocation expression's operators and of its store.
 const SYM_OPERATOR: &str = ".__operator";
-/// The ABI-internal symbol that marks a "constant" operand in a
-/// linker-time expression. The constant value lives in the reloc's
-/// addend, not in the symbol's own `st_value`.
+/// The symbol of a constant pushed by a relocation expression; the
+/// constant is the relocation's addend.
 const SYM_CONSTANT: &str = ".__constant";
+
+/// One step of a relocation expression (`R_SHARC_EXPR_PUSH` and its
+/// neighbours) on the site's stack.  `Ok(true)` when the relocation was
+/// such a step and is done with.
+fn expr_step(
+    stack: &mut Vec<u32>,
+    rela: &Elf32Rela,
+    sym_addr: u32,
+    sym_name: &str,
+    section_name: &str,
+) -> Result<bool> {
+    let rela_type = rela.r_info & 0xff;
+    let bad = |what: &str| {
+        Error::Relocation(format!(
+            "relocation expression at offset 0x{:x} in `{section_name}`: {what}",
+            rela.r_offset
+        ))
+    };
+    match rela_type {
+        R_SHARC_EXPR_PUSH => stack.push((sym_addr as i64 + rela.r_addend as i64) as u32),
+        R_SHARC_EXPR_CONST => {
+            if sym_name != SYM_CONSTANT {
+                return Err(bad(&format!("a constant against `{sym_name}`")));
+            }
+            stack.push(rela.r_addend as u32);
+        }
+        R_SHARC_EXPR_ADD | R_SHARC_EXPR_SUB => {
+            if sym_name != SYM_OPERATOR {
+                return Err(bad(&format!("an operator against `{sym_name}`")));
+            }
+            let (Some(upper), Some(lower)) = (stack.pop(), stack.pop()) else {
+                return Err(bad("an operator with fewer than two operands"));
+            };
+            stack.push(if rela_type == R_SHARC_EXPR_ADD {
+                lower.wrapping_add(upper)
+            } else {
+                lower.wrapping_sub(upper)
+            });
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
 
 /// Compute the relocated value and effect for a single relocation
 /// entry. Unknown relocation types are a hard error: every
@@ -52,23 +82,11 @@ fn compute_reloc_value(
     rela: &Elf32Rela,
     sym_addr: u32,
     pc_addr: u32,
-    sym_name: &str,
     section_name: &str,
     object_path: &str,
 ) -> Result<(u32, RelocEffect)> {
     let rela_type = rela.r_info & 0xff;
     let target = (sym_addr as i64 + rela.r_addend as i64) as u32;
-
-    // A reloc whose symbol is the expression-operator placeholder is
-    // always a structural no-op, regardless of type. It appears on
-    // every slot of a four-relocation software-branch-return
-    // expression group as part of a postfix encoding; the real
-    // write-and-subtract work is done by the other two entries of
-    // the group. Recognising the placeholder up front keeps every
-    // real reloc type's arm free of group-shape conditionals.
-    if sym_name == SYM_OPERATOR {
-        return Ok((0, RelocEffect::Noop));
-    }
 
     match rela_type {
         R_SHARC_NONE => Ok((0, RelocEffect::Noop)),
@@ -84,11 +102,6 @@ fn compute_reloc_value(
         // the two is which expression the source symbol is part of,
         // not how the value gets laid out in the instruction.
         R_SHARC_PM32 => Ok((target, RelocEffect::Write)),
-        // Expression operand: ADD to the field rather than overwrite.
-        // The field starts at zero (from encoding), so the first 0xe0
-        // effectively writes; a second 0xe0 in the same expression
-        // group accumulates (e.g. ldf_stack_space + ldf_stack_length).
-        R_SHARC_PM_SW_BRANCHRETURN => Ok((target, RelocEffect::Add)),
         // PC-relative 24-bit PM branch: the delta is `target - pc`
         // where both sides are in 16-bit PM word units. The result
         // is masked to 24 bits and, because the field is signed,
@@ -116,39 +129,6 @@ fn compute_reloc_value(
             let delta = target.wrapping_sub(pc_addr);
             Ok((delta & 0x3f, RelocEffect::Write))
         }
-        // `R_SHARC_PM32_SUB` subtracts its addend from the already-
-        // patched 32-bit field. The existing bits carry the value
-        // deposited by the earlier `R_SHARC_PM_SW_BRANCHRETURN` in
-        // the same expression group, and the delta is computed and
-        // written in `patch_reloc`; `compute_reloc_value` just
-        // surfaces the addend so the patcher knows how much to
-        // subtract. The paired symbol is always `.__constant`.
-        R_SHARC_PM32_SUB => {
-            if sym_name != SYM_CONSTANT {
-                return Err(Error::Relocation(format!(
-                    "R_SHARC_PM32_SUB at offset 0x{:x} in `{}` references `{}`, expected `{}`",
-                    rela.r_offset, section_name, sym_name, SYM_CONSTANT
-                )));
-            }
-            Ok((rela.r_addend as u32, RelocEffect::Subtract))
-        }
-        // Expression-marker relocations from the software-branch-
-        // return group carry no data. They exist so the ABI can
-        // encode an arbitrary linker-time expression as a sequence
-        // of relocs; the marker itself is a structural no-op but
-        // must still be decoded here so the group as a whole is
-        // not flagged as unsupported. The matching symbol is always
-        // `.__operator`, which was already handled at the top of
-        // this function; reaching this arm means the relocation
-        // escaped the placeholder check and something is off.
-        // Expression-add: add the target value to the already-written
-        // field. Part of a two-symbol addition expression group where
-        // the first operand was written by R_SHARC_PM_SW_BRANCHRETURN.
-        R_SHARC_PM_EXPR_ADD => Ok((target, RelocEffect::Add)),
-        R_SHARC_PM_EXPR_MARKER => Err(Error::Relocation(format!(
-            "R_SHARC_PM_EXPR_MARKER at offset 0x{:x} in `{}` references `{}`, expected `{}`",
-            rela.r_offset, section_name, sym_name, SYM_OPERATOR
-        ))),
         R_SHARC_DATA6 => Ok((target & 0x3f, RelocEffect::Write)),
         R_SHARC_DATA7 => Ok((target & 0x7f, RelocEffect::Write)),
         R_SHARC_DATA16 => Ok((target & 0xffff, RelocEffect::Write)),
@@ -174,24 +154,6 @@ fn compute_reloc_value(
 /// an internal invariant violation.
 fn patch_reloc(data: &mut [u8], offset: usize, rela_type: u32, value: u32, effect: RelocEffect) {
     if effect == RelocEffect::Noop {
-        return;
-    }
-    if effect == RelocEffect::Add {
-        // Expression-add: read back the big-endian 32-bit field at
-        // bytes 2..5, add the new value, and write it back. This
-        // composes with the base value already written by an earlier
-        // R_SHARC_PM_SW_BRANCHRETURN in the same expression group.
-        patch_pm32_add(data, offset, value);
-        return;
-    }
-    if effect == RelocEffect::Subtract {
-        // The only subtract effect in the current ABI targets the
-        // 32-bit big-endian immediate slot at bytes 2..5 of a
-        // 48-bit PM instruction. Reading it back, decrementing,
-        // and writing it again preserves the opcode bytes and
-        // composes with the earlier `R_SHARC_PM_SW_BRANCHRETURN`
-        // that wrote the base value into the same four bytes.
-        patch_pm32_subtract(data, offset, value);
         return;
     }
     match rela_type {
@@ -241,46 +203,6 @@ fn patch_pm32(data: &mut [u8], offset: usize, value: u32) {
     data[offset + 3] = ((value >> 16) & 0xff) as u8;
     data[offset + 4] = ((value >> 8) & 0xff) as u8;
     data[offset + 5] = (value & 0xff) as u8;
-}
-
-/// Subtract a 32-bit value from the big-endian 32-bit immediate at
-/// bytes 2..5 of a 48-bit program-memory instruction. The current
-/// field is read in big-endian order, decremented with wrapping
-/// arithmetic, and written back the same way. Used only by the
-/// `R_SHARC_PM32_SUB` expression reloc; the value being subtracted
-/// was supplied in the reloc's addend.
-/// Add a 32-bit value to the big-endian 32-bit immediate at bytes 2..5
-/// of a 48-bit program-memory instruction. Used by `R_SHARC_PM_EXPR_ADD`
-/// to compose the second operand of an addition expression with the base
-/// value already written by `R_SHARC_PM_SW_BRANCHRETURN`.
-fn patch_pm32_add(data: &mut [u8], offset: usize, value: u32) {
-    if offset + 6 > data.len() {
-        return;
-    }
-    let current = ((data[offset + 2] as u32) << 24)
-        | ((data[offset + 3] as u32) << 16)
-        | ((data[offset + 4] as u32) << 8)
-        | (data[offset + 5] as u32);
-    let updated = current.wrapping_add(value);
-    data[offset + 2] = ((updated >> 24) & 0xff) as u8;
-    data[offset + 3] = ((updated >> 16) & 0xff) as u8;
-    data[offset + 4] = ((updated >> 8) & 0xff) as u8;
-    data[offset + 5] = (updated & 0xff) as u8;
-}
-
-fn patch_pm32_subtract(data: &mut [u8], offset: usize, value: u32) {
-    if offset + 6 > data.len() {
-        return;
-    }
-    let current = ((data[offset + 2] as u32) << 24)
-        | ((data[offset + 3] as u32) << 16)
-        | ((data[offset + 4] as u32) << 8)
-        | (data[offset + 5] as u32);
-    let updated = current.wrapping_sub(value);
-    data[offset + 2] = ((updated >> 24) & 0xff) as u8;
-    data[offset + 3] = ((updated >> 16) & 0xff) as u8;
-    data[offset + 4] = ((updated >> 8) & 0xff) as u8;
-    data[offset + 5] = (updated & 0xff) as u8;
 }
 
 /// Patch a 24-bit signed PC-relative delta into bytes 3..5 of a
@@ -375,6 +297,7 @@ pub fn apply_relocations(
             if !home_placed {
                 continue;
             }
+            let mut stack: Vec<u32> = Vec::new();
             for rela in relas {
                 let sym_idx = (rela.r_info >> 8) as usize;
                 let rela_type = rela.r_info & 0xff;
@@ -393,8 +316,12 @@ pub fn apply_relocations(
 
                 let (sym, sym_name) = &syms[sym_idx];
 
-                // Resolve the symbol's final address
-                let sym_final_addr = if sym.st_shndx == SHN_UNDEF {
+                // Resolve the symbol's final address; the two expression
+                // symbols stand for no address.
+                let in_expr = sym_name == SYM_OPERATOR || sym_name == SYM_CONSTANT;
+                let sym_final_addr = if in_expr {
+                    0
+                } else if sym.st_shndx == SHN_UNDEF {
                     // Look up in global symtab, then find placed
                     // section. Honour alias names so that a `_foo`
                     // reference can bind to a `foo.` definition and
@@ -409,7 +336,7 @@ pub fn apply_relocations(
                         // symbol that has no defining section: its
                         // `value` is already the final address. Used
                         // by LDF script-evaluated constants such as
-                        // `ldf_stack_space`, `___ldf_pmcachesize`,
+                        // `ldf_stack_space`, `ldf_stack_length`,
                         // etc. Looking those up in the placed-section
                         // table is a category error.
                         if resolved.section_idx == 0xfff1 {
@@ -466,11 +393,25 @@ pub fn apply_relocations(
                     .get(*target_sec_idx)
                     .cloned()
                     .unwrap_or_default();
+                if expr_step(&mut stack, rela, sym_final_addr, sym_name, &section_name)? {
+                    continue;
+                }
+                // A relocation of the field's own type against
+                // `.__operator` stores the expression's value.
+                let sym_final_addr = if sym_name == SYM_OPERATOR {
+                    stack.pop().ok_or_else(|| {
+                        Error::Relocation(format!(
+                            "relocation expression at offset 0x{:x} in `{section_name}` of {} stores no value",
+                            rela.r_offset, obj.path
+                        ))
+                    })?
+                } else {
+                    sym_final_addr
+                };
                 let (value, effect) = compute_reloc_value(
                     rela,
                     sym_final_addr,
                     pc_addr,
-                    sym_name,
                     &section_name,
                     &obj.path,
                 )?;
@@ -483,6 +424,13 @@ pub fn apply_relocations(
                     value,
                     effect,
                 );
+            }
+            if !stack.is_empty() {
+                return Err(Error::Relocation(format!(
+                    "a relocation expression in {} leaves {} values unstored",
+                    obj.path,
+                    stack.len()
+                )));
             }
         }
     }
@@ -563,10 +511,7 @@ fn reloc_byte_offset(rela_type: u32, r_offset: u32, qualifier: SectionQualifier)
         | R_SHARC_PM32
         | R_SHARC_PM_PCREL24
         | R_SHARC_PM_PCREL6
-        | R_SHARC_PM_LOOP16
-        | R_SHARC_PM_SW_BRANCHRETURN
-        | R_SHARC_PM32_SUB
-        | R_SHARC_PM_EXPR_MARKER => {
+        | R_SHARC_PM_LOOP16 => {
             // SW sections address in 16-bit parcels (byte = parcel*2).
             // PM 48-bit sections address in instructions (byte = instr*6).
             match qualifier {
@@ -584,16 +529,16 @@ mod tests {
     use crate::ldf_ast::SectionQualifier;
 
     fn call(rela: &Elf32Rela, sym: u32, pc: u32) -> Result<u32> {
-        compute_reloc_value(rela, sym, pc, "_unused_", "sec", "obj").map(|(v, _)| v)
+        compute_reloc_value(rela, sym, pc, "sec", "obj").map(|(v, _)| v)
     }
 
     fn call_with_sym(
         rela: &Elf32Rela,
         sym: u32,
         pc: u32,
-        name: &str,
+        _name: &str,
     ) -> Result<(u32, RelocEffect)> {
-        compute_reloc_value(rela, sym, pc, name, "sec", "obj")
+        compute_reloc_value(rela, sym, pc, "sec", "obj")
     }
 
     #[test]
@@ -682,7 +627,7 @@ mod tests {
             r_info: 0xFF,
             r_addend: 0,
         };
-        let err = compute_reloc_value(&rela, 0, 0, "sym", "code", "a.doj").unwrap_err();
+        let err = compute_reloc_value(&rela, 0, 0, "code", "a.doj").unwrap_err();
         match err {
             Error::UnsupportedRelocationType {
                 reloc_type,
@@ -804,7 +749,7 @@ mod tests {
             r_info: R_SHARC_PM32,
             r_addend: 0,
         };
-        let (val, effect) = call_with_sym(&rela, 0x001c_0906, 0, "___lib_start").unwrap();
+        let (val, effect) = call_with_sym(&rela, 0x001c_0906, 0, "start").unwrap();
         assert_eq!(val, 0x001c_0906);
         assert_eq!(effect, RelocEffect::Write);
     }
@@ -886,55 +831,6 @@ mod tests {
     }
 
     #[test]
-    fn compute_pm_sw_branchreturn_writes_symbol() {
-        let rela = Elf32Rela {
-            r_offset: 0,
-            r_info: R_SHARC_PM_SW_BRANCHRETURN,
-            r_addend: 0,
-        };
-        let (val, effect) = call_with_sym(
-            &rela,
-            0x001c_0a0f,
-            0x001c_0a0c,
-            "___ADI_AGL_CRT_SW_BRANCHRETURN_31126",
-        )
-        .unwrap();
-        assert_eq!(val, 0x001c_0a0f);
-        assert_eq!(effect, RelocEffect::Add);
-    }
-
-    #[test]
-    fn compute_pm32_sub_returns_addend_as_subtract() {
-        let rela = Elf32Rela {
-            r_offset: 0,
-            r_info: R_SHARC_PM32_SUB,
-            r_addend: 1,
-        };
-        let (val, effect) = call_with_sym(&rela, 0, 0, SYM_CONSTANT).unwrap();
-        assert_eq!(val, 1);
-        assert_eq!(effect, RelocEffect::Subtract);
-    }
-
-    #[test]
-    fn compute_operator_marker_is_noop_regardless_of_type() {
-        // Every reloc in the software-branch-return expression
-        // group that names the `.__operator` placeholder is a
-        // structural no-op, regardless of the reloc type byte.
-        // Both the dedicated marker type and the terminal 0x0c
-        // entry of the group should return a no-op effect.
-        for ty in [R_SHARC_PM_EXPR_MARKER, R_SHARC_PM32] {
-            let rela = Elf32Rela {
-                r_offset: 0,
-                r_info: ty,
-                r_addend: 0,
-            };
-            let (val, effect) = call_with_sym(&rela, 0x1234_5678, 0, SYM_OPERATOR).unwrap();
-            assert_eq!(val, 0);
-            assert_eq!(effect, RelocEffect::Noop);
-        }
-    }
-
-    #[test]
     fn compute_pm_pcrel6_forward_delta() {
         // A `if tf jump (pc, 7) (db) , r0=r0+1` reloc: target is
         // seven words past the branch, so the computed value is
@@ -999,13 +895,13 @@ mod tests {
         // of the target symbol into a data-memory word. It applies
         // to `.VAR` initialisers that embed a symbol address, such
         // as the `heap_table` initialiser whose two entries point at
-        // `ldf_heap_space` and `ldf_heap_length`.
+        // `ldf_stack_space` and `ldf_stack_length`.
         let rela = Elf32Rela {
             r_offset: 0,
             r_info: R_SHARC_DM_ADDR32,
             r_addend: 0,
         };
-        let (val, effect) = call_with_sym(&rela, 0x0025_8934, 0, "ldf_heap_space").unwrap();
+        let (val, effect) = call_with_sym(&rela, 0x0025_8934, 0, "ldf_stack_space").unwrap();
         assert_eq!(val, 0x0025_8934);
         assert_eq!(effect, RelocEffect::Write);
     }
@@ -1015,7 +911,7 @@ mod tests {
         // Re-create the two-entry `heap_table` from libc's
         // heap_table_ba.doj: two consecutive 32-bit DM words, each
         // with an `R_SHARC_DM_ADDR32` reloc at byte offsets 0 and 4
-        // naming `ldf_heap_space` and `ldf_heap_length`. After the
+        // naming `ldf_stack_space` and `ldf_stack_length`. After the
         // patches the four-byte slots must hold the absolute
         // addresses in little-endian byte order.
         let mut data = vec![0u8; 0x18];
@@ -1056,84 +952,46 @@ mod tests {
         );
     }
 
+    fn step(stack: &mut Vec<u32>, ty: u32, addend: i32, sym: u32, name: &str) -> Result<bool> {
+        let rela = Elf32Rela {
+            r_offset: 0,
+            r_info: ty,
+            r_addend: addend,
+        };
+        expr_step(stack, &rela, sym, name, "sec")
+    }
+
     #[test]
-    fn sw_branchreturn_group_composes_to_label_minus_one() {
-        // Re-create the four-relocation group for every
-        // `dm(i7, m7) = sw_return_label - 1` slot in the CRT header:
-        // write the label, subtract one, and fire two expression
-        // markers. Running all four in order must leave the 32-bit
-        // big-endian immediate at bytes 2..5 equal to `label - 1`.
-        let label: u32 = 0x001c_0a0f;
-        let mut data = vec![0x9f, 0xc0, 0x00, 0x00, 0x00, 0x00];
+    fn expression_adds_and_subtracts_on_a_stack() {
+        // label - 1, sym + 2 and a + b, each left on the stack for the
+        // store that follows.
+        let mut st = Vec::new();
+        assert!(step(&mut st, R_SHARC_EXPR_PUSH, 0, 0x001c_0a0f, "label").unwrap());
+        assert!(step(&mut st, R_SHARC_EXPR_CONST, 1, 0, SYM_CONSTANT).unwrap());
+        assert!(step(&mut st, R_SHARC_EXPR_SUB, 0, 0, SYM_OPERATOR).unwrap());
+        assert_eq!(st, vec![0x001c_0a0e]);
 
-        // Step 1: R_SHARC_PM_SW_BRANCHRETURN with the label.
-        let (val, effect) = call_with_sym(
-            &Elf32Rela {
-                r_offset: 0,
-                r_info: R_SHARC_PM_SW_BRANCHRETURN,
-                r_addend: 0,
-            },
-            label,
-            0,
-            "___ADI_AGL_CRT_SW_BRANCHRETURN_31126",
-        )
-        .unwrap();
-        patch_reloc(&mut data, 0, R_SHARC_PM_SW_BRANCHRETURN, val, effect);
+        let mut st = Vec::new();
+        step(&mut st, R_SHARC_EXPR_PUSH, 0, 0x2c_0000, "g.").unwrap();
+        step(&mut st, R_SHARC_EXPR_CONST, 2, 0, SYM_CONSTANT).unwrap();
+        step(&mut st, R_SHARC_EXPR_ADD, 0, 0, SYM_OPERATOR).unwrap();
+        assert_eq!(st, vec![0x2c_0002]);
 
-        // Step 2: R_SHARC_PM32_SUB with .__constant and addend 1.
-        let (val, effect) = call_with_sym(
-            &Elf32Rela {
-                r_offset: 0,
-                r_info: R_SHARC_PM32_SUB,
-                r_addend: 1,
-            },
-            0,
-            0,
-            SYM_CONSTANT,
-        )
-        .unwrap();
-        patch_reloc(&mut data, 0, R_SHARC_PM32_SUB, val, effect);
+        let mut st = Vec::new();
+        step(&mut st, R_SHARC_EXPR_PUSH, 0, 0x100, "a").unwrap();
+        step(&mut st, R_SHARC_EXPR_PUSH, 4, 0x20, "b").unwrap();
+        step(&mut st, R_SHARC_EXPR_ADD, 0, 0, SYM_OPERATOR).unwrap();
+        assert_eq!(st, vec![0x124]);
+    }
 
-        // Step 3: R_SHARC_PM_EXPR_MARKER with .__operator.
-        let (val, effect) = call_with_sym(
-            &Elf32Rela {
-                r_offset: 0,
-                r_info: R_SHARC_PM_EXPR_MARKER,
-                r_addend: 0,
-            },
-            0,
-            0,
-            SYM_OPERATOR,
-        )
-        .unwrap();
-        patch_reloc(&mut data, 0, R_SHARC_PM_EXPR_MARKER, val, effect);
-
-        // Step 4: terminal 0x0c with .__operator (no-op).
-        let (val, effect) = call_with_sym(
-            &Elf32Rela {
-                r_offset: 0,
-                r_info: R_SHARC_PM32,
-                r_addend: 0,
-            },
-            0,
-            0,
-            SYM_OPERATOR,
-        )
-        .unwrap();
-        patch_reloc(&mut data, 0, R_SHARC_PM32, val, effect);
-
-        // Final bytes: opcode preserved, immediate = label - 1
-        // in big-endian byte order.
-        assert_eq!(&data[0..2], &[0x9f, 0xc0]);
-        let expected = label - 1;
-        assert_eq!(
-            &data[2..6],
-            &[
-                ((expected >> 24) & 0xff) as u8,
-                ((expected >> 16) & 0xff) as u8,
-                ((expected >> 8) & 0xff) as u8,
-                (expected & 0xff) as u8,
-            ]
-        );
+    #[test]
+    fn expression_refuses_what_it_cannot_evaluate() {
+        let mut st = vec![1];
+        assert!(step(&mut st, R_SHARC_EXPR_ADD, 0, 0, SYM_OPERATOR).is_err());
+        let mut st = vec![1, 2];
+        assert!(step(&mut st, R_SHARC_EXPR_ADD, 0, 0, "g.").is_err());
+        assert!(step(&mut st, R_SHARC_EXPR_CONST, 2, 0, "g.").is_err());
+        // Any other type is not a step of an expression.
+        assert!(!step(&mut st, R_SHARC_PM32, 0, 0, SYM_OPERATOR).unwrap());
     }
 }

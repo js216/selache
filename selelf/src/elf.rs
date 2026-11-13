@@ -55,7 +55,7 @@ pub const R_SHARC_PM32: u32 = 0xc;
 /// Full 32-bit absolute address written into a data-memory word.
 /// Targets a `.VAR`-style data definition whose initialiser is a
 /// symbol address (for example the `heap_table` initialiser that
-/// stores `ldf_heap_space` and `ldf_heap_length`). The 32-bit
+/// stores `ldf_stack_space` and `ldf_stack_length`). The 32-bit
 /// absolute value replaces the whole four-byte DM word in the
 /// containing section, stored in little-endian byte order to match
 /// the ELF file's overall data encoding. `r_offset` is a plain byte
@@ -87,33 +87,18 @@ pub const R_SHARC_PM_PCREL6: u32 = 0xe;
 /// and opcode fields and are preserved. `r_offset` counts 16-bit
 /// words.
 pub const R_SHARC_PM_LOOP16: u32 = 0x1b;
-/// Software-branch return-target load: the symbol's address is
-/// written into the 32-bit immediate field of the 48-bit instruction
-/// at bytes 2..5 (big-endian). Appears as the first of a four-relocation
-/// group at a single `dm(i7,m7)=imm32` slot, where the full expression
-/// is `sw_return_label - 1`; the subtraction is carried out by a
-/// paired `R_SHARC_PM32_SUB` reloc. `r_offset` counts 16-bit words.
-pub const R_SHARC_PM_SW_BRANCHRETURN: u32 = 0xe0;
-/// Subtract an addend from a previously-written 32-bit program-memory
-/// immediate. Used by the software-branch-return expression to
-/// decrement the return label by one; the reloc's symbol is the
-/// ABI-internal `.__constant` placeholder, and the addend carries the
-/// constant being subtracted. Bytes 2..5 of the 48-bit instruction are
-/// interpreted as a big-endian 32-bit field, decremented, and written
-/// back. `r_offset` counts 16-bit words.
-pub const R_SHARC_PM32_SUB: u32 = 0xe1;
-/// Expression-operator marker for the software-branch-return relocation
-/// group. Carries no data of its own: its symbol is always the ABI-
-/// internal `.__operator` placeholder. Applying it is a no-op, but the
-/// reloc must be decoded rather than rejected so that the containing
-/// group links cleanly. `r_offset` counts 16-bit words.
-/// Expression-add marker: the second operand of a two-symbol
-/// addition expression. The first operand was deposited by a
-/// preceding `R_SHARC_PM_SW_BRANCHRETURN`; this relocation adds
-/// its target value to the already-written field. Symbol is
-/// typically the second LDF expression operand.
-pub const R_SHARC_PM_EXPR_ADD: u32 = 0xe2;
-pub const R_SHARC_PM_EXPR_MARKER: u32 = 0xe3;
+/// A relocation expression: the relocations at one site push operands
+/// on a stack and apply operators to its top two values, and a last
+/// relocation of the field's own type against `.__operator` stores the
+/// result.  This one pushes its symbol's address plus its addend.
+pub const R_SHARC_EXPR_PUSH: u32 = 0xe0;
+/// Pushes its addend; its symbol is `.__constant`.
+pub const R_SHARC_EXPR_CONST: u32 = 0xe1;
+/// Replaces the top two values by their sum; its symbol is `.__operator`.
+pub const R_SHARC_EXPR_ADD: u32 = 0xe2;
+/// Replaces the top two values by the lower less the upper; its symbol
+/// is `.__operator`.
+pub const R_SHARC_EXPR_SUB: u32 = 0xe3;
 pub const R_SHARC_DATA6: u32 = 0x11;
 pub const R_SHARC_DATA7: u32 = 0x12;
 pub const R_SHARC_DATA16: u32 = 0x14;

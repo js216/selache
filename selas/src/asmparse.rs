@@ -31,8 +31,8 @@ pub struct ParsedLine {
     /// Additional label references for multi-symbol expressions like
     /// `I7 = ldf_stack_space + ldf_stack_length;` that need more than
     /// one relocation against the same operand slot.  Each entry is
-    /// `(symbol_name, addend)` and produces an `R_SHARC_PM_SW_BRANCHRETURN`
-    /// (Add) relocation at the same byte offset as `label_ref`.  The
+    /// `(symbol_name, addend)` and produces an `R_SHARC_EXPR_PUSH`
+    /// relocation at the same byte offset as `label_ref`.  The
     /// SHARC+ assembly syntax expresses two-symbol additions this way and
     /// libsel's startup.s uses it to seed `I7` with the top of the
     /// LDF-defined stack reserve.
@@ -482,8 +482,7 @@ fn parse_instruction_at_line(
 /// separately recognises the `ureg = sym + sym + ...` and
 /// `ureg = sym - sym` forms and surfaces every additional symbol as an
 /// extra `(name, addend)` pair.  Each pair becomes one
-/// `R_SHARC_PM_SW_BRANCHRETURN` (Add) relocation at the same byte
-/// offset.
+/// `R_SHARC_EXPR_PUSH` relocation at the same byte offset.
 #[allow(clippy::type_complexity)]
 fn parse_instruction_inner_with_extra(
     normalized: &str,
