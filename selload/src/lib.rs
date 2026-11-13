@@ -18,7 +18,7 @@ pub fn run(opts: &cli::Options) -> error::Result<()> {
         if let Some(w) = opts.width {
             eprintln!("Width: {w}");
         }
-        if opts.no_fill_block {
+        if !opts.fill_blocks() {
             eprintln!("FILL blocks disabled");
         }
     }

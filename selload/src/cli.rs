@@ -45,6 +45,12 @@ pub enum BootMode {
 }
 
 impl BootMode {
+    /// Whether a host sends the stream, at its own pace; in the other
+    /// modes the boot ROM fetches it.
+    pub fn is_host(self) -> bool {
+        matches!(self, BootMode::SpiHost | BootMode::LpHost | BootMode::UartHost)
+    }
+
     fn from_str(s: &str) -> std::result::Result<Self, String> {
         match s {
             "SPI" => Ok(BootMode::Spi),
@@ -97,6 +103,24 @@ pub struct Options {
     pub show_help: bool,
     pub show_version: bool,
     pub no_fill_block: bool,
+    pub fill_block: bool,
+}
+
+impl Options {
+    /// Whether runs of zeros are written as fill blocks.
+    ///
+    /// A fill takes the boot ROM time, in which it holds a host off
+    /// through RTS or SPIx_RDY (Hardware Reference, "UART Slave Boot
+    /// Mode" and "SPI Slave Boot Mode"); a host that does not stop on
+    /// that line at once loses what it sends meanwhile.  On the board,
+    /// through a loader that looks at SPI2_RDY once per 4096 bytes, a
+    /// stream with a 400000-byte fill booted when the fill's header ended
+    /// such a piece and faulted when it lay 2048 bytes into one, while
+    /// 800000 bytes of data in one block booted.  So the host modes get
+    /// fill blocks only when asked.
+    pub fn fill_blocks(&self) -> bool {
+        self.fill_block || !(self.no_fill_block || self.boot_mode.is_host())
+    }
 }
 
 /// Derive the output filename from the input filename by replacing the
@@ -140,6 +164,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     let mut show_help = false;
     let mut show_version = false;
     let mut no_fill_block = false;
+    let mut fill_block = false;
     let mut positionals: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -156,6 +181,11 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             }
             "-NoFillBlock" => {
                 no_fill_block = true;
+                fill_block = false;
+            }
+            "-FillBlock" => {
+                fill_block = true;
+                no_fill_block = false;
             }
             "-proc" => {
                 i += 1;
@@ -206,8 +236,8 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                     return Err(Error::Usage("missing value after -MaxBlockSize".into()));
                 }
                 let val = parse_u32(&args[i]).map_err(Error::Usage)?;
-                if val % 4 != 0 {
-                    return Err(Error::Usage("MaxBlockSize must be a multiple of 4".into()));
+                if val == 0 || val % 4 != 0 {
+                    return Err(Error::Usage("MaxBlockSize must be a multiple of 4, not 0".into()));
                 }
                 max_block_size = Some(val);
             }
@@ -258,6 +288,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             show_help,
             show_version,
             no_fill_block,
+            fill_block,
         });
     }
 
@@ -304,6 +335,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
         show_help,
         show_version,
         no_fill_block,
+        fill_block,
     })
 }
 
@@ -412,6 +444,33 @@ mod tests {
         assert_eq!(opts.width, Some(8));
         assert!(opts.verbose);
         assert!(opts.no_fill_block);
+    }
+
+    #[test]
+    fn test_fill_blocks_by_boot_mode() {
+        let fill = |extra: &[&str]| {
+            let mut a = vec!["-proc", "ADSP-21569"];
+            a.extend_from_slice(extra);
+            a.push("input.dxe");
+            parse_args(&args(&a)).unwrap().fill_blocks()
+        };
+        assert!(fill(&[]));
+        assert!(fill(&["-b", "SPI"]));
+        assert!(fill(&["-b", "OSPI"]));
+        assert!(fill(&["-b", "eMMC"]));
+        assert!(!fill(&["-b", "UARTHOST"]));
+        assert!(!fill(&["-b", "SPIHOST"]));
+        assert!(!fill(&["-b", "LPHOST"]));
+        assert!(!fill(&["-NoFillBlock"]));
+        assert!(fill(&["-b", "UARTHOST", "-FillBlock"]));
+        assert!(fill(&["-NoFillBlock", "-FillBlock"]));
+        assert!(!fill(&["-FillBlock", "-NoFillBlock"]));
+    }
+
+    #[test]
+    fn test_max_block_size_zero() {
+        let result = parse_args(&args(&["-proc", "ADSP-21569", "-MaxBlockSize", "0", "input.dxe"]));
+        assert!(matches!(result.unwrap_err(), Error::Usage(_)));
     }
 
     #[test]

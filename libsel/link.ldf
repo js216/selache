@@ -96,9 +96,8 @@ PROCESSOR p0
       //   seg_l2     -- initialised L2 data (loaded at boot)
       //   seg_l2_bss -- uninitialised L2 data (NO_INIT)
       // Demos that need DMA-reachable buffers use the
-      // seg_l2_bss pragma so the boot loader does not have to
-      // zero-fill tens of KB on startup (the stock 21569 boot
-      // ROM misbehaves past about 32 KB of init data).
+      // seg_l2_bss pragma, which keeps their zeros out of the
+      // boot stream.
       l2_data BW
       {
          INPUT_SECTION_ALIGN(4)

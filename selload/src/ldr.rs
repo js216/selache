@@ -19,13 +19,22 @@ const SIG_CORE0: u8 = 0xAD;
 /// Default boot address when entry point is zero (IVT base + 4).
 const DEFAULT_BOOT_ADDR: u32 = 0x0009_0004;
 
-// Block flag bit positions (dBlockCode bits 15:8 in byte 1).
+/// Length of a block header in bytes.
+const HEADER_LEN: usize = 16;
+
+// Block code flags (Hardware Reference, Table 40-27).
 const BFLAG_FINAL: u32 = 1 << 15;
 const BFLAG_FIRST: u32 = 1 << 14;
 const BFLAG_IGNORE: u32 = 1 << 12;
 const BFLAG_INIT: u32 = 1 << 11;
 const BFLAG_CALLBACK: u32 = 1 << 10;
 const BFLAG_FILL: u32 = 1 << 8;
+
+/// A zero run longer than this is carried as a fill block: the fill costs
+/// its own header and, between two stretches of data, the header of the
+/// data block after it.
+const FILL_MIN: usize = 2 * HEADER_LEN;
+
 /// Encode the BFLAG+BCODE combination into the two low bytes of the
 /// dBlockCode header word.
 ///
@@ -45,75 +54,57 @@ pub struct Block {
     pub flags: u32,
     pub bcode: u32,
     pub target_addr: u32,
-    pub data: Vec<u8>,
+    /// BYTE_COUNT: the payload's length, or the length a fill block fills.
+    pub byte_count: u32,
     pub argument: u32,
-    /// For FILL blocks: the byte count written to the header (fill size).
-    /// FILL blocks carry no payload in the stream; `data` is empty.
-    pub fill_count: u32,
+    /// The payload; a fill block has none.
+    pub data: Vec<u8>,
 }
 
 impl Block {
-    /// Number of padding bytes needed to align payload to 4 bytes.
-    fn padding(&self) -> usize {
-        (4 - (self.data.len() % 4)) % 4
+    /// A block that is its header alone.
+    fn header(flags: u32, bcode: u32, target_addr: u32, argument: u32) -> Block {
+        Block {
+            flags,
+            bcode,
+            target_addr,
+            byte_count: 0,
+            argument,
+            data: Vec::new(),
+        }
     }
 
     /// Total serialized size in the boot stream.
-    /// FILL blocks contribute only the 16-byte header (no payload).
     pub fn wire_size(&self) -> usize {
-        if self.flags & BFLAG_FILL != 0 {
-            16
-        } else {
-            16 + self.data.len() + self.padding()
-        }
+        HEADER_LEN + self.data.len()
     }
 
     /// Serialize this block into bytes.
     ///
-    /// The 16-byte header layout (little-endian):
+    /// The 16-byte header layout (little-endian; Hardware Reference,
+    /// "Block Header"):
     ///   [0]  BFLAG[7:4] | BCODE[3:0]
     ///   [1]  BFLAG[15:8]
-    ///   [2]  HDR_CHK  (XOR of all other 15 header bytes)
-    ///   [3]  HDRSIGN  (0xAD)
+    ///   [2]  HDRCHK  (XOR of the other 15 header bytes)
+    ///   [3]  HDRSIGN (0xAD)
     ///   [4..8]   target address
-    ///   [8..12]  byte count (payload size, or fill count for FILL blocks)
+    ///   [8..12]  byte count
     ///   [12..16] argument
-    ///
-    /// FILL blocks have no payload in the stream; the byte count field
-    /// holds the fill size instead.
     pub fn to_bytes(&self) -> Vec<u8> {
         let (byte0, byte1) = encode_bflag(self.flags, self.bcode);
-        let is_fill = self.flags & BFLAG_FILL != 0;
-        let byte_count = if is_fill {
-            self.fill_count
-        } else {
-            self.data.len() as u32
-        };
-        let pad = if is_fill { 0 } else { self.padding() };
 
-        let mut hdr = [0u8; 16];
+        let mut hdr = [0u8; HEADER_LEN];
         hdr[0] = byte0;
         hdr[1] = byte1;
         hdr[3] = SIG_CORE0;
         hdr[4..8].copy_from_slice(&self.target_addr.to_le_bytes());
-        hdr[8..12].copy_from_slice(&byte_count.to_le_bytes());
+        hdr[8..12].copy_from_slice(&self.byte_count.to_le_bytes());
         hdr[12..16].copy_from_slice(&self.argument.to_le_bytes());
+        hdr[2] = hdr.iter().fold(0, |chk, &b| chk ^ b);
 
-        // HDR_CHK = XOR of all 15 non-checksum bytes
-        let mut chk: u8 = 0;
-        for (i, &b) in hdr.iter().enumerate() {
-            if i != 2 {
-                chk ^= b;
-            }
-        }
-        hdr[2] = chk;
-
-        let mut out = Vec::with_capacity(16 + self.data.len() + pad);
+        let mut out = Vec::with_capacity(self.wire_size());
         out.extend_from_slice(&hdr);
-        if !is_fill {
-            out.extend_from_slice(&self.data);
-            out.extend(std::iter::repeat_n(0u8, pad));
-        }
+        out.extend_from_slice(&self.data);
         out
     }
 }
@@ -164,306 +155,20 @@ fn convert_nw_to_boot(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Pad data to a 4-byte boundary with zeros.
-fn pad_to_4(data: &mut Vec<u8>) {
-    let pad = (4 - (data.len() % 4)) % 4;
-    data.extend(std::iter::repeat_n(0u8, pad));
-}
-
-/// A data or fill segment within a section, produced by zero-run compression.
-#[derive(Clone)]
-enum Segment {
-    /// Non-zero data to include in the boot stream.
-    Data(Vec<u8>),
-    /// A run of zeros to be filled by the boot ROM (no payload in stream).
-    Fill(u32),
-    /// A merged (Fill + trailing small Data) region.  Contains the
-    /// expanded fill zeros followed by the small data bytes.  Only
-    /// used in MBS+NoFill mode.  When emitting a Fill segment that
-    /// follows a MergedFill, the next fill's blocks are shifted by
-    /// -2 with a +4 byte emission extension (duplicating 2 overlap
-    /// bytes and padding 2 bytes past the natural end).
-    MergedFill(Vec<u8>),
-}
-
-/// Compress a section by stripping trailing zeros and splitting at
-/// Compress a data section by replacing zero runs with FILL segments.
-///
-/// If `fixed_fill` is Some(n), each fill is clipped to exactly n bytes
-/// placed at the END of the zero run (code sections).  Otherwise the
-/// entire zero run becomes a fill (data sections).
-///
-fn compress_zero_runs(
-    data: &[u8],
-    fixed_fill: Option<usize>,
-    threshold: usize,
-    step: usize,
-    base_mod4: usize,
-) -> Vec<Segment> {
-    let min_fill = threshold;
-
-    // Try to place a fixed-length fill of `ff` bytes within the zero run
-    // [rs, run_end), such that the absolute address (base + fill_start)
-    // is 4-byte aligned.  Returns Some(fill_start) if placement succeeds.
-    //
-    // The fill is positioned as LATE as possible within the run: start
-    // at (run_end - ff), then round DOWN in 4-byte steps until the
-    // absolute address alignment is satisfied.  If the resulting start
-    // falls before `rs`, the run is too short or mis-aligned to compress.
-    let try_fixed_fill = |rs: usize, run_end: usize, ff: usize| -> Option<usize> {
-        if run_end < ff {
-            return None;
-        }
-        let raw_start = run_end - ff;
-        let current_mod = raw_start % 4;
-        let diff = (current_mod + 4 - base_mod4) % 4;
-        if raw_start < diff {
-            return None;
-        }
-        let aligned = raw_start - diff;
-        if aligned < rs {
-            return None;
-        }
-        Some(aligned)
-    };
-
-    // Find the last non-zero aligned chunk.
-    let mut last_nonzero = 0usize;
-    let mut pos = 0;
-    while pos + step <= data.len() {
-        if !data[pos..pos + step].iter().all(|&b| b == 0) {
-            last_nonzero = pos + step;
-        }
-        pos += step;
-    }
-    if pos < data.len() && !data[pos..].iter().all(|&b| b == 0) {
-        last_nonzero = data.len();
-    }
-
-    if last_nonzero == 0 {
-        return vec![Segment::Data(data.to_vec())];
-    }
-
-    let data_part = &data[..last_nonzero];
-    let fill_part = data.len() - last_nonzero;
-
-    let mut segs = Vec::new();
-    let mut i = 0;
-    'outer: while i < data_part.len() {
-        let mut run_start = None;
-        let mut j = i;
-        while j + step <= data_part.len() {
-            if data_part[j..j + step].iter().all(|&b| b == 0) {
-                if run_start.is_none() {
-                    run_start = Some(j);
-                }
-            } else if let Some(rs) = run_start {
-                let run_len = j - rs;
-                if run_len >= min_fill {
-                    if let Some(ff) = fixed_fill {
-                        if let Some(aligned) = try_fixed_fill(rs, j, ff) {
-                            if aligned > i {
-                                segs.push(Segment::Data(data_part[i..aligned].to_vec()));
-                            }
-                            segs.push(Segment::Fill(ff as u32));
-                            i = aligned + ff;
-                            continue 'outer;
-                        }
-                    } else {
-                        if rs > i {
-                            segs.push(Segment::Data(data_part[i..rs].to_vec()));
-                        }
-                        segs.push(Segment::Fill(run_len as u32));
-                        i = j;
-                        continue 'outer;
-                    }
-                }
-                run_start = None;
-            }
-            j += step;
-        }
-        if let Some(rs) = run_start {
-            let run_end = data_part.len();
-            let run_len = run_end - rs;
-            if run_len >= min_fill {
-                if let Some(ff) = fixed_fill {
-                    if let Some(aligned) = try_fixed_fill(rs, run_end, ff) {
-                        if aligned > i {
-                            segs.push(Segment::Data(data_part[i..aligned].to_vec()));
-                        }
-                        segs.push(Segment::Fill(ff as u32));
-                        i = aligned + ff;
-                        if i < run_end {
-                            segs.push(Segment::Data(data_part[i..run_end].to_vec()));
-                        }
-                        break;
-                    }
-                } else {
-                    if rs > i {
-                        segs.push(Segment::Data(data_part[i..rs].to_vec()));
-                    }
-                    segs.push(Segment::Fill(run_len as u32));
-                    break;
-                }
-            }
-        }
-        if i < data_part.len() {
-            segs.push(Segment::Data(data_part[i..].to_vec()));
-        }
-        break;
-    }
-
-    if fill_part >= min_fill {
-        segs.push(Segment::Fill(fill_part as u32));
-    } else if fill_part > 0 {
-        // Too small to compress — append trailing zeros to the last
-        // data segment or create a new one.
-        let zeros = vec![0u8; fill_part];
-        if let Some(Segment::Data(ref mut d)) = segs.last_mut() {
-            d.extend_from_slice(&zeros);
-        } else {
-            segs.push(Segment::Data(zeros));
-        }
-    }
-
-    segs
-}
-
-/// For bw sections, align data block END to 8-byte absolute boundaries
-/// by stealing up to 7 zero bytes from the following fill.  Only applies
-/// when the data block is "substantial" (> 128 bytes), its natural end
-/// is mis-aligned, and the following fill has enough spare bytes to
-/// remain valid after shortening.
-///
-/// Alignment stops after encountering any data block larger than 2048
-/// bytes (roughly 8 * MBS), leaving all subsequent data blocks at
-/// their natural lengths.  Small-to-medium bw sections get full
-/// alignment but sections with large data runs only get the first
-/// data block aligned.
-fn align_bw_data_ends_to_8(
-    segments: Vec<Segment>,
-    base_addr: u32,
-    threshold: usize,
-) -> Vec<Segment> {
-    const DATA_MIN_LEN: usize = 128;
-    const LARGE_DATA_LIMIT: usize = 2048;
-    let mut result: Vec<Segment> = Vec::with_capacity(segments.len());
-    let mut cur_offset = 0usize;
-    let mut alignment_active = true;
-    let mut i = 0;
-    while i < segments.len() {
-        match &segments[i] {
-            Segment::Data(data) => {
-                // Encountering a large data block disables further
-                // alignment.
-                if data.len() >= LARGE_DATA_LIMIT {
-                    alignment_active = false;
-                }
-                let abs_start = base_addr.wrapping_add(cur_offset as u32);
-                let abs_end = abs_start.wrapping_add(data.len() as u32);
-                // Only align when:
-                //  - alignment hasn't been disabled yet
-                //  - start is absolutely 8-aligned
-                //  - end is NOT absolutely 8-aligned
-                //  - data block is substantial (length > DATA_MIN_LEN)
-                //  - next segment is a Fill
-                //  - fill has enough spare bytes
-                if alignment_active
-                    && abs_start.is_multiple_of(8)
-                    && !abs_end.is_multiple_of(8)
-                    && data.len() > DATA_MIN_LEN
-                    && i + 1 < segments.len()
-                {
-                    if let Segment::Fill(fill_count) = &segments[i + 1] {
-                        let steal = (8 - (abs_end % 8)) as usize;
-                        if (*fill_count as usize) >= threshold + steal {
-                            let mut new_data = data.clone();
-                            new_data.extend(std::iter::repeat_n(0u8, steal));
-                            let new_fill = fill_count - steal as u32;
-                            cur_offset += new_data.len();
-                            result.push(Segment::Data(new_data));
-                            cur_offset += new_fill as usize;
-                            result.push(Segment::Fill(new_fill));
-                            i += 2;
-                            continue;
-                        }
-                    }
-                }
-                cur_offset += data.len();
-                result.push(Segment::Data(data.clone()));
-                i += 1;
-            }
-            Segment::Fill(count) => {
-                cur_offset += *count as usize;
-                result.push(Segment::Fill(*count));
-                i += 1;
-            }
-            Segment::MergedFill(data) => {
-                cur_offset += data.len();
-                result.push(Segment::MergedFill(data.clone()));
-                i += 1;
-            }
-        }
-    }
-    result
-}
-
-/// In MBS+NoFill mode, merge small Data segments following a Fill
-/// into the fill's last MBS block, absorbing short post-fill data
-/// into the preceding fill region.
-///
-/// The merged result is a single Data segment containing the fill
-/// zeros followed by the data bytes, which will then be MBS-split
-/// as a single contiguous region.
-fn merge_small_data_after_fills(segments: Vec<Segment>, mbs: usize) -> Vec<Segment> {
-    const SMALL_DATA_THRESHOLD: usize = 16;
-    let _ = mbs;
-    let mut result: Vec<Segment> = Vec::with_capacity(segments.len());
-    let mut i = 0;
-    while i < segments.len() {
-        if let Segment::Fill(count) = segments[i] {
-            // Only merge if the fill is substantial enough to warrant
-            // preserving the segment boundary (>= 512 bytes).  Smaller
-            // fills are absorbed into straight MBS splits from section
-            // base.
-            if count as usize >= 512 && i + 1 < segments.len() {
-                if let Segment::Data(next_data) = &segments[i + 1] {
-                    if next_data.len() <= SMALL_DATA_THRESHOLD {
-                        let mut merged = vec![0u8; count as usize];
-                        merged.extend_from_slice(next_data);
-                        result.push(Segment::MergedFill(merged));
-                        i += 2;
-                        continue;
-                    }
-                }
-            }
-        }
-        result.push(segments[i].clone());
-        i += 1;
-    }
-    result
-}
-
-/// Convert raw ELF section data to boot stream format.
+/// Convert raw ELF section data to the bytes the boot ROM stores.
 fn convert_to_boot(raw: &[u8], width: WordWidth) -> Vec<u8> {
     match width {
         WordWidth::SwCode => {
             let mut d = raw.to_vec();
             swap_16(&mut d);
-            pad_to_4(&mut d);
             d
         }
         WordWidth::IvCode => {
             let mut d = raw.to_vec();
             reverse_48(&mut d);
-            pad_to_4(&mut d);
             d
         }
-        WordWidth::ByteWidth => {
-            let mut d = raw.to_vec();
-            pad_to_4(&mut d);
-            d
-        }
+        WordWidth::ByteWidth => raw.to_vec(),
         WordWidth::NormalWord => convert_nw_to_boot(raw),
     }
 }
@@ -494,16 +199,10 @@ enum WordWidth {
 
 /// A loadable section extracted from an ELF executable.
 struct LoadableSection {
+    /// Byte address the boot ROM loads to.
     addr: u32,
-    /// Raw section data from the ELF (before byte-order conversion).
-    raw: Vec<u8>,
-    width: WordWidth,
-    /// True if FILL compression can be applied to this section.
-    compressible: bool,
-    /// L2 SRAM is usable by the application after boot, but large writes
-    /// there can disturb the boot kernel while it is still consuming the
-    /// stream. Emit L1 blocks before L2 blocks.
-    defer_until_after_l1: bool,
+    /// The section's bytes as the boot ROM stores them.
+    data: Vec<u8>,
 }
 
 /// The core's views of L1 blocks 0 to 3, per the ADSP-2156x data sheet
@@ -573,7 +272,7 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             return Err(Error::InvalidElf("section data out of bounds".into()));
         }
 
-        let raw = elf_data[data_off..data_off + data_sz].to_vec();
+        let raw = &elf_data[data_off..data_off + data_sz];
         let is_code = shdr.sh_flags & SHF_EXECINSTR != 0;
 
         let name = shstrtab
@@ -621,15 +320,6 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             WordWidth::NormalWord
         };
 
-        // Code sections with align=1 (e.g. interrupt vector tables) are
-        // not FILL-compressed. L2 sections are also kept as explicit data:
-        // ADSP-21569 UARTHOST boot reliably accepts normal writes to L2
-        // data/SW-code addresses, but FILL commands targeting L2 data can
-        // leave later L1 block2 execution dead even though the boot transfer
-        // reports success.
-        let is_l2 = in_bw_l2 || in_pm_sw_l2_alias;
-        let compressible = !matches!(width, WordWidth::IvCode) && !is_l2;
-
         // Translate the linker's per-section sh_addr into the byte
         // address the boot ROM's DMA engine uses. The SHARC+ ADSP-21569
         // exposes core 0's L1 SRAM through three different views:
@@ -667,22 +357,117 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
 
         sections.push(LoadableSection {
             addr: translated,
-            raw,
-            width,
-            compressible,
-            defer_until_after_l1: in_bw_l2 || in_pm_sw_l2_alias,
+            data: convert_to_boot(raw, width),
         });
     }
 
-    sort_loadable_sections(&mut sections);
+    sections.sort_by_key(|s| s.addr);
     Ok(sections)
 }
 
-fn sort_loadable_sections(sections: &mut [LoadableSection]) {
-    sections.sort_by_key(|s| (s.defer_until_after_l1, s.addr));
+/// A stretch of target memory to load: a whole number of 32-bit words at
+/// an address divisible by 4, as TARGET_ADDRESS and BYTE_COUNT must be
+/// (Hardware Reference, "Block Header").
+struct Extent {
+    addr: u32,
+    data: Vec<u8>,
+}
+
+/// Lay the sections, sorted by address, out as extents.  Sections that
+/// touch the same word, or follow one another without a gap, share an
+/// extent; bytes of a word that no section owns are zero.
+fn build_extents(sections: &[LoadableSection]) -> Result<Vec<Extent>> {
+    let mut extents: Vec<Extent> = Vec::new();
+    for sec in sections {
+        if sec.addr as u64 + sec.data.len() as u64 > 1 << 32 {
+            return Err(Error::InvalidElf(format!(
+                "section at 0x{:08X} runs past the end of the address space",
+                sec.addr
+            )));
+        }
+        let start = sec.addr & !3;
+        if let Some(last) = extents.last_mut() {
+            let end = last.addr as u64 + last.data.len() as u64;
+            if (sec.addr as u64) < end {
+                return Err(Error::InvalidElf(format!(
+                    "sections overlap at 0x{:08X}",
+                    sec.addr
+                )));
+            }
+            if start as u64 <= end.next_multiple_of(4) {
+                last.data.resize((sec.addr - last.addr) as usize, 0);
+                last.data.extend_from_slice(&sec.data);
+                continue;
+            }
+        }
+        let mut data = vec![0u8; (sec.addr - start) as usize];
+        data.extend_from_slice(&sec.data);
+        extents.push(Extent { addr: start, data });
+    }
+    for e in &mut extents {
+        e.data.resize(e.data.len().next_multiple_of(4), 0);
+    }
+    Ok(extents)
+}
+
+/// Memory the boot ROM keeps for its own stack and buffers while it
+/// loads, where a block's target makes it stop with an error (Hardware
+/// Reference, Table 40-1 and the note under it).
+const BOOT_RESERVED: std::ops::Range<u64> = 0x200F_E000..0x2010_0000;
+
+/// Append the blocks that load one extent: data blocks of at most `max`
+/// payload bytes and, with `fill`, a fill block for each long run of zero
+/// words.
+fn extent_blocks(e: &Extent, fill: bool, max: usize, bcode: u32, out: &mut Vec<Block>) {
+    let data_blocks = |from: usize, to: usize, out: &mut Vec<Block>| {
+        let mut off = from;
+        while off < to {
+            let end = to.min(off.saturating_add(max));
+            out.push(Block {
+                flags: 0,
+                bcode,
+                target_addr: e.addr + off as u32,
+                byte_count: (end - off) as u32,
+                argument: 0,
+                data: e.data[off..end].to_vec(),
+            });
+            off = end;
+        }
+    };
+    let is_zero = |off: usize| e.data[off..off + 4] == [0u8; 4];
+
+    let len = e.data.len();
+    let mut pending = 0;
+    let mut off = 0;
+    while fill && off < len {
+        if !is_zero(off) {
+            off += 4;
+            continue;
+        }
+        let run = off;
+        while off < len && is_zero(off) {
+            off += 4;
+        }
+        if off - run > FILL_MIN {
+            data_blocks(pending, run, out);
+            out.push(Block {
+                flags: BFLAG_FILL,
+                bcode,
+                target_addr: e.addr + run as u32,
+                byte_count: (off - run) as u32,
+                argument: 0,
+                data: Vec::new(),
+            });
+            pending = off;
+        }
+    }
+    data_blocks(pending, len, out);
 }
 
 /// Parse an ELF executable and generate the boot stream blocks.
+///
+/// The stream is a first block, the blocks that load the image in
+/// address order, and a final block (Hardware Reference, "Block Types").
 pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block>> {
     let header = elf::parse_header(elf_data)?;
 
@@ -700,6 +485,7 @@ pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block
     }
 
     let sections = collect_sections(elf_data, &header)?;
+    let extents = build_extents(&sections)?;
 
     let bcode = opts.bcode.unwrap_or(0);
 
@@ -709,312 +495,66 @@ pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block
         DEFAULT_BOOT_ADDR
     };
 
-    // Empty ELF with no loadable sections collapses to a single FIRST|FINAL.
-    if sections.is_empty() && !opts.crc32_enabled {
-        return Ok(vec![Block {
-            flags: BFLAG_FIRST | BFLAG_FINAL,
-            bcode,
-            target_addr: boot_addr,
-            data: Vec::new(),
-            argument: 0,
-            fill_count: 0,
-        }]);
-    }
-
-    // Build data blocks.  When FILL compression is enabled (default),
-    // zero runs within sections are replaced with FILL blocks that carry
-    // no payload in the stream.
-    let use_fill = !opts.no_fill_block;
+    let max = opts.max_block_size.map_or(usize::MAX, |m| m as usize);
     let mut data_blocks: Vec<Block> = Vec::new();
-
-    for sec in &sections {
-        // Compress on the RAW (pre-conversion) data so that zero-run
-        // boundaries match instruction/word alignment in the original ELF.
-        // Then convert each data segment to boot stream format.
-        // Code sections use fixed 68-byte fills at the end of zero runs
-        // and 2-byte scan step (half-word alignment).
-        // Data sections use variable-length fills and 4-byte scan step.
-        let is_sw_code = matches!(sec.width, WordWidth::SwCode);
-        let is_byte_width = matches!(sec.width, WordWidth::ByteWidth);
-        let fixed = if is_sw_code { Some(68) } else { None };
-        let min_fill = if is_sw_code { 68 } else { 36 };
-        let step = if is_sw_code { 2 } else { 4 };
-        let base_mod4 = (sec.addr % 4) as usize;
-
-        // For MBS+NoFill mode, compute segments using fill-mode logic
-        // so we can preserve the default-mode block boundaries that
-        // the MBS split layout depends on.
-        // Variable-length FILL blocks in non-code (data) sections corrupt the
-        // boot image: the boot ROM mishandles a data FILL block, so any case
-        // with a 36+ byte zero run inside initialised data (e.g. a sparse
-        // union/struct array) hangs before reaching main. Code sections use a
-        // separate fixed-68-byte fill placement that is correct, so FILL stays
-        // enabled there. In MBS mode the data fills are expanded to zero-data
-        // blocks (no FILL block emitted), so that path is left untouched.
-        let allow_fill_here = is_sw_code || opts.max_block_size.is_some();
-        let compute_with_fill =
-            (use_fill || opts.max_block_size.is_some()) && sec.compressible && allow_fill_here;
-        let mut segments = if compute_with_fill {
-            compress_zero_runs(&sec.raw, fixed, min_fill, step, base_mod4)
-        } else {
-            vec![Segment::Data(sec.raw.clone())]
-        };
-
-        // For bw sections, align substantial data block ends to 8-byte
-        // absolute boundaries.
-        if is_byte_width {
-            segments = align_bw_data_ends_to_8(segments, sec.addr, min_fill);
+    for e in &extents {
+        let end = e.addr as u64 + e.data.len() as u64;
+        if (e.addr as u64) < BOOT_RESERVED.end && BOOT_RESERVED.start < end {
+            return Err(Error::InvalidElf(format!(
+                "0x{:08X}..0x{:08X} reaches into 0x{:08X}..0x{:08X}, which the boot ROM \
+                 uses while it loads",
+                e.addr, end, BOOT_RESERVED.start, BOOT_RESERVED.end
+            )));
         }
-
-        // In MBS+NoFill mode, small data segments that follow a large
-        // fill are merged into the tail of the fill's last MBS block.
-        // Convert (Fill, small Data) pairs into a single Data segment
-        // (fill expanded to zeros + data bytes).
-        if !use_fill {
-            if let Some(mbs) = opts.max_block_size {
-                segments = merge_small_data_after_fills(segments, mbs as usize);
-            }
-        }
-
-        // Check if the section's end is within another section's
-        // address range.  If so, the section overlaps with a
-        // lower-priority one and writing 2 bytes past its natural
-        // end would corrupt valid data that will be loaded later.
-        let sec_end = sec.addr + sec.raw.len() as u32;
-        let overlaps_other = sections.iter().any(|other| {
-            other.addr != sec.addr
-                && other.addr <= sec_end
-                && sec_end < other.addr + other.raw.len() as u32
-        });
-
-        // Medium-sized SwCode sections in MBS+NoFill mode require an
-        // internal split at section offset 4608 with a -2 address
-        // shift and +4 byte extension for the second half.  Only
-        // applies to isolated single-segment SwCode sections with a
-        // 4-byte-aligned base address in a specific size range.
-        // Overlapping sections skip the split because extending past
-        // the section end would overwrite valid data in another
-        // section.
-        let sw_split_at: Option<usize> = if !use_fill
-            && opts.max_block_size.is_some()
-            && is_sw_code
-            && sec.addr % 4 == 0
-            && sec.raw.len() > 11000
-            && sec.raw.len() < 20000
-            && segments.len() == 1
-            && !overlaps_other
-        {
-            Some(4608)
-        } else {
-            None
-        };
-
-        let mut sec_offset = 0u32;
-        let mut prev_was_merged = false;
-        for seg in segments {
-            match seg {
-                Segment::Data(raw_chunk) => {
-                    let boot_data = convert_to_boot(&raw_chunk, sec.width);
-                    let block_addr = sec.addr + sec_offset;
-                    sec_offset += raw_chunk.len() as u32;
-
-                    if let Some(max) = opts.max_block_size {
-                        let max = max as usize;
-                        let mut off = 0;
-                        // Split point (if any): emit blocks up to the
-                        // split, then emit remaining with -2 shift
-                        // (2 bytes of overlap at start + 2 bytes past end).
-                        while off < boot_data.len() {
-                            let at_split = sw_split_at == Some(off);
-                            if at_split {
-                                // Emit remaining with -2 shift: the second
-                                // region covers [off-2, boot_data.len()+2),
-                                // totaling (boot_data.len() - off + 4) bytes.
-                                let ext_start = off.saturating_sub(2);
-                                let ext_len = boot_data.len() - ext_start + 2;
-                                let mut ext_data = boot_data[ext_start..].to_vec();
-                                ext_data.extend_from_slice(&[0u8, 0u8]);
-                                let mut eoff = 0;
-                                while eoff < ext_len {
-                                    let eend = (eoff + max).min(ext_len);
-                                    data_blocks.push(Block {
-                                        flags: 0,
-                                        bcode,
-                                        target_addr: block_addr + ext_start as u32 + eoff as u32,
-                                        data: ext_data[eoff..eend].to_vec(),
-                                        argument: 0,
-                                        fill_count: 0,
-                                    });
-                                    eoff = eend;
-                                }
-                                break;
-                            }
-                            let next_limit = if let Some(s) = sw_split_at {
-                                if off < s {
-                                    s.min(boot_data.len())
-                                } else {
-                                    boot_data.len()
-                                }
-                            } else {
-                                boot_data.len()
-                            };
-                            let end = (off + max).min(next_limit);
-                            data_blocks.push(Block {
-                                flags: 0,
-                                bcode,
-                                target_addr: block_addr + off as u32,
-                                data: boot_data[off..end].to_vec(),
-                                argument: 0,
-                                fill_count: 0,
-                            });
-                            off = end;
-                        }
-                    } else {
-                        data_blocks.push(Block {
-                            flags: 0,
-                            bcode,
-                            target_addr: block_addr,
-                            data: boot_data,
-                            argument: 0,
-                            fill_count: 0,
-                        });
-                    }
-                    prev_was_merged = false;
-                }
-                Segment::MergedFill(raw_chunk) => {
-                    // MergedFill is only generated in MBS+NoFill mode.
-                    // Emit as MBS-split zero-data blocks (the merged
-                    // region's content is mostly zeros, with trailing
-                    // bytes from the absorbed small data segment).
-                    let boot_data = convert_to_boot(&raw_chunk, sec.width);
-                    let block_addr = sec.addr + sec_offset;
-                    sec_offset += raw_chunk.len() as u32;
-
-                    let max = opts.max_block_size.unwrap() as usize;
-                    let mut off = 0;
-                    while off < boot_data.len() {
-                        let end = (off + max).min(boot_data.len());
-                        data_blocks.push(Block {
-                            flags: 0,
-                            bcode,
-                            target_addr: block_addr + off as u32,
-                            data: boot_data[off..end].to_vec(),
-                            argument: 0,
-                            fill_count: 0,
-                        });
-                        off = end;
-                    }
-                    prev_was_merged = true;
-                }
-                Segment::Fill(count) => {
-                    if use_fill {
-                        data_blocks.push(Block {
-                            flags: BFLAG_FILL,
-                            bcode,
-                            target_addr: sec.addr + sec_offset,
-                            data: Vec::new(),
-                            argument: 0,
-                            fill_count: count,
-                        });
-                    } else {
-                        // NoFill + MBS: expand fill to zero data and
-                        // split by MBS.  If the previous segment was
-                        // a MergedFill AND this fill is smaller than
-                        // 3000 bytes, this fill's blocks are shifted
-                        // by -2 and extended by +4 bytes (2 overlap
-                        // at start, 2 past natural end).  Larger
-                        // post-merge fills are not shifted.
-                        let (shift, extra) = if prev_was_merged && (count as usize) < 3000 {
-                            (2u32, 4usize)
-                        } else {
-                            (0, 0)
-                        };
-                        let zero_raw = vec![0u8; count as usize + extra];
-                        let boot_data = convert_to_boot(&zero_raw, sec.width);
-                        let block_addr = sec.addr + sec_offset - shift;
-                        let max = opts.max_block_size.unwrap() as usize;
-                        let mut off = 0;
-                        while off < boot_data.len() {
-                            let end = (off + max).min(boot_data.len());
-                            data_blocks.push(Block {
-                                flags: 0,
-                                bcode,
-                                target_addr: block_addr + off as u32,
-                                data: boot_data[off..end].to_vec(),
-                                argument: 0,
-                                fill_count: 0,
-                            });
-                            off = end;
-                        }
-                    }
-                    sec_offset += count;
-                    prev_was_merged = false;
-                }
-            }
-        }
+        extent_blocks(e, opts.fill_blocks(), max, bcode, &mut data_blocks);
     }
 
-    // Build FINAL block.
-    let final_block = Block {
-        flags: BFLAG_FINAL,
-        bcode,
-        target_addr: boot_addr,
-        data: Vec::new(),
-        argument: 0,
-        fill_count: 0,
-    };
+    // The final block: after it the boot ROM jumps to the application.
+    let final_block = Block::header(BFLAG_FINAL, bcode, boot_addr, 0);
 
-    // Compute the total wire size of everything after the FIRST block:
-    // all data blocks + FINAL block.
     let stream_size_after_first: u32 = data_blocks
         .iter()
         .map(|b| b.wire_size() as u32)
         .sum::<u32>()
         + final_block.wire_size() as u32;
 
-    // Build FIRST marker block.
-    let first_block = Block {
-        flags: BFLAG_FIRST | BFLAG_IGNORE,
+    // The first block: its target address is the application's start
+    // address, its argument the bytes of stream that follow it.  It is an
+    // ignore block, carrying nothing to load (Hardware Reference, Figure
+    // 40-16).
+    let first_block = Block::header(
+        BFLAG_FIRST | BFLAG_IGNORE,
         bcode,
-        target_addr: boot_addr,
-        data: Vec::new(),
-        argument: stream_size_after_first,
-        fill_count: 0,
-    };
+        boot_addr,
+        stream_size_after_first,
+    );
 
-    // Assemble the full block list.
     let mut blocks = Vec::new();
 
     if opts.crc32_enabled {
         let crc_ctx = Crc32::new(opts.crc32_polynomial);
 
-        // CRC preamble: two blocks before the FIRST marker.
-        // Block 0: FIRST|IGNORE, arg = 0x10 (size of the next block).
-        blocks.push(Block {
-            flags: BFLAG_FIRST | BFLAG_IGNORE,
+        // An application of its own ahead of the image, 16 bytes long:
+        // an init block that calls the boot ROM's CRC32 initcode with the
+        // polynomial as its argument (Hardware Reference, "CRC32
+        // Protection").
+        blocks.push(Block::header(
+            BFLAG_FIRST | BFLAG_IGNORE,
             bcode,
-            target_addr: boot_addr,
-            data: Vec::new(),
-            argument: 0x10,
-            fill_count: 0,
-        });
-
-        // Block 1: INIT block, addr = CRC control register, arg = polynomial.
-        blocks.push(Block {
-            flags: BFLAG_INIT,
+            boot_addr,
+            HEADER_LEN as u32,
+        ));
+        blocks.push(Block::header(
+            BFLAG_INIT,
             bcode,
-            target_addr: 0x00B4_003C,
-            data: Vec::new(),
-            argument: opts.crc32_polynomial,
-            fill_count: 0,
-        });
+            0x00B4_003C,
+            opts.crc32_polynomial,
+        ));
 
-        // FIRST marker (same as non-CRC case).
         blocks.push(first_block);
 
-        // Data blocks with CALLBACK flag and CRC arg.
-        // FILL blocks keep their FILL flag only (no CALLBACK, no CRC).
-        // CRC is computed on the boot-stream payload (post-swap for code).
+        // Each payload is checked against the CRC in its block's argument;
+        // a fill block's argument is its fill value.
         for mut block in data_blocks {
             if block.flags & BFLAG_FILL == 0 {
                 block.flags |= BFLAG_CALLBACK;
@@ -1023,7 +563,6 @@ pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block
             blocks.push(block);
         }
 
-        // FINAL block (no CALLBACK, arg=0).
         blocks.push(final_block);
     } else {
         blocks.push(first_block);
@@ -1036,7 +575,7 @@ pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block
             eprintln!(
                 "Block {i}: addr=0x{:08X} size={} flags=0x{:04X} arg=0x{:08X}",
                 block.target_addr,
-                block.data.len(),
+                block.byte_count,
                 block.flags | (block.bcode & 0xF),
                 block.argument,
             );
@@ -1083,60 +622,88 @@ mod tests {
 
     #[test]
     fn test_header_checksum() {
-        let block = Block {
-            flags: BFLAG_FIRST | BFLAG_IGNORE,
-            bcode: 1,
-            target_addr: 0x0009_0004,
-            data: Vec::new(),
-            argument: 0x30,
-            fill_count: 0,
-        };
+        let block = Block::header(BFLAG_FIRST | BFLAG_IGNORE, 1, 0x0009_0004, 0x30);
         let bytes = block.to_bytes();
+        assert_eq!(bytes.len(), 16);
 
-        // Verify HDR_CHK: XOR of all 15 non-checksum header bytes
-        let mut chk: u8 = 0;
-        for (i, b) in bytes.iter().take(16).enumerate() {
-            if i != 2 {
-                chk ^= b;
-            }
-        }
-        assert_eq!(chk, bytes[2]);
-
-        // Verify signature
+        // HDRCHK makes the XOR of all 16 header bytes zero.
+        assert_eq!(bytes.iter().fold(0, |x, &b| x ^ b), 0);
+        assert_eq!(bytes[0], 0x01);
+        assert_eq!(bytes[1], 0x50);
+        assert_eq!(bytes[2], 0x01 ^ 0x50 ^ 0xAD ^ 0x04 ^ 0x09 ^ 0x30);
         assert_eq!(bytes[3], 0xAD);
     }
 
+    /// The block codes of the Hardware Reference's Figure 40-16.
     #[test]
-    fn test_block_to_bytes_length() {
-        let block = Block {
-            flags: BFLAG_FIRST | BFLAG_IGNORE,
-            bcode: 0,
-            target_addr: 0x0009_0000,
-            data: vec![0xAA; 32],
-            argument: 0,
-            fill_count: 0,
+    fn test_block_code_of_published_headers() {
+        let code = |flags, target_addr, byte_count, argument| {
+            let block = Block {
+                flags,
+                bcode: 6,
+                target_addr,
+                byte_count,
+                argument,
+                data: Vec::new(),
+            };
+            u32::from_le_bytes(block.to_bytes()[0..4].try_into().unwrap())
         };
-        let bytes = block.to_bytes();
-        assert_eq!(bytes.len(), 16 + 32);
-
-        // Verify byte count field
-        let byte_count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        assert_eq!(byte_count, 32);
+        assert_eq!(
+            code(BFLAG_FIRST | BFLAG_IGNORE, 0xFFA0_0000, 0x10, 0x120),
+            0xAD95_5006
+        );
+        assert_eq!(code(BFLAG_INIT, 0xFFA1_0000, 0x100, 0), 0xADFC_0806);
+        assert_eq!(
+            code(BFLAG_FIRST | BFLAG_IGNORE, 0xFFA0_0000, 0, 0x220),
+            0xAD86_5006
+        );
+        assert_eq!(code(0, 0xFFA0_0000, 0x200, 0), 0xADF6_0006);
+        assert_eq!(
+            code(BFLAG_FINAL | BFLAG_FILL, 0xFF80_0000, 0x8000, 0xA5A5_A5A5),
+            0xADD5_8106
+        );
+        assert_eq!(
+            code(BFLAG_FIRST | BFLAG_IGNORE, 0xFFA0_0000, 0, 0x1000),
+            0xADB4_5006
+        );
     }
 
     #[test]
-    fn test_block_to_bytes_target_addr() {
+    fn test_block_to_bytes_fields() {
         let block = Block {
             flags: 0,
             bcode: 0,
-            target_addr: 0xDEAD_BEEF,
-            data: Vec::new(),
-            argument: 0,
-            fill_count: 0,
+            target_addr: 0xDEAD_BEEC,
+            byte_count: 32,
+            argument: 0x1234_5678,
+            data: vec![0xAA; 32],
         };
         let bytes = block.to_bytes();
-        let addr = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        assert_eq!(addr, 0xDEAD_BEEF);
+        assert_eq!(bytes.len(), 16 + 32);
+        assert_eq!(bytes[4..8], 0xDEAD_BEECu32.to_le_bytes());
+        assert_eq!(bytes[8..12], 32u32.to_le_bytes());
+        assert_eq!(bytes[12..16], 0x1234_5678u32.to_le_bytes());
+        assert_eq!(bytes[16..], [0xAA; 32]);
+    }
+
+    /// A fill block is its header alone: the length to fill in the byte
+    /// count, the fill value in the argument.
+    #[test]
+    fn test_fill_block_to_bytes() {
+        let block = Block {
+            flags: BFLAG_FILL,
+            bcode: 1,
+            target_addr: 0x282C_0000,
+            byte_count: 0x8000,
+            argument: 0,
+            data: Vec::new(),
+        };
+        let bytes = block.to_bytes();
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(bytes[0], 0x01);
+        assert_eq!(bytes[1], 0x01);
+        assert_eq!(bytes[8..12], 0x8000u32.to_le_bytes());
+        assert_eq!(bytes[12..16], [0; 4]);
     }
 
     #[test]
@@ -1145,35 +712,49 @@ mod tests {
         let result = serialize_blocks(&blocks);
         assert!(result.is_empty());
     }
+    /// One SHT_PROGBITS section of a test ELF.
+    struct Sec<'a> {
+        addr: u32,
+        data: &'a [u8],
+        exec: bool,
+        /// sh_addralign
+        align: u32,
+    }
 
-    /// Build a minimal SHARC ELF executable with one SHT_PROGBITS section
-    /// for testing. Includes both section headers and a program header for
-    /// ELF validity.
+    /// Build a minimal SHARC ELF executable with one executable
+    /// SHT_PROGBITS section.
     fn make_test_elf(addr: u32, data: &[u8]) -> Vec<u8> {
         make_test_elf_with_entry(addr, data, 0)
     }
 
     /// Build a test ELF with a custom entry point address.
     fn make_test_elf_with_entry(addr: u32, data: &[u8], entry: u32) -> Vec<u8> {
+        make_elf(&[Sec { addr, data, exec: true, align: 0 }], entry)
+    }
+
+    /// Build a test ELF with one data section.
+    fn make_test_data_elf(addr: u32, data: &[u8]) -> Vec<u8> {
+        make_elf(&[Sec { addr, data, exec: false, align: 0 }], 0)
+    }
+
+    /// Build a test ELF from its SHT_PROGBITS sections, all named `.text`.
+    fn make_elf(secs: &[Sec], entry: u32) -> Vec<u8> {
         let ehdr_size = 52usize;
         let shdr_size = 40usize;
-        // We need 3 section headers: SHT_NULL, SHT_PROGBITS (our data),
-        // and SHT_STRTAB (section name string table).
-        let num_sections = 3usize;
+        // SHT_NULL, the SHT_PROGBITS sections, and the SHT_STRTAB section
+        // name string table.
+        let num_sections = secs.len() + 2;
         let shstrtab_content = b"\0.text\0.shstrtab\0";
         let shstrtab_len = shstrtab_content.len();
 
         // Layout: ELF header | section data | shstrtab | section headers
-        let data_off = ehdr_size;
-        let shstrtab_off = data_off + data.len();
-        let shdr_off = shstrtab_off + shstrtab_len;
-        // Align shdr_off to 4 bytes
-        let shdr_off = (shdr_off + 3) & !3;
+        let data_len: usize = secs.iter().map(|s| s.data.len()).sum();
+        let shstrtab_off = ehdr_size + data_len;
+        let shdr_off = (shstrtab_off + shstrtab_len + 3) & !3;
         let total = shdr_off + num_sections * shdr_size;
 
         let mut elf = vec![0u8; total];
 
-        // ELF header
         elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
         elf[4] = 1; // ELFCLASS32
         elf[5] = 1; // ELFDATA2LSB
@@ -1182,38 +763,33 @@ mod tests {
         elf[18..20].copy_from_slice(&0x85u16.to_le_bytes()); // EM_SHARC
         elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
         elf[24..28].copy_from_slice(&entry.to_le_bytes()); // e_entry
-                                                           // e_phoff = 0 (no program headers needed for section-based loading)
         elf[32..36].copy_from_slice(&(shdr_off as u32).to_le_bytes()); // e_shoff
         elf[40..42].copy_from_slice(&(ehdr_size as u16).to_le_bytes()); // e_ehsize
-        elf[42..44].copy_from_slice(&0u16.to_le_bytes()); // e_phentsize
-        elf[44..46].copy_from_slice(&0u16.to_le_bytes()); // e_phnum
         elf[46..48].copy_from_slice(&(shdr_size as u16).to_le_bytes()); // e_shentsize
         elf[48..50].copy_from_slice(&(num_sections as u16).to_le_bytes()); // e_shnum
-        elf[50..52].copy_from_slice(&2u16.to_le_bytes()); // e_shstrndx = 2
+        elf[50..52].copy_from_slice(&((num_sections - 1) as u16).to_le_bytes()); // e_shstrndx
 
-        // Section data
-        elf[data_off..data_off + data.len()].copy_from_slice(data);
+        let mut data_off = ehdr_size;
+        for (i, s) in secs.iter().enumerate() {
+            elf[data_off..data_off + s.data.len()].copy_from_slice(s.data);
+            let sh = shdr_off + (i + 1) * shdr_size;
+            let flags = if s.exec { SHF_ALLOC | SHF_EXECINSTR } else { SHF_ALLOC };
+            elf[sh..sh + 4].copy_from_slice(&1u32.to_le_bytes()); // sh_name = ".text"
+            elf[sh + 4..sh + 8].copy_from_slice(&SHT_PROGBITS.to_le_bytes());
+            elf[sh + 8..sh + 12].copy_from_slice(&flags.to_le_bytes());
+            elf[sh + 12..sh + 16].copy_from_slice(&s.addr.to_le_bytes()); // sh_addr
+            elf[sh + 16..sh + 20].copy_from_slice(&(data_off as u32).to_le_bytes()); // sh_offset
+            elf[sh + 20..sh + 24].copy_from_slice(&(s.data.len() as u32).to_le_bytes()); // sh_size
+            elf[sh + 32..sh + 36].copy_from_slice(&s.align.to_le_bytes()); // sh_addralign
+            data_off += s.data.len();
+        }
 
-        // Shstrtab content
         elf[shstrtab_off..shstrtab_off + shstrtab_len].copy_from_slice(shstrtab_content);
-
-        // Section header 0: SHT_NULL (all zeros, already done)
-
-        // Section header 1: SHT_PROGBITS (.text)
-        let sh1 = shdr_off + shdr_size;
-        elf[sh1..sh1 + 4].copy_from_slice(&1u32.to_le_bytes()); // sh_name = 1 (".text")
-        elf[sh1 + 4..sh1 + 8].copy_from_slice(&SHT_PROGBITS.to_le_bytes());
-        elf[sh1 + 8..sh1 + 12].copy_from_slice(&(SHF_ALLOC | 0x4).to_le_bytes()); // SHF_ALLOC|SHF_EXECINSTR
-        elf[sh1 + 12..sh1 + 16].copy_from_slice(&addr.to_le_bytes()); // sh_addr
-        elf[sh1 + 16..sh1 + 20].copy_from_slice(&(data_off as u32).to_le_bytes()); // sh_offset
-        elf[sh1 + 20..sh1 + 24].copy_from_slice(&(data.len() as u32).to_le_bytes()); // sh_size
-
-        // Section header 2: SHT_STRTAB (.shstrtab)
-        let sh2 = shdr_off + 2 * shdr_size;
-        elf[sh2..sh2 + 4].copy_from_slice(&7u32.to_le_bytes()); // sh_name = 7 (".shstrtab")
-        elf[sh2 + 4..sh2 + 8].copy_from_slice(&3u32.to_le_bytes()); // SHT_STRTAB
-        elf[sh2 + 16..sh2 + 20].copy_from_slice(&(shstrtab_off as u32).to_le_bytes());
-        elf[sh2 + 20..sh2 + 24].copy_from_slice(&(shstrtab_len as u32).to_le_bytes());
+        let sh = shdr_off + (num_sections - 1) * shdr_size;
+        elf[sh..sh + 4].copy_from_slice(&7u32.to_le_bytes()); // sh_name = ".shstrtab"
+        elf[sh + 4..sh + 8].copy_from_slice(&3u32.to_le_bytes()); // SHT_STRTAB
+        elf[sh + 16..sh + 20].copy_from_slice(&(shstrtab_off as u32).to_le_bytes());
+        elf[sh + 20..sh + 24].copy_from_slice(&(shstrtab_len as u32).to_le_bytes());
 
         elf
     }
@@ -1235,7 +811,55 @@ mod tests {
             show_help: false,
             show_version: false,
             no_fill_block: false,
+            fill_block: false,
         }
+    }
+    /// Read a serialized stream back the way the Hardware Reference's
+    /// "Block Types" say it is processed: the memory it leaves, byte by
+    /// byte, and the start address.  Checks every header on the way.
+    fn boot(stream: &[u8]) -> (std::collections::BTreeMap<u32, u8>, u32) {
+        let word = |at: usize| u32::from_le_bytes(stream[at..at + 4].try_into().unwrap());
+        let mut mem = std::collections::BTreeMap::new();
+        let mut start = None;
+        let mut at = 0;
+        loop {
+            let hdr = &stream[at..at + 16];
+            assert_eq!(hdr.iter().fold(0, |x, &b| x ^ b), 0, "HDRCHK at {at}");
+            assert_eq!(hdr[3], 0xAD, "HDRSIGN at {at}");
+            let flags = word(at) & 0xFFF0;
+            let (addr, count, arg) = (word(at + 4), word(at + 8), word(at + 12));
+            assert_eq!(count % 4, 0, "byte count at {at}");
+            at += 16;
+            if flags & BFLAG_FIRST != 0 {
+                assert_eq!(at, 16, "first block not at the start");
+                assert_eq!(flags & BFLAG_FILL, 0, "first block is a fill");
+                assert_eq!(arg as usize, stream.len() - at, "next-application offset");
+                start = Some(addr);
+            } else {
+                assert_ne!(at, 16, "stream does not start with a first block");
+            }
+            if flags & BFLAG_FILL != 0 {
+                assert_eq!(addr % 4, 0, "fill target at {at}");
+                for i in 0..count {
+                    mem.insert(addr + i, arg.to_le_bytes()[i as usize % 4]);
+                }
+            } else if flags & BFLAG_IGNORE != 0 {
+                at += count as usize;
+            } else {
+                if count != 0 {
+                    assert_eq!(addr % 4, 0, "target at {at}");
+                }
+                for i in 0..count {
+                    mem.insert(addr + i, stream[at + i as usize]);
+                }
+                at += count as usize;
+            }
+            if flags & BFLAG_FINAL != 0 && flags & BFLAG_IGNORE == 0 {
+                break;
+            }
+        }
+        assert_eq!(at, stream.len(), "bytes after the final block");
+        (mem, start.unwrap())
     }
 
     #[test]
@@ -1308,11 +932,13 @@ mod tests {
         assert_eq!(blocks.len(), 6);
         assert_ne!(blocks[0].flags & BFLAG_FIRST, 0);
         assert_eq!(blocks[1].data.len(), 32);
+        assert_eq!(blocks[1].byte_count, 32);
         assert_eq!(blocks[1].target_addr, 0x1000);
         assert_eq!(blocks[2].data.len(), 32);
         assert_eq!(blocks[2].target_addr, 0x1020);
         assert_eq!(blocks[3].data.len(), 32);
         assert_eq!(blocks[4].data.len(), 4);
+        assert_eq!(blocks[4].byte_count, 4);
         assert_eq!(blocks[4].target_addr, 0x1060);
         assert_ne!(blocks[5].flags & BFLAG_FINAL, 0);
     }
@@ -1373,6 +999,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// With nothing to load the stream is still a first and a final block.
     #[test]
     fn test_empty_elf_no_sections() {
         // ELF with no section headers (and no program headers)
@@ -1387,10 +1014,13 @@ mod tests {
 
         let opts = default_opts();
         let blocks = generate_boot_stream(&elf, &opts).unwrap();
-        // Collapsed FIRST|FINAL block
-        assert_eq!(blocks.len(), 1);
-        assert_ne!(blocks[0].flags & BFLAG_FIRST, 0);
-        assert_ne!(blocks[0].flags & BFLAG_FINAL, 0);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].flags, BFLAG_FIRST | BFLAG_IGNORE);
+        assert_eq!(blocks[0].argument, 16);
+        assert_eq!(blocks[1].flags, BFLAG_FINAL);
+        let (mem, start) = boot(&serialize_blocks(&blocks));
+        assert!(mem.is_empty());
+        assert_eq!(start, DEFAULT_BOOT_ADDR);
     }
 
     #[test]
@@ -1423,35 +1053,229 @@ mod tests {
         assert_eq!(blocks[0].target_addr, DEFAULT_BOOT_ADDR);
     }
 
+    /// The final block is a header alone, after every block that loads.
     #[test]
-    fn test_block_to_bytes_alignment() {
-        let block = Block {
-            flags: 0,
-            bcode: 0,
-            target_addr: 0x1000,
-            data: vec![0xBB; 13],
-            argument: 0,
-            fill_count: 0,
-        };
-        let bytes = block.to_bytes();
-        // Total length must be a multiple of 4 (16-byte header + 13 data + 3 pad = 32).
-        assert_eq!(bytes.len() % 4, 0);
-        assert_eq!(bytes.len(), 32);
-        // byte_count field should reflect original unpadded size.
-        let byte_count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        assert_eq!(byte_count, 13);
+    fn test_final_block() {
+        let elf = make_test_data_elf(0x2000_0000, &[0x11; 64]);
+        let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+        let last = blocks.last().unwrap();
+        assert_eq!(last.flags, BFLAG_FINAL);
+        assert_eq!(last.byte_count, 0);
+        assert!(last.data.is_empty());
+        assert_eq!(last.argument, 0);
+        assert_eq!(
+            blocks.iter().filter(|b| b.flags & BFLAG_FINAL != 0).count(),
+            1
+        );
     }
 
-    /// Build a test ELF with a non-executable SHT_PROGBITS section
-    /// (i.e. a data section). Mirrors `make_test_elf` but clears the
-    /// SHF_EXECINSTR bit so width classification follows the data path.
-    fn make_test_data_elf(addr: u32, data: &[u8]) -> Vec<u8> {
-        let mut elf = make_test_elf(addr, data);
-        let shdr_off = u32::from_le_bytes(elf[32..36].try_into().unwrap()) as usize;
-        let shdr_size = 40usize;
-        let sh1 = shdr_off + shdr_size;
-        elf[sh1 + 8..sh1 + 12].copy_from_slice(&SHF_ALLOC.to_le_bytes());
-        elf
+    /// A section that neither starts nor ends on a 32-bit word is loaded
+    /// in whole words, the bytes around it zero.
+    #[test]
+    fn test_blocks_are_whole_words() {
+        let payload: Vec<u8> = (1..=13).collect();
+        let elf = make_test_data_elf(0x2000_0102, &payload);
+        let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].target_addr, 0x2000_0100);
+        assert_eq!(blocks[1].byte_count, 16);
+        let mut want = vec![0, 0];
+        want.extend_from_slice(&payload);
+        want.push(0);
+        assert_eq!(blocks[1].data, want);
+        assert_eq!(serialize_blocks(&blocks).len(), 16 + 16 + 16 + 16);
+    }
+
+    /// Two sections meeting inside one word load as one block, each
+    /// keeping its bytes.
+    #[test]
+    fn test_sections_sharing_a_word() {
+        let elf = make_elf(
+            &[
+                Sec { addr: 0x2000_0006, data: &[7; 6], exec: false, align: 4 },
+                Sec { addr: 0x2000_0000, data: &[5; 6], exec: false, align: 4 },
+            ],
+            0,
+        );
+        let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].target_addr, 0x2000_0000);
+        assert_eq!(blocks[1].data, [5, 5, 5, 5, 5, 5, 7, 7, 7, 7, 7, 7]);
+    }
+
+    #[test]
+    fn test_overlapping_sections_rejected() {
+        let elf = make_elf(
+            &[
+                Sec { addr: 0x2000_0000, data: &[5; 8], exec: false, align: 4 },
+                Sec { addr: 0x2000_0004, data: &[7; 8], exec: false, align: 4 },
+            ],
+            0,
+        );
+        assert!(generate_boot_stream(&elf, &default_opts()).is_err());
+    }
+
+    /// A long run of zero words becomes a fill block with no payload; the
+    /// data either side of it keeps its place.
+    #[test]
+    fn test_zero_run_becomes_fill_block() {
+        let mut payload = vec![0x11, 0x22, 0x33, 0x44];
+        payload.extend(std::iter::repeat_n(0, 64));
+        payload.extend([0x55, 0x66, 0x77, 0x88]);
+        let elf = make_test_data_elf(0x002C_0000, &payload);
+        let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+
+        assert_eq!(blocks.len(), 5);
+        assert_eq!(blocks[1].flags, 0);
+        assert_eq!(blocks[1].target_addr, 0x282C_0000);
+        assert_eq!(blocks[1].data, [0x11, 0x22, 0x33, 0x44]);
+        assert_eq!(blocks[2].flags, BFLAG_FILL);
+        assert_eq!(blocks[2].target_addr, 0x282C_0004);
+        assert_eq!(blocks[2].byte_count, 64);
+        assert_eq!(blocks[2].argument, 0);
+        assert!(blocks[2].data.is_empty());
+        assert_eq!(blocks[3].flags, 0);
+        assert_eq!(blocks[3].target_addr, 0x282C_0044);
+        assert_eq!(blocks[3].data, [0x55, 0x66, 0x77, 0x88]);
+
+        let stream = serialize_blocks(&blocks);
+        assert_eq!(stream.len(), 5 * 16 + 8);
+        assert_eq!(blocks[0].argument as usize, stream.len() - 16);
+    }
+
+    /// A zero run that is not longer than the two headers a fill block
+    /// costs stays data.
+    #[test]
+    fn test_short_zero_run_stays_data() {
+        let mut payload = vec![0x11; 4];
+        payload.extend(std::iter::repeat_n(0, 32));
+        payload.extend([0x55; 4]);
+        let elf = make_test_data_elf(0x002C_0000, &payload);
+        let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].data, payload);
+
+        payload.splice(4..4, [0; 4]);
+        let elf = make_test_data_elf(0x002C_0000, &payload);
+        let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+        assert_eq!(blocks.len(), 5);
+        assert_eq!(blocks[2].byte_count, 36);
+    }
+
+    /// A zero run is measured in whole words of target memory: zeros that
+    /// share a word with other bytes are data.
+    #[test]
+    fn test_fill_covers_whole_words_only() {
+        let mut payload = vec![0x11; 6];
+        payload.extend(std::iter::repeat_n(0, 44));
+        payload.extend([0x55; 6]);
+        let elf = make_test_data_elf(0x002C_0000, &payload);
+        let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+        assert_eq!(blocks.len(), 5);
+        assert_eq!(blocks[1].data, [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0, 0]);
+        assert_eq!(blocks[2].target_addr, 0x282C_0008);
+        assert_eq!(blocks[2].byte_count, 40);
+        assert_eq!(blocks[3].target_addr, 0x282C_0030);
+        assert_eq!(blocks[3].data, [0, 0, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]);
+    }
+
+    /// -NoFillBlock carries zero runs as data, and so does a host boot
+    /// mode unless -FillBlock asks otherwise.
+    #[test]
+    fn test_no_fill_block() {
+        let mut payload = vec![0x11; 4];
+        payload.extend(std::iter::repeat_n(0, 4096));
+        let elf = make_test_data_elf(0x002C_0000, &payload);
+        let mut opts = default_opts();
+        opts.no_fill_block = true;
+        let blocks = generate_boot_stream(&elf, &opts).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].data, payload);
+
+        let mut opts = default_opts();
+        opts.boot_mode = crate::cli::BootMode::UartHost;
+        let blocks = generate_boot_stream(&elf, &opts).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].data, payload);
+
+        opts.fill_block = true;
+        let blocks = generate_boot_stream(&elf, &opts).unwrap();
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[2].flags, BFLAG_FILL);
+        assert_eq!(blocks[2].byte_count, 4096);
+    }
+
+    /// Whatever the options, the stream leaves in memory exactly the
+    /// sections' bytes, and zeros in the words they share with nothing.
+    #[test]
+    fn test_stream_loads_the_image() {
+        let mut code = vec![0u8; 0x1236];
+        for (i, b) in code.iter_mut().enumerate() {
+            *b = if (0x400..0x900).contains(&i) { 0 } else { (i * 7 + 1) as u8 };
+        }
+        let mut data = vec![0u8; 0x2A01];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = if i % 0x700 < 0x80 { (i + 3) as u8 } else { 0 };
+        }
+        let zeros = vec![0u8; 0x1000];
+        let elf = make_elf(
+            &[
+                Sec { addr: 0x0012_0001, data: &code, exec: true, align: 4 },
+                Sec { addr: 0x002C_0000, data: &data, exec: false, align: 4 },
+                Sec { addr: 0x2000_0100, data: &zeros, exec: false, align: 4 },
+            ],
+            0x0012_0001,
+        );
+
+        let mut want = std::collections::BTreeMap::new();
+        for (i, pair) in code.chunks(2).enumerate() {
+            want.insert(0x2824_0002 + 2 * i as u32, pair[1]);
+            want.insert(0x2824_0003 + 2 * i as u32, pair[0]);
+        }
+        for (i, &b) in data.iter().enumerate() {
+            want.insert(0x282C_0000 + i as u32, b);
+        }
+        for i in 0..zeros.len() {
+            want.insert(0x2000_0100 + i as u32, 0);
+        }
+
+        for (no_fill, max) in [(false, None), (true, None), (false, Some(256)), (true, Some(4))] {
+            let mut opts = default_opts();
+            opts.no_fill_block = no_fill;
+            opts.max_block_size = max;
+            let blocks = generate_boot_stream(&elf, &opts).unwrap();
+            assert_eq!(
+                blocks.iter().any(|b| b.flags & BFLAG_FILL != 0),
+                !no_fill
+            );
+            if let Some(max) = max {
+                assert!(blocks.iter().all(|b| b.data.len() <= max as usize));
+            }
+            let loads = &blocks[1..blocks.len() - 1];
+            assert!(loads.windows(2).all(|w| w[0].target_addr < w[1].target_addr));
+            let (mem, start) = boot(&serialize_blocks(&blocks));
+            assert_eq!(start, 0x0012_0001);
+            for (addr, b) in &mem {
+                assert_eq!(want.get(addr).copied().unwrap_or(0), *b, "at 0x{addr:08X}");
+            }
+            for addr in want.keys() {
+                assert!(mem.contains_key(addr), "0x{addr:08X} not loaded");
+            }
+            assert_eq!(mem.len(), want.len() + 2 + 3);
+        }
+    }
+
+    /// The boot ROM's own memory is not loadable.
+    #[test]
+    fn test_boot_rom_memory_rejected() {
+        let elf = make_test_data_elf(0x200F_DFFC, &[1; 4]);
+        assert!(generate_boot_stream(&elf, &default_opts()).is_ok());
+        let elf = make_test_data_elf(0x200F_DFFC, &[1; 8]);
+        assert!(generate_boot_stream(&elf, &default_opts()).is_err());
+        let elf = make_test_data_elf(0x200F_FFFC, &[1; 4]);
+        assert!(generate_boot_stream(&elf, &default_opts()).is_err());
+        let elf = make_test_data_elf(0x2010_0000, &[1; 4]);
+        assert!(generate_boot_stream(&elf, &default_opts()).is_ok());
     }
 
     #[test]
@@ -1476,35 +1300,6 @@ mod tests {
              would reorder/drop bytes"
         );
     }
-
-    #[test]
-    fn test_l2_data_section_does_not_emit_fill_blocks() {
-        // The ADSP-21569 boot kernel accepts ordinary writes to L2 SRAM,
-        // but FILL commands targeting L2 data can leave later L1 block2
-        // code unfetchable. Keep sparse L2 initializers as explicit bytes.
-        let mut payload = vec![0x11, 0x22, 0x33, 0x44];
-        payload.extend(std::iter::repeat_n(0, 64));
-        payload.extend([0x55, 0x66, 0x77, 0x88]);
-
-        let elf = make_test_data_elf(0x2000_0000, &payload);
-        let opts = default_opts();
-        let blocks = generate_boot_stream(&elf, &opts).unwrap();
-
-        assert!(
-            !blocks
-                .iter()
-                .any(|b| (0x2000_0000..0x2010_0000).contains(&b.target_addr)
-                    && b.flags & BFLAG_FILL != 0),
-            "L2 sections must not be represented by boot FILL blocks"
-        );
-
-        let data_block = blocks
-            .iter()
-            .find(|b| b.target_addr == 0x2000_0000)
-            .expect("L2 data block must appear at the section's sh_addr");
-        assert_eq!(data_block.data, payload);
-    }
-
     #[test]
     fn test_l2_sw_code_alias_loads_to_l2_byte_address() {
         // SW code linked into L2 uses the core PM short-word alias
@@ -1526,39 +1321,6 @@ mod tests {
 
         assert!(!data_block.data.is_empty());
     }
-
-    #[test]
-    fn test_l2_blocks_are_deferred_until_after_l1_blocks() {
-        let mut sections = vec![
-            LoadableSection {
-                addr: 0x2000_1000,
-                raw: vec![1],
-                width: WordWidth::ByteWidth,
-                compressible: true,
-                defer_until_after_l1: true,
-            },
-            LoadableSection {
-                addr: 0x2824_0000,
-                raw: vec![2],
-                width: WordWidth::SwCode,
-                compressible: true,
-                defer_until_after_l1: false,
-            },
-            LoadableSection {
-                addr: 0x2000_0000,
-                raw: vec![3],
-                width: WordWidth::ByteWidth,
-                compressible: true,
-                defer_until_after_l1: true,
-            },
-        ];
-
-        sort_loadable_sections(&mut sections);
-
-        let addrs: Vec<u32> = sections.iter().map(|s| s.addr).collect();
-        assert_eq!(addrs, vec![0x2824_0000, 0x2000_0000, 0x2000_1000]);
-    }
-
     #[test]
     fn test_bflag_constants() {
         // Verify flag bit positions match the expected header byte layout.

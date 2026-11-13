@@ -19,13 +19,15 @@ fn print_usage() {
     eprintln!("  -proc <name>         processor, required (ADSP-2156x, ADSP-SC5xx, ...)");
     eprintln!("  -o <file>            output file (default: input name with .ldr)");
     eprintln!("  -f <format>          binary, hex, ascii or include (default: binary)");
-    eprintln!("  -b <mode>            SPI, SPIHOST, LPHOST, UARTHOST, OSPI or eMMC (default: SPI);");
-    eprintln!("                       checked, the stream is the same for all");
+    eprintln!("  -b <mode>            SPI, SPIHOST, LPHOST, UARTHOST, OSPI or eMMC (default: SPI)");
     eprintln!("  -bcode <n>           low four bits of every block's flags (default: 1)");
     eprintln!("  -CRC32 [<poly>]      add CRC32 checks (default polynomial: 0xD8018001)");
     eprintln!("  -MaxBlockSize <n>    largest block in bytes, a multiple of 4");
     eprintln!("  -MaxImageSize <n>    fail if the output is larger than <n> bytes");
-    eprintln!("  -NoFillBlock         write runs of zeros as data, not as fill blocks");
+    eprintln!("  -FillBlock           write runs of zeros as fill blocks (default for SPI, OSPI");
+    eprintln!("                       and eMMC); a host must then stop when the processor");
+    eprintln!("                       holds it off");
+    eprintln!("  -NoFillBlock         write runs of zeros as data (default for the HOST modes)");
     eprintln!("  -Width <n>           8, the only width there is");
     eprintln!("  -v                   report what is written");
     eprintln!("  -h, -help            print this text");
