@@ -3,9 +3,9 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xeb855dfd */
-/* @exp_ticks 0x6433 */
+/* @exp_ticks 0x4c78 */
 /* @sim_err 8 */
-/* @max_ticks 210000 */
+/* @max_ticks 160000 */
 /* @slow_without loop_top_hoist */
 
 /* csmith's CRC of a byte array: each pass loads a byte through an

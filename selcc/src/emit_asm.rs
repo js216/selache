@@ -6108,6 +6108,10 @@ fn emit_function_with(
         ir
     };
     ir = if graph { dead(ir) } else { ir };
+    // After the reuse, which makes the second of two equal operations a
+    // copy of the first.  SELCC_NO=select_computes: the operation, then a
+    // conditional move.
+    ir = if graph && !off("select_computes") { crate::loops::select_computes(&ir) } else { ir };
     // SELCC_NO=field_offsets: a pointer plus a constant stays an add.
     ir = if graph && !off("field_offsets") { dead(crate::loops::fold_address_offsets(&ir)) } else { ir };
 

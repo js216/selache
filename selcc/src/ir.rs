@@ -406,15 +406,15 @@ pub enum IrOp {
     /// Set the flags as `Cmp(x, 0)` would for an `Eq` or `Ne` reader, by
     /// passing `x` through the ALU; see `loops::flag_tests`.
     Test(VReg),
-    /// `if cond { dst = a + b }`, or `a - b` with `sub`: `dst` keeps its
-    /// value otherwise, so it is read as well as written.  Reads the flags
-    /// of the most recent compare, as `CondMove` does.
+    /// `if cond { dst = a op b }`: `dst` keeps its value otherwise, so it
+    /// is read as well as written.  Reads the flags of the most recent
+    /// compare, as `CondMove` does.
     CondArith {
         dst: VReg,
         a: VReg,
         b: VReg,
         cond: Cond,
-        sub: bool,
+        op: CondOp,
     },
     /// Turn SIMD mode on or off (`BIT SET/CLR MODE1 PEYEN`): between the
     /// two every compute runs on the S registers too and every data load
@@ -425,6 +425,17 @@ pub enum IrOp {
     SetTwin(VReg, VReg),
     /// `b = S(a)`: read the second lane back.
     GetTwin(VReg, VReg),
+}
+
+/// What a `CondArith` computes: the ALU's two-operand fixed-point
+/// operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CondOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
 }
 
 /// Two-operand float ALU functions, with the Programming Reference's
@@ -1105,12 +1116,12 @@ pub fn map_vregs(op: &IrOp, apply: &dyn Fn(VReg) -> VReg) -> IrOp {
         IrOp::Mode1(on, bits) => IrOp::Mode1(*on, *bits),
         IrOp::SetTwin(a, b) => IrOp::SetTwin(apply(*a), apply(*b)),
         IrOp::GetTwin(a, b) => IrOp::GetTwin(apply(*a), apply(*b)),
-        IrOp::CondArith { dst, a, b, cond, sub } => IrOp::CondArith {
+        IrOp::CondArith { dst, a, b, cond, op } => IrOp::CondArith {
             dst: apply(*dst),
             a: apply(*a),
             b: apply(*b),
             cond: *cond,
-            sub: *sub,
+            op: *op,
         },
         IrOp::DAdd(a, b, c) => IrOp::DAdd(apply(*a), apply(*b), apply(*c)),
         IrOp::DSub(a, b, c) => IrOp::DSub(apply(*a), apply(*b), apply(*c)),

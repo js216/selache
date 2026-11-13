@@ -26,7 +26,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::ir::{Cond, DagOp, IrOp, Label, VReg};
+use crate::ir::{Cond, CondOp, DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, fresh_vreg, op_writes_flags, source_vregs};
 
 /// An operation that only computes its destination from its operands:
@@ -1691,13 +1691,13 @@ fn guarded(
                 alias.insert(t, s);
             }
             IrOp::Add(d, a, b) | IrOp::Sub(d, a, b) if result.is_none() => {
-                let sub = matches!(op, IrOp::Sub(..));
+                let op = if matches!(op, IrOp::Sub(..)) { CondOp::Sub } else { CondOp::Add };
                 result = Some(IrOp::CondArith {
                     dst: d,
                     a: see(&alias, a),
                     b: see(&alias, b),
                     cond,
-                    sub,
+                    op,
                 });
             }
             IrOp::Copy(x, s) if result.is_none() && flags_free => {
@@ -1767,10 +1767,10 @@ fn conditional_arith_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
         if u <= m || !no_label(m + 1, u + 1) {
             continue;
         }
-        let (r, z, sub) = match ops[u] {
-            IrOp::Add(r, z, x) if x == t && z != t => (r, z, false),
-            IrOp::Add(r, x, z) if x == t && z != t => (r, z, false),
-            IrOp::Sub(r, z, x) if x == t && z != t => (r, z, true),
+        let (r, z, op) = match ops[u] {
+            IrOp::Add(r, z, x) if x == t && z != t => (r, z, CondOp::Add),
+            IrOp::Add(r, x, z) if x == t && z != t => (r, z, CondOp::Add),
+            IrOp::Sub(r, z, x) if x == t && z != t => (r, z, CondOp::Sub),
             _ => continue,
         };
         if defs.get(&r) != Some(&1)
@@ -1792,12 +1792,94 @@ fn conditional_arith_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
             a: r,
             b: one,
             cond,
-            sub,
+            op,
         };
         out.remove(u);
         return Some(out);
     }
     None
+}
+
+/// How many copies select_computes follows from a conditional move's
+/// destination back to the operation's operand.
+const SELECT_COPIES: usize = 4;
+
+/// `x = c ? y op k : y` -- `t = y op k` read only by a conditional move
+/// onto `y` or a copy of it -- as the operation itself under the
+/// condition, `if c { x = x op k }`: `t` takes no register and the move no
+/// instruction.  For the ALU's add, subtract, AND, OR and XOR, in one
+/// block, where nothing reads the flags after the move: the compute
+/// writes them as the move did.
+pub fn select_computes(ops: &[IrOp]) -> Vec<IrOp> {
+    let defs = def_counts(ops);
+    let live = flags_live_out(ops);
+    let mut reads: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for v in source_vregs(op) {
+            *reads.entry(v).or_default() += 1;
+        }
+    }
+    let def_at: HashMap<VReg, usize> =
+        ops.iter().enumerate().flat_map(|(i, op)| dest_vregs(op).into_iter().map(move |d| (d, i))).collect();
+    let straight = |a: usize, b: usize| {
+        !(a..b).any(|k| {
+            matches!(
+                ops[k],
+                IrOp::Label(_) | IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }
+            )
+        })
+    };
+    let set_in = |v: VReg, a: usize, b: usize| (a..b).any(|k| dest_vregs(&ops[k]).contains(&v));
+    let mut out = ops.to_vec();
+    let mut gone: HashSet<usize> = HashSet::new();
+    for (m, op) in ops.iter().enumerate() {
+        let IrOp::CondMove(d, t, cond) = *op else { continue };
+        if live[m] || defs.get(&t) != Some(&1) || reads.get(&t) != Some(&1) {
+            continue;
+        }
+        let i = def_at[&t];
+        if i > m || !straight(i, m) {
+            continue;
+        }
+        let (kind, x, y) = match ops[i] {
+            IrOp::Add(_, x, y) => (CondOp::Add, x, y),
+            IrOp::Sub(_, x, y) => (CondOp::Sub, x, y),
+            IrOp::BitAnd(_, x, y) => (CondOp::And, x, y),
+            IrOp::BitOr(_, x, y) => (CondOp::Or, x, y),
+            IrOp::BitXor(_, x, y) => (CondOp::Xor, x, y),
+            _ => continue,
+        };
+        // Whether `d` holds at the move what `base` held at the operation:
+        // `d` is `base`, or a copy of it through a few copies.
+        let holds = |base: VReg| {
+            let (mut v, mut at) = (d, m);
+            for _ in 0..SELECT_COPIES {
+                if v == base {
+                    return !set_in(base, at.min(i) + 1, at.max(i));
+                }
+                let Some(p) = (0..at).rev().find(|&k| dest_vregs(&ops[k]).contains(&v)) else { return false };
+                let IrOp::Copy(_, w) = ops[p] else { return false };
+                if !straight(p.min(i), m) {
+                    return false;
+                }
+                (v, at) = (w, p);
+            }
+            false
+        };
+        let other = if holds(x) {
+            y
+        } else if kind != CondOp::Sub && holds(y) {
+            x
+        } else {
+            continue;
+        };
+        if other == d || set_in(other, i + 1, m) {
+            continue;
+        }
+        out[m] = IrOp::CondArith { dst: d, a: d, b: other, cond, op: kind };
+        gone.insert(i);
+    }
+    out.into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, op)| op).collect()
 }
 
 /// A compare with zero whose flags are only read for `Eq` or `Ne` as a
@@ -4137,7 +4219,7 @@ mod tests {
             out,
             vec![
                 IrOp::UCmp(56, 49),
-                IrOp::CondArith { dst: 56, a: 56, b: 49, cond: Cond::Ge, sub: true },
+                IrOp::CondArith { dst: 56, a: 56, b: 49, cond: Cond::Ge, op: CondOp::Sub },
                 IrOp::Ret(Some(56)),
             ]
         );
@@ -4969,5 +5051,112 @@ mod tests {
             IrOp::Ret(None),
         ];
         assert_eq!(drop_empty_loops(&ops), ops);
+    }
+
+    /// `x = c ? y ^ k : y`: the XOR itself under the condition, onto the
+    /// copy of `y`; the same for a subtract from `x` itself.
+    #[test]
+    fn a_selected_operation_is_computed_under_the_condition() {
+        let ops = vec![
+            IrOp::Lshr(11, 10, 12),
+            IrOp::BitXor(14, 11, 13),
+            IrOp::BitAnd(16, 10, 15),
+            IrOp::Copy(9, 11),
+            IrOp::Test(16),
+            IrOp::CondMove(9, 14, Cond::Ne),
+            IrOp::Ret(Some(9)),
+        ];
+        assert_eq!(
+            select_computes(&ops),
+            vec![
+                IrOp::Lshr(11, 10, 12),
+                IrOp::BitAnd(16, 10, 15),
+                IrOp::Copy(9, 11),
+                IrOp::Test(16),
+                IrOp::CondArith { dst: 9, a: 9, b: 13, cond: Cond::Ne, op: CondOp::Xor },
+                IrOp::Ret(Some(9)),
+            ]
+        );
+        // The destination a copy of a copy of the operand.
+        let chain = vec![
+            IrOp::Lshr(11, 10, 12),
+            IrOp::BitXor(14, 11, 13),
+            IrOp::Copy(17, 11),
+            IrOp::BitAnd(16, 10, 15),
+            IrOp::Copy(9, 17),
+            IrOp::Test(16),
+            IrOp::CondMove(9, 14, Cond::Ne),
+            IrOp::Ret(Some(9)),
+        ];
+        let out = select_computes(&chain);
+        assert!(out.contains(&IrOp::CondArith { dst: 9, a: 9, b: 13, cond: Cond::Ne, op: CondOp::Xor }), "{out:?}");
+        assert!(!out.contains(&IrOp::BitXor(14, 11, 13)), "{out:?}");
+        let ops = vec![IrOp::Sub(5, 1, 2), IrOp::Cmp(3, 4), IrOp::CondMove(1, 5, Cond::Lt), IrOp::Ret(Some(1))];
+        assert_eq!(
+            select_computes(&ops),
+            vec![IrOp::Cmp(3, 4), IrOp::CondArith { dst: 1, a: 1, b: 2, cond: Cond::Lt, op: CondOp::Sub }, IrOp::Ret(Some(1))]
+        );
+    }
+
+    /// What it must leave: a result read again, a subtract from the other
+    /// operand, an operand or the value set between, flags read after the
+    /// move, and a move onto something else.
+    #[test]
+    fn a_selected_operation_stays_where_it_must() {
+        let same = |ops: Vec<IrOp>| assert_eq!(select_computes(&ops), ops);
+        same(vec![IrOp::BitXor(5, 1, 2), IrOp::Cmp(3, 4), IrOp::CondMove(1, 5, Cond::Lt), IrOp::Ret(Some(5))]);
+        same(vec![IrOp::Sub(5, 2, 1), IrOp::Cmp(3, 4), IrOp::CondMove(1, 5, Cond::Lt), IrOp::Ret(Some(1))]);
+        same(vec![
+            IrOp::BitXor(5, 1, 2),
+            IrOp::LoadImm(2, 7),
+            IrOp::Cmp(3, 4),
+            IrOp::CondMove(1, 5, Cond::Lt),
+            IrOp::Store(2, 0, 0),
+            IrOp::Ret(Some(1)),
+        ]);
+        same(vec![
+            IrOp::BitXor(5, 1, 2),
+            IrOp::Add(1, 1, 2),
+            IrOp::Cmp(3, 4),
+            IrOp::CondMove(1, 5, Cond::Lt),
+            IrOp::Ret(Some(1)),
+        ]);
+        same(vec![
+            IrOp::BitXor(5, 1, 2),
+            IrOp::Cmp(3, 4),
+            IrOp::CondMove(1, 5, Cond::Lt),
+            IrOp::CondMove(6, 2, Cond::Lt),
+            IrOp::Ret(Some(1)),
+        ]);
+        same(vec![IrOp::BitXor(5, 1, 2), IrOp::Cmp(3, 4), IrOp::CondMove(6, 5, Cond::Lt), IrOp::Ret(Some(6))]);
+        // The operand set between the operation and the copy the
+        // destination came through, either way round.
+        same(vec![
+            IrOp::BitXor(5, 1, 2),
+            IrOp::LoadImm(1, 3),
+            IrOp::Copy(7, 1),
+            IrOp::Copy(6, 7),
+            IrOp::Cmp(3, 4),
+            IrOp::CondMove(6, 5, Cond::Lt),
+            IrOp::Ret(Some(6)),
+        ]);
+        let before = vec![
+            IrOp::Copy(7, 1),
+            IrOp::LoadImm(1, 3),
+            IrOp::BitXor(5, 1, 2),
+            IrOp::Copy(6, 7),
+            IrOp::Cmp(3, 4),
+            IrOp::CondMove(6, 5, Cond::Lt),
+            IrOp::Ret(Some(6)),
+        ];
+        same(before);
+        same(vec![
+            IrOp::BitXor(5, 1, 2),
+            IrOp::Cmp(3, 4),
+            IrOp::BranchCond(Cond::Eq, 7),
+            IrOp::CondMove(1, 5, Cond::Lt),
+            IrOp::Label(7),
+            IrOp::Ret(Some(1)),
+        ]);
     }
 }

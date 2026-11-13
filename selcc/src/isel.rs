@@ -238,15 +238,17 @@ pub fn select_with_name(
                 });
             }
 
-            IrOp::CondArith { dst, a, b, cond, sub } => {
+            IrOp::CondArith { dst, a, b, cond, op } => {
                 let (rn, rx, ry) = (*dst as u32, *a as u32, *b as u32);
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
                         cond: ir_cond_to_sharc(*cond),
-                        compute: ComputeOp::Alu(if *sub {
-                            AluOp::Sub { rn, rx, ry }
-                        } else {
-                            AluOp::Add { rn, rx, ry }
+                        compute: ComputeOp::Alu(match op {
+                            crate::ir::CondOp::Add => AluOp::Add { rn, rx, ry },
+                            crate::ir::CondOp::Sub => AluOp::Sub { rn, rx, ry },
+                            crate::ir::CondOp::And => AluOp::And { rn, rx, ry },
+                            crate::ir::CondOp::Or => AluOp::Or { rn, rx, ry },
+                            crate::ir::CondOp::Xor => AluOp::Xor { rn, rx, ry },
                         }),
                     },
                     reloc: None,
