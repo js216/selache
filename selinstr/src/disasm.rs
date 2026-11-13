@@ -1441,18 +1441,22 @@ fn decode_type13(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type14(word: u64) -> String {
+    // Programming Reference, Figure 16-1: g[41], d[40], l[39],
+    // ureg[38:32], addr[31:0].
     let g = bit(word, 41); // 0=DM, 1=PM
     let d = bit(word, 40); // 0=read, 1=write
-    let ureg_field = bits(word, 39, 32);
+    let lw = bit(word, 39);
+    let ureg_field = bits(word, 38, 32);
     let addr32 = bits(word, 31, 0);
 
     let mem = if g { "PM" } else { "DM" };
     let ur = ureg_name(ureg_field);
+    let suffix = if lw { " (LW)" } else { "" };
 
     if d {
-        format!("{mem} (0x{addr32:X})={ur}")
+        format!("{mem} (0x{addr32:X})={ur}{suffix}")
     } else {
-        format!("{ur}={mem} (0x{addr32:X})")
+        format!("{ur}={mem} (0x{addr32:X}){suffix}")
     }
 }
 
@@ -2247,5 +2251,12 @@ mod tests {
         assert_eq!(result.len(), 1);
         // BE: MSB first, 0x8000000000 = 0x00_80_00_00_00_00
         assert_eq!(result[0].raw, [0x00, 0x80, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn type14_long_word_is_bit_39() {
+        assert_eq!(decode_instruction(0x1001_0000_0100), "R1=DM (0x100)");
+        assert_eq!(decode_instruction(0x1081_0000_0100), "R1=DM (0x100) (LW)");
+        assert_eq!(decode_instruction(0x1180_002c_21f0), "DM (0x2C21F0)=R0 (LW)");
     }
 }

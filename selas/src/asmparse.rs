@@ -1622,6 +1622,27 @@ fn parse_conditional_mem(text: &str, cond: u8, line: u32) -> Result<Instruction>
             addr,
             cond,
         }),
+        // A data register's access at a short offset, alone: Type 4 with
+        // no compute carries the condition.
+        Instruction::UregMemAccess {
+            pm,
+            i_reg,
+            write,
+            lw: false,
+            ureg,
+            offset,
+        } if ureg < 0x10 && (-32..32).contains(&offset) => Ok(Instruction::ComputeLoadStore {
+            compute: None,
+            access: MemAccess {
+                pm,
+                write,
+                i_reg,
+                post_modify: false,
+            },
+            dreg: ureg,
+            offset: offset as i8,
+            cond,
+        }),
         Instruction::ImmShiftMem {
             shift_type,
             sub_op,
@@ -7460,9 +7481,19 @@ mod tests {
             "if eq r2=dm(0x12456)(bw)",
             "r3=dm(i1,0x40)",
             "ustat1=dm(i1,3)",
-            "if eq r3=dm(0x3,i1)",
         ] {
             assert!(parse_standalone(text).and_then(|i| encode::encode(&i).map_err(|e| Error::Assemble(e.to_string()))).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_conditional_short_offset_access_alone_is_type4() {
+        // Programming Reference, Type 4: the compute is optional.
+        for text in ["IF EQ R3=DM (0x3,I1)", "IF SV DM (-0x2,I6)=R2"] {
+            let instr = parse_standalone(text).unwrap();
+            assert!(matches!(instr, Instruction::ComputeLoadStore { compute: None, .. }), "{text}");
+            let word = encode::encode_word(&instr).unwrap();
+            assert_eq!(parse_standalone(&disasm::decode_instruction(word)).unwrap(), instr, "{text}");
         }
     }
 
