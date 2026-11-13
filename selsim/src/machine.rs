@@ -102,7 +102,8 @@ impl fir::Bus for Machine<'_> {
 /// Why a run stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
-    /// IDLE, or a jump to itself: the program has finished.
+    /// IDLE, or an unconditional jump to itself with no delay slots: the
+    /// program has finished.
     Halted,
     /// The instruction budget ran out.
     Budget,
@@ -4219,7 +4220,10 @@ impl<'p> Machine<'p> {
                     if la {
                         self.loop_abort()?;
                     }
-                    if t == pc && !call {
+                    // Only an unconditional jump to itself with no delay
+                    // slots runs nothing else again: a conditional or
+                    // delayed one is a loop of its own.
+                    if t == pc && !call && cond == 31 && !delayed {
                         return Ok(true);
                     }
                     self.flush(delayed);
@@ -5542,6 +5546,22 @@ mod tests {
         let m = run(&["r12=0xffff", "r14=0xffff", "r13=0xffff", "r15=0xffff", "m5=0", "r1=0", "r0=0x10", "r0=r1-r0",
             "r14=r12-r14", "r15=r13-r15+ci-1 , r4=m5", "r4=r4+ci"]);
         assert_eq!((m.rf(14), m.rf(15), m.rf(4)), (0, 0, 1));
+    }
+
+    /// A delayed conditional jump to itself runs its two slots and tests
+    /// again: a loop the slots end.  Not taken, it is followed by the same
+    /// two instructions once more, as straight-line code.
+    #[test]
+    fn a_delayed_conditional_jump_to_itself_loops() {
+        let m = run(&[
+            "R1 = 0", "R2 = 5",
+            "COMP (R1, R2)",
+            "IF LT JUMP (PC, 0) (DB)",
+            "R1 = R1 + 1",
+            "COMP (R1, R2)",
+            "R3 = R1",
+        ]);
+        assert_eq!((m.rf(1), m.rf(3)), (6, 6));
     }
 
     #[test]
