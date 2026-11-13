@@ -339,22 +339,14 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             if bit12 == 0 {
                 // Type 6a: shift + mem (always 48-bit)
                 InstrWidth::W48
+            } else if parcel1 & 0x0C == 0 {
+                // Type 16a, 48 bits: its bits 36-34 are zero (Programming
+                // Reference, Figure 16-5).  Type 16b has bit 34 set
+                // (Figure 16-6) and Type 15b bit 35 (Figure 16-4), 32 bits
+                // each.
+                InstrWidth::W48
             } else {
-                // bit12=1: Type 16a (48-bit) or Type 3b/16b (32-bit)
-                // Type 16a (48-bit, dm/pm with imm32): p1=0x9fc0 pattern
-                // 0x9fc0 is the only 48-bit p1 with bit12=1 in this
-                // group. It has bit7=1, bit2=0. The 32-bit 0x9fc4 has bit2=1.
-                // Use sub5=11111 special handling, else 32-bit.
-                if sub5 == 0b11111 {
-                    let b2 = (parcel1 >> 2) & 1;
-                    if b2 == 0 && bit7 == 1 {
-                        InstrWidth::W48 // Type 16a with imm32
-                    } else {
-                        InstrWidth::W32
-                    }
-                } else {
-                    InstrWidth::W32
-                }
+                InstrWidth::W32
             }
         }
         0b101 => InstrWidth::W48, // Type 15a (always 48)
@@ -951,19 +943,12 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
     let d_bit = (p1 >> 8) & 1;
     let lw_flag = (p1 >> 7) & 1;
 
-    // Detect Type 16b: dm(Ii,Mm)=imm16
-    // These have p1[2]=1 (bit2) and specific patterns
-    let bit2 = (p1 >> 2) & 1;
-    if bit2 == 1 && ((p1 & 0x0F) == 0x04 || (p1 & 0x0F) == 0x08) {
-        // Type 16b: dm(Ii,Mm)=imm16
-        // M register encoding is uncertain; use approximate decode
-        let m_approx = if lw_flag == 1 {
-            i_field
-        } else {
-            i_field.wrapping_add(2) & 7
-        };
-        let imm = p2;
-        return format!("dm (i{i_field},m{m_approx})=0x{imm:x}");
+    // Type 16b, `DM|PM(Ii,Mm) = data16`: i[11:9], m[8:6], g[5], bits 4-0
+    // 00100 (Programming Reference, Figure 16-6).
+    if p1 & 0x1F == 0x04 {
+        let m_field = (p1 >> 6) & 7;
+        let (mem, base) = if p1 & 0x20 != 0 { ("pm", 8) } else { ("dm", 0) };
+        return format!("{mem} (i{},m{})=0x{p2:x}", i_field + base, m_field + base);
     }
 
     // Standard: ureg <-> dm(offset, Ii)

@@ -1522,7 +1522,14 @@ fn decode_type16(word: u64) -> String {
     let mem = if g { "PM" } else { "DM" };
     let i_idx = if g { (i_field & 7) + 8 } else { i_field & 7 };
     let m_idx = if g { (m_field & 7) + 8 } else { m_field & 7 };
-    format!("{mem} (I{i_idx},M{m_idx})=0x{imm32:X}")
+    // Figure 16-5: sl[33], by[32], a short-word or a byte store.
+    let width = match (bit(word, 33), bit(word, 32)) {
+        (false, false) => "",
+        (true, false) => " (SW)",
+        (false, true) => " (BW)",
+        (true, true) => return format!("??? 0x{word:012X}"),
+    };
+    format!("{mem} (I{i_idx},M{m_idx})=0x{imm32:X}{width}")
 }
 
 // ---------------------------------------------------------------------------
