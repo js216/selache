@@ -976,51 +976,26 @@ fn decode_type5b(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type6a(word: u64) -> String {
-    // bits 47-45 = 100, bit 44 = 0
-    // Immediate shift (FEXT/FDEP) + DM/PM memory access
-    //
-    // Memory fields (p1):
-    //   bits[44:41] = i-register index
-    //   bits[40:38] = m-register index
-    //   bits[37:33] = condition (31=TRUE)
-    // Memory fields (p2):
-    //   bit[31]     = direction (0=read, 1=write)
-    //   bits[30:27] = length field (len = field * 4)
-    //   bits[26:23] = dreg
-    // Shift fields:
-    //   bits[23:16] = shift opcode (shift_type at bits[7:4], sub_op at bits[1:0])
-    //   bits[15:8]  = shift position
-    //   bits[7:4]   = Rn (shift destination)
-    //   bits[3:0]   = Rx (shift source)
-    let i_field = bits(word, 44, 41);
-    let m_field = bits(word, 40, 38);
+    // Programming Reference, Figure 14-17: bits 47-44 = 1000,
+    // i[43:41], m[40:38], cond[37:33], g[32], d[31], dataex[30:27],
+    // dreg[26:23], shiftimm[22:0].
+    let g = bit(word, 32);
+    let reg_base = if g { 8 } else { 0 };
+    let i_field = bits(word, 43, 41) + reg_base;
+    let m_field = bits(word, 40, 38) + reg_base;
     let cond = bits(word, 37, 33);
     let d = bit(word, 31);
-    let len_field = bits(word, 30, 27);
     let dreg_val = bits(word, 26, 23);
-    let shift_op = bits(word, 23, 16) as u8;
-    let shift_pos = bits(word, 15, 8);
-    let rn = bits(word, 7, 4);
-    let rx = bits(word, 3, 0);
 
-    let shift_len = len_field * 4;
+    let shift_str = imm_shift_text(
+        bits(word, 22, 16) as u8,
+        bits(word, 15, 8) as u8,
+        bits(word, 30, 27),
+        bits(word, 7, 4),
+        bits(word, 3, 0),
+    );
 
-    // Same four-bit variant field as Type 6b.
-    let shift_str = if (0x10..=0x1F).contains(&shift_op) && !(shift_op & 0x08 != 0 && shift_op & 1 == 0)
-    {
-        let name = if shift_op & 1 != 0 { "FDEP" } else { "FEXT" };
-        let se = if shift_op & 2 != 0 { " (SE)" } else { "" };
-        let lhs = if shift_op & 0x08 != 0 {
-            format!("R{rn}=R{rn} OR ")
-        } else {
-            format!("R{rn}=")
-        };
-        format!("{lhs}{name} R{rx} BY 0x{shift_pos:X}:0x{shift_len:X}{se}")
-    } else {
-        format!("R{rn}=SHIFT(0x{shift_op:02X}) R{rx} BY 0x{shift_pos:X}:0x{shift_len:X}")
-    };
-
-    let mem = "DM";
+    let mem = if g { "PM" } else { "DM" };
     let mem_str = if d {
         format!("{mem} (I{i_field},M{m_field})=R{dreg_val}")
     } else {
@@ -1051,10 +1026,18 @@ fn decode_type6b(word: u64) -> String {
 }
 
 fn decode_type6b_body(word: u64) -> String {
-    let rn = bits(word, 7, 4);
-    let rx = bits(word, 3, 0);
-    let imm8 = bits(word, 15, 8) as u8;
-    let op_field = bits(word, 23, 16) as u8;
+    imm_shift_text(
+        bits(word, 23, 16) as u8,
+        bits(word, 15, 8) as u8,
+        bits(word, 31, 27),
+        bits(word, 7, 4),
+        bits(word, 3, 0),
+    )
+}
+
+/// An immediate shift's text from its fields; `len_hi` holds the bits
+/// of a field length above the two in the immediate.
+fn imm_shift_text(op_field: u8, imm8: u8, len_hi: u32, rn: u32, rx: u32) -> String {
 
     // The variant is four bits wide, not two: bit 3 is the `Rn OR`
     // prefix, bit 1 the sign-extending form, bit 0 picks ASHIFT over
@@ -1081,7 +1064,7 @@ fn decode_type6b_body(word: u64) -> String {
             // Position is the low 6 bits of the immediate; the length
             // is split across bits[31:27] and bits[15:14].
             let pos = imm8 & 0x3F;
-            let len = (bits(word, 31, 27) << 2) | ((imm8 >> 6) & 3) as u32;
+            let len = (len_hi << 2) | ((imm8 >> 6) & 3) as u32;
             let name = if op_field & 1 != 0 { "FDEP" } else { "FEXT" };
             let se = if op_field & 2 != 0 { " (SE)" } else { "" };
             // There is no `Rn = Rn OR FEXT`, so an OR prefix on the

@@ -2710,7 +2710,7 @@ impl<'p> Machine<'p> {
             | UregDagMove { compute: Some(c), .. }
             | DagModify { compute: Some(c), .. }
             | UregTransfer { compute: Some(c), .. } => Self::compute_reads(c),
-            ImmShift { rx, .. } => vec![*rx],
+            ImmShift { rx, .. } | ImmShiftMem { rx, .. } => vec![*rx],
             _ => Vec::new(),
         }
     }
@@ -3979,7 +3979,7 @@ impl<'p> Machine<'p> {
         use Instruction::*;
         let doubled = match *instr {
             Compute { .. } | DualMove { .. } => true,
-            ComputeLoadStore { .. } => true,
+            ComputeLoadStore { .. } | ImmShift { .. } | ImmShiftMem { .. } => true,
             UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } | SubWordMove { ureg, .. } if ureg < 0x10 => true,
             UregDagMove { compute: Some(_), .. } => {
                 return Err("SIMD transfer of a non-data register with a compute is not modelled".into())
@@ -3989,6 +3989,16 @@ impl<'p> Machine<'p> {
             // own file (Programming Reference, Type 17 and Table 4-24).
             LoadImm { ureg, .. } => is_complemented(ureg),
             URegMove { dest, .. } | UregTransfer { dst_ureg: dest, compute: None, .. } => is_complemented(dest),
+            // With a compute PEy runs it and the transfer between the
+            // complements (Programming Reference, Type 5a); a register
+            // with no complement is its own, so only a transfer from a
+            // data register into one without a complement has no PEy half
+            // to run again.
+            UregTransfer { src_ureg, dst_ureg, compute: Some(_), .. }
+                if is_complemented(dst_ureg) || !is_complemented(src_ureg) =>
+            {
+                true
+            }
             // No data register, so nothing for PEy to do.
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
             Branch { call: false, .. } => false,
@@ -4211,8 +4221,8 @@ impl<'p> Machine<'p> {
                 // costs no flush -- unless the loop unrolled is under
                 // eleven instructions, which runs E2-active whatever the
                 // opcode.  A change of flow or IDLE in its last eleven
-                // instructions breaks the loop state machine; no
-                // assembler sets the bit on such a loop, so it is a
+                // instructions breaks the loop state machine; selas
+                // does not set the bit on such a loop, so it is a
                 // fault here.  (The board's loop-stack overflows under DMA
                 // load with F1 builds, selas 3bb68ee, have no established
                 // cause and are not modelled.)
@@ -4545,7 +4555,51 @@ impl<'p> Machine<'p> {
                     };
                 }
             }
-            ImmShiftMem { .. } => return Err("Type 6a is not modelled".into()),
+            ImmShiftMem {
+                shift_type,
+                sub_op,
+                imm,
+                rn,
+                rx,
+                len_hi,
+                i_reg,
+                m_reg,
+                write,
+                dreg,
+                cond,
+            } => {
+                // The shift as ImmShift has it, the access as a dual
+                // move's DM half: a store writes the register as it was
+                // before the shift.
+                let late = self.cond_set_just_before(cond);
+                if self.cond(cond)? {
+                    let n = (i_reg & 7) as usize;
+                    let stored = if write { Some(self.rf(dreg)) } else { None };
+                    self.dag_wait(16 + (m_reg & 7) as usize);
+                    let addr = self.post_modify(n, self.m[(m_reg & 7) as usize] as i32);
+                    let p = self.producers[(rx & 15) as usize];
+                    if p.late_for_compute() && self.late_pending(rx) {
+                        self.cycles += 1;
+                        self.compute_held += 1;
+                    }
+                    self.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi)?;
+                    self.set_flags(&[FLAGS_SHIFT]);
+                    match stored {
+                        Some(v) => self.write32(addr, v)?,
+                        None => self.load_via(n, dreg, addr, false)?,
+                    }
+                    if late {
+                        self.mark_cond_late();
+                    }
+                } else if late {
+                    self.producers[(rn & 15) as usize] = Producer {
+                        at: self.instret,
+                        cond: true,
+                        compute: true,
+                        ..Producer::default()
+                    };
+                }
+            }
             ImmStore {
                 pm,
                 i_reg,
@@ -6126,8 +6180,8 @@ mod tests {
     }
 
     /// A change of flow in the last eleven instructions of an F1-active
-    /// loop breaks the loop state machine; no assembler sets the bit on
-    /// one, so it is a fault.
+    /// loop breaks the loop state machine; selas does not set the bit
+    /// on one, so it is a fault.
     #[test]
     fn an_f1_active_loop_with_a_branch_near_its_end_is_a_fault() {
         let p = Box::leak(Box::new(program(&[
