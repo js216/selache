@@ -2492,12 +2492,13 @@ impl<'p> Machine<'p> {
                 self.set_shift(rn, v, false);
             }
             Leftz { rn, rx } => {
+                // SV when the result is 32 (Programming Reference, ASTATX.SV).
                 let v = self.rf(rx).leading_zeros();
-                self.set_shift(rn, v, false);
+                self.set_shift(rn, v, v == 32);
             }
             Lefto { rn, rx } => {
                 let v = self.rf(rx).leading_ones();
-                self.set_shift(rn, v, false);
+                self.set_shift(rn, v, v == 32);
             }
             Exp { .. } | ExpEx { .. } | Fpack { .. } | Funpack { .. } => {
                 return Err(format!("shifter op {op:?} is not modelled"));
@@ -5443,6 +5444,15 @@ mod tests {
 
     /// LSHIFT sets SV for any shift to the left, whatever bits it loses
     /// (xtest/simcal_mb.py set 119); a shift right, or by 0, clears it.
+    #[test]
+    fn leftz_and_lefto_of_a_whole_word_set_sv() {
+        let sv = |lines: &[&str]| run(lines).astat.sv;
+        assert!(sv(&["R1 = 0", "R0 = LEFTZ R1"]));
+        assert!(sv(&["R1 = -1", "R0 = LEFTO R1"]));
+        assert!(!sv(&["R1 = 1", "R0 = LEFTZ R1"]));
+        assert!(!sv(&["R1 = 0", "R0 = LEFTO R1"]));
+    }
+
     #[test]
     fn a_left_lshift_sets_sv() {
         let sv = |lines: &[&str]| run(lines).astat.sv;
