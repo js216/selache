@@ -3489,15 +3489,10 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
-    fn branch_to(&mut self, target: u32, delayed: bool, next: u32) -> Result<(), String> {
-        if let Some(lp) = self.loops.last() {
-            if lp.frame == self.i[6] && !(lp.start..=lp.end).contains(&target) && target != next {
-                return Err(format!(
-                    "branch from inside the hardware loop at 0x{:x}..0x{:x} to 0x{target:x}",
-                    lp.start, lp.end
-                ));
-            }
-        }
+    /// A branch out of a hardware loop's body without `(LA)` is a branch
+    /// like any other: the loop stays on the stacks and what runs outside
+    /// its body is part of the loop (Programming Reference, Loop Abort).
+    fn branch_to(&mut self, target: u32, delayed: bool) -> Result<(), String> {
         if delayed {
             self.pending = Some((target, 2));
         } else {
@@ -4173,7 +4168,7 @@ impl<'p> Machine<'p> {
                     }
                     self.flush(delayed);
                     let t = self.pcstk.pop().ok_or("RTS with an empty PC stack")?;
-                    self.branch_to(t, delayed, next)?;
+                    self.branch_to(t, delayed)?;
                 }
             }
             Compute { cond, compute } => {
@@ -4233,7 +4228,7 @@ impl<'p> Machine<'p> {
                             self.pc = t;
                         }
                     } else {
-                        self.branch_to(t, delayed, next)?;
+                        self.branch_to(t, delayed)?;
                     }
                 }
             }
@@ -4260,7 +4255,7 @@ impl<'p> Machine<'p> {
                             self.pc = t;
                         }
                     } else {
-                        self.branch_to(t, delayed, next)?;
+                        self.branch_to(t, delayed)?;
                     }
                 }
             }
@@ -5965,18 +5960,6 @@ mod tests {
         assert_eq!(m.r[0] & 0xFF, 0);
     }
 
-    #[test]
-    fn leaving_a_hardware_loop_by_a_jump_is_a_fault() {
-        let p = Box::leak(Box::new(program(&[
-            "LCNTR = 3 , DO (PC, 2) UNTIL LCE",
-            "IF TRUE JUMP (PC, 3)",
-            "NOP",
-            "NOP",
-        ])));
-        let mut m = zeroed(p);
-        assert!(matches!(m.run(100), Stop::Fault(_)));
-    }
-
     /// An F1-active loop (DO bit 23) runs the same iterations as an
     /// E2-active one and leaves without the eleven-cycle flush, when it
     /// is eleven instructions or more unrolled; a shorter one runs
@@ -6485,6 +6468,26 @@ mod tests {
         assert_eq!((m.rf(5), m.rf(3), m.rf(6), m.rf(7)), (18, 27, 75, 0x1000_0000));
         assert_eq!((m.msf, m.msb), (50, 49));
         assert_eq!((m.stky & STKY_MOS, m.stky_y & STKY_MOS), (STKY_MOS, 0));
+    }
+
+    /// A jump out of a loop's body without `(LA)` leaves the loop on the
+    /// stacks: the code it reaches is part of the loop, and the loop ends
+    /// at its end address as ever (Programming Reference, Loop Abort).
+    #[test]
+    fn a_plain_jump_out_of_a_loop_body_stays_in_the_loop() {
+        let m = run(&[
+            "R0 = 0",
+            "R1 = 0",
+            "LCNTR = 3, DO (PC, 3) UNTIL LCE",
+            "R0 = R0 + 1",
+            "JUMP (PC, 4)",
+            "R1 = R1 + 1",
+            "JUMP (PC, 3)",
+            "NOP",
+            "JUMP (PC, -3)",
+            "R2 = PCSTKP",
+        ]);
+        assert_eq!((m.rf(0), m.rf(1), m.rf(2)), (3, 3, 0));
     }
 
     /// In SIMD mode a load fills Rn from its address and Sn from the next
