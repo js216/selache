@@ -2225,8 +2225,12 @@ impl<'p> Machine<'p> {
                 // part does not: measured 2026-09-11 (xtest
                 // cctest_int_to_float_rounding), `(float)2147483647` comes back
                 // 0x4EFFFFFF and an `RND` after it changes nothing, so
-                // the value is already truncated to 32 bits.
-                let (r, fl) = fp::from_f64(x, 23, true);
+                // the value is already truncated to 32 bits.  That is with
+                // MODE1.RND32 set; with it clear the 40-bit result holds
+                // any 32-bit integer whole (on the board a quotient found
+                // as FIX of FLOAT of 0x4261A253 times a 40-bit reciprocal
+                // of 1 is exact).
+                let (r, fl) = fp::from_f64(x, self.rnd_bits(), true);
                 self.set_r40(rn, r);
                 self.astat.az = fl.zero;
                 self.astat.an = r >> 39 != 0;
@@ -6468,6 +6472,17 @@ mod tests {
         assert_eq!((m.rf(5), m.rf(3), m.rf(6), m.rf(7)), (18, 27, 75, 0x1000_0000));
         assert_eq!((m.msf, m.msb), (50, 49));
         assert_eq!((m.stky & STKY_MOS, m.stky_y & STKY_MOS), (STKY_MOS, 0));
+    }
+
+    /// With MODE1.RND32 clear FLOAT keeps all 32 bits of an integer.
+    #[test]
+    fn float_keeps_an_integer_whole_in_40_bits() {
+        let code = ["R1 = 0x4261A253", "F2 = FLOAT R1", "R3 = FIX F2"];
+        let m = run(&code);
+        assert_eq!((m.rf(2), m.rf(3)), (0x4E84_C344, 0x4261_A200));
+        let wide: Vec<&str> = ["BIT CLR MODE1 0x10000", "NOP"].iter().chain(&code).copied().collect();
+        let m = run(&wide);
+        assert_eq!((m.r[2], m.rf(3)), (0x4E_84C3_44A6, 0x4261_A253));
     }
 
     /// A jump out of a loop's body without `(LA)` leaves the loop on the
