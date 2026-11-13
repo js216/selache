@@ -631,45 +631,16 @@ fn decode_32_alu(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
     }
 }
 
+/// The 32-bit form carries the 48-bit form's MULOP field.
 fn decode_32_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
-    // 32-bit VISA compressed multiplier. The 8-bit MULOP field
-    // mirrors the 48-bit encoder's templates.
-    match opcode {
-        0x09 => format!("r{rn}=sat mrf"),
-        0x0B => format!("r{rn}=sat mrb"),
-        0x0D => "mrf=sat mrf".into(),
-        0x0F => "mrb=sat mrb".into(),
-        0x19 => format!("r{rn}=rnd mrf"),
-        0x1B => format!("r{rn}=rnd mrb"),
-        0x1D => "mrf=rnd mrf".into(),
-        0x1F => "mrb=rnd mrb".into(),
-        0x14 => "mrf=0".into(),
-        0x16 => "mrb=0".into(),
-        // 0x18..0x1E and 0x44 were absent, so the compressed form of
-        // `MRF = Rx*Ry (UUI)` -- 3874 of them in the corpus, the most
-        // common multiply selcc emits -- fell through to the catch-all
-        // and printed `mul 0x44 r0 r3 r4`, naming a destination the
-        // instruction does not have.  The parcel was always right.
-        // Only reading it back was wrong.
-        0x18 => "mrf=trnc mrf".into(),
-        0x1A => "mrb=trnc mrb".into(),
-        0x1C => format!("r{rn}=trnc mrf"),
-        0x1E => format!("r{rn}=trnc mrb"),
-        0x30 => format!("f{rn}=f{rx}*f{ry}"),
-        0x44 => format!("mrf=r{rx}*r{ry} (uui)"),
-        0x4C => format!("mrf=r{rx}*r{ry} (uuf)"),
-        0x70 => format!("r{rn}=r{rx}*r{ry} (ssi)"),
-        0x74 => format!("mrf=r{rx}*r{ry} (ssi)"),
-        0x78 => format!("r{rn}=r{rx}*r{ry} (ssf)"),
-        0x7C => format!("mrf=r{rx}*r{ry} (ssf)"),
-        0x7E => format!("mrb=r{rx}*r{ry} (ssf)"),
-        0xB8 => format!("r{rn}=mrf+r{rx}*r{ry} (ssf)"),
-        0xBC => format!("mrf=mrf+r{rx}*r{ry} (ssf)"),
-        0xBE => format!("mrb=mrb+r{rx}*r{ry} (ssf)"),
-        0xFC => format!("mrf=mrf-r{rx}*r{ry} (ssf)"),
-        0xFE => format!("mrb=mrb-r{rx}*r{ry} (ssf)"),
-        _ => format!("mul 0x{opcode:02x} r{rn} r{rx} r{ry}"),
+    let Some(op) = crate::encode::MulOp::from_opcode(opcode, rn, rx, ry) else {
+        return format!("mul 0x{opcode:02x} r{rn} r{rx} r{ry}");
+    };
+    let mut text = crate::disasm::mul_text(&op).to_lowercase();
+    for sign in ["=", "*", "+", "-"] {
+        text = text.replace(&format!(" {sign} "), sign);
     }
+    text
 }
 
 fn decode_32_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {

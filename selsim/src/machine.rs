@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, LoopCounter, MemWidth, MulOp, MultiOp,
+    AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, LoopCounter, MemWidth, Mr, MulAcc, MulDst,
+    MulOp, MultiOp,
     SubAddr, ShiftOp,
 };
 
@@ -38,6 +39,7 @@ const MODE1_CBUFEN: u32 = 1 << 24;
 const STKY_AUS: u32 = 1 << 0;
 const STKY_AVS: u32 = 1 << 1;
 const STKY_AIS: u32 = 1 << 5;
+const STKY_MOS: u32 = 1 << 6;
 const STKY_MVS: u32 = 1 << 7;
 const STKY_MUS: u32 = 1 << 8;
 const STKY_MIS: u32 = 1 << 9;
@@ -128,6 +130,22 @@ struct Astat {
     ss: bool,
     btf: bool,
     cacc: u8,
+}
+
+/// The 80 bits of a multiplier result register.
+const MR_MASK: i128 = (1 << 80) - 1;
+
+/// A multiplier result register's 80 bits, sign-extended.
+fn wrap80(v: i128) -> i128 {
+    (v << 48) >> 48
+}
+
+/// An MR value rounded to nearest at bit 32, a value halfway to the one
+/// whose bit 32 is 0 (Programming Reference, Rounding Mode).
+fn round_mr(v: i128) -> i128 {
+    let up = v + (1 << 31);
+    let tie = v & 0xFFFF_FFFF == 1 << 31;
+    wrap80((up >> 32 << 32) & !((tie as i128) << 32))
 }
 
 impl Astat {
@@ -549,6 +567,10 @@ pub struct Machine<'p> {
     pub l: [u32; 16],
     mrf: i128,
     mrb: i128,
+    /// PEy's multiplier result registers, MSF and MSB, and STKYy.
+    msf: i128,
+    msb: i128,
+    stky_y: u32,
     astat: Astat,
     stky: u32,
     pub mode1: u32,
@@ -789,6 +811,9 @@ impl<'p> Machine<'p> {
             l: boot(3),
             mrf: 0,
             mrb: 0,
+            msf: 0,
+            msb: 0,
+            stky_y: 0,
             astat: Astat::default(),
             stky: 0,
             mode1: 0,
@@ -1355,6 +1380,7 @@ impl<'p> Machine<'p> {
                 0x6 => self.astat_x(),
                 0x7 => self.astat_y.to_u32(),
                 0x8 => self.stky,
+                0x9 => self.stky_y,
                 0xE => self.ustat[2],
                 0xF => self.ustat[3],
                 _ => 0,
@@ -1411,6 +1437,7 @@ impl<'p> Machine<'p> {
                 0x6 => self.astat = Astat::from_u32(v),
                 0x7 => self.astat_y = Astat::from_u32(v),
                 0x8 => self.stky = v,
+                0x9 => self.stky_y = v,
                 0xE => self.ustat[2] = v,
                 0xF => self.ustat[3] = v,
                 _ => {}
@@ -2239,11 +2266,47 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
-    fn mul_flags(&mut self, neg: bool, over: bool) {
-        self.astat.mn = neg;
-        self.astat.mv = over;
-        self.astat.mu = false;
+    /// The flags of a fixed-point multiplier result `mr` of 80 bits:
+    /// MN its sign, MV when it does not fit its format's 32-bit field
+    /// (the upper 17 bits of a signed fraction or 49 of a signed integer
+    /// not all the same, the upper 16 of an unsigned fraction or 48 of an
+    /// unsigned integer not all zero), MU when a fraction has only bits
+    /// below that field (Programming Reference, Table 29-2).  MV is
+    /// sticky as MOS; an underflow has no sticky flag (Table 3-7).
+    fn mul_flags(&mut self, mr: i128, signed: bool, frac: bool) {
+        let field = if frac { 32 } else { 0 };
+        let upper = if signed { mr >> (field + 31) } else { (mr & MR_MASK) >> (field + 32) };
+        self.astat.mn = mr < 0;
+        self.astat.mv = upper != 0 && !(signed && upper == -1);
+        self.astat.mu = frac && mr & 0xFFFF_FFFF != 0 && (mr >> 32 == 0 || (signed && mr >> 32 == -1));
         self.astat.mi = false;
+        if self.astat.mv {
+            self.stky |= STKY_MOS;
+        }
+    }
+
+    fn mr(&self, mr: Mr) -> i128 {
+        match mr {
+            Mr::F => self.mrf,
+            Mr::B => self.mrb,
+        }
+    }
+
+    fn set_mr(&mut self, mr: Mr, v: i128) {
+        match mr {
+            Mr::F => self.mrf = v,
+            Mr::B => self.mrb = v,
+        }
+    }
+
+    /// A fixed-point result into a data register, bits 63:32 of a
+    /// fraction or 31:0 of an integer (Programming Reference, Figure
+    /// 3-2), or into an MR register whole.
+    fn mul_result(&mut self, rn: Option<u32>, mr: Mr, v: i128, frac: bool) {
+        match rn {
+            Some(rn) => self.mr_to_reg(rn, v, frac),
+            None => self.set_mr(mr, v),
+        }
     }
 
     /// A read of an MR register into a data register.  Its encoding has
@@ -2273,9 +2336,6 @@ impl<'p> Machine<'p> {
 
     fn mul(&mut self, op: &MulOp) -> Result<(), String> {
         use MulOp::*;
-        let s = |m: &Self, r: u32| m.rf(r) as i32 as i128;
-        let u = |m: &Self, r: u32| m.rf(r) as i128;
-        let wrap80 = |v: i128| (v << 48) >> 48;
         match *op {
             FMul { rn, rx, ry } => {
                 let x = fp::to_f64(self.r40(rx));
@@ -2301,64 +2361,105 @@ impl<'p> Machine<'p> {
                     dp_late: false,
                 };
             }
-            MulSsi { rn, rx, ry } => {
-                let p = s(self, rx) * s(self, ry);
-                self.mr_to_reg(rn, p, false);
-                self.mul_flags(p < 0, p != (p as i32 as i128));
+            Fix { dst, acc, m, rx, ry } => {
+                let input = |m: &Self, r: u32, signed: bool| if signed { m.rf(r) as i32 as i128 } else { m.rf(r) as i128 };
+                let mut p = input(self, rx, m.x_signed) * input(self, ry, m.y_signed);
+                // Only the product of two signed fractions has a second
+                // sign bit to shift out (Programming Reference,
+                // Multiplier, Functional Description).
+                if m.frac && m.x_signed && m.y_signed {
+                    p <<= 1;
+                }
+                let mut v = match acc {
+                    MulAcc::None => p,
+                    MulAcc::Add(mr) => wrap80(self.mr(mr) + p),
+                    MulAcc::Sub(mr) => wrap80(self.mr(mr) - p),
+                };
+                if m.round {
+                    v = round_mr(v);
+                }
+                self.mul_flags(v, m.x_signed || m.y_signed, m.frac);
+                match dst {
+                    MulDst::Reg(rn) => self.mr_to_reg(rn, v, m.frac),
+                    MulDst::Mr(mr) => self.set_mr(mr, v),
+                }
             }
-            MulSsf { rn, rx, ry } => {
-                let p = (s(self, rx) * s(self, ry)) << 1;
-                self.mr_to_reg(rn, p, true);
-                self.mul_flags(p < 0, false);
+            // The largest values of each format are those of the
+            // Programming Reference's Table 3-5.  A saturation clears MV
+            // and leaves MOS.
+            Sat { rn, mr, signed, frac } => {
+                let field = if frac { 32 } else { 0 };
+                let v = self.mr(mr);
+                let v = if signed {
+                    v.clamp(-(1i128 << (field + 31)), (1i128 << (field + 31)) - 1)
+                } else if (v & MR_MASK) >> (field + 32) != 0 {
+                    (1i128 << (field + 32)) - 1
+                } else {
+                    v
+                };
+                let mos = self.stky & STKY_MOS;
+                self.mul_flags(v, signed, frac);
+                self.astat.mv = false;
+                self.stky = self.stky & !STKY_MOS | mos;
+                self.mul_result(rn, mr, v, frac);
             }
-            MacSsf { rn, rx, ry } => {
-                let p = wrap80(self.mrf + ((s(self, rx) * s(self, ry)) << 1));
-                self.mr_to_reg(rn, p, true);
-                self.mul_flags(p < 0, false);
+            Rnd { rn, mr, signed } => {
+                let v = round_mr(self.mr(mr));
+                self.mul_flags(v, signed, true);
+                self.mul_result(rn, mr, v, true);
             }
-            MrfMulSsf { rx, ry } => self.mrf = (s(self, rx) * s(self, ry)) << 1,
-            MrbMulSsf { rx, ry } => self.mrb = (s(self, rx) * s(self, ry)) << 1,
-            MrfMulSsi { rx, ry } => self.mrf = s(self, rx) * s(self, ry),
-            MrfMacSsf { rx, ry } => self.mrf = wrap80(self.mrf + ((s(self, rx) * s(self, ry)) << 1)),
-            MrbMacSsf { rx, ry } => self.mrb = wrap80(self.mrb + ((s(self, rx) * s(self, ry)) << 1)),
-            MrfMsubSsf { rx, ry } => self.mrf = wrap80(self.mrf - ((s(self, rx) * s(self, ry)) << 1)),
-            MrbMsubSsf { rx, ry } => self.mrb = wrap80(self.mrb - ((s(self, rx) * s(self, ry)) << 1)),
-            MrfMulUuf { rx, ry } => self.mrf = (u(self, rx) * u(self, ry)) << 1,
-            MrfMulUui { rx, ry } => self.mrf = u(self, rx) * u(self, ry),
-            ClrMrf => self.mrf = 0,
-            ClrMrb => self.mrb = 0,
-            ReadMr0f { rn } => self.mr_to_reg(rn, self.mrf & 0xFFFF_FFFF, false),
-            ReadMr1f { rn } => self.mr_to_reg(rn, (self.mrf >> 32) & 0xFFFF_FFFF, false),
+            Clr(mr) => {
+                self.set_mr(mr, 0);
+                self.clear_mul_flags();
+            }
+            ReadMr0f { rn } => self.read_mr(rn, self.mrf & 0xFFFF_FFFF),
+            ReadMr1f { rn } => self.read_mr(rn, (self.mrf >> 32) & 0xFFFF_FFFF),
             // MR2 reads sign-extended, and an MR1 write extends its sign into
             // MR2 (Programming Reference, Multiplier; xtest/dp_probe.py mr2_).
-            ReadMr2f { rn } => self.mr_to_reg(rn, self.mrf >> 64, false),
-            ReadMr0b { rn } => self.mr_to_reg(rn, self.mrb & 0xFFFF_FFFF, false),
-            ReadMr1b { rn } => self.mr_to_reg(rn, (self.mrb >> 32) & 0xFFFF_FFFF, false),
-            ReadMr2b { rn } => self.mr_to_reg(rn, self.mrb >> 64, false),
+            ReadMr2f { rn } => self.read_mr(rn, self.mrf >> 64),
+            ReadMr0b { rn } => self.read_mr(rn, self.mrb & 0xFFFF_FFFF),
+            ReadMr1b { rn } => self.read_mr(rn, (self.mrb >> 32) & 0xFFFF_FFFF),
+            ReadMr2b { rn } => self.read_mr(rn, self.mrb >> 64),
             WriteMr0f { rn } => {
                 self.mrf = (self.mrf & !0xFFFF_FFFF) | self.rf(rn) as i128;
+                self.clear_mul_flags();
             }
             WriteMr1f { rn } => {
                 self.mrf = (self.mrf & 0xFFFF_FFFF) | ((self.rf(rn) as i32 as i128) << 32);
+                self.clear_mul_flags();
             }
             WriteMr2f { rn } => {
                 self.mrf = wrap80((self.mrf & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
+                self.clear_mul_flags();
             }
             WriteMr0b { rn } => {
                 self.mrb = (self.mrb & !0xFFFF_FFFF) | self.rf(rn) as i128;
+                self.clear_mul_flags();
             }
             WriteMr1b { rn } => {
                 self.mrb = (self.mrb & 0xFFFF_FFFF) | ((self.rf(rn) as i32 as i128) << 32);
+                self.clear_mul_flags();
             }
             WriteMr2b { rn } => {
                 self.mrb = wrap80((self.mrb & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
-            }
-            SatMrf { .. } | SatMrb { .. } | SatMrfDest | SatMrbDest | RndMrf | RndMrb
-            | RndMrfReg { .. } | RndMrbReg { .. } => {
-                return Err(format!("multiplier op {op:?} is not modelled"));
+                self.clear_mul_flags();
             }
         }
         Ok(())
+    }
+
+    /// A clear of an MR register and a transfer to or from one clear the
+    /// multiplier's four flags (Programming Reference, Table 3-6).
+    fn clear_mul_flags(&mut self) {
+        self.astat.mn = false;
+        self.astat.mv = false;
+        self.astat.mu = false;
+        self.astat.mi = false;
+    }
+
+    fn read_mr(&mut self, rn: u32, v: i128) {
+        self.mr_to_reg(rn, v, false);
+        self.clear_mul_flags();
     }
 
     fn set_shift(&mut self, rn: u32, v: u32, sv: bool) {
@@ -2507,20 +2608,17 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
-    /// A fractional product rounded into a register: bits 63:32 of the
-    /// accumulator, rounded to nearest at bit 32 ((SSFR)).
+    /// A fractional result rounded into a register ((SSFR)).
     fn ssfr_result(&mut self, rn: u32, mr: i128) {
-        let v = ((mr + (1i128 << 31)) >> 32) as u32;
-        self.set_rf(rn, v);
-        self.mul_flags(mr < 0, false);
-        self.producers[(rn & 15) as usize] = Producer {
-            at: self.instret,
-            fp_compute: false,
-            mul: true,
-            cond: false,
-            compute: true,
-            dp_late: false,
-        };
+        let v = round_mr(mr);
+        self.mul_flags(v, true, true);
+        self.mr_to_reg(rn, v, true);
+    }
+
+    /// A multifunction's `MRF = MRF +- Rx * Ry (SSF)`.
+    fn ssf_accumulate(&mut self, v: i128) {
+        self.mul_flags(v, true, true);
+        self.mrf = v;
     }
 
     fn multi(&mut self, op: &MultiOp) -> Result<(), String> {
@@ -2528,7 +2626,6 @@ impl<'p> Machine<'p> {
         // runs against the registers as they were and only its results
         // are kept.  The ALU and the multiplier set disjoint flags.
         let saved = self.r;
-        let wrap80 = |v: i128| (v << 48) >> 48;
         let frac = |m: &Self, x: u32, y: u32| (m.rf(x) as i32 as i128 * m.rf(y) as i32 as i128) << 1;
         match *op {
             MultiOp::MulAlu {
@@ -2549,9 +2646,9 @@ impl<'p> Machine<'p> {
                     let p = frac(self, rxm, rym);
                     match mul_sel {
                         0 => self.ssfr_result(rm, p),
-                        1 => self.mrf = wrap80(self.mrf + p),
+                        1 => self.ssf_accumulate(wrap80(self.mrf + p)),
                         2 => self.ssfr_result(rm, wrap80(self.mrf + p)),
-                        3 => self.mrf = wrap80(self.mrf - p),
+                        3 => self.ssf_accumulate(wrap80(self.mrf - p)),
                         4 => self.ssfr_result(rm, wrap80(self.mrf - p)),
                         _ => return Err(format!("multifunction multiply {mul_sel}")),
                     }
@@ -2665,11 +2762,7 @@ impl<'p> Machine<'p> {
                 }
             }
             ComputeOp::Mul(m) => {
-                if let MulOp::FMul { rx, ry, .. }
-                | MulOp::MulSsi { rx, ry, .. }
-                | MulOp::MulSsf { rx, ry, .. }
-                | MulOp::MacSsf { rx, ry, .. } = *m
-                {
+                if let MulOp::FMul { rx, ry, .. } | MulOp::Fix { dst: MulDst::Reg(_), rx, ry, .. } = *m {
                     v.extend([rx, ry]);
                 }
             }
@@ -2784,16 +2877,7 @@ impl<'p> Machine<'p> {
                     | Max { rn, .. } | Clip { rn, .. } => vec![rn],
                 }
             }
-            ComputeOp::Mul(m) => {
-                use MulOp::*;
-                match m {
-                    MulSsf { rn, .. } | MulSsi { rn, .. } | MacSsf { rn, .. } | SatMrf { rn }
-                    | SatMrb { rn } | RndMrfReg { rn } | RndMrbReg { rn } | FMul { rn, .. }
-                    | ReadMr0f { rn } | ReadMr1f { rn } | ReadMr2f { rn } | ReadMr0b { rn }
-                    | ReadMr1b { rn } | ReadMr2b { rn } => vec![rn],
-                    _ => vec![],
-                }
-            }
+            ComputeOp::Mul(m) => m.result_reg().into_iter().collect(),
             ComputeOp::Shift(s) => {
                 use ShiftOp::*;
                 match s {
@@ -2818,19 +2902,7 @@ impl<'p> Machine<'p> {
     /// The two operands of a compute's multiply, if it has one.
     fn mul_operands(op: &ComputeOp) -> Option<(u32, u32)> {
         match *op {
-            ComputeOp::Mul(MulOp::FMul { rx, ry, .. })
-            | ComputeOp::Mul(MulOp::MulSsi { rx, ry, .. })
-            | ComputeOp::Mul(MulOp::MulSsf { rx, ry, .. })
-            | ComputeOp::Mul(MulOp::MacSsf { rx, ry, .. })
-            | ComputeOp::Mul(MulOp::MrfMulSsf { rx, ry })
-            | ComputeOp::Mul(MulOp::MrbMulSsf { rx, ry })
-            | ComputeOp::Mul(MulOp::MrfMulSsi { rx, ry })
-            | ComputeOp::Mul(MulOp::MrfMacSsf { rx, ry })
-            | ComputeOp::Mul(MulOp::MrbMacSsf { rx, ry })
-            | ComputeOp::Mul(MulOp::MrfMsubSsf { rx, ry })
-            | ComputeOp::Mul(MulOp::MrbMsubSsf { rx, ry })
-            | ComputeOp::Mul(MulOp::MrfMulUuf { rx, ry })
-            | ComputeOp::Mul(MulOp::MrfMulUui { rx, ry }) => Some((rx, ry)),
+            ComputeOp::Mul(m) => m.operands(),
             ComputeOp::Multi(MultiOp::MulAlu { rxm, rym, .. })
             | ComputeOp::Multi(MultiOp::MulDualAddSub { rxm, rym, .. }) => Some((rxm, rym + 4)),
             _ => None,
@@ -4023,6 +4095,9 @@ impl<'p> Machine<'p> {
         std::mem::swap(&mut self.r, &mut self.s);
         std::mem::swap(&mut self.astat, &mut self.astat_y);
         std::mem::swap(&mut self.producers, &mut self.producers_y);
+        std::mem::swap(&mut self.mrf, &mut self.msf);
+        std::mem::swap(&mut self.mrb, &mut self.msb);
+        std::mem::swap(&mut self.stky, &mut self.stky_y);
         self.pey = true;
         let (cycles, pc_now) = (self.cycles, self.pc);
         let res = self.exec(instr, pc, next, false);
@@ -4032,6 +4107,9 @@ impl<'p> Machine<'p> {
         std::mem::swap(&mut self.r, &mut self.s);
         std::mem::swap(&mut self.astat, &mut self.astat_y);
         std::mem::swap(&mut self.producers, &mut self.producers_y);
+        std::mem::swap(&mut self.mrf, &mut self.msf);
+        std::mem::swap(&mut self.mrb, &mut self.msb);
+        std::mem::swap(&mut self.stky, &mut self.stky_y);
         self.i = after;
         res.map(|_| ())
     }
@@ -6223,6 +6301,190 @@ mod tests {
             "FLUSH CACHE",
         ]);
         assert_ne!(m.mode1 & 0x10000, 0);
+    }
+
+    const MN: u32 = 1 << 6;
+    const MV: u32 = 1 << 7;
+    const MU: u32 = 1 << 8;
+    const MFLAGS: u32 = 0xF << 6;
+
+    /// The multiplier's flags after `code`, run with R1 and R2 loaded.
+    fn mul_run(r1: u32, r2: u32, code: &[&str]) -> Machine<'static> {
+        let mut v = vec![format!("R1 = 0x{r1:X}"), format!("R2 = 0x{r2:X}")];
+        v.extend(code.iter().map(|s| s.to_string()));
+        let refs: Vec<&str> = v.iter().map(String::as_str).collect();
+        run(&refs)
+    }
+
+    /// Each input is signed or unsigned as MOD1 says; an integer result
+    /// is bits 31:0 of the product, and MV says the rest is not its sign
+    /// alone (Programming Reference, Table 29-2).
+    #[test]
+    fn an_integer_product_takes_each_input_signed_or_unsigned() {
+        let (x, y) = (0x8000_0000u32, 0xFFFF_FFFFu32);
+        for (m, mr1, mr0, flags) in [
+            ("UUI", 0x7FFF_FFFFu32, 0x8000_0000u32, MV),
+            ("SSI", 0, 0x8000_0000, MV),
+            ("SUI", 0x8000_0000, 0x8000_0000, MN | MV),
+            ("USI", 0xFFFF_FFFF, 0x8000_0000, MN),
+        ] {
+            let mul = format!("R3 = R1 * R2 ({m})");
+            let acc = format!("MRF = R1 * R2 ({m})");
+            let r = mul_run(x, y, &[&mul]);
+            assert_eq!((r.rf(3), r.astat_x() & MFLAGS), (mr0, flags), "{m}");
+            assert_eq!(r.mrf, 0, "{m}: a product into a register leaves MRF");
+            let r = mul_run(x, y, &[&acc, "R4 = MR1F", "R5 = MR0F"]);
+            assert_eq!((r.rf(4), r.rf(5)), (mr1, mr0), "{m}");
+        }
+        let r = mul_run(7, 0xFFFF_FFFD, &["R3 = R1 * R2 (SSI)"]);
+        assert_eq!((r.rf(3), r.astat_x() & MFLAGS), (-21i32 as u32, MN));
+    }
+
+    /// A fractional result is bits 63:32, and only the product of two
+    /// signed fractions is shifted left a bit.
+    #[test]
+    fn a_fractional_product_shifts_only_signed_by_signed() {
+        let (x, y) = (0x4000_0000u32, 0xC000_0000u32);
+        for (m, mr1, flags) in [
+            ("SSF", 0xE000_0000u32, MN),
+            ("UUF", 0x3000_0000, 0),
+            ("SUF", 0x3000_0000, 0),
+            ("USF", 0xF000_0000, MN),
+        ] {
+            let mul = format!("R3 = R1 * R2 ({m})");
+            let acc = format!("MRB = R1 * R2 ({m})");
+            let r = mul_run(x, y, &[&mul]);
+            assert_eq!((r.rf(3), r.astat_x() & MFLAGS), (mr1, flags), "{m}");
+            let r = mul_run(x, y, &[&acc, "R4 = MR1B", "R5 = MR0B", "R6 = MR1F"]);
+            assert_eq!((r.rf(4), r.rf(5), r.rf(6)), (mr1, 0, 0), "{m}");
+        }
+        // -1 by -1 is +1, which a signed fraction cannot hold.
+        let r = mul_run(0x8000_0000, 0x8000_0000, &["R3 = R1 * R2 (SSF)", "R8 = STKYX"]);
+        assert_eq!((r.rf(3), r.astat_x() & MFLAGS, r.rf(8) & STKY_MOS), (0x8000_0000, MV, STKY_MOS));
+        // A product below the result field underflows.
+        let r = mul_run(1, 1, &["R3 = R1 * R2 (SSF)"]);
+        assert_eq!((r.rf(3), r.astat_x() & MFLAGS), (0, MU));
+        let r = mul_run(1, 0xFFFF_FFFF, &["R3 = R1 * R2 (SSF)"]);
+        assert_eq!((r.rf(3), r.astat_x() & MFLAGS), (0xFFFF_FFFF, MN | MU));
+        let r = mul_run(1, 1, &["R3 = R1 * R2 (SSI)"]);
+        assert_eq!(r.astat_x() & MFLAGS, 0, "an integer does not underflow");
+    }
+
+    /// A product adds to or subtracts from either MR register, into it or
+    /// into a data register, which leaves the MR register as it was.
+    #[test]
+    fn a_product_accumulates_into_either_mr_register() {
+        let r = mul_run(
+            3,
+            5,
+            &[
+                "MRF = R1 * R2 (UUI)",
+                "MRB = R1 * R1 (SSI)",
+                "MRF = MRF + R1 * R2 (SSI)",
+                "MRB = MRB - R2 * R2 (SSI)",
+                "R3 = MRF + R1 * R1 (UUI)",
+                "R4 = MRB - R1 * R1 (SSI)",
+                "R5 = MRB + R2 * R2 (SSI)",
+                "R6 = MRF - R2 * R2 (UUI)",
+                "R7 = MR0F",
+                "R8 = MR0B",
+                "R9 = MR2B",
+            ],
+        );
+        assert_eq!((r.rf(7), r.rf(8), r.rf(9)), (30, -16i32 as u32, 0xFFFF_FFFF));
+        assert_eq!((r.rf(3), r.rf(4), r.rf(5), r.rf(6)), (39, -25i32 as u32, 9, 5));
+        let r = mul_run(0x4000_0000, 0x4000_0000, &["MRF = R1 * R2 (SSF)", "R3 = MRF + R1 * R2 (SSF)", "MRF = MRF - R1 * R2 (UUF)", "R4 = MR1F"]);
+        assert_eq!((r.rf(3), r.rf(4)), (0x4000_0000, 0x1000_0000));
+        // The sum of the two largest unsigned products needs the guard bits.
+        let r = mul_run(0xFFFF_FFFF, 0xFFFF_FFFF, &["MRF = R1 * R2 (UUF)", "MRF = MRF + R1 * R2 (UUF)", "R3 = MR2F", "R4 = MR1F", "R5 = ASTATX"]);
+        assert_eq!((r.rf(3), r.rf(4), r.rf(5) & MFLAGS), (1, 0xFFFF_FFFC, 0), "the transfers clear the flags");
+        let r = mul_run(0xFFFF_FFFF, 0xFFFF_FFFF, &["MRF = R1 * R2 (UUF)", "MRF = MRF + R1 * R2 (UUF)"]);
+        assert_eq!(r.astat_x() & MFLAGS, MV);
+    }
+
+    /// Rounding is to nearest at bit 32, a value halfway to the even one;
+    /// only a fractional result rounds.
+    #[test]
+    fn a_fractional_result_rounds_to_nearest_even() {
+        for (mr0, want) in [(0x7FFF_FFFFu32, 4u32), (0x8000_0000, 4), (0x8000_0001, 5)] {
+            let lo = format!("R3 = 0x{mr0:X}");
+            let r = mul_run(0, 0, &["R4 = 4", "MR1F = R4", &lo, "MR0F = R3", "R5 = RND MRF", "R6 = MR0F", "MRF = RND MRF", "R7 = MR1F", "R8 = MR0F"]);
+            assert_eq!((r.rf(5), r.rf(6), r.rf(7), r.rf(8)), (want, mr0, want, 0), "MR0F {mr0:#x}");
+        }
+        let r = mul_run(0, 0, &["R4 = 5", "MR1B = R4", "R3 = 0x80000000", "MR0B = R3", "R5 = RND MRB (UF)", "MRB = RND MRB", "R7 = MR1B"]);
+        assert_eq!((r.rf(5), r.rf(7)), (6, 6));
+        // 3 * 2^-31 * 2^-1 and its negative: halves of the last bit kept.
+        let r = mul_run(3, 0x4000_0000, &["R3 = R1 * R2 (SSFR)", "R4 = R1 * R2 (SSF)", "R5 = R1 * R2 (UUFR)"]);
+        assert_eq!((r.rf(3), r.rf(4), r.rf(5)), (2, 1, 1));
+        let r = mul_run(0xFFFF_FFFD, 0x4000_0000, &["R3 = R1 * R2 (SSFR)", "R4 = R1 * R2 (SSF)", "MRF = R1 * R2 (SSFR)", "R5 = MR0F", "R6 = MR1F"]);
+        assert_eq!((r.rf(3), r.rf(4), r.rf(5), r.rf(6)), (-2i32 as u32, -2i32 as u32, 0, -2i32 as u32));
+        let r = mul_run(5, 0x4000_0000, &["R3 = 0x10", "MR1F = R3", "R4 = MRF + R1 * R2 (SSFR)", "R5 = MRF - R1 * R2 (SSFR)"]);
+        assert_eq!((r.rf(4), r.rf(5)), (0x12, 0xE));
+    }
+
+    /// A saturation gives the largest value of its format for an MR value
+    /// past it (Programming Reference, Table 3-5), clears MV and leaves
+    /// MOS.
+    #[test]
+    fn a_saturation_clamps_to_its_format() {
+        // MRF = 0x0001_0000_0002_0000_0003.
+        let big = ["R3 = 2", "MR1F = R3", "R3 = 3", "MR0F = R3", "R3 = 1", "MR2F = R3"];
+        // MRB = -(2^64) - 1.
+        let neg = ["R3 = 0xFFFE", "MR2B = R3", "R3 = 0xFFFFFFFF", "MR0B = R3", "MR1B = R3", "R3 = 0xFFFE", "MR2B = R3"];
+        for (m, f, b) in [
+            ("", (0u32, 0x7FFF_FFFFu32, 0xFFFF_FFFFu32), (0xFFFF_FFFFu32, 0x8000_0000u32, 0u32)),
+            (" (SF)", (0, 0x7FFF_FFFF, 0xFFFF_FFFF), (0xFFFF_FFFF, 0x8000_0000, 0)),
+            (" (UF)", (0, 0xFFFF_FFFF, 0xFFFF_FFFF), (0, 0xFFFF_FFFF, 0xFFFF_FFFF)),
+            (" (SI)", (0, 0, 0x7FFF_FFFF), (0xFFFF_FFFF, 0xFFFF_FFFF, 0x8000_0000)),
+            (" (UI)", (0, 0, 0xFFFF_FFFF), (0, 0, 0xFFFF_FFFF)),
+        ] {
+            let frac = !m.contains('I');
+            let (to_reg, to_mrf) = (format!("R10 = SAT MRF{m}"), format!("MRF = SAT MRF{m}"));
+            let (b_reg, to_mrb) = (format!("R11 = SAT MRB{m}"), format!("MRB = SAT MRB{m}"));
+            let mut code: Vec<&str> = big.iter().chain(&neg).copied().collect();
+            code.extend([&*to_reg, "R12 = MR2F", &*b_reg, &*to_mrf, "R4 = MR2F", "R5 = MR1F", "R6 = MR0F", &*to_mrb, "R7 = MR2B", "R8 = MR1B", "R9 = MR0B"]);
+            let r = mul_run(0, 0, &code);
+            assert_eq!((r.rf(4), r.rf(5), r.rf(6)), f, "MRF{m}");
+            assert_eq!((r.rf(7), r.rf(8), r.rf(9)), b, "MRB{m}");
+            assert_eq!((r.rf(10), r.rf(11)), if frac { (f.1, b.1) } else { (f.2, b.2) }, "{m}");
+            assert_eq!(r.rf(12), 1, "into a register leaves MRF");
+        }
+        // A value in range stays; MV goes, MOS stays.
+        let r = mul_run(0x8000_0000, 0x8000_0000, &["MRF = R1 * R2 (SSF)", "MRF = R1 * R1 (SSI)", "MRF = SAT MRF (UF)", "R8 = STKYX", "R4 = MR1F"]);
+        assert_eq!((r.rf(4), r.rf(8) & STKY_MOS), (0x4000_0000, STKY_MOS));
+        let r = mul_run(0x8000_0000, 0x8000_0000, &["MRF = R1 * R2 (SSF)", "R3 = SAT MRF", "R8 = STKYX"]);
+        assert_eq!((r.rf(3), r.astat_x() & MFLAGS, r.rf(8) & STKY_MOS), (0x7FFF_FFFF, 0, STKY_MOS));
+        let r = mul_run(0x8000_0000, 0x7FFF_FFFF, &["MRB = R1 * R2 (SSF)", "MRB = MRB + R1 * R2 (SSF)", "R3 = SAT MRB"]);
+        assert_eq!((r.rf(3), r.astat_x() & MFLAGS), (0x8000_0000, MN));
+        let r = mul_run(0x8000_0000, 0x8000_0000, &["R3 = R1 * R2 (SSF)", "MRF = 0"]);
+        assert_eq!(r.astat_x() & MFLAGS, 0);
+    }
+
+    /// In SIMD mode PEy multiplies its own registers into its own MR
+    /// registers and flags.
+    #[test]
+    fn simd_multiplies_into_pey_s_own_mr_registers() {
+        let m = run(&[
+            "R1 = 3",
+            "S1 = 5",
+            "R2 = 0x40000000",
+            "S2 = 7",
+            "BIT SET MODE1 0x200000",
+            "NOP",
+            "MRF = R1 * R1 (SSI)",
+            "MRF = MRF + R1 * R1 (SSI)",
+            "MRB = R2 * R2 (UUI)",
+            "R3 = MRF + R1 * R1 (SSI)",
+            "R4 = R2 * R2 (SSI)",
+            "BIT CLR MODE1 0x200000",
+            "NOP",
+            "R5 = MR0F",
+            "R6 = S3",
+            "R7 = MR1B",
+        ]);
+        assert_eq!((m.rf(5), m.rf(3), m.rf(6), m.rf(7)), (18, 27, 75, 0x1000_0000));
+        assert_eq!((m.msf, m.msb), (50, 49));
+        assert_eq!((m.stky & STKY_MOS, m.stky_y & STKY_MOS), (STKY_MOS, 0));
     }
 
     /// In SIMD mode a load fills Rn from its address and Sn from the next

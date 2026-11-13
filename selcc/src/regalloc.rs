@@ -482,45 +482,15 @@ fn collect_alu_refs(alu: &AluOp, refs: &mut VRegRefs) {
 }
 
 fn collect_mul_refs(mul: &MulOp, refs: &mut VRegRefs) {
-    use MulOp::*;
-    match *mul {
-        ClrMrf | ClrMrb | RndMrf | RndMrb | SatMrfDest | SatMrbDest => {}
-        MrfMulSsf { rx, ry }
-        | MrfMulSsi { rx, ry }
-        | MrbMulSsf { rx, ry }
-        | MrfMacSsf { rx, ry }
-        | MrbMacSsf { rx, ry }
-        | MrfMsubSsf { rx, ry }
-        | MrbMsubSsf { rx, ry }
-        | MrfMulUuf { rx, ry }
-        | MrfMulUui { rx, ry } => {
-            add_vreg_use(refs, rx);
-            add_vreg_use(refs, ry);
-        }
-        MulSsf { rn, rx, ry }
-        | MulSsi { rn, rx, ry }
-        | FMul { rn, rx, ry }
-        | MacSsf { rn, rx, ry } => {
-            add_vreg_def(refs, rn);
-            add_vreg_use(refs, rx);
-            add_vreg_use(refs, ry);
-        }
-        SatMrf { rn }
-        | SatMrb { rn }
-        | RndMrfReg { rn }
-        | RndMrbReg { rn }
-        | ReadMr0f { rn }
-        | ReadMr1f { rn }
-        | ReadMr2f { rn }
-        | ReadMr0b { rn }
-        | ReadMr1b { rn }
-        | ReadMr2b { rn } => add_vreg_def(refs, rn),
-        WriteMr0f { rn }
-        | WriteMr1f { rn }
-        | WriteMr2f { rn }
-        | WriteMr0b { rn }
-        | WriteMr1b { rn }
-        | WriteMr2b { rn } => add_vreg_use(refs, rn),
+    if let Some(rn) = mul.result_reg() {
+        add_vreg_def(refs, rn);
+    }
+    if let Some((rx, ry)) = mul.operands() {
+        add_vreg_use(refs, rx);
+        add_vreg_use(refs, ry);
+    }
+    if let Some(rn) = mul.source_reg() {
+        add_vreg_use(refs, rn);
     }
 }
 
@@ -2281,119 +2251,7 @@ impl Allocator {
         mul: &selinstr::encode::MulOp,
         spill: &mut Vec<MachInstr>,
     ) -> selinstr::encode::MulOp {
-        use selinstr::encode::MulOp::*;
-        match *mul {
-            MulSsf { rn, rx, ry } => MulSsf {
-                rn: self.get_phys(rn, spill),
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MulSsi { rn, rx, ry } => MulSsi {
-                rn: self.get_phys(rn, spill),
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            FMul { rn, rx, ry } => FMul {
-                rn: self.get_phys(rn, spill),
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrfMulSsf { rx, ry } => MrfMulSsf {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrfMulSsi { rx, ry } => MrfMulSsi {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrbMulSsf { rx, ry } => MrbMulSsf {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrfMacSsf { rx, ry } => MrfMacSsf {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrbMacSsf { rx, ry } => MrbMacSsf {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MacSsf { rn, rx, ry } => MacSsf {
-                rn: self.get_phys(rn, spill),
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrfMsubSsf { rx, ry } => MrfMsubSsf {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrbMsubSsf { rx, ry } => MrbMsubSsf {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            SatMrf { rn } => SatMrf {
-                rn: self.get_phys(rn, spill),
-            },
-            SatMrb { rn } => SatMrb {
-                rn: self.get_phys(rn, spill),
-            },
-            ClrMrf => ClrMrf,
-            ClrMrb => ClrMrb,
-            RndMrf => RndMrf,
-            SatMrfDest => SatMrfDest,
-            SatMrbDest => SatMrbDest,
-            RndMrb => RndMrb,
-            RndMrfReg { rn } => RndMrfReg {
-                rn: self.get_phys(rn, spill),
-            },
-            RndMrbReg { rn } => RndMrbReg {
-                rn: self.get_phys(rn, spill),
-            },
-            MrfMulUuf { rx, ry } => MrfMulUuf {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            MrfMulUui { rx, ry } => MrfMulUui {
-                rx: self.get_phys(rx, spill),
-                ry: self.get_phys(ry, spill),
-            },
-            ReadMr0f { rn } => ReadMr0f {
-                rn: self.get_phys(rn, spill),
-            },
-            ReadMr1f { rn } => ReadMr1f {
-                rn: self.get_phys(rn, spill),
-            },
-            ReadMr2f { rn } => ReadMr2f {
-                rn: self.get_phys(rn, spill),
-            },
-            ReadMr0b { rn } => ReadMr0b {
-                rn: self.get_phys(rn, spill),
-            },
-            ReadMr1b { rn } => ReadMr1b {
-                rn: self.get_phys(rn, spill),
-            },
-            ReadMr2b { rn } => ReadMr2b {
-                rn: self.get_phys(rn, spill),
-            },
-            WriteMr0f { rn } => WriteMr0f {
-                rn: self.get_phys(rn, spill),
-            },
-            WriteMr1f { rn } => WriteMr1f {
-                rn: self.get_phys(rn, spill),
-            },
-            WriteMr2f { rn } => WriteMr2f {
-                rn: self.get_phys(rn, spill),
-            },
-            WriteMr0b { rn } => WriteMr0b {
-                rn: self.get_phys(rn, spill),
-            },
-            WriteMr1b { rn } => WriteMr1b {
-                rn: self.get_phys(rn, spill),
-            },
-            WriteMr2b { rn } => WriteMr2b {
-                rn: self.get_phys(rn, spill),
-            },
-        }
+        mul.map_regs(|r| self.get_phys(r, spill))
     }
 
     fn rewrite_falu(&mut self, falu: &FaluOp, spill: &mut Vec<MachInstr>) -> FaluOp {

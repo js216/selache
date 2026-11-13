@@ -124,53 +124,101 @@ pub enum FaluOp {
     Clip { rn: Ureg, rx: Ureg, ry: Ureg },
 }
 
+/// A multiplier result register, as an instruction names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mr {
+    F,
+    B,
+}
+
+impl Mr {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mr::F => "MRF",
+            Mr::B => "MRB",
+        }
+    }
+}
+
+/// Where a fixed-point multiply puts its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MulDst {
+    Reg(Ureg),
+    Mr(Mr),
+}
+
+/// What a fixed-point multiply adds its product to or subtracts it from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MulAcc {
+    None,
+    Add(Mr),
+    Sub(Mr),
+}
+
+/// The MOD1 modifier of a fixed-point multiply (Programming Reference,
+/// MOD1 Encode Table): the first letter is the x input's signedness, the
+/// second the y input's, then integer or fractional, and R for a result
+/// rounded to nearest, which only a fractional one can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MulMod {
+    pub x_signed: bool,
+    pub y_signed: bool,
+    pub frac: bool,
+    pub round: bool,
+}
+
+impl MulMod {
+    pub const SSI: MulMod = MulMod { x_signed: true, y_signed: true, frac: false, round: false };
+    pub const SSF: MulMod = MulMod { x_signed: true, y_signed: true, frac: true, round: false };
+    pub const SSFR: MulMod = MulMod { x_signed: true, y_signed: true, frac: true, round: true };
+    pub const UUI: MulMod = MulMod { x_signed: false, y_signed: false, frac: false, round: false };
+    pub const UUF: MulMod = MulMod { x_signed: false, y_signed: false, frac: true, round: false };
+
+    /// `SSI`, `SUFR` and so on.
+    pub fn name(self) -> String {
+        let su = |s: bool| if s { 'S' } else { 'U' };
+        let mut n = String::new();
+        n.push(su(self.x_signed));
+        n.push(su(self.y_signed));
+        n.push(if self.frac { 'F' } else { 'I' });
+        if self.round {
+            n.push('R');
+        }
+        n
+    }
+
+    /// The modifier `name` spells, in upper case and without parentheses.
+    pub fn parse(name: &str) -> Option<MulMod> {
+        let su = |c: u8| match c {
+            b'S' => Some(true),
+            b'U' => Some(false),
+            _ => None,
+        };
+        let (frac, round) = match name.get(2..)? {
+            "I" => (false, false),
+            "F" => (true, false),
+            "FR" => (true, true),
+            _ => return None,
+        };
+        Some(MulMod { x_signed: su(name.as_bytes()[0])?, y_signed: su(name.as_bytes()[1])?, frac, round })
+    }
+}
+
 /// Multiplier operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MulOp {
-    /// MRF = Rx * Ry (SSF)
-    MrfMulSsf { rx: Ureg, ry: Ureg },
-    /// MRB = Rx * Ry (SSF)
-    MrbMulSsf { rx: Ureg, ry: Ureg },
-    /// Rn = Rx * Ry (SSF)
-    MulSsf { rn: Ureg, rx: Ureg, ry: Ureg },
-    /// Rn = Rx * Ry (SSI) — signed-integer multiply, 32-bit result
-    MulSsi { rn: Ureg, rx: Ureg, ry: Ureg },
-    /// MRF = Rx * Ry (SSI) — signed-integer multiply, full 64-bit
-    /// product available in MR0F (low 32) and MR1F (high 32).
-    MrfMulSsi { rx: Ureg, ry: Ureg },
-    /// MRF = MRF + Rx * Ry (SSF)
-    MrfMacSsf { rx: Ureg, ry: Ureg },
-    /// MRB = MRB + Rx * Ry (SSF)
-    MrbMacSsf { rx: Ureg, ry: Ureg },
-    /// Rn = MRF + Rx * Ry (SSF)
-    MacSsf { rn: Ureg, rx: Ureg, ry: Ureg },
-    /// MRF = MRF - Rx * Ry (SSF)
-    MrfMsubSsf { rx: Ureg, ry: Ureg },
-    /// MRB = MRB - Rx * Ry (SSF)
-    MrbMsubSsf { rx: Ureg, ry: Ureg },
-    /// Rn = SAT MRF
-    SatMrf { rn: Ureg },
-    /// Rn = SAT MRB
-    SatMrb { rn: Ureg },
-    /// `MRF = SAT MRF` / `MRB = SAT MRB`.
-    SatMrfDest,
-    SatMrbDest,
-    /// MRF = 0
-    ClrMrf,
-    /// MRB = 0
-    ClrMrb,
-    /// MRF = TRNC MRF
-    RndMrf,
-    /// MRB = TRNC MRB
-    RndMrb,
-    /// Rn = TRNC MRF
-    RndMrfReg { rn: Ureg },
-    /// Rn = TRNC MRB
-    RndMrbReg { rn: Ureg },
-    /// MRF = Rx * Ry (UUF)
-    MrfMulUuf { rx: Ureg, ry: Ureg },
-    /// MRF = Rx * Ry (UUI, unsigned integer)
-    MrfMulUui { rx: Ureg, ry: Ureg },
+    /// `(Rn | MRF | MRB) = Rx * Ry MOD1`, `Rn = (MRF | MRB) +- Rx * Ry
+    /// MOD1` and `MRx = MRx +- Rx * Ry MOD1`: the rows `01yx`, `10yx`
+    /// and `11yx` of the Programming Reference's Table 18-7.  A result
+    /// register accumulates from itself only.
+    Fix { dst: MulDst, acc: MulAcc, m: MulMod, rx: Ureg, ry: Ureg },
+    /// `(Rn | MRx) = SAT MRx MOD2`; with no `rn` the result goes back to
+    /// the same register.  MOD2 is (SI), (UI), (SF) or (UF).
+    Sat { rn: Option<Ureg>, mr: Mr, signed: bool, frac: bool },
+    /// `(Rn | MRx) = RND MRx MOD3`; MOD3 is (SF) or (UF).
+    Rnd { rn: Option<Ureg>, mr: Mr, signed: bool },
+    /// `MRx = 0`
+    Clr(Mr),
     /// Fn = Fx * Fy (floating-point multiply)
     FMul { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = MR0F (read MR register field)
@@ -197,6 +245,188 @@ pub enum MulOp {
     WriteMr1b { rn: Ureg },
     /// MR2B = Rn
     WriteMr2b { rn: Ureg },
+}
+
+impl MulOp {
+    /// `Rn = Rx * Ry MOD1`
+    pub const fn mul(rn: Ureg, rx: Ureg, ry: Ureg, m: MulMod) -> MulOp {
+        MulOp::Fix { dst: MulDst::Reg(rn), acc: MulAcc::None, m, rx, ry }
+    }
+
+    /// `MRx = Rx * Ry MOD1`
+    pub const fn mr_mul(mr: Mr, rx: Ureg, ry: Ureg, m: MulMod) -> MulOp {
+        MulOp::Fix { dst: MulDst::Mr(mr), acc: MulAcc::None, m, rx, ry }
+    }
+
+    /// `Rn = Rx * Ry (SSI)`
+    pub const fn mul_ssi(rn: Ureg, rx: Ureg, ry: Ureg) -> MulOp {
+        MulOp::mul(rn, rx, ry, MulMod::SSI)
+    }
+
+    /// `Rn = Rx * Ry (SSF)`
+    pub const fn mul_ssf(rn: Ureg, rx: Ureg, ry: Ureg) -> MulOp {
+        MulOp::mul(rn, rx, ry, MulMod::SSF)
+    }
+
+    /// `MRF = Rx * Ry (UUI)`
+    pub const fn mrf_mul_uui(rx: Ureg, ry: Ureg) -> MulOp {
+        MulOp::mr_mul(Mr::F, rx, ry, MulMod::UUI)
+    }
+
+    /// `MRF = Rx * Ry (SSF)`
+    pub const fn mrf_mul_ssf(rx: Ureg, ry: Ureg) -> MulOp {
+        MulOp::mr_mul(Mr::F, rx, ry, MulMod::SSF)
+    }
+
+    /// The MULOP opcode with the Rn, Rx and Ry fields (Programming
+    /// Reference, Table 18-7), a field the operation does not have being
+    /// 0; `None` for a transfer between an MR register and a data
+    /// register, which is not in the table, and for a combination the
+    /// table has no row for.
+    pub fn opcode(&self) -> Option<(u8, Ureg, Ureg, Ureg)> {
+        let b = |mr: Mr| (mr == Mr::B) as u8;
+        Some(match *self {
+            MulOp::Fix { dst, acc, m, rx, ry } => {
+                if m.round && !m.frac {
+                    return None;
+                }
+                // Bits 7:6 the accumulation, 5:4 y and x signed, 3
+                // fractional, 2 an MR destination, 1 the MR register,
+                // 0 rounding.
+                let (top, from) = match acc {
+                    MulAcc::None => (1, None),
+                    MulAcc::Add(mr) => (2, Some(mr)),
+                    MulAcc::Sub(mr) => (3, Some(mr)),
+                };
+                let (to_mr, sel, rn) = match (dst, from) {
+                    (MulDst::Reg(rn), None) => (0, 0, rn),
+                    (MulDst::Reg(rn), Some(mr)) => (0, b(mr), rn),
+                    (MulDst::Mr(mr), None) => (1, b(mr), 0),
+                    (MulDst::Mr(mr), Some(from)) if mr == from => (1, b(mr), 0),
+                    (MulDst::Mr(_), Some(_)) => return None,
+                };
+                let op = top << 6
+                    | (m.y_signed as u8) << 5
+                    | (m.x_signed as u8) << 4
+                    | (m.frac as u8) << 3
+                    | to_mr << 2
+                    | sel << 1
+                    | m.round as u8;
+                (op, rn, rx, ry)
+            }
+            MulOp::Sat { rn, mr, signed, frac } => {
+                ((frac as u8) << 3 | (rn.is_none() as u8) << 2 | b(mr) << 1 | signed as u8, rn.unwrap_or(0), 0, 0)
+            }
+            MulOp::Rnd { rn, mr, signed } => {
+                (0x18 | (rn.is_none() as u8) << 2 | b(mr) << 1 | signed as u8, rn.unwrap_or(0), 0, 0)
+            }
+            MulOp::Clr(mr) => (0x14 | b(mr) << 1, 0, 0, 0),
+            MulOp::FMul { rn, rx, ry } => (0x30, rn, rx, ry),
+            _ => return None,
+        })
+    }
+
+    /// The operation of a MULOP opcode and its register fields, `None`
+    /// for an opcode Table 18-7 does not have.  The 64-bit multiplies of
+    /// Table 18-8 are [`DmulOp`].
+    pub fn from_opcode(opcode: u8, rn: Ureg, rx: Ureg, ry: Ureg) -> Option<MulOp> {
+        let mr = if opcode & 2 != 0 { Mr::B } else { Mr::F };
+        let to_mr = opcode & 4 != 0;
+        let low = opcode & 1 != 0;
+        let op = match opcode {
+            0x00..=0x0F => MulOp::Sat { rn: (!to_mr).then_some(rn), mr, signed: low, frac: opcode & 8 != 0 },
+            0x14 | 0x16 => MulOp::Clr(mr),
+            0x18..=0x1F => MulOp::Rnd { rn: (!to_mr).then_some(rn), mr, signed: low },
+            0x30 => MulOp::FMul { rn, rx, ry },
+            0x40..=0xFF => {
+                let m = MulMod {
+                    x_signed: opcode & 0x10 != 0,
+                    y_signed: opcode & 0x20 != 0,
+                    frac: opcode & 8 != 0,
+                    round: low,
+                };
+                let acc = match opcode >> 6 {
+                    1 => MulAcc::None,
+                    2 => MulAcc::Add(mr),
+                    _ => MulAcc::Sub(mr),
+                };
+                let dst = if to_mr { MulDst::Mr(mr) } else { MulDst::Reg(rn) };
+                MulOp::Fix { dst, acc, m, rx, ry }
+            }
+            _ => return None,
+        };
+        // A row the table lacks (an integer product rounded, `01yx f01r`)
+        // does not encode back to the opcode it came from.
+        (op.opcode()?.0 == opcode).then_some(op)
+    }
+
+    /// The two data registers a multiply takes its inputs from.
+    pub fn operands(&self) -> Option<(Ureg, Ureg)> {
+        match *self {
+            MulOp::Fix { rx, ry, .. } | MulOp::FMul { rx, ry, .. } => Some((rx, ry)),
+            _ => None,
+        }
+    }
+
+    /// The data register a write of an MR register takes its value from.
+    pub fn source_reg(&self) -> Option<Ureg> {
+        match *self {
+            MulOp::WriteMr0f { rn }
+            | MulOp::WriteMr1f { rn }
+            | MulOp::WriteMr2f { rn }
+            | MulOp::WriteMr0b { rn }
+            | MulOp::WriteMr1b { rn }
+            | MulOp::WriteMr2b { rn } => Some(rn),
+            _ => None,
+        }
+    }
+
+    /// The operation with each data register it names replaced by `f` of
+    /// it, called on Rn, then Rx, then Ry.
+    pub fn map_regs(&self, mut f: impl FnMut(Ureg) -> Ureg) -> MulOp {
+        use MulOp::*;
+        match *self {
+            Fix { dst, acc, m, rx, ry } => {
+                let dst = match dst {
+                    MulDst::Reg(rn) => MulDst::Reg(f(rn)),
+                    mr => mr,
+                };
+                Fix { dst, acc, m, rx: f(rx), ry: f(ry) }
+            }
+            Sat { rn, mr, signed, frac } => Sat { rn: rn.map(f), mr, signed, frac },
+            Rnd { rn, mr, signed } => Rnd { rn: rn.map(f), mr, signed },
+            Clr(mr) => Clr(mr),
+            FMul { rn, rx, ry } => FMul { rn: f(rn), rx: f(rx), ry: f(ry) },
+            ReadMr0f { rn } => ReadMr0f { rn: f(rn) },
+            ReadMr1f { rn } => ReadMr1f { rn: f(rn) },
+            ReadMr2f { rn } => ReadMr2f { rn: f(rn) },
+            ReadMr0b { rn } => ReadMr0b { rn: f(rn) },
+            ReadMr1b { rn } => ReadMr1b { rn: f(rn) },
+            ReadMr2b { rn } => ReadMr2b { rn: f(rn) },
+            WriteMr0f { rn } => WriteMr0f { rn: f(rn) },
+            WriteMr1f { rn } => WriteMr1f { rn: f(rn) },
+            WriteMr2f { rn } => WriteMr2f { rn: f(rn) },
+            WriteMr0b { rn } => WriteMr0b { rn: f(rn) },
+            WriteMr1b { rn } => WriteMr1b { rn: f(rn) },
+            WriteMr2b { rn } => WriteMr2b { rn: f(rn) },
+        }
+    }
+
+    /// The data register the operation writes.
+    pub fn result_reg(&self) -> Option<Ureg> {
+        match *self {
+            MulOp::Fix { dst: MulDst::Reg(rn), .. }
+            | MulOp::FMul { rn, .. }
+            | MulOp::ReadMr0f { rn }
+            | MulOp::ReadMr1f { rn }
+            | MulOp::ReadMr2f { rn }
+            | MulOp::ReadMr0b { rn }
+            | MulOp::ReadMr1b { rn }
+            | MulOp::ReadMr2b { rn } => Some(rn),
+            MulOp::Sat { rn, .. } | MulOp::Rnd { rn, .. } => rn,
+            _ => None,
+        }
+    }
 }
 
 /// Shifter operation.
@@ -1466,86 +1696,11 @@ fn encode_mul(op: &MulOp) -> Result<u32, EncodeError> {
     if let Some(field) = encode_mr_transfer(op)? {
         return Ok(field);
     }
-    // MULOP opcode at bits[19:12] when CU = 01. The 8-bit field
-    // uses structured templates where y = signed-Y, x = signed-X,
-    // f = fractional, r = round-to-nearest:
-    //
-    //   Rn   = Rx * Ry           01yx f00r
-    //   mrf  = Rx * Ry           01yx f10r
-    //   mrb  = Rx * Ry           01yx f11r
-    //   Rn   = mrf + Rx*Ry       10yx f00r
-    //   Rn   = mrb + Rx*Ry       10yx f01r
-    //   mrf  = mrf + Rx*Ry       10yx f10r
-    //   mrb  = mrb + Rx*Ry       10yx f11r
-    //   Rn   = mrf - Rx*Ry       11yx f00r
-    //   mrf  = mrf - Rx*Ry       11yx f10r
-    //   mrb  = mrb - Rx*Ry       11yx f11r
-    //   Rn   = sat (mrf|mrb)     0000 fNNx
-    //   mrf  = 0                 0001 0100
-    //   mrb  = 0                 0001 0110
-    //   Fn   = Fx * Fy           0011 0000
-    //
-    // (SSF) => y=1 x=1 f=1 r=0.  (SSI) => y=1 x=1 f=0 r=0.
-    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *op {
-        // Rn = Rx * Ry family.
-        MulOp::MulSsi { rn, rx, ry } => (0x70, rn, rx, ry),
-        MulOp::MulSsf { rn, rx, ry } => (0x78, rn, rx, ry),
-        // mrf = Rx * Ry family.
-        MulOp::MrfMulSsi { rx, ry } => (0x74, 0, rx, ry),
-        MulOp::MrfMulSsf { rx, ry } => (0x7C, 0, rx, ry),
-        MulOp::MrfMulUuf { rx, ry } => (0x4C, 0, rx, ry),
-        MulOp::MrfMulUui { rx, ry } => (0x44, 0, rx, ry),
-        // mrb = Rx * Ry family.
-        MulOp::MrbMulSsf { rx, ry } => (0x7E, 0, rx, ry),
-        // Rn = mrf + Rx*Ry and accumulator-MAC variants.
-        MulOp::MacSsf { rn, rx, ry } => (0xB8, rn, rx, ry),
-        MulOp::MrfMacSsf { rx, ry } => (0xBC, 0, rx, ry),
-        MulOp::MrbMacSsf { rx, ry } => (0xBE, 0, rx, ry),
-        // Multiply-subtract variants.
-        MulOp::MrfMsubSsf { rx, ry } => (0xFC, 0, rx, ry),
-        MulOp::MrbMsubSsf { rx, ry } => (0xFE, 0, rx, ry),
-        // Accumulator clears (no operand fields).
-        MulOp::ClrMrf => (0x14, 0, 0, 0),
-        MulOp::ClrMrb => (0x16, 0, 0, 0),
-        // `Rn = sat mrf/mrb` at `0000 fNNx` with f=1 (fractional).
-        // Rn=SAT 0x09/0x0B, MRx=SAT 0x0D/0x0F, Rn=RND
-        // 0x19/0x1B, MRx=RND 0x1D/0x1F.  These were 0x08/0x0A and the
-        // rounding block was 0x18..0x1E under the name TRNC, which is
-        // not a mnemonic at all.
-        MulOp::SatMrf { rn } => (0x09, rn, 0, 0),
-        MulOp::SatMrb { rn } => (0x0B, rn, 0, 0),
-        MulOp::SatMrfDest => (0x0D, 0, 0, 0),
-        MulOp::SatMrbDest => (0x0F, 0, 0, 0),
-        // TRNC variants live only in the 64-bit multiplier
-        // encoding; these single-function placeholders are unused
-        // by selcc / selas today.
-        MulOp::RndMrf => (0x1D, 0, 0, 0),
-        MulOp::RndMrb => (0x1F, 0, 0, 0),
-        MulOp::RndMrfReg { rn } => (0x19, rn, 0, 0),
-        MulOp::RndMrbReg { rn } => (0x1B, rn, 0, 0),
-        // `Fn = Fx * Fy` (32/40-bit floating-point multiply) sits
-        // at opcode 0x30 = `0011 0000`. The previous value 0x80
-        // landed inside the MAC-accumulate row `10yx f00r` at y =
-        // x = f = r = 0, i.e. `Rn = mrf + Rx*Ry (UUI)`, so an
-        // `F2 = F0 * F1` of two IEEE-754 bit patterns ran an
-        // unsigned-integer multiply-accumulate through mrf on
-        // real silicon and returned 0.
-        MulOp::FMul { rn, rx, ry } => (0x30, rn, rx, ry),
-        // ReadMr* / WriteMr* are handled above by `encode_mr_transfer`.
-        MulOp::ReadMr0f { .. }
-        | MulOp::ReadMr1f { .. }
-        | MulOp::ReadMr2f { .. }
-        | MulOp::ReadMr0b { .. }
-        | MulOp::ReadMr1b { .. }
-        | MulOp::ReadMr2b { .. }
-        | MulOp::WriteMr0f { .. }
-        | MulOp::WriteMr1f { .. }
-        | MulOp::WriteMr2f { .. }
-        | MulOp::WriteMr0b { .. }
-        | MulOp::WriteMr1b { .. }
-        | MulOp::WriteMr2b { .. } => {
-            unreachable!("MR transfers are encoded by encode_mr_transfer")
-        }
+    // MULOP opcode at bits[19:12] when CU = 01.
+    let Some((opcode, rn, rx, ry)) = op.opcode() else {
+        return Err(EncodeError {
+            msg: "a multiply-accumulate into MRF or MRB reads the same register, and only a fractional product rounds".to_string(),
+        });
     };
     check_reg4("MUL rn", rn)?;
     check_reg4("MUL rx", rx)?;
@@ -2971,7 +3126,7 @@ mod tests {
     fn roundtrip_mrf_mul_ssf() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::MrfMulSsf { rx: 2, ry: 3 }),
+            compute: ComputeOp::Mul(MulOp::mrf_mul_ssf(2, 3)),
         });
         assert_eq!(text, "MRF = R2 * R3 (SSF)");
     }
@@ -2980,11 +3135,7 @@ mod tests {
     fn roundtrip_mul_ssf() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::MulSsf {
-                rn: 1,
-                rx: 5,
-                ry: 6,
-            }),
+            compute: ComputeOp::Mul(MulOp::mul_ssf(1, 5, 6)),
         });
         assert_eq!(text, "R1 = R5 * R6 (SSF)");
     }
@@ -3006,7 +3157,7 @@ mod tests {
     fn roundtrip_sat_mrf() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::SatMrf { rn: 3 }),
+            compute: ComputeOp::Mul(MulOp::Sat { rn: Some(3), mr: Mr::F, signed: true, frac: true }),
         });
         assert_eq!(text, "R3 = SAT MRF");
     }
@@ -3015,7 +3166,7 @@ mod tests {
     fn roundtrip_clr_mrf() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::ClrMrf),
+            compute: ComputeOp::Mul(MulOp::Clr(Mr::F)),
         });
         assert_eq!(text, "MRF = 0");
     }
@@ -3026,7 +3177,7 @@ mod tests {
     fn roundtrip_rnd_mrf_reg() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::RndMrfReg { rn: 5 }),
+            compute: ComputeOp::Mul(MulOp::Rnd { rn: Some(5), mr: Mr::F, signed: true }),
         });
         assert_eq!(text, "R5 = RND MRF");
     }
@@ -3035,14 +3186,14 @@ mod tests {
     fn sat_and_rnd_words() {
         // Register field 3 where there is one.
         for (op, want) in [
-            (MulOp::SatMrf { rn: 3 }, 0x013e00109300u64),
-            (MulOp::SatMrb { rn: 3 }, 0x013e0010b300),
-            (MulOp::SatMrfDest, 0x013e0010d000),
-            (MulOp::SatMrbDest, 0x013e0010f000),
-            (MulOp::RndMrfReg { rn: 3 }, 0x013e00119300),
-            (MulOp::RndMrbReg { rn: 3 }, 0x013e0011b300),
-            (MulOp::RndMrf, 0x013e0011d000),
-            (MulOp::RndMrb, 0x013e0011f000),
+            (MulOp::Sat { rn: Some(3), mr: Mr::F, signed: true, frac: true }, 0x013e00109300u64),
+            (MulOp::Sat { rn: Some(3), mr: Mr::B, signed: true, frac: true }, 0x013e0010b300),
+            (MulOp::Sat { rn: None, mr: Mr::F, signed: true, frac: true }, 0x013e0010d000),
+            (MulOp::Sat { rn: None, mr: Mr::B, signed: true, frac: true }, 0x013e0010f000),
+            (MulOp::Rnd { rn: Some(3), mr: Mr::F, signed: true }, 0x013e00119300),
+            (MulOp::Rnd { rn: Some(3), mr: Mr::B, signed: true }, 0x013e0011b300),
+            (MulOp::Rnd { rn: None, mr: Mr::F, signed: true }, 0x013e0011d000),
+            (MulOp::Rnd { rn: None, mr: Mr::B, signed: true }, 0x013e0011f000),
         ] {
             let got = encode_word(&Instruction::Compute {
                 cond: 31,
@@ -3051,6 +3202,57 @@ mod tests {
             .expect("encode");
             assert_eq!(got, want, "{op:?}");
         }
+    }
+
+    /// Every opcode of the Programming Reference's Table 18-7 is an
+    /// operation that encodes back to it, and no other opcode is one:
+    /// 16 saturations, 2 clears, 8 roundings, the floating-point multiply,
+    /// and the 12 MOD1 modifiers on each of 3 multiplies, 4 additions and
+    /// 4 subtractions.
+    #[test]
+    fn every_mulop_opcode_round_trips() {
+        let mut valid = 0;
+        for opcode in 0..=255u8 {
+            let Some(op) = MulOp::from_opcode(opcode, 3, 5, 9) else {
+                continue;
+            };
+            valid += 1;
+            let (o, rn, rx, ry) = op.opcode().expect("opcode");
+            assert_eq!(o, opcode, "{op:?}");
+            let word = encode_word(&Instruction::Compute { cond: 31, compute: ComputeOp::Mul(op) }).expect("encode");
+            let want = 1u64 << 20 | (opcode as u64) << 12 | (rn as u64) << 8 | (rx as u64) << 4 | ry as u64;
+            assert_eq!(word & 0x7F_FFFF, want, "{op:?}");
+            let text = roundtrip(&Instruction::Compute { cond: 31, compute: ComputeOp::Mul(op) });
+            assert!(!text.contains("opcode"), "0x{opcode:02X} disassembles as {text}");
+        }
+        assert_eq!(valid, 16 + 2 + 8 + 1 + 12 * 11);
+        for (opcode, text) in [
+            (0x70u8, "R3 = R5 * R9 (SSI)"),
+            (0x48, "R3 = R5 * R9 (UUF)"),
+            (0x59, "R3 = R5 * R9 (SUFR)"),
+            (0x64, "MRF = R5 * R9 (USI)"),
+            (0x4E, "MRB = R5 * R9 (UUF)"),
+            (0xB0, "R3 = MRF + R5 * R9 (SSI)"),
+            (0xB2, "R3 = MRB + R5 * R9 (SSI)"),
+            (0x86, "MRB = MRB + R5 * R9 (UUI)"),
+            (0xC0, "R3 = MRF - R5 * R9 (UUI)"),
+            (0xFD, "MRF = MRF - R5 * R9 (SSFR)"),
+            (0x00, "R3 = SAT MRF (UI)"),
+            (0x0B, "R3 = SAT MRB"),
+            (0x05, "MRF = SAT MRF (SI)"),
+            (0x18, "R3 = RND MRF (UF)"),
+            (0x1F, "MRB = RND MRB"),
+        ] {
+            let op = MulOp::from_opcode(opcode, 3, 5, 9).expect("valid");
+            assert_eq!(roundtrip(&Instruction::Compute { cond: 31, compute: ComputeOp::Mul(op) }), text);
+        }
+        for opcode in [0x10u8, 0x15, 0x17, 0x20, 0x34, 0x3F, 0x41, 0x42, 0x73, 0x7A, 0x85, 0xF7] {
+            assert_eq!(MulOp::from_opcode(opcode, 3, 5, 9), None, "0x{opcode:02X}");
+        }
+        let fix = |dst, acc, m| MulOp::Fix { dst, acc, m, rx: 1, ry: 2 };
+        let ssir = MulMod { round: true, ..MulMod::SSI };
+        assert_eq!(fix(MulDst::Mr(Mr::F), MulAcc::Add(Mr::B), MulMod::SSF).opcode(), None);
+        assert_eq!(fix(MulDst::Reg(0), MulAcc::None, ssir).opcode(), None);
     }
 
     // -- SHIFT --
@@ -3315,7 +3517,7 @@ mod tests {
     #[test]
     fn type4_pm_sets_g_in_bit_40() {
         let w = encode(&Instruction::ComputeLoadStore {
-            compute: Some(ComputeOp::Mul(MulOp::MulSsi { rn: 1, rx: 1, ry: 5 })),
+            compute: Some(ComputeOp::Mul(MulOp::mul_ssi(1, 1, 5))),
             access: MemAccess {
                 pm: true,
                 write: false,
@@ -3561,7 +3763,7 @@ mod tests {
     fn roundtrip_mrf_mac_ssf() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::MrfMacSsf { rx: 1, ry: 2 }),
+            compute: ComputeOp::Mul(MulOp::Fix { dst: MulDst::Mr(Mr::F), acc: MulAcc::Add(Mr::F), m: MulMod::SSF, rx: 1, ry: 2 }),
         });
         assert_eq!(text, "MRF = MRF + R1 * R2 (SSF)");
     }
@@ -3570,7 +3772,7 @@ mod tests {
     fn roundtrip_mrf_msub_ssf() {
         let text = roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::MrfMsubSsf { rx: 1, ry: 2 }),
+            compute: ComputeOp::Mul(MulOp::Fix { dst: MulDst::Mr(Mr::F), acc: MulAcc::Sub(Mr::F), m: MulMod::SSF, rx: 1, ry: 2 }),
         });
         assert_eq!(text, "MRF = MRF - R1 * R2 (SSF)");
     }
@@ -4253,46 +4455,28 @@ mod tests {
 
     #[test]
     fn mulop_opcode_audit() {
+        let fix = |dst, acc, m| mul_opcode(MulOp::Fix { dst, acc, m, rx: 1, ry: 2 });
+        let (f, b) = (MulDst::Mr(Mr::F), MulDst::Mr(Mr::B));
         // `Rn = Rx * Ry` family (template 01yx f00r).
-        assert_eq!(
-            mul_opcode(MulOp::MulSsi {
-                rn: 0,
-                rx: 1,
-                ry: 2
-            }),
-            0x70
-        );
-        assert_eq!(
-            mul_opcode(MulOp::MulSsf {
-                rn: 0,
-                rx: 1,
-                ry: 2
-            }),
-            0x78
-        );
+        assert_eq!(mul_opcode(MulOp::mul_ssi(0, 1, 2)), 0x70);
+        assert_eq!(mul_opcode(MulOp::mul_ssf(0, 1, 2)), 0x78);
         // `mrf = Rx * Ry` family (template 01yx f10r).
-        assert_eq!(mul_opcode(MulOp::MrfMulSsi { rx: 1, ry: 2 }), 0x74);
-        assert_eq!(mul_opcode(MulOp::MrfMulSsf { rx: 1, ry: 2 }), 0x7C);
-        assert_eq!(mul_opcode(MulOp::MrfMulUuf { rx: 1, ry: 2 }), 0x4C);
+        assert_eq!(fix(f, MulAcc::None, MulMod::SSI), 0x74);
+        assert_eq!(fix(f, MulAcc::None, MulMod::SSF), 0x7C);
+        assert_eq!(fix(f, MulAcc::None, MulMod::UUF), 0x4C);
+        assert_eq!(mul_opcode(MulOp::mrf_mul_uui(1, 2)), 0x44);
         // `mrb = Rx * Ry` family (template 01yx f11r).
-        assert_eq!(mul_opcode(MulOp::MrbMulSsf { rx: 1, ry: 2 }), 0x7E);
+        assert_eq!(fix(b, MulAcc::None, MulMod::SSF), 0x7E);
         // Multiply-accumulate variants (template 10yx fXXr).
-        assert_eq!(
-            mul_opcode(MulOp::MacSsf {
-                rn: 0,
-                rx: 1,
-                ry: 2
-            }),
-            0xB8
-        );
-        assert_eq!(mul_opcode(MulOp::MrfMacSsf { rx: 1, ry: 2 }), 0xBC);
-        assert_eq!(mul_opcode(MulOp::MrbMacSsf { rx: 1, ry: 2 }), 0xBE);
+        assert_eq!(fix(MulDst::Reg(0), MulAcc::Add(Mr::F), MulMod::SSF), 0xB8);
+        assert_eq!(fix(f, MulAcc::Add(Mr::F), MulMod::SSF), 0xBC);
+        assert_eq!(fix(b, MulAcc::Add(Mr::B), MulMod::SSF), 0xBE);
         // Multiply-subtract variants (template 11yx fXXr).
-        assert_eq!(mul_opcode(MulOp::MrfMsubSsf { rx: 1, ry: 2 }), 0xFC);
-        assert_eq!(mul_opcode(MulOp::MrbMsubSsf { rx: 1, ry: 2 }), 0xFE);
+        assert_eq!(fix(f, MulAcc::Sub(Mr::F), MulMod::SSF), 0xFC);
+        assert_eq!(fix(b, MulAcc::Sub(Mr::B), MulMod::SSF), 0xFE);
         // Accumulator clears.
-        assert_eq!(mul_opcode(MulOp::ClrMrf), 0x14);
-        assert_eq!(mul_opcode(MulOp::ClrMrb), 0x16);
+        assert_eq!(mul_opcode(MulOp::Clr(Mr::F)), 0x14);
+        assert_eq!(mul_opcode(MulOp::Clr(Mr::B)), 0x16);
         // `Fn = Fx * Fy` (0011 0000).
         assert_eq!(
             mul_opcode(MulOp::FMul {

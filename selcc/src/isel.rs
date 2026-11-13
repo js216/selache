@@ -393,11 +393,7 @@ pub fn select_with_name(
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(selinstr::encode::MulOp::MulSsi {
-                            rn: *dst as u32,
-                            rx: *lhs as u32,
-                            ry: *rhs as u32,
-                        }),
+                        compute: ComputeOp::Mul(selinstr::encode::MulOp::mul_ssi(*dst as u32, *lhs as u32, *rhs as u32)),
                     },
                     reloc: None,
                 });
@@ -410,10 +406,7 @@ pub fn select_with_name(
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
                         cond: target::COND_TRUE,
-                        compute: ComputeOp::Mul(selinstr::encode::MulOp::MrfMulUui {
-                            rx: *lhs as u32,
-                            ry: *rhs as u32,
-                        }),
+                        compute: ComputeOp::Mul(selinstr::encode::MulOp::mrf_mul_uui(*lhs as u32, *rhs as u32)),
                     },
                     reloc: None,
                 });
@@ -2012,7 +2005,7 @@ pub fn select_with_name(
                 let pass_if = |cond: u8, rn: u32, rx: u32| op(cond, ComputeOp::Alu(AluOp::Pass { rn, rx }));
                 let alu = |cond: u8, a: AluOp| op(cond, ComputeOp::Alu(a));
                 let lshift = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry }));
-                let imul = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Mul(MulOp::MulSsi { rn, rx, ry }));
+                let imul = |rn: u32, rx: u32, ry: u32| op(t, ComputeOp::Mul(MulOp::mul_ssi(rn, rx, ry)));
                 let ishift = |shift_type: u8, imm: u8, data_hi: u8, rn: u32, rx: u32| MachInstr {
                     instr: Instruction::ImmShift { shift_type, sub_op: 0, imm, rn, rx, data_hi, cond: t },
                     reloc: None,
@@ -3449,11 +3442,7 @@ fn emit_inline_mul_64(
     instrs.push(MachInstr {
         instr: Instruction::Compute {
             cond: target::COND_TRUE,
-            compute: ComputeOp::Mul(MulOp::MulSsi {
-                rn: r4,
-                rx: r0,
-                ry: r3,
-            }),
+            compute: ComputeOp::Mul(MulOp::mul_ssi(r4, r0, r3)),
         },
         reloc: None,
     });
@@ -3461,11 +3450,7 @@ fn emit_inline_mul_64(
     instrs.push(MachInstr {
         instr: Instruction::Compute {
             cond: target::COND_TRUE,
-            compute: ComputeOp::Mul(MulOp::MulSsi {
-                rn: r5,
-                rx: r1,
-                ry: r2,
-            }),
+            compute: ComputeOp::Mul(MulOp::mul_ssi(r5, r1, r2)),
         },
         reloc: None,
     });
@@ -3476,7 +3461,7 @@ fn emit_inline_mul_64(
     instrs.push(MachInstr {
         instr: Instruction::Compute {
             cond: target::COND_TRUE,
-            compute: ComputeOp::Mul(MulOp::MrfMulUui { rx: r0, ry: r2 }),
+            compute: ComputeOp::Mul(MulOp::mrf_mul_uui(r0, r2)),
         },
         reloc: None,
     });
@@ -5046,6 +5031,7 @@ fn ir_cond_to_sharc(cond: Cond) -> u8 {
 mod tests {
     use super::*;
     use crate::ir::IrOp;
+    use selinstr::encode::{Mr, MulAcc, MulDst, MulMod};
     use std::collections::{HashMap, HashSet};
 
     #[test]
@@ -5392,7 +5378,7 @@ mod tests {
                 matches!(
                     &m.instr,
                     Instruction::Compute {
-                        compute: ComputeOp::Mul(MulOp::MulSsi { .. }),
+                        compute: ComputeOp::Mul(MulOp::Fix { dst: MulDst::Reg(_), acc: MulAcc::None, m: MulMod::SSI, .. }),
                         ..
                     }
                 )
@@ -5406,7 +5392,7 @@ mod tests {
             matches!(
                 &m.instr,
                 Instruction::Compute {
-                    compute: ComputeOp::Mul(MulOp::MrfMulUui { .. }),
+                    compute: ComputeOp::Mul(MulOp::Fix { dst: MulDst::Mr(Mr::F), acc: MulAcc::None, m: MulMod::UUI, .. }),
                     ..
                 }
             )

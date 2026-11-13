@@ -171,38 +171,9 @@ fn compute_fields(op: &ComputeOp, out: &mut Vec<(u32, Role)>) {
             }
         }
         ComputeOp::Mul(m) => {
-            use MulOp::*;
-            match m {
-                ClrMrf | ClrMrb | RndMrf | RndMrb | SatMrfDest | SatMrbDest => {}
-                MrfMulSsf { rx, ry }
-                | MrfMulSsi { rx, ry }
-                | MrbMulSsf { rx, ry }
-                | MrfMacSsf { rx, ry }
-                | MrbMacSsf { rx, ry }
-                | MrfMsubSsf { rx, ry }
-                | MrbMsubSsf { rx, ry }
-                | MrfMulUuf { rx, ry }
-                | MrfMulUui { rx, ry } => out.extend([(rx, Use), (ry, Use)]),
-                MulSsf { rn, rx, ry } | MulSsi { rn, rx, ry } | FMul { rn, rx, ry } | MacSsf { rn, rx, ry } => {
-                    out.extend([(rn, Def), (rx, Use), (ry, Use)])
-                }
-                SatMrf { rn }
-                | SatMrb { rn }
-                | RndMrfReg { rn }
-                | RndMrbReg { rn }
-                | ReadMr0f { rn }
-                | ReadMr1f { rn }
-                | ReadMr2f { rn }
-                | ReadMr0b { rn }
-                | ReadMr1b { rn }
-                | ReadMr2b { rn } => out.push((rn, Def)),
-                WriteMr0f { rn }
-                | WriteMr1f { rn }
-                | WriteMr2f { rn }
-                | WriteMr0b { rn }
-                | WriteMr1b { rn }
-                | WriteMr2b { rn } => out.push((rn, Use)),
-            }
+            out.extend(m.result_reg().map(|rn| (rn, Def)));
+            out.extend(m.operands().into_iter().flat_map(|(rx, ry)| [(rx, Use), (ry, Use)]));
+            out.extend(m.source_reg().map(|rn| (rn, Use)));
         }
         ComputeOp::Shift(s) => {
             use ShiftOp::*;
@@ -458,41 +429,7 @@ fn map_compute(op: &ComputeOp, f: &mut dyn FnMut(u32) -> u32) -> ComputeOp {
                 Trunc { rn, rx } => Trunc { rn: r(rn), rx: r(rx) },
             }
         }),
-        ComputeOp::Mul(m) => ComputeOp::Mul({
-            use MulOp::*;
-            match m {
-                ClrMrf | ClrMrb | RndMrf | RndMrb | SatMrfDest | SatMrbDest => m,
-                MrfMulSsf { rx, ry } => MrfMulSsf { rx: r(rx), ry: r(ry) },
-                MrfMulSsi { rx, ry } => MrfMulSsi { rx: r(rx), ry: r(ry) },
-                MrbMulSsf { rx, ry } => MrbMulSsf { rx: r(rx), ry: r(ry) },
-                MrfMacSsf { rx, ry } => MrfMacSsf { rx: r(rx), ry: r(ry) },
-                MrbMacSsf { rx, ry } => MrbMacSsf { rx: r(rx), ry: r(ry) },
-                MrfMsubSsf { rx, ry } => MrfMsubSsf { rx: r(rx), ry: r(ry) },
-                MrbMsubSsf { rx, ry } => MrbMsubSsf { rx: r(rx), ry: r(ry) },
-                MrfMulUuf { rx, ry } => MrfMulUuf { rx: r(rx), ry: r(ry) },
-                MrfMulUui { rx, ry } => MrfMulUui { rx: r(rx), ry: r(ry) },
-                MulSsf { rn, rx, ry } => MulSsf { rn: r(rn), rx: r(rx), ry: r(ry) },
-                MulSsi { rn, rx, ry } => MulSsi { rn: r(rn), rx: r(rx), ry: r(ry) },
-                FMul { rn, rx, ry } => FMul { rn: r(rn), rx: r(rx), ry: r(ry) },
-                MacSsf { rn, rx, ry } => MacSsf { rn: r(rn), rx: r(rx), ry: r(ry) },
-                SatMrf { rn } => SatMrf { rn: r(rn) },
-                SatMrb { rn } => SatMrb { rn: r(rn) },
-                RndMrfReg { rn } => RndMrfReg { rn: r(rn) },
-                RndMrbReg { rn } => RndMrbReg { rn: r(rn) },
-                ReadMr0f { rn } => ReadMr0f { rn: r(rn) },
-                ReadMr1f { rn } => ReadMr1f { rn: r(rn) },
-                ReadMr2f { rn } => ReadMr2f { rn: r(rn) },
-                ReadMr0b { rn } => ReadMr0b { rn: r(rn) },
-                ReadMr1b { rn } => ReadMr1b { rn: r(rn) },
-                ReadMr2b { rn } => ReadMr2b { rn: r(rn) },
-                WriteMr0f { rn } => WriteMr0f { rn: r(rn) },
-                WriteMr1f { rn } => WriteMr1f { rn: r(rn) },
-                WriteMr2f { rn } => WriteMr2f { rn: r(rn) },
-                WriteMr0b { rn } => WriteMr0b { rn: r(rn) },
-                WriteMr1b { rn } => WriteMr1b { rn: r(rn) },
-                WriteMr2b { rn } => WriteMr2b { rn: r(rn) },
-            }
-        }),
+        ComputeOp::Mul(m) => ComputeOp::Mul(m.map_regs(r)),
         ComputeOp::Shift(s) => ComputeOp::Shift({
             use ShiftOp::*;
             match s {

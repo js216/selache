@@ -6699,24 +6699,7 @@ fn alu_writes_reg(op: &selinstr::encode::AluOp, reg: u32) -> bool {
 }
 
 fn mul_writes_reg(op: &selinstr::encode::MulOp, reg: u32) -> bool {
-    use selinstr::encode::MulOp::*;
-    match *op {
-        MulSsf { rn, .. }
-        | MulSsi { rn, .. }
-        | FMul { rn, .. }
-        | MacSsf { rn, .. }
-        | SatMrf { rn }
-        | SatMrb { rn }
-        | RndMrfReg { rn }
-        | RndMrbReg { rn }
-        | ReadMr0f { rn }
-        | ReadMr1f { rn }
-        | ReadMr2f { rn }
-        | ReadMr0b { rn }
-        | ReadMr1b { rn }
-        | ReadMr2b { rn } => rn == reg,
-        _ => false,
-    }
+    op.result_reg() == Some(reg)
 }
 
 fn shift_writes_reg(op: &selinstr::encode::ShiftOp, reg: u32) -> bool {
@@ -9278,7 +9261,7 @@ fn swap_compute_sources_raw(
     a: u32,
     b: u32,
 ) -> selinstr::encode::ComputeOp {
-    use selinstr::encode::{AluOp, ComputeOp, FaluOp, MulOp, ShiftOp};
+    use selinstr::encode::{AluOp, ComputeOp, FaluOp, MulAcc, MulDst, MulMod, MulOp, ShiftOp};
     let r = |reg: u32| swap_reg(reg, a, b);
     match *op {
         ComputeOp::Alu(ref alu) => ComputeOp::Alu(match *alu {
@@ -9324,16 +9307,9 @@ fn swap_compute_sources_raw(
             other => other,
         }),
         ComputeOp::Mul(ref mul) => ComputeOp::Mul(match *mul {
-            MulOp::MulSsf { rn, rx, ry } => MulOp::MulSsf {
-                rn,
-                rx: r(rx),
-                ry: r(ry),
-            },
-            MulOp::MulSsi { rn, rx, ry } => MulOp::MulSsi {
-                rn,
-                rx: r(rx),
-                ry: r(ry),
-            },
+            MulOp::Fix { dst: dst @ MulDst::Reg(_), acc: MulAcc::None, m: m @ (MulMod::SSF | MulMod::SSI), rx, ry } => {
+                MulOp::Fix { dst, acc: MulAcc::None, m, rx: r(rx), ry: r(ry) }
+            }
             MulOp::FMul { rn, rx, ry } => MulOp::FMul {
                 rn,
                 rx: r(rx),
@@ -10181,7 +10157,7 @@ fn eliminate_dead_copies(
     // and writes are fully captured; stop (and keep the copy) at the first
     // instruction outside that set.
     let reads_fully_modeled = |instr: &Instruction| -> bool {
-        use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
+        use selinstr::encode::{AluOp, ComputeOp, MulAcc, MulDst, MulMod, MulOp, ShiftOp};
         match instr {
             // LoadImm of a data register reads no data register.
             Instruction::LoadImm { ureg, .. } => *ureg < 0x10,
@@ -10204,7 +10180,8 @@ fn eliminate_dead_copies(
                 ),
                 ComputeOp::Mul(m) => matches!(
                     m,
-                    MulOp::MulSsf { .. } | MulOp::MulSsi { .. } | MulOp::FMul { .. }
+                    MulOp::Fix { dst: MulDst::Reg(_), acc: MulAcc::None, m: MulMod::SSF | MulMod::SSI, .. }
+                        | MulOp::FMul { .. }
                 ),
                 ComputeOp::Shift(s) => {
                     matches!(s, ShiftOp::Lshift { .. } | ShiftOp::Ashift { .. })
@@ -10545,7 +10522,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
 }
 
 fn rewrite_dest(mi: &MachInstr, old_dst: u32, new_dst: u32) -> Option<MachInstr> {
-    use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
+    use selinstr::encode::{AluOp, ComputeOp, MulAcc, MulDst, MulMod, MulOp, ShiftOp};
     let new_instr = match mi.instr {
         Instruction::Compute { cond, compute } => {
             let new_compute = match compute {
@@ -10588,16 +10565,11 @@ fn rewrite_dest(mi: &MachInstr, old_dst: u32, new_dst: u32) -> Option<MachInstr>
                 }
                 ComputeOp::Mul(mul) => {
                     let new_mul = match mul {
-                        MulOp::MulSsf { rn, rx, ry } if rn == old_dst => MulOp::MulSsf {
-                            rn: new_dst,
-                            rx,
-                            ry,
-                        },
-                        MulOp::MulSsi { rn, rx, ry } if rn == old_dst => MulOp::MulSsi {
-                            rn: new_dst,
-                            rx,
-                            ry,
-                        },
+                        MulOp::Fix { dst: MulDst::Reg(rn), acc: MulAcc::None, m: m @ (MulMod::SSF | MulMod::SSI), rx, ry }
+                            if rn == old_dst =>
+                        {
+                            MulOp::Fix { dst: MulDst::Reg(new_dst), acc: MulAcc::None, m, rx, ry }
+                        }
                         MulOp::FMul { rn, rx, ry } if rn == old_dst => MulOp::FMul {
                             rn: new_dst,
                             rx,
@@ -10941,7 +10913,7 @@ fn remap_compute_sources(
     from: u32,
     to: u32,
 ) -> selinstr::encode::ComputeOp {
-    use selinstr::encode::{AluOp, ComputeOp, MulOp, ShiftOp};
+    use selinstr::encode::{AluOp, ComputeOp, MulAcc, MulDst, MulMod, MulOp, ShiftOp};
     let r = |reg: u32| if reg == from { to } else { reg };
     match *op {
         ComputeOp::Alu(ref a) => ComputeOp::Alu(match *a {
@@ -10987,16 +10959,9 @@ fn remap_compute_sources(
             other => other,
         }),
         ComputeOp::Mul(ref m) => ComputeOp::Mul(match *m {
-            MulOp::MulSsf { rn, rx, ry } => MulOp::MulSsf {
-                rn,
-                rx: r(rx),
-                ry: r(ry),
-            },
-            MulOp::MulSsi { rn, rx, ry } => MulOp::MulSsi {
-                rn,
-                rx: r(rx),
-                ry: r(ry),
-            },
+            MulOp::Fix { dst: dst @ MulDst::Reg(_), acc: MulAcc::None, m: m @ (MulMod::SSF | MulMod::SSI), rx, ry } => {
+                MulOp::Fix { dst, acc: MulAcc::None, m, rx: r(rx), ry: r(ry) }
+            }
             MulOp::FMul { rn, rx, ry } => MulOp::FMul {
                 rn,
                 rx: r(rx),

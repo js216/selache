@@ -618,26 +618,11 @@ fn mul_to_23bit(mul: &MulOp) -> Option<u32> {
     // Opcodes match the 48-bit `encode_mul`; the 32-bit VISA
     // short-compute form shares the full 8-bit opcode field with
     // the 48-bit form.
-    let (opcode, rn, rx, ry): (u8, Ureg, Ureg, Ureg) = match *mul {
-        MulOp::MulSsi { rn, rx, ry } => (0x70, rn, rx, ry),
-        MulOp::MulSsf { rn, rx, ry } => (0x78, rn, rx, ry),
-        MulOp::MrfMulSsi { rx, ry } => (0x74, 0, rx, ry),
-        MulOp::MrfMulSsf { rx, ry } => (0x7C, 0, rx, ry),
-        MulOp::MrbMulSsf { rx, ry } => (0x7E, 0, rx, ry),
-        MulOp::MrfMulUuf { rx, ry } => (0x4C, 0, rx, ry),
-        MulOp::MrfMulUui { rx, ry } => (0x44, 0, rx, ry),
-        MulOp::MacSsf { rn, rx, ry } => (0xB8, rn, rx, ry),
-        MulOp::MrfMacSsf { rx, ry } => (0xBC, 0, rx, ry),
-        MulOp::MrbMacSsf { rx, ry } => (0xBE, 0, rx, ry),
-        MulOp::MrfMsubSsf { rx, ry } => (0xFC, 0, rx, ry),
-        MulOp::MrbMsubSsf { rx, ry } => (0xFE, 0, rx, ry),
-        MulOp::SatMrf { rn } => (0x08, rn, 0, 0),
-        MulOp::SatMrb { rn } => (0x0A, rn, 0, 0),
-        MulOp::ClrMrf => (0x14, 0, 0, 0),
-        MulOp::ClrMrb => (0x16, 0, 0, 0),
-        MulOp::FMul { rn, rx, ry } => (0x30, rn, rx, ry),
-        _ => return None, // TRNC etc.
-    };
+    // A rounding and a saturation back into the MR register stay 48-bit.
+    if matches!(mul, MulOp::Rnd { .. } | MulOp::Sat { rn: None, .. }) {
+        return None;
+    }
+    let (opcode, rn, rx, ry) = mul.opcode()?;
     if rn > 15 || rx > 15 || ry > 15 {
         return None;
     }

@@ -4,6 +4,7 @@
 
 //! SHARC+ 48-bit instruction disassembler.
 
+use crate::encode::{Mr, MulAcc, MulDst, MulOp};
 use std::fmt::Write;
 
 /// One disassembled instruction.
@@ -378,47 +379,50 @@ fn decode_dmul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
     }
 }
 
+/// A MULOP opcode's instruction (Programming Reference, Table 18-7).
+/// The transfers between an MR register and a data register are a compute
+/// field of their own, which `decode_compute` reads before it gets here.
 fn decode_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
-    // Mirror of `encode_mul`; see the comment there for the
-    // structured opcode templates.
-    //
-    // MR-register transfers (`Rn = MRxF/B`, `MRxF/B = Rn`) live in
-    // their own sub-encoding with `bit[22]=1`, decoded ahead of
-    // `decode_mul` in `decode_compute`. They are NOT reachable here:
-    // reaching this arm with cu=1 means a real multiplier op, not an
-    // MR move. The earlier 0x00..0x06 / 0x10..0x12 / 0x20..0x22
-    // MR-transfer arms in this match were left over from the buggy
-    // encoder that put MR moves into the MUL slot, which on real
-    // silicon ran a multiplier op instead of transferring MRxF/B.
+    match MulOp::from_opcode(opcode, rn, rx, ry) {
+        Some(op) => mul_text(&op),
+        None => format!("MUL opcode 0x{opcode:02X}"),
+    }
+}
+
+/// The text of a multiplier operation of Table 18-7.  MOD1 is always
+/// written; (SF), which a saturation or rounding has when it names no
+/// modifier, is not.
+pub(crate) fn mul_text(op: &MulOp) -> String {
     let r = |i: u32| dreg(i, false);
-    let f = |i: u32| dreg(i, true);
-    match opcode {
-        // The rounding block is RND, not TRNC, which is not a
-        // mnemonic, and both blocks sat one code low.
-        0x09 => format!("{} = SAT MRF", r(rn)),
-        0x0B => format!("{} = SAT MRB", r(rn)),
-        0x0D => "MRF = SAT MRF".into(),
-        0x0F => "MRB = SAT MRB".into(),
-        0x14 => "MRF = 0".into(),
-        0x16 => "MRB = 0".into(),
-        0x19 => format!("{} = RND MRF", r(rn)),
-        0x1B => format!("{} = RND MRB", r(rn)),
-        0x1D => "MRF = RND MRF".into(),
-        0x1F => "MRB = RND MRB".into(),
-        0x30 => format!("{} = {} * {}", f(rn), f(rx), f(ry)),
-        0x44 => format!("MRF = {} * {} (UUI)", r(rx), r(ry)),
-        0x4C => format!("MRF = {} * {} (UUF)", r(rx), r(ry)),
-        0x70 => format!("{} = {} * {} (SSI)", r(rn), r(rx), r(ry)),
-        0x74 => format!("MRF = {} * {} (SSI)", r(rx), r(ry)),
-        0x78 => format!("{} = {} * {} (SSF)", r(rn), r(rx), r(ry)),
-        0x7C => format!("MRF = {} * {} (SSF)", r(rx), r(ry)),
-        0x7E => format!("MRB = {} * {} (SSF)", r(rx), r(ry)),
-        0xB8 => format!("{} = MRF + {} * {} (SSF)", r(rn), r(rx), r(ry)),
-        0xBC => format!("MRF = MRF + {} * {} (SSF)", r(rx), r(ry)),
-        0xBE => format!("MRB = MRB + {} * {} (SSF)", r(rx), r(ry)),
-        0xFC => format!("MRF = MRF - {} * {} (SSF)", r(rx), r(ry)),
-        0xFE => format!("MRB = MRB - {} * {} (SSF)", r(rx), r(ry)),
-        _ => format!("MUL opcode 0x{opcode:02X}"),
+    let dest = |rn: Option<u32>, mr: Mr| rn.map_or(mr.name().to_string(), r);
+    match *op {
+        MulOp::Fix { dst, acc, m, rx, ry } => {
+            let dst = match dst {
+                MulDst::Reg(rn) => r(rn),
+                MulDst::Mr(mr) => mr.name().to_string(),
+            };
+            let acc = match acc {
+                MulAcc::None => String::new(),
+                MulAcc::Add(mr) => format!("{} + ", mr.name()),
+                MulAcc::Sub(mr) => format!("{} - ", mr.name()),
+            };
+            format!("{dst} = {acc}{} * {} ({})", r(rx), r(ry), m.name())
+        }
+        MulOp::Sat { rn, mr, signed, frac } => {
+            let m = match (signed, frac) {
+                (true, true) => "",
+                (false, true) => " (UF)",
+                (true, false) => " (SI)",
+                (false, false) => " (UI)",
+            };
+            format!("{} = SAT {}{m}", dest(rn, mr), mr.name())
+        }
+        MulOp::Rnd { rn, mr, signed } => {
+            format!("{} = RND {}{}", dest(rn, mr), mr.name(), if signed { "" } else { " (UF)" })
+        }
+        MulOp::Clr(mr) => format!("{} = 0", mr.name()),
+        MulOp::FMul { rn, rx, ry } => format!("{} = {} * {}", dreg(rn, true), dreg(rx, true), dreg(ry, true)),
+        _ => unreachable!("an MR transfer has no MULOP opcode"),
     }
 }
 

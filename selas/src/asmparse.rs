@@ -10,7 +10,7 @@
 use crate::error::{Error, Result};
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, DfaluOp, DmulOp, FaluOp, Instruction, LoopCounter,
-    MemAccess, MemWidth, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
+    MemAccess, MemWidth, Mr, MulAcc, MulDst, MulMod, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
 };
 
 // ---------------------------------------------------------------------------
@@ -930,6 +930,14 @@ fn is_label_token(tok: &str) -> bool {
             | "UUF"
             | "SUF"
             | "USF"
+            | "SSFR"
+            | "SUFR"
+            | "USFR"
+            | "UUFR"
+            | "SF"
+            | "UF"
+            | "SI"
+            | "UI"
             | "ELSE"
             | "IF"
             // Suffixes and mnemonics that reach here as bare words.  A
@@ -4040,53 +4048,31 @@ fn parse_mr_field_write(text: &str, line: u32) -> Result<ComputeOp> {
 }
 
 fn parse_mr_op(text: &str, line: u32) -> Result<ComputeOp> {
-    // "MRF = 0", "MRB = 0", "MRF = TRNC MRF", etc.
-    // "MRF = Rx * Ry (SSF)", "MRF = MRF + Rx * Ry (SSF)", etc.
+    // "MRF = 0", "MRF = RND MRF", "MRB = SAT MRB (UI)",
+    // "MRF = Rx * Ry (SSF)", "MRB = MRB - Rx * Ry (UUI)"
     if let Some(eq) = text.find('=') {
-        let lhs = text[..eq].trim();
+        let mr = match text[..eq].trim() {
+            "MRF" => Some(Mr::F),
+            "MRB" => Some(Mr::B),
+            _ => None,
+        };
         let rhs = text[eq + 1..].trim();
-
-        let is_b = lhs == "MRB";
-
-        // MRF = 0 / MRB = 0
-        if rhs == "0" {
-            return if is_b {
-                Ok(ComputeOp::Mul(MulOp::ClrMrb))
-            } else {
-                Ok(ComputeOp::Mul(MulOp::ClrMrf))
-            };
-        }
-
-        // MRF = RND MRF / MRB = RND MRB, and the saturating pair that
-        // writes back to the accumulator.  TRNC is not a mnemonic
-        // selas takes; RND is what this opcode block is.
-        if rhs == "RND MRF" {
-            return Ok(ComputeOp::Mul(MulOp::RndMrf));
-        }
-        if rhs == "RND MRB" {
-            return Ok(ComputeOp::Mul(MulOp::RndMrb));
-        }
-        if rhs == "SAT MRF" {
-            return Ok(ComputeOp::Mul(MulOp::SatMrfDest));
-        }
-        if rhs == "SAT MRB" {
-            return Ok(ComputeOp::Mul(MulOp::SatMrbDest));
-        }
-
-        // MRF = MRF + Rx * Ry (SSF) — accumulate must precede plain multiply
-        // since the accumulate form also contains '*'.
-        if rhs.starts_with("MRF + ") || rhs.starts_with("MRB + ") {
-            let mul_part = &rhs[6..];
-            return parse_mr_mul_acc_sub(lhs, mul_part, true, line);
-        }
-        if rhs.starts_with("MRF - ") || rhs.starts_with("MRB - ") {
-            let mul_part = &rhs[6..];
-            return parse_mr_mul_acc_sub(lhs, mul_part, false, line);
-        }
-
-        // MRF = Rx * Ry (SSF) etc.
-        if rhs.contains('*') {
-            return parse_mr_mul(lhs, rhs, line);
+        if let Some(mr) = mr {
+            if rhs == "0" {
+                return Ok(ComputeOp::Mul(MulOp::Clr(mr)));
+            }
+            if let Some(op) = parse_sat_rnd(None, rhs, line)? {
+                return match op {
+                    MulOp::Sat { mr: from, .. } | MulOp::Rnd { mr: from, .. } if from != mr => Err(Error::Parse {
+                        line,
+                        msg: format!("{} takes its saturated or rounded value from itself only", mr.name()),
+                    }),
+                    op => Ok(ComputeOp::Mul(op)),
+                };
+            }
+            if rhs.contains('*') {
+                return parse_fix_mul(MulDst::Mr(mr), rhs, line);
+            }
         }
     }
 
@@ -4096,115 +4082,77 @@ fn parse_mr_op(text: &str, line: u32) -> Result<ComputeOp> {
     })
 }
 
-fn parse_mr_mul(lhs: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
-    // "Rx * Ry (SSF)" or "Rx * Ry (UUF)"
-    let star = rhs.find('*').unwrap();
-    let rx_str = rhs[..star].trim();
-    let after_star = rhs[star + 1..].trim();
-    // Remove optional "(SSF)" or "(UUF)" suffix
-    let ry_end = after_star.find('(').unwrap_or(after_star.len());
-    let ry_str = after_star[..ry_end].trim();
-    let modifier = if ry_end < after_star.len() {
-        after_star[ry_end..].trim()
+/// `SAT MRx MOD2` or `RND MRx MOD3` into `rn`, or back into the MR
+/// register with none; `None` when `rhs` is neither.  Without a modifier
+/// each is (SF) (Programming Reference, Table 3-8).
+fn parse_sat_rnd(rn: Option<Ureg>, rhs: &str, line: u32) -> Result<Option<MulOp>> {
+    let t: String = rhs.chars().filter(|c| !c.is_whitespace()).collect();
+    let (sat, rest) = if let Some(r) = t.strip_prefix("SATMR") {
+        (true, r)
+    } else if let Some(r) = t.strip_prefix("RNDMR") {
+        (false, r)
     } else {
-        ""
+        return Ok(None);
     };
-
-    let rx = parse_dreg(rx_str, line)?;
-    let ry = parse_dreg(ry_str, line)?;
-    let is_b = lhs == "MRB";
-
-    let m = mul_modifier(modifier);
-    if is_b {
-        // Only the fractional signed form of an MRB multiply has an
-        // encoding.  The others used to fall through to the MRF arms
-        // above, which wrote the wrong accumulator without a word.
-        return match m.as_str() {
-            "SSF" => Ok(ComputeOp::Mul(MulOp::MrbMulSsf { rx, ry })),
-            _ => Err(unsupported_mul("MRB = Rx * Ry", &m, line)),
-        };
-    }
-    match m.as_str() {
-        "UUI" => Ok(ComputeOp::Mul(MulOp::MrfMulUui { rx, ry })),
-        "UUF" => Ok(ComputeOp::Mul(MulOp::MrfMulUuf { rx, ry })),
-        "SSI" => Ok(ComputeOp::Mul(MulOp::MrfMulSsi { rx, ry })),
-        "SSF" => Ok(ComputeOp::Mul(MulOp::MrfMulSsf { rx, ry })),
-        _ => Err(unsupported_mul("MRF = Rx * Ry", &m, line)),
-    }
+    let (mr, modifier) = match (rest.get(..1), rest.get(1..)) {
+        (Some("F"), Some(m)) => (Mr::F, m),
+        (Some("B"), Some(m)) => (Mr::B, m),
+        _ => return Ok(None),
+    };
+    let op = match (sat, modifier) {
+        (true, "" | "(SF)") => MulOp::Sat { rn, mr, signed: true, frac: true },
+        (true, "(UF)") => MulOp::Sat { rn, mr, signed: false, frac: true },
+        (true, "(SI)") => MulOp::Sat { rn, mr, signed: true, frac: false },
+        (true, "(UI)") => MulOp::Sat { rn, mr, signed: false, frac: false },
+        (false, "" | "(SF)") => MulOp::Rnd { rn, mr, signed: true },
+        (false, "(UF)") => MulOp::Rnd { rn, mr, signed: false },
+        _ => {
+            return Err(Error::Parse {
+                line,
+                msg: format!(
+                    "{modifier} is not a modifier of {}; it takes {}",
+                    if sat { "SAT" } else { "RND" },
+                    if sat { "(SF), (UF), (SI) or (UI)" } else { "(SF) or (UF)" }
+                ),
+            })
+        }
+    };
+    Ok(Some(op))
 }
 
-/// The multiplier modifier in `(SSI)`, `(UUF)` and friends, normalised.
-/// Absent means the SHARC default, signed-signed fractional.
-fn mul_modifier(text: &str) -> String {
-    let Some(open) = text.find('(') else {
-        return "SSF".to_string();
+/// `Rx * Ry MOD1`, `MRx + Rx * Ry MOD1` or `MRx - Rx * Ry MOD1` into
+/// `dst`.  Without a modifier it is (SSF) (Programming Reference, Table
+/// 3-8).
+fn parse_fix_mul(dst: MulDst, rhs: &str, line: u32) -> Result<ComputeOp> {
+    let bad = |msg: String| Error::Parse { line, msg };
+    let t: String = rhs.chars().filter(|c| !c.is_whitespace()).collect();
+    let (acc, body) = match (t.get(..4), t.get(4..)) {
+        (Some("MRF+"), Some(b)) => (MulAcc::Add(Mr::F), b),
+        (Some("MRB+"), Some(b)) => (MulAcc::Add(Mr::B), b),
+        (Some("MRF-"), Some(b)) => (MulAcc::Sub(Mr::F), b),
+        (Some("MRB-"), Some(b)) => (MulAcc::Sub(Mr::B), b),
+        _ => (MulAcc::None, t.as_str()),
     };
-    let close = text[open + 1..].find(')').map(|i| open + 1 + i);
-    let Some(close) = close else {
-        return "SSF".to_string();
+    let (body, name) = match body.find('(') {
+        Some(open) => {
+            let name = body[open + 1..].strip_suffix(')').ok_or_else(|| bad(format!("unclosed modifier in `{rhs}`")))?;
+            (&body[..open], name)
+        }
+        None => (body, "SSF"),
     };
-    let inner: String = text[open + 1..close]
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    if inner.is_empty() {
-        "SSF".to_string()
-    } else {
-        inner.to_ascii_uppercase()
-    }
-}
-
-/// Refuse a multiplier modifier that has no encoding here.
-///
-/// Each of these parses used to end in a fallthrough that returned the
-/// signed-signed fractional form, so `(SUI)` assembled as `(SSF)` and an
-/// `MRB` destination with any modifier but SSF assembled as `MRF` --- a
-/// different accumulator, silently.  A form without an established
-/// encoding is refused.
-fn unsupported_mul(form: &str, modifier: &str, line: u32) -> Error {
-    Error::Parse {
-        line,
-        msg: format!(
-            "`{form}` with ({modifier}) has no encoding here; \
-             supported: {}",
-            match form {
-                "Rn = Rx * Ry" => "SSI, SSF",
-                "MRF = Rx * Ry" => "SSI, SSF, UUI, UUF",
-                _ => "SSF",
-            }
-        ),
-    }
-}
-
-fn parse_mr_mul_acc_sub(lhs: &str, mul_expr: &str, is_acc: bool, line: u32) -> Result<ComputeOp> {
-    let star = mul_expr.find('*').ok_or_else(|| Error::Parse {
-        line,
-        msg: "expected '*' in MR accumulate".into(),
+    let m = MulMod::parse(name).ok_or_else(|| {
+        bad(format!(
+            "({name}) is not a multiplier modifier: S or U for each input, then I, F or FR"
+        ))
     })?;
-    let rx_str = mul_expr[..star].trim();
-    let after_star = mul_expr[star + 1..].trim();
-    let ry_end = after_star.find('(').unwrap_or(after_star.len());
-    let ry_str = after_star[..ry_end].trim();
-
-    let rx = parse_dreg(rx_str, line)?;
-    let ry = parse_dreg(ry_str, line)?;
-    let is_b = lhs == "MRB";
-
-    let m = mul_modifier(mul_expr);
-    if m != "SSF" {
-        let form = if is_acc {
-            "MRx = MRx + Rx * Ry"
-        } else {
-            "MRx = MRx - Rx * Ry"
-        };
-        return Err(unsupported_mul(form, &m, line));
+    let (x, y) = body.split_once('*').ok_or_else(|| bad(format!("expected '*' in `{rhs}`")))?;
+    let op = MulOp::Fix { dst, acc, m, rx: parse_dreg(x, line)?, ry: parse_dreg(y, line)? };
+    if op.opcode().is_none() {
+        return Err(bad(format!(
+            "`{rhs}` into an MR register must accumulate from the same register"
+        )));
     }
-    match (is_b, is_acc) {
-        (false, true) => Ok(ComputeOp::Mul(MulOp::MrfMacSsf { rx, ry })),
-        (true, true) => Ok(ComputeOp::Mul(MulOp::MrbMacSsf { rx, ry })),
-        (false, false) => Ok(ComputeOp::Mul(MulOp::MrfMsubSsf { rx, ry })),
-        (true, false) => Ok(ComputeOp::Mul(MulOp::MrbMsubSsf { rx, ry })),
-    }
+    Ok(ComputeOp::Mul(op))
 }
 
 // ---------------------------------------------------------------------------
@@ -4312,38 +4260,9 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
         return parse_reg_mul(rn, rhs, is_float, line);
     }
 
-    // SAT MRF / SAT MRB
-    if rhs == "SAT MRF" {
-        return Ok(ComputeOp::Mul(MulOp::SatMrf { rn }));
-    }
-    if rhs == "SAT MRB" {
-        return Ok(ComputeOp::Mul(MulOp::SatMrb { rn }));
-    }
-
-    // RND MRF / RND MRB
-    if rhs == "RND MRF" {
-        return Ok(ComputeOp::Mul(MulOp::RndMrfReg { rn }));
-    }
-    if rhs == "RND MRB" {
-        return Ok(ComputeOp::Mul(MulOp::RndMrbReg { rn }));
-    }
-
-    // MRF + Rx * Ry (SSF)
-    if rhs.starts_with("MRF + ") || rhs.starts_with("MRB + ") {
-        let is_b = rhs.starts_with("MRB");
-        let mul_part = &rhs[6..];
-        let star = mul_part.find('*').ok_or_else(|| Error::Parse {
-            line,
-            msg: "expected '*' in accumulate multiply".into(),
-        })?;
-        let rx_str = mul_part[..star].trim();
-        let after_star = mul_part[star + 1..].trim();
-        let ry_end = after_star.find('(').unwrap_or(after_star.len());
-        let ry_str = after_star[..ry_end].trim();
-        let rx = parse_dreg(rx_str, line)?;
-        let ry = parse_dreg(ry_str, line)?;
-        let _ = is_b; // MRF vs MRB distinction handled by encoder
-        return Ok(ComputeOp::Mul(MulOp::MacSsf { rn, rx, ry }));
+    // SAT MRx / RND MRx
+    if let Some(op) = parse_sat_rnd(Some(rn), rhs, line)? {
+        return Ok(ComputeOp::Mul(op));
     }
 
     // Int/float conversion: FIX, FLOAT, TRUNC (mixed register types)
@@ -4908,31 +4827,11 @@ fn parse_fext_fdep(rn: Ureg, rest: &str, kind: &str, line: u32) -> Result<Comput
 }
 
 fn parse_reg_mul(rn: Ureg, rhs: &str, is_float: bool, line: u32) -> Result<ComputeOp> {
-    let star = rhs.find('*').unwrap();
-    let rx_str = rhs[..star].trim();
-    let after_star = rhs[star + 1..].trim();
-    let ry_end = after_star.find('(').unwrap_or(after_star.len());
-    let ry_str = after_star[..ry_end].trim();
-    let modifier = if ry_end < after_star.len() {
-        after_star[ry_end..].trim()
-    } else {
-        ""
-    };
-
-    let rx = parse_dreg(rx_str, line)?;
-    let ry = parse_dreg(ry_str, line)?;
-
-    if is_float {
-        return Ok(ComputeOp::Mul(MulOp::FMul { rn, rx, ry }));
+    if !is_float {
+        return parse_fix_mul(MulDst::Reg(rn), rhs, line);
     }
-    // Signed-signed fractional is the SHARC default when no modifier is
-    // given.  (UUI) and the mixed-sign forms used to land here too and
-    // assemble as that default.
-    match mul_modifier(modifier).as_str() {
-        "SSI" => Ok(ComputeOp::Mul(MulOp::MulSsi { rn, rx, ry })),
-        "SSF" => Ok(ComputeOp::Mul(MulOp::MulSsf { rn, rx, ry })),
-        m => Err(unsupported_mul("Rn = Rx * Ry", m, line)),
-    }
+    let (x, y) = rhs.split_once('*').unwrap();
+    Ok(ComputeOp::Mul(MulOp::FMul { rn, rx: parse_dreg(x, line)?, ry: parse_dreg(y, line)? }))
 }
 
 fn parse_min_max_clip(
@@ -5904,10 +5803,8 @@ mod tests {
         }
     }
 
-    // The multiplier words.  Each parse used to end in a
-    // fallthrough to the signed-signed fractional form, so a modifier it
-    // did not recognise assembled as (SSF) and an MRB destination became
-    // MRF -- a different accumulator, with nothing said.
+    // The multiplier words.  A modifier or accumulator the parser does
+    // not know is refused, not read as another.
     #[test]
     fn multiplier_modifiers_encode_or_are_refused() {
         for (text, want) in [
@@ -5919,19 +5816,37 @@ mod tests {
             ("R8 = R1 * R2 (SSF)", 0x013e00178812),
             ("MRB = R1 * R2 (SSF)", 0x013e0017e012),
             ("MRF = MRF + R1 * R2 (SSF)", 0x013e001bc012),
+            ("MRB = R2 * R4 (UUI)", 0x013e00146024),
+            ("MRF = R1 * R2 (SUI)", 0x013e00154012),
+            ("R8 = R1 * R2 (UUI)", 0x013e00140812),
+            ("R8 = R1 * R2 (UUF)", 0x013e00148812),
+            ("R8 = R1 * R2", 0x013e00178812),
+            ("MRF = MRF + R1 * R2 (UUI)", 0x013e00184012),
+            ("R8 = MRF + R1 * R2 (SSI)", 0x013e001b0812),
+            ("R8 = MRB + R1 * R2 (SSI)", 0x013e001b2812),
+            ("R8 = MRB - R1 * R2 (USFR)", 0x013e001eb812),
+            ("MRB = MRB - R1 * R2 (SSFR)", 0x013e001ff012),
+            ("R8 = SAT MRF (UI)", 0x013e00100800),
+            ("MRB = SAT MRB (SF)", 0x013e0010f000),
+            ("MRF = RND MRF (UF)", 0x013e0011c000),
         ] {
             let instr = parse_instruction(text)
                 .unwrap_or_else(|e| panic!("{text}: {e}"));
             let got = encode::encode_word(&instr).expect("encode");
             assert_eq!(got, want, "{text}");
         }
-        // No encoding here, so they must be refused rather than turned
+        // No encoding, so they must be refused rather than turned
         // into a multiply the programmer did not write.
         for text in [
-            "MRB = R2 * R4 (UUI)",
-            "MRF = R1 * R2 (SUI)",
-            "R8 = R1 * R2 (UUI)",
-            "MRF = MRF + R1 * R2 (UUI)",
+            "R8 = R1 * R2 (SSIR)",
+            "R8 = R1 * R2 (SSX)",
+            "R8 = R1 * R2 (SF)",
+            "MRF = MRB + R1 * R2 (SSF)",
+            "MRB = MRF - R1 * R2 (SSF)",
+            "MRF = SAT MRB",
+            "MRB = RND MRF",
+            "R8 = RND MRF (SI)",
+            "R8 = SAT MRF (SSF)",
         ] {
             assert!(parse_instruction(text).is_err(), "{text} was accepted");
         }
@@ -6267,7 +6182,7 @@ mod tests {
     fn roundtrip_mul_mrf() {
         roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::MrfMulSsf { rx: 2, ry: 3 }),
+            compute: ComputeOp::Mul(MulOp::mrf_mul_ssf(2, 3)),
         });
     }
 
@@ -6275,11 +6190,7 @@ mod tests {
     fn roundtrip_mul_reg() {
         roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::MulSsf {
-                rn: 1,
-                rx: 5,
-                ry: 6,
-            }),
+            compute: ComputeOp::Mul(MulOp::mul_ssf(1, 5, 6)),
         });
     }
 
@@ -6550,16 +6461,43 @@ mod tests {
     fn roundtrip_mul_clear_mrf() {
         roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::ClrMrf),
+            compute: ComputeOp::Mul(MulOp::Clr(Mr::F)),
         });
     }
 
     #[test]
-    fn roundtrip_mul_trnc_mrf() {
+    fn roundtrip_mul_rnd_mrf() {
         roundtrip(&Instruction::Compute {
             cond: 31,
-            compute: ComputeOp::Mul(MulOp::RndMrf),
+            compute: ComputeOp::Mul(MulOp::Rnd { rn: None, mr: Mr::F, signed: true }),
         });
+    }
+
+    /// Every opcode of the Programming Reference's Table 18-7 disassembles
+    /// to text that parses back to the same operation, from the 48-bit
+    /// form and from the 32-bit one.
+    #[test]
+    fn every_mulop_opcode_parses_back() {
+        let mut valid = 0;
+        for opcode in 0..=255u8 {
+            let Some(op) = MulOp::from_opcode(opcode, 3, 5, 9) else {
+                continue;
+            };
+            valid += 1;
+            let (_, rn, rx, ry) = op.opcode().unwrap();
+            let instr = Instruction::Compute { cond: 31, compute: ComputeOp::Mul(op) };
+            let word = encode::encode(&instr).expect("encode");
+            let text = disasm::disassemble(&word, 0, false).remove(0).text;
+            assert_eq!(parse_instruction(&text).unwrap_or_else(|e| panic!("{text}: {e}")), instr, "{text}");
+            let field = 1u32 << 20 | (opcode as u32) << 12 | rn << 8 | rx << 4 | ry;
+            let short = (0x0180_0000u32 | field).to_be_bytes().to_vec();
+            let chosen = selinstr::visa_encode::visa_encode(&instr, word[..].try_into().unwrap()).to_bytes();
+            for parcels in [short, chosen] {
+                let text = selinstr::visa::disassemble_visa(&parcels, 0, disasm::decode_instruction).remove(0).text;
+                assert_eq!(parse_instruction(&text).unwrap_or_else(|e| panic!("{text}: {e}")), instr, "{text}");
+            }
+        }
+        assert_eq!(valid, 159);
     }
 
     #[test]
