@@ -9,8 +9,6 @@ members = [
     "selinstr",
     "selload",
     "selhex",
-    "selinit",
-    "selmem",
     "selpatch",
     "selsim",
     "selsyms",

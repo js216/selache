@@ -264,7 +264,6 @@ mod tests {
             "-e",
             "-ek",
             "-S",
-            "-selinit",
             "-sp",
             "-xref",
             "-si-revision",

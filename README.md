@@ -18,8 +18,6 @@ Utilities:
 - **selar**: ELF archive tool for static libraries (.dlb)
 - **seldump**: dump ELF headers, symbols, relocations, code, archives
 - **selhex**: convert Intel HEX32 to Motorola S-record
-- **selinit**: generate runtime memory initializer tables
-- **selmem**: build the boot-time initializer stream into a section
 - **selpatch**: extract or replace raw section content in ELF
 - **selsyms**: print global/weak symbols as LDF RESOLVE() lines
 - **selsim**: run a linked executable on the host, UART0 to stdout

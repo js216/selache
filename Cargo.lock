@@ -55,13 +55,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "selinit"
-version = "0.1.0"
-dependencies = [
- "selelf",
-]
-
-[[package]]
 name = "selinstr"
 version = "0.1.0"
 
@@ -71,13 +64,6 @@ version = "0.1.0"
 dependencies = [
  "selelf",
  "selinstr",
-]
-
-[[package]]
-name = "selmem"
-version = "0.1.0"
-dependencies = [
- "selelf",
 ]
 
 [[package]]
