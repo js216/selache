@@ -6066,6 +6066,7 @@ fn emit_function_with(
     ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir)) } else { ir };
     // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
     ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
+    ir = if graph { crate::loops::unroll_inner_loops(&ir) } else { ir };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).

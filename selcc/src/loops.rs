@@ -1882,6 +1882,135 @@ pub fn select_computes(ops: &[IrOp]) -> Vec<IrOp> {
     out.into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, op)| op).collect()
 }
 
+/// The most operations the passes of an unrolled loop may come to
+/// (unroll_inner_loops): each is an instruction, about a word of code,
+/// against the 12 cycles the DO's set-up and exit cost every time the
+/// loop is entered.
+const UNROLLED_OPS: usize = 64;
+
+/// Whether an unrolled body may hold `op`: an operation of one
+/// instruction, or of none.  A call, a division, a 64-bit or `double`
+/// operation is many, and a loop of those gains little by losing its DO.
+fn unrolls(op: &IrOp) -> bool {
+    match op {
+        IrOp::Load(..)
+        | IrOp::Store(..)
+        | IrOp::LoadSub(..)
+        | IrOp::StoreSub(..)
+        | IrOp::ReadGlobal(..)
+        | IrOp::StoreGlobal(..)
+        | IrOp::Cmp(..)
+        | IrOp::UCmp(..)
+        | IrOp::FCmp(..)
+        | IrOp::Test(_)
+        | IrOp::CondMove(..)
+        | IrOp::CondArith { .. }
+        | IrOp::KeepAlive(_)
+        | IrOp::Nop => true,
+        // DAG2's accesses go over the PM bus, each copy of one a new
+        // entry of the conflict cache.
+        IrOp::Dag(DagOp::Load { i, .. } | DagOp::Store { i, .. }) => *i < 8,
+        IrOp::Dag(_) => true,
+        _ => is_pure(op),
+    }
+}
+
+/// A hardware loop of a constant count inside another loop as its body
+/// that many times over, where the body is straight-line, each of its
+/// operations one instruction, and the copies stay within UNROLLED_OPS:
+/// the loop around then pays no DO set-up and exit on each of its passes.
+/// Each copy's values take names of their own, the last copy's the loop's,
+/// so that a value carried from pass to pass need not stay in one
+/// register; a 64-bit pair, named by its low half, keeps its names.  Not
+/// in a SIMD region, where the copies' values would each want a pair of
+/// registers and a spill loses the pairing (simd_regions_clean).
+/// SELCC_NO=unroll_inner.
+pub fn unroll_inner_loops(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("unroll_inner") {
+        return ops.to_vec();
+    }
+    let labels = label_positions(ops);
+    let ends = loop_ends(ops);
+    let mut jumped: HashSet<Label> = HashSet::new();
+    // The halves of the 64-bit pairs: an operation names a pair by its low
+    // half and reads or writes the high one with it.
+    let mut paired: HashSet<VReg> = HashSet::new();
+    let named: std::cell::RefCell<Vec<VReg>> = std::cell::RefCell::new(Vec::new());
+    for op in ops {
+        jumped.extend(op.targets());
+        named.borrow_mut().clear();
+        crate::ir::map_vregs(op, &|v| {
+            named.borrow_mut().push(v);
+            v
+        });
+        let named = named.borrow();
+        for v in dest_vregs(op).into_iter().chain(source_vregs(op)) {
+            if !named.contains(&v) {
+                paired.extend([v - 1, v]);
+            }
+        }
+    }
+    let mut next = fresh_vreg(ops);
+    let mut out = Vec::with_capacity(ops.len());
+    let mut simd = false;
+    let mut h = 0;
+    while h < ops.len() {
+        let body = match ops[h] {
+            IrOp::HardwareLoop { count, end_label } if count >= 2 && !jumped.contains(&end_label) => labels
+                .get(&end_label)
+                .filter(|&&e| e > h + 1)
+                .map(|&e| (count as usize, e))
+                .filter(|&(n, e)| {
+                    let straight = ops[h + 1..e].iter().all(unrolls);
+                    let size = ops[h + 1..e].iter().filter(|op| !matches!(op, IrOp::Copy(..) | IrOp::KeepAlive(_) | IrOp::Nop)).count();
+                    let inside = (0..h).any(|m| ends[m].is_some_and(|x| x > e));
+                    straight && inside && !simd && size > 0 && n * size <= UNROLLED_OPS
+                }),
+            _ => None,
+        };
+        let Some((n, e)) = body else {
+            if let IrOp::Simd(on) = ops[h] {
+                simd = on;
+            }
+            out.push(ops[h].clone());
+            h += 1;
+            continue;
+        };
+        let mut cur: HashMap<VReg, VReg> = HashMap::new();
+        for pass in 0..n {
+            for op in &ops[h + 1..e] {
+                let dests = dest_vregs(op);
+                let sources = source_vregs(op);
+                let mut to = cur.clone();
+                for d in dests {
+                    let name = to.get(&d).copied().unwrap_or(d);
+                    if sources.contains(&d) {
+                        // Read as well as written: under its own name in
+                        // the last copy.
+                        if pass + 1 == n && name != d {
+                            out.push(IrOp::Copy(d, name));
+                            to.remove(&d);
+                            cur.remove(&d);
+                        }
+                    } else if pass + 1 == n || paired.contains(&d) {
+                        cur.remove(&d);
+                    } else {
+                        cur.insert(d, next);
+                        next += 1;
+                    }
+                }
+                let dests = dest_vregs(op);
+                out.push(crate::ir::map_vregs(op, &|v| {
+                    let after = if dests.contains(&v) && !sources.contains(&v) { &cur } else { &to };
+                    after.get(&v).copied().unwrap_or(v)
+                }));
+            }
+        }
+        h = e;
+    }
+    out
+}
+
 /// A compare with zero whose flags are only read for `Eq` or `Ne` as a
 /// `Test`: passing the value through the ALU sets AZ the same way, and
 /// needs no register holding zero.
@@ -5158,5 +5287,178 @@ mod tests {
             IrOp::Label(7),
             IrOp::Ret(Some(1)),
         ]);
+    }
+
+    /// A loop of three passes inside a loop is its body three times: a
+    /// value made anew each pass under a name of its own until the last,
+    /// one carried from pass to pass read under the name the pass before
+    /// gave it, and one read and written in place copied back to its name
+    /// for the last pass.
+    #[test]
+    fn a_short_inner_loop_is_unrolled() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadImm(5, 9),
+            IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+            IrOp::HardwareLoop { count: 3, end_label: 7 },
+            IrOp::Add(3, 1, 4),
+            IrOp::CondArith { dst: 5, a: 5, b: 3, cond: Cond::Ne, op: CondOp::Add },
+            IrOp::Copy(1, 3),
+            IrOp::Label(7),
+            IrOp::Store(1, 6, 0),
+            IrOp::Label(8),
+            IrOp::Ret(Some(5)),
+        ];
+        let add = |d, a| IrOp::Add(d, a, 4);
+        let cond = |d, b| IrOp::CondArith { dst: d, a: d, b, cond: Cond::Ne, op: CondOp::Add };
+        assert_eq!(
+            unroll_inner_loops(&ops),
+            vec![
+                IrOp::LoadImm(1, 0),
+                IrOp::LoadImm(5, 9),
+                IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+                add(7, 1),
+                cond(5, 7),
+                IrOp::Copy(8, 7),
+                add(9, 8),
+                cond(5, 9),
+                IrOp::Copy(10, 9),
+                add(3, 10),
+                cond(5, 3),
+                IrOp::Copy(1, 3),
+                IrOp::Label(7),
+                IrOp::Store(1, 6, 0),
+                IrOp::Label(8),
+                IrOp::Ret(Some(5)),
+            ]
+        );
+        let renamed = vec![
+            IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+            IrOp::HardwareLoop { count: 2, end_label: 7 },
+            IrOp::Copy(3, 1),
+            IrOp::CondMove(3, 4, Cond::Ne),
+            IrOp::Copy(1, 3),
+            IrOp::Label(7),
+            IrOp::Label(8),
+            IrOp::Ret(Some(3)),
+        ];
+        assert_eq!(
+            unroll_inner_loops(&renamed),
+            vec![
+                IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+                IrOp::Copy(5, 1),
+                IrOp::CondMove(5, 4, Cond::Ne),
+                IrOp::Copy(6, 5),
+                IrOp::Copy(3, 6),
+                IrOp::CondMove(3, 4, Cond::Ne),
+                IrOp::Copy(1, 3),
+                IrOp::Label(7),
+                IrOp::Label(8),
+                IrOp::Ret(Some(3)),
+            ]
+        );
+    }
+
+    /// A value written in place before the pass makes it anew comes back
+    /// to its own name for the last pass.
+    #[test]
+    fn an_unrolled_value_written_in_place_returns_to_its_name() {
+        let ops = vec![
+            IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+            IrOp::HardwareLoop { count: 2, end_label: 7 },
+            IrOp::CondMove(3, 4, Cond::Ne),
+            IrOp::Store(3, 6, 0),
+            IrOp::LoadImm(3, 5),
+            IrOp::Label(7),
+            IrOp::Label(8),
+            IrOp::Ret(Some(3)),
+        ];
+        assert_eq!(
+            unroll_inner_loops(&ops),
+            vec![
+                IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+                IrOp::CondMove(3, 4, Cond::Ne),
+                IrOp::Store(3, 6, 0),
+                IrOp::LoadImm(7, 5),
+                IrOp::Copy(3, 7),
+                IrOp::CondMove(3, 4, Cond::Ne),
+                IrOp::Store(3, 6, 0),
+                IrOp::LoadImm(3, 5),
+                IrOp::Label(7),
+                IrOp::Label(8),
+                IrOp::Ret(Some(3)),
+            ]
+        );
+    }
+
+    /// The halves of a 64-bit pair, written a word at a time, keep their
+    /// names in every copy; a 32-bit value numbered next to another does
+    /// not.
+    #[test]
+    fn an_unrolled_pair_keeps_its_names() {
+        let ops = vec![
+            IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+            IrOp::HardwareLoop { count: 2, end_label: 7 },
+            IrOp::LoadImm(4, 3),
+            IrOp::LoadImm(5, 1),
+            IrOp::LoadImm(10, 2),
+            IrOp::Add(11, 10, 9),
+            IrOp::Store(11, 12, 0),
+            IrOp::Label(7),
+            IrOp::Store64(4, 12, 0),
+            IrOp::Label(8),
+            IrOp::Ret(None),
+        ];
+        let out = unroll_inner_loops(&ops);
+        let count = |op: IrOp| out.iter().filter(|o| **o == op).count();
+        assert_eq!(count(IrOp::LoadImm(4, 3)), 2);
+        assert_eq!(count(IrOp::LoadImm(5, 1)), 2);
+        assert_eq!(count(IrOp::LoadImm(10, 2)), 1);
+        assert_eq!(count(IrOp::Add(11, 10, 9)), 1);
+        assert_eq!(out.iter().filter(|o| matches!(o, IrOp::Store(_, 12, 0))).count(), 2);
+    }
+
+    /// What stays a loop: one not inside another, one whose copies would
+    /// be too many, a count the loop takes from a register, a body with a
+    /// branch in it, an end something jumps to, a body with a call, a
+    /// division or a 64-bit operation, and one in a SIMD region.
+    #[test]
+    fn a_loop_stays_a_loop_where_it_must() {
+        let same = |ops: Vec<IrOp>| assert_eq!(unroll_inner_loops(&ops), ops);
+        same(vec![IrOp::HardwareLoop { count: 3, end_label: 7 }, IrOp::Add(1, 1, 2), IrOp::Label(7), IrOp::Ret(Some(1))]);
+        let nested = |count: i64, body: Vec<IrOp>| {
+            let mut ops = vec![IrOp::HardwareLoopReg { count: 2, end_label: 8 }, IrOp::HardwareLoop { count, end_label: 7 }];
+            ops.extend(body);
+            ops.extend([IrOp::Label(7), IrOp::Label(8), IrOp::Ret(Some(1))]);
+            ops
+        };
+        same(nested(UNROLLED_OPS as i64 + 1, vec![IrOp::Add(1, 1, 2)]));
+        same(nested(5, (0..UNROLLED_OPS / 4).map(|_| IrOp::Add(1, 1, 2)).collect()));
+        same(nested(
+            3,
+            vec![IrOp::Cmp(1, 2), IrOp::BranchCond(Cond::Eq, 9), IrOp::Add(1, 1, 2), IrOp::Label(9), IrOp::Add(1, 1, 2)],
+        ));
+        same(nested(3, vec![IrOp::Cmp(1, 2), IrOp::BranchCond(Cond::Eq, 7), IrOp::Add(1, 1, 2)]));
+        same(vec![
+            IrOp::HardwareLoopReg { count: 2, end_label: 8 },
+            IrOp::HardwareLoopReg { count: 3, end_label: 7 },
+            IrOp::Add(1, 1, 2),
+            IrOp::Label(7),
+            IrOp::Label(8),
+            IrOp::Ret(Some(1)),
+        ]);
+        same(nested(3, vec![IrOp::Call(1, "f".to_string(), vec![2])]));
+        same(nested(3, vec![IrOp::Div(1, 1, 2)]));
+        same(nested(3, vec![IrOp::Add64(4, 4, 6)]));
+        same(nested(3, vec![IrOp::Dag(DagOp::Store { src: 1, i: 8, m: Some(14), off: 0 })]));
+        let walk = nested(3, vec![IrOp::Dag(DagOp::Store { src: 1, i: 0, m: Some(6), off: 0 })]);
+        assert_ne!(unroll_inner_loops(&walk), walk);
+        let mut paired = nested(3, vec![IrOp::Add(1, 1, 2)]);
+        paired.insert(0, IrOp::Simd(true));
+        same(paired.clone());
+        paired.insert(1, IrOp::Simd(false));
+        assert_ne!(unroll_inner_loops(&paired), paired);
+        assert_ne!(unroll_inner_loops(&nested(3, vec![IrOp::Add(1, 1, 2)])), nested(3, vec![IrOp::Add(1, 1, 2)]));
+        crate::switches::with_off("unroll_inner", || same(nested(3, vec![IrOp::Add(1, 1, 2)])));
     }
 }

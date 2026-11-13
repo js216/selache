@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x36 */
+/* @exp_ticks 0x30 */
 /* @sim_err 8 */
 
 /* `int (*a)[][n]` points to an array of unknown size whose rows hold n

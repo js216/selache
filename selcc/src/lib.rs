@@ -25896,4 +25896,27 @@ mod tests {
         let (and, shift, add) = order(&asm);
         assert!(shift < and && and < add, "{asm}");
     }
+
+    /// An inner loop of eight passes in a loop is eight copies of its
+    /// body, each a conditional XOR, with no DO of its own.
+    #[test]
+    fn a_bit_loop_in_a_loop_is_unrolled_to_conditional_computes() {
+        let src = "unsigned t[64];
+                   void f(unsigned p) {
+                      for (unsigned i = 0; i < 64u; i++) {
+                         unsigned c = i;
+                         for (int j = 0; j < 8; j++)
+                            c = (c & 1u) ? ((c >> 1) ^ p) : (c >> 1);
+                         t[i] = c;
+                      }
+                   }";
+        let asm = asm_of(src);
+        assert_eq!(asm.matches("LCNTR").count(), 1, "{asm}");
+        assert_eq!(asm.matches("IF NE R").count(), 8, "{asm}");
+        assert_eq!(asm.matches(" XOR ").count(), 8, "{asm}");
+        let asm = crate::switches::with_off("unroll_inner", || asm_of(src));
+        assert_eq!(asm.matches("LCNTR").count(), 2, "{asm}");
+        let asm = crate::switches::with_off("select_computes", || asm_of(src));
+        assert!(asm.contains("= PASS R") && asm.matches("IF NE R").count() == 8, "{asm}");
+    }
 }
