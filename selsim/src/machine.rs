@@ -4003,6 +4003,15 @@ impl<'p> Machine<'p> {
             // No data register, so nothing for PEy to do.
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
             Branch { call: false, .. } => false,
+            // A store goes to both locations whatever is stored: a register
+            // with no complement, or an immediate, is written twice
+            // (Programming Reference, "Accesses in SIMD mode transfer both an
+            // explicit and an implicit location"; Type 16).
+            UregDagMove { write: true, .. } | UregMemAccess { write: true, .. } | SubWordMove { write: true, .. } => true,
+            UregAbsAccess { write: true, lw: false, .. } | ImmStore { .. } => true,
+            UregAbsAccess { write: false, lw: false, ureg, .. } => is_complemented(ureg),
+            // A long-word access is the pair's own; PEy has none (Type 14).
+            UregAbsAccess { lw: true, .. } => false,
             UregDagMove { .. } | UregMemAccess { .. } | SubWordMove { .. } => false,
             _ => return Err("instruction not modelled in SIMD mode".into()),
         };
