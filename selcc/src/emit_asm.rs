@@ -6324,6 +6324,12 @@ fn emit_function_with(
     } else {
         crate::pack::pack(&optimized, &mut label_map)
     };
+    // SELCC_NO=early_conditions: a condition set right before its reader.
+    optimized = if crate::switches::off("early_conditions") {
+        optimized
+    } else {
+        early_conditions(&optimized, &label_map)
+    };
     if !simd_regions_clean(&optimized) {
         return Err(Error::SimdRetry);
     }
@@ -9767,6 +9773,122 @@ fn early_scratch_index(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) 
             };
             pm = true;
         }
+    }
+    out
+}
+
+/// A conditional compute whose condition the instruction just before set
+/// leaves its result a cycle late for the next compute (Programming
+/// Reference, table 4-36).  Where a shifter compute stands before the
+/// instruction that sets the condition and neither reads what the other
+/// writes, the two change places: the shifter leaves the ALU's flags as
+/// they are, and the condition is then set two instructions ahead of
+/// its reader.  An ALU result nothing reads, made only for its flags in a
+/// register the shifter reads, goes to the shifter's own destination
+/// instead, which the shifter then writes.  Not where the change would
+/// put the ALU compute right after a late result it reads.
+fn early_conditions(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Vec<MachInstr> {
+    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let mut out = instrs.to_vec();
+    let delayed = |out: &[MachInstr], k: usize| {
+        matches!(
+            out[k].instr,
+            Instruction::Branch { delayed: true, .. }
+                | Instruction::CJump { delayed: true, .. }
+                | Instruction::Return { delayed: true, .. }
+                | Instruction::IndirectBranch { delayed: true, .. }
+        )
+    };
+    let shifter = |mi: &MachInstr| matches!(mi.instr, Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Shift(_) });
+    let alu_cond = |c: u8| {
+        matches!(
+            c,
+            target::COND_EQ
+                | target::COND_NE
+                | target::COND_LT
+                | target::COND_GE
+                | target::COND_LE
+                | target::COND_GT
+                | target::COND_AC
+                | target::COND_NOT_AC
+        )
+    };
+    // Whether the result of the instruction at `p` comes late: a
+    // conditional compute's unless a shifter compute stands before it, and
+    // any but a fixed-point ALU's or the shifter's.
+    let late = |out: &[MachInstr], p: usize| match out[p].instr {
+        Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(_) | ComputeOp::Shift(_) } => false,
+        Instruction::Compute { compute: ComputeOp::Alu(_), .. } => p == 0 || !shifter(&out[p - 1]),
+        _ => true,
+    };
+    let disjoint = |a: &[u32], b: &[u32]| a.iter().all(|r| !b.contains(r));
+    for i in 0..out.len().saturating_sub(3) {
+        // A label between them may end a loop.
+        if out[i..i + 4].iter().any(|mi| mi.is_asm())
+            || targets.contains(&(i + 1))
+            || targets.contains(&(i + 2))
+            || (i >= 1 && delayed(&out, i - 1))
+            || (i >= 2 && delayed(&out, i - 2))
+            || !shifter(&out[i])
+        {
+            continue;
+        }
+        if !matches!(out[i + 1].instr, Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(_) }) {
+            continue;
+        }
+        let Instruction::Compute { cond, compute: ComputeOp::Alu(_) } = out[i + 2].instr else { continue };
+        if !alu_cond(cond) || !matches!(out[i + 3].instr, Instruction::Compute { .. }) {
+            continue;
+        }
+        if disjoint(&dest_regs(&out[i + 2].instr), &source_regs(&out[i + 3].instr)) {
+            continue;
+        }
+        let (ds, ss) = (dest_regs(&out[i].instr), source_regs(&out[i].instr));
+        let (df, sf) = (dest_regs(&out[i + 1].instr), source_regs(&out[i + 1].instr));
+        if !disjoint(&ds, &sf) || !disjoint(&ds, &df) {
+            continue;
+        }
+        if i > 0 && late(&out, i - 1) && !disjoint(&dest_regs(&out[i - 1].instr), &sf) {
+            continue;
+        }
+        // `Rx = PASS Rx` leaves Rx as it was.
+        let Instruction::Compute { compute: ComputeOp::Alu(f), .. } = out[i + 1].instr else { continue };
+        let kept = matches!(f, AluOp::Pass { rn, rx } if rn == rx);
+        if !kept && !disjoint(&df, &ss) {
+            let [to] = ds[..] else { continue };
+            let moved = match f {
+                AluOp::Add { rx, ry, .. } => AluOp::Add { rn: to, rx, ry },
+                AluOp::Sub { rx, ry, .. } => AluOp::Sub { rn: to, rx, ry },
+                AluOp::And { rx, ry, .. } => AluOp::And { rn: to, rx, ry },
+                AluOp::Or { rx, ry, .. } => AluOp::Or { rn: to, rx, ry },
+                AluOp::Xor { rx, ry, .. } => AluOp::Xor { rn: to, rx, ry },
+                AluOp::Pass { rx, .. } => AluOp::Pass { rn: to, rx },
+                _ => continue,
+            };
+            let [from] = df[..] else { continue };
+            // Whether the next instruction to name `from` writes it
+            // without reading it, in the computes that run on from here:
+            // up to a label, where a loop may turn back.
+            let unread = (i + 2..out.len())
+                .find_map(|k| {
+                    let mi = &out[k];
+                    if targets.contains(&k) || mi.is_asm() || source_regs(&mi.instr).contains(&from) {
+                        Some(false)
+                    } else if dest_regs(&mi.instr).contains(&from) {
+                        Some(matches!(mi.instr, Instruction::Compute { cond: target::COND_TRUE, .. }))
+                    } else if !matches!(mi.instr, Instruction::Compute { .. }) {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(false);
+            if !unread || ss.contains(&to) {
+                continue;
+            }
+            out[i + 1].instr = Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(moved) };
+        }
+        out.swap(i, i + 1);
     }
     out
 }

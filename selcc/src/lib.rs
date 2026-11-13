@@ -25878,4 +25878,22 @@ mod tests {
         let asm = asm_of(&format!("{decl}int f(double x) {{ return printf(\"%d\", (int)x); }}\n"));
         assert!(!asm.contains("__sel_printf_fp"), "{asm}");
     }
+
+    /// A conditional compute's condition set two instructions ahead: the
+    /// shift goes between the AND that sets it and the add that reads it,
+    /// whose sum the next compute reads.
+    #[test]
+    fn a_condition_is_set_ahead_of_a_shift() {
+        let src = "unsigned f(unsigned c, unsigned p, unsigned k) { unsigned t = c << k; if (c & p) t += p; return t ^ p; }";
+        let order = |asm: &str| {
+            let at = |s: &str| asm.find(s).unwrap_or_else(|| panic!("no {s} in:\n{asm}"));
+            (at(" AND "), at("LSHIFT"), at("IF NE R"))
+        };
+        let asm = asm_of(src);
+        let (and, shift, add) = order(&asm);
+        assert!(and < shift && shift < add, "{asm}");
+        let asm = crate::switches::with_off("early_conditions", || asm_of(src));
+        let (and, shift, add) = order(&asm);
+        assert!(shift < and && and < add, "{asm}");
+    }
 }
