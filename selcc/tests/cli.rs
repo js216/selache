@@ -28,7 +28,7 @@ fn no_args_prints_usage_and_fails() {
         .expect("failed to spawn selcc");
     assert!(!out.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("Usage:"), "stderr: {stderr}");
+    assert!(stderr.contains("usage:"), "stderr: {stderr}");
     assert!(stderr.contains("selcc"), "stderr: {stderr}");
 }
 
@@ -46,7 +46,7 @@ fn version_flag_prints_banner() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("Selache C Compiler") || stdout.contains("Version"),
+        stdout.contains("C compiler for SHARC+"),
         "stdout: {stdout}"
     );
 }

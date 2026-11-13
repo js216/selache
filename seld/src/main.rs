@@ -4,54 +4,45 @@
 
 use std::process;
 
-const BANNER: &str = "\
-ADSP-2156x Family LDF Linker\n\
-Version: ";
-
 fn print_banner() {
-    eprintln!("{BANNER}{}", env!("CARGO_PKG_VERSION"));
+    eprintln!("seld {}: linker for SHARC+ objects", env!("CARGO_PKG_VERSION"));
     eprintln!("Copyright (c) 2026 Jakob Kastelic");
 }
 
 fn print_usage() {
     print_banner();
     eprintln!();
-    eprintln!("Usage: seld [options] file1.doj [file2.doj ...]");
-    eprintln!();
-    eprintln!("Options:");
-    eprintln!("  -proc processor     Target processor (e.g. ADSP-21569)");
-    eprintln!("  -T filename         LDF (Linker Description File)");
-    eprintln!("  -o filename         Output executable file (.dxe)");
-    eprintln!("  -L path             Library search path (repeatable)");
-    eprintln!("  -e                  Eliminate unused symbols");
-    eprintln!("  -ek secName         Keep section from elimination");
-    eprintln!("  -entry symbol       Entry point symbol");
-    eprintln!("  -Map filename       Generate map file");
-    eprintln!("  -s                  Strip all symbols");
-    eprintln!("  -S                  Strip debug symbols only");
-    eprintln!("  -t                  Trace linked objects");
-    eprintln!("  -tx                 Trace linked objects (full paths)");
-    eprintln!("  -selinit            Post-process with memory initializer");
-    eprintln!("  -MD macro[=def]     Define preprocessor macro");
-    eprintln!("  -MUD macro          Undefine preprocessor macro");
-    eprintln!("  -i/-I directory     Include search directory");
-    eprintln!("  -si-revision ver    Silicon revision");
-    eprintln!("  -sp                 Skip LDF preprocessing");
-    eprintln!("  -save-temps         Keep temporary files");
-    eprintln!("  -W<number>          Disable specific warning");
-    eprintln!("  -Werror <number>    Promote warning to error");
-    eprintln!("  -xref               Cross-reference listing");
-    eprintln!("  @filename           Response file");
-    eprintln!("  -v/-verbose         Verbose output");
-    eprintln!("  -h/-help            Display this help");
-    eprintln!("  -version            Version information");
+    eprintln!("usage: seld [options] <objects and libraries>");
+    eprintln!("  -T <file>           linker description file");
+    eprintln!("  -o <file>           output executable");
+    eprintln!("  -proc <name>        processor; defines its macros for the description file");
+    eprintln!("  -L <dir>            directory searched for libraries (repeatable)");
+    eprintln!("  -i <dir>, -I <dir>  directory searched for #include files (repeatable)");
+    eprintln!("  -MD <name>[=<val>]  define a macro for the description file (value 1 if none)");
+    eprintln!("  -MUD <name>         undefine a macro");
+    eprintln!("  -entry <symbol>     entry symbol, overriding the description file");
+    eprintln!("  -Map <file>         write a map file");
+    eprintln!("  -s                  write no symbol table");
+    eprintln!("  -t                  print each object as it is loaded");
+    eprintln!("  -tx                 like -t, with absolute paths for command-line inputs");
+    eprintln!("  -save-temps         keep the preprocessed description file as <file>.pre");
+    eprintln!("  -v, -verbose        report each link step");
+    eprintln!("  @<file>             read more arguments from <file>");
+    eprintln!("  -e                  accepted, ignored");
+    eprintln!("  -ek <section>       accepted, ignored");
+    eprintln!("  -S                  accepted, ignored");
+    eprintln!("  -selinit            accepted, ignored");
+    eprintln!("  -sp                 accepted, ignored");
+    eprintln!("  -xref               accepted, ignored");
+    eprintln!("  -si-revision <ver>  accepted, ignored");
+    eprintln!("  -W<number>          accepted, ignored");
+    eprintln!("  -Werror <number>    accepted, ignored");
+    eprintln!("  -h, -help           print this text");
+    eprintln!("  -version            print the version");
 }
 
 fn fatal(msg: &str) -> ! {
-    eprintln!();
-    eprintln!("%seld - FATAL ERROR");
-    eprintln!();
-    eprintln!("{msg}");
+    eprintln!("seld: error: {msg}");
     process::exit(255)
 }
 

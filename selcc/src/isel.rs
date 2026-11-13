@@ -908,7 +908,7 @@ pub fn select_with_name(
                     // delay-slot pushes of R2 and the return
                     // address), so in the callee's view stack-arg
                     // `k` lives at `DM(I6 + k + 1)`.
-                    // For a reference-ABI complex-arg callee the map
+                    // For a complex-arg callee the map
                     // holds the number of argument slots that still
                     // travel in `ARG_REGS`: the ones ahead of the first
                     // `_Complex` parameter.  From that parameter on --
@@ -1293,7 +1293,7 @@ pub fn select_with_name(
                 //                written through that pointer, so
                 //                nothing further to copy.
                 let is_hidden_ptr = *num_words > target::STRUCT_RET_MAX_REGS;
-                // For reference-ABI complex-arg callees, the args from the
+                // For complex-arg callees, the args from the
                 // first `_Complex` parameter on go on the stack — see
                 // `IrOp::Call` for the full rationale.
                 let complex_reg_slots = complex_arg_callees.get(name).copied();

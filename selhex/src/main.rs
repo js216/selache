@@ -17,11 +17,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if let Err(e) = run(&args) {
-        let is_no_input = matches!(e, error::Error::NoInput);
         format_error(&e);
-        if is_no_input {
-            eprintln!();
-        }
         print_totals(1, 0);
         process::exit(1);
     }
@@ -35,7 +31,7 @@ fn run(args: &[String]) -> error::Result<()> {
 
     // Convert before touching the output.  Creating the file first means a
     // refusal leaves an empty one behind -- and truncates a good file that
-    // was already there -- where hexutil leaves the filesystem alone.
+    // was already there.
     let mut buf: Vec<u8> = Vec::new();
     match opts.format {
         OutputFormat::StripHex => srec::write_striphex(&records, &mut buf)?,
@@ -51,37 +47,14 @@ fn run(args: &[String]) -> error::Result<()> {
     Ok(())
 }
 
-/// Print an error in standard format.
+/// Print an error.
 fn format_error(err: &error::Error) {
-    match err {
-        error::Error::NoInput => {
-            eprintln!("[Error ut1007]   No input file");
-        }
-        error::Error::Io(e) => {
-            eprintln!("[Error ut1001]   {e}");
-        }
-        error::Error::Parse { line, msg } => {
-            eprintln!("[Error ut1002]   line {line}: {msg}");
-        }
-        error::Error::InvalidChecksum { line } => {
-            eprintln!("[Error ut1003]   line {line}: invalid checksum");
-        }
-        error::Error::Usage(msg) => {
-            eprintln!("[Error ut1004]   {msg}");
-        }
-        // Wording and code taken from hexutil, which refuses the same input.
-        error::Error::AddressTooWide { addr, .. } => {
-            eprintln!(
-                "[Error ut1003]  hex address '{addr:X}' is larger than the \
-                 capacity of current S format,\n\t\tselect other S format."
-            );
-        }
-    }
+    eprintln!("selhex: error: {err}");
 }
 
 fn print_totals(errors: u32, warnings: u32) {
     let _ = writeln!(
         io::stderr(),
-        "HEX2S totals: {errors} error(s) and {warnings} warning(s)"
+        "selhex: {errors} errors, {warnings} warnings"
     );
 }

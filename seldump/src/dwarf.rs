@@ -5,7 +5,7 @@
 //! DWARF2 debug section renderers.
 //!
 //! Provides structured rendering for `.debug_abbrev`, `.debug_info`,
-//! and `.debug_line` sections, matching the standard seldump output format.
+//! and `.debug_line` sections.
 
 use std::io::{self, Write};
 
@@ -382,7 +382,7 @@ fn find_abbrev(table: &[AbbrevEntry], number: u64) -> Option<&AbbrevEntry> {
 // .debug_abbrev renderer
 // ---------------------------------------------------------------------------
 
-/// Render the `.debug_abbrev` section in standard format.
+/// Render the `.debug_abbrev` section.
 pub fn dump_debug_abbrev(data: &[u8], w: &mut dyn Write) -> io::Result<()> {
     let mut pos: usize = 0;
     loop {
@@ -729,7 +729,7 @@ fn format_known_constant(at: u64, val: u64, fallback: String) -> String {
     }
 }
 
-/// Render the `.debug_info` section in standard format.
+/// Render the `.debug_info` section.
 ///
 /// `abbrev_data` is the raw bytes of the `.debug_abbrev` section needed
 /// to decode DIEs.
@@ -834,7 +834,7 @@ pub fn dump_debug_info(
 }
 
 /// Build indentation prefix for a DIE at the given nesting depth.
-/// Standard format uses `|` characters with spaces.
+/// Uses `|` characters with spaces.
 fn build_indent(depth: usize) -> String {
     let mut s = String::new();
     for _ in 0..depth {
@@ -859,7 +859,7 @@ fn build_indent_attr(depth: usize) -> String {
 // ---------------------------------------------------------------------------
 
 /// Render the `.debug_line` section header, include directories,
-/// and file name entries in standard format.
+/// and file name entries.
 pub fn dump_debug_line(data: &[u8], endian: Endian, w: &mut dyn Write) -> io::Result<()> {
     let mut pos: usize = 0;
 

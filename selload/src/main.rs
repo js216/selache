@@ -4,47 +4,42 @@
 
 use std::process;
 
-const BANNER: &str = "\
-ADSP-2156x Family ELF Loader\n\
-Version: ";
-
 fn print_banner() {
-    eprintln!("{BANNER}{}", env!("CARGO_PKG_VERSION"));
+    eprintln!(
+        "selload {}: boot stream writer for SHARC+ executables",
+        env!("CARGO_PKG_VERSION")
+    );
     eprintln!("Copyright (c) 2026 Jakob Kastelic");
 }
 
 fn print_usage() {
     print_banner();
     eprintln!();
-    eprintln!("Usage: selload [options] inputfile");
-    eprintln!();
-    eprintln!("Required:");
-    eprintln!("  -proc processor    Target processor (ADSP-21569, ADSP-21568, etc.)");
-    eprintln!();
-    eprintln!("Options:");
-    eprintln!(
-        "  -b mode            Boot mode: SPI|SPIHOST|LPHOST|UARTHOST|OSPI|eMMC (default: SPI)"
-    );
-    eprintln!("  -bcode #           BCODE field value for SPI boot");
-    eprintln!("  -o filename        Output file (default: input stem + .ldr)");
-    eprintln!("  -f format          Output format: binary|hex|ascii|include (default: binary)");
-    eprintln!("  -CRC32 [poly]      Enable CRC32 (default polynomial: 0xD8018001)");
-    eprintln!("  -MaxBlockSize #    Max block byte size (must be multiple of 4)");
-    eprintln!("  -MaxImageSize #    Max output image size in bytes");
-    eprintln!("  -Width 8           External memory device width (only 8 supported)");
-    eprintln!("  -NoFillBlock       Do not produce FILL blocks");
-    eprintln!("  -si-revision ver   Silicon revision");
-    eprintln!("  -v                 Verbose output");
-    eprintln!("  -W                 Suppress warnings");
-    eprintln!("  -h / -help         Display this help");
-    eprintln!("  -version           Display version information");
+    eprintln!("usage: selload [options] <input.dxe>");
+    eprintln!("  -proc <name>         processor, required (ADSP-2156x, ADSP-SC5xx, ...)");
+    eprintln!("  -o <file>            output file (default: input name with .ldr)");
+    eprintln!("  -f <format>          binary, hex, ascii or include (default: binary)");
+    eprintln!("  -b <mode>            SPI, SPIHOST, LPHOST, UARTHOST, OSPI or eMMC (default: SPI);");
+    eprintln!("                       checked, the stream is the same for all");
+    eprintln!("  -bcode <n>           low four bits of every block's flags (default: 1)");
+    eprintln!("  -CRC32 [<poly>]      add CRC32 checks (default polynomial: 0xD8018001)");
+    eprintln!("  -MaxBlockSize <n>    largest block in bytes, a multiple of 4");
+    eprintln!("  -MaxImageSize <n>    fail if the output is larger than <n> bytes");
+    eprintln!("  -NoFillBlock         write runs of zeros as data, not as fill blocks");
+    eprintln!("  -Width <n>           only 8 is accepted; otherwise ignored");
+    eprintln!("  -v                   report what is written");
+    eprintln!("  -si-revision <ver>   accepted, ignored");
+    eprintln!("  -W                   accepted, ignored");
+    eprintln!("  -callback, -init     accepted with their arguments, ignored");
+    eprintln!("  -Mo <x>, -Mt <x>     accepted, ignored");
+    eprintln!("  -M, -MM, -core0, -core1, -core2");
+    eprintln!("                       accepted, ignored");
+    eprintln!("  -h, -help            print this text");
+    eprintln!("  -version             print the version");
 }
 
 fn fatal(msg: &str) -> ! {
-    eprintln!();
-    eprintln!("%selload - FATAL ERROR");
-    eprintln!();
-    eprintln!("{msg}");
+    eprintln!("selload: error: {msg}");
     process::exit(255)
 }
 

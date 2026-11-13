@@ -58,8 +58,7 @@ fn test_file_header_dump() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(stdout.contains("---- ELF File Header ----"));
-    assert!(stdout.contains("ELF Header"));
+    assert!(stdout.contains("== file header =="));
     assert!(stdout.contains("2LSB"));
     assert!(stdout.contains("relo"));
     assert!(stdout.contains("SHARC"));
@@ -76,8 +75,7 @@ fn test_section_header_dump() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(stdout.contains("---- ELF Section Header Table ----"));
-    assert!(stdout.contains("Section Header Table"));
+    assert!(stdout.contains("== section headers =="));
     assert!(stdout.contains(".shstrtab"));
     assert!(stdout.contains(".text"));
     assert!(stdout.contains(".symtab"));
@@ -109,7 +107,7 @@ fn test_string_table_dump() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
     assert!(stdout.contains("_main"));
-    assert!(stdout.contains("String Table for section .strtab"));
+    assert!(stdout.contains("strings in section .strtab"));
 }
 
 #[test]
@@ -122,7 +120,7 @@ fn test_hex_ascii_dump() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(stdout.contains("---- Section: .text"));
+    assert!(stdout.contains("== section .text"));
     // hex+ascii format: 4-byte groups, ASCII after 3 spaces
     assert!(stdout.contains("00000000:"));
 }
@@ -137,7 +135,7 @@ fn test_hex_dump_group_sizes() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(stdout.contains("---- Section: .text"));
+    assert!(stdout.contains("== section .text"));
 }
 
 #[test]
@@ -153,7 +151,7 @@ fn test_disassembly() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(stdout.contains("---- Section: .text"));
+    assert!(stdout.contains("== section .text"));
 }
 
 #[test]
@@ -176,7 +174,7 @@ fn test_archive_member_access() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(stdout.contains("main.doj"));
-    assert!(stdout.contains("---- ELF Section Header Table ----"));
+    assert!(stdout.contains("== section headers =="));
 }
 
 #[test]
@@ -192,7 +190,7 @@ fn test_archive_symbol_table() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(stdout.contains("Archive Symbol Table"));
+    assert!(stdout.contains("archive symbol index"));
     assert!(stdout.contains("_main"));
     assert!(stdout.contains("_helper"));
 }
@@ -208,7 +206,7 @@ fn test_default_shows_section_headers() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(stdout.contains("---- ELF Section Header Table ----"));
+    assert!(stdout.contains("== section headers =="));
 }
 
 #[test]
@@ -221,8 +219,8 @@ fn test_all_flag() {
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
-    assert!(stdout.contains("---- ELF File Header ----"));
-    assert!(stdout.contains("---- ELF Section Header Table ----"));
+    assert!(stdout.contains("== file header =="));
+    assert!(stdout.contains("== section headers =="));
 }
 
 #[test]
@@ -266,7 +264,7 @@ fn test_section_index_range() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
     // Should dump sections 1 and 2 with standard title format
-    assert!(stdout.contains("---- Section:"));
+    assert!(stdout.contains("== section "));
 }
 
 #[test]
@@ -284,9 +282,9 @@ fn test_help_flag() {
         .output()
         .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("Usage: seldump"));
+    assert!(stdout.contains("usage: seldump"));
     assert!(stdout.contains("-fh"));
-    assert!(stdout.contains("-n name"));
+    assert!(stdout.contains("-n <pattern>"));
 }
 
 #[test]
@@ -312,7 +310,7 @@ fn test_arall_flag() {
     assert!(output.status.success());
     assert!(stdout.contains("main.doj"));
     assert!(stdout.contains("helper.doj"));
-    assert!(stdout.contains("---- ELF Section Header Table ----"));
+    assert!(stdout.contains("== section headers =="));
 }
 
 #[test]

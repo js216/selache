@@ -426,10 +426,10 @@ fn help_flag_prints_usage() {
     let (rc, _, err) = run_seld(&["-h"], &work);
     assert_eq!(rc, 0, "rc={rc}");
     assert!(
-        err.contains("ADSP-2156x Family LDF Linker"),
+        err.contains("linker for SHARC+ objects"),
         "stderr: {err}"
     );
-    assert!(err.contains("Usage:"), "stderr: {err}");
+    assert!(err.contains("usage:"), "stderr: {err}");
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn version_flag_prints_banner() {
     let (rc, _, err) = run_seld(&["-version"], &work);
     assert_eq!(rc, 0, "rc={rc}");
     assert!(
-        err.contains("ADSP-2156x Family LDF Linker"),
+        err.contains("linker for SHARC+ objects"),
         "stderr: {err}"
     );
 }
@@ -448,7 +448,7 @@ fn no_args_is_error() {
     let work = make_workdir("no_args");
     let (rc, _, err) = run_seld(&[], &work);
     assert_ne!(rc, 0, "rc={rc}");
-    assert!(err.contains("Usage:"), "stderr: {err}");
+    assert!(err.contains("usage:"), "stderr: {err}");
 }
 
 #[test]
@@ -701,8 +701,8 @@ PROCESSOR core0 {
     OUTPUT($COMMAND_LINE_OUTPUT_FILE)
     ENTRY(_main)
     SECTIONS {
-        ___ldf_pmcachesize = 0;
-        ___ldf_icachesize = 0xffffffff;
+        ___ldf_const_a = 0;
+        ___ldf_const_b = 0xffffffff;
         dxe_code PM {
             INPUT_SECTIONS( $COMMAND_LINE_OBJECTS(seg_pmco) )
         } > mem_code
@@ -742,8 +742,8 @@ PROCESSOR core0 {
     //   ldf_heap_end       = 0x00270000
     //   ldf_heap_length    = 0x00000000
     for (name, expected) in [
-        ("___ldf_pmcachesize", 0x00000000u32),
-        ("___ldf_icachesize", 0xffffffffu32),
+        ("___ldf_const_a", 0x00000000u32),
+        ("___ldf_const_b", 0xffffffffu32),
         ("stack_heap", 0x0026c000),
         ("stack_heap_length", 0x00004000),
         ("ldf_stack_space", 0x0026c000),
@@ -760,17 +760,12 @@ PROCESSOR core0 {
 }
 
 #[test]
-fn typical_ldf_cache_constants_resolve_to_defaults() {
-    // End-to-end test that mirrors the usual LDF structure for
-    // `___ldf_pmcachesize` / `___ldf_icachesize` / `___ldf_dmcachesize`.
-    // The default cache-size branch (the final #else, which the
-    // preprocessor selects when none of the PMCACHE_XX etc. macros
-    // are defined) assigns 0xffffffff to every cache-size symbol.
-    // The fuzz accepts either that value or zero; what matters is
-    // that the expression evaluator captures the assignment from the
+fn top_level_constants_resolve() {
+    // End-to-end test of constants assigned at SECTIONS top level:
+    // the expression evaluator captures each assignment from the
     // LDF and writes it into the global symbol table, instead of
     // leaving the name as an unresolved reference.
-    let work = make_workdir("typical_cache");
+    let work = make_workdir("top_consts");
     write_main_doj(&work, &[0u8; 24]);
     let ldf = r#"ARCHITECTURE(ADSP-21569)
 MEMORY {
@@ -780,9 +775,9 @@ PROCESSOR core0 {
     OUTPUT($COMMAND_LINE_OUTPUT_FILE)
     ENTRY(_main)
     SECTIONS {
-        ___ldf_pmcachesize = 0xffffffff;
-        ___ldf_icachesize = 0xffffffff;
-        ___ldf_dmcachesize = 0xffffffff;
+        ___ldf_const_a = 0xffffffff;
+        ___ldf_const_b = 0xffffffff;
+        ___ldf_const_c = 0xffffffff;
         dxe_code PM {
             INPUT_SECTIONS( $COMMAND_LINE_OBJECTS(seg_pmco) )
         } > mem_code
@@ -799,9 +794,9 @@ PROCESSOR core0 {
     assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
     let content = std::fs::read_to_string(work.join("out.map")).expect("out.map missing");
     for name in [
-        "___ldf_pmcachesize",
-        "___ldf_icachesize",
-        "___ldf_dmcachesize",
+        "___ldf_const_a",
+        "___ldf_const_b",
+        "___ldf_const_c",
     ] {
         let needle = format!("{name:<32} 0xffffffff");
         assert!(
@@ -814,8 +809,8 @@ PROCESSOR core0 {
 #[test]
 fn reserve_expand_fills_segment_tail() {
     // RESERVE_EXPAND grows a reserve to cover the free tail of its
-    // target segment: `stack_and_heap_in_block0` starts with a small
-    // initial allocation and then absorbs whatever L1 block0 BW
+    // target segment: the reserve starts with a small
+    // initial allocation and then absorbs whatever BW
     // memory is left after placing all data sections. The reserve
     // base address is fixed by the first directive that claims the
     // name; the expand step only changes the length.

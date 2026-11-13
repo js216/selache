@@ -61,8 +61,7 @@ pub fn assemble_text(
 
 pub fn run(opts: &cli::Options) -> error::Result<()> {
     if opts.show_version {
-        println!("SHARC+ Assembler");
-        println!("Version {}", env!("CARGO_PKG_VERSION"));
+        println!("selas {}: assembler for SHARC+", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 

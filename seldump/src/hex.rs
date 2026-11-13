@@ -53,7 +53,7 @@ pub fn dump_hex_ascii(data: &[u8], base_offset: u32, writer: &mut dyn Write) -> 
 /// Pure hex dump, bytes_per_line bytes per line, group_size bytes per group.
 ///
 /// When bytes_per_line equals group_size, one group is printed per line
-/// (matching standard `-nx` default behavior).
+/// (the `-nx` default).
 pub fn dump_hex(
     data: &[u8],
     base_offset: u32,
@@ -142,7 +142,7 @@ mod tests {
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("00000000:"));
         assert!(s.contains("00000010:"));
-        // standard format: 4-byte groups, ASCII after 3 spaces
+        // 4-byte groups, ASCII after 3 spaces
         assert!(s.contains("00010203 04050607 08090a0b 0c0d0e0f"));
     }
 

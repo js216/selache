@@ -76,7 +76,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 defines.push((name, value));
             }
             other if other.starts_with('-') => {
-                // Silently ignore unknown flags for toolchain compatibility.
+                // Silently ignore unknown flags.
                 // Consume the next argument if it looks like a value
                 // (i.e. does not start with '-' and is not the last arg).
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {

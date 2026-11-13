@@ -135,13 +135,10 @@ pub fn read_symbols(obj: &InputObject) -> Vec<(Elf32Sym, String)> {
 /// Collect the set of symbol names referenced by at least one
 /// relocation across all input objects. Used to distinguish
 /// "extern declaration that some code actually calls" from
-/// "extern declaration that no code currently uses". The second
-/// class is a common idiom in hand-written SHARC CRT headers
-/// (e.g. `21569_hdr.doj` declares `_adi_osal_MsgQueuePost`,
-/// `_adi_osal_SemPost`, etc. as `UNDEF global` but no relocation
-/// actually targets them). Such unused externs must be silently
-/// ignored: a symbol that no `.rela.*` entry points at is not
-/// load-bearing by definition.
+/// "extern declaration that no code currently uses". An object may
+/// declare externs as `UNDEF global` that no relocation refers to.
+/// Such unused externs are silently ignored: a symbol that no
+/// `.rela.*` entry points at is not load-bearing by definition.
 pub fn relocation_referenced_symbols(objects: &[InputObject]) -> HashSet<String> {
     let mut referenced: HashSet<String> = HashSet::new();
     for obj in objects {
@@ -184,9 +181,9 @@ pub fn relocation_referenced_symbols(objects: &[InputObject]) -> HashSet<String>
 }
 
 /// Return the list of alternative names to try when an exact symbol
-/// lookup fails. This accounts for the two-dialect symbol naming in
-/// the SHARC toolchain: the assembler emits C names with a leading
-/// `_` prefix, while the C compiler emits them with a trailing `.`
+/// lookup fails. This accounts for the two dialects of symbol
+/// naming: the assembler form of a C name has a leading
+/// `_` prefix, while the compiler form has a trailing `.`
 /// suffix. Both forms coexist in archive symbol indices, and a
 /// reference in one dialect must match a definition in the other.
 /// `__builtin_<name>.` references from the C front end resolve to

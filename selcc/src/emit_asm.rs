@@ -319,7 +319,7 @@ pub fn emit_module_sections(
 
     // How many argument slots a complex-arg callee still takes in
     // `ARG_REGS`: the slots ahead of its first `_Complex` parameter.
-    // The reference convention keeps register passing up to that point
+    // The calling convention keeps register passing up to that point
     // and pushes everything from there on, so `g(unsigned, float
     // _Complex, unsigned)` reads its first argument out of R4 and the
     // rest off the stack.  A callee whose parameter list this TU never
@@ -1649,7 +1649,7 @@ pub fn pack_bytes_le(bytes: &[u8]) -> Vec<u32> {
 }
 
 /// Append the C-ABI trailing-dot suffix unless the caller already
-/// provided it. The toolchain's cross-link ABI uses `<name>.` for every
+/// provided it. The cross-link ABI uses `<name>.` for every
 /// function and data symbol; obj.rs used to add it; we preserve that
 /// here so the asm text round-trips to the same binary shape.
 fn with_abi_suffix(name: &str) -> String {

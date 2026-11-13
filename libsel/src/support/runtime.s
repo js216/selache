@@ -12,9 +12,9 @@
 //    __divrem_u64 -- unsigned 64-bit divmod
 //    __divrem_s64 -- signed 64-bit divmod
 //
-// Register conventions match the standard SHARC+ C calling convention
-// (per the SHARC+ Core Programming Reference, chapter 6), so every
-// compiler in the ecosystem can issue `cjump __divrem_X.` with no
+// Register conventions match the SHARC+ C calling convention
+// (per the SHARC+ Core Programming Reference, chapter 6), so
+// selcc can issue `cjump __divrem_X.` with no
 // pre-call shuffling:
 //
 //   __divrem_u32. / __divrem_s32.
@@ -773,7 +773,7 @@ ___umod64.:
       .type ___umod64.,STT_FUNC;
 
 // ===== 32-bit divide/modulo helpers ====================================
-// Standard SHARC+ C calling convention: R4 = dividend, R8 = divisor,
+// SHARC+ C calling convention: R4 = dividend, R8 = divisor,
 // result in R0. The division entry points tail-jump into the existing
 // divrem cores so they return directly to the selcc caller's CJUMP
 // frame. The modulo entry points carry direct copies of the matching

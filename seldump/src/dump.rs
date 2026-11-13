@@ -30,7 +30,7 @@ pub fn dump_elf(data: &[u8], opts: &Options, w: &mut dyn Write) -> io::Result<()
     let header = match elf::parse_header(data) {
         Ok(h) => h,
         Err(e) => {
-            writeln!(w, "Error: {e}")?;
+            writeln!(w, "error: {e}")?;
             return Ok(());
         }
     };
@@ -98,11 +98,10 @@ fn dump_file_header(ctx: &ElfCtx<'_>, w: &mut dyn Write) -> io::Result<()> {
         format!("0x{:x}", header.e_machine)
     };
 
-    writeln!(w, "\n---- ELF File Header ----\n")?;
-    writeln!(w, "ELF Header ")?;
+    writeln!(w, "\n== file header ==\n")?;
     writeln!(
         w,
-        " class  data  type        machine  ver     entry  ehsize     flags"
+        " class  data  type           mach  ver     entry  ehsize     flags"
     )?;
     writeln!(
         w,
@@ -117,7 +116,7 @@ fn dump_file_header(ctx: &ElfCtx<'_>, w: &mut dyn Write) -> io::Result<()> {
         flags = header.e_flags,
     )?;
     writeln!(w)?;
-    writeln!(w, "   phoff  phsz  phnum     shoff  shsz  shnum  shstr")?;
+    writeln!(w, "  ph off  size  count    sh off  size  count  names")?;
     writeln!(
         w,
         "{phoff:08x}  {phsz:>4}  {phnum:>5}  {shoff:08x}  {shsz:>4}  {shnum:>5}  {shstr:>5}",
@@ -133,8 +132,8 @@ fn dump_file_header(ctx: &ElfCtx<'_>, w: &mut dyn Write) -> io::Result<()> {
     // Parse .adi.attributes for Processor and Silicon revision
     if let Some((processor, si_rev)) = parse_proc_attributes(ctx) {
         writeln!(w)?;
-        writeln!(w, "Processor:\t\t{processor}")?;
-        writeln!(w, "Silicon revision:\t{si_rev}")?;
+        writeln!(w, "processor: {processor}")?;
+        writeln!(w, "silicon revision: {si_rev}")?;
     }
 
     Ok(())
@@ -363,20 +362,20 @@ fn dump_proc_attributes(ctx: &ElfCtx<'_>, data: &[u8], w: &mut dyn Write) -> io:
         None => return hex::dump_hex_ascii(data, 0, w),
     };
 
-    writeln!(w, "File:")?;
-    writeln!(w, "  version = 1")?;
+    writeln!(w, "file attributes:")?;
+    writeln!(w, "  version: 1")?;
 
     if let Some(ref name) = attrs.cpu_name {
-        writeln!(w, "  CPU_name = {name}")?;
+        writeln!(w, "  processor: {name}")?;
         let arch = cpu_arch_from_name(name);
-        writeln!(w, "  CPU_arch = {arch}")?;
+        writeln!(w, "  architecture: {arch}")?;
         if let Some(proc_idx) = attrs.cpu_proc_index {
-            writeln!(w, "  CPU_proc = {name} ({proc_idx})")?;
+            writeln!(w, "  processor index: {proc_idx}")?;
         }
     }
 
     let rev_str = decode_si_revision(attrs.si_revision);
-    writeln!(w, "  CPU_silicon_revision = {rev_str}")?;
+    writeln!(w, "  silicon revision: {rev_str}")?;
 
     for (sec_idx, mem_kind) in &attrs.section_attrs {
         let idx = *sec_idx as usize;
@@ -386,29 +385,28 @@ fn dump_proc_attributes(ctx: &ElfCtx<'_>, data: &[u8], w: &mut dyn Write) -> io:
             "?"
         };
         writeln!(w)?;
-        writeln!(w, "Section {sec_name} [{idx}]:")?;
-        writeln!(w, "  mem_kind = {}", mem_kind_name(*mem_kind))?;
+        writeln!(w, "section {sec_name} [{idx}]:")?;
+        writeln!(w, "  memory kind: {}", mem_kind_name(*mem_kind))?;
     }
 
     Ok(())
 }
 
-/// Dump program headers in standard format.
+/// Dump program headers.
 pub fn dump_program_headers(
     data: &[u8],
     header: &Elf32Header,
     w: &mut dyn Write,
 ) -> io::Result<()> {
     if header.e_phnum == 0 || header.e_phentsize == 0 {
-        writeln!(w, "\n---- ELF Program Header Table ----\n")?;
+        writeln!(w, "\n== program headers ==\n")?;
         writeln!(w, "(empty)")?;
         return Ok(());
     }
-    writeln!(w, "\n---- ELF Program Header Table ----\n")?;
-    writeln!(w, " Program Header Table ")?;
+    writeln!(w, "\n== program headers ==\n")?;
     writeln!(
         w,
-        "    type    offset     vaddr     paddr    filesz     memsz  flags     align"
+        "    type    offset  virtaddr  physaddr  filesize   memsize    flg     align"
     )?;
     writeln!(w)?;
     for i in 0..header.e_phnum as usize {
@@ -441,7 +439,7 @@ fn format_phdr_flags(flags: u32) -> String {
     s
 }
 
-/// Return a lowercase section type name for standard format.
+/// Return a lowercase section type name.
 fn section_type_name_lower(sh_type: u32) -> &'static str {
     match sh_type {
         elf::SHT_NULL => "null",
@@ -466,13 +464,12 @@ fn section_type_name_lower(sh_type: u32) -> &'static str {
     }
 }
 
-/// Dump section header table in standard format.
+/// Dump section header table.
 fn dump_section_headers(ctx: &ElfCtx<'_>, w: &mut dyn Write) -> io::Result<()> {
-    writeln!(w, "\n---- ELF Section Header Table ----\n")?;
-    writeln!(w, " Section Header Table ")?;
+    writeln!(w, "\n== section headers ==\n")?;
     writeln!(
         w,
-        "index     type   flags    addr    offset  size:Bytes  link info align ensz name"
+        " idx      type    flags     addr   offset     size   link info algn  ent   name"
     )?;
     writeln!(w)?;
     for (i, sec) in ctx.sections.iter().enumerate() {
@@ -509,7 +506,7 @@ fn dump_notes(ctx: &ElfCtx<'_>, w: &mut dyn Write) -> io::Result<()> {
             continue;
         }
         let data = &ctx.data[start..end];
-        writeln!(w, "\nNote section '{name}':")?;
+        writeln!(w, "\nnotes in section '{name}':")?;
         dump_note_data(data, ctx.header.ei_data, w)?;
     }
     Ok(())
@@ -544,11 +541,11 @@ fn dump_note_data(data: &[u8], endian: elf::Endian, w: &mut dyn Write) -> io::Re
         };
         pos = align4(pos + descsz);
 
-        write!(w, "  Name: {name}, Type: {note_type}")?;
+        write!(w, "  owner {name}, type {note_type}")?;
         if desc.is_empty() {
             writeln!(w)?;
         } else {
-            write!(w, ", Desc:")?;
+            write!(w, ", bytes")?;
             for &b in desc {
                 write!(w, " {b:02x}")?;
             }
@@ -564,7 +561,7 @@ fn align4(v: usize) -> usize {
 
 /// Write the section title line.
 fn write_section_title(w: &mut dyn Write, name: &str, index: usize) -> io::Result<()> {
-    writeln!(w, "\n---- Section: {name} [{index}] ----\n")
+    writeln!(w, "\n== section {name} [{index}] ==\n")
 }
 
 /// Dump sections matching a name pattern.
@@ -792,10 +789,10 @@ fn dump_align_table(
         ""
     };
 
-    writeln!(w, "\nAlignment Table for section {related_name}")?;
+    writeln!(w, "\nalignment entries for section {related_name}")?;
     writeln!(
         w,
-        "    offset    count    value ptype pAPI iaType iaSrc pass"
+        "    offset    count    value ptype papi iatype iasrc pass"
     )?;
     writeln!(w)?;
 
@@ -847,8 +844,8 @@ fn dump_symconstraint_table(
     // Resolve the strtab: sh_link -> symtab -> sh_link -> strtab.
     let (_, strtab) = resolve_rela_symbols(ctx, sec);
 
-    writeln!(w, "\nSymbol Constraint Table")?;
-    writeln!(w, "symbol1   symbol2     type      info")?;
+    writeln!(w, "\nsymbol constraints")?;
+    writeln!(w, "first     second          kind     info")?;
 
     let count = data.len() / entsize;
     for i in 0..count {
@@ -876,7 +873,7 @@ fn dump_symconstraint_table(
     Ok(())
 }
 
-/// Dump a symbol table section in standard format.
+/// Dump a symbol table section.
 fn dump_symbol_table(
     ctx: &ElfCtx<'_>,
     sec: &Elf32Shdr,
@@ -902,10 +899,10 @@ fn dump_symbol_table(
         &[]
     };
 
-    writeln!(w, "\n Symbol Table ")?;
+    writeln!(w, "\nsymbol table")?;
     writeln!(
         w,
-        "ndx   shndx     value      size      type      bind     flags    name                             demangled name"
+        " idx  section    value      size      type   binding     flags  name"
     )?;
     let nsyms = data.len() / entsize;
     for i in 0..nsyms {
@@ -943,7 +940,7 @@ fn format_shndx(shndx: u16) -> String {
     }
 }
 
-/// Lowercase symbol type name for standard output.
+/// Lowercase symbol type name.
 fn symbol_type_lower(stype: u8) -> &'static str {
     match stype {
         elf::STT_NOTYPE => "none",
@@ -955,7 +952,7 @@ fn symbol_type_lower(stype: u8) -> &'static str {
     }
 }
 
-/// Lowercase symbol bind name for standard output.
+/// Lowercase symbol bind name.
 fn symbol_bind_lower(bind: u8) -> &'static str {
     match bind {
         elf::STB_LOCAL => "local",
@@ -965,9 +962,9 @@ fn symbol_bind_lower(bind: u8) -> &'static str {
     }
 }
 
-/// Dump a string table section in standard format.
+/// Dump a string table section.
 pub fn dump_string_table(data: &[u8], name: &str, w: &mut dyn Write) -> io::Result<()> {
-    writeln!(w, "\n String Table for section {name}  ")?;
+    writeln!(w, "\nstrings in section {name}")?;
     let mut pos = 0;
     while pos < data.len() {
         let start = pos;
@@ -989,8 +986,8 @@ pub fn dump_string_table(data: &[u8], name: &str, w: &mut dyn Write) -> io::Resu
 /// The `.attributes` section has type STRTAB but contains tab-separated
 /// key-value pairs set by the assembler via `.FILE_ATTR` directives.
 fn dump_attributes_table(data: &[u8], name: &str, w: &mut dyn Write) -> io::Result<()> {
-    writeln!(w, "\n Attributes Table {name} (strtab)")?;
-    writeln!(w, "offset\tattribute\tvalue\n")?;
+    writeln!(w, "\nattributes in section {name}")?;
+    writeln!(w, "offset\tname\tvalue\n")?;
     let mut pos = 0;
     while pos < data.len() {
         let start = pos;
@@ -1054,7 +1051,7 @@ fn lookup_symbol_name<'a>(
     elf::read_string_at(strtab, sym.st_name)
 }
 
-/// Dump a SHT_RELA relocation table in standard format.
+/// Dump a SHT_RELA relocation table.
 fn dump_rela_table(
     ctx: &ElfCtx<'_>,
     sec: &Elf32Shdr,
@@ -1064,8 +1061,8 @@ fn dump_rela_table(
 ) -> io::Result<()> {
     let endian = ctx.header.ei_data;
     let (sym_data, strtab) = resolve_rela_symbols(ctx, sec);
-    writeln!(w, "\n Relocation Table for section {name}  ")?;
-    writeln!(w, "  offset      type    addend  symbol")?;
+    writeln!(w, "\nrelocations in section {name}")?;
+    writeln!(w, "  offset      kind   addend  symbol")?;
     writeln!(w)?;
     let entry_size = 12; // Elf32_Rela
     let count = data.len() / entry_size;
@@ -1098,8 +1095,8 @@ fn dump_rel_table(
 ) -> io::Result<()> {
     let endian = ctx.header.ei_data;
     let (sym_data, strtab) = resolve_rela_symbols(ctx, sec);
-    writeln!(w, "\n Relocation Table for section {name}  ")?;
-    writeln!(w, "  offset      type  symbol")?;
+    writeln!(w, "\nrelocations in section {name}")?;
+    writeln!(w, "  offset      kind  symbol")?;
     writeln!(w)?;
     let entry_size = 8; // Elf32_Rel
     let count = data.len() / entry_size;
@@ -1247,7 +1244,7 @@ fn build_symbol_map(symbols: &[(u32, String, u32, u8)]) -> HashMap<u32, String> 
 
 /// Format a symbol name for disassembly output.
 ///
-/// Symbol names from the ELF already include standard conventions (trailing `.`
+/// Symbol names from the ELF already carry their decoration (trailing `.`
 /// for globals, `.` prefix for local labels), so we use them as-is.
 fn format_symbol(name: &str) -> String {
     name.to_string()
@@ -1513,24 +1510,24 @@ fn dump_disasm(
     Ok(())
 }
 
-/// Dump archive symbol table (-arsym) in standard format.
+/// Dump archive symbol table (-arsym).
 pub fn dump_arsym(archive_data: &[u8], w: &mut dyn Write) -> io::Result<()> {
     // Find the `/` member manually -- it's the first member after the magic
     let magic_len = 8;
     if archive_data.len() < magic_len + 60 {
-        writeln!(w, "No archive symbol table found.")?;
+        writeln!(w, "the archive has no symbol index")?;
         return Ok(());
     }
 
     let hdr = &archive_data[magic_len..magic_len + 60];
     // Check fmag
     if &hdr[58..60] != b"`\n" {
-        writeln!(w, "No archive symbol table found.")?;
+        writeln!(w, "the archive has no symbol index")?;
         return Ok(());
     }
     let raw_name = std::str::from_utf8(&hdr[0..16]).unwrap_or("").trim_end();
     if raw_name != "/" {
-        writeln!(w, "No archive symbol table found.")?;
+        writeln!(w, "the archive has no symbol index")?;
         return Ok(());
     }
 
@@ -1539,7 +1536,7 @@ pub fn dump_arsym(archive_data: &[u8], w: &mut dyn Write) -> io::Result<()> {
     let content_start = magic_len + 60;
     let content_end = content_start + size;
     if content_end > archive_data.len() {
-        writeln!(w, "Archive symbol table truncated.")?;
+        writeln!(w, "the archive symbol index is cut short")?;
         return Ok(());
     }
     let symtab_data = &archive_data[content_start..content_end];
@@ -1549,11 +1546,11 @@ pub fn dump_arsym(archive_data: &[u8], w: &mut dyn Write) -> io::Result<()> {
 
     match symindex::parse(symtab_data) {
         Ok(entries) => {
-            writeln!(w, "Archive Symbol Table ")?;
-            writeln!(w, " name   off hash ")?;
+            writeln!(w, "archive symbol index")?;
+            writeln!(w, "symbol                            offset  member")?;
             for (name, offset) in &entries {
                 let member = member_name_at_offset(archive_data, *offset, &extnames);
-                // standard format: name + gap = at least 34 chars, with a
+                // name + gap = at least 34 chars, with a
                 // minimum gap of 2 spaces before the offset.
                 let pad = (34usize.saturating_sub(name.len())).max(2);
                 let spaces = " ".repeat(pad);
@@ -1561,7 +1558,7 @@ pub fn dump_arsym(archive_data: &[u8], w: &mut dyn Write) -> io::Result<()> {
             }
         }
         Err(e) => {
-            writeln!(w, "Error parsing archive symbol table: {e}")?;
+            writeln!(w, "cannot read the archive symbol index: {e}")?;
         }
     }
     Ok(())
@@ -1628,7 +1625,7 @@ pub fn dump_archive(
             None => opts.show_arall,
         };
         if matches {
-            writeln!(w, "\n=== Archive member: {} ===", member.name)?;
+            writeln!(w, "\n== archive member {} ==", member.name)?;
             dump_elf(&member.data, opts, w)?;
         }
     }
@@ -1681,8 +1678,7 @@ mod tests {
         let mut out = Vec::new();
         dump_file_header(&ctx, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("---- ELF File Header ----"));
-        assert!(s.contains("ELF Header"));
+        assert!(s.contains("== file header =="));
         assert!(s.contains("2LSB"));
         assert!(s.contains("relo"));
         assert!(s.contains("SHARC"));
@@ -1704,8 +1700,7 @@ mod tests {
         let mut out = Vec::new();
         dump_section_headers(&ctx, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("---- ELF Section Header Table ----"));
-        assert!(s.contains("Section Header Table"));
+        assert!(s.contains("== section headers =="));
         assert!(s.contains(".shstrtab"));
         assert!(s.contains(".text"));
         assert!(s.contains(".symtab"));
@@ -1750,7 +1745,7 @@ mod tests {
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("hello"));
         assert!(s.contains("world"));
-        assert!(s.contains("String Table for section .strtab"));
+        assert!(s.contains("strings in section .strtab"));
         // Should include the empty string at offset 0
         assert!(s.contains("0x0\t''"));
     }
@@ -1776,7 +1771,7 @@ mod tests {
         let mut out = Vec::new();
         dump_elf(&data, &opts, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("---- ELF Section Header Table ----"));
+        assert!(s.contains("== section headers =="));
     }
 
     #[test]
@@ -1965,12 +1960,12 @@ mod tests {
         dump_proc_attributes(&ctx, &attr_data, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
 
-        assert!(s.contains("File:"), "output: {s}");
-        assert!(s.contains("version = 1"), "output: {s}");
-        assert!(s.contains("CPU_name = ADSP-21584"), "output: {s}");
-        assert!(s.contains("CPU_arch = ADSP-2158x"), "output: {s}");
-        assert!(s.contains("CPU_proc = ADSP-21584 (78)"), "output: {s}");
-        assert!(s.contains("CPU_silicon_revision = 1.0"), "output: {s}");
+        assert!(s.contains("file attributes:"), "output: {s}");
+        assert!(s.contains("version: 1"), "output: {s}");
+        assert!(s.contains("processor: ADSP-21584"), "output: {s}");
+        assert!(s.contains("architecture: ADSP-2158x"), "output: {s}");
+        assert!(s.contains("processor index: 78"), "output: {s}");
+        assert!(s.contains("silicon revision: 1.0"), "output: {s}");
     }
 
     #[test]
@@ -1990,8 +1985,8 @@ mod tests {
         let mut out = Vec::new();
         dump_proc_attributes(&ctx, &attr_data, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("CPU_silicon_revision = any"), "output: {s}");
-        assert!(s.contains("CPU_arch = ADSP-2156x"), "output: {s}");
+        assert!(s.contains("silicon revision: any"), "output: {s}");
+        assert!(s.contains("architecture: ADSP-2156x"), "output: {s}");
     }
 
     #[test]
@@ -2031,12 +2026,12 @@ mod tests {
         dump_align_table(&ctx, align_sec, sec_data, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(
-            s.contains("Alignment Table for section .text"),
+            s.contains("alignment entries for section .text"),
             "output was: {s}"
         );
         assert!(s.contains("0x00000000"), "output was: {s}");
         for field in [
-            "offset", "count", "ptype", "pAPI", "iaType", "iaSrc", "pass",
+            "offset", "count", "ptype", "papi", "iatype", "iasrc", "pass",
         ] {
             assert!(s.contains(field), "missing header field {field}: {s}");
         }
@@ -2100,7 +2095,7 @@ mod tests {
         dump_align_table(&ctx, align_sec, &[], &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(
-            s.contains("Alignment Table for section .text"),
+            s.contains("alignment entries for section .text"),
             "output was: {s}"
         );
         let data_lines: Vec<&str> = s.lines().filter(|l| l.starts_with("0x")).collect();
@@ -2140,11 +2135,11 @@ mod tests {
         let mut out = Vec::new();
         dump_symconstraint_table(&ctx, sc_sec, sec_data, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("Symbol Constraint Table"), "output was: {s}");
+        assert!(s.contains("symbol constraints"), "output was: {s}");
         assert!(s.contains("___int_EMUI"), "output was: {s}");
         assert!(s.contains("<null>"), "output was: {s}");
-        assert!(s.contains("symbol1"), "output was: {s}");
-        assert!(s.contains("symbol2"), "output was: {s}");
+        assert!(s.contains("first"), "output was: {s}");
+        assert!(s.contains("second"), "output was: {s}");
     }
 
     #[test]

@@ -23,7 +23,7 @@ fn main() {
     }
 
     if let Err(e) = run(&args) {
-        eprintln!("selar: {e}");
+        eprintln!("selar: error: {e}");
         process::exit(1);
     }
 }
@@ -32,8 +32,7 @@ fn run(args: &[String]) -> error::Result<()> {
     let opts = cli::parse_args(args)?;
 
     if opts.show_version && opts.library.is_empty() {
-        println!("ELF Librarian/Archive Utility");
-        println!("Version {}", env!("CARGO_PKG_VERSION"));
+        println!("selar {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
@@ -179,41 +178,28 @@ fn apply_version_tag(info: &mut VersionInfo, tag: &Option<VersionTag>) -> error:
 }
 
 fn print_usage() {
-    eprintln!("Usage: selar -[a|c|d|e|p|r] <options> library_file object_file ...");
-    eprintln!("       selar -s [-v|ve] library_file in_library_file exclude_file type");
-    eprintln!("       selar -version");
-    eprintln!();
-    eprintln!("The main selar commands are one of:");
-    eprintln!("    -a        Append the named file(s) to the end of the library file");
-    eprintln!("    -c        Create a new library from a list of files");
-    eprintln!("    -d        Delete the named file(s) from the library");
-    eprintln!("    -e        Extract the named file(s) from the library");
-    eprintln!("    -p        Print a list of the files contained in the library");
-    eprintln!("    -r        Replace the named file(s) in the library");
-    eprintln!();
-    eprintln!("Options that may be used:");
-    eprintln!("    -M        is only available with -c; only print dependencies");
-    eprintln!("    -MM       is only available with -c; print dependencies and create archive");
-    eprintln!();
-    eprintln!("    -i file   Specify file containing list of object files");
-    eprintln!();
-    eprintln!("    -v        print a verbose description of the actions taken by selar");
-    eprintln!();
-    eprintln!("    -t verno  Tag library with version information in string");
-    eprintln!("    -tx file  Tag library with version information in file");
-    eprintln!("    -twc ver  Tag library with version info in num.num.num form");
-    eprintln!("    -tnv      Clear version information from library");
-    eprintln!();
-    eprintln!("    -w        Do not display any warnings");
-    eprintln!("    -Wnnnn    Selectively disable warning specified by number");
-    eprintln!();
-    eprintln!("Special versions of commands:");
-    eprintln!("    -pv       Print only version information in library");
-    eprintln!("    -pva      Print all version information in library");
-    eprintln!("    -anv      Append file(s) and clear version");
-    eprintln!("    -dnv      Delete file(s) and clear version");
-    eprintln!();
-    eprintln!(
-        "The -version switch, alone on the command line, will print out the version of selar"
-    );
+    eprintln!("usage: selar <action> [options] <library> [files or members]");
+    eprintln!("actions (exactly one):");
+    eprintln!("  -c            create the library from the files");
+    eprintln!("  -a            add the files at the end of the library");
+    eprintln!("  -r            replace members with the files of the same name");
+    eprintln!("  -d            remove the named members");
+    eprintln!("  -e            write the named members to files (all members if none named)");
+    eprintln!("  -p            list the members (only those matching the names, if any)");
+    eprintln!("  -pv           print the library's version tag");
+    eprintln!("  -pva          print every version field of the library");
+    eprintln!("  -anv          like -a, and drop the version information");
+    eprintln!("  -dnv          like -d, and drop the version information");
+    eprintln!("  -s            not implemented");
+    eprintln!("options:");
+    eprintln!("  -i <file>     read more file names from <file>, separated by whitespace");
+    eprintln!("  -t <text>     set the version tag to <text>");
+    eprintln!("  -tx <file>    set version fields from <file>");
+    eprintln!("  -twc <n.n.n>  set a checked numeric version tag");
+    eprintln!("  -tnv          with -a or -d, drop the version information");
+    eprintln!("  -v            name each file or member as it is handled");
+    eprintln!("  -w            accepted, ignored");
+    eprintln!("  -W<number>    accepted, ignored");
+    eprintln!("  -M, -MM       accepted, ignored");
+    eprintln!("  -version      without an action, print the selar version");
 }

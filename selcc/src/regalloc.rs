@@ -1170,9 +1170,7 @@ impl Allocator {
     /// For each live caller-saved vreg, first try to migrate it to a
     /// free callee-saved register via `Rn = PASS Rm`; if no callee-saved
     /// is available, fall back to spilling to the stack frame. The
-    /// migration path matches the SHARC+ C-ABI idiom the reference
-    /// toolchain emits for live-across-CJUMP values and sidesteps a
-    /// stack-spill path that
+    /// migration path sidesteps a stack-spill path that
     /// does not round-trip reliably when multiple CJUMPs are chained
     /// back to back (values reloaded after a second CJUMP read zero
     /// instead of the stored value, so a sequence of three nested

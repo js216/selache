@@ -83,8 +83,7 @@ pub fn write_s3(records: &[DataRecord], w: &mut dyn Write) -> Result<()> {
 }
 
 fn write_srec(records: &[DataRecord], w: &mut dyn Write, width: AddrWidth) -> Result<()> {
-    // No S0 header: hexutil does not write one, and the point of this
-    // output is to be the file hexutil would have produced.
+    // No S0 header: the output is data and termination records only.
 
     let mut addr_buf = [0u8; 4];
     for record in records {
@@ -144,11 +143,10 @@ fn write_line(
 ///
 /// Records are sorted by address. Gaps between records are filled with 0xFF.
 pub fn write_striphex(records: &[DataRecord], w: &mut dyn Write) -> Result<()> {
-    // hexutil's `-striphex` strips the Intel HEX framing and leaves the
-    // data as hex digits, one line per data record, in the order the
-    // records arrive: no address sorting, no gap filling, and nothing
-    // at all for the EOF and extended-address records.  Measured
-    // against hexutil 3.1.0 on a 450-record image.
+    // `-striphex` strips the Intel HEX framing and leaves the data as
+    // hex digits, one line per data record, in the order the records
+    // arrive: no address sorting, no gap filling, and nothing at all
+    // for the EOF and extended-address records.
     for record in records {
         let mut line = String::with_capacity(record.data.len() * 2 + 1);
         for byte in &record.data {
@@ -158,7 +156,7 @@ pub fn write_striphex(records: &[DataRecord], w: &mut dyn Write) -> Result<()> {
         w.write_all(line.as_bytes())?;
     }
     if !records.is_empty() {
-        // hexutil closes the file with a blank line.
+        // A blank line closes the file.
         w.write_all(b"\n")?;
     }
 
@@ -256,8 +254,7 @@ mod tests {
 
     #[test]
     fn no_s0_header_record() {
-        // hexutil 3.1.0 writes none, and an extra one made every file
-        // this produces differ from the file it is meant to be.
+        // The output carries no header record.
         let records = vec![make_record(0, &[0x42])];
         let mut buf = Vec::new();
         write_s3(&records, &mut buf).unwrap();
@@ -284,7 +281,7 @@ mod tests {
     #[test]
     fn striphex_is_hex_digits_not_a_binary_image() {
         // `-striphex` strips the record framing and leaves the data as
-        // hex; it does not decode it.  hexutil closes with a blank line.
+        // hex; it does not decode it.  A blank line closes the file.
         let records = vec![make_record(0, &[0xAA, 0xBB, 0xCC])];
         let mut buf = Vec::new();
         write_striphex(&records, &mut buf).unwrap();
@@ -293,8 +290,8 @@ mod tests {
 
     #[test]
     fn striphex_keeps_record_order_and_fills_no_gap() {
-        // One line per record, in the order they arrive: hexutil
-        // neither sorts by address nor pads the space between.
+        // One line per record, in the order they arrive: neither
+        // sorted by address nor padded in the space between.
         let records = vec![make_record(3, &[0xBB]), make_record(0, &[0xAA])];
         let mut buf = Vec::new();
         write_striphex(&records, &mut buf).unwrap();

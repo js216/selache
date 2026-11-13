@@ -9734,15 +9734,15 @@ mod tests {
         }
     }
 
-    /// ADI's memory-space and addressing qualifiers are no C99 qualifiers.
+    /// Memory-space and addressing qualifiers are no C99 qualifiers.
     #[test]
-    fn adi_space_qualifiers_are_refused() {
+    fn space_qualifiers_are_refused() {
         for src in ["__pm int x;", "int __dm y;", "int *__byte_addressed p;", "__word_addressed int z;", "__section int s;"] {
             assert!(parse(src).is_err(), "accepted: {src}");
         }
     }
 
-    /// `__builtin_quad` was an ADI spelling of `long`; it names nothing now.
+    /// `__builtin_quad` names no type.
     #[test]
     fn builtin_quad_is_no_type() {
         assert!(parse("__builtin_quad x;").is_err());

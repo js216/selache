@@ -259,7 +259,7 @@ impl Parser {
     }
 
     /// Read a processor name that may start with a number (e.g.,
-    /// `21569_CORE0` or `2156x_CORE0_SHARC0`). The lexer splits such names
+    /// `21569_p0`). The lexer splits such names
     /// into a numeric prefix and one or more identifier pieces, so we glue
     /// everything together until we hit a token that cannot be part of the
     /// name (typically `{`).
@@ -295,7 +295,7 @@ impl Parser {
 
     /// Read a dotted name: `ident(.ident)*` -- handles filenames like
     /// `liba.dlb`. If the first token is a Number, also glues trailing
-    /// underscore-prefixed idents so names like `21569_hdr.doj` parse as a
+    /// underscore-prefixed idents so names like `21569_crt0.doj` parse as a
     /// single token (the lexer splits them because the first char is a
     /// digit).
     fn read_dotted_name(&mut self) -> Result<String> {
@@ -588,7 +588,7 @@ impl Parser {
 
     fn parse_processor(&mut self) -> Result<(Processor, Vec<ScriptAssignment>)> {
         self.expect_ident()?; // PROCESSOR
-                              // Processor names can start with digits (e.g., 21569_CORE0) so we
+                              // Processor names can start with digits (e.g., 21569_p0) so we
                               // need to concatenate number and ident tokens.
         let name = self.read_processor_name()?;
         if !matches!(self.peek(), Token::LBrace) {
@@ -736,7 +736,7 @@ impl Parser {
             }
             last_pos = self.pos;
             // An `ident = expr ;` at SECTIONS top level is a script
-            // assignment (e.g. `___ldf_pmcachesize = 0;`). Must be checked
+            // assignment (e.g. `ldf_x = 0;`). Must be checked
             // before `try_parse_output_section`, which treats a bare ident
             // as the start of an output section definition.
             if matches!(self.peek(), Token::Ident(_)) && self.looks_like_assignment() {
@@ -759,7 +759,7 @@ impl Parser {
     /// Try to parse one output section. Returns `Ok(None)` on recoverable
     /// errors so the `SECTIONS` loop can continue. On success, also
     /// returns any script-constant assignments collected from inside the
-    /// output section's body (e.g. `ldf_heap_space = ...;`).
+    /// output section's body (e.g. `ldf_stack_space = ...;`).
     fn try_parse_output_section(
         &mut self,
     ) -> Result<Option<(OutputSection, Vec<ScriptAssignment>)>> {
@@ -1507,7 +1507,7 @@ mod tests {
             PROCESSOR my_core {
                 OUTPUT($COMMAND_LINE_OUTPUT_FILE)
                 ENTRY(start)
-                KEEP(___ctor_NULL_marker)
+                KEEP(keep_marker)
 
                 SECTIONS {
                     dxe_code PM {
@@ -1527,7 +1527,7 @@ mod tests {
         assert_eq!(proc.name, "my_core");
         assert_eq!(proc.output.as_deref(), Some("$COMMAND_LINE_OUTPUT_FILE"));
         assert_eq!(proc.entry.as_deref(), Some("start"));
-        assert_eq!(proc.keeps, vec!["___ctor_NULL_marker"]);
+        assert_eq!(proc.keeps, vec!["keep_marker"]);
         assert_eq!(proc.sections.len(), 2);
 
         let s0 = &proc.sections[0];
@@ -1581,33 +1581,33 @@ mod tests {
         let src = r#"
             ARCHITECTURE(ADSP-21569)
 
-            $LIBRARIES = liba.dlb, libc.dlb, libio.dlb ;
-            $OBJECTS = "app_startup.doj", $COMMAND_LINE_OBJECTS ;
+            $LIBRARIES = liba.dlb, libc.dlb, libb.dlb ;
+            $OBJECTS = "startup.doj", $COMMAND_LINE_OBJECTS ;
             $OBJS_LIBS = $OBJECTS, $LIBRARIES ;
 
             MEMORY {
                 mem_iv_code    { TYPE(PM RAM) START(0x00090000) END(0x000900a7) WIDTH(48) }
-                mem_block0_bw  { TYPE(BW RAM) START(0x002403f0) END(0x0026ffff) WIDTH(8) }
+                mem_data_bw    { TYPE(BW RAM) START(0x002403f0) END(0x0026ffff) WIDTH(8) }
             }
 
-            PROCESSOR 21569_CORE0 {
+            PROCESSOR 21569_p0 {
                 OUTPUT($COMMAND_LINE_OUTPUT_FILE)
-                KEEP(___ctor_NULL_marker)
+                KEEP(keep_marker)
                 ENTRY(start)
 
                 SECTIONS {
-                    dxe_iv_code PM {
+                    iv_code_out PM {
                         INPUT_SECTIONS( $OBJECTS(iv_code) )
                     } > mem_iv_code
 
-                    dxe_block0_data BW {
+                    block0_data BW {
                         INPUT_SECTION_ALIGN(4)
-                        INPUT_SECTIONS( $OBJS_LIBS(seg_l1_block0 seg_int_data) )
-                    } > mem_block0_bw
+                        INPUT_SECTIONS( $OBJS_LIBS(seg_l1_block0 seg_dmda) )
+                    } > mem_data_bw
 
-                    dxe_block0_bsz ZERO_INIT DM {
+                    block0_bsz ZERO_INIT DM {
                         INPUT_SECTIONS( $OBJS_LIBS(.bss) )
-                    } > mem_block0_bw
+                    } > mem_data_bw
                 }
             }
         "#;
@@ -1711,19 +1711,19 @@ mod tests {
         let src = r#"
             PROCESSOR p {
                 SECTIONS {
-                    ___ldf_pmcachesize = 0;
-                    ___ldf_icachesize = 0xffffffff;
+                    ___ldf_const_a = 0;
+                    ___ldf_const_b = 0xffffffff;
                 }
             }
         "#;
         let ldf = parse_str(src);
         assert_eq!(ldf.script_assignments.len(), 2);
-        assert_eq!(ldf.script_assignments[0].name, "___ldf_pmcachesize");
+        assert_eq!(ldf.script_assignments[0].name, "___ldf_const_a");
         match &ldf.script_assignments[0].expr {
             Expr::Number(0) => {}
             other => panic!("expected Number(0), got {other:?}"),
         }
-        assert_eq!(ldf.script_assignments[1].name, "___ldf_icachesize");
+        assert_eq!(ldf.script_assignments[1].name, "___ldf_const_b");
         match &ldf.script_assignments[1].expr {
             Expr::Number(0xffffffff) => {}
             other => panic!("expected Number(0xffffffff), got {other:?}"),

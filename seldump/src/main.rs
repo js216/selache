@@ -18,7 +18,7 @@ fn main() {
     let mut w = stdout.lock();
 
     if let Err(e) = run(&args, &mut w) {
-        let _ = writeln!(io::stderr(), "seldump: {e}");
+        let _ = writeln!(io::stderr(), "seldump: error: {e}");
         process::exit(1);
     }
 }

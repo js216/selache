@@ -19,7 +19,7 @@ fn main() {
     let mut w = stdout.lock();
 
     if let Err(e) = run(&args, &mut w) {
-        let _ = writeln!(io::stderr(), "selsyms: {e}");
+        let _ = writeln!(io::stderr(), "selsyms: error: {e}");
         process::exit(1);
     }
 }
@@ -168,7 +168,7 @@ mod tests {
     fn test_help_flag() {
         let (out, res) = run_with_args(&["-h"]);
         assert!(res.is_ok());
-        assert!(out.contains("Usage: selsyms"));
+        assert!(out.contains("usage: selsyms"));
     }
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
     fn test_no_args_shows_help() {
         let (out, res) = run_with_args(&[]);
         assert!(res.is_ok());
-        assert!(out.contains("Usage: selsyms"));
+        assert!(out.contains("usage: selsyms"));
     }
 
     #[test]

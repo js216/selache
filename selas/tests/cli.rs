@@ -28,7 +28,7 @@ fn no_args_prints_usage_and_fails() {
         .expect("failed to spawn selas");
     assert!(!out.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("Usage:"), "stderr: {stderr}");
+    assert!(stderr.contains("usage:"), "stderr: {stderr}");
     assert!(stderr.contains("selas"), "stderr: {stderr}");
 }
 

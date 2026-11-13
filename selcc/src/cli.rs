@@ -202,7 +202,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 opts.undefines.push(s[2..].to_string());
             }
             s if s.starts_with('-') => {
-                // Switches other toolchains pass that mean nothing here are
+                // Switches that mean nothing here are
                 // accepted and ignored, taking their argument with them.
                 // Anything else is rejected: a switch that is silently
                 // dropped is one whose absence is discovered much later.
@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn switches_other_toolchains_pass_are_ignored() {
+    fn switches_that_mean_nothing_are_ignored() {
         let opts = parse_args(&args("-Wall -Wextra -std=c99 test.c")).unwrap();
         assert_eq!(opts.inputs, vec!["test.c"]);
     }

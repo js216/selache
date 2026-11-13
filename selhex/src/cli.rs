@@ -28,11 +28,8 @@ impl Options {
             return path.clone();
         }
         // The same rule for both: drop the last extension and append the
-        // new one.  hexutil documents `<input_root>.s` and does exactly
-        // that -- a.hex to a.s, c.tar.gz to c.tar.s, and noext to
-        // noext.s when there is nothing to drop.  The S-record arm here
-        // appended instead, giving a.hex.s, while the StripHex arm beside
-        // it already stripped.
+        // new one -- a.hex to a.s, c.tar.gz to c.tar.s, and noext to
+        // noext.s when there is nothing to drop.
         let suffix = match self.format {
             OutputFormat::StripHex => "bin",
             _ => "s",

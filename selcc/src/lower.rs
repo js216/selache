@@ -3255,11 +3255,8 @@ pub fn lower_function_with_known(
     // named arguments in `ARG_REGS[0..reg_named]` (R4, R8, ...) and
     // *always* pushes the last named arg (and every variadic arg)
     // onto the caller's stack so `va_start` has a fixed anchor for
-    // the va_list. The reference SHARC+ toolchain emits exactly this
-    // layout; selcc must match it so that selcc-built callers can
-    // invoke reference-built libsel variadic routines (snprintf, printf,
-    // ...) and selcc-built variadic callees can be invoked from
-    // reference-built callers without an ABI mismatch.
+    // the va_list. Callers and callees agree on this layout, libsel's
+    // variadic routines (snprintf, printf, ...) among the callees.
     //
     // Inside the callee, named-argument word `w` for `w < reg_named`
     // arrives in `ARG_REGS[w]`; word `w >= reg_named` lives at
@@ -3783,7 +3780,7 @@ pub fn lower_function_with_known(
     // exactly that many arg slots so `emit_asm`'s
     // `num_params = min(arg_slots, ARG_REGS.len())` pins vregs
     // 0..reg_named to the matching ARG_REGS and leaves the higher
-    // arg registers free for regalloc, matching the reference convention
+    // arg registers free for regalloc, matching the calling convention
     // and avoiding collisions with the rest of the function body.
     let reported_arg_slots = if func.is_variadic {
         target::variadic_reg_slots(&func.params.iter().map(|(_, t)| type_size_words(t, &ctx) as usize).collect::<Vec<_>>())
@@ -4981,7 +4978,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         // at the deepest slot (= storage_slot, the
                         // lowest memory address) so `&z` walks upward
                         // through real -> imag, matching the layout
-                        // libsel's reference-toolchain-compiled callees read via
+                        // libsel's callees read via
                         // `(float *)&z; p[0]; p[1]`.
                         let pair = lower_complex_expr(ctx, init_expr)?;
                         ctx.emit(IrOp::Store(pair.real, 0, storage_slot as i32));

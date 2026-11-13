@@ -307,8 +307,8 @@ def resolve(args):
 
 
 def first_error(log):
-    """The first line naming an error, and the one after a bare banner
-    such as seld's `%seld - FATAL ERROR`."""
+    """The first line naming an error, and the one after it when that
+    line is a bare banner starting with `%`."""
     lines = [l for l in log.splitlines() if l.strip()] or ["?"]
     i = next((k for k, l in enumerate(lines) if "error" in l.lower()), 0)
     if lines[i].lstrip().startswith("%") and i + 1 < len(lines):

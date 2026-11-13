@@ -123,13 +123,13 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     }
     // Remember how many of the objects came from the argv. Every
     // section of every one of these is a garbage-collection root:
-    // user code is never dropped. CRT and archive members loaded
-    // below come after this count and are only kept if reachable
+    // user code is never dropped. LDF-named objects and archive members
+    // loaded below come after this count and are only kept if reachable
     // from a root via the cross-object symbol graph.
     let num_command_line_objects = objects.len();
 
-    // Pull in CRT startup objects and library archives referenced by
-    // the LDF's top-level variable declarations. The CRT `.doj` files
+    // Pull in the objects and library archives referenced by
+    // the LDF's top-level variable declarations. The `.doj` files
     // are loaded unconditionally; the `.dlb` archives are kept live so
     // that members can be pulled on demand during the resolve loop.
     let (crt_basenames, archive_basenames) = libs::collect_library_refs(&ldf);
@@ -158,8 +158,8 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // undefined symbols remain (success) or no archive member can
     // satisfy any of them (hard failure).
     //
-    // Script-assignment names (e.g. `___ldf_pmcachesize`,
-    // `ldf_heap_space`) are expected to be satisfied later by the
+    // Script-assignment names (e.g. `ldf_stack_space`,
+    // `ldf_stack_length`) are expected to be satisfied later by the
     // LDF expression evaluator, after section layout finishes.
     // They must not count against the resolve loop, both because
     // there is no archive member that defines them and because
@@ -195,14 +195,10 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     let symtab = loop {
         let tab = resolve::resolve(&objects)?;
         // An `UNDEF global` declaration that no relocation anywhere
-        // actually points at is an unused extern: hand-written SHARC
-        // CRT headers (`21569_hdr.doj` and friends) declare a
-        // superset of OSAL entry points (`_adi_osal_MsgQueuePost`,
-        // `_adi_osal_SemPost`, ...) that are only load-bearing in
-        // RTOS builds and are never referenced by any `.rela.*` entry
-        // in a no-OS build. Such declarations must be silently ignored,
-        // otherwise every no-OS link would fail on OSAL symbols that no
-        // code calls.
+        // actually points at is an unused extern: an object may
+        // declare externs that none of its `.rela.*` entries refer
+        // to. Such declarations are silently ignored, otherwise the
+        // link would fail on symbols that no code calls.
         let referenced = resolve::relocation_referenced_symbols(&objects);
         let is_referenced = |name: &str| -> bool {
             if referenced.contains(name) {
@@ -304,9 +300,8 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // reachable from the GC roots (command-line objects, the entry
     // symbol, LDF-claimed sections, script-assignment targets, and
     // KEEP directives) so that layout never sees sections the
-    // program cannot reach. Without this pass, CRT startup stubs
-    // that carry C++-runtime-only placeholders (`seg_ctdml`,
-    // `seg_ctdml_bw`) would orphan every no-C++ link.
+    // program cannot reach. Without this pass, an unreachable
+    // section that no LDF rule places would orphan the link.
     let entry_name = opts
         .entry
         .as_deref()
@@ -425,8 +420,8 @@ fn install_script_symbols(
         // Install two-dialect aliases. The existing resolve pass
         // already did this for symbols defined in input objects; we
         // reapply the same rule so a script symbol named
-        // `___ldf_pmcachesize` also satisfies a reference written
-        // as `__ldf_pmcachesize`.
+        // `___ldf_x` also satisfies a reference written
+        // as `__ldf_x`.
         for alias in resolve::name_aliases(name) {
             symtab.symbols.entry(alias).or_insert_with(|| sym.clone());
         }
@@ -454,7 +449,7 @@ fn seed_defaults_for_proc(preproc: &mut ldf_preproc::Preproc, processor: Option<
         }
     };
 
-    // Base macro that every SHARC+ LDF tests for. Always defined.
+    // Base macros an LDF may test. Always defined.
     only_if_unset(preproc, "__SHARCPLUS__", "1");
     only_if_unset(preproc, "__ADI_SHARCPLUS__", "1");
     only_if_unset(preproc, "__SHORT_WORD_CODE__", "1");

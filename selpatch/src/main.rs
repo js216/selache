@@ -19,7 +19,7 @@ fn main() {
     }
 
     if let Err(e) = run(&args) {
-        eprintln!("{e}");
+        eprintln!("selpatch: error: {e}");
         process::exit(1);
     }
 }
@@ -33,8 +33,7 @@ fn run(args: &[String]) -> error::Result<()> {
     }
 
     if opts.show_version {
-        println!(" Selache ELF Patch utility");
-        println!(" Version {}", env!("CARGO_PKG_VERSION"));
+        println!("selpatch {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
@@ -100,15 +99,13 @@ fn read_input(bits_file: &Option<String>) -> error::Result<Vec<u8>> {
 }
 
 fn print_usage() {
-    eprintln!("Usage: ");
-    eprintln!(
-        "       selpatch -get section-name [-o output-bits-filename] [-text] input-elf-filename"
-    );
-    eprintln!("       selpatch -replace section-name [-o output-filename] [-bits input-bits-filename] [-text] input-elf-filename");
-    eprintln!("       selpatch [-help | -version]");
-    eprintln!("Examples:");
-    eprintln!("       selpatch -get _ov_os_overlay_1 -o bytes_bin o1.ovl(overlay1.elf)");
-    eprintln!("       selpatch -get L1_code -o bytes_txt -text p0.dxe");
-    eprintln!("       selpatch -replace _ov_os_overlay_1 -o o1_new_from_txt.ovl -bits bytes_txt -text o1.ovl(overlay1.elf)");
-    eprintln!("       selpatch -replace L1_code -o p0_new.dxe -bits bytes_bin p0.dxe");
+    eprintln!("usage: selpatch -get <section> [options] <input.elf>");
+    eprintln!("       selpatch -replace <section> -o <file> [options] <input.elf>");
+    eprintln!("  -get <section>      write the section's contents to the -o file or stdout");
+    eprintln!("  -replace <section>  write a copy of the input with new section contents");
+    eprintln!("  -o <file>           output file; required with -replace");
+    eprintln!("  -bits <file>        new contents for -replace (default: stdin)");
+    eprintln!("  -text               section contents are hex text, not raw bytes");
+    eprintln!("  -help, --help       print this text");
+    eprintln!("  -version, --version print the version");
 }

@@ -5,7 +5,7 @@
 #ifndef _ERRNO_H
 #define _ERRNO_H
 
-#if defined(__SELACHE__) || defined(__ADSPSHARC__)
+#if defined(__SELACHE__)
 extern int errno;
 #else
 /* A host build, as `make test` does: the host libc's errno is another

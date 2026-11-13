@@ -13,7 +13,7 @@ typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
 typedef unsigned long long uint64_t;
-#if defined(__SELACHE__) || defined(__ADSPSHARC__)
+#if defined(__SELACHE__)
 typedef int intptr_t;
 typedef unsigned int uintptr_t;
 #else
@@ -56,7 +56,7 @@ typedef unsigned long long uint_fast64_t;
 #define INT64_MAX  9223372036854775807LL
 #define UINT64_MAX 18446744073709551615ULL
 
-#if defined(__SELACHE__) || defined(__ADSPSHARC__)
+#if defined(__SELACHE__)
 #define INTPTR_MIN  INT32_MIN
 #define INTPTR_MAX  INT32_MAX
 #define UINTPTR_MAX UINT32_MAX

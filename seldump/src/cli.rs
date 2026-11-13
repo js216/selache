@@ -234,109 +234,31 @@ fn parse_file_arg(arg: &str) -> (String, Option<String>) {
 }
 
 pub fn print_help(w: &mut dyn std::io::Write) -> std::io::Result<()> {
-    writeln!(w, "Usage: seldump {{option}} {{objectfile}}")?;
-    writeln!(w, " -fh         Print file header.")?;
-    writeln!(w, " -arsym      Print the archive symbol table")?;
-    writeln!(w, " -arall      Print every archive member")?;
-    writeln!(w, " -ph         Print program header table.")?;
-    writeln!(w, " -sh         Print section header table.")?;
-    writeln!(
-        w,
-        "             -sh is the default if no options are specified."
-    )?;
-    writeln!(w, " -notes      Print note segment(s).")?;
-    writeln!(
-        w,
-        " -n name     Print contents of the named section(s).  name may be a simple"
-    )?;
-    writeln!(
-        w,
-        "             'glob'-style pattern, using ? and * as wildcard characters."
-    )?;
-    writeln!(
-        w,
-        "             Each section's name and type determines its output format,"
-    )?;
-    writeln!(
-        w,
-        "             unless overridden by a modifier (see below)."
-    )?;
-    writeln!(
-        w,
-        " -i x0[-x1]  Print contents of the sections numbered x0 through x1, where"
-    )?;
-    writeln!(
-        w,
-        "             x0 and x1 are decimal integers, and x1 defaults to x0 if"
-    )?;
-    writeln!(w, "             omitted.  Formatting rules as are for -n.")?;
-    writeln!(
-        w,
-        " -all        Print everything.  Same as -fh -ph -sh -notes -n '*'"
-    )?;
-    writeln!(w, " -ost        Omit string table sections.")?;
-    writeln!(w, " -c          Same as -ost (deprecated)")?;
-    writeln!(w, " -s          Same as -ost (deprecated)")?;
-    writeln!(w, " -v          Print version")?;
-    writeln!(
-        w,
-        " objectfile  File whose contents are to be printed.  It can be a core file,"
-    )?;
-    writeln!(
-        w,
-        "             executable, shared library, or relocatable object file.  If"
-    )?;
-    writeln!(
-        w,
-        "             the name is in the form A(B), A is assumed to be an archive"
-    )?;
-    writeln!(
-        w,
-        "             and B is an ELF element in the archive. B can be a pattern"
-    )?;
-    writeln!(w, "             like the one accepted by -n.")?;
+    writeln!(w, "usage: seldump [options] <file>")?;
+    writeln!(w, "  -fh               print the file header")?;
+    writeln!(w, "  -ph               print the program headers")?;
+    writeln!(w, "  -sh               print the section headers (the default when nothing is asked for)")?;
+    writeln!(w, "  -notes            print the note sections")?;
+    writeln!(w, "  -n <pattern>      print the sections whose name matches (* and ? are wildcards)")?;
+    writeln!(w, "  -i <a>[-<b>]      print section number <a>, or sections <a> through <b> (decimal)")?;
+    writeln!(w, "  -all              same as -fh -ph -sh -notes -n '*'")?;
+    writeln!(w, "  -ost, -c, -s      skip string tables in -n and -i output that has no format letter")?;
+    writeln!(w, "  -arsym            print the symbol index of an archive")?;
+    writeln!(w, "  -arall            apply the other options to every member of an archive")?;
+    writeln!(w, "  -v                print the version")?;
+    writeln!(w, "  -help             print this text")?;
+    writeln!(w, "  <file>            ELF file, archive, or archive(member); member may be a pattern")?;
     writeln!(w)?;
-    writeln!(
-        w,
-        "The -n and -i options can have a modifier letter after the main option"
-    )?;
-    writeln!(
-        w,
-        "character which forces section contents to be formatted a certain way:"
-    )?;
-    writeln!(w, " a  Dump contents in hex and ASCII, 16 bytes per line.")?;
-    writeln!(w, " x  Dump contents in hex, 32 bytes per line.")?;
-    writeln!(
-        w,
-        " xN Dump contents in hex, N bytes per group (default is N=4)."
-    )?;
-    writeln!(
-        w,
-        " t  Dump contents in hex, N bytes per line, where N is the section's"
-    )?;
-    writeln!(
-        w,
-        "    table entry size.  If N is not in the range 1..32, 32 is used."
-    )?;
-    writeln!(w, " hN Dump contents in hexlet, N bytes per group.")?;
-    writeln!(
-        w,
-        " HN Dump contents in hexlet in reverse byte order, N bytes per group."
-    )?;
-    writeln!(
-        w,
-        " i  Print contents as list of disassembled machine instructions."
-    )?;
-    writeln!(
-        w,
-        " s  Print contents as list of disassembled machine instructions. Also print"
-    )?;
-    writeln!(w, "    labels.")?;
-    writeln!(
-        w,
-        " m  Print contents as list of disassembled machine instructions without"
-    )?;
-    writeln!(w, "    address/opcodes/symbols.")?;
+    writeln!(w, "A letter right after -n or -i (as in -nx or -ia) picks the format;")?;
+    writeln!(w, "without one the format follows the section type:")?;
+    writeln!(w, "  a                 hex and ASCII, 16 bytes per line")?;
+    writeln!(w, "  x[N]              hex, one group of N bytes per line (default 4)")?;
+    writeln!(w, "  t                 hex, one table entry per line (32 bytes if its size is not 1..32)")?;
+    writeln!(w, "  h[N]              like x[N]")?;
+    writeln!(w, "  H[N]              like x[N], bytes of each group reversed")?;
+    writeln!(w, "  i                 disassembly")?;
+    writeln!(w, "  s                 disassembly with labels")?;
+    writeln!(w, "  m                 disassembly, instruction text only")?;
     Ok(())
 }
 

@@ -20,7 +20,7 @@ impl fmt::Display for Error {
             Error::Shared(e) => write!(f, "{e}"),
             Error::Io(e) => write!(f, "I/O error: {e}"),
             Error::SectionNotFound(name) => {
-                write!(f, "ERROR: {name} section does not exist.")
+                write!(f, "no section named `{name}`")
             }
             Error::Usage(msg) => write!(f, "{msg}"),
             Error::InvalidHex(msg) => write!(f, "invalid hex: {msg}"),

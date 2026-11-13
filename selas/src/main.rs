@@ -18,14 +18,13 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("Usage: selas [options] <input.s>");
-    eprintln!();
-    eprintln!("Options:");
-    eprintln!("    -o <file>          Output file (default: input.doj)");
-    eprintln!("    -proc <processor>  Target processor (e.g. ADSP-21569)");
-    eprintln!("    -I <dir>           Add include search directory");
-    eprintln!("    -D <sym>[=value]   Define preprocessor symbol");
-    eprintln!("    --preprocess-only  Preprocess only, do not assemble");
-    eprintln!("    -v                 Verbose output");
-    eprintln!("    -version           Print version information");
+    eprintln!("usage: selas [options] <input.s>");
+    eprintln!("  -o <file>           output object (default: input name with .doj)");
+    eprintln!("  -proc <name>        processor the source is assembled for");
+    eprintln!("  -I <dir>            directory searched for #include files (repeatable)");
+    eprintln!("  -D <name>[=<val>]   define a preprocessor macro (value 1 if none)");
+    eprintln!("  --preprocess-only   write the preprocessed source and stop");
+    eprintln!("  -v                  report progress");
+    eprintln!("  -version            print the version");
+    eprintln!("  other switches      accepted, ignored");
 }

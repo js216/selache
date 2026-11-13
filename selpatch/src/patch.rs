@@ -215,7 +215,7 @@ mod tests {
         assert!(result.is_err());
         let msg = format!("{}", result.unwrap_err());
         assert!(msg.contains("nonexistent"));
-        assert!(msg.contains("does not exist"));
+        assert!(msg.contains("no section named"));
     }
 
     #[test]

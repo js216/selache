@@ -28,7 +28,7 @@ fn no_args_prints_usage_and_fails() {
         .expect("failed to spawn selload");
     assert!(!out.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("Usage:"), "stderr: {stderr}");
+    assert!(stderr.contains("usage:"), "stderr: {stderr}");
     assert!(stderr.contains("selload"), "stderr: {stderr}");
 }
 
@@ -46,7 +46,7 @@ fn version_flag_prints_banner() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("ADSP-2156x Family ELF Loader"),
+        stderr.contains("boot stream writer for SHARC+ executables"),
         "banner missing on stderr: {stderr}"
     );
 }
@@ -64,7 +64,7 @@ fn help_flag_prints_usage() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("Usage: selload"), "stderr: {stderr}");
+    assert!(stderr.contains("usage: selload"), "stderr: {stderr}");
     assert!(stderr.contains("-proc"), "stderr: {stderr}");
 }
 
@@ -81,7 +81,7 @@ fn missing_input_file_errors() {
     assert!(!out.status.success(), "expected non-zero exit");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("selload") || stderr.contains("FATAL"),
+        stderr.contains("selload: error:"),
         "stderr: {stderr}"
     );
 }

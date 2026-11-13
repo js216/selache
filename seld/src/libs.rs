@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0
-// libs.rs --- LDF library/CRT resolution and archive-backed symbol pulling
+// libs.rs --- LDF library/object resolution and archive-backed symbol pulling
 // Copyright (c) 2026 Jakob Kastelic
 
 use std::collections::HashMap;
@@ -22,16 +22,16 @@ pub struct LoadedArchive {
     pub pulled: Vec<bool>,
 }
 
-/// Collect library basenames (both `.doj` CRT startup objects and
+/// Collect library basenames (both `.doj` startup objects and
 /// `.dlb` archives) referenced by the LDF's top-level variable
 /// declarations. A minimal setup looks like
 ///
 /// ```text
-/// $OBJECTS   = 21569_hdr.doj, $COMMAND_LINE_OBJECTS;
+/// $OBJECTS   = crt0.doj, $COMMAND_LINE_OBJECTS;
 /// $LIBRARIES = liba.dlb, libc.dlb, ...;
 /// ```
 ///
-/// The CRT header is a plain object that must be loaded unconditionally;
+/// The startup file is a plain object that must be loaded unconditionally;
 /// the `$LIBRARIES` list is the ordered search chain for archive-backed
 /// symbol pulls. `$COMMAND_LINE_OBJECTS` is skipped: those files reach
 /// the linker via the input-file argv directly.
@@ -70,9 +70,9 @@ pub fn collect_library_refs(ldf: &Ldf) -> (Vec<String>, Vec<String>) {
     let mut libraries_expanded: Vec<String> = Vec::new();
     expand("$LIBRARIES", &var_map, 0, &mut libraries_expanded);
 
-    // Partition $OBJECTS into CRT `.doj` files and accidentally-mixed
-    // `.dlb` entries. CRT `.doj` files are what normally live here;
-    // treat `.dlb` defensively so a nonstandard LDF does not silently
+    // Partition $OBJECTS into `.doj` files and accidentally-mixed
+    // `.dlb` entries. `.doj` files are what normally live here;
+    // treat `.dlb` defensively so an LDF does not silently
     // drop a required archive.
     let mut crt_objects: Vec<String> = Vec::new();
     let mut archives: Vec<String> = Vec::new();
@@ -96,7 +96,7 @@ pub fn collect_library_refs(ldf: &Ldf) -> (Vec<String>, Vec<String>) {
 
 /// Search a basename through the `-L` library path list. Returns the
 /// first path that exists. The callers handle the "not found" case
-/// explicitly so that a missing CRT header or missing archive is a
+/// explicitly so that a missing object or missing archive is a
 /// fatal error with a precise filename, not a silent skip.
 pub fn find_in_lib_paths(basename: &str, lib_paths: &[String]) -> Option<PathBuf> {
     for dir in lib_paths {
@@ -116,7 +116,7 @@ pub fn load_archives(
 ) -> Result<Vec<LoadedArchive>> {
     let mut out = Vec::with_capacity(archive_basenames.len());
     // Preserve declaration order but eliminate duplicates: some LDFs
-    // list a library twice (e.g. `libprofile.dlb`). Pulling the same
+    // list a library twice (e.g. `libfoo.dlb`). Pulling the same
     // archive twice would double every member count.
     let mut seen: Vec<String> = Vec::new();
     for name in archive_basenames {
@@ -125,7 +125,7 @@ pub fn load_archives(
         }
         seen.push(name.clone());
         let path = find_in_lib_paths(name, lib_paths)
-            .ok_or_else(|| Error::Usage(format!("library `{name}` not found on any -L path")))?;
+            .ok_or_else(|| Error::Usage(format!("library `{name}` is in none of the -L directories")))?;
         out.push(load_archive_at(path)?);
     }
     Ok(out)
@@ -146,8 +146,8 @@ pub fn load_archive_at(path: PathBuf) -> Result<LoadedArchive> {
     })
 }
 
-/// Locate and load every CRT object file into `InputObject` records.
-/// Every CRT basename must resolve on the `-L` path list or the link
+/// Locate and load every LDF-named object file into `InputObject` records.
+/// Every basename must resolve on the `-L` path list or the link
 /// fails loudly.
 pub fn load_crt_objects(
     crt_basenames: &[String],
@@ -162,7 +162,7 @@ pub fn load_crt_objects(
         }
         seen.push(name.clone());
         let path = find_in_lib_paths(name, lib_paths)
-            .ok_or_else(|| Error::Usage(format!("CRT object `{name}` not found on any -L path")))?;
+            .ok_or_else(|| Error::Usage(format!("startup object `{name}` is in none of the -L directories")))?;
         let data = std::fs::read(&path)?;
         let obj = resolve::load_object(path.to_string_lossy().as_ref(), data)?;
         out.push(obj);
@@ -172,7 +172,7 @@ pub fn load_crt_objects(
 
 /// Pull one archive member by its symbol name. Scans archives in
 /// declaration order and returns the first match that has not already
-/// been pulled. The search honours the toolchain's two-dialect naming
+/// been pulled. The search honours the two-dialect naming
 /// convention: a reference in assembler form (`_foo`) will match a
 /// definition in compiler form (`foo.`) and vice versa. Marks the
 /// pulled member as pulled so a later symbol that happens to share
@@ -239,19 +239,19 @@ mod tests {
     }
 
     #[test]
-    fn collect_expands_typical_style_ldf() {
+    fn collect_expands_objects_and_libraries() {
         let ldf = mk_ldf(&[
-            ("$OBJECTS", &["21569_hdr.doj", "$COMMAND_LINE_OBJECTS"]),
-            ("$LIBRARIES", &["liba.dlb", "libc.dlb", "libio.dlb"]),
+            ("$OBJECTS", &["crt0.doj", "$COMMAND_LINE_OBJECTS"]),
+            ("$LIBRARIES", &["liba.dlb", "libc.dlb", "libb.dlb"]),
         ]);
         let (crt, arcs) = collect_library_refs(&ldf);
-        assert_eq!(crt, vec!["21569_hdr.doj".to_string()]);
+        assert_eq!(crt, vec!["crt0.doj".to_string()]);
         assert_eq!(
             arcs,
             vec![
                 "liba.dlb".to_string(),
                 "libc.dlb".to_string(),
-                "libio.dlb".to_string()
+                "libb.dlb".to_string()
             ]
         );
     }
@@ -276,7 +276,7 @@ mod tests {
     fn collect_dedupes_implicitly_through_loader() {
         // collect_library_refs preserves duplicates; dedup happens at
         // load time.  Verify that behaviour is honoured.
-        let ldf = mk_ldf(&[("$LIBRARIES", &["libprofile.dlb", "libprofile.dlb"])]);
+        let ldf = mk_ldf(&[("$LIBRARIES", &["libfoo.dlb", "libfoo.dlb"])]);
         let (_crt, arcs) = collect_library_refs(&ldf);
         assert_eq!(arcs.len(), 2);
     }

@@ -317,13 +317,12 @@ pub struct TranslationUnit {
     /// the call exactly the same way the callee's prologue reads it.
     pub variadic_named_counts: std::collections::HashMap<String, usize>,
     /// Names of functions whose parameter list contains a `_Complex`
-    /// type. The reference C calling convention passes complex parameters
+    /// type. The C calling convention passes complex parameters
     /// entirely on the stack (no `R4`/`R8`/`R12` register slots): the
     /// caller pushes imag then real, and the callee reads them as
     /// `DM(I6+1)` / `DM(I6+2)` from the post-`cjump` swapped-frame
-    /// layout. To stay compatible with reference-toolchain-compiled libsel callees
-    /// such as `cabsf`, every call to a function in this set must use
-    /// the stack-only push path.
+    /// layout. Every call to a function in this set, such as libsel's
+    /// `cabsf`, must use the stack-only push path.
     pub complex_arg_callees: std::collections::HashSet<String>,
     /// Names declared as functions without a body in this unit.  A
     /// function declaration is filed in `globals` under its return

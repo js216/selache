@@ -38,10 +38,9 @@ pub const ARG_REGS: &[u8] = &[4, 8, 12];
 /// va_list, then fits as many of the *preceding* named args as it can
 /// into `ARG_REGS`. Variadic args after that always go on the stack.
 /// For one-word parameters that is `min(named - 1, ARG_REGS.len())`: none
-/// for printf, all three from four named on.  The reference SHARC+
-/// toolchain emits exactly that layout and selcc must match it so the two
-/// toolchains can interoperate across calls into the reference-built
-/// libsel printf/snprintf family (and vice versa).  A two-word `long long`
+/// for printf, all three from four named on.  Caller and callee agree
+/// on that layout, libsel's printf/snprintf family among the callees.
+/// A two-word `long long`
 /// or `double` counts two words, and may straddle the cut between
 /// registers and stack as it does for any callee.
 pub fn variadic_reg_slots(words: &[usize]) -> usize {

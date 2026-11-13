@@ -142,33 +142,33 @@ mod tests {
     #[test]
     fn test_parse_get_with_text_and_output() {
         let opts = parse_args(&args(&[
-            "-get", "L1_code", "-o", "out.bin", "-text", "p0.dxe",
+            "-get", "seg_swco", "-o", "out.bin", "-text", "app.dxe",
         ]))
         .unwrap();
         assert_eq!(opts.action, Action::Get);
-        assert_eq!(opts.section_name, "L1_code");
+        assert_eq!(opts.section_name, "seg_swco");
         assert_eq!(opts.output_file.as_deref(), Some("out.bin"));
         assert!(opts.text_mode);
-        assert_eq!(opts.input_file, "p0.dxe");
+        assert_eq!(opts.input_file, "app.dxe");
     }
 
     #[test]
     fn test_parse_replace() {
         let opts = parse_args(&args(&[
             "-replace",
-            "_ov_os_overlay_1",
+            "seg_dmda",
             "-o",
-            "out.ovl",
+            "out.dxe",
             "-bits",
             "bytes.bin",
-            "input.ovl",
+            "input.dxe",
         ]))
         .unwrap();
         assert_eq!(opts.action, Action::Replace);
-        assert_eq!(opts.section_name, "_ov_os_overlay_1");
-        assert_eq!(opts.output_file.as_deref(), Some("out.ovl"));
+        assert_eq!(opts.section_name, "seg_dmda");
+        assert_eq!(opts.output_file.as_deref(), Some("out.dxe"));
         assert_eq!(opts.bits_file.as_deref(), Some("bytes.bin"));
-        assert_eq!(opts.input_file, "input.ovl");
+        assert_eq!(opts.input_file, "input.dxe");
     }
 
     #[test]

@@ -181,7 +181,7 @@ impl VersionInfo {
         }
         if let Some(v) = &self.user_version {
             if v != "*No Value*" {
-                lines.push(format!("::User Archive Version Info: {v}"));
+                lines.push(format!("::UserVersion: {v}"));
             }
         }
         for (key, val) in &self.user_defined {
@@ -198,13 +198,13 @@ impl VersionInfo {
         // UserVersion first (if present)
         if let Some(v) = &self.user_version {
             if v != "*No Value*" {
-                lines.push(format!("::User Archive Version Info: {v}"));
+                lines.push(format!("::UserVersion: {v}"));
             }
         }
         // selar version
         if let Some(v) = &self.selar_version {
             if v != "*No Value*" {
-                lines.push(format!("::selar Version: {v}"));
+                lines.push(format!("::selarVersion: {v}"));
             }
         }
         // Library metadata fields
@@ -295,7 +295,7 @@ mod tests {
             user_version: Some("1.2.3".into()),
             ..Default::default()
         };
-        assert_eq!(info.format_version(), "::User Archive Version Info: 1.2.3");
+        assert_eq!(info.format_version(), "::UserVersion: 1.2.3");
     }
 
     #[test]
@@ -328,8 +328,8 @@ mod tests {
             ..Default::default()
         };
         let result = info.format_all();
-        assert!(result.contains("::User Archive Version Info: 1.0"));
-        assert!(result.contains("::selar Version: 5.4.0.1"));
+        assert!(result.contains("::UserVersion: 1.0"));
+        assert!(result.contains("::selarVersion: 5.4.0.1"));
     }
 
     #[test]

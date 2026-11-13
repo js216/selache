@@ -8,30 +8,25 @@ mod init;
 
 use std::process;
 
-const BANNER: &str = "\
-ADSP-21xxx Family Memory Initializer\n\
-Version: ";
-
 fn print_banner() {
-    eprintln!("{BANNER}{}", env!("CARGO_PKG_VERSION"));
+    eprintln!(
+        "selmem {}: memory initializer for SHARC executables",
+        env!("CARGO_PKG_VERSION")
+    );
     eprintln!("Copyright (c) 2026 Jakob Kastelic");
 }
 
 fn print_usage() {
     print_banner();
     eprintln!();
-    eprintln!("Usage: selmem [-h  -v ] -o outputfile inputfile");
-    eprintln!("Where:");
-    eprintln!("\t-h\tDisplay usage");
-    eprintln!("\t-v\tVerbose");
-    eprintln!("\t-o\tSpecify output file name");
+    eprintln!("usage: selmem [options] -o <output> <input>");
+    eprintln!("  -o <file>   output file, required");
+    eprintln!("  -v          name each section as it is processed");
+    eprintln!("  -h, --help  print this text");
 }
 
 fn fatal(msg: &str) -> ! {
-    eprintln!();
-    eprintln!("%selmem - FATAL ERROR");
-    eprintln!();
-    eprintln!("{msg}");
+    eprintln!("selmem: error: {msg}");
     process::exit(255)
 }
 

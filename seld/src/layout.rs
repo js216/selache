@@ -60,8 +60,8 @@ pub struct Layout {
     /// the current cursor position in the target segment. A
     /// subsequent `RESERVE_EXPAND` grows the block to cover whatever
     /// space is still free after normal placement completes. The
-    /// evaluator consults this map when `stack_and_heap_in_<x>` or
-    /// `stack_and_heap_in_<x>_length` appear in constant expressions.
+    /// evaluator consults this map when a reserve's name or its
+    /// length name appears in a constant expression.
     pub reserves: std::collections::HashMap<String, (u32, u32)>,
 }
 
@@ -650,7 +650,7 @@ fn resolve_object_refs_inner(
 }
 
 /// Check if an object path matches any of the reference patterns.
-/// The LDF refers to inputs by basename (e.g. `21569_hdr.doj`), to
+/// The LDF refers to inputs by basename (e.g. `crt0.doj`), to
 /// archives by basename (e.g. `libc.dlb`), and to the user-supplied
 /// inputs via the `*` wildcard. A pulled archive member carries a
 /// synthetic path of the form `<archive>(<member>)`, so a ref that

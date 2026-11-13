@@ -16,7 +16,7 @@ fn main() {
     }
 
     if let Err(e) = run(&args) {
-        eprintln!("{e}");
+        eprintln!("selinit: error: {e}");
         process::exit(1);
     }
 }
@@ -43,47 +43,19 @@ fn run(args: &[String]) -> error::Result<()> {
 }
 
 fn print_usage() {
-    eprintln!("Usage: selinit [options] Input.dxe");
-    eprintln!("Use -help for a list of options.");
+    eprintln!("usage: selinit [options] <input.dxe>");
+    eprintln!("  -h, -help              list all options");
 }
 
 fn print_help() {
-    println!(
-        "   -BeginInit Symbol
-                  \"Symbol\" points to the start address of the initialization
-                   stream in the destination section. The default symbol is
-                  \"___inits\" if this switch is absent.
-   -h[elp]
-                  Display a summary of the command line options
-   -IgnoreSection SectName
-                  Specify a section that is not to be processed by the
-                  memory initializer. This switch can be used repeatedly.
-   -Init InitCode.dxe
-                  Specify an executable file to be inserted into the
-                  initialization stream and executed as a callback during
-                  the booting process. The switch can be used repeatedly
-                  to specify a number of initialization executables.
-   Input.dxe
-                  Specify an input file name
-   -NoAuto
-                  Directs the memory initializer to not process sections in
-                  the input file based on the section header flags (i.e. the
-                  sections specified as either ZERO_INIT and RUNTIME_INIT in
-                  the .ldf file). Instead, the memory initializer shall only
-                  process sections specified on the command line using the
-                  -section SectionName switch.
-   -NoErase
-                  Direct MemInit to not erase the processed sections in the
-                  output file
-   -o Output.dxe
-                  Specify an output file name. A default file name will be
-                  made if this switch is absent.
-   -Section SectName
-                  Specify a section in the input file in which the data
-                  will be processed. This switch can be repeated to specify
-                  a number of sections from the input file to be processed.
-   -v
-                  Generate verbose output as the memory initializer
-                  processes the executable"
-    );
+    println!("usage: selinit [options] <input.dxe>");
+    println!("  -o <file>              output file (default: input name with 1 before the extension)");
+    println!("  -BeginInit <symbol>    symbol that must exist in the input (default: ___inits)");
+    println!("  -Section <name>        also process this section (repeatable)");
+    println!("  -IgnoreSection <name>  never process this section (repeatable)");
+    println!("  -NoAuto                process only sections named with -Section");
+    println!("  -NoErase               leave the processed sections' contents in the output");
+    println!("  -Init <file>           read the file; its contents are not used (repeatable)");
+    println!("  -v, -verbose           report progress");
+    println!("  -h, -help              print this text");
 }

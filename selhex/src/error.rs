@@ -19,7 +19,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io(e) => write!(f, "I/O error: {e}"),
-            Error::NoInput => write!(f, "No input file"),
+            Error::NoInput => write!(f, "no input file specified"),
             Error::Parse { line, msg } => write!(f, "line {line}: {msg}"),
             Error::InvalidChecksum { line } => write!(f, "line {line}: invalid checksum"),
             Error::Usage(msg) => write!(f, "{msg}"),

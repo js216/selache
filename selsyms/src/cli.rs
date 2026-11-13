@@ -64,27 +64,13 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
 }
 
 pub fn print_help<W: std::io::Write + ?Sized>(w: &mut W) -> std::io::Result<()> {
-    writeln!(w, "Usage: selsyms [options] [files]")?;
-    writeln!(w)?;
-    writeln!(
-        w,
-        "Print symbols in the specified ELF files in a format suitable for"
-    )?;
-    writeln!(
-        w,
-        "inclusion into linker description files. Only function and object"
-    )?;
-    writeln!(w, "symbols with global or weak binding are printed.")?;
-    writeln!(w)?;
-    writeln!(w, "Options:")?;
-    writeln!(w, "-i|-include <name>[,<name>]...")?;
-    writeln!(w, "        Only include named symbols in output.")?;
-    writeln!(w, "-e|-exclude <name>[,<name>]...")?;
-    writeln!(w, "        Exclude named symbols from output.")?;
-    writeln!(w, "-h|-help")?;
-    writeln!(w, "        Show this help message.")?;
-    writeln!(w, "-v|-version")?;
-    writeln!(w, "        Show version information.")?;
+    writeln!(w, "usage: selsyms [options] <files>")?;
+    writeln!(w, "Prints the global and weak function and object symbols of each ELF file")?;
+    writeln!(w, "as assignments for a linker description file.")?;
+    writeln!(w, "  -i, -include <names>  print only these symbols (comma-separated)")?;
+    writeln!(w, "  -e, -exclude <names>  leave these symbols out (comma-separated)")?;
+    writeln!(w, "  -h, -help             print this text")?;
+    writeln!(w, "  -v, -version          print the version")?;
     Ok(())
 }
 
@@ -172,9 +158,9 @@ mod tests {
         let mut buf = Vec::new();
         print_help(&mut buf).unwrap();
         let text = String::from_utf8(buf).unwrap();
-        assert!(text.contains("Usage: selsyms"));
-        assert!(text.contains("-i|-include"));
-        assert!(text.contains("-e|-exclude"));
+        assert!(text.contains("usage: selsyms"));
+        assert!(text.contains("-i, -include"));
+        assert!(text.contains("-e, -exclude"));
     }
 
     #[test]

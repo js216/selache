@@ -157,7 +157,7 @@ pub fn compute_liveness(
     // named some other entry.
     root_names.push("_main".to_string());
     // Script-constant assignments define pseudo-symbols (e.g.
-    // `___ldf_pmcachesize`). Relocations targeting them are real
+    // `ldf_stack_space`). Relocations targeting them are real
     // code references. Their defining object/section does not exist
     // (they become `SHN_ABS` after script evaluation), so these do
     // not themselves mark any section live. They are still useful
@@ -553,12 +553,12 @@ mod tests {
 
     #[test]
     fn gc_dead_section_with_symbols_still_drops() {
-        // This is the `seg_ctdml` case: an archive-pulled object
+        // An archive-pulled object
         // defines a symbol inside a section, but no relocation
         // anywhere references the symbol and no LDF rule claims the
         // section. The section must end up dead.
-        let a = make_obj("a.doj", &["seg_ctdml"], &[]);
-        let symtab = make_symtab(&[("ctor_NULL_marker", 0, 1)]);
+        let a = make_obj("a.doj", &["seg_unused"], &[]);
+        let symtab = make_symtab(&[("unused_marker", 0, 1)]);
         let ldf = make_ldf(&[]);
         let objects = vec![a];
         let live = compute_liveness(&objects, 0, &ldf, &symtab, None).unwrap();

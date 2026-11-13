@@ -536,10 +536,7 @@ impl Preprocessor {
                 output.push_str(&format!("#line {} \"{current_file}\"\n", line_num + 1));
             }
             None => {
-                // File not found: emit a blank line (the standard does the same
-                // for missing optional includes in inactive branches; for active
-                // branches it errors, but many real projects have missing includes
-                // that are guarded).
+                // File not found: warn and emit a blank line.
                 eprintln!("warning: include file not found: {inc_file}");
                 output.push('\n');
             }
@@ -749,7 +746,7 @@ fn strip_block_comments(input: &str) -> String {
 }
 
 /// Strip // line comment from a line, preserving content before it
-/// (including trailing whitespace, matching reference behavior).
+/// (including trailing whitespace).
 fn strip_line_comment(line: &str) -> &str {
     // Be careful not to strip inside string literals
     let mut in_string = false;

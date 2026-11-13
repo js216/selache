@@ -655,7 +655,7 @@ impl Preprocessor {
     /// text it leaves in the output, if any.
     ///
     /// `section("name" [, ...])` puts the next object or function definition
-    /// in that section; the extra words ADI's compiler takes, NO_INIT among
+    /// in that section; extra words after the name, NO_INIT among
     /// them, are accepted and ignored, since whether an object needs
     /// initialising is known from whether it has an initialiser.
     /// `pack(...)` leaves a marker statement that the
@@ -3722,7 +3722,7 @@ mod tests {
     }
 
     #[test]
-    fn pragma_section_takes_the_adi_extra_words() {
+    fn pragma_section_takes_extra_words() {
         let mut pp = Preprocessor::new();
         let src = "#pragma section(\"seg_l2\", NO_INIT)\nint tab[4];\n";
 

@@ -5,7 +5,7 @@
 //! Builder API for constructing ELF32 relocatable object files (.doj).
 //!
 //! Produces valid ELF32 files targeting the SHARC+ processor,
-//! suitable for linking with the SHARC toolchain.
+//! suitable for linking with seld.
 
 use crate::elf::{
     Endian, ELFDATA2LSB, ELF_MAGIC, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_NOBITS,
@@ -90,8 +90,7 @@ impl ElfWriter {
         self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, data)
     }
 
-    /// Add a short-word code section (alignment 1, entsize 1) matching
-    /// the standard `seg_swco` layout.
+    /// Add a short-word code section (alignment 1, entsize 1).
     pub fn add_text_section_sw(&mut self, name: &str, data: &[u8]) -> u16 {
         self.sections.push(Section {
             name: name.to_string(),
@@ -132,14 +131,8 @@ impl ElfWriter {
 
     /// Add a data section (SHT_PROGBITS, SHF_ALLOC|SHF_WRITE).
     ///
-    /// Sets `sh_entsize = 1` (byte) and `sh_addralign = 8` to match
-    /// the SHARC+ BW (byte-width) data section layout. The SHARC+
-    /// linker uses `sh_entsize` to identify byte-addressable sections
-    /// when laying them out in memory; without `entsize=1` it treats
-    /// the section as word-addressed and emits relocations whose
-    /// runtime addresses point 4x too high (or to a different memory
-    /// bank entirely). The `addralign=8` matches the expected symbol
-    /// alignment for byte-width data.
+    /// Sets `sh_entsize = 1` (byte) and `sh_addralign = 8`: a BW
+    /// (byte-width) data section, addressed by the byte.
     pub fn add_data_section(&mut self, name: &str, data: &[u8]) -> u16 {
         let idx = self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, data);
         if let Some(sec) = self.sections.last_mut() {
@@ -282,13 +275,8 @@ impl ElfWriter {
         });
     }
 
-    /// Add a local data-object symbol. Used for static / file-scope
-    /// initialised data (e.g. string literals). The SHARC+ linker walks
-    /// `STT_OBJECT` symbols when laying out a byte-width data section
-    /// and assigns them byte-addressed positions; a `STT_NOTYPE` local
-    /// at the same offset is treated as just a label (its address is
-    /// emitted as a *word*-relative offset), so byte loads through the
-    /// symbol read garbage.
+    /// Add a local data-object symbol (`STT_OBJECT`). Used for static /
+    /// file-scope initialised data (e.g. string literals).
     pub fn add_local_object(&mut self, name: &str, section: u16, offset: u32, size: u32) {
         self.symbols.push(Symbol {
             name: name.to_string(),

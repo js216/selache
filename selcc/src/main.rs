@@ -22,27 +22,29 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("Usage: selcc [-switch [...]] sourcefile [sourcefile ...]");
-    eprintln!();
-    eprintln!("Options:");
-    eprintln!("    -c            Compile and assemble only (do not link)");
-    eprintln!("    -S            Compile only (produce assembly)");
-    eprintln!("    -E            Preprocess only");
-    eprintln!("    -o file       Place output in file");
-    eprintln!("    -T file       Linker description file (LDF)");
-    eprintln!("    -L dir        Add library search path (for linking)");
-    eprintln!("    -proc name    Target processor (e.g. ADSP-21569)");
-    eprintln!("    -O            Enable optimization");
-    eprintln!("    -g            Generate debug information");
-    eprintln!("    -I dir        Add include search path");
-    eprintln!("    -D name=val   Define preprocessor macro");
-    eprintln!("    -MMD          Write a make dependency file for the headers");
-    eprintln!("    -MP           Give each header a target of its own");
-    eprintln!("    -MF file      Where to write the dependency file");
-    eprintln!("    -MT target    Target name to use in the dependency file");
-    eprintln!("    -version      Display version information");
-    eprintln!("    -features     List supported features, one per line");
-    eprintln!("    -help         Display this help");
+    eprintln!("usage: selcc [options] <sources and objects>");
+    eprintln!("  -c                  stop after assembling; write an object per source");
+    eprintln!("  -S                  stop after compiling; write assembly");
+    eprintln!("  -E, -P              stop after preprocessing");
+    eprintln!("  -o <file>           output file (- is stdout with -E and -S)");
+    eprintln!("  -proc <name>        processor to compile, assemble and link for");
+    eprintln!("  -I <dir>            directory searched for headers (repeatable)");
+    eprintln!("  -D <name>[=<val>]   define a macro");
+    eprintln!("  -U <name>           undefine a macro");
+    eprintln!("  -no-std-inc         do not use the built-in headers");
+    eprintln!("  -char-size-8        8-bit char");
+    eprintln!("  -char-size-32       32-bit char (default)");
+    eprintln!("  -T <file>           linker description file, required when linking");
+    eprintln!("  -L <dir>            directory searched for libraries (repeatable)");
+    eprintln!("  -verbose            report each link step");
+    eprintln!("  -MMD, -MD           with -c, write a make dependency file listing the headers");
+    eprintln!("  -MP                 give each header an empty rule of its own in that file");
+    eprintln!("  -MF <file>          name of the dependency file (default: object name with .d)");
+    eprintln!("  -MT <target>        target named in the dependency file (default: the object)");
+    eprintln!("  -features           list the features of this build, one per line");
+    eprintln!("  -version, -help     print the version");
+    eprintln!("  -O, -O0, -O1, -Oa, -Os, -g, -swc, -save-temps, -double-size-64, -si-revision <ver>");
+    eprintln!("                      accepted, ignored");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +77,7 @@ fn run(args: &[String]) -> error::Result<()> {
     }
 
     if opts.show_version {
-        println!("Selache C Compiler for SHARC+");
-        println!("Version {}", env!("CARGO_PKG_VERSION"));
+        println!("selcc {}: C compiler for SHARC+", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if opts.inputs.is_empty() {
