@@ -5530,6 +5530,20 @@ mod tests {
 
     /// LSHIFT sets SV for any shift to the left, whatever bits it loses
     /// (xtest/simcal_mb.py set 119); a shift right, or by 0, clears it.
+    /// A transfer in a compute's instruction leaves the compute's carry
+    /// for the next instruction to add.
+    #[test]
+    fn a_borrow_chain_keeps_its_carry_through_a_transfer() {
+        let m = run(&[
+            "R12 = 0xffff", "R14 = 0xffff", "R13 = 0xffff", "R15 = 0xffff", "M5 = 0",
+            "R14 = R12 - R14", "R15 = R13 - R15 + CI - 1, R4 = M5", "R4 = R4 + CI",
+        ]);
+        assert_eq!((m.rf(14), m.rf(15), m.rf(4)), (0, 0, 1));
+        let m = run(&["r12=0xffff", "r14=0xffff", "r13=0xffff", "r15=0xffff", "m5=0", "r1=0", "r0=0x10", "r0=r1-r0",
+            "r14=r12-r14", "r15=r13-r15+ci-1 , r4=m5", "r4=r4+ci"]);
+        assert_eq!((m.rf(14), m.rf(15), m.rf(4)), (0, 0, 1));
+    }
+
     #[test]
     fn leftz_and_lefto_of_a_whole_word_set_sv() {
         let sv = |lines: &[&str]| run(lines).astat.sv;

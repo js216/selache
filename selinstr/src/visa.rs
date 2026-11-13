@@ -919,7 +919,10 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
     if p1 & 0x1F == 0x04 {
         let m_field = (p1 >> 6) & 7;
         let (mem, base) = if p1 & 0x20 != 0 { ("pm", 8) } else { ("dm", 0) };
-        return format!("{mem} (i{},m{})=0x{p2:x}", i_field + base, m_field + base);
+        // The 16 bits are sign-extended to the word stored: on the board
+        // such a store of 0xFFFF writes -1.
+        let v = p2 as i16 as i32 as u32;
+        return format!("{mem} (i{},m{})=0x{v:x}", i_field + base, m_field + base);
     }
 
     // Standard: ureg <-> dm(offset, Ii)
@@ -1085,5 +1088,13 @@ mod tests {
     #[test]
     fn a_short_multifunction_decodes_whole() {
         assert_eq!(decode_32(0x01d8_8c00), "f8 = f0 * f4 , f12 = f8 + f12");
+    }
+
+    #[test]
+    fn type16b_sign_extends_its_data() {
+        let text = |b: [u8; 4]| disassemble_visa(&b, 0, crate::disasm::decode_instruction)[0].text.clone();
+        assert_eq!(text([0x9f, 0xc4, 0xff, 0xff]), "dm (i7,m7)=0xffffffff");
+        assert_eq!(text([0x9f, 0xc4, 0x12, 0x34]), "dm (i7,m7)=0x1234");
+        assert_eq!(text([0x99, 0xa4, 0x80, 0x00]), "pm (i12,m14)=0xffff8000");
     }
 }
