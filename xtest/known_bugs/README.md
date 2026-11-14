@@ -442,15 +442,6 @@ character's wait with it.  The board has the old count of polls, so
 selsim's UART wait or another 4 cycles before it are off; which is not
 established, and the rule is not in selsim (branch todo-sim-firstpass).
 
-## selsim: a conditional compute not run before a conditional jump
-
-simcal_mb.py set 210 (2026-11-14): a counted jump loop testing LT after
-`COMP (R1, R4); IF EQ COMPU (R0, R3)`, the COMPU not run but on the
-last pass, costs the board a cycle a taken pass more than selsim
-(cj_cmp_eqcu, every place); the same before a delayed conditional jump
-to itself, a cycle a run (cj_sj_eqcu, and in a DO loop cj_sj_eqcu_do,
-two).  Not established.
-
 ## selsim: an unconditional jump to the next instruction before a conditional jump
 
 simcal_mb.py set 224 (2026-11-14): `JUMP x; x: IF LT JUMP z` or `IF GE

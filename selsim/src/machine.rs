@@ -3068,6 +3068,15 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// A compute whose condition fails sets its units' flags for a
+    /// conditional branch's wait all the same, beside a transfer, a load
+    /// or a store or alone (xtest/simcal_mb.py set 227).
+    fn compute_not_run(&mut self, compute: Option<ComputeOp>) {
+        if let Some(c) = compute {
+            self.set_flags(Self::op_flags(&c));
+        }
+    }
+
     fn one_operand_alu(op: &ComputeOp) -> bool {
         match *op {
             ComputeOp::Alu(a) => {
@@ -4249,7 +4258,11 @@ impl<'p> Machine<'p> {
                     // same if the instruction before set the condition (set
                     // 16, gt_never), and a 64-bit compute after it waits as
                     // for a compute's result whatever set the condition (set
-                    // 88, dc_ne_* against dc_eq_* and dc_un_*).
+                    // 88, dc_ne_* against dc_eq_* and dc_un_*).  A
+                    // conditional branch waits for its unit's flags as if it
+                    // had set them, however long before its condition was
+                    // set (set 227).
+                    self.compute_not_run(Some(compute));
                     for r in Self::compute_writes(&compute) {
                         self.producers[(r & 15) as usize] = Producer {
                             at: self.instret,
@@ -4353,6 +4366,8 @@ impl<'p> Machine<'p> {
                             self.mark_dp_late(dreg);
                         }
                     }
+                } else {
+                    self.compute_not_run(compute);
                 }
             }
             DoLoop { counter, end_pc } => {
@@ -4587,6 +4602,8 @@ impl<'p> Machine<'p> {
                             }
                         }
                     }
+                } else {
+                    self.compute_not_run(compute);
                 }
             }
             DagModify {
@@ -4608,6 +4625,8 @@ impl<'p> Machine<'p> {
                         self.compute(&c)?;
                     }
                     self.modify(n, d, mv, width);
+                } else {
+                    self.compute_not_run(compute);
                 }
             }
             RegisterSwap { .. } => return Err("SIMD register swap is not modelled".into()),
@@ -4645,6 +4664,17 @@ impl<'p> Machine<'p> {
                     }
                     if late {
                         self.mark_cond_late();
+                    }
+                } else {
+                    self.compute_not_run(compute);
+                    // An ALU operation reading the register next waits as
+                    // if it had run (set 227, tr_late_alu and cu_then_tr).
+                    if (dst_ureg >> 4) & 0xF == 0 && self.cond_set_just_before(cond) {
+                        self.producers[(dst_ureg & 15) as usize] = Producer {
+                            at: self.instret,
+                            cond: true,
+                            ..Producer::default()
+                        };
                     }
                 }
             }
@@ -5618,6 +5648,24 @@ mod tests {
             "R3 = R1",
         ]);
         assert_eq!((m.rf(1), m.rf(3)), (6, 6));
+    }
+
+    /// A conditional compute that does not run holds a conditional branch
+    /// on its unit's flags as one that runs does: a COMPU not run three
+    /// instructions after the compare a jump tests costs that jump four
+    /// cycles; a product not run, testing the ALU's flags, nothing.  A
+    /// transfer not run, its condition set just before, holds an ALU
+    /// operation reading its register a cycle (xtest/simcal_mb.py set 227).
+    #[test]
+    fn a_compute_not_run_holds_a_branch_on_its_flags() {
+        let jump = |between: &str| {
+            cycles(&["R0 = 7", "R3 = 1", "R1 = 0", "R4 = 5", "COMP (R1, R4)", "NOP", "NOP", "NOP", between, "IF LT JUMP (PC, 2)", "NOP", "NOP"])
+        };
+        assert_eq!(jump("IF EQ COMPU (R0, R3)"), jump("NOP") + 4);
+        assert_eq!(jump("IF EQ R8 = R8 * R3 (SSI)"), jump("NOP"));
+        assert_eq!(jump("IF EQ COMPU (R0, R3), R8 = R3"), jump("NOP") + 4);
+        let read = |between: &str| cycles(&["R9 = 5", "R1 = 0", "R4 = 5", "COMP (R1, R4)", between, "R10 = R8 + R9"]);
+        assert_eq!(read("IF EQ R8 = R9"), read("NOP") + 1);
     }
 
     /// Its slots run before the cycles the flush loses, so a pass waits
