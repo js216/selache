@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x214 */
-/* @exp_ticks 0x2b */
+/* @exp_ticks 0x29 */
 /* @sim_err 8 */
 
 /* A load through p that a null check guards must not run with p null. */

@@ -25931,4 +25931,31 @@ mod tests {
         let asm = crate::switches::with_off("constant_tests", || asm_of(src));
         assert!(asm.matches("IF ").count() >= 2, "{asm}");
     }
+
+    /// Three searches inlined in a row, each a jump past the next where it
+    /// finds nothing: a search's result, wanted only where its jump
+    /// lands, is not live in the loops after the jump, and fewer
+    /// registers are saved for the caller.  SELCC_NO=jump_ends: the jump
+    /// falls through for liveness, and the result is live in them.
+    #[test]
+    fn a_value_is_not_live_after_an_unconditional_jump() {
+        let src = "static char *find(const char *hay, const char *nd) {
+                      const char *h, *n;
+                      if (!*nd) return (char *)hay;
+                      while (*hay) {
+                         h = hay; n = nd;
+                         while (*h == *n && *n) { h++; n++; }
+                         if (!*n) return (char *)hay;
+                         hay++;
+                      }
+                      return 0;
+                   }
+                   int all(const char *s, const char *a, const char *b, const char *c) {
+                      return (find(s, a) != 0 && find(s, b) == 0 && find(s, c) != 0) ? 5 : 3;
+                   }";
+        let saves = |asm: &str| asm.lines().filter(|l| l.trim_start().starts_with("DM (-0x") && [",I6)=R8;", ",I6)=R9;", ",I6)=R10;", ",I6)=R11;", ",I6)=R12;", ",I6)=R13;", ",I6)=R14;", ",I6)=R15;"].iter().any(|r| l.ends_with(r))).count();
+        let on = saves(&asm_of(src));
+        let off = saves(&crate::switches::with_off("jump_ends", || asm_of(src)));
+        assert!(on < off, "{on} saves against {off}");
+    }
 }

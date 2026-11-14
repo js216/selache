@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1ff */
-/* @exp_ticks 0x1b */
+/* @exp_ticks 0x19 */
 /* @sim_err 8 */
 
 /* A wide string literal initializing an object at file scope had no arm

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3ff */
-/* @exp_ticks 0x2a4 */
+/* @exp_ticks 0x27e */
 /* @sim_err 8 */
 
 /* The macros classify a double as a double: 1e300 is finite and normal,

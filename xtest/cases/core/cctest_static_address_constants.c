@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xff */
-/* @exp_ticks 0x40 */
+/* @exp_ticks 0x3c */
 /* @sim_err 8 */
 
 /* An address constant may be made with [], ., ->, unary & and * and

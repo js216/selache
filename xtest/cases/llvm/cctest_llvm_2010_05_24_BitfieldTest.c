@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x19 */
+/* @exp_ticks 0x17 */
 /* @sim_err 8 */
 
 /* From Radar 7980096.  Test case by Shantonu Sen! */

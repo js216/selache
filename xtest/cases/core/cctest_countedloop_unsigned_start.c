@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5a5a */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x13 */
 /* @sim_err 8 */
 
 // (unsigned long long)(-15) is above 59, so the comparison is false on the

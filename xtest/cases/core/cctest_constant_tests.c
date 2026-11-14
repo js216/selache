@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3834c6be */
+/* @exp_ticks 0x409d */
+/* @sim_err 8 */
 
 /* _Bool conversions, comparisons' values and logical operators, made a 0
    or a 1 on each side of a branch and tested where the sides join: as

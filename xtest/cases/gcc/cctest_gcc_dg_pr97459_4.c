@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x5dde74e */
+/* @exp_ticks 0x5cc88be */
 /* @sim_err 8 */
 
 #include <limits.h>

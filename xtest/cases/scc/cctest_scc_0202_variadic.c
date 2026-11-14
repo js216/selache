@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x83 */
+/* @exp_ticks 0x6e */
 /* @sim_err 8 */
 
 #define debug1(...)    test1(__VA_ARGS__)

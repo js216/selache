@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x2c0eb */
+/* @exp_ticks 0x2c0e2 */
 /* @sim_err 8 */
 /* @sources paranoia.c */
 

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x1e */
+/* @exp_ticks 0x1d */
 /* @sim_err 8 */
 
 /* What C99 allows next to six constraints selcc now enforces: &*p of a

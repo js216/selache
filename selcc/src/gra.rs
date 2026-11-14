@@ -1101,6 +1101,20 @@ fn colour(
         }
     }
     let block_succ: Vec<Vec<usize>> = (0..nb).map(|b| succ[block_end(b) - 1].iter().map(|&t| block_of[t]).collect()).collect();
+    // The same without the edge from an unconditional jump to what follows
+    // it, which `successors` keeps though control never takes it.
+    let taken_succ: Vec<Vec<usize>> = (0..nb)
+        .map(|b| {
+            let last = block_end(b) - 1;
+            let falls_past = match instrs[last].instr {
+                Instruction::Branch { call: false, cond: target::COND_TRUE, target: BranchTarget::PcRelative(l), delayed: false, .. } => {
+                    l >= 0 && label_at.get(&(l as u32)).is_some_and(|&t| t < n && t != last + 1)
+                }
+                _ => false,
+            };
+            succ[last].iter().filter(|&&t| !(falls_past && t == last + 1)).map(|&t| block_of[t]).collect()
+        })
+        .collect();
     drop(succ);
     let sorted = |mut v: Vec<usize>| {
         v.sort_unstable();
@@ -1120,24 +1134,50 @@ fn colour(
         gen_.push(g_);
         kill.push(k_);
     }
-    let mut live_in: Vec<Vec<usize>> = vec![Vec::new(); nb];
-    let mut live_out: Vec<Vec<usize>> = vec![Vec::new(); nb];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for b in (0..nb).rev() {
-            let mut out: Vec<usize> = Vec::new();
-            for &t in &block_succ[b] {
-                out = union_sorted(&out, &live_in[t]);
+    let liveness = |block_succ: &[Vec<usize>]| -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+        let mut live_in: Vec<Vec<usize>> = vec![Vec::new(); nb];
+        let mut live_out: Vec<Vec<usize>> = vec![Vec::new(); nb];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in (0..nb).rev() {
+                let mut out: Vec<usize> = Vec::new();
+                for &t in &block_succ[b] {
+                    out = union_sorted(&out, &live_in[t]);
+                }
+                let inn = union_sorted(&gen_[b], &minus_sorted(&out, &kill[b]));
+                if out != live_out[b] {
+                    live_out[b] = out;
+                    changed = true;
+                }
+                if inn != live_in[b] {
+                    live_in[b] = inn;
+                    changed = true;
+                }
             }
-            let inn = union_sorted(&gen_[b], &minus_sorted(&out, &kill[b]));
-            if out != live_out[b] {
-                live_out[b] = out;
-                changed = true;
-            }
-            if inn != live_in[b] {
-                live_in[b] = inn;
-                changed = true;
+        }
+        (live_in, live_out)
+    };
+    let (mut live_in, mut live_out) = liveness(&block_succ);
+    // A value that reaches the function's entry live only by way of such
+    // an edge has no definition on that way: it was set on the paths a
+    // jump takes, and the jump's fall-through drew it back up through the
+    // code after the jump, and from there on up, where it interfered with
+    // everything.  Such a value takes its liveness from the edges control
+    // takes; every other keeps the conservative one.  SELCC_NO=jump_ends:
+    // it stays live up to the entry.
+    if nb > 0 && !crate::switches::off("jump_ends") {
+        let (taken_in, taken_out) = liveness(&taken_succ);
+        let drawn: Vec<usize> = minus_sorted(&live_in[0], &taken_in[0]).into_iter().filter(|&x| x < nv).collect();
+        if !drawn.is_empty() {
+            for b in 0..nb {
+                let keep = |cons: &[usize], taken: &[usize]| {
+                    let kept = minus_sorted(cons, &drawn);
+                    let back: Vec<usize> = taken.iter().copied().filter(|x| drawn.binary_search(x).is_ok()).collect();
+                    union_sorted(&kept, &back)
+                };
+                live_in[b] = keep(&live_in[b], &taken_in[b]);
+                live_out[b] = keep(&live_out[b], &taken_out[b]);
             }
         }
     }
