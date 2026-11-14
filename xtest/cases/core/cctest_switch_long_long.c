@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x5d */
+/* @exp_ticks 0x5f */
 /* @sim_err 8 */
 
 /* A `switch` on a 64-bit value compared only its low word, so every

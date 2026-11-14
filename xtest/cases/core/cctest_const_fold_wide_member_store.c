@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1e */
-/* @exp_ticks 0x2f */
+/* @exp_ticks 0x2e */
 /* @sim_err 8 */
 
 /* A store to a long long member writes both its words.  With only the low

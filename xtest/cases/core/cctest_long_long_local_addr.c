@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xff */
-/* @exp_ticks 0x31 */
+/* @exp_ticks 0x32 */
 /* @sim_err 8 */
 
 /* A multi-word local is addressed from its deepest word -- the lowest

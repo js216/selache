@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x97 */
+/* @exp_ticks 0x8f */
 /* @sim_err 8 */
 
 double g = 3.0;

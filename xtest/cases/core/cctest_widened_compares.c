@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x438889a6 */
-/* @exp_ticks 0x7b2 */
+/* @exp_ticks 0x7d6 */
 /* @sim_err 16 */
 
 /* Every relation between words at the ends of both 32-bit ranges,
