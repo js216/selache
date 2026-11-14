@@ -1,0 +1,13 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb lb_nt_j_p0 1062
+mb lb_nt_j_p1 1094
+mb lb_nt_n1_j_p0 1094
+mb lb_nt_n1_j_p1 1126
+mb lb_nt_n2_j_p0 1126
+mb lb_nt_n2_j_p1 1158
+mb lb_tk_p0 1030
+mb lb_tk_p1 1062
+mb lb_inl_nt_j_p0 1062
+mb lb_inl_nt_j_p1 1094
+mb lb_bool_p0 1572
+mb lb_bool_p1 1604

@@ -236,10 +236,16 @@ by where it goes; set 219 that product against the instruction after
 the slots, which does not run; set 220 a product into R0 or R3 and the
 compute after it, in line; set 221 a conditional jump at each place
 of a DO loop's first five, against its flags' setter; set 222 loads
-from L2 in line over the PM bus and the DM bus.
+from L2 in line over the PM bus and the DM bus; set 223 a taken
+conditional jump forward over 0 to 6 instructions, and a 64-bit equality
+test branched on directly or by way of the 0 or 1 it made; set 224 a
+conditional jump at the target of a taken one, testing the flags set
+before it; set 225 a jump loop ending on such a conditional jump not
+taken and an unconditional jump back; set 226 words loaded from the
+stack and compared at once before a conditional jump.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226 <case.c>
 """
 
 import sys
@@ -5102,13 +5108,103 @@ def set222():
                                                 + body + "R0 = R0 + R1; R2 = R2 - 1; IF NE JUMP {L}t;"))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222"):
+
+def set223():
+    # A taken conditional jump forward over k = 0 to 6 instructions: NOPs,
+    # or a conditional jump that would not be taken first; and the 64-bit
+    # equality test of cctest_csmith_0f29d501 branched on directly or by
+    # way of the 0 or 1 it made, the words equal or not.  2 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for k in range(7):
+        for fill, body in (("nop", "NOP; " * k), ("cj", ("IF LT JUMP {L}z; " + "NOP; " * (k - 1)) if k else "")):
+            if fill == "cj" and k == 0:
+                continue
+            for pad in range(2):
+                v(f"jf{k}_{fill}_p{pad}", B0, "raw", q("R4 = 0; R1 = 0; R2 = 256; {L}t: " + "NOP; " * pad + "COMPU (R4, R1); IF EQ JUMP {L}x; "
+                                                        + body + "{L}x: R2 = R2 - 1; IF NE JUMP {L}t; JUMP {L}e; {L}z: NOP; {L}e: NOP;"))
+    old = ("COMPU (R9, R8); IF NE JUMP {L}a; COMPU (R11, R10); {L}a: IF EQ JUMP {L}b; R0 = PASS R0; JUMP {L}c; {L}b: R0 = PASS R1; "
+           "{L}c: R0 = PASS R0; IF EQ JUMP {L}d; R0 = R12; JUMP {L}f; {L}d: R0 = R13; {L}f: ")
+    new = ("COMPU (R9, R8); IF NE JUMP {L}a; COMPU (R11, R10); {L}a: IF EQ JUMP {L}b; R0 = PASS R0; IF EQ JUMP {L}d; "
+           "{L}b: R0 = R12; JUMP {L}f; {L}d: R0 = R13; {L}f: ")
+    for eq in (0, 1):
+        for name, seq in (("old", old), ("new", new)):
+            for pad in range(2):
+                v(f"q64_{name}_eq{eq}_p{pad}", B0, "raw", q(f"R8 = 0; R9 = 0; R10 = 0; R11 = {1 - eq}; R1 = 1; R12 = 7; R13 = 8; R2 = 256; {{L}}t: "
+                                                            + "NOP; " * pad + "R0 = 0; " + seq + "R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set224():
+    # A conditional jump at the target of a taken one, testing flags set
+    # before that jump, taken or not: R0 > R4 so NE and GE hold, LT fails.
+    # The first jump conditional or not, over one instruction or none, and
+    # NOPs or a constant load, which leaves the flags, between the target
+    # and the second jump.  2
+    # places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for first in ("IF NE JUMP", "JUMP"):
+        for skip in ("", "COMPU (R3, R5); "):
+            for between in ("", "NOP; ", "NOP; NOP; ", "R1 = 0x12345678; "):
+                for second, tag in (("IF LT JUMP {L}z; ", "nt"), ("IF GE JUMP {L}y; ", "tk"), ("", "none")):
+                    for pad in range(2):
+                        name = f"tj_{'c' if first.startswith('IF') else 'u'}_s{len(skip) > 0:d}_b{['', 'NOP; ', 'NOP; NOP; ', 'R1 = 0x12345678; '].index(between)}_{tag}_p{pad}"
+                        v(name, B0, "raw", q("R0 = 5; R4 = 0; R2 = 256; {L}t: " + "NOP; " * pad + "COMP (R0, R4); " + first + " {L}x; " + skip
+                                             + "{L}x: " + between + second + "{L}y: R2 = R2 - 1; IF NE JUMP {L}t; JUMP {L}e; {L}z: NOP; {L}e: NOP;"))
+
+
+def set225():
+    # A jump loop whose back edge is an unconditional jump right after a
+    # conditional jump not taken at a taken one's target, testing flags
+    # set before it (a 64-bit loop test branched on directly), against the
+    # same with NOPs before the jump back, the second jump taken to the
+    # jump back, and the test made a 0 or 1 and tested again.  The count
+    # tested at the top; 2 places, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    head = "R0 = 5; R4 = 0; R2 = 256; {L}t: R2 = R2 - 1; IF EQ JUMP {L}e; NOP; NOP; NOP; NOP; NOP; "
+    tails = {
+        "nt_j": "COMP (R0, R4); IF NE JUMP {L}x; COMPU (R3, R5); {L}x: IF LT JUMP {L}e; JUMP {L}t; ",
+        "nt_n1_j": "COMP (R0, R4); IF NE JUMP {L}x; COMPU (R3, R5); {L}x: IF LT JUMP {L}e; NOP; JUMP {L}t; ",
+        "nt_n2_j": "COMP (R0, R4); IF NE JUMP {L}x; COMPU (R3, R5); {L}x: IF LT JUMP {L}e; NOP; NOP; JUMP {L}t; ",
+        "tk": "COMP (R0, R4); IF NE JUMP {L}x; COMPU (R3, R5); {L}x: IF GE JUMP {L}t; ",
+        "inl_nt_j": "COMP (R4, R4); IF NE JUMP {L}x; COMPU (R0, R4); {L}x: IF LT JUMP {L}e; JUMP {L}t; ",
+        "bool": "R1 = 1; R8 = 0; COMP (R0, R4); IF NE JUMP {L}x; COMPU (R3, R5); {L}x: IF LT JUMP {L}a; R8 = PASS R8; JUMP {L}b; "
+                "{L}a: R8 = PASS R1; {L}b: R8 = PASS R8; IF EQ JUMP {L}t; ",
+    }
+    for name, tail in tails.items():
+        for pad in range(2):
+            v(f"lb_{name}_p{pad}", B0, "raw", q(head + "NOP; " * pad + tail + "{L}e: NOP;"))
+
+
+def set226():
+    # Words loaded from the stack and compared at once, the compare's
+    # flags read by a conditional jump next, taken or not: the compare 0
+    # to 3 instructions after the loads, NOPs or constant loads between,
+    # as cctest_llvm_2005_05_12_Int64ToFP's loop test; 2 places, 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for k in range(4):
+        for fill, f in (("n", "NOP; "), ("c", "R1 = 0x0; ")):
+            if fill == "c" and k == 0:
+                continue
+            for cond, tag in (("NE", "tk"), ("EQ", "nt")):
+                for pad in range(2):
+                    v(f"lc{k}{fill}_{tag}_p{pad}", B0, "raw", q("R5 = 7; DM(0, I3) = R5; DM(1, I3) = R5; R2 = 256; {L}t: " + "NOP; " * pad
+                                                              + "R4 = DM(0, I3); R3 = DM(1, I3); R0 = 9; " + f * k + "COMPU (R3, R0); IF " + cond
+                                                              + " JUMP {L}x; NOP; {L}x: R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222, "223": set223, "224": set224, "225": set225, "226": set226}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

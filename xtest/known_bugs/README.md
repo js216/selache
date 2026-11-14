@@ -450,3 +450,13 @@ last pass, costs the board a cycle a taken pass more than selsim
 (cj_cmp_eqcu, every place); the same before a delayed conditional jump
 to itself, a cycle a run (cj_sj_eqcu, and in a DO loop cj_sj_eqcu_do,
 two).  Not established.
+
+## selsim: an unconditional jump to the next instruction before a conditional jump
+
+simcal_mb.py set 224 (2026-11-14): `JUMP x; x: IF LT JUMP z` or `IF GE
+JUMP y` at x, in a 256-pass jump loop, costs the board a cycle a pass
+more than selsim (tj_u_s0_b0_nt and _tk, both places).  The same with
+one instruction jumped over, with NOPs or a constant load between the
+target and the conditional jump, or with the first jump conditional is
+exact, as is every variant of set 223.  selcc emits no jump to the next
+instruction (thread_jumps removes it).  Not established.
