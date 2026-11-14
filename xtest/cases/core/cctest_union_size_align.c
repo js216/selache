@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x56 */
-/* @exp_ticks 0x30 */
+/* @exp_ticks 0x2d */
 /* @sim_err 8 */
 
 /* A union's size is the widest member rounded up to the union's own

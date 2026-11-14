@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x872d92f8 */
+/* @exp_ticks 0x69 */
+/* @sim_err 8 */
 
 /* Each literal negated: zero, one, the halves' edges, the most negative
    value written as the C99 idiom, and unsigned ones, which wrap. */

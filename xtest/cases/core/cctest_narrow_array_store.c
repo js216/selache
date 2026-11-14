@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x38d */
-/* @exp_ticks 0x13 */
+/* @exp_ticks 0x12 */
 /* @sim_err 8 */
 
 static unsigned char c[3] = { 1, 2, 3 };

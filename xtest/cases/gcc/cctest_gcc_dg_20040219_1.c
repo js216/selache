@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3909 */
+/* @exp_ticks 0x367c */
 /* @sim_err 8 */
 
 /* Testing save/restore of floating point caller-save registers, on ia64

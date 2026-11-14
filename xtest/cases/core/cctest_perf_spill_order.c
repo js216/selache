@@ -5,6 +5,8 @@
 // Copyright 2011-2018 The Regents of the University of California)
 
 /* @expect 0x0 */
+/* @exp_ticks 0x4a352 */
+/* @sim_err 8 */
 /* @max_ticks 2433000 */
 /* @slow_without spill_order */
 

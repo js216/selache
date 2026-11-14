@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
+/* @exp_ticks 0xf5 */
+/* @sim_err 8 */
 
 /* Each function reads a 64-bit object, may write it, and reads it
    again: through a pointer that may point at it, a byte of it, the

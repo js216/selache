@@ -2016,7 +2016,8 @@ pub fn branch_arith(ops: &[IrOp]) -> Vec<IrOp> {
 }
 
 /// The operations `region` (starting at `at`) as one conditional one, if
-/// they are one add, subtract or copy into a value that lives on, with
+/// they are one add, subtract, AND, OR, XOR or copy into a value that
+/// lives on, with
 /// copies through temporaries nothing outside reads.
 fn guarded(
     region: &[IrOp],
@@ -2047,6 +2048,23 @@ fn guarded(
             }
             IrOp::Add(d, a, b) | IrOp::Sub(d, a, b) if result.is_none() => {
                 let op = if matches!(op, IrOp::Sub(..)) { CondOp::Sub } else { CondOp::Add };
+                result = Some(IrOp::CondArith {
+                    dst: d,
+                    a: see(&alias, a),
+                    b: see(&alias, b),
+                    cond,
+                    op,
+                });
+            }
+            // SELCC_NO=branch_logic: these stay branched around.
+            IrOp::BitAnd(d, a, b) | IrOp::BitOr(d, a, b) | IrOp::BitXor(d, a, b)
+                if result.is_none() && !crate::switches::off("branch_logic") =>
+            {
+                let op = match op {
+                    IrOp::BitAnd(..) => CondOp::And,
+                    IrOp::BitOr(..) => CondOp::Or,
+                    _ => CondOp::Xor,
+                };
                 result = Some(IrOp::CondArith {
                     dst: d,
                     a: see(&alias, a),
@@ -4726,6 +4744,36 @@ mod tests {
                 IrOp::Ret(Some(56)),
             ]
         );
+    }
+
+    /// `if (c) t ^= p;` is one XOR under the opposite condition; AND and
+    /// OR likewise; with SELCC_NO=branch_logic each stays a branch.
+    #[test]
+    fn a_branch_around_a_logic_op_is_a_conditional_one() {
+        for (op, cop) in [
+            (IrOp::BitXor(51, 50, 49) as IrOp, CondOp::Xor),
+            (IrOp::BitAnd(51, 50, 49), CondOp::And),
+            (IrOp::BitOr(51, 50, 49), CondOp::Or),
+        ] {
+            let ops = vec![
+                IrOp::Cmp(7, 8),
+                IrOp::BranchCond(Cond::Eq, 9),
+                IrOp::Copy(50, 56),
+                op,
+                IrOp::Copy(56, 51),
+                IrOp::Label(9),
+                IrOp::Ret(Some(56)),
+            ];
+            assert_eq!(
+                branch_arith(&ops),
+                vec![
+                    IrOp::Cmp(7, 8),
+                    IrOp::CondArith { dst: 56, a: 56, b: 49, cond: Cond::Ne, op: cop },
+                    IrOp::Ret(Some(56)),
+                ]
+            );
+            assert_eq!(crate::switches::with_off("branch_logic", || branch_arith(&ops)), ops);
+        }
     }
 
     /// What it must leave: a label something else jumps to, a copy where

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2259d58f */
-/* @exp_ticks 0x62 */
+/* @exp_ticks 0x5e */
 /* @sim_err 8 */
 static volatile int gv[6] = {58, 46, 42, 3, 0, 53};
 
