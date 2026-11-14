@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xfc */
+/* @exp_ticks 0xfb */
 /* @sim_err 8 */
 
 /* `div(-7, 2).rem` came back -3: the quotient again.

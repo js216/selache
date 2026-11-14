@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 106] = [
+pub const SWITCHES: [(&str, &str); 109] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -20,6 +20,7 @@ pub const SWITCHES: [(&str, &str); 106] = [
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_pairs", "a 64-bit load every path already made, or a 64-bit store wrote, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
+    ("bool_moves", "a conversion to _Bool and a 64-bit comparison's value are a branch around a 0 and a 1, not a conditional move"),
     ("branch_arith", "a branch around one add, subtract or copy stays a branch, not a conditional compute"),
     ("branch_logic", "a branch around one AND, OR or XOR stays a branch, not a conditional compute"),
     ("broadcast_hoist", "a SIMD region switches broadcasting on and off itself, each pass of the loops around it"),
@@ -28,6 +29,7 @@ pub const SWITCHES: [(&str, &str); 106] = [
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("compare_loops", "a loop with a compare and a conditional copy in it is not pipelined"),
+    ("cond_compares", "a 64-bit compare jumps past its low words' compare where the high words differ, not compares them under condition"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
     ("constant_tests", "a path that sets a value to a constant goes on to the test of it where paths join, branching twice"),
     ("copy_lookahead", "the allocator gives a value the register an uncoloured neighbour's copy partner holds, keeping the copy, though another is free"),
@@ -37,6 +39,7 @@ pub const SWITCHES: [(&str, &str); 106] = [
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
     ("derived_walks", "an index scaled by a stride the loop does not change is not walked"),
+    ("direct_tests", "a test of a conversion to _Bool or of a 64-bit comparison makes its 0 or 1 first, then tests that"),
     ("down_walks", "a pointer stepped down by a stride passed in stays in an R register"),
     ("early_conditions", "a conditional compute stays right after the compute that sets its condition, its result late for the next"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),

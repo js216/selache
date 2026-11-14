@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x16 */
+/* @exp_ticks 0x14 */
 /* @sim_err 8 */
 
 /* C99 6.3.1.3p2-3, 6.3.1.2: (short)402653184U is 0, so (_Bool) of it is 0;

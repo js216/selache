@@ -10626,10 +10626,9 @@ fn lower_comparison_64(
     is_unsigned: bool,
 ) -> Result<VReg> {
     let dst = ctx.alloc_vreg();
-    let zero = ctx.alloc_vreg();
     let one = ctx.alloc_vreg();
-    ctx.emit(IrOp::LoadImm(zero, 0));
     ctx.emit(IrOp::LoadImm(one, 1));
+    ctx.emit(IrOp::LoadImm(dst, 0));
     if is_unsigned {
         ctx.emit(IrOp::UCmp64(l, r));
     } else {
@@ -10646,10 +10645,15 @@ fn lower_comparison_64(
         _ => unreachable!(),
     };
 
+    if !crate::switches::off("bool_moves") {
+        ctx.emit(IrOp::CondMove(dst, one, cond));
+        return Ok(dst);
+    }
+    // Nothing may come between the compare and the branch: a constant
+    // load may become a copy, which writes the flags.
     let lbl_true = ctx.alloc_label();
     let lbl_end = ctx.alloc_label();
     ctx.emit(IrOp::BranchCond(cond, lbl_true));
-    ctx.emit(IrOp::Copy(dst, zero));
     ctx.emit(IrOp::Branch(lbl_end));
     ctx.emit(IrOp::Label(lbl_true));
     ctx.emit(IrOp::Copy(dst, one));
@@ -10832,6 +10836,11 @@ fn lower_branch_if_false(ctx: &mut LowerCtx, expr: &Expr, false_label: Label) ->
             op: UnaryOp::LogNot,
             operand,
         } => lower_branch_if_true(ctx, operand, false_label),
+        // A conversion to `_Bool` is 0 exactly where its operand is.
+        // SELCC_NO=direct_tests: the 0 or 1 is made, then tested.
+        Expr::Cast(ty, inner) if resolve_type(ty, ctx) == Type::Bool && !crate::switches::off("direct_tests") => {
+            lower_branch_if_false(ctx, inner, false_label)
+        }
         Expr::Binary { op, lhs, rhs }
             if matches!(
                 op,
@@ -10892,6 +10901,9 @@ fn lower_branch_if_true(ctx: &mut LowerCtx, expr: &Expr, true_label: Label) -> R
             op: UnaryOp::LogNot,
             operand,
         } => lower_branch_if_false(ctx, operand, true_label),
+        Expr::Cast(ty, inner) if resolve_type(ty, ctx) == Type::Bool && !crate::switches::off("direct_tests") => {
+            lower_branch_if_true(ctx, inner, true_label)
+        }
         Expr::Binary { op, lhs, rhs }
             if matches!(
                 op,
@@ -10997,14 +11009,23 @@ fn lower_comparison_branch(
     }
     let lhs_is_float = lhs_ty.as_ref().is_some_and(|t| t.is_float());
     let rhs_is_float = rhs_ty.as_ref().is_some_and(|t| t.is_float());
-    let unsupported = lhs_ty
-        .as_ref()
-        .is_some_and(|t| t.is_complex() || ty_is_long_long(t, ctx))
-        || rhs_ty
-            .as_ref()
-            .is_some_and(|t| t.is_complex() || ty_is_long_long(t, ctx));
-    if unsupported {
+    let complex = lhs_ty.as_ref().is_some_and(Type::is_complex) || rhs_ty.as_ref().is_some_and(Type::is_complex);
+    let long_long =
+        lhs_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx)) || rhs_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx));
+    // SELCC_NO=direct_tests: a 64-bit comparison's 0 or 1 is made, then
+    // tested.
+    if complex || (long_long && (lhs_is_float || rhs_is_float || crate::switches::off("direct_tests"))) {
         return Ok(false);
+    }
+    if long_long {
+        let is_unsigned = binary_common_is_unsigned(ctx, lhs, rhs);
+        let l = lower_expr(ctx, lhs)?;
+        let l = if ctx.is_64bit_vreg(l) { l } else { widen_to_64(ctx, l, lhs) };
+        let r = lower_expr(ctx, rhs)?;
+        let r = if ctx.is_64bit_vreg(r) { r } else { widen_to_64(ctx, r, rhs) };
+        ctx.emit(if is_unsigned { IrOp::UCmp64(l, r) } else { IrOp::Cmp64(l, r) });
+        ctx.emit(IrOp::BranchCond(comparison_branch_cond(op, jump_if_true), label));
+        return Ok(true);
     }
 
     let is_unsigned = binary_common_is_unsigned(ctx, lhs, rhs);
@@ -18085,8 +18106,11 @@ fn narrow_int_to_dst(ctx: &mut LowerCtx, val: VReg, dst_ty: &Type) -> VReg {
 }
 
 /// C99 6.3.1.2 conversion to `_Bool`: any nonzero scalar becomes 1, zero
-/// becomes 0. Handles integer, 64-bit integer, and float source vregs.
+/// becomes 0.  SELCC_NO=bool_moves: a branch around the 0 and the 1.
 fn lower_to_bool(ctx: &mut LowerCtx, val: VReg) -> VReg {
+    if !crate::switches::off("bool_moves") {
+        return lower_bool_value(ctx, val);
+    }
     lower_compare_scalar_to_zero(ctx, val);
     let dst = ctx.alloc_vreg();
     let label_true = ctx.alloc_label();
@@ -19161,11 +19185,9 @@ mod tests {
         )
         .unwrap()
         .ops;
-        // Should have a Cmp and BranchCond(Ne) for the bool conversion
+        // A Cmp and a CondMove(Ne) for the bool conversion
         assert!(ops.iter().any(|op| matches!(op, IrOp::Cmp(_, _))));
-        assert!(ops
-            .iter()
-            .any(|op| matches!(op, IrOp::BranchCond(Cond::Ne, _))));
+        assert!(ops.iter().any(|op| matches!(op, IrOp::CondMove(_, _, Cond::Ne))));
     }
 
     #[test]

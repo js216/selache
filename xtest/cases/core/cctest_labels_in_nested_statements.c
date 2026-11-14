@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x40e8e2dc */
-/* @exp_ticks 0xbb2 */
+/* @exp_ticks 0xb71 */
 /* @sim_err 8 */
 
 /* Each function jumps back to a label inside a nested statement -- a

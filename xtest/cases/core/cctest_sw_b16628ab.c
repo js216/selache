@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x366b24d2 */
-/* @exp_ticks 0xb8 */
+/* @exp_ticks 0xa9 */
 /* @sim_err 8 */
 static unsigned dispatch(int k)
 {

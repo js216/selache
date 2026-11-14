@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb44c700 */
-/* @exp_ticks 0x78 */
+/* @exp_ticks 0x6e */
 /* @sim_err 8 */
 /* Every context that asks a float whether it is zero.  -0.0f is equal to
    zero in C but its bit pattern is not, so a fixed-point test on the

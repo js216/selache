@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xcda68ad2 */
-/* @exp_ticks 0x11344b */
+/* @exp_ticks 0x110919 */
 /* @sim_err 8 */
 
 /* Every 32- and 64-bit divide and remainder, signed and unsigned, over

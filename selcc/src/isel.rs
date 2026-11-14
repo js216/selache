@@ -2849,9 +2849,9 @@ pub fn select_with_name(
             }
 
             IrOp::Cmp64(lhs, rhs) | IrOp::UCmp64(lhs, rhs) => {
-                // 64-bit compare: compare hi words first, branch over the
-                // lo compare when hi differ (so the hi flags decide the
-                // outcome), otherwise fall through to the lo compare.
+                // 64-bit compare: compare hi words first, then the lo
+                // words only where the hi words are equal, so the hi flags
+                // decide the outcome when they differ.
                 //
                 // The hi comparison signedness matches the operation
                 // (signed COMP for `Cmp64`, unsigned CompU for `UCmp64`),
@@ -2894,25 +2894,31 @@ pub fn select_with_name(
                     },
                     reloc: None,
                 });
+                // The lo compare runs only where the hi words are equal:
+                // under that condition, where a taken branch past it
+                // would empty the pipeline.  SELCC_NO=cond_compares: the
+                // branch.
+                let branch = crate::switches::off("cond_compares");
                 let skip_label: Label = next_fresh_label;
-                next_fresh_label += 1;
-                // If hi words differ, jump past the lo compare.
-                instrs.push(MachInstr {
-                    instr: Instruction::Branch {
-                        call: false,
-                        cond: target::COND_NE,
-                        delayed: false,
-                        la: false,
-                        ci: false,
-                        target: BranchTarget::PcRelative(skip_label as i32),
-                    },
-                    reloc: None,
-                });
+                if branch {
+                    next_fresh_label += 1;
+                    instrs.push(MachInstr {
+                        instr: Instruction::Branch {
+                            call: false,
+                            cond: target::COND_NE,
+                            delayed: false,
+                            la: false,
+                            ci: false,
+                            target: BranchTarget::PcRelative(skip_label as i32),
+                        },
+                        reloc: None,
+                    });
+                }
                 // Compare lo words (only reached when hi halves are equal).
                 // Lo compare is unsigned for both `Cmp64` and `UCmp64`.
                 instrs.push(MachInstr {
                     instr: Instruction::Compute {
-                        cond: target::COND_TRUE,
+                        cond: if branch { target::COND_TRUE } else { target::COND_EQ },
                         compute: ComputeOp::Alu(AluOp::CompU {
                             rx: lhs_lo,
                             ry: rhs_lo,
@@ -2920,8 +2926,9 @@ pub fn select_with_name(
                     },
                     reloc: None,
                 });
-                // Define the skip label at the next instruction boundary.
-                label_positions.push((skip_label, instrs.len()));
+                if branch {
+                    label_positions.push((skip_label, instrs.len()));
+                }
             }
 
             IrOp::Load64(dst, base, offset) => {

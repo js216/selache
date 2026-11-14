@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x26 */
+/* @exp_ticks 0x1a */
 /* @sim_err 8 */
 
 /* The constant initializing a long long object is computed in its own

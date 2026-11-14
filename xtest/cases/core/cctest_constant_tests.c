@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3834c6be */
-/* @exp_ticks 0x409d */
+/* @exp_ticks 0x386d */
 /* @sim_err 8 */
 
 /* _Bool conversions, comparisons' values and logical operators, made a 0
