@@ -1679,6 +1679,233 @@ pub fn seal_loop_ends(ops: &[IrOp]) -> Vec<IrOp> {
     out
 }
 
+/// A block that only tests a value and branches on it, `L: Test(t);
+/// BranchCond(c, X)`, reached by a path on which `t` was set to a
+/// constant in the block the path leaves: that path goes to X, or to what
+/// follows the test, itself.  A `_Bool` conversion or a comparison's value
+/// is a 0 or a 1 set on each side of a branch and tested where they join;
+/// each side now goes where its own constant leads, and the test is left
+/// to any path that does not know it.  Only a value nothing but the test
+/// reads: one read after it too would be live on paths it was not, and
+/// can take a register a loop then spills.  Not where the flags of the
+/// test are read after it, across the bounds of a hardware loop or a SIMD
+/// region, nor to a DO's end.
+pub fn thread_constant_tests(ops: &[IrOp]) -> Vec<IrOp> {
+    if ops.iter().any(|op| matches!(op, IrOp::Simd(_))) {
+        return ops.to_vec();
+    }
+    let mut ops = ops.to_vec();
+    let mut threaded = false;
+    // Each round rewrites the joins it finds; a join a rewrite exposes
+    // waits for the next.
+    for _ in 0..4 {
+        match thread_tests_once(&ops) {
+            Some(next) => ops = crate::ir_opt::remove_unreachable(&next),
+            None => break,
+        }
+        threaded = true;
+    }
+    if !threaded {
+        return ops;
+    }
+    // What is left of a join is often a branch over a jump: `IF c JUMP A;
+    // JUMP B; A:` is `IF not c JUMP B; A:`, the complement's code 16
+    // from the condition's, unordered floats included.  A label nothing
+    // goes to may stand between the branch and the jump.
+    let ops = remove_dead(&ops);
+    let mut used: HashSet<Label> = ops.iter().flat_map(|op| op.targets()).collect();
+    used.extend(ops.iter().filter_map(|op| match op {
+        IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+        _ => None,
+    }));
+    let opposite = |c: Cond| match c {
+        Cond::Eq => Cond::Ne,
+        Cond::Ne | Cond::NonZero => Cond::Eq,
+        Cond::Lt => Cond::Ge,
+        Cond::Ge => Cond::Lt,
+        Cond::Le => Cond::Gt,
+        Cond::Gt => Cond::Le,
+        Cond::Ult => Cond::Uge,
+        Cond::Uge => Cond::Ult,
+    };
+    let mut out: Vec<IrOp> = Vec::with_capacity(ops.len());
+    let mut k = 0;
+    while k < ops.len() {
+        if let IrOp::BranchCond(c, a) = &ops[k] {
+            let mut j = k + 1;
+            while matches!(ops.get(j), Some(IrOp::Label(x)) if !used.contains(x)) {
+                j += 1;
+            }
+            if let (Some(IrOp::Branch(b)), Some(IrOp::Label(l))) = (ops.get(j), ops.get(j + 1)) {
+                if a == l {
+                    out.push(IrOp::BranchCond(opposite(*c), *b));
+                    k = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(ops[k].clone());
+        k += 1;
+    }
+    seal_loop_ends(&crate::ir_opt::remove_unreachable(&out))
+}
+
+fn thread_tests_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
+    let labels = label_positions(ops);
+    let defs = def_counts(ops);
+    let flags = flags_live_out(ops);
+    let mut next_label: Label = ops
+        .iter()
+        .flat_map(|op| {
+            let mut v = op.targets();
+            match op {
+                IrOp::Label(l) | IrOp::HardwareLoop { end_label: l, .. } | IrOp::HardwareLoopReg { end_label: l, .. } => v.push(*l),
+                _ => {}
+            }
+            v
+        })
+        .max()
+        .map_or(0, |l| l + 1);
+    // The innermost hardware loop each operation is in, by its DO.
+    let mut region = vec![usize::MAX; ops.len()];
+    let mut open: Vec<(usize, Label)> = Vec::new();
+    let mut ends: HashSet<Label> = HashSet::new();
+    for (i, op) in ops.iter().enumerate() {
+        if let IrOp::Label(l) = op {
+            if open.last().is_some_and(|&(_, e)| e == *l) {
+                open.pop();
+            }
+        }
+        region[i] = open.last().map_or(usize::MAX, |&(h, _)| h);
+        if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
+            open.push((i, *end_label));
+            ends.insert(*end_label);
+        }
+    }
+    // How many operations read each vreg.
+    let mut reads: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for v in source_vregs(op) {
+            *reads.entry(v).or_insert(0) += 1;
+        }
+    }
+    let mut preds: HashMap<Label, Vec<usize>> = HashMap::new();
+    for (j, op) in ops.iter().enumerate() {
+        if let IrOp::Branch(l) | IrOp::BranchCond(_, l) = op {
+            preds.entry(*l).or_default().push(j);
+        }
+    }
+    // The constant `t` holds at the end of the block that ends at `end`
+    // (exclusive), where the block sets it.
+    let known = |end: usize, t: VReg| -> Option<i64> {
+        for k in (0..end).rev() {
+            let op = &ops[k];
+            if matches!(
+                op,
+                IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::JumpTable(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }
+            ) {
+                return None;
+            }
+            if dest_vregs(op).contains(&t) {
+                return match *op {
+                    IrOp::LoadImm(_, v) => Some(v),
+                    IrOp::Copy(_, s) => constant(&defs, s),
+                    _ => None,
+                };
+            }
+        }
+        None
+    };
+    // Branches to retarget, jumps to put before a label, labels to put
+    // after a test.
+    let mut retarget: HashMap<usize, Label> = HashMap::new();
+    let mut jump_before: HashMap<usize, Label> = HashMap::new();
+    let mut label_after: HashMap<usize, Label> = HashMap::new();
+    for i in 0..ops.len().saturating_sub(2) {
+        let (IrOp::Label(l), IrOp::Test(t), IrOp::BranchCond(c, x)) = (&ops[i], &ops[i + 1], &ops[i + 2]) else { continue };
+        if flags[i + 2] || ends.contains(l) || reads.get(t) != Some(&1) {
+            continue;
+        }
+        let holds = |v: i64| -> Option<bool> {
+            let v = v as i32;
+            match c {
+                Cond::Eq => Some(v == 0),
+                Cond::Ne | Cond::NonZero => Some(v != 0),
+                Cond::Lt => Some(v < 0),
+                Cond::Ge => Some(v >= 0),
+                Cond::Le => Some(v <= 0),
+                Cond::Gt => Some(v > 0),
+                Cond::Ult | Cond::Uge => None,
+            }
+        };
+        let (Some(&xp), Some(&next)) = (labels.get(x), region.get(i + 3)) else { continue };
+        if region[xp] != region[i] || next != region[i] {
+            continue;
+        }
+        let mut fall: Option<Label> = match ops.get(i + 3) {
+            Some(IrOp::Label(y)) => Some(*y),
+            _ => None,
+        };
+        // A jump to a DO's end is the loop's `continue`: none is made.
+        if ends.contains(x) || fall.is_some_and(|y| ends.contains(&y)) {
+            continue;
+        }
+        let dest = |v: i64, fall: &mut Option<Label>, next_label: &mut Label| -> Option<Label> {
+            if holds(v)? {
+                return Some(*x);
+            }
+            Some(*fall.get_or_insert_with(|| {
+                let y = *next_label;
+                *next_label += 1;
+                y
+            }))
+        };
+        let before = fall;
+        let from: Vec<usize> = preds.get(l).cloned().unwrap_or_default();
+        for j in from {
+            if region[j] != region[i] || retarget.contains_key(&j) {
+                continue;
+            }
+            if let Some(v) = known(j, *t) {
+                if let Some(d) = dest(v, &mut fall, &mut next_label) {
+                    retarget.insert(j, d);
+                }
+            }
+        }
+        let falls_in = i > 0 && !matches!(ops[i - 1], IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::Ret(_) | IrOp::RetStruct { .. });
+        if falls_in && region[i - 1] == region[i] && !jump_before.contains_key(&i) {
+            if let Some(v) = known(i, *t) {
+                if let Some(d) = dest(v, &mut fall, &mut next_label) {
+                    jump_before.insert(i, d);
+                }
+            }
+        }
+        if before.is_none() {
+            if let Some(y) = fall {
+                label_after.insert(i + 2, y);
+            }
+        }
+    }
+    if retarget.is_empty() && jump_before.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(ops.len() + jump_before.len() + label_after.len());
+    for (k, op) in ops.iter().enumerate() {
+        if let Some(&d) = jump_before.get(&k) {
+            out.push(IrOp::Branch(d));
+        }
+        match (retarget.get(&k), op) {
+            (Some(&d), IrOp::Branch(_)) => out.push(IrOp::Branch(d)),
+            (Some(&d), IrOp::BranchCond(c, _)) => out.push(IrOp::BranchCond(*c, d)),
+            _ => out.push(op.clone()),
+        }
+        if let Some(&y) = label_after.get(&k) {
+            out.push(IrOp::Label(y));
+        }
+    }
+    Some(out)
+}
+
 /// `if (c) x = a + b;` -- a conditional branch around one add or subtract
 /// to the label right after it -- as the operation under the opposite
 /// condition, `IF not c x = a + b`: a taken branch empties the pipeline,
@@ -5600,5 +5827,91 @@ mod tests {
         assert_ne!(unroll_inner_loops(&paired), paired);
         assert_ne!(unroll_inner_loops(&nested(3, vec![IrOp::Add(1, 1, 2)])), nested(3, vec![IrOp::Add(1, 1, 2)]));
         crate::switches::with_off("unroll_inner", || same(nested(3, vec![IrOp::Add(1, 1, 2)])));
+    }
+
+    /// `(_Bool)x ? a : b`: the 0 and the 1 made on each side of the test
+    /// of x are tested again where the sides join.  Each side now goes
+    /// where its constant leads, the join's test is gone, and the branch
+    /// over a jump that is left is the jump under the opposite condition.
+    #[test]
+    fn a_join_that_tests_a_constant_is_branched_past() {
+        let ops = vec![
+            IrOp::Test(1),
+            IrOp::BranchCond(Cond::Ne, 5),
+            IrOp::LoadImm(2, 0),
+            IrOp::Branch(6),
+            IrOp::Label(5),
+            IrOp::LoadImm(2, 1),
+            IrOp::Label(6),
+            IrOp::Test(2),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::Copy(9, 7),
+            IrOp::Branch(4),
+            IrOp::Label(3),
+            IrOp::Copy(9, 8),
+            IrOp::Label(4),
+            IrOp::Ret(Some(9)),
+        ];
+        let out = thread_constant_tests(&ops);
+        assert!(!out.contains(&IrOp::Test(2)), "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::BranchCond(..))).count(), 1, "{out:?}");
+        assert!(out.contains(&IrOp::BranchCond(Cond::Eq, 3)), "{out:?}");
+        // A label nothing goes to between the branch and the jump.
+        let mut stray = ops.clone();
+        stray.insert(2, IrOp::Label(30));
+        let out = thread_constant_tests(&stray);
+        assert!(out.contains(&IrOp::BranchCond(Cond::Eq, 3)) && !out.contains(&IrOp::Branch(3)), "{out:?}");
+    }
+
+    /// Not where the join's flags are read after its branch, where a side
+    /// sets the value in a block before the one it leaves, nor where the
+    /// value is read after the test too.
+    #[test]
+    fn a_join_whose_flags_are_read_after_stays() {
+        let read_after = vec![
+            IrOp::Test(1),
+            IrOp::BranchCond(Cond::Ne, 5),
+            IrOp::LoadImm(2, 0),
+            IrOp::Branch(6),
+            IrOp::Label(5),
+            IrOp::LoadImm(2, 1),
+            IrOp::Label(6),
+            IrOp::Test(2),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::CondMove(9, 7, Cond::Ne),
+            IrOp::Label(3),
+            IrOp::Ret(Some(9)),
+        ];
+        assert_eq!(thread_constant_tests(&read_after), read_after);
+        let earlier = vec![
+            IrOp::LoadImm(2, 1),
+            IrOp::Label(10),
+            IrOp::Test(1),
+            IrOp::BranchCond(Cond::Ne, 6),
+            IrOp::Copy(9, 7),
+            IrOp::Label(6),
+            IrOp::Test(2),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::Copy(9, 8),
+            IrOp::Label(3),
+            IrOp::Ret(Some(9)),
+        ];
+        assert_eq!(thread_constant_tests(&earlier), earlier);
+        let kept = vec![
+            IrOp::Test(1),
+            IrOp::BranchCond(Cond::Ne, 5),
+            IrOp::LoadImm(2, 0),
+            IrOp::Branch(6),
+            IrOp::Label(5),
+            IrOp::LoadImm(2, 1),
+            IrOp::Label(6),
+            IrOp::Test(2),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::Copy(9, 7),
+            IrOp::Label(3),
+            IrOp::Add(9, 9, 2),
+            IrOp::Ret(Some(9)),
+        ];
+        assert_eq!(thread_constant_tests(&kept), kept);
     }
 }

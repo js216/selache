@@ -6115,6 +6115,9 @@ fn emit_function_with(
     // copy of the first.  SELCC_NO=select_computes: the operation, then a
     // conditional move.
     ir = if graph && !off("select_computes") { crate::loops::select_computes(&ir) } else { ir };
+    // SELCC_NO=constant_tests: a path that set the value a join tests
+    // goes through the test.
+    ir = if graph && !off("constant_tests") { dead(crate::loops::thread_constant_tests(&ir)) } else { ir };
     // SELCC_NO=field_offsets: a pointer plus a constant stays an add.
     ir = if graph && !off("field_offsets") { dead(crate::loops::fold_address_offsets(&ir)) } else { ir };
 

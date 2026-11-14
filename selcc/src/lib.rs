@@ -25919,4 +25919,16 @@ mod tests {
         let asm = crate::switches::with_off("select_computes", || asm_of(src));
         assert!(asm.contains("= PASS R") && asm.matches("IF NE R").count() == 8, "{asm}");
     }
+
+    /// `(_Bool)x ? *p : *q` branches once, on x: the 0 or 1 the
+    /// conversion makes is not tested again.  SELCC_NO=constant_tests:
+    /// a branch to make it, another to test it.
+    #[test]
+    fn a_bool_conversion_is_branched_on_once() {
+        let src = "int f(int x, int *p, int *q) { return (_Bool)x ? *p : *q; }";
+        let asm = asm_of(src);
+        assert_eq!(asm.matches("IF ").count(), 1, "{asm}");
+        let asm = crate::switches::with_off("constant_tests", || asm_of(src));
+        assert!(asm.matches("IF ").count() >= 2, "{asm}");
+    }
 }
