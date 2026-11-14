@@ -298,6 +298,14 @@ places and not others, and which depends on whether one or two writes
 come before the jump, on their block and on the code's; selsim loses
 none.  Which fetch the board's cache misses there is not established.
 
+A jump loop that ends on a PM store right before its jump back misses
+every pass (2026-11-13): cctest_gcc_loop_15's copy loop, built with its
+store through I12, took 20 cycles over selsim, one a pass, with 1 to 8
+NOPs more in the body, with 1 to 6 dead NOPs after the jump and with the
+function moved by 0 to 15 words alike.  early_scratch_index leaves an
+access a jump follows on DM where its set-up came above a copy: 80
+cycles slower on the board in that loop, and exact in selsim.
+
 ## selsim: an I register set first in a loop and used last
 
 cctest_gcc_pr91137's inner loop sets I4 first in a body of three, loads

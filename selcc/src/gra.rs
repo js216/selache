@@ -1612,6 +1612,7 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
             | Instruction::UregMemAccess { .. }
             | Instruction::ImmStore { .. } => {}
             Instruction::ComputeLoadStore { compute: None, cond, .. }
+            | Instruction::SubWordMove { cond, .. }
             | Instruction::UregDagMove { compute: None, cond, .. }
             | Instruction::UregTransfer { compute: None, cond, .. }
             | Instruction::DagModify { compute: None, cond, .. } => {

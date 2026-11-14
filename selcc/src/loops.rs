@@ -3125,10 +3125,15 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
     // not.
     let mut folds: Vec<(usize, usize, VReg, i64, Option<usize>)> = Vec::new();
     for (j, op) in ops.iter().enumerate() {
-        let (a, k) = match op {
-            IrOp::Load(_, a, k) | IrOp::Store(_, a, k) => (*a, *k),
+        // A byte or short access counts its offset in its own units.
+        let (a, k, unit) = match op {
+            IrOp::Load(_, a, k) | IrOp::Store(_, a, k) => (*a, *k, 4),
+            IrOp::LoadSub(_, a, k, w) | IrOp::StoreSub(_, a, k, w) if !crate::switches::off("sub_offsets") => {
+                (*a, *k, i64::from(w.bytes))
+            }
             _ => continue,
         };
+        let reach = |t: i64| t % unit == 0 && (-32..32).contains(&(t / unit));
         if a == 0 || defs.get(&a) != Some(&1) {
             continue;
         }
@@ -3140,7 +3145,7 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
             _ => continue,
         };
         let total = c + k as i64;
-        if total % 4 != 0 || !(-128..=124).contains(&total) || i > j {
+        if !reach(total) || i > j {
             continue;
         }
         let local = !(i + 1..j).any(|m| {
@@ -3151,6 +3156,7 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
                 )
         });
         let fixed = (!local
+            && unit == 4
             && !crate::switches::off("fixed_bases")
             && offsets.get(&base).is_some_and(|&n| n >= FIXED_BASE_OFFSETS)
             && fixed_base(ops, &defs, &def_at, base, i))
@@ -3159,7 +3165,18 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         if !local && fixed.is_none() {
             continue;
         }
-        if let IrOp::Store(v, _, _) = op {
+        // Folded, a byte or short access would hold its base past an add
+        // that steps it, as a pointer walked by hand is, and the stepped
+        // value could no longer take the base's register.
+        let source = match def_at.get(&base).map(|&d| &ops[d]) {
+            Some(IrOp::Copy(_, s)) if defs.get(&base) == Some(&1) => *s,
+            _ => base,
+        };
+        let steps = |v: VReg| v == base || v == source;
+        if unit < 4 && (i + 1..j).any(|m| matches!(ops[m], IrOp::Add(_, x, y) | IrOp::Sub(_, x, y) if steps(x) || steps(y))) {
+            continue;
+        }
+        if let IrOp::Store(v, _, _) | IrOp::StoreSub(v, _, _, _) = op {
             if *v == a {
                 continue;
             }
@@ -3189,7 +3206,7 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
                         IrOp::Label(_) | IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }
                     )
             });
-            if b2 == 0 || t2 % 4 != 0 || !(-128..=124).contains(&t2) || !clear {
+            if b2 == 0 || !reach(t2) || !clear {
                 (base, total, i) = first;
                 break;
             }
@@ -3282,6 +3299,8 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         out[j] = match &ops[j] {
             IrOp::Load(d, _, _) => IrOp::Load(*d, base, total as i32),
             IrOp::Store(v, _, _) => IrOp::Store(*v, base, total as i32),
+            IrOp::LoadSub(d, _, _, w) => IrOp::LoadSub(*d, base, total as i32, *w),
+            IrOp::StoreSub(v, _, _, w) => IrOp::StoreSub(*v, base, total as i32, *w),
             _ => unreachable!(),
         };
     }

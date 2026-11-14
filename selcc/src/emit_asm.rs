@@ -9707,11 +9707,18 @@ fn reuse_scratch_index(instrs: &[MachInstr], label_map: &mut HashMap<Label, usiz
             Instruction::Compute { .. } | Instruction::ComputeLoadStore { .. } | Instruction::UregMemAccess { .. } => true,
             Instruction::UregDagMove { pm, i_reg, m_reg, .. } => pm || i_reg != target::SCRATCH_I || m_reg == 5,
             Instruction::DualMove { dm, .. } => dm.i_reg != target::SCRATCH_I || dm.m_reg == 5,
+            Instruction::SubWordMove { addr, .. } => match addr {
+                SubAddr::Dag { i_reg, m_reg, post_modify, .. } => u32::from(i_reg) != target::SCRATCH_I as u32 || m_reg == 5 || !post_modify,
+                SubAddr::Imm { i_reg, post_modify, .. } => u32::from(i_reg) != target::SCRATCH_I as u32 || !post_modify,
+                SubAddr::Abs { .. } => true,
+            },
             Instruction::LoadImm { ureg, .. } => data(ureg),
             Instruction::URegMove { dest, .. } => data(dest),
             _ => false,
         };
-        if !keeps_i4 || sets_ureg(&mi.instr, i4) || held.is_some_and(|r| dest_regs(&mi.instr).contains(&r)) {
+        // `Rx = PASS Rx` leaves Rx as it was.
+        let same = matches!(mi.instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Pass { rn, rx }), .. } if rn == rx);
+        if !keeps_i4 || sets_ureg(&mi.instr, i4) || (!same && held.is_some_and(|r| dest_regs(&mi.instr).contains(&r))) {
             held = None;
         }
         out.push(mi.clone());
@@ -9752,6 +9759,8 @@ fn early_scratch_index(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) 
             None => continue,
         };
         let mut pm = pm;
+        let mut src = src;
+        let mut hopped = false;
         let mut at = j;
         while at > 0
             && j - at < 4
@@ -9765,10 +9774,31 @@ fn early_scratch_index(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) 
                 at -= 1;
                 continue;
             }
+            // Above `Rs = PASS Rx` the index is set from Rx, which holds
+            // the same.
+            if let Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(AluOp::Pass { rn, rx }) } = out[at - 1].instr {
+                if rn == src && rx != src && !out[at - 1].is_asm() {
+                    src = rx;
+                    if let Instruction::URegMove { src: ref mut s, .. } = out[at].instr {
+                        *s = rx;
+                    }
+                    out.swap(at - 1, at);
+                    at -= 1;
+                    hopped = true;
+                    continue;
+                }
+            }
             if pm || !scratch_access(&out[at - 1].instr, false) {
                 break;
             }
             let Some(window) = scratch_window(&out, at, &targets) else { break };
+            // A PM access a jump follows closely can miss the conflict
+            // cache every time the jump is taken: a set-up hopped over a
+            // copy leaves such a window on DM.
+            let jump_near = |k: usize| out[k + 1..].iter().take(PM_TO_JUMP).any(|m| matches!(m.instr, Instruction::Branch { call: false, .. }));
+            if hopped && window.iter().any(|&k| jump_near(k)) {
+                break;
+            }
             for k in window {
                 out[k].instr = to_pm_scratch(&out[k].instr);
             }
@@ -9897,6 +9927,12 @@ fn early_conditions(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> 
     }
     out
 }
+
+/// A jump this many instructions or fewer after a PM access follows it
+/// closely: the board's misses were measured with PM writes one and three
+/// before the jump (xtest/known_bugs, the conflict cache after a taken
+/// jump).
+const PM_TO_JUMP: usize = 3;
 
 /// `I4 = Rn` (DM side) or `I12 = Rn` (PM side): the side and Rn.
 pub(crate) fn scratch_write(mi: &MachInstr) -> Option<(bool, u32)> {
@@ -11850,6 +11886,24 @@ mod tests {
         // A DAG2 register cannot go through a PM access.
         let dag2 = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 0x18)];
         assert_eq!(instrs(&early_scratch_index(&dag2, &HashMap::new())), instrs(&dag2));
+    }
+
+    /// `I4 = R1` after `R1 = PASS R5` moves above it as `I4 = R5`; behind
+    /// an access through I4 it goes on as `I12 = R5`, but not where a jump
+    /// follows the access it would send to PM.
+    #[test]
+    fn the_scratch_index_hops_a_copy() {
+        let instrs = |v: &[MachInstr]| v.iter().map(|m| m.instr).collect::<Vec<_>>();
+        let copy = plain_mi(Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(AluOp::Pass { rn: 1, rx: 5 }) });
+        let code = vec![add_regs(6, 6, 7), copy.clone(), set_index(4, 1), load_through(false, 0)];
+        let want = [set_index(4, 5), add_regs(6, 6, 7), copy.clone(), load_through(false, 0)];
+        assert_eq!(instrs(&early_scratch_index(&code, &HashMap::new())), instrs(&want));
+        let mut behind = vec![set_index(4, 2), load_through(false, 0), copy.clone(), set_index(4, 1), load_through(false, 6)];
+        let want = [set_index(4, 2), set_index(12, 5), load_through(false, 0), copy.clone(), load_through(true, 6)];
+        assert_eq!(instrs(&early_scratch_index(&behind, &HashMap::new())), instrs(&want));
+        behind.push(jump_to(target::COND_TRUE, 9));
+        let want = [set_index(4, 2), load_through(false, 0), set_index(4, 5), copy, load_through(false, 6), jump_to(target::COND_TRUE, 9)];
+        assert_eq!(instrs(&early_scratch_index(&behind, &HashMap::from([(9, 6)]))), instrs(&want));
     }
 
     fn load_index_through(i_reg: u8) -> MachInstr {
