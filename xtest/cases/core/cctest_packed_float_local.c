@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1f623389 */
-/* @exp_ticks 0x6f */
+/* @exp_ticks 0x52 */
 /* @sim_err 8 */
 
 /* An automatic array of a packed struct whose float member sits at byte

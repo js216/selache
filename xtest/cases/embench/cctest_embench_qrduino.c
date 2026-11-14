@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (embench-iot 09c2ed8)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x83940 */
+/* @exp_ticks 0x8268e */
 /* @sim_err 40 */
 
 /* BEEBS qrduino benchmark

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (embench-iot 09c2ed8)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1ce3 */
+/* @exp_ticks 0x1cce */
 /* @sim_err 704 */
 
 #define GLOBAL_SCALE_FACTOR 1

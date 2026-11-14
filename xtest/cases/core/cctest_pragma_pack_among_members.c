@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1e */
+/* @exp_ticks 0x1b */
 /* @sim_err 8 */
 
 /* A #pragma may stand anywhere a line may (C99 6.10.6): among a struct's

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x178e8fa0 */
-/* @exp_ticks 0x4e */
+/* @exp_ticks 0x46 */
 /* @sim_err 8 */
 struct t0 {
    signed char m0[3];

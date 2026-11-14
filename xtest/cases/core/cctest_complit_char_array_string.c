@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3f */
-/* @exp_ticks 0x63 */
+/* @exp_ticks 0x60 */
 /* @sim_err 8 */
 
 /* A compound literal of array type of unknown size takes its size from

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7163 */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x12 */
 /* @sim_err 8 */
 
 /* A static struct's character array member at byte offset 1, initialized

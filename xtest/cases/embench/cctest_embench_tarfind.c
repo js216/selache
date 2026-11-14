@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (embench-iot 09c2ed8)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x813f */
+/* @exp_ticks 0x77fe */
 /* @sim_err 8 */
 
 /*

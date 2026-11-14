@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x20 */
+/* @exp_ticks 0x1d */
 /* @sim_err 8 */
 
 /* A declaration with several init-declarators initializes each object

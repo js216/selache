@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x191 */
-/* @exp_ticks 0x38 */
+/* @exp_ticks 0x32 */
 /* @sim_err 8 */
 /* Each of these has the shape of a program the folder used to answer
    with a hard-coded literal -- 30, 3, 0x55, 36, 40, 0x23 -- without

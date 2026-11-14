@@ -382,6 +382,82 @@ pub fn drop_known_masks(ops: &[IrOp]) -> Vec<IrOp> {
         .collect()
 }
 
+/// A 64-bit compare of two values widened from 32 bits the same way
+/// compares the 32-bit values: unsigned where both are zero-extended, by
+/// the compare's own signedness where both are sign-extended.  A constant
+/// counts as widened either way its value allows.
+pub fn narrow_compares(ops: &[IrOp]) -> Vec<IrOp> {
+    #[derive(Clone, Copy)]
+    enum Wide {
+        Zero(VReg),
+        Sign(VReg),
+        Const(i64),
+    }
+    let defs = def_counts(ops);
+    let mut def_at: HashMap<VReg, usize> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        if let IrOp::LoadImm64(d, _) | IrOp::IntToLongLong(d, _) | IrOp::SExtToLongLong(d, _) = op {
+            def_at.insert(*d, i);
+        }
+    }
+    // The 32-bit value is the one widened only where the compare follows
+    // the widening in its block with the value not set between.
+    let wide = |v: VReg, at: usize| -> Option<Wide> {
+        if defs.get(&v) != Some(&1) || defs.get(&(v + 1)) != Some(&1) {
+            return None;
+        }
+        let d = *def_at.get(&v)?;
+        let held = |s: VReg| {
+            d < at
+                && (d + 1..at).all(|m| {
+                    !matches!(ops[m], IrOp::Label(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }) && !dest_vregs(&ops[m]).contains(&s)
+                })
+        };
+        match ops[d] {
+            IrOp::LoadImm64(_, k) => Some(Wide::Const(k)),
+            IrOp::IntToLongLong(_, s) if held(s) => Some(Wide::Zero(s)),
+            IrOp::SExtToLongLong(_, s) if held(s) => Some(Wide::Sign(s)),
+            _ => None,
+        }
+    };
+    let zero = |w: Wide| matches!(w, Wide::Zero(_)) || matches!(w, Wide::Const(k) if (0..=i64::from(u32::MAX)).contains(&k));
+    let sign = |w: Wide| matches!(w, Wide::Sign(_)) || matches!(w, Wide::Const(k) if i32::try_from(k).is_ok());
+    let mut next = fresh_vreg(ops);
+    let mut out = Vec::with_capacity(ops.len());
+    for (i, op) in ops.iter().enumerate() {
+        let (a, b, signed) = match *op {
+            IrOp::Cmp64(a, b) => (a, b, true),
+            IrOp::UCmp64(a, b) => (a, b, false),
+            _ => {
+                out.push(op.clone());
+                continue;
+            }
+        };
+        let pair = match (wide(a, i), wide(b, i)) {
+            (Some(Wide::Const(_)), Some(Wide::Const(_))) | (None, _) | (_, None) => None,
+            (Some(x), Some(y)) if zero(x) && zero(y) => Some((x, y, false)),
+            (Some(x), Some(y)) if sign(x) && sign(y) => Some((x, y, signed)),
+            _ => None,
+        };
+        let Some((x, y, signed)) = pair else {
+            out.push(op.clone());
+            continue;
+        };
+        let mut word = |w: Wide, out: &mut Vec<IrOp>| match w {
+            Wide::Zero(s) | Wide::Sign(s) => s,
+            Wide::Const(k) => {
+                let t = next;
+                next += 1;
+                out.push(IrOp::LoadImm(t, i64::from(k as i32)));
+                t
+            }
+        };
+        let (x, y) = (word(x, &mut out), word(y, &mut out));
+        out.push(if signed { IrOp::Cmp(x, y) } else { IrOp::UCmp(x, y) });
+    }
+    out
+}
+
 /// Move loop-invariant pure operations to just before each loop.  Only
 /// innermost loops: before a loop with a loop inside, hoisted code would
 /// run each time round the loop around it even where the inner loop runs
@@ -4662,6 +4738,51 @@ mod tests {
     /// An AND that keeps every bit a byte extract or a logical right
     /// shift can leave is dropped; one that clears a bit that may be set
     /// stays.
+    #[test]
+    fn a_compare_of_two_widened_words_is_of_the_words() {
+        let ops = vec![
+            IrOp::IntToLongLong(2, 1),
+            IrOp::LoadImm64(4, 1000),
+            IrOp::Cmp64(2, 4),
+            IrOp::BranchCond(Cond::Lt, 7),
+            IrOp::SExtToLongLong(8, 1),
+            IrOp::LoadImm64(10, -5),
+            IrOp::UCmp64(8, 10),
+            IrOp::BranchCond(Cond::Lt, 7),
+            IrOp::SExtToLongLong(12, 1),
+            IrOp::SExtToLongLong(14, 6),
+            IrOp::Cmp64(12, 14),
+            IrOp::BranchCond(Cond::Lt, 7),
+            IrOp::Label(7),
+            IrOp::Ret(None),
+        ];
+        let out = narrow_compares(&ops);
+        let compares: Vec<&IrOp> = out.iter().filter(|op| matches!(op, IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::Cmp64(..) | IrOp::UCmp64(..))).collect();
+        assert!(matches!(compares[0], IrOp::UCmp(1, k) if out.contains(&IrOp::LoadImm(*k, 1000))), "{out:?}");
+        assert!(matches!(compares[1], IrOp::UCmp(1, k) if out.contains(&IrOp::LoadImm(*k, -5))), "{out:?}");
+        assert_eq!(compares[2], &IrOp::Cmp(1, 6));
+    }
+
+    #[test]
+    fn a_compare_of_words_widened_two_ways_stays() {
+        // Zero- against sign-extended, a constant past 32 bits, and a
+        // word set again after its widening.
+        let ops = vec![
+            IrOp::IntToLongLong(2, 1),
+            IrOp::SExtToLongLong(4, 6),
+            IrOp::Cmp64(2, 4),
+            IrOp::LoadImm64(8, -1),
+            IrOp::UCmp64(2, 8),
+            IrOp::LoadImm64(10, 0x1_0000_0000),
+            IrOp::Cmp64(4, 10),
+            IrOp::LoadImm64(12, 3),
+            IrOp::LoadImm(1, 9),
+            IrOp::Cmp64(2, 12),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(narrow_compares(&ops), ops);
+    }
+
     #[test]
     fn masks_of_known_zero_bits_go() {
         let ops = vec![

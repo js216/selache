@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x24 */
+/* @exp_ticks 0x21 */
 /* @sim_err 8 */
 
 /* C99 6.7.8p10, p21: the members a static object's initializer leaves out

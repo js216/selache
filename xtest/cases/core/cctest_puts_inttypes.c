@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x20281 */
-/* @sim_err 80 */
+/* @exp_ticks 0x20277 */
+/* @sim_err 8 */
 /* @expect_out */
 
 /* puts writes the string and a newline and returns non-negative; imaxabs,

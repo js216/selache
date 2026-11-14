@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7 */
-/* @exp_ticks 0x11 */
+/* @exp_ticks 0x10 */
 /* @sim_err 8 */
 
 static unsigned char big[65535];

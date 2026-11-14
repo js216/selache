@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x220 */
-/* @exp_ticks 0x13 */
+/* @exp_ticks 0x11 */
 /* @sim_err 8 */
 /* Reading any object through a character pointer is defined (C99 6.5p7),
    including one element at a time out of a wider array.  The constant

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x53 */
+/* @exp_ticks 0x52 */
 /* @sim_err 8 */
 
 /* `int arr[5] = {10,20,30,40,50}; int *p = &arr[4]; p = p - 3; return *p;`

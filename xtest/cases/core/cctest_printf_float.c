@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x29bdb32 */
-/* @sim_err 5659 */
+/* @exp_ticks 0x29b75cb */
+/* @sim_err 5324 */
 /* @expect_out */
 
 /* %f, %e, %g and %a with their capitals, flags, widths and precisions

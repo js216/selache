@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xd05218 */
-/* @exp_ticks 0xe2 */
+/* @exp_ticks 0xce */
 /* @sim_err 8 */
 struct s0 {
    unsigned char m0;

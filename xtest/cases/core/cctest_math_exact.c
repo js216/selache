@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
-/* @exp_ticks 0x18ab3 */
+/* @exp_ticks 0x18a51 */
 /* @sim_err 8 */
 #include <math.h>
 static const unsigned R[] = {

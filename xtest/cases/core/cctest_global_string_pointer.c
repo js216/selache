@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfff */
-/* @exp_ticks 0x39 */
+/* @exp_ticks 0x34 */
 /* @sim_err 8 */
 
 /* A pointer initialized with a string literal holds the string's address.

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0x144 */
-/* @exp_ticks 0x57 */
+/* @exp_ticks 0x56 */
 /* @sim_err 8 */
 
 #include <stdarg.h>

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x2a */
+/* @exp_ticks 0x27 */
 /* @sim_err 8 */
 
 unsigned char s1[] = "hello";

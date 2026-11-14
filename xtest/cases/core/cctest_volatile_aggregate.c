@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1799b1b */
-/* @exp_ticks 0x6d */
+/* @exp_ticks 0x6a */
 /* @sim_err 8 */
 struct S { int a; char c[4]; short s; };
 struct Q { int x; volatile int v; int y; };

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1fff */
-/* @exp_ticks 0xe1 */
+/* @exp_ticks 0xd5 */
 /* @sim_err 8 */
 
 /* A narrow string's bytes past 0x7F, from `\xe9` or a UCN's UTF-8

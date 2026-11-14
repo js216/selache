@@ -5970,6 +5970,8 @@ fn emit_function_with(
     // Loop work on the promoted IR: invariants out, counted loops onto
     // the loop hardware, and the counters those leave behind removed.
     use crate::switches::off;
+    // SELCC_NO=narrow_compares: widened words compare as 64 bits.
+    ir = if graph && !off("narrow_compares") { crate::loops::narrow_compares(&ir) } else { ir };
     // SELCC_NO=hoist: invariants stay in their loops.
     let hoist = run("hoist_invariants") && graph && !off("hoist");
     ir = if hoist { crate::loops::hoist_invariants(&ir) } else { ir };

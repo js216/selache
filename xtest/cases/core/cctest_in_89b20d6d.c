@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa37d83c */
-/* @exp_ticks 0x2a */
+/* @exp_ticks 0x29 */
 /* @sim_err 8 */
 struct t0 {
    int m0;

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x23e1 */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x13 */
 /* @sim_err 8 */
 
 struct E { unsigned char a; unsigned short b; };
