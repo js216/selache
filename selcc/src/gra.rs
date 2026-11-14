@@ -1150,6 +1150,8 @@ fn colour(
     };
     let depth = loop_depth(instrs, label_at);
     let mut cost = vec![0f64; nv];
+    // The copies inside loops, which copy_lookahead keeps out of the way.
+    let mut loop_hints: Vec<Vec<Slot>> = vec![Vec::new(); nv];
     // A multiply and a float add or subtract share an instruction only
     // with their operands in the multifunction groups: R0-R3 and R4-R7
     // for the multiply, R8-R11 and R12-R15 for the ALU (Programming
@@ -1181,9 +1183,16 @@ fn colour(
                 (Slot::Virt(a), Slot::Virt(b)) => {
                     g.hints[ids[&a]].push(Slot::Virt(b));
                     g.hints[ids[&b]].push(Slot::Virt(a));
+                    if depth[i] > 0 {
+                        loop_hints[ids[&a]].push(Slot::Virt(b));
+                        loop_hints[ids[&b]].push(Slot::Virt(a));
+                    }
                 }
                 (Slot::Virt(a), Slot::Phys(p)) | (Slot::Phys(p), Slot::Virt(a)) => {
                     g.hints[ids[&a]].push(Slot::Phys(p));
+                    if depth[i] > 0 {
+                        loop_hints[ids[&a]].push(Slot::Phys(p));
+                    }
                 }
                 _ => {}
             }
@@ -1278,6 +1287,8 @@ fn colour(
         g.forbid[ra] = merged_forbid;
         let h = std::mem::take(&mut g.hints[rb]);
         g.hints[ra].extend(h);
+        let h = std::mem::take(&mut loop_hints[rb]);
+        loop_hints[ra].extend(h);
         cost[ra] += cost[rb];
     }
     let rep: Vec<usize> = (0..nv).map(|v| find(&mut rep, v)).collect();
@@ -1341,79 +1352,141 @@ fn colour(
                 .map(|(k, &w)| (k as u8, w))
         })
         .collect();
-    let mut colour: Vec<Option<u8>> = vec![None; nv];
-    let mut spills = Vec::new();
-    while let Some(v) = stack.pop() {
-        let mut taken = g.forbid[v];
-        for &x in g.adj[v].iter() {
-            if let Some(c) = colour[x] {
-                taken |= 1 << c;
-            }
-        }
-        let free = |r: u8| taken & (1 << r) == 0;
-        let hinted = g.hints[v].iter().find_map(|h| match *h {
-            Slot::Virt(o) => colour[rep[ids[&o]]].filter(|&c| free(c)),
-            Slot::Phys(p) => Some(p).filter(|&c| ALLOCATABLE.contains(&c) && free(c)),
-            Slot::Other | Slot::Twin(_) => None,
-        });
-        let group = preferred[v].map(|(k, _)| k);
-        let in_group = group.and_then(|k| ALLOCATABLE.iter().copied().find(|&r| r / 4 == k && free(r)));
-        if in_group.is_some() {
-            STEERED.with(|s| s.set(true));
-        }
-        // A vreg with no group of its own keeps out of the groups its
-        // uncoloured neighbours want.
-        let wanted = |k: u8| -> f64 {
-            g.adj[v].iter().filter(|&&x| colour[x].is_none()).map(|&x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
-        };
-        let aside = if group.is_none() {
-            ALLOCATABLE
-                .iter()
-                .copied()
-                .filter(|&r| free(r))
-                .min_by(|&a, &b| wanted(a / 4).partial_cmp(&wanted(b / 4)).unwrap_or(std::cmp::Ordering::Equal))
-        } else {
-            None
-        };
-        let pick = hinted.or(in_group).or(aside).or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
-        let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
-        match pick {
-            Some(c) => colour[v] = Some(c),
-            // A spill temporary lives from its reload to its one use:
-            // spilling it again frees nothing.  Free a register for it
-            // instead, the cheapest whose holders around it can all go
-            // to memory.
-            None if pinned(v) => {
-                let freeable = ALLOCATABLE
-                    .iter()
-                    .copied()
-                    .filter(|&c| g.forbid[v] & (1 << c) == 0)
-                    .filter_map(|c| {
-                        let holders: Vec<usize> =
-                            g.adj[v].iter().copied().filter(|&x| colour[x] == Some(c)).collect();
-                        (!holders.iter().any(|&x| pinned(x))).then(|| {
-                            let total: f64 = holders.iter().map(|&x| cost[x]).sum();
-                            (total, holders)
-                        })
-                    })
-                    .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                // A temporary merged with a value of its own pins that value,
-                // all its length: sixteen so pinned across one stretch left
-                // none for the next temporary.  The value goes to memory
-                // then, and the temporary stays.
-                let values: Vec<u32> = members[v].iter().map(|&m| vregs[m]).filter(|m| !temporaries.contains(m)).collect();
-                match freeable {
-                    Some((_, holders)) => {
-                        for x in holders {
-                            spills.extend(members[x].iter().map(|&m| vregs[m]));
-                        }
-                    }
-                    None if !values.is_empty() && values.iter().all(|m| !unspillable.contains(m)) => spills.extend(values),
-                    None => spills.extend(members[v].iter().map(|&m| vregs[m])),
+    // Coloured with the copies in loops weighed (`look`) or without.
+    let select = |look: bool| -> (Vec<Option<u8>>, Vec<u32>, bool) {
+        let mut stack = stack.clone();
+        let mut steered = false;
+        let mut colour: Vec<Option<u8>> = vec![None; nv];
+        let mut spills = Vec::new();
+        while let Some(v) = stack.pop() {
+            let mut taken = g.forbid[v];
+            for &x in g.adj[v].iter() {
+                if let Some(c) = colour[x] {
+                    taken |= 1 << c;
                 }
             }
-            None => spills.extend(members[v].iter().map(|&m| vregs[m])),
+            let free = |r: u8| taken & (1 << r) == 0;
+            let hinted = g.hints[v].iter().find_map(|h| match *h {
+                Slot::Virt(o) => colour[rep[ids[&o]]].filter(|&c| free(c)),
+                Slot::Phys(p) => Some(p).filter(|&c| ALLOCATABLE.contains(&c) && free(c)),
+                Slot::Other | Slot::Twin(_) => None,
+            });
+            let group = preferred[v].map(|(k, _)| k);
+            let in_group = group.and_then(|k| ALLOCATABLE.iter().copied().find(|&r| r / 4 == k && free(r)));
+            if in_group.is_some() {
+                steered = true;
+            }
+            // A vreg with no group of its own keeps out of the groups its
+            // uncoloured neighbours want.
+            let wanted = |k: u8| -> f64 {
+                g.adj[v].iter().filter(|&&x| colour[x].is_none()).map(|&x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
+            };
+            let aside = if group.is_none() {
+                ALLOCATABLE
+                    .iter()
+                    .copied()
+                    .filter(|&r| free(r))
+                    .min_by(|&a, &b| wanted(a / 4).partial_cmp(&wanted(b / 4)).unwrap_or(std::cmp::Ordering::Equal))
+            } else {
+                None
+            };
+            let mut pick = hinted.or(in_group).or(aside).or_else(|| ALLOCATABLE.iter().copied().find(|&r| free(r)));
+            // A vreg keeps out of a register held by the partner of an
+            // uncoloured neighbour's copy in a loop, where the copy would
+            // stay, for another that none holds and that costs no save of
+            // its own: one the caller may lose, or one already in use.
+            // SELCC_NO=copy_lookahead: the copy stays.
+            if look && hinted.is_none() {
+                let mut claimed = 0u16;
+                for &x in g.adj[v].iter().filter(|&&x| colour[x].is_none()) {
+                    for h in &loop_hints[x] {
+                        let c = match *h {
+                            Slot::Virt(o) => colour[rep[ids[&o]]],
+                            Slot::Phys(p) => Some(p),
+                            Slot::Other | Slot::Twin(_) => None,
+                        };
+                        if let Some(c) = c.filter(|&c| c < 16) {
+                            claimed |= 1 << c;
+                        }
+                    }
+                }
+                if let Some(c) = pick.filter(|&c| claimed & (1 << c) != 0) {
+                    let in_use = |r: u8| !target::CALLEE_SAVED.contains(&r) || colour.iter().any(|&k| k == Some(r));
+                    let other = ALLOCATABLE
+                        .iter()
+                        .copied()
+                        .filter(|&r| free(r) && claimed & (1 << r) == 0 && in_use(r) && (r / 4 == c / 4 || in_group.is_none()))
+                        .min_by(|&a, &b| wanted(a / 4).partial_cmp(&wanted(b / 4)).unwrap_or(std::cmp::Ordering::Equal));
+                    pick = other.or(pick);
+                }
+            }
+            let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
+            match pick {
+                Some(c) => colour[v] = Some(c),
+                // A spill temporary lives from its reload to its one use:
+                // spilling it again frees nothing.  Free a register for it
+                // instead, the cheapest whose holders around it can all go
+                // to memory.
+                None if pinned(v) => {
+                    let freeable = ALLOCATABLE
+                        .iter()
+                        .copied()
+                        .filter(|&c| g.forbid[v] & (1 << c) == 0)
+                        .filter_map(|c| {
+                            let holders: Vec<usize> =
+                                g.adj[v].iter().copied().filter(|&x| colour[x] == Some(c)).collect();
+                            (!holders.iter().any(|&x| pinned(x))).then(|| {
+                                let total: f64 = holders.iter().map(|&x| cost[x]).sum();
+                                (total, holders)
+                            })
+                        })
+                        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    // A temporary merged with a value of its own pins that value,
+                    // all its length: sixteen so pinned across one stretch left
+                    // none for the next temporary.  The value goes to memory
+                    // then, and the temporary stays.
+                    let values: Vec<u32> = members[v].iter().map(|&m| vregs[m]).filter(|m| !temporaries.contains(m)).collect();
+                    match freeable {
+                        Some((_, holders)) => {
+                            for x in holders {
+                                spills.extend(members[x].iter().map(|&m| vregs[m]));
+                            }
+                        }
+                        None if !values.is_empty() && values.iter().all(|m| !unspillable.contains(m)) => spills.extend(values),
+                        None => spills.extend(members[v].iter().map(|&m| vregs[m])),
+                    }
+                }
+                None => spills.extend(members[v].iter().map(|&m| vregs[m])),
+            }
         }
+        (colour, spills, steered)
+    };
+    // The copies a colouring leaves, ten times for each loop around one,
+    // and two for each callee-saved register it takes: the colouring
+    // weighing the copies is kept only where these come to less.
+    let left = |colour: &[Option<u8>]| -> f64 {
+        let reg = |x: Slot| match x {
+            Slot::Virt(v) => colour[rep[ids[&v]]],
+            Slot::Phys(p) => Some(p),
+            Slot::Other | Slot::Twin(_) => None,
+        };
+        let kept: f64 = copies
+            .iter()
+            .filter(|&&(_, (d, s))| matches!((reg(d), reg(s)), (Some(a), Some(b)) if a != b))
+            .map(|&(i, _)| 10f64.powi(depth[i].min(6) as i32))
+            .sum();
+        let saved = target::CALLEE_SAVED.iter().filter(|&&r| colour.contains(&Some(r))).count();
+        kept + 2.0 * saved as f64
+    };
+    let plain = select(false);
+    let (colour, spills, steered) = if crate::switches::off("copy_lookahead") || !plain.1.is_empty() {
+        plain
+    } else {
+        let looked = select(true);
+        if looked.1.is_empty() && left(&looked.0) < left(&plain.0) { looked } else { plain }
+    };
+    if steered {
+        STEERED.with(|s| s.set(true));
     }
     if !spills.is_empty() {
         return Err(spills);
