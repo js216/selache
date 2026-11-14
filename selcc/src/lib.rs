@@ -25958,4 +25958,31 @@ mod tests {
         let off = saves(&crate::switches::with_off("jump_ends", || asm_of(src)));
         assert!(on < off, "{on} saves against {off}");
     }
+
+    /// The text of the loop that starts at the first label after `from`
+    /// and ends at the last jump back to it.
+    fn loop_text(asm: &str, from: &str) -> String {
+        let start = asm.find(from).unwrap_or_else(|| panic!("no {from} in:\n{asm}"));
+        let rest = &asm[start..];
+        let label = rest.lines().find(|l| l.starts_with(".L") && l.ends_with(':')).unwrap_or_else(|| panic!("no loop in:\n{asm}"));
+        let name = label.trim_end_matches(':');
+        let top = rest.find(label).unwrap();
+        let back = rest.rfind(&format!("JUMP {name};")).unwrap_or_else(|| panic!("no jump back in:\n{asm}"));
+        rest[top..back].to_string()
+    }
+
+    /// A 64-bit product of an argument with itself, which the loop does
+    /// not change, is made before the loop.  SELCC_NO=wide_hoist: in it.
+    #[test]
+    fn a_wide_product_is_made_before_its_loop() {
+        let src = "unsigned long long h;
+                   void f(unsigned long long q, const unsigned *p, int m) {
+                      for (int i = 0; i < m; i += 1 + (int)(h & 1))
+                         h ^= q * q + p[i];
+                   }";
+        let body = loop_text(&asm_of(src), "f.:");
+        assert!(!body.contains("(UUI)"), "{body}");
+        let body = crate::switches::with_off("wide_hoist", || loop_text(&asm_of(src), "f.:"));
+        assert!(body.contains("(UUI)"), "{body}");
+    }
 }

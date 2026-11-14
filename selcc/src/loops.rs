@@ -29,6 +29,29 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ir::{Cond, CondOp, DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, fresh_vreg, op_writes_flags, source_vregs};
 
+/// A 64-bit operation that only computes its pair from its operands, as
+/// `is_pure` one of a word: the ones made in line, not calls.
+pub(crate) fn is_pure_wide(op: &IrOp) -> bool {
+    matches!(
+        op,
+        IrOp::Copy64(..)
+            | IrOp::Add64(..)
+            | IrOp::Sub64(..)
+            | IrOp::Mul64(..)
+            | IrOp::BitAnd64(..)
+            | IrOp::BitOr64(..)
+            | IrOp::BitXor64(..)
+            | IrOp::Shl64(..)
+            | IrOp::Shr64(..)
+            | IrOp::UShr64(..)
+            | IrOp::Neg64(..)
+            | IrOp::BitNot64(..)
+            | IrOp::IntToLongLong(..)
+            | IrOp::SExtToLongLong(..)
+            | IrOp::LongLongToInt(..)
+    )
+}
+
 /// An operation that only computes its destination from its operands:
 /// no memory, no flags consumer, no call.  Division is a runtime call.
 pub(crate) fn is_pure(op: &IrOp) -> bool {
@@ -465,6 +488,8 @@ pub fn narrow_compares(ops: &[IrOp]) -> Vec<IrOp> {
 /// `hoist_from_hardware_loops` moves their invariants past the test that
 /// skips a loop run no times.
 pub fn hoist_invariants(ops: &[IrOp]) -> Vec<IrOp> {
+    // SELCC_NO=wide_hoist: 64-bit computations stay in their loops.
+    let wide = !crate::switches::off("wide_hoist");
     let mut ops = ops.to_vec();
     loop {
         let defs = def_counts(&ops);
@@ -487,34 +512,61 @@ pub fn hoist_invariants(ops: &[IrOp]) -> Vec<IrOp> {
             }
             let body: Vec<usize> = (lp.top + 1..lp.back).collect();
             let defined_in: HashSet<VReg> = body.iter().flat_map(|&i| dest_vregs(&ops[i])).collect();
-            let mut hoist: Vec<usize> = Vec::new();
+            // Each operation that may go.
+            let mut picked: Vec<(usize, Vec<IrOp>)> = Vec::new();
             let mut hoisted: HashSet<VReg> = HashSet::new();
             for &i in &body {
                 let op = &ops[i];
-                if !is_pure(op) {
+                if !is_pure(op) && !(wide && is_pure_wide(op)) {
                     continue;
                 }
                 let ds = dest_vregs(op);
-                if ds.len() != 1 || defs.get(&ds[0]) != Some(&1) {
+                if ds.is_empty() || ds.iter().any(|d| defs.get(d) != Some(&1)) {
                     continue;
                 }
-                let invariant = source_vregs(op)
-                    .iter()
-                    .all(|s| !defined_in.contains(s) || hoisted.contains(s));
-                if invariant {
-                    hoist.push(i);
-                    hoisted.insert(ds[0]);
+                let invariant = source_vregs(op).iter().all(|&s| !defined_in.contains(&s) || hoisted.contains(&s));
+                if !invariant {
+                    continue;
+                }
+                picked.push((i, vec![op.clone()]));
+                hoisted.extend(ds);
+            }
+            // A 64-bit operation of an instruction or two costs the loop
+            // little more than reloading the pair it would hold through the
+            // loop, where that pair is spilled: it goes only for a product
+            // or a shift, which take many, that goes with it.
+            // A word operation goes only where its operands are made
+            // before the loop all the same.
+            let mut needed: HashSet<VReg> = HashSet::new();
+            let mut keep = vec![true; picked.len()];
+            for (k, (i, moves)) in picked.iter().enumerate().rev() {
+                let op = &ops[*i];
+                let costly = matches!(op, IrOp::Mul64(..) | IrOp::Shl64(..) | IrOp::Shr64(..) | IrOp::UShr64(..));
+                let wanted = dest_vregs(op).iter().any(|d| needed.contains(d));
+                keep[k] = !is_pure_wide(op) || costly || wanted;
+                if costly || wanted {
+                    needed.extend(moves.iter().flat_map(source_vregs));
                 }
             }
-            if hoist.is_empty() {
+            let mut left: HashSet<VReg> = HashSet::new();
+            for (k, (i, _)) in picked.iter().enumerate() {
+                if keep[k] && source_vregs(&ops[*i]).iter().any(|s| left.contains(s)) {
+                    keep[k] = false;
+                }
+                if !keep[k] {
+                    left.extend(dest_vregs(&ops[*i]));
+                }
+            }
+            let mut keep = keep.into_iter();
+            picked.retain(|_| keep.next().unwrap_or(false));
+            if picked.is_empty() {
                 continue;
             }
-            let set: HashSet<usize> = hoist.iter().copied().collect();
+            let set: HashSet<usize> = picked.iter().map(|&(i, _)| i).collect();
+            let hoist: Vec<IrOp> = picked.into_iter().flat_map(|(_, moves)| moves).collect();
             let mut out = Vec::with_capacity(ops.len());
             out.extend_from_slice(&ops[..lp.top]);
-            for &i in &hoist {
-                out.push(ops[i].clone());
-            }
+            out.extend(hoist);
             for (i, op) in ops.iter().enumerate().skip(lp.top) {
                 if !set.contains(&i) {
                     out.push(op.clone());
@@ -5827,6 +5879,51 @@ mod tests {
         assert_ne!(unroll_inner_loops(&paired), paired);
         assert_ne!(unroll_inner_loops(&nested(3, vec![IrOp::Add(1, 1, 2)])), nested(3, vec![IrOp::Add(1, 1, 2)]));
         crate::switches::with_off("unroll_inner", || same(nested(3, vec![IrOp::Add(1, 1, 2)])));
+    }
+
+    /// A 64-bit product of values the loop does not change goes before
+    /// the loop, with the difference it multiplies.  A sum on its own, a
+    /// move or two, stays in the loop, and so does a word operation on a
+    /// narrowing that stays, and a product of a 64-bit constant the loop
+    /// loads, which would hold the constant's pair through the loop.
+    /// SELCC_NO=wide_hoist leaves the product in it too.
+    #[test]
+    fn a_wide_invariant_leaves_the_loop() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(3),
+            IrOp::Copy(6, 1),
+            IrOp::LoadImm(4, 9),
+            IrOp::Cmp(6, 4),
+            IrOp::BranchCond(Cond::Ge, 5),
+            IrOp::Sub64(24, 10, 14),
+            IrOp::Mul64(20, 12, 24),
+            IrOp::Add64(26, 20, 12),
+            IrOp::WriteGlobal64(26, "g".into()),
+            IrOp::LoadImm64(22, 0x1234_5678_9),
+            IrOp::Mul64(28, 12, 22),
+            IrOp::WriteGlobal64(28, "k".into()),
+            IrOp::LongLongToInt(30, 10),
+            IrOp::BitAnd(31, 30, 4),
+            IrOp::StoreGlobal(31, "w".into()),
+            IrOp::LoadImm(2, 1),
+            IrOp::Add(8, 1, 2),
+            IrOp::Copy(1, 8),
+            IrOp::Branch(3),
+            IrOp::Label(5),
+            IrOp::Ret(None),
+        ];
+        let out = hoist_invariants(&ops);
+        let top = out.iter().position(|op| *op == IrOp::Label(3)).unwrap();
+        let at = |p: &dyn Fn(&IrOp) -> bool| out.iter().position(p).unwrap();
+        assert!(at(&|op| matches!(op, IrOp::Mul64(20, 12, 24))) < top, "{out:?}");
+        assert!(at(&|op| matches!(op, IrOp::Sub64(24, 10, 14))) < top, "{out:?}");
+        assert!(at(&|op| matches!(op, IrOp::Add64(26, 20, 12))) > top, "{out:?}");
+        assert!(at(&|op| matches!(op, IrOp::Mul64(28, 12, 22))) > top, "{out:?}");
+        assert!(at(&|op| matches!(op, IrOp::BitAnd(31, 30, 4))) > top, "{out:?}");
+        let off = crate::switches::with_off("wide_hoist", || hoist_invariants(&ops));
+        let top = off.iter().position(|op| *op == IrOp::Label(3)).unwrap();
+        assert!(off[top..].iter().any(|op| matches!(op, IrOp::Mul64(20, 12, 24))), "{off:?}");
     }
 
     /// `(_Bool)x ? a : b`: the 0 and the 1 made on each side of the test
