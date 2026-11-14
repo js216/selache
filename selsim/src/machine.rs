@@ -716,6 +716,9 @@ pub struct Machine<'p> {
     compute_held: u64,
     /// The running instruction is in a taken delayed branch's slots.
     in_slot: bool,
+    /// The instret of the last conditional shift whose condition the
+    /// instruction before it set, and the data registers it writes.
+    late_cond_shift: (u64, Vec<u32>),
     /// Sixteenths of a cycle code fetched from L2 has cost and not yet
     /// been charged.
     l2_fetch_part: u64,
@@ -901,6 +904,7 @@ impl<'p> Machine<'p> {
             addr_ready: 0,
             compute_held: 0,
             in_slot: false,
+            late_cond_shift: (0, Vec::new()),
             l2_fetch_part: 0,
             trace: false,
             trace_pc: None,
@@ -2937,6 +2941,23 @@ impl<'p> Machine<'p> {
         cond != 31 && Self::cond_flags(cond).iter().any(|&g| self.flags_instret[g] + 1 == self.instret)
     }
 
+    /// A shift right after a conditional shift whose condition the
+    /// instruction before that one set waits a cycle, the first run or not
+    /// (xtest/simcal_mb.py sets 234 and 235: cs_us, cs_cs_r3, ci_ci and
+    /// two_* against us_cs, n_cs_cs, cs_ua and two_alu_x); one reading what
+    /// that shift writes waits for its late result instead, the same
+    /// cycle (cctest_gcc_dgt_crc_crc32's bit loop).
+    fn shift_after_late_shift(&mut self, cond: u8, late: bool, reads: &[u32], writes: &[u32]) {
+        let (at, dests) = &self.late_cond_shift;
+        if *at != 0 && at + 1 == self.instret && !reads.iter().any(|r| dests.contains(&(r & 15))) {
+            self.cycles += 1;
+            self.compute_held += 1;
+        }
+        if cond != 31 && late {
+            self.late_cond_shift = (self.instret, writes.iter().map(|r| r & 15).collect());
+        }
+    }
+
     fn mark_dp_late(&mut self, ureg: u32) {
         if (ureg >> 4) & 0xF == 0 {
             self.producers[(ureg & 15) as usize].dp_late = true;
@@ -4243,6 +4264,9 @@ impl<'p> Machine<'p> {
             }
             Compute { cond, compute } => {
                 let late = self.cond_set_just_before(cond);
+                if matches!(compute, ComputeOp::Shift(_)) {
+                    self.shift_after_late_shift(cond, late, &Self::compute_reads(&compute), &Self::compute_writes(&compute));
+                }
                 if self.cond(cond)? {
                     self.compute(&compute)?;
                     if late {
@@ -4712,6 +4736,7 @@ impl<'p> Machine<'p> {
                 // As a shift by register: it sets the flags, and is late
                 // when the instruction before set its condition (set 113).
                 let late = self.cond_set_just_before(cond);
+                self.shift_after_late_shift(cond, late, &[rx], &[rn]);
                 if self.cond(cond)? {
                     let p = self.producers[(rx & 15) as usize];
                     if p.late_for_compute() && self.late_pending(rx) {
