@@ -860,7 +860,7 @@ fn groups(instrs: &[MachInstr]) -> Vec<(usize, usize)> {
 
 /// Loop nesting depth of each instruction, from backward branches and
 /// hardware loops.
-fn loop_depth(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<u32> {
+pub(crate) fn loop_depth(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<u32> {
     let n = instrs.len();
     let mut depth = vec![0u32; n];
     for (i, mi) in instrs.iter().enumerate() {
@@ -884,6 +884,26 @@ fn loop_depth(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<u32>
         }
     }
     depth
+}
+
+/// How many forward branches each instruction lies past and before the
+/// target of: the arms a path may jump over.  A branch out of a loop, its
+/// exit, is no arm of the loop's body.
+pub(crate) fn arm_depth(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>, depth: &[u32]) -> Vec<u32> {
+    let n = instrs.len();
+    let mut mark = vec![0i64; n + 1];
+    for (i, mi) in instrs.iter().enumerate() {
+        if let Instruction::Branch { call: false, target: BranchTarget::PcRelative(l), .. } = mi.instr {
+            if let Some(&t) = (l >= 0).then(|| label_at.get(&(l as u32))).flatten() {
+                if t > i + 1 && t <= n && depth.get(t).copied().unwrap_or(0) >= depth[i] {
+                    mark[i + 1] += 1;
+                    mark[t] -= 1;
+                }
+            }
+        }
+    }
+    let mut d = 0i64;
+    mark[..n].iter().map(|m| { d += m; d.max(0) as u32 }).collect()
 }
 
 fn successors(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>) -> Vec<Vec<usize>> {

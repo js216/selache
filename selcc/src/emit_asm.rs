@@ -6340,6 +6340,13 @@ fn emit_function_with(
     } else {
         early_conditions(&optimized, &label_map)
     };
+    // SELCC_NO=spill_order: the spill slots stay where they spilled.
+    optimized = if crate::switches::off("spill_order") {
+        optimized
+    } else {
+        let spill_base = num_saved as i32 + FRAME_SKIP + local_slots_pre as i32;
+        spills_into_reach(&optimized, &mut label_map, spill_base)
+    };
     if !simd_regions_clean(&optimized) {
         return Err(Error::SimdRetry);
     }
@@ -9556,6 +9563,194 @@ fn pack_multifunction(
     result
 }
 
+/// Where a frame access off I6 can share an instruction with a compute: the
+/// six-bit offset of the compute-and-move form.
+const SHARED_REACH: i32 = -32;
+
+/// The spill slots, `DM(off, I6)` at `off` past `-spill_base`, renumbered
+/// after packing: one in reach of an access that shares an instruction
+/// with a compute (`SHARED_REACH`) trades places with one out of reach
+/// where that wins more than it loses.  A slot's win is its accesses that
+/// would then share an instruction with a compute beside them, its loss
+/// its accesses that do now; each counts ten times in a loop, as
+/// frame_layout weighs a frame object's, and half where a branch inside
+/// its loop may jump over it.  A slot is brought in only for an access no
+/// such branch may jump over.  An access out of reach is one instruction
+/// of its own wherever its slot lies.  A slot reached with I6 moved, in a
+/// delay slot, or under a condition stays.
+fn spills_into_reach(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, spill_base: i32) -> Vec<MachInstr> {
+    let n = instrs.len();
+    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let mut delay: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (i, mi) in instrs.iter().enumerate() {
+        if matches!(
+            mi.instr,
+            Instruction::Branch { delayed: true, .. }
+                | Instruction::CJump { delayed: true, .. }
+                | Instruction::Return { delayed: true, .. }
+                | Instruction::IndirectBranch { delayed: true, .. }
+        ) {
+            delay.insert(i + 1);
+            delay.insert(i + 2);
+        }
+    }
+    // Every access off I6 at a spill slot: the slot's offset, and whether
+    // the access may move with it.
+    let mut slots: std::collections::BTreeMap<i32, Vec<usize>> = std::collections::BTreeMap::new();
+    let mut fixed: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
+    let mut moved = 0i32;
+    for (i, mi) in instrs.iter().enumerate() {
+        if mi.is_asm() {
+            continue;
+        }
+        let at = match mi.instr {
+            Instruction::Modify { i_reg, dst, value, .. } if i_reg == target::FRAME_PTR && dst == target::FRAME_PTR => {
+                moved += value;
+                continue;
+            }
+            Instruction::ComputeLoadStore { access, offset, .. } if access.i_reg == target::FRAME_PTR && !access.pm => offset as i32,
+            Instruction::UregMemAccess { pm: false, i_reg, offset, .. } if i_reg == target::FRAME_PTR => offset,
+            _ => continue,
+        };
+        let slot = moved + at;
+        if slot > -(spill_base + 1) {
+            continue;
+        }
+        let plain = match mi.instr {
+            Instruction::ComputeLoadStore { cond, dreg, .. } => cond == target::COND_TRUE && dreg < 0x10,
+            Instruction::UregMemAccess { lw, ureg, .. } => !lw && ureg < 0x10,
+            _ => false,
+        };
+        if moved != 0 || !plain || mi.reloc.is_some() || delay.contains(&i) {
+            fixed.insert(slot);
+        }
+        slots.entry(slot).or_default().push(i);
+    }
+    let label_at: std::collections::BTreeMap<u32, usize> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
+    let depth = crate::gra::loop_depth(instrs, &label_at);
+    let arms = crate::gra::arm_depth(instrs, &label_at, &depth);
+    let weight = |i: usize| 10f64.powi(depth[i].min(6) as i32) * 0.5f64.powi(arms[i].min(30) as i32);
+    // The access at `i` moved to `slot`, plain.
+    let access_at = |i: usize, slot: i32| -> Instruction {
+        let (write, dreg) = match instrs[i].instr {
+            Instruction::ComputeLoadStore { access, dreg, .. } => (access.write, dreg),
+            Instruction::UregMemAccess { write, ureg, .. } => (write, ureg),
+            _ => unreachable!("a spill access"),
+        };
+        if slot >= SHARED_REACH {
+            Instruction::ComputeLoadStore {
+                compute: None,
+                access: selinstr::encode::MemAccess { pm: false, write, i_reg: target::FRAME_PTR, post_modify: false },
+                dreg,
+                offset: slot as i8,
+                cond: target::COND_TRUE,
+            }
+        } else {
+            Instruction::UregMemAccess { pm: false, i_reg: target::FRAME_PTR, write, lw: false, ureg: dreg, offset: slot }
+        }
+    };
+    // What the accesses of `from` would share, moved into reach: each
+    // access and the compute beside it it would join.
+    let pairs = |from: &[usize], slot: i32, taken: &mut std::collections::HashSet<usize>| -> Vec<(usize, usize, Instruction)> {
+        let mut out = Vec::new();
+        for &i in from {
+            let a = access_at(i, slot);
+            for j in [i + 1, i.wrapping_sub(1)] {
+                let ok = j < n
+                    && !taken.contains(&j)
+                    && !instrs[j].is_asm()
+                    && instrs[j].reloc.is_none()
+                    && !delay.contains(&j)
+                    && !targets.contains(&i.max(j));
+                if let Some(f) = ok.then(|| try_fuse_multifunction(&a, &instrs[j].instr)).flatten() {
+                    taken.insert(j);
+                    taken.insert(i);
+                    out.push((i.min(j), i.max(j), f));
+                    break;
+                }
+            }
+        }
+        out
+    };
+    let fused = |i: usize| matches!(instrs[i].instr, Instruction::ComputeLoadStore { compute: Some(_), .. });
+    let mut inside: Vec<(i32, f64)> = slots
+        .iter()
+        .filter(|(&s, _)| s >= SHARED_REACH && !fixed.contains(&s))
+        .map(|(&s, v)| (s, v.iter().filter(|&&i| fused(i)).map(|&i| weight(i)).sum()))
+        .collect();
+    inside.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(&a.0)));
+    let mut taken = std::collections::HashSet::new();
+    let mut outside: Vec<(i32, f64)> = slots
+        .iter()
+        .filter(|(&s, _)| s < SHARED_REACH && !fixed.contains(&s))
+        .filter_map(|(&s, v)| {
+            let shared: Vec<usize> = pairs(v, SHARED_REACH, &mut std::collections::HashSet::new())
+                .iter()
+                .map(|&(a, b, _)| if v.contains(&a) { a } else { b })
+                .collect();
+            // Only a slot with such an access no branch in its loop may
+            // jump over: one the estimate of how often an arm runs decides
+            // alone stays.
+            shared.iter().any(|&i| arms[i] == 0).then(|| (s, shared.iter().map(|&i| weight(i)).sum()))
+        })
+        .collect();
+    outside.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(&a.0)));
+    let mut to: std::collections::BTreeMap<i32, i32> = std::collections::BTreeMap::new();
+    let mut joins: Vec<(usize, usize, Instruction)> = Vec::new();
+    for (o, v) in outside.iter().zip(&inside) {
+        if o.1 <= v.1 {
+            break;
+        }
+        to.insert(o.0, v.0);
+        to.insert(v.0, o.0);
+        joins.extend(pairs(&slots[&o.0], v.0, &mut taken));
+    }
+    if to.is_empty() {
+        return instrs.to_vec();
+    }
+    let slot_of: HashMap<usize, i32> = slots.iter().flat_map(|(&s, v)| v.iter().map(move |&i| (i, s))).collect();
+    let joined: HashMap<usize, (usize, Instruction)> = joins.into_iter().map(|(a, b, f)| (a, (b, f))).collect();
+    let mut out = Vec::with_capacity(n);
+    let mut index = vec![0usize; n + 1];
+    let mut i = 0;
+    while i < n {
+        index[i] = out.len();
+        if let Some((b, f)) = joined.get(&i) {
+            out.push(MachInstr { instr: *f, reloc: None });
+            index[*b] = index[i];
+            i = b + 1;
+            continue;
+        }
+        match slot_of.get(&i).and_then(|s| to.get(s)) {
+            Some(&new) => {
+                let a = access_at(i, new);
+                match instrs[i].instr {
+                    // Taken out of its instruction: a store reads the
+                    // register before the compute writes it, and a load's
+                    // register is none the compute reads or writes.
+                    Instruction::ComputeLoadStore { compute: Some(c), access, .. } => {
+                        let c = MachInstr { instr: Instruction::Compute { cond: target::COND_TRUE, compute: c }, reloc: None };
+                        let m = MachInstr { instr: a, reloc: None };
+                        if access.write {
+                            out.extend([m, c]);
+                        } else {
+                            out.extend([c, m]);
+                        }
+                    }
+                    _ => out.push(MachInstr { instr: a, reloc: None }),
+                }
+            }
+            None => out.push(instrs[i].clone()),
+        }
+        i += 1;
+    }
+    index[n] = out.len();
+    for pos in label_map.values_mut() {
+        *pos = index[(*pos).min(n)];
+    }
+    out
+}
+
 /// If `a` and `b` are an independent (ALU compute, single data move) pair in
 /// either order, return the fused multifunction instruction.
 fn try_fuse_multifunction(a: &Instruction, b: &Instruction) -> Option<Instruction> {
@@ -12134,6 +12329,75 @@ mod tests {
     // ----------------------------------------------------------------
     // Static checks on the emitted asm text shape.
     // ----------------------------------------------------------------
+
+    /// A spill slot out of reach whose load sits beside an add, in a loop,
+    /// trades places with one in reach whose only access shares nothing:
+    /// the load joins the add.  Not where a branch in the loop may jump
+    /// over it, nor for a slot reached with I6 moved.
+    #[test]
+    fn a_spill_slot_beside_a_compute_comes_into_reach() {
+        let mi = |instr| MachInstr { instr, reloc: None };
+        let cls = |dreg, offset| {
+            mi(Instruction::ComputeLoadStore {
+                compute: None,
+                access: selinstr::encode::MemAccess { pm: false, write: false, i_reg: target::FRAME_PTR, post_modify: false },
+                dreg,
+                offset,
+                cond: target::COND_TRUE,
+            })
+        };
+        let far = |ureg, offset| mi(Instruction::UregMemAccess { pm: false, i_reg: target::FRAME_PTR, write: false, lw: false, ureg, offset });
+        let add = mi(Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Alu(selinstr::encode::AluOp::Add { rn: 3, rx: 4, ry: 5 }),
+        });
+        let do_loop = mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Immediate(4), end_pc: 9 });
+        let body = |jump: bool| {
+            let mut v = vec![cls(1, -31), do_loop.clone()];
+            if jump {
+                v.push(mi(Instruction::Branch {
+                    call: false,
+                    cond: 0,
+                    target: selinstr::encode::BranchTarget::PcRelative(8),
+                    delayed: false,
+                    la: false,
+                    ci: false,
+                }));
+            }
+            v.extend([far(2, -40), add.clone()]);
+            if jump {
+                v.push(add.clone());
+            }
+            v
+        };
+        let labels = |v: &[MachInstr], skip: bool| -> HashMap<Label, usize> {
+            let mut m: HashMap<Label, usize> = [(9, v.len())].into_iter().collect();
+            if skip {
+                m.insert(8, v.len() - 1);
+            }
+            m
+        };
+        let ops = body(false);
+        let mut l = labels(&ops, false);
+        let out = spills_into_reach(&ops, &mut l, 30);
+        assert_eq!(out.len(), ops.len() - 1, "{out:?}");
+        assert_eq!(out[0].instr, far(1, -40).instr);
+        assert!(matches!(out[2].instr, Instruction::ComputeLoadStore { compute: Some(_), dreg: 2, offset: -31, .. }), "{out:?}");
+        assert_eq!(l[&9], out.len());
+        let skipped = body(true);
+        let mut l = labels(&skipped, true);
+        assert_eq!(spills_into_reach(&skipped, &mut l, 30).len(), skipped.len());
+        let moved = vec![
+            cls(1, -31),
+            do_loop.clone(),
+            mi(Instruction::Modify { i_reg: target::FRAME_PTR, dst: target::FRAME_PTR, value: -8, width: MemWidth::Nw, bitrev: false }),
+            far(2, -32),
+            mi(Instruction::Modify { i_reg: target::FRAME_PTR, dst: target::FRAME_PTR, value: 8, width: MemWidth::Nw, bitrev: false }),
+            add.clone(),
+        ];
+        let mut l = labels(&moved, false);
+        assert_eq!(spills_into_reach(&moved, &mut l, 30).len(), moved.len());
+    }
 
     /// A float multiply rides in a load's compute slot as an ALU op does.
     #[test]
