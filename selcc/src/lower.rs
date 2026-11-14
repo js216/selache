@@ -8530,17 +8530,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     UnaryOp::Plus => return Ok(src),
                     UnaryOp::Neg => {
                         let dst = ctx.alloc_vreg_pair();
-                        // A literal's negation is a constant, wrapped to 64
-                        // bits as an unsigned one's is.  SELCC_NO=neg_literals:
-                        // negated at run time.
-                        match (&**operand, ctx.ops.last()) {
-                            (Expr::IntLit(..), Some(&IrOp::LoadImm64(s, v)))
-                                if s == src && !crate::switches::off("neg_literals") =>
-                            {
-                                ctx.emit(IrOp::LoadImm64(dst, v.wrapping_neg()))
-                            }
-                            _ => ctx.emit(IrOp::Neg64(dst, src)),
-                        }
+                        ctx.emit(IrOp::Neg64(dst, src));
                         return Ok(dst);
                     }
                     UnaryOp::BitNot => {
@@ -20699,25 +20689,6 @@ mod tests {
         .unwrap()
         .ops;
         assert!(ops.iter().any(|op| matches!(op, IrOp::Sub64(..))));
-    }
-
-    /// A negated 64-bit literal is its constant, an unsigned one wrapped;
-    /// a negated variable is negated.
-    #[test]
-    fn a_negated_long_literal_is_a_constant() {
-        let src = "unsigned long long f(long long x) { return -5ll + -0x8000000000000000ull + -x; }";
-        let unit = parse::parse(src).unwrap();
-        let lower = || {
-            lower_function(&unit.functions[0], &HashMap::new(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
-                .unwrap()
-                .ops
-        };
-        let ops = lower();
-        assert!(ops.iter().any(|op| matches!(op, IrOp::LoadImm64(_, -5))), "{ops:?}");
-        assert!(ops.iter().any(|op| matches!(op, IrOp::LoadImm64(_, i64::MIN))), "{ops:?}");
-        assert_eq!(ops.iter().filter(|op| matches!(op, IrOp::Neg64(..))).count(), 1, "{ops:?}");
-        let off = crate::switches::with_off("neg_literals", lower);
-        assert_eq!(off.iter().filter(|op| matches!(op, IrOp::Neg64(..))).count(), 3, "{off:?}");
     }
 
     #[test]
