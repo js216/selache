@@ -152,14 +152,24 @@ pub fn select_with_name(
             IrOp::SameAs(d, v) => {
                 let loaded = ir_idx > 0
                     && match &ir[ir_idx - 1] {
-                        IrOp::Load(x, ..) | IrOp::LoadSub(x, ..) | IrOp::ReadGlobal(x, _) => x == d,
+                        IrOp::Load(x, ..) | IrOp::LoadSub(x, ..) | IrOp::ReadGlobal(x, _) | IrOp::Load64(x, ..) => x == d,
                         _ => false,
                     };
                 let labelled = label_positions.iter().any(|&(_, at)| at > prev_start);
                 if loaded && !labelled && prev_start < instrs.len() {
                     let load: Vec<MachInstr> = instrs.drain(prev_start..).collect();
-                    instrs.push(MachInstr::compute_pass(*d as u32, *v as u32));
-                    reloads.push(crate::gra::Reload { dst: *d as u32, src: *v as u32, load });
+                    if let IrOp::Load64(_, base, offset) = &ir[ir_idx - 1] {
+                        // A word each, loaded on its own where put back.
+                        for w in 0..2 {
+                            let mut load = Vec::new();
+                            load64_word(&mut load, *base, *offset, *d as u32 + w, w == 1);
+                            instrs.push(MachInstr::compute_pass(*d as u32 + w, *v as u32 + w));
+                            reloads.push(crate::gra::Reload { dst: *d as u32 + w, src: *v as u32 + w, load });
+                        }
+                    } else {
+                        instrs.push(MachInstr::compute_pass(*d as u32, *v as u32));
+                        reloads.push(crate::gra::Reload { dst: *d as u32, src: *v as u32, load });
+                    }
                 }
             }
 
@@ -3173,6 +3183,34 @@ pub fn select_with_name(
 /// range (-32..31) of the Type 4 instruction, emit a single instruction.
 /// Otherwise, use a three-instruction sequence: MODIFY I6 to reach the slot,
 /// access at offset 0, then MODIFY I6 back.
+/// The low word of `Load64(_, base, offset)` into `dreg`, or its high word
+/// for `hi`, as that load reads it.
+fn load64_word(instrs: &mut Vec<MachInstr>, base: VReg, offset: i32, dreg: u32, hi: bool) {
+    if base == 0 {
+        emit_frame_access(instrs, -offset - 1 + hi as i32, dreg, false);
+        return;
+    }
+    instrs.push(MachInstr {
+        instr: Instruction::UregTransfer {
+            src_ureg: base as u32,
+            dst_ureg: target::ureg_i_pre(target::SCRATCH_I),
+            cond: 31,
+            compute: None,
+        },
+        reloc: None,
+    });
+    instrs.push(MachInstr {
+        instr: Instruction::ComputeLoadStore {
+            compute: None,
+            access: MemAccess { pm: false, write: false, i_reg: target::SCRATCH_I, post_modify: false },
+            dreg,
+            offset: (offset + hi as i32) as i8,
+            cond: target::COND_TRUE,
+        },
+        reloc: None,
+    });
+}
+
 fn emit_frame_access(instrs: &mut Vec<MachInstr>, offset: i32, dreg: u32, write: bool) {
     if (-32..=31).contains(&offset) {
         instrs.push(MachInstr {

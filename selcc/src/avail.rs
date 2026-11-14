@@ -14,6 +14,11 @@
 //! known by the register it loads into.
 //!
 //! `*fmt` read in each of several tests reads the same byte once.
+//!
+//! A 64-bit load through a pointer is a key of its own, held by the pair
+//! it loads into: a write to either word ends it.  One from a frame slot
+//! is loaded again: two accesses off I6 cost what the two copies would,
+//! and the reuse holds two registers to it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -40,18 +45,41 @@ enum Key {
     Load(Operand, i32, Option<crate::ir::SubWidth>),
     /// A global's value.
     Global(String),
+    /// The two words at an address plus an offset, as `Load64` reads them
+    /// into a pair.
+    Load64(Operand, i32),
 }
 
 impl Key {
     fn memory(&self) -> bool {
-        matches!(self, Key::Frame(_) | Key::Load(..) | Key::Global(_))
+        matches!(self, Key::Frame(_) | Key::Load(..) | Key::Global(_) | Key::Load64(..))
+    }
+
+    /// Whether the value is a pair, `v` and `v + 1`.
+    fn pair(&self) -> bool {
+        matches!(self, Key::Load64(..))
     }
 
     fn reads(&self, v: VReg) -> bool {
         match self {
             Key::Op(_, ops, _) => ops.contains(&Operand::Reg(v)),
             Key::Load(b, _, _) => *b == Operand::Reg(v),
+            Key::Load64(b, _) => *b == Operand::Reg(v),
             _ => false,
+        }
+    }
+
+    /// Whether loading into `d`, a pair's low word for a pair, writes a
+    /// register the key reads.
+    fn read_by_dest(&self, d: VReg) -> bool {
+        self.reads(d) || self.pair() && self.reads(d + 1)
+    }
+
+    /// The register a load or store at the key goes through.
+    fn base(&self) -> Option<VReg> {
+        match self {
+            Key::Load(Operand::Reg(x), ..) | Key::Load64(Operand::Reg(x), _) => Some(*x),
+            _ => None,
         }
     }
 }
@@ -104,6 +132,9 @@ impl Facts {
             }
             Fact::Have(k, v) => {
                 touch(*v);
+                if k.pair() {
+                    touch(*v + 1);
+                }
                 match k {
                     Key::Op(_, ops, _) => {
                         for o in ops {
@@ -114,7 +145,7 @@ impl Facts {
                             }
                         }
                     }
-                    Key::Load(Operand::Reg(r), _, _) if r != v => touch(*r),
+                    Key::Load(Operand::Reg(r), _, _) | Key::Load64(Operand::Reg(r), _) if r != v => touch(*r),
                     _ => {}
                 }
                 if k.memory() {
@@ -222,6 +253,14 @@ impl State {
         }
     }
 
+    /// A load at `key` writes `d`, and `d + 1` for a pair.
+    fn kill_dest(&mut self, d: VReg, key: &Key, cx: &Facts) {
+        self.kill(d, cx);
+        if key.pair() {
+            self.kill(d + 1, cx);
+        }
+    }
+
     fn kill_memory(&mut self, cx: &Facts) {
         for &i in &cx.memory {
             self.clear(i);
@@ -239,7 +278,7 @@ impl State {
         let to = (to.0 & act, to.1);
         for &i in &cx.memory {
             let at = match &cx.list[i] {
-                Fact::Have(Key::Load(Operand::Reg(x), ..), _) => Some(*x),
+                Fact::Have(k, _) => k.base(),
                 _ => None,
             };
             let from = al.bases(at);
@@ -577,26 +616,52 @@ pub fn take_left() -> usize {
 /// A load into `d` whose value `v` holds, where `v` is read no more and
 /// the load's own base, if it has one, is read after it anyway: the load
 /// as it is, newest of what holds the value, and under `Held::Mark` a
-/// `SameAs` after it.  None where the load is to be reused as usual.
+/// `SameAs` after it.  A pair whose base is read no more is loaded again
+/// unless it was made close by.  None where the load is to be reused as
+/// usual.
 #[allow(clippy::too_many_arguments)]
 fn held_load(st: &mut State, cx: &mut Facts, al: &mut Alias, r: &Reuse, op: &IrOp, d: VReg, base: Option<VReg>, key: &Key) -> Option<IrOp> {
     let live = al.live.as_ref().filter(|l| r.held == Held::Mark || !l.looped[al.at])?;
     // The newest register holding it: from an older one, a run of such
     // loads would hold that one through all of them.
-    let v = st.have_newest(key, cx).filter(|&v| v != d)?;
-    let src = st.canon(v, cx);
-    if live.after(al.at, v) || live.after(al.at, src) || base.is_some_and(|b| !live.after(al.at, b)) {
+    let v = st.have_newest(key, cx).filter(|&v| v != d && !(key.pair() && v.abs_diff(d) == 1))?;
+    // A pair is no register's copy: `Eq` is of words.
+    let src = if key.pair() { v } else { st.canon(v, cx) };
+    let read = |x: VReg| live.after(al.at, x) || key.pair() && live.after(al.at, x + 1);
+    if read(v) || read(src) {
         return None;
     }
-    st.kill(d, cx);
+    if base.is_some_and(|b| !live.after(al.at, b)) {
+        // Copied, a pair holds two registers to here, where loading it
+        // again would hold its base, one.  It is copied where it was made
+        // in this block with no call since; anywhere else it is loaded
+        // again.
+        let near = || {
+            al.defs.get(&v).and_then(|ds| ds.iter().rev().find(|&&p| p < al.at)).is_some_and(|&p| {
+                live.block_of[p] == live.block_of[al.at]
+                    && !al.ops[p + 1..al.at].iter().any(|op| matches!(op, IrOp::Call(..) | IrOp::CallIndirect(..) | IrOp::CallStruct { .. } | IrOp::CallIndirectStruct { .. }))
+            })
+        };
+        if !key.pair() || near() {
+            return None;
+        }
+        st.kill_dest(d, key, cx);
+        if !key.read_by_dest(d) {
+            st.learn(Fact::Have(key.clone(), d), cx);
+        }
+        return Some(op.clone());
+    }
+    st.kill_dest(d, key, cx);
     LEFT.with(|n| n.set(n.get() + 1));
-    if !key.reads(d) {
+    if !key.read_by_dest(d) {
         st.learn(Fact::Have(key.clone(), d), cx);
     }
     if r.held == Held::Mark {
         // Loaded again or copied, `d` is `src`'s value: what is computed
         // from one is what is computed from the other.
-        st.learn(Fact::Eq(d, src), cx);
+        if !key.pair() {
+            st.learn(Fact::Eq(d, src), cx);
+        }
         al.then = Some(IrOp::SameAs(d, v));
     }
     Some(op.clone())
@@ -607,7 +672,13 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
     // A value computed before: a copy of where it is.
     let known = |st: &mut State, cx: &mut Facts, d: VReg, key: Key| -> Option<IrOp> {
         match st.have(&key, cx) {
-            Some(v) if v != d => {
+            // Of a pair overlapping `d`'s, the copy would overwrite a word
+            // it reads.
+            Some(v) if key.pair() && v.abs_diff(d) > 1 => {
+                st.kill_dest(d, &key, cx);
+                Some(IrOp::Copy64(d, v))
+            }
+            Some(v) if v != d && !key.pair() => {
                 let v = st.canon(v, cx);
                 st.kill(d, cx);
                 if v != d {
@@ -616,8 +687,8 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
                 Some(IrOp::Copy(d, v))
             }
             _ => {
-                st.kill(d, cx);
-                if !key.reads(d) {
+                st.kill_dest(d, &key, cx);
+                if !key.read_by_dest(d) {
                     st.learn(Fact::Have(key, d), cx);
                 }
                 None
@@ -676,6 +747,14 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
             }
             return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
         }
+        // SELCC_NO=avail_pairs: every 64-bit load is made.
+        IrOp::Load64(d, b, k) if *b != 0 && r.loads && !r.volatile.contains(d) && !crate::switches::off("avail_pairs") => {
+            let key = Key::Load64(st.operand(*b, cx), *k);
+            if let Some(op) = held_load(st, cx, al, r, op, *d, Some(*b), &key) {
+                return op;
+            }
+            return known(st, cx, *d, key).unwrap_or_else(|| op.clone());
+        }
         IrOp::LoadSub(d, b, k, w) if r.loads && !r.volatile.contains(d) => {
             let key = Key::Load(st.operand(*b, cx), *k, Some(*w));
             if let Some(op) = held_load(st, cx, al, r, op, *d, Some(*b), &key) {
@@ -694,6 +773,14 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
             st.kill_stored((*b != 0).then_some(*b), cx, al);
             if r.loads && v != b {
                 let key = if *b == 0 { Key::Frame(*k) } else { Key::Load(st.operand(*b, cx), *k, None) };
+                st.learn(Fact::Have(key, *v), cx);
+            }
+            return op.clone();
+        }
+        IrOp::Store64(v, b, k) => {
+            st.kill_stored((*b != 0).then_some(*b), cx, al);
+            let key = Key::Load64(st.operand(*b, cx), *k);
+            if *b != 0 && r.loads && !crate::switches::off("avail_pairs") && !key.read_by_dest(*v) {
                 st.learn(Fact::Have(key, *v), cx);
             }
             return op.clone();
@@ -1129,6 +1216,80 @@ mod tests {
         assert_eq!(reuse(&live, &mark)[1], IrOp::Copy(4, 3));
         let leave = Reuse { held: Held::Leave, ..all() };
         assert_eq!(reuse(&frame, &leave)[2], IrOp::Load(4, 0, 5));
+    }
+
+    /// A 64-bit value loaded twice through a pointer, or loaded after a
+    /// 64-bit store to it, is the pair that holds it; a frame slot's, a
+    /// store between, a write to either word of the pair, a pair
+    /// overlapping the load's, or SELCC_NO=avail_pairs keep the load.
+    #[test]
+    fn a_pair_load_is_reused() {
+        let twice = vec![IrOp::Load64(10, 1, 2), IrOp::Load64(12, 1, 2), IrOp::Ret(None)];
+        assert_eq!(reuse(&twice, &all())[1], IrOp::Copy64(12, 10));
+        let frame = vec![IrOp::Load64(10, 0, 6), IrOp::Load64(12, 0, 6), IrOp::Ret(None)];
+        assert_eq!(reuse(&frame, &all()), frame);
+        let frame_stored = vec![IrOp::Store64(10, 0, 6), IrOp::Load64(12, 0, 6), IrOp::Ret(None)];
+        assert_eq!(reuse(&frame_stored, &all()), frame_stored);
+        let stored = vec![IrOp::Store64(10, 1, 2), IrOp::Load64(12, 1, 2), IrOp::Ret(None)];
+        assert_eq!(reuse(&stored, &all())[1], IrOp::Copy64(12, 10));
+        let word = vec![IrOp::Load64(10, 1, 2), IrOp::Store(8, 7, 4), IrOp::Load64(12, 1, 2), IrOp::Ret(None)];
+        assert_eq!(reuse(&word, &all()), word);
+        let other = vec![IrOp::Load64(10, 1, 2), IrOp::Load64(12, 1, 4), IrOp::Ret(None)];
+        assert_eq!(reuse(&other, &all()), other);
+        for x in [10, 11] {
+            let written = vec![IrOp::Load64(10, 1, 2), IrOp::Add(x, 5, 6), IrOp::Load64(12, 1, 2), IrOp::Ret(None)];
+            assert_eq!(reuse(&written, &all()), written, "{x}");
+        }
+        let overlap = vec![IrOp::Load64(10, 1, 2), IrOp::Load64(11, 1, 2), IrOp::Ret(None)];
+        assert_eq!(reuse(&overlap, &all()), overlap);
+        let based = vec![IrOp::Load64(1, 1, 2), IrOp::Load64(12, 1, 2), IrOp::Ret(None)];
+        assert_eq!(reuse(&based, &all()), based);
+        assert_eq!(crate::switches::with_off("avail_pairs", || reuse(&twice, &all())), twice);
+    }
+
+    /// A pair held by registers read no more is loaded again under
+    /// `Held::Mark`, with `SameAs` after it; one of whose words is read
+    /// later is copied.
+    #[test]
+    fn a_pair_a_dead_pair_holds_is_marked() {
+        let mark = Reuse { held: Held::Mark, ..all() };
+        let dead = vec![
+            IrOp::Load64(10, 1, 0),
+            IrOp::Cmp64(10, 20),
+            IrOp::Load64(12, 1, 0),
+            IrOp::Add(5, 12, 1),
+            IrOp::Ret(Some(5)),
+        ];
+        let marked = reuse(&dead, &mark);
+        assert_eq!(&marked[2..4], &[IrOp::Load64(12, 1, 0), IrOp::SameAs(12, 10)], "{marked:?}");
+        let hi_read = vec![
+            IrOp::Load64(10, 1, 0),
+            IrOp::Load64(12, 1, 0),
+            IrOp::Add(5, 11, 1),
+            IrOp::Add(6, 12, 5),
+            IrOp::Ret(Some(6)),
+        ];
+        assert_eq!(reuse(&hi_read, &mark)[1], IrOp::Copy64(12, 10));
+    }
+
+    /// A pair read no more, through a base read no more: copied where the
+    /// pair was loaded in the same block with no call between, loaded
+    /// again past a join or a call.
+    #[test]
+    fn a_pair_whose_base_dies_is_copied_only_close_by() {
+        let mark = Reuse { held: Held::Mark, ..all() };
+        let between = |mid: Vec<IrOp>| {
+            let mut ops = vec![IrOp::Load64(10, 1, 0), IrOp::Cmp64(10, 20)];
+            ops.extend(mid);
+            ops.extend([IrOp::Load64(12, 1, 0), IrOp::LongLongToInt(5, 12), IrOp::Ret(Some(5))]);
+            ops
+        };
+        let near = between(Vec::new());
+        assert_eq!(reuse(&near, &mark)[2], IrOp::Copy64(12, 10));
+        for mid in [vec![IrOp::BranchCond(Cond::Eq, 7), IrOp::Label(7)], vec![IrOp::Call(9, "f".into(), Vec::new())]] {
+            let far = between(mid.clone());
+            assert_eq!(reuse(&far, &mark), far, "{mid:?}");
+        }
     }
 
     /// A load after a store to the same place is the value stored.
