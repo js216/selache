@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a */
-/* @exp_ticks 0x16 */
+/* @exp_ticks 0x13 */
 /* @sim_err 8 */
 
 /* C99 6.3.1.8, 6.5.8p3, 6.5.9p4: against an unsigned int an int operand

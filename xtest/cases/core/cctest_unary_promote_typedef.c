@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0 */
-/* @exp_ticks 0x2b */
+/* @exp_ticks 0x20 */
 /* @sim_err 8 */
 /* C99 6.5.3.3 p4: `~x` and `-x` have the type of the *promoted* operand, and
  * 6.3.1.1 p2 promotes any unsigned type narrower than int to signed int.  So

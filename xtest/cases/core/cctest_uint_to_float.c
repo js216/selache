@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3353c93d */
-/* @exp_ticks 0x310 */
+/* @exp_ticks 0x1d7 */
 /* @sim_err 8 */
 
 /* FLOAT reads its operand as signed, so a value from 2^31 up needs

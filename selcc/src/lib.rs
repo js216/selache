@@ -25897,6 +25897,32 @@ mod tests {
         assert!(shift < and && and < add, "{asm}");
     }
 
+    /// A branch between two copies, or a constant and a copy, is no
+    /// branch: one copy, or the constant, made on both paths, the other
+    /// moved in under the condition.  SELCC_NO=if_convert: the branches.
+    #[test]
+    fn short_arms_become_conditional_instructions() {
+        let jumps = |asm: &str| asm.matches("JUMP .L_branch").count();
+        let src = "int f(int c, int a, int b) { int r; if (c > 3) r = a; else r = b; return r ^ c; }";
+        let asm = asm_of(src);
+        assert!(jumps(&asm) == 0 && asm.contains("IF LE R"), "{asm}");
+        assert!(jumps(&crate::switches::with_off("if_convert", || asm_of(src))) == 2);
+        let src = "int f(int c, int a) { int r; if (c > 3) r = 7; else r = a; return r + c; }";
+        let asm = asm_of(src);
+        assert!(jumps(&asm) == 0 && asm.contains("R0 = 0x7;") && asm.contains("IF LE R0=R"), "{asm}");
+        assert!(jumps(&crate::switches::with_off("if_convert", || asm_of(src))) == 2);
+    }
+
+    /// The shift both arms start with is made once, before the XOR only
+    /// one of them has goes under the condition.
+    #[test]
+    fn what_both_arms_start_with_runs_once() {
+        let src = "int f(int c, int a, int b) { int r; if (c > 3) { r = a << 2; r ^= b; } else r = a << 2; return r ^ c; }";
+        let asm = asm_of(src);
+        assert!(asm.matches("JUMP .L_branch").count() == 0 && asm.matches("LSHIFT").count() == 1, "{asm}");
+        assert!(asm.contains("IF GT R0 = R0 XOR R"), "{asm}");
+    }
+
     /// An inner loop of eight passes in a loop is eight copies of its
     /// body, each a conditional XOR, with no DO of its own.
     #[test]

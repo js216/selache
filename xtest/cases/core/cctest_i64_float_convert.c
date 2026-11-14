@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x993 */
+/* @exp_ticks 0x8d1 */
 /* @sim_err 8 */
 
 /* The machine converts 32 bits at a time, so a 64-bit integer reaching

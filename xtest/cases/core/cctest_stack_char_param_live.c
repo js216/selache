@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 1 */
-/* @exp_ticks 0x26 */
+/* @exp_ticks 0x25 */
 /* @sim_err 8 */
 /* The fourth argument is passed on the stack, and the callee loads through
  * *pos before it uses c.  A unit test in lib.rs pins the instruction

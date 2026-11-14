@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x34 */
+/* @exp_ticks 0x32 */
 /* @sim_err 8 */
 
 /* C99 6.7.8p15, p21: a wide string literal initializes an array of

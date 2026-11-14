@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a */
-/* @exp_ticks 0x13 */
+/* @exp_ticks 0x11 */
 /* @sim_err 8 */
 
 static int highword_truth(long long x)

@@ -6326,6 +6326,12 @@ fn emit_function_with(
     } else {
         early_scratch_index(&optimized, &label_map)
     };
+    // SELCC_NO=if_convert: a branch around a few register operations.
+    optimized = if crate::switches::off("if_convert") {
+        optimized
+    } else {
+        if_convert(&optimized, &mut label_map, &used_callee_saved)
+    };
     // SELCC_NO=fuse: nothing merged; multifunction is gated in `pack`.
     optimized = if crate::switches::off("fuse") {
         optimized
@@ -10126,6 +10132,280 @@ fn early_conditions(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> 
         out.swap(i, i + 1);
     }
     out
+}
+
+/// The cycles a taken branch loses to the six instructions behind it
+/// (Programming Reference table 4-4, the branch target buffer off).
+const TAKEN_BRANCH: usize = 6;
+
+/// The cycles a conditional branch right after the compute that sets its
+/// flags waits for them, one fewer for each instruction between
+/// (xtest/simcal_mb.py set 3).
+const FLAG_WAIT: usize = 5;
+
+/// The flag units, as `flag_units` gives them, that condition `c` tests:
+/// the ALU's for EQ, LT, LE, AC and AV, the multiplier's for MV and MS,
+/// the shifter's for SV and SZ, each way.  None for the others.
+fn cond_units(c: u8) -> Option<u8> {
+    match c & 15 {
+        _ if c > 24 || (9..16).contains(&c) => None,
+        0..=4 => Some(1),
+        5 | 6 => Some(2),
+        _ => Some(4),
+    }
+}
+
+/// One instruction of an arm `if_convert` takes, by how it runs there.
+#[derive(Clone, Copy, PartialEq)]
+enum ArmOp {
+    /// A compute under the arm's condition; whether it writes the flags
+    /// the condition tests.
+    Guard(bool),
+    /// `Rn = Rm`, run on both paths or moved under the condition.
+    Move,
+    /// `Rn = constant`, run on both paths or by way of a free register.
+    Imm,
+}
+
+/// `IF c JUMP L; A; L:` and `IF c JUMP L1; A; JUMP L2; L1: B; L2:`, A and
+/// B register operations, as A under the opposite of c and B under c,
+/// with no branch: a conditional branch waits for its flags and a taken
+/// one empties the pipeline, so it costs more than a few instructions.
+/// A constant load or a register copy whose register the other path does
+/// not read after it runs on both; one that path reads goes under the
+/// condition, a constant by way of a register free in the whole region,
+/// set first.  The condition holds through the arms, which leave its flags
+/// as they are but for the very last instruction; a copy writes them as a
+/// PASS only where they are read after the join.  An operation both arms
+/// start with, leaving c's flags alone, runs once before them, and one
+/// both end with once after them.  An arm reading the
+/// carry, or the flags at all, is left as it is.  Only where neither path
+/// is slower, as `TAKEN_BRANCH` and `FLAG_WAIT` count them; registers
+/// `saved` may be taken as well as those a call may clobber.
+fn if_convert(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, saved: &[u32]) -> Vec<MachInstr> {
+    let mut out = instrs.to_vec();
+    // An arm may hold a branch an earlier round took out.
+    for _ in 0..4 {
+        match if_convert_once(&out, label_map, saved) {
+            Some(next) => out = next,
+            None => break,
+        }
+    }
+    out
+}
+
+fn if_convert_once(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, saved: &[u32]) -> Option<Vec<MachInstr>> {
+    let n = instrs.len();
+    let lm: &HashMap<Label, usize> = label_map;
+    let entries = entry_points(instrs, lm);
+    // A jump by an offset or a register may come in anywhere.
+    if entries.len() > n {
+        return None;
+    }
+    let mut labels_at: HashMap<usize, Vec<Label>> = HashMap::new();
+    for (&l, &p) in lm.iter() {
+        labels_at.entry(p).or_default().push(l);
+    }
+    let mut refs: HashMap<Label, usize> = HashMap::new();
+    let mut tabled: HashSet<Label> = HashSet::new();
+    for mi in instrs {
+        match mi.instr {
+            Instruction::Branch { target: BranchTarget::PcRelative(l), .. } => *refs.entry(l as Label).or_default() += 1,
+            Instruction::DoLoop { end_pc: l, .. } | Instruction::DoUntil { addr: l, .. } => *refs.entry(l as Label).or_default() += 1,
+            _ => {}
+        }
+        if let Some(r) = mi.reloc.as_ref().filter(|r| r.kind == RelocKind::JumpTable) {
+            tabled.extend(crate::isel::jump_table_targets(&r.symbol).unwrap_or_default());
+        }
+    }
+    let positions: Vec<(u32, usize)> = lm.iter().map(|(&l, &i)| (l, i)).collect();
+    let succ = regalloc::compute_successors_pub(instrs, &positions);
+    let live = data_regs_live_in(instrs, &succ, lm);
+    let live_at = |p: usize| if p < n { live[p] } else { 0x7 };
+    let simd = simd_mode(instrs);
+    let loop_ends: Vec<usize> = hardware_loops(instrs, lm).into_iter().map(|(_, e)| e).collect();
+    let mask = |regs: Vec<u32>| regs.into_iter().filter(|&r| r < 16).fold(0u16, |m, r| m | 1 << r);
+    let free: u16 = mask(target::CALLER_SAVED.iter().map(|&r| r as u32).chain(saved.iter().copied()).collect());
+    // A place no jump comes in at: its labels, left from blocks merged
+    // away, are named by no branch, table or `asm` statement.
+    let unnamed = |l: &Label| !refs.contains_key(l) && !tabled.contains(l) && *l < Label::MAX / 2;
+    let plain = |p: usize| !entries.contains(&p) && labels_at.get(&p).is_none_or(|ls| ls.iter().all(unnamed));
+    let jump_to = |mi: &MachInstr, conditional: bool| match mi.instr {
+        Instruction::Branch {
+            call: false,
+            cond,
+            target: BranchTarget::PcRelative(l),
+            delayed: false,
+            la: false,
+            ci: false,
+        } if mi.reloc.is_none() && !mi.is_asm() && (cond != target::COND_TRUE) == conditional => {
+            lm.get(&(l as Label)).map(|&t| (cond, l as Label, t))
+        }
+        _ => None,
+    };
+
+    // The region from branch `i`: where it ends, its code and the label
+    // only its branch named.
+    let region = |i: usize| -> Option<(usize, Vec<MachInstr>, Label)> {
+        let (c, l1, t) = jump_to(&instrs[i], true)?;
+        let units = cond_units(c)?;
+        if t <= i || refs.get(&l1) != Some(&1) || tabled.contains(&l1) {
+            return None;
+        }
+        let diamond = (t >= i + 2).then(|| jump_to(&instrs[t - 1], false)).flatten().filter(|&(_, _, e)| e > t);
+        let (a, b, join) = match diamond {
+            Some((_, _, e)) => (i + 1..t - 1, t..e, e),
+            None => (i + 1..t, t..t, t),
+        };
+        if !(i + 1..join).all(|p| plain(p) || (p == t && labels_at[&p].iter().all(|l| *l == l1 || unnamed(l))))
+            || loop_ends.iter().any(|e| (i..join).contains(e))
+            || (i..=join.min(n)).any(|p| simd[p])
+        {
+            return None;
+        }
+        let flags_read = flags_live_at(instrs, lm, join);
+        // Each arm's operations, `true` for B's, which run under c.
+        let mut arm: Vec<(Instruction, Option<Reloc>, bool, ArmOp)> = Vec::new();
+        for (k, under_c) in a.clone().map(|k| (k, false)).chain(b.clone().map(|k| (k, true))) {
+            let mi = &instrs[k];
+            if mi.is_asm() || (mi.reloc.is_some() && !matches!(mi.instr, Instruction::LoadImm { .. })) {
+                return None;
+            }
+            let op = match mi.instr {
+                Instruction::Nop => continue,
+                Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(AluOp::Pass { rn, rx }) } if !flags_read && rn < 16 && rx < 16 => {
+                    if rn == rx {
+                        continue;
+                    }
+                    arm.push((Instruction::URegMove { dest: rn, src: rx }, None, under_c, ArmOp::Move));
+                    continue;
+                }
+                Instruction::Compute { cond: target::COND_TRUE, compute } => match compute {
+                    ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) | ComputeOp::Multi(_) => return None,
+                    ComputeOp::Alu(AluOp::AddCi { .. } | AluOp::SubCi { .. } | AluOp::PassCi { .. } | AluOp::PassCiMinus1 { .. }) => return None,
+                    _ => ArmOp::Guard(flag_units(&mi.instr).0 & units != 0),
+                },
+                Instruction::URegMove { dest, src } if dest == src => continue,
+                Instruction::URegMove { dest, src } if dest < 16 && src < 16 => ArmOp::Move,
+                Instruction::LoadImm { ureg, .. } if ureg < 16 => ArmOp::Imm,
+                _ => return None,
+            };
+            arm.push((mi.instr, mi.reloc.clone(), under_c, op));
+        }
+        // An operation both arms start with runs once before them, where it
+        // leaves c's flags alone; one both end with runs once after them.
+        let (mut head, mut tail): (Vec<MachInstr>, Vec<MachInstr>) = (Vec::new(), Vec::new());
+        while diamond.is_some() {
+            let (Some(x), Some(y)) = (arm.iter().position(|s| !s.2), arm.iter().position(|s| s.2)) else { break };
+            if arm[x].0 != arm[y].0 || arm[x].1.is_some() || arm[y].1.is_some() || flag_units(&arm[x].0).0 & units != 0 {
+                break;
+            }
+            let s = arm.remove(y);
+            arm.remove(x);
+            head.push(MachInstr { instr: s.0, reloc: s.1 });
+        }
+        while diamond.is_some() {
+            let (Some(x), Some(y)) = (arm.iter().rposition(|s| !s.2), arm.iter().rposition(|s| s.2)) else { break };
+            if arm[x].0 != arm[y].0 || arm[x].1.is_some() || arm[y].1.is_some() {
+                break;
+            }
+            let s = arm.remove(y);
+            arm.remove(x);
+            tail.insert(0, MachInstr { instr: s.0, reloc: s.1 });
+        }
+        let end_live = tail.iter().rev().fold(live_at(join), |l, t| (l & !mask(dest_regs(&t.instr))) | mask(source_regs(&t.instr)));
+        // What writes c's flags goes last: its arm after the other.
+        let writes = |u: bool| arm.iter().position(|s| s.2 == u && s.3 == ArmOp::Guard(true));
+        let last = |u: bool| arm.iter().rposition(|s| s.2 == u);
+        let b_last = match (writes(false), writes(true)) {
+            (Some(_), Some(_)) => return None,
+            (Some(w), None) if Some(w) != last(false) => return None,
+            (None, Some(w)) if Some(w) != last(true) => return None,
+            (Some(_), None) => false,
+            _ => true,
+        };
+        arm.sort_by_key(|s| s.2 == b_last);
+        // Whether each runs on both paths, decided from the last: the
+        // registers the other path reads after it.
+        let mut both = vec![false; arm.len()];
+        for p in (0..arm.len()).rev() {
+            if !matches!(arm[p].3, ArmOp::Move | ArmOp::Imm) {
+                continue;
+            }
+            let mut l = end_live;
+            for q in (p + 1..arm.len()).rev() {
+                if arm[q].2 != arm[p].2 || both[q] {
+                    l = (l & !mask(dest_regs(&arm[q].0))) | mask(source_regs(&arm[q].0));
+                }
+            }
+            both[p] = mask(dest_regs(&arm[p].0)) & l == 0;
+        }
+        let touched = (i..join).fold(live_at(join), |m, k| m | mask(dest_regs(&instrs[k].instr)) | mask(source_regs(&instrs[k].instr)));
+        let mut spare = free & !touched;
+        let mut code: Vec<MachInstr> = head;
+        let mut guarded: Vec<MachInstr> = Vec::new();
+        for (p, (instr, reloc, under_c, op)) in arm.into_iter().enumerate() {
+            let cond = if under_c { c } else { c ^ 16 };
+            let (instr, reloc) = match (op, instr) {
+                _ if both[p] => (instr, reloc),
+                (ArmOp::Guard(_), Instruction::Compute { compute, .. }) => (Instruction::Compute { cond, compute }, None),
+                (ArmOp::Move, Instruction::URegMove { dest, src }) => {
+                    (Instruction::UregTransfer { src_ureg: src, dst_ureg: dest, cond, compute: None }, None)
+                }
+                (ArmOp::Imm, Instruction::LoadImm { ureg, value }) => {
+                    let r = (0..16u32).find(|&r| spare & 1 << r != 0)?;
+                    spare &= !(1 << r);
+                    code.push(MachInstr { instr: Instruction::LoadImm { ureg: r, value }, reloc });
+                    (Instruction::UregTransfer { src_ureg: r, dst_ureg: ureg, cond, compute: None }, None)
+                }
+                _ => return None,
+            };
+            guarded.push(MachInstr { instr, reloc });
+        }
+        code.extend(guarded);
+        code.extend(tail);
+        // Each path's cycles against the instructions it is to run.
+        let wait = (1..=FLAG_WAIT.min(i))
+            .take_while(|&d| plain(i + 1 - d) && !is_control_boundary(&instrs[i - d].instr))
+            .find(|&d| flag_units(&instrs[i - d].instr).0 & units != 0)
+            .map_or(0, |d| FLAG_WAIT + 1 - d);
+        let new = code.len();
+        let ok = match diamond {
+            Some(_) => new <= 1 + wait + a.len() + 1 + TAKEN_BRANCH && new <= 1 + wait + TAKEN_BRANCH + b.len(),
+            None => new <= 1 + wait + TAKEN_BRANCH && new <= 1 + wait + a.len(),
+        };
+        ok.then_some((join, code, l1))
+    };
+
+    let mut out = Vec::with_capacity(n);
+    let mut new_at = vec![0; n + 1];
+    let mut gone = Vec::new();
+    let mut k = 0;
+    while k < n {
+        if let Some((join, code, l1)) = region(k) {
+            for p in &mut new_at[k..join] {
+                *p = out.len();
+            }
+            out.extend(code);
+            gone.push(l1);
+            k = join;
+            continue;
+        }
+        new_at[k] = out.len();
+        out.push(instrs[k].clone());
+        k += 1;
+    }
+    if gone.is_empty() {
+        return None;
+    }
+    new_at[n] = out.len();
+    for l in gone {
+        label_map.remove(&l);
+    }
+    for pos in label_map.values_mut() {
+        *pos = new_at[(*pos).min(n)];
+    }
+    Some(out)
 }
 
 /// A jump this many instructions or fewer after a PM access follows it

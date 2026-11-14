@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfffff */
-/* @exp_ticks 0xd4 */
+/* @exp_ticks 0xbf */
 /* @sim_err 8 */
 
 /* A pointer to a variable-length array type points at an object of that

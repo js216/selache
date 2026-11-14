@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x13 */
 /* @sim_err 8 */
 
 /* C99 6.2.1p4, p7: an identifier's scope begins just after its declarator,

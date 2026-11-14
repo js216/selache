@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x920baf20 */
-/* @exp_ticks 0x3440 */
+/* @exp_ticks 0x33d9 */
 /* @sim_err 32 */
 
 // Clearing the accelerator's enable does not abort it.  Once a pass is done,

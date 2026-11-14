@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x13 */
+/* @exp_ticks 0x12 */
 /* @sim_err 8 */
 
 int arr1[][3] = {

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1df */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x20 */
 /* @sim_err 8 */
 
 /* A case or default label may sit anywhere in a switch body (C99

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x12bdb */
-/* @sim_err 16835 */
+/* @exp_ticks 0x94f1 */
+/* @sim_err 8 */
 
 /* { dg-do run } */
 /* { dg-options "-fdump-tree-crc-details" } */

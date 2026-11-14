@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3112131 */
-/* @exp_ticks 0x1faf */
+/* @exp_ticks 0x1f47 */
 /* @sim_err 159 */
 
 // Enabled again on another chain while the channel it was stopped in

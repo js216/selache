@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x408 */
+/* @exp_ticks 0x3fd */
 /* @sim_err 8 */
 
 /* sqrtf of each operand against IEEE 754's correctly rounded root.  The

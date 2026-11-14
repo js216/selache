@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1c */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x1e */
 /* @sim_err 8 */
 /* An integer kept in a register across a short-circuit branch, with a
    float conversion in between.  `Fn` and `Rn` are the same register, and

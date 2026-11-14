@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xff */
-/* @exp_ticks 0x1b */
+/* @exp_ticks 0x1a */
 /* @sim_err 8 */
 
 /* A variable length in a cast's or a compound literal's type name is

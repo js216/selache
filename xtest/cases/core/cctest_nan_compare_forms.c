@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x6f */
+/* @exp_ticks 0x60 */
 /* @sim_err 8 */
 
 // Every relational and equality operator with a NaN operand, in each

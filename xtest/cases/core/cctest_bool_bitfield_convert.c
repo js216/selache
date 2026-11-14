@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffff */
-/* @exp_ticks 0x38 */
+/* @exp_ticks 0x2b */
 /* @sim_err 8 */
 
 /* C99 6.7.2.1p9 and 6.3.1.2: a bit-field of type _Bool holds what the

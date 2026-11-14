@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0 */
-/* @exp_ticks 0x1b */
+/* @exp_ticks 0x13 */
 /* @sim_err 8 */
 /* C99 6.7.8: a designator list `.m.y` names a member of a struct or
  * union member, in declaration order or not, beside positional braces. */
