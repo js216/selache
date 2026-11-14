@@ -357,3 +357,12 @@ a cycle a pass; on the board the wait seems to put off the next load's
 request as well, which selsim takes from the instruction's pipeline
 stage.  Charging the wait after the word's arrival leaves selsim at 12.
 Not established.  cctest_loop_count_past_16_bits' kernel is this shape.
+
+## selsim: a product's reader in a short loop ending on the code's block
+
+simcal_mb.py set 207 (2026-11-13): a body of 3 or 4 whose last
+instruction stores to the code's block through I3, with a multiply and
+the add that reads it earlier in the body (sw_m3, sw_m4, sw_m4b), runs a
+cycle a run of the loop faster on the board than in selsim, at 1, 2 and
+8 passes.  With a load waiting for its I4 in their place, or NOPs, the
+two agree (sw_l*, sw_p*).  Not established.

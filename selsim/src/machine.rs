@@ -263,6 +263,8 @@ struct LoopExit {
     late_last_dual: bool,
     /// Instructions in the body, counted on the first pass.
     len: u32,
+    /// The last instruction waited for an I register the body set.
+    last_dag_wait: bool,
     /// The body is one instruction that reaches the code's block over the
     /// DM bus, or stores to L2.
     one_slow_dm: bool,
@@ -424,9 +426,15 @@ impl LoopExit {
         // ends the loop as in a longer body (set 133, kq4_03_* and kq4_13_*
         // against kq4_3_*; set 130, k4_dd_*).
         let short_body = matches!(self.len, 3 | 4) && !self.late_last_dual;
+        // A last instruction in a body of 3 or 4 that waited for an I
+        // register the body set ends the loop a cycle later still, a load
+        // or a store, a byte or a word (sets 206 and 207: the register set
+        // 1 to 3 places before; not in bodies of 5, nor with the wait
+        // another instruction's).
+        let own = u64::from(short_body && self.last_dag_wait);
         one + l2 + short + dual + match last_conflict {
             false => self.extra,
-            true if self.held_3 || short_body => self.extra + 1,
+            true if self.held_3 || short_body => self.extra + 1 + own,
             true => self.left,
         }
     }
@@ -3886,6 +3894,7 @@ impl<'p> Machine<'p> {
                 fp.place += 1;
                 if pc == lp.end {
                     lp.exit.len = fp.place;
+                    lp.exit.last_dag_wait = self.dag_held > 0 && !before;
                 }
                 lp.first = Some(fp);
             }
@@ -6121,6 +6130,16 @@ mod tests {
         assert_eq!(first_pass(&[], &[last(4)], 4), first_pass(&[], &[], 4) + 1);
         let dag4 = [(3, "I4 = R3"), (4, "R1 = DM (I4, M5)")];
         assert_eq!(first_pass(&[], &[dag4.as_slice(), &[last(10)]].concat(), 10), first_pass(&[], &dag4, 10) - 3);
+    }
+
+    /// A store last in a body of 4 through an I4 the body set costs two
+    /// cycles more to the code's block than to another, and none more in
+    /// a body of 5 (xtest/simcal_mb.py set 206, sl_n4_* and sl_n5_*).
+    #[test]
+    fn a_waiting_store_last_in_a_short_loop_ends_it_later() {
+        let run = |base: &str, len: usize| first_pass(&[base], &[(0, "I4 = R5"), (len - 1, "DM (I4, M5) = R0")], len);
+        assert_eq!(run("R5 = 0x240000", 4), run("R5 = 0x2c0000", 4) + 2);
+        assert_eq!(run("R5 = 0x240000", 5), run("R5 = 0x2c0000", 5));
     }
 
     /// A PM read in a hardware loop misses the conflict cache on its

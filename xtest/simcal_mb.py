@@ -213,10 +213,18 @@ set 203 set 197's lone PM store against two of them 16 parcels apart;
 set 204 set 197's lone PM store 40 to 87 parcels before the timed one,
 at 3 places;
 set 205 set 194's loop of 1 to 8 passes after a flush or after every
-set is filled.
+set is filled;
+set 206 a byte or word store last in a body of 3 to 5 through an I4 the
+body sets first, to the code's block or another;
+set 207 a wait in a body of 3 to 5 ending on a store to the code's block:
+the store's own, a load's or a product's reader's;
+set 208 byte and short accesses at an offset from an I register, alone,
+in a row, and through an I4 set just before;
+set 209 a byte, short or word store of a value made 1 or 2 instructions
+before it, and a byte load read by the next instruction.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209 <case.c>
 """
 
 import sys
@@ -4656,13 +4664,129 @@ def set205():
                   + " IF NE JUMP {L}t; DM(I0, M6) = EMUCLK;"))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205"):
+def set206():
+    # A store through an I4 the body sets first, last in a body of 3 to 5:
+    # a byte or a word, to the code's block or another, the places between
+    # computes or NOPs, 1, 2 or 8 passes; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def run(name, pre, body, n):
+        inner = f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+        v(f"{name}_n{n}", B0, "raw", q(pre + " R2 = 256; {L}t: " + inner + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+    for blk, base in (("b0", "I3"), ("b1", "I0")):
+        pre = f"R3 = {base};"
+        for kind, store in (("bw", "DM(0, I4) = R4 (BW);"), ("w", "DM(0, I4) = R4;")):
+            for n in (1, 2, 8):
+                run(f"sl_c3_{kind}_{blk}", pre, ["I4 = R3;", "R1 = PASS R3;", store], n)
+                run(f"sl_c4_{kind}_{blk}", pre, ["I4 = R3;", "R1 = PASS R3;", "R3 = R1 + R0;", store], n)
+                run(f"sl_c5_{kind}_{blk}", pre, ["I4 = R3;", "R1 = PASS R3;", "R3 = R1 + R0;", "R3 = PASS R3;", store], n)
+                run(f"sl_n4_{kind}_{blk}", pre, ["I4 = R3;", "NOP;", "NOP;", store], n)
+                run(f"sl_n5_{kind}_{blk}", pre, ["I4 = R3;", "NOP;", "NOP;", "NOP;", store], n)
+                run(f"sl_s4_{kind}_{blk}", pre, ["R1 = PASS R3;", "I4 = R3;", "R3 = R1 + R0;", store], n)
+                run(f"sl_m5_{kind}_{blk}", pre, ["R1 = PASS R3;", "I4 = R1;", "R3 = R1 + R0;", "R3 = PASS R3;", store], n)
+
+
+def set207():
+    # A wait in a body of 3 to 5 that ends on a store to the code's block:
+    # the store's own for an I4 set 1 to 3 places before it, a load's for
+    # its I4 or a product's reader's earlier in the body, the store then
+    # through I3; the waiting store not last; and a load from the code's
+    # block last in its place.  1, 2 or 8 passes; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def run(name, body, n):
+        inner = f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+        v(f"{name}_n{n}", B0, "raw", q("R3 = I3; R5 = I0; R2 = 256; {L}t: " + inner + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+    own, plain = "DM(0, I4) = R4;", "DM(I3, M5) = R4;"
+    bodies = (("sw_o3_d1", ["NOP;", "I4 = R3;", own]),
+              ("sw_o4_d1", ["NOP;", "NOP;", "I4 = R3;", own]),
+              ("sw_o4_d2", ["NOP;", "I4 = R3;", "NOP;", own]),
+              ("sw_o5_d1", ["NOP;", "NOP;", "NOP;", "I4 = R3;", own]),
+              ("sw_o5_d2", ["NOP;", "NOP;", "I4 = R3;", "NOP;", own]),
+              ("sw_o5_d3", ["NOP;", "I4 = R3;", "NOP;", "NOP;", own]),
+              ("sw_l3", ["I4 = R5;", "R1 = DM(I4, M5);", plain]),
+              ("sw_l4", ["I4 = R5;", "R1 = DM(I4, M5);", "NOP;", plain]),
+              ("sw_l4b", ["NOP;", "I4 = R5;", "R1 = DM(I4, M5);", plain]),
+              ("sw_l5", ["I4 = R5;", "R1 = DM(I4, M5);", "NOP;", "NOP;", plain]),
+              ("sw_m3", ["R1 = R1 * R4 (SSI);", "R0 = R1 + R4;", plain]),
+              ("sw_m4", ["R1 = R1 * R4 (SSI);", "R0 = R1 + R4;", "NOP;", plain]),
+              ("sw_m4b", ["NOP;", "R1 = R1 * R4 (SSI);", "R0 = R1 + R4;", plain]),
+              ("sw_p3", ["NOP;", "NOP;", plain]),
+              ("sw_p4", ["NOP;", "NOP;", "NOP;", plain]),
+              ("sw_i4", ["I4 = R3;", "NOP;", own, "NOP;"]),
+              ("sw_i3", ["I4 = R3;", own, "NOP;"]),
+              ("sw_r3", ["NOP;", "I4 = R3;", "R1 = DM(0, I4);"]),
+              ("sw_r4", ["NOP;", "I4 = R3;", "NOP;", "R1 = DM(0, I4);"]),
+              ("sw_r5", ["NOP;", "NOP;", "I4 = R3;", "NOP;", "R1 = DM(0, I4);"]))
+    for name, body in bodies:
+        for n in (1, 2, 8):
+            run(name, body, n)
+
+
+def set208():
+    # Byte and short loads and stores at an offset from an I register, to
+    # the code's block or another: alone, two in a row, and through an I4
+    # set just before, in jump loops and hardware loops.
+    for blk, reg in (("b1", "I0"), ("b0", "I3")):
+        bodies = (("bw0", f"R1 = DM(0, {reg}) (BW); "),
+                  ("bw1", f"R1 = DM(1, {reg}) (BW); "),
+                  ("bw5", f"R1 = DM(5, {reg}) (BW); "),
+                  ("bwse3", f"R1 = DM(3, {reg}) (BWSE); "),
+                  ("sw0", f"R1 = DM(0, {reg}) (SW); "),
+                  ("sw2", f"R1 = DM(2, {reg}) (SW); "),
+                  ("w1", f"R1 = DM(1, {reg}); "),
+                  ("bw12", f"R1 = DM(1, {reg}) (BW); R5 = DM(2, {reg}) (BW); "),
+                  ("bw1234", f"R1 = DM(1, {reg}) (BW); R5 = DM(2, {reg}) (BW); R1 = DM(3, {reg}) (BW); R5 = DM(4, {reg}) (BW); "),
+                  ("bw1_n_2", f"R1 = DM(1, {reg}) (BW); NOP; R5 = DM(2, {reg}) (BW); "),
+                  ("st0", f"DM(0, {reg}) = R4 (BW); "),
+                  ("st1", f"DM(1, {reg}) = R4 (BW); "),
+                  ("st12", f"DM(1, {reg}) = R4 (BW); DM(2, {reg}) = R4 (BW); "),
+                  ("sst2", f"DM(2, {reg}) = R4 (SW); "),
+                  ("set_bw0", f"R3 = {reg}; I4 = R3; R1 = DM(0, I4) (BW); "),
+                  ("set_bw1", f"R3 = {reg}; I4 = R3; R1 = DM(1, I4) (BW); "),
+                  ("set_bw12", f"R3 = {reg}; I4 = R3; R1 = DM(1, I4) (BW); R5 = DM(2, I4) (BW); "),
+                  ("set_w1", f"R3 = {reg}; I4 = R3; R1 = DM(1, I4); "),
+                  ("set_st1", f"R3 = {reg}; I4 = R3; DM(1, I4) = R4 (BW); "))
+        for name, body in bodies:
+            v(f"so_{name}_{blk}_j", B0, "j", body)
+            v(f"so_{name}_{blk}_h", B0, "h", body)
+
+
+def set209():
+    # A byte, short or word store of a value a shift, an add or a copy
+    # makes 1 or 2 instructions before it, and such stores to one word a
+    # compute apart; a byte load read by the next instruction.  To the
+    # code's block or another, in jump loops.
+    for blk, reg in (("b1", "I0"), ("b0", "I3")):
+        stores = (("bw", f"DM(1, {reg}) = R0 (BW); "), ("sw", f"DM(2, {reg}) = R0 (SW); "), ("w", f"DM(1, {reg}) = R0; "))
+        makers = (("sh", "R0 = LSHIFT R1 BY R4; "), ("add", "R0 = R1 + R4; "), ("pass", "R0 = PASS R1; "))
+        bodies = []
+        for sn, store in stores:
+            for mn, make in makers:
+                bodies.append((f"{mn}_{sn}", make + store))
+                bodies.append((f"{mn}_n_{sn}", make + "NOP; " + store))
+        sh = "R0 = LSHIFT R1 BY R4; "
+        bodies += (("sh3_bw", sh + f"DM(1, {reg}) = R0 (BW); " + sh + f"DM(2, {reg}) = R0 (BW); " + sh + f"DM(3, {reg}) = R0 (BW); "),
+                   ("n3_bw", f"NOP; DM(1, {reg}) = R4 (BW); NOP; DM(2, {reg}) = R4 (BW); NOP; DM(3, {reg}) = R4 (BW); "),
+                   ("ld_use", f"R5 = DM(1, {reg}) (BW); R0 = R5 + R4; "),
+                   ("ld_n_use", f"R5 = DM(1, {reg}) (BW); NOP; R0 = R5 + R4; "),
+                   ("ld_fdep", f"R5 = DM(1, {reg}) (BW); R0 = R0 OR FDEP R5 BY 8:24; "),
+                   ("ld_pass_fdep", f"R5 = DM(1, {reg}) (BW); R0 = PASS R0; R0 = R0 OR FDEP R5 BY 8:24; "))
+        for name, body in bodies:
+            v(f"sv_{name}_{blk}_j", B0, "j", body)
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
