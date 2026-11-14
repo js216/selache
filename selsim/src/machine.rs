@@ -714,6 +714,8 @@ pub struct Machine<'p> {
     addr_ready: u64,
     /// The cycles this instruction waited for a compute's result.
     compute_held: u64,
+    /// The running instruction is in a taken delayed branch's slots.
+    in_slot: bool,
     /// Sixteenths of a cycle code fetched from L2 has cost and not yet
     /// been charged.
     l2_fetch_part: u64,
@@ -898,6 +900,7 @@ impl<'p> Machine<'p> {
             pm_store_load: [0; 16],
             addr_ready: 0,
             compute_held: 0,
+            in_slot: false,
             l2_fetch_part: 0,
             trace: false,
             trace_pc: None,
@@ -1795,11 +1798,15 @@ impl<'p> Machine<'p> {
     /// c0_j_xfer_* of xtest/simcal_mb.py, simcal_mb1.log and _mb2.log).
     const DAG_WRITE_STALL: u64 = 4;
 
+    /// In a taken delayed branch's slots the cycles the flush loses, which
+    /// `flush` charged ahead of them, run out the stall for the target
+    /// (xtest/simcal_mb.py set 212, dw_dag*: `I4 = R3` in slot 2, a load
+    /// through I4 at the target waits nothing).
     fn dag_write_stall(&self) -> u64 {
         if self.dag_immediate {
             0
         } else {
-            Self::DAG_WRITE_STALL
+            Self::DAG_WRITE_STALL.saturating_sub(if self.in_slot { 6 - 2 } else { 0 })
         }
     }
 
@@ -3047,10 +3054,17 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The slots of a taken delayed branch run before the cycles its flush
+    /// loses, which `flush` charged ahead of them: their flags are that
+    /// much older for a condition at the target (xtest/simcal_mb.py sets
+    /// 210 to 212: a delayed conditional jump to itself whose flags slot 2
+    /// sets takes 8 cycles a pass, 7 when slot 1 sets them; a jump k
+    /// instructions past the target waits nothing).
     fn set_flags(&mut self, units: &[usize]) {
+        let lead = if self.in_slot { 6 - 2 } else { 0 };
         for &g in units {
             self.flags_instret[g] = self.instret;
-            self.flags_cycle[g] = self.cycles;
+            self.flags_cycle[g] = self.cycles.saturating_sub(lead);
         }
     }
 
@@ -3638,6 +3652,7 @@ impl<'p> Machine<'p> {
         self.addr_ready = 0;
         self.dag_waited_on = 0;
         self.compute_held = 0;
+        self.in_slot = in_delay;
         self.dp_imposed = 0;
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
         let before = self.i;
@@ -4046,12 +4061,44 @@ impl<'p> Machine<'p> {
                     self.pending = None;
                     self.pc = target;
                     self.refill = true;
+                    self.cycles += self.unrun_wait(&instr, next);
+                    // The cycles the flush loses come after the slots: the
+                    // target reads slot 2's late results ready (set 214,
+                    // dm_ma0: a product read first at the target).
+                    for r in 0..16 {
+                        if self.producers[r].at == self.instret {
+                            self.produced_settled[r] = true;
+                        }
+                    }
                 } else {
                     self.pending = Some((target, left - 1));
                 }
             }
         }
         Ok(true)
+    }
+
+    /// The instruction after a taken delayed branch's slots does not run,
+    /// yet a compute there waits a cycle for a product slot 2 made, when it
+    /// reads the product's register and whatever it reads when that
+    /// register is R0 (xtest/simcal_mb.py sets 214 to 219: products fixed
+    /// and float; an ALU result, a load or a product in slot 1 costs
+    /// nothing).  Why R0 is not established.
+    fn unrun_wait(&self, slot: &Instruction, next: u32) -> u64 {
+        let rd = match Self::instr_compute(slot) {
+            Some(ComputeOp::Mul(MulOp::Fix { dst: MulDst::Reg(r), .. } | MulOp::FMul { rn: r, .. })) => (r & 15) as usize,
+            _ => return 0,
+        };
+        if self.producers[rd].at != self.instret {
+            return 0;
+        }
+        let Some(Ok(after)) = self.prog.code.get(&next).map(|d| d.instr.as_ref()) else {
+            return 0;
+        };
+        if Self::instr_compute(after).is_none() {
+            return 0;
+        }
+        u64::from(rd == 0 || Self::compute_operands(after).iter().any(|&r| (r & 15) as usize == rd))
     }
 
     /// PEy's half of a SIMD instruction: the same computes on the S
@@ -5571,6 +5618,44 @@ mod tests {
             "R3 = R1",
         ]);
         assert_eq!((m.rf(1), m.rf(3)), (6, 6));
+    }
+
+    /// Its slots run before the cycles the flush loses, so a pass waits
+    /// one cycle for the flags slot 2 sets, none for slot 1's: 8 and 7
+    /// cycles a pass (xtest/simcal_mb.py sets 210 and 212).
+    #[test]
+    fn a_delayed_jump_to_itself_takes_eight_cycles_a_pass() {
+        let passes = |n: u32, slots: [&str; 2]| {
+            let n = format!("R4 = {n}");
+            cycles(&["R1 = 0", "R5 = 1", n.as_str(), "R1 = R1 + R5", "COMP (R1, R4)", "IF LT JUMP (PC, 0) (DB)", slots[0], slots[1]])
+        };
+        let last = ["R1 = R1 + R5", "COMP (R1, R4)"];
+        assert_eq!(passes(5, last) - passes(4, last), 8);
+        let first = ["COMP (R1, R4)", "R1 = LSHIFT R1 BY 1"];
+        assert_eq!(passes(32, first) - passes(16, first), 7);
+    }
+
+    /// A condition, an address or a product at a taken delayed branch's
+    /// target finds what the slots made ready (set 212, dw_bk*, dw_dag*;
+    /// set 214, dm_ma0); the instruction after the slots, not run, waits
+    /// for a product slot 2 made into a register it reads, or into R0
+    /// (set 219).
+    #[test]
+    fn a_delayed_branchs_target_finds_its_slots_done() {
+        let target = |slots: [&str; 2], after: &str, at: &[&str]| {
+            let mut src = vec!["R0 = 1", "R3 = 0x2c0000", "R5 = 1", "I4 = R3", "JUMP (PC, 4) (DB)", slots[0], slots[1], after];
+            src.extend_from_slice(at);
+            cycles(&src)
+        };
+        let flags = ["NOP", "R1 = PASS R0"];
+        assert_eq!(target(flags, "NOP", &["IF EQ JUMP (PC, 2)", "NOP"]), target(flags, "NOP", &["NOP", "IF EQ JUMP (PC, 2)"]) + 1);
+        let dag = ["NOP", "I4 = R3"];
+        assert_eq!(target(dag, "NOP", &["R1 = DM (I4, M5)"]), target(["NOP", "NOP"], "NOP", &["R1 = DM (I4, M5)"]));
+        let mul = |rd: &str, after: &str| target(["NOP", if rd == "R0" { "R0 = R5 * R5 (SSI)" } else { "R3 = R5 * R5 (SSI)" }], after, &["R1 = R0 + R5"]);
+        assert_eq!(mul("R0", "NOP"), mul("R3", "NOP"));
+        assert_eq!(mul("R0", "R1 = R1 + R5"), mul("R0", "NOP") + 1);
+        assert_eq!(mul("R3", "R1 = R1 + R5"), mul("R3", "NOP"));
+        assert_eq!(mul("R3", "R1 = R3 + R5"), mul("R3", "NOP") + 1);
     }
 
     #[test]

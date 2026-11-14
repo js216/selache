@@ -1,0 +1,19 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pl_m0_add_j 289
+mb pl_m0_add_h 267
+mb pl_m0_add0_j 417
+mb pl_m0_add0_h 396
+mb pl_m0_mul_j 289
+mb pl_m0_mul_h 267
+mb pl_m0_nop_j 289
+mb pl_m0_nop_h 267
+mb pl_m3_add_j 289
+mb pl_m3_add_h 267
+mb pl_m3_add3_j 417
+mb pl_m3_add3_h 396
+mb pl_m3_mul_j 289
+mb pl_m3_mul_h 267
+mb pl_f0_add_j 289
+mb pl_f0_add_h 267
+mb pl_m0_n_add_j 417
+mb pl_m0_n_add_h 395

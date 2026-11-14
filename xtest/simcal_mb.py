@@ -221,10 +221,25 @@ the store's own, a load's or a product's reader's;
 set 208 byte and short accesses at an offset from an I register, alone,
 in a row, and through an I4 set just before;
 set 209 a byte, short or word store of a value made 1 or 2 instructions
-before it, and a byte load read by the next instruction.
+before it, and a byte load read by the next instruction;
+set 210 counted loops whose conditional jump back tests flags set just
+before, and a delayed conditional jump to itself whose slots make the
+pass, in line; set 211 those jumps in a DO loop; set 212 what follows
+a taken delayed jump waiting on its slots; set 213 a delayed
+conditional jump not taken in a DO loop; set 214 a product or a sum a
+taken delayed jump's slot makes, read at the target or not; set 215 a
+product in slot 2 against what the target holds; set 216 pairs of
+computes in the slots, against the same before a plain jump; set 217
+PM-bus stores and loads through an I8 set just before, back to back,
+in a DO loop of 1 or 2 or in line; set 218 set 216's product in slot 2
+by where it goes; set 219 that product against the instruction after
+the slots, which does not run; set 220 a product into R0 or R3 and the
+compute after it, in line; set 221 a conditional jump at each place
+of a DO loop's first five, against its flags' setter; set 222 loads
+from L2 in line over the PM bus and the DM bus.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222 <case.c>
 """
 
 import sys
@@ -4780,13 +4795,320 @@ def set209():
             v(f"sv_{name}_{blk}_j", B0, "j", body)
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209"):
+def cj_loops():
+    # Counted loops of n passes whose conditional jump back tests flags the
+    # instruction before sets: a COMP, a COMPU, a subtract, IF EQ COMPU
+    # after a COMP, a NOP between, LT or NE, delayed or not; and a delayed
+    # conditional jump to itself whose two slots make the pass: ALU
+    # operations, a load, a store to the code's block or another, the
+    # setter first or last.
+    sj = "R1 = R1 + R5; COMP (R1, R4); {L}s: IF LT JUMP {L}s (DB); "
+    return (("cmp", "{L}a: R1 = R1 + R5; COMP (R1, R4); IF LT JUMP {L}a;"),
+            ("cmpu", "{L}a: R1 = R1 + R5; COMPU (R1, R4); IF LT JUMP {L}a;"),
+            ("cmp_ne", "{L}a: R1 = R1 + R5; COMP (R1, R4); IF NE JUMP {L}a;"),
+            ("sub_ne", "{L}a: R1 = R1 + R5; R0 = R1 - R4; IF NE JUMP {L}a;"),
+            ("cmp_n", "{L}a: R1 = R1 + R5; COMP (R1, R4); NOP; IF LT JUMP {L}a;"),
+            ("cmp_eqcu", "R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); IF EQ COMPU (R0, R3); IF LT JUMP {L}a;"),
+            ("cmp_db", "{L}a: R1 = R1 + R5; COMP (R1, R4); IF LT JUMP {L}a (DB); NOP; NOP;"),
+            ("sub_ne_db", "{L}a: R1 = R1 + R5; R0 = R1 - R4; IF NE JUMP {L}a (DB); NOP; NOP;"),
+            ("sj", sj + "R1 = R1 + R5; COMP (R1, R4);"),
+            ("sj_ne", "R1 = R1 + R5; COMP (R1, R4); {L}s: IF NE JUMP {L}s (DB); R1 = R1 + R5; COMP (R1, R4);"),
+            ("sj_sub_ne", "R1 = R1 + R5; R0 = R1 - R4; {L}s: IF NE JUMP {L}s (DB); R1 = R1 + R5; R0 = R1 - R4;"),
+            ("sj_first", sj + "COMP (R1, R4); R1 = R1 + R5;"),
+            ("sj_mv", sj + "R1 = R1 + R5, M0 = R0; COMP (R1, R4);"),
+            ("sj_ld1", sj + "R1 = R1 + R5, R0 = DM(I0, M5); COMP (R1, R4);"),
+            ("sj_ld0", sj + "R1 = R1 + R5, R0 = DM(I3, M5); COMP (R1, R4);"),
+            ("sj_st1", sj + "R1 = R1 + R5, DM(I0, M5) = R0; COMP (R1, R4);"),
+            ("sj_st0", sj + "R1 = R1 + R5, DM(I3, M5) = R0; COMP (R1, R4);"),
+            ("sj_eqcu", "R0 = R3; R1 = R1 + R5; COMP (R1, R4); IF EQ COMPU (R0, R3); {L}s: IF LT JUMP {L}s (DB); R1 = R1 + R5; COMP (R1, R4);"))
+
+
+def set210():
+    # cj_loops in line, 1 to 8 passes, at 4 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for name, loop in cj_loops():
+        for n in (1, 2, 3, 8):
+            for pad in range(4):
+                v(f"cj_{name}_n{n}_p{pad}", B0, "raw", q(f"R5 = 1; R4 = {n}; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + loop
+                                                        + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set211():
+    # cj_loops' jumps to themselves in a DO loop of 2, 1 to 8 passes, at 4
+    # places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for name, loop in cj_loops():
+        if name.startswith("sj"):
+            for n in (1, 2, 3, 8):
+                for pad in range(4):
+                    v(f"cj_{name}_do_n{n}_p{pad}", B0, "raw", q(f"R5 = 1; R4 = {n}; R2 = 256; {{L}}t: LCNTR = 2, DO {{L}}e UNTIL LCE; R1 = 0; "
+                                                               + "NOP; " * pad + loop + " NOP; NOP; {L}e: NOP; R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set212():
+    # What follows a taken delayed jump waiting on its slots: a delayed
+    # conditional jump to itself whose flags slot 1 or slot 2 sets, its
+    # count loaded from block 2; a jump back k instructions past its target
+    # testing flags slot 2 sets; a load at the target through an I4 slot 2
+    # writes, a product slot 2 makes read there; an unconditional delayed
+    # jump whose target tests its slots' flags.  1 to 8 passes, 4 places;
+    # 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    ld = "I4 = R0; NOP; NOP; NOP; NOP; R1 = DM(I4, M6); COMP (R1, R4), R1 = DM(I4, M6); {L}s: IF LT JUMP {L}s (DB); "
+    inc = "R1 = R1 + R5; COMP (R1, R4); "
+    loops = [("sjl_c1", ld + "COMP (R1, R4), R1 = DM(I4, M6); NOP;"),
+             ("sjl_c2", ld + "NOP; COMP (R1, R4), R1 = DM(I4, M6);"),
+             ("sjl_c1m", ld + "COMP (R1, R4), R1 = DM(I4, M6); M0 = R0;")]
+    for k in (1, 2, 3, 5):
+        loops.append((f"bk{k}", inc + "{L}a: " + "NOP; " * k + "IF LT JUMP {L}a (DB); " + inc))
+    for k in (0, 1, 2, 4):
+        loops.append((f"dag{k}", "I4 = R3; " + inc + "{L}a: " + "NOP; " * k + "R0 = DM(I4, M5); IF LT JUMP {L}a (DB); R1 = R1 + R5; COMP (R1, R4), I4 = R3;"))
+        loops.append((f"mul{k}", inc + "{L}a: " + "NOP; " * k + "R0 = R0 + R5; COMP (R1, R4); IF LT JUMP {L}a (DB); R1 = R1 + R5; R0 = R1 * R5 (SSI);"))
+    loops.append(("ujc", "{L}a: JUMP {L}b (DB); " + inc + "NOP; {L}b: IF LT JUMP {L}a;"))
+    loops.append(("ujc_n", "{L}a: JUMP {L}b (DB); " + inc + "NOP; {L}b: NOP; IF LT JUMP {L}a;"))
+    for name, loop in loops:
+        for n in (1, 2, 8):
+            for pad in range(4):
+                v(f"dw_{name}_n{n}_p{pad}", B0, "raw", q(f"R0 = I4; R5 = 1; R4 = {n}; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + loop
+                                                        + " R2 = R2 - 1; IF NE JUMP {L}t; I4 = R0;"))
+
+
+def set213():
+    # A delayed conditional jump not taken in a DO loop of 1, 2 or 4: to
+    # itself or forward, its slots computes or NOPs, against a plain
+    # conditional jump and against NOPs in its place, at 6 places; 256
+    # runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    inc = "R1 = R1 + R5; COMP (R1, R4); "
+    bodies = (("sj", inc + "{L}s: IF LT JUMP {L}s (DB); " + inc),
+              ("fw", inc + "IF LT JUMP {L}x (DB); " + inc),
+              ("fwn", inc + "IF LT JUMP {L}x (DB); NOP; NOP;"),
+              ("nd", inc + "IF LT JUMP {L}x; " + inc),
+              ("nop", inc + "NOP; " + inc))
+    for name, body in bodies:
+        for c in (1, 2, 4):
+            for pad in range(6):
+                v(f"nt_{name}_c{c}_p{pad}", B0, "raw", q(f"R5 = 1; R4 = 1; R2 = 256; {{L}}t: LCNTR = {c}, DO {{L}}e UNTIL LCE; R1 = 0; "
+                                                        + "NOP; " * pad + body + " NOP; NOP; {L}e: NOP; R2 = R2 - 1; IF NE JUMP {L}t; {L}x: NOP;"))
+
+
+def set214():
+    # A product or a sum a taken delayed jump's slot makes, read at the
+    # target k instructions on or not read; the product's operand from
+    # slot 1 or not, the product in slot 1; the same before a plain jump;
+    # a delayed conditional jump to itself whose slot 2 multiplies.  1 to 8
+    # passes, 2 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    inc = "R1 = R1 + R5; COMP (R1, R4); "
+    tail = "COMP (R1, R4); IF LT JUMP {L}a (DB); "
+    loops = []
+    for k in (0, 1, 2, 4):
+        top = inc + "{L}a: " + "NOP; " * k
+        loops += [(f"ma{k}", top + "R0 = R0 + R5; " + tail + "R1 = R1 + R5; R0 = R1 * R5 (SSI);"),
+                  (f"mb{k}", top + "NOP; " + tail + "R1 = R1 + R5; R0 = R1 * R5 (SSI);"),
+                  (f"mc{k}", top + "R0 = R0 + R5; " + tail + "R1 = R1 + R5; R0 = R5 * R5 (SSI);"),
+                  (f"md{k}", top + "R0 = R0 + R5; " + tail + "R0 = R5 * R5 (SSI); R1 = R1 + R5;"),
+                  (f"me{k}", top + "R0 = R0 + R5; " + tail + "R1 = R1 + R5; R0 = R1 + R5;"),
+                  (f"mf{k}", top + "R0 = R0 + R5; R1 = R1 + R5; R0 = R1 * R5 (SSI); COMP (R1, R4); IF LT JUMP {L}a;")]
+    ld = "I4 = R0; NOP; NOP; NOP; NOP; R1 = DM(I4, M6); COMP (R1, R4), R1 = DM(I4, M6); {L}s: IF LT JUMP {L}s (DB); "
+    loops += [("msj", ld + "COMP (R1, R4), R1 = DM(I4, M6); R3 = R5 * R5 (SSI);"),
+              ("msj1", ld + "COMP (R1, R4), R1 = DM(I4, M6); R3 = R3 + R5;")]
+    for name, loop in loops:
+        for n in (1, 2, 8):
+            for pad in range(2):
+                v(f"dm_{name}_n{n}_p{pad}", B0, "raw", q(f"R0 = I4; R5 = 1; R4 = {n}; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + loop
+                                                        + " R2 = R2 - 1; IF NE JUMP {L}t; I4 = R0;"))
+
+
+def set215():
+    # A product in slot 2 of a taken delayed jump, its count loaded from
+    # block 2: the target k NOPs and the jump, its flags from slot 1; a
+    # COMP just before the jump or a NOP before it; an ALU operation or a
+    # float product in the slot instead.  1 to 8 passes, 2 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    pre = "I4 = R0; NOP; NOP; NOP; NOP; R1 = DM(I4, M6); COMP (R1, R4), R1 = DM(I4, M6); "
+    loops = []
+    for k in (0, 1, 2, 4):
+        top = pre + "{L}a: " + "NOP; " * k
+        loops += [(f"xa{k}", top + "IF LT JUMP {L}a (DB); COMP (R1, R4), R1 = DM(I4, M6); R3 = R5 * R5 (SSI);"),
+                  (f"xb{k}", top + "COMP (R1, R4); IF LT JUMP {L}a (DB); R1 = DM(I4, M6); R3 = R5 * R5 (SSI);"),
+                  (f"xc{k}", top + "COMP (R1, R4); NOP; IF LT JUMP {L}a (DB); R1 = DM(I4, M6); R3 = R5 * R5 (SSI);"),
+                  (f"xd{k}", top + "COMP (R1, R4); IF LT JUMP {L}a (DB); R1 = DM(I4, M6); R3 = R5 + R5;"),
+                  (f"xe{k}", top + "COMP (R1, R4); IF LT JUMP {L}a (DB); R1 = DM(I4, M6); F3 = F5 * F5;")]
+    for name, loop in loops:
+        for n in (1, 2, 8):
+            for pad in range(2):
+                v(f"dx_{name}_n{n}_p{pad}", B0, "raw", q(f"R0 = I4; R5 = 1; R4 = {n}; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + loop
+                                                        + " R2 = R2 - 1; IF NE JUMP {L}t; I4 = R0;"))
+
+
+def set216():
+    # Pairs of computes in a taken delayed jump's slots, the pass counted
+    # at the target: an ALU operation, a shift, a product, a float product
+    # or a multiply-accumulate, or a NOP, in either slot; the same pairs
+    # before a plain jump.  The target k NOPs; 1 to 8 passes, 2 places;
+    # 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    pairs = (("an", "R3 = R3 + R5; NOP;"), ("nm", "NOP; R0 = R5 * R5 (SSI);"), ("am", "R3 = R3 + R5; R0 = R5 * R5 (SSI);"),
+             ("amd", "R3 = R3 + R5; R0 = R3 * R5 (SSI);"), ("mm", "R3 = R5 * R5 (SSI); R0 = R5 * R5 (SSI);"),
+             ("sm", "R3 = LSHIFT R5 BY 1; R0 = R5 * R5 (SSI);"), ("af", "R3 = R3 + R5; F0 = F5 * F5;"),
+             ("amr", "R3 = R3 + R5; MRF = MRF + R5 * R5 (SSI);"), ("ma", "R0 = R5 * R5 (SSI); R3 = R3 + R5;"))
+    for name, pair in pairs:
+        for k in (0, 2):
+            top = "{L}a: R1 = R1 + R5; " + "NOP; " * k
+            for kind, loop in (("db", top + "COMP (R1, R4); IF LT JUMP {L}a (DB); " + pair),
+                               ("j", top + pair + " COMP (R1, R4); IF LT JUMP {L}a;")):
+                for n in (1, 2, 8):
+                    for pad in range(2):
+                        v(f"ds_{name}_{kind}{k}_n{n}_p{pad}", B0, "raw", q(f"R5 = 1; R4 = {n}; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + loop
+                                                                         + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set217():
+    # PM-bus stores and loads through an I8 set just before, back to back
+    # as an unrolled one-instruction loop leaves them (csmith 503a3984's
+    # `I8 = R0; PM(I8, M14) = R3; PM(I8, M14) = R3; R0 = R0 + R1`), 1 to 3
+    # of them, I8 set long before, against DM stores and a PM store beside
+    # a DM one; to blocks 0 to 2 and L2; in a DO loop of 1 or 2 or in
+    # line, at 3 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    st, ld = "PM(I8, M14) = R5;", "R5 = PM(I8, M14);"
+    bodies = (("pm1", ["I8 = R3;", st, "R0 = R0 + R1;"]),
+              ("pm2", ["I8 = R3;", st, st, "R0 = R0 + R1;"]),
+              ("pm3", ["I8 = R3;", st, st, st, "R0 = R0 + R1;"]),
+              ("pm2n", ["I8 = R3;", "NOP;", "NOP;", "NOP;", "NOP;", st, st, "R0 = R0 + R1;"]),
+              ("ld2", ["I8 = R3;", ld, ld, "R0 = R0 + R1;"]),
+              ("dm2", ["I4 = R3;", "DM(I4, M6) = R5;", "DM(I4, M6) = R5;", "R0 = R0 + R1;"]),
+              ("pmdm", ["I8 = R3;", st, "DM(I0, M5) = R5;", "R0 = R0 + R1;"]))
+    for blk, reg in (("b1", "I0"), ("b0", "I3"), ("b2", "I4"), ("l2", "I2")):
+        for name, body in bodies:
+            for mode in ("do1", "do2", "line"):
+                if mode == "line":
+                    inner = " ".join(body)
+                else:
+                    inner = f"LCNTR = {mode[2]}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+                for pad in range(3):
+                    v(f"pu_{name}_{blk}_{mode}_p{pad}", B0, "raw", q(f"R3 = {reg}; R2 = 256; {{L}}t: " + "NOP; " * pad + inner
+                                                                    + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set218():
+    # Set 216's product in slot 2 by where it goes: R0, R3 or MRF, fixed or
+    # float, an ALU result or a load into R0 against it, R3 read at the
+    # target or not.  The target k NOPs; 1 to 8 passes, 2 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    slots = (("d0", "", "NOP; R0 = R5 * R5 (SSI);"), ("d3", "", "NOP; R3 = R5 * R5 (SSI);"),
+             ("d3r", "R3 = R3 + R5; ", "NOP; R3 = R5 * R5 (SSI);"), ("d0a", "", "NOP; R0 = R5 + R5;"),
+             ("d0f", "", "NOP; F0 = F5 * F5;"), ("d3f", "", "NOP; F3 = F5 * F5;"),
+             ("d0l", "", "NOP; R0 = DM(I0, M5);"), ("mr", "", "NOP; MRF = R5 * R5 (SSI);"))
+    for name, use, pair in slots:
+        for k in (0, 2):
+            loop = "{L}a: R1 = R1 + R5; " + use + "NOP; " * k + "COMP (R1, R4); IF LT JUMP {L}a (DB); " + pair
+            for n in (1, 2, 8):
+                for pad in range(2):
+                    v(f"dd_{name}_k{k}_n{n}_p{pad}", B0, "raw", q(f"R5 = 1; R4 = {n}; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + loop
+                                                                 + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set219():
+    # Set 218's product in slot 2 against the instruction that follows the
+    # slots and is not run: a NOP, two-operand computes reading the
+    # product's register or not, one-operand ones, a product, an ALU
+    # result in slot 2 instead, and the product two places before it.  1
+    # to 8 passes, 2 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    after = (("nop", "NOP;"), ("add", "R3 = R3 + R5;"), ("add0", "R3 = R0 + R5;"), ("dec", "R3 = R3 - 1;"),
+             ("pass", "R3 = PASS R3;"), ("abs", "R3 = ABS R3;"), ("mul", "R3 = R5 * R5 (SSI);"), ("fadd", "F3 = F3 + F5;"),
+             ("nop_dec", "NOP; R3 = R3 - 1;"))
+    slots = (("m0", "NOP; R0 = R5 * R5 (SSI);"), ("m3", "NOP; R3 = R5 * R5 (SSI);"), ("a0", "NOP; R0 = R5 + R5;"))
+    for sn, pair in slots:
+        for an, x in after:
+            loop = "{L}a: R1 = R1 + R5; COMP (R1, R4); IF LT JUMP {L}a (DB); " + pair + " " + x
+            for n in (1, 2, 8):
+                for pad in range(2):
+                    v(f"da_{sn}_{an}_n{n}_p{pad}", B0, "raw", q(f"R5 = 1; R4 = {n}; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + loop
+                                                               + " R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+def set220():
+    # A product into R0 or R3 and the compute after it in line, reading the
+    # product's register or not, in jump loops and hardware loops.
+    bodies = (("m0_add", "R0 = R1 * R1 (SSI); R3 = R3 + R1; "), ("m0_add0", "R0 = R1 * R1 (SSI); R3 = R0 + R1; "),
+              ("m0_mul", "R0 = R1 * R1 (SSI); R3 = R1 * R1 (SSI); "), ("m0_nop", "R0 = R1 * R1 (SSI); NOP; "),
+              ("m3_add", "R3 = R1 * R1 (SSI); R5 = R5 + R1; "), ("m3_add3", "R3 = R1 * R1 (SSI); R5 = R3 + R1; "),
+              ("m3_mul", "R3 = R1 * R1 (SSI); R5 = R1 * R1 (SSI); "), ("f0_add", "F0 = F1 * F1; R3 = R3 + R1; "),
+              ("m0_n_add", "R0 = R1 * R1 (SSI); NOP; R3 = R3 + R1; "))
+    for name, body in bodies:
+        v(f"pl_{name}_j", B0, "j", body)
+        v(f"pl_{name}_h", B0, "h", body)
+
+
+def set221():
+    # A conditional jump at place jp of a DO loop's body testing a COMP at
+    # place sp (-1: before the DO), not taken or taken over one NOP; 1 or 2
+    # passes, 2 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    for kind, cmp, jump in (("nt", "COMP (R5, R1);", "IF LT JUMP {L}x; NOP;"), ("tk", "COMP (R1, R5);", "IF LT JUMP {L}y; NOP; {L}y:")):
+        for sp in range(-1, 3):
+            for jp in range(max(0, sp + 1), 6):
+                pre = cmp + " " if sp < 0 else ""
+                body = "NOP; " * max(sp, 0) + ("" if sp < 0 else cmp + " ") + "NOP; " * (jp - max(sp, 0) - (0 if sp < 0 else 1))
+                for c in (1, 2):
+                    for pad in range(2):
+                        v(f"fj_{kind}_s{sp + 1}_j{jp}_c{c}_p{pad}", B0, "raw", q(f"R5 = 1; R2 = 256; {{L}}t: R1 = 0; " + "NOP; " * pad + pre
+                                                                               + f"LCNTR = {c}, DO {{L}}e UNTIL LCE; " + body + jump
+                                                                               + " NOP; NOP; {L}e: NOP; R2 = R2 - 1; IF NE JUMP {L}t; {L}x: NOP;"))
+
+
+def set222():
+    # Loads from L2 in line, their I register set five NOPs before: 1 to 4
+    # over the PM bus to successive words or one, the same over the DM
+    # bus, a PM and a DM load in either order, two PM loads 1 to 3 NOPs
+    # apart, and the last one's value read next; 2 places; 256 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    pm, pm0, dm = "R5 = PM(I8, M14); ", "R5 = PM(I8, M13); ", "R5 = DM(I4, M6); "
+    bodies = []
+    for k in (1, 2, 3, 4):
+        bodies += [(f"pm{k}", pm * k), (f"pms{k}", pm0 * k), (f"dm{k}", dm * k)]
+    bodies += [("pmdm", pm + dm), ("dmpm", dm + pm), ("pm_n1", pm + "NOP; " + pm), ("pm_n2", pm + "NOP; NOP; " + pm),
+               ("pm_n3", pm + "NOP; NOP; NOP; " + pm), ("pm2_use", pm * 2 + "R0 = R5 + R1; "), ("pm1_use", pm + "R0 = R5 + R1; ")]
+    for name, body in bodies:
+        for pad in range(2):
+            v(f"lp_{name}_p{pad}", B0, "raw", q("R3 = I2; R2 = 256; {L}t: " + "NOP; " * pad + "I8 = R3; I4 = R3; NOP; NOP; NOP; NOP; NOP; "
+                                                + body + "R0 = R0 + R1; R2 = R2 - 1; IF NE JUMP {L}t;"))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",

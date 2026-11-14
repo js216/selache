@@ -174,6 +174,26 @@ short-word addresses 0x1214cf, 0x120a84 and 0x120252 (3, 0 and 2 mod
 4), the one that hits at 0x1214cd (1 mod 4); mod 3 does not part them
 either.
 
+csmith 503a3984's one-instruction loop of two PM stores unrolled
+(selcc's unroll_inner with PM bodies allowed, 2026-11-14) is `I8 = R0;
+PM(I8, M14) = R3; PM(I8, M14) = R3; R0 = R0 + R1` in a DO loop of one
+pass, run 13 times: 29888 cycles on the board, 29872 in selsim, where
+the loop kept is exact.  Set 217 times that body and its kin, 256 runs
+each: 1 to 3 PM stores or two PM loads through an I8 set just before,
+I8 set four NOPs earlier, two DM stores, a PM store beside a DM one; to
+blocks 0 to 2 and L2; in a DO loop of 1 or 2 passes or in line; at 3
+places.  selsim agrees with the board on all but these: one PM store to
+block 1 in a DO loop of one pass, 2 cycles a run more on the board at
+every place (pu_pm1_b1_do1, not with 2 passes or in line); one PM store
+to block 1 in line at one place and two in a loop of one pass at
+another, a cycle a run more (pu_pm1_b1_line_p2, pu_pm2_b1_do1_p0); and
+PM loads from L2 (below).  The case's stores go to the stack in block
+0, which set 217 has exact at every place, so its cycle a run comes
+from the code around the loop, as with the loops of one PM access run
+once above.  cctest_perf_adec_mix7 compiles to the same assembly with
+PM bodies allowed at 070cb8cc, within a tick of the board (238808
+cycles against 238800).
+
 The top byte of ASTAT (the CACC bits COMP shifts in) reads differently
 on the board and in selsim (set 119: 0x08 against 0x0C after the same
 code); no case reads it.
@@ -374,3 +394,59 @@ the add that reads it earlier in the body (sw_m3, sw_m4, sw_m4b), runs a
 cycle a run of the loop faster on the board than in selsim, at 1, 2 and
 8 passes.  With a load waiting for its I4 in their place, or NOPs, the
 two agree (sw_l*, sw_p*).  Not established.
+
+## selsim: PM loads from L2 in line
+
+simcal_mb.py set 222 (2026-11-14): loads from L2 in line through an I8
+set five NOPs before cost the board what the same loads over the DM bus
+cost, 256 runs each: 1 to 4 loads of successive words take 1352, 1418,
+1485 and 1552 ticks, of one word the same, over the DM bus 1351, 1415,
+1479 and 1543.  selsim charges each PM load its 22 cycles in turn (1415,
+2119, 2824 and 3528 ticks; one word 1415 to 2439), from the rule that a
+PM request goes out a stage before the load executes (set 136: a loop of
+one PM load from L2 takes 22 cycles a pass, of a DM load 6).  Two PM
+loads one or two NOPs apart overlap on the board as well (1418, 1451),
+three NOPs apart they do not (2120, selsim 2248); a DM load after a PM
+one costs a cycle a run less than selsim has (1415 against 1448).  Set
+217's pu_ld2_l2 is the same pair (board 1354 to 2766 by place and loop,
+selsim 2055 to 4168).  A rule that fits set 136's loops, these and the
+three-NOP gap is not established.
+
+## selsim: a branch's wait for its flags on a loop's first pass
+
+simcal_mb.py sets 213 and 221 (2026-11-14): a conditional jump at place
+1 to 5 of a hardware loop's body whose flags the instruction before
+sets costs the first pass what a DAG wait of five there does
+(first_pass_extra: 2, 3, 4, 5 and 1 cycles at places 1 to 5, none
+later), taken or not, once a run of the loop whatever its passes; selsim
+charges the wait alone.  Set 211 shows it too: a delayed conditional
+jump to itself at places 3 to 5 of a DO loop's body.  Holding the
+flag wait with the DAG and compute waits in that rule makes the three
+sets exact, and of the older sets moves only 142 to 145 and 167, 112
+variants, each from 1 to 10 cycles a run short to exact (polybench lu's
+loops and set 167's jumps after their flags' setter early in a loop).
+Over 550 corpus cases built at 070cb8cc (every tenth core and csmith
+case, every fifth tsvc, every twentieth gcc, all llvm-bench) it moves
+16, against their board counts: 13 closer (cctest_gcc_dgt_crc_4 and
+_crc8_data8_xorOustideFor -1528 to 0, cctest_vla_loop_lifetime -600 to
+0, polybench lu -96 to 0, ludcmp -288 to +48, tsvc s114 -8304 to
+-7304), cctest_perf_far_exit 0 to +8 and tsvc s255 +32 to +40, at their
+@sim_err of 8 and 40, and cctest_llvm_bench_misc_lowercase from -8 to
+-72 against 16.  far_exit's change is 2 cycles, a jump at place 1 of a
+200-pass loop's body, which carry the count across a tick.  lowercase's own change is +3 cycles (a
+1000-pass loop testing `R0 = PASS R0` at place 2, set 221's
+fj_*_s2_j2 shape) and +1 in malloc; the rest is a putchar poll fewer:
+the program waits on UART0 about 74000 cycles a character, and the
+cycles move the end of a wait across a 72-cycle poll, every later
+character's wait with it.  The board has the old count of polls, so
+selsim's UART wait or another 4 cycles before it are off; which is not
+established, and the rule is not in selsim (branch todo-sim-firstpass).
+
+## selsim: a conditional compute not run before a conditional jump
+
+simcal_mb.py set 210 (2026-11-14): a counted jump loop testing LT after
+`COMP (R1, R4); IF EQ COMPU (R0, R3)`, the COMPU not run but on the
+last pass, costs the board a cycle a taken pass more than selsim
+(cj_cmp_eqcu, every place); the same before a delayed conditional jump
+to itself, a cycle a run (cj_sj_eqcu, and in a DO loop cj_sj_eqcu_do,
+two).  Not established.
