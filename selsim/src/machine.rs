@@ -4285,13 +4285,16 @@ impl<'p> Machine<'p> {
                     // 88, dc_ne_* against dc_eq_* and dc_un_*).  A
                     // conditional branch waits for its unit's flags as if it
                     // had set them, however long before its condition was
-                    // set (set 227).
+                    // set (set 227).  A float ALU result is as late as if it
+                    // had been made, wherever the condition was set (set
+                    // 236, c_k_ca_fa_skip against c_k_ca_fa_run).
                     self.compute_not_run(Some(compute));
                     for r in Self::compute_writes(&compute) {
                         self.producers[(r & 15) as usize] = Producer {
                             at: self.instret,
                             cond: late,
                             compute: true,
+                            fp_compute: matches!(compute, ComputeOp::Falu(_)),
                             ..Producer::default()
                         };
                     }
