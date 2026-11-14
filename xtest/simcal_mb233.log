@@ -1,0 +1,19 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb crc_br_alt_p0 672
+mb crc_br_alt_p1 676
+mb crc_cc_alt_p0 340
+mb crc_cc_alt_p1 344
+mb crc_sh_alt_p0 276
+mb crc_sh_alt_p1 280
+mb crc_br_odd_p0 672
+mb crc_br_odd_p1 676
+mb crc_cc_odd_p0 340
+mb crc_cc_odd_p1 344
+mb crc_sh_odd_p0 276
+mb crc_sh_odd_p1 280
+mb crc_br_even_p0 640
+mb crc_br_even_p1 644
+mb crc_cc_even_p0 340
+mb crc_cc_even_p1 344
+mb crc_sh_even_p0 276
+mb crc_sh_even_p1 280

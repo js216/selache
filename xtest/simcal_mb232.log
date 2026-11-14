@@ -1,0 +1,25 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb cc_ld_lo5_p0 1064
+mb cc_ld_lo5_p1 1096
+mb cb_ld_lo5_p0 1256
+mb cb_ld_lo5_p1 1288
+mb cc_ld3_lo5_p0 1160
+mb cc_ld3_lo5_p1 1192
+mb cb_ld3_lo5_p0 1352
+mb cb_ld3_lo5_p1 1384
+mb cc_imm_lo5_p0 1000
+mb cc_imm_lo5_p1 1032
+mb cb_imm_lo5_p0 1192
+mb cb_imm_lo5_p1 1224
+mb cc_ld_lo0_p0 904
+mb cc_ld_lo0_p1 936
+mb cb_ld_lo0_p0 1096
+mb cb_ld_lo0_p1 1128
+mb cc_ld3_lo0_p0 1000
+mb cc_ld3_lo0_p1 1032
+mb cb_ld3_lo0_p0 1192
+mb cb_ld3_lo0_p1 1224
+mb cc_imm_lo0_p0 840
+mb cc_imm_lo0_p1 872
+mb cb_imm_lo0_p0 1032
+mb cb_imm_lo0_p1 1064
