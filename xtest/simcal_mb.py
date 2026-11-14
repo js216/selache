@@ -5245,6 +5245,12 @@ def set227():
               ("nop_then_tr", "R9 = 5; R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); NOP; NOP; NOP; IF LT R8 = R9; R10 = R8 + R5; NOP; NOP; NOP; NOP; NOP; COMP (R1, R4); IF LT JUMP {L}a;"),
               ("tr_run_mul", "R9 = 5; {L}a: R1 = R1 + R5; COMP (R1, R4); IF LT R8 = R9; R10 = R8 * R5 (SSI); NOP; IF LT JUMP {L}a;"),
               ("tr_run_alu", "R9 = 5; {L}a: R1 = R1 + R5; COMP (R1, R4); IF LT R8 = R9; R10 = R8 + R5; NOP; NOP; NOP; NOP; NOP; COMP (R1, R4); IF LT JUMP {L}a;"),
+              ("nt_eq", "R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); IF EQ COMPU (R0, R3); IF GE JUMP {L}x; NOP; {L}x: COMP (R1, R4); IF LT JUMP {L}a;"),
+              ("nt_eq_nop", "R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); NOP; IF GE JUMP {L}x; NOP; {L}x: COMP (R1, R4); IF LT JUMP {L}a;"),
+              ("nt_eq_eq", "R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); IF EQ COMPU (R0, R3); IF EQ JUMP {L}x; NOP; {L}x: COMP (R1, R4); IF LT JUMP {L}a;"),
+              ("nt_eq_eq_nop", "R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); NOP; IF EQ JUMP {L}x; NOP; {L}x: COMP (R1, R4); IF LT JUMP {L}a;"),
+              ("nt_eq_ld", "R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); IF EQ COMPU (R0, R3); IF EQ JUMP {L}x; R9 = DM(I3, M5); {L}x: COMP (R1, R4); IF LT JUMP {L}a;"),
+              ("nt_eq_ld_nop", "R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); NOP; IF EQ JUMP {L}x; R9 = DM(I3, M5); {L}x: COMP (R1, R4); IF LT JUMP {L}a;"),
               ("trl_late_cu_nop", "R9 = 5; R0 = R3; {L}a: R1 = R1 + R5; COMP (R1, R4); R9 = DM(I3, M5); NOP; NOP; IF LT JUMP {L}a;")]
     for name, loop in loops:
         for n in (1, 4):
