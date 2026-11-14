@@ -139,6 +139,7 @@ pub fn select_with_name(
     let mut held_bits = 0u32;
 
     let mut reloads: Vec<crate::gra::Reload> = Vec::new();
+    let far_counts = FarCounts::new(ir);
     // Where the instructions of the operation before began.
     let mut op_start = 0usize;
     for (ir_idx, op) in ir.iter().enumerate() {
@@ -2701,7 +2702,7 @@ pub fn select_with_name(
                 // `emit_inline_shr_64` but in the opposite direction so
                 // the helper stays self-contained (no cross-function
                 // register-ABI dependency).
-                match const_shift_distance(ir, ir_idx, *rhs) {
+                match const_shift_distance(ir, ir_idx, *rhs, &far_counts) {
                     Some(n) => emit_inline_shl_64_const(
                         &mut instrs,
                         *dst,
@@ -2717,7 +2718,7 @@ pub fn select_with_name(
 
             IrOp::Shr64(dst, lhs, rhs) => {
                 // Inline 64-bit arithmetic right shift.
-                match const_shift_distance(ir, ir_idx, *rhs) {
+                match const_shift_distance(ir, ir_idx, *rhs, &far_counts) {
                     Some(n) => emit_inline_shr_64_const(
                         &mut instrs,
                         *dst,
@@ -2739,7 +2740,7 @@ pub fn select_with_name(
 
             IrOp::UShr64(dst, lhs, rhs) => {
                 // Inline 64-bit logical right shift.
-                match const_shift_distance(ir, ir_idx, *rhs) {
+                match const_shift_distance(ir, ir_idx, *rhs, &far_counts) {
                     Some(n) => emit_inline_shr_64_const(
                         &mut instrs,
                         *dst,
@@ -4772,9 +4773,46 @@ fn emit_runtime_call_32_divmod(
 /// 6.5.7p3 leaves a count of 64 or more undefined, and the constant
 /// expansions only cover `[0, 63]`, so anything else keeps the
 /// branch-free variable-count sequence.
-fn const_shift_distance(ir: &[IrOp], before: usize, rhs: VReg) -> Option<u32> {
-    let n = recent_load_imm(ir, before, rhs)?;
+fn const_shift_distance(ir: &[IrOp], before: usize, rhs: VReg, counts: &FarCounts) -> Option<u32> {
+    let n = recent_load_imm(ir, before, rhs).or_else(|| counts.constant(rhs))?;
     (0..64).contains(&n).then(|| n as u32)
+}
+
+/// The registers a function sets once: by a `LoadImm`, or as a copy of
+/// another.
+struct FarCounts {
+    defs: crate::loops::Defs,
+    copies: std::collections::HashMap<VReg, VReg>,
+}
+
+impl FarCounts {
+    fn new(ir: &[IrOp]) -> Self {
+        let defs = crate::loops::def_counts(ir);
+        let copies = ir
+            .iter()
+            .filter_map(|op| match op {
+                IrOp::Copy(d, s) if defs.get(d) == Some(&1) => Some((*d, *s)),
+                _ => None,
+            })
+            .collect();
+        FarCounts { defs, copies }
+    }
+
+    /// The constant `v` holds wherever it is read: set once by a
+    /// `LoadImm`, or once as a copy of such a register.
+    /// SELCC_NO=far_shift_counts: none.
+    fn constant(&self, mut v: VReg) -> Option<i64> {
+        if crate::switches::off("far_shift_counts") {
+            return None;
+        }
+        for _ in 0..self.copies.len() {
+            match self.copies.get(&v) {
+                Some(&s) => v = s,
+                None => break,
+            }
+        }
+        crate::loops::constant(&self.defs, v)
+    }
 }
 
 fn recent_load_imm(ir: &[IrOp], before: usize, mut vreg: VReg) -> Option<i64> {
@@ -5487,6 +5525,25 @@ mod tests {
             0,
             "a shift by zero is a copy",
         );
+    }
+
+    /// A distance loaded once, far above the shift and past a label, is
+    /// still its constant; one set twice is not.
+    #[test]
+    fn a_distance_loaded_once_far_back_is_constant() {
+        let far = |second: IrOp| {
+            let mut ir = vec![IrOp::LoadImm(2, 32)];
+            ir.extend((0..12).map(|k| IrOp::LoadImm(20 + k, 1)));
+            ir.extend([IrOp::Label(7), second, IrOp::UShr64(4, 0, 2)]);
+            ir
+        };
+        assert_eq!(shift_count(&far(IrOp::Nop)), 0);
+        let mut copied = far(IrOp::Copy(3, 2));
+        *copied.last_mut().unwrap() = IrOp::UShr64(4, 0, 3);
+        copied.insert(1, IrOp::Label(8));
+        assert_eq!(shift_count(&copied), 0);
+        assert_ne!(shift_count(&far(IrOp::Add(2, 5, 6))), 0);
+        assert_ne!(crate::switches::with_off("far_shift_counts", || shift_count(&far(IrOp::Nop))), 0);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 104] = [
+pub const SWITCHES: [(&str, &str); 105] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -42,6 +42,7 @@ pub const SWITCHES: [(&str, &str); 104] = [
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
     ("falu_builtins", "clipf is compares and moves; copysignf is always bit operations"),
     ("far_exits", "a loop that exits past what follows its back edge, as one in the first arm of an if, stays a compare-and-branch loop"),
+    ("far_shift_counts", "a 64-bit shift by a constant loaded more than a few operations back takes its count from the register"),
     ("field_offsets", "a pointer plus a constant offset is added up before each access"),
     ("fixed_bases", "an offset added to an argument outside a loop is not folded into the loop's accesses, each offset holding a register"),
     ("fixed_counts", "a loop whose count is a constant is not modulo scheduled"),
