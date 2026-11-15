@@ -1852,6 +1852,93 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The DAG register `ureg` names, as `dag_ready` indexes them.
+    fn dag_index(ureg: u32) -> Option<usize> {
+        let n = (ureg & 15) as usize;
+        match (ureg >> 4) & 0xF {
+            1 | 3 | 4 => Some(n),
+            2 => Some(16 + n),
+            _ => None,
+        }
+    }
+
+    /// A DAG register that an operation under condition `cond` writes or
+    /// post-modifies, run or not, is ready for another DAG operation seven
+    /// cycles after the instruction that set the condition at the
+    /// earliest (Programming Reference table 4-38, rows 2 and 3; on the
+    /// board an access through I0 waits five cycles after `COMP; IF EQ R0 =
+    /// DM (I0, M5)`, two with three instructions between the compare and
+    /// the access, one with four between the access and the use;
+    /// `IF EQ I4 = R3` right after the compare stalls a use five cycles,
+    /// after a NOP four: xtest/simcal_mb.py sets 229, 239 and 240).
+    fn cond_dag_update(&mut self, cond: u8, k: usize) {
+        const COND_TO_DAG: u64 = 7;
+        if cond == 31 {
+            return;
+        }
+        if let Some(c) = Self::cond_flags(cond).iter().map(|&g| self.flags_cycle[g]).max() {
+            self.dag_ready[k] = self.dag_ready[k].max(c + COND_TO_DAG);
+        }
+    }
+
+    /// A conditional write of DAG register `ureg` that does not run stalls
+    /// a use as one that runs does (sets 229 and 240: skipped, `IF EQ I4 =
+    /// R3`, `IF EQ I4 = DM (M5, I5)` and `IF EQ M0 = R4`).
+    fn cond_dag_write_not_run(&mut self, cond: u8, ureg: u32) {
+        if let Some(k) = Self::dag_index(ureg) {
+            self.dag_written(k, self.dag_write_stall());
+            self.cond_dag_update(cond, k);
+        }
+    }
+
+    /// A conditional access whose condition fails forms its address all
+    /// the same, through I register `n` moved by `modv` before if not
+    /// `post`: it waits for the register and takes the block it would
+    /// read or write from the fetch, or the PM bus (sets 238 and 239: a
+    /// load or store from the code's block that does not run costs a cycle
+    /// as one that runs does, one from another block none).
+    fn access_not_run(&mut self, cond: u8, n: usize, modv: i32, post: bool, write: bool) {
+        self.dag_wait(n);
+        let a = self.i[n];
+        let a = if post { a } else { (a as i64 + modv as i64 * self.scale_for(a)) as u32 };
+        self.skipped_at(cond, a, write);
+        if post {
+            self.cond_dag_update(cond, n);
+        }
+    }
+
+    fn skipped_at(&mut self, cond: u8, a: u32, write: bool) {
+        if let Ok(Some(p)) = self.phys(self.implicit(a)) {
+            self.note_block(p);
+            if is_l2(p) {
+                self.cond_l2_wait(cond, write, false);
+            }
+        }
+    }
+
+    fn cond_store_wait(&mut self, cond: u8, a: u32) {
+        if cond != 31 && matches!(self.phys(self.implicit(a)), Ok(Some(p)) if is_l2(p)) {
+            self.cond_l2_wait(cond, true, true);
+        }
+    }
+
+    /// A conditional store to L2 right after the instruction that set its
+    /// condition waits two cycles, run or not, one with an instruction
+    /// between none; a load that does not run waits for the condition
+    /// three cycles after it was set (xtest/simcal_mb.py set 241,
+    /// st_l2_g* and ld_l2_g*; a load that runs waits nothing more).
+    fn cond_l2_wait(&mut self, cond: u8, write: bool, run: bool) {
+        if write {
+            if self.cond_set_just_before(cond) {
+                self.cycles += 2;
+            }
+        } else if !run && cond != 31 {
+            if let Some(c) = Self::cond_flags(cond).iter().map(|&g| self.flags_cycle[g]).max() {
+                self.cycles = self.cycles.max(c + 3);
+            }
+        }
+    }
+
     /// A load through index register `n`.  With MODE1's BDCST1 (for I1) or
     /// BDCST9 (for I9) set, a data or S register takes the word and so
     /// does its complement, in SISD as in SIMD, where PEy's half reads the
@@ -4371,10 +4458,12 @@ impl<'p> Machine<'p> {
                 cond,
             } => {
                 let late = self.cond_set_just_before(cond);
+                let n = ((access.i_reg & 7) + if access.pm { 8 } else { 0 }) as usize;
                 if self.cond(cond)? {
-                    let n = ((access.i_reg & 7) + if access.pm { 8 } else { 0 }) as usize;
                     let addr = if access.post_modify {
-                        self.post_modify(n, offset as i32)
+                        let a = self.post_modify(n, offset as i32);
+                        self.cond_dag_update(cond, n);
+                        a
                     } else {
                         self.pre_modify(n, offset as i32)
                     };
@@ -4383,6 +4472,7 @@ impl<'p> Machine<'p> {
                         if let Some(c) = compute {
                             self.compute(&c)?;
                         }
+                        self.cond_store_wait(cond, addr);
                         self.write32(addr, v)?;
                     } else {
                         if let Some(c) = compute {
@@ -4394,6 +4484,7 @@ impl<'p> Machine<'p> {
                         }
                     }
                 } else {
+                    self.access_not_run(cond, n, offset as i32, access.post_modify, access.write);
                     self.compute_not_run(compute);
                 }
             }
@@ -4601,14 +4692,17 @@ impl<'p> Machine<'p> {
                 lw,
             } => {
                 let late = self.cond_set_just_before(cond);
+                let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                let m = 16 + ((m_reg & 7) + if pm { 8 } else { 0 }) as usize;
                 if self.cond(cond)? {
-                    let n = ((i_reg & 7) + if pm { 8 } else { 0 }) as usize;
-                    self.dag_wait(16 + ((m_reg & 7) + if pm { 8 } else { 0 }) as usize);
-                    let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
+                    self.dag_wait(m);
+                    let mv = self.m[m - 16] as i32;
                     let store = if write { Some(self.store_value(ureg)?) } else { None };
                     let store2 = if write && lw { Some(self.store_value(ureg | 1)?) } else { None };
                     let addr = if post_modify {
-                        self.post_modify(n, mv)
+                        let a = self.post_modify(n, mv);
+                        self.cond_dag_update(cond, n);
+                        a
                     } else {
                         self.pre_modify(n, mv)
                     };
@@ -4617,6 +4711,7 @@ impl<'p> Machine<'p> {
                     }
                     match store {
                         Some(v) => {
+                            self.cond_store_wait(cond, addr);
                             self.write32(addr, v)?;
                             if let Some(v2) = store2 {
                                 self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
@@ -4627,9 +4722,18 @@ impl<'p> Machine<'p> {
                             if late {
                                 self.mark_dp_late(ureg);
                             }
+                            if let Some(k) = Self::dag_index(ureg) {
+                                self.cond_dag_update(cond, k);
+                            }
                         }
                     }
                 } else {
+                    self.dag_wait(m);
+                    let mv = self.m[m - 16] as i32;
+                    self.access_not_run(cond, n, mv, post_modify, write);
+                    if !write {
+                        self.cond_dag_write_not_run(cond, ureg);
+                    }
                     self.compute_not_run(compute);
                 }
             }
@@ -4688,11 +4792,15 @@ impl<'p> Machine<'p> {
                         };
                     } else {
                         self.set_ureg(dst_ureg, v)?;
+                        if let Some(k) = Self::dag_index(dst_ureg) {
+                            self.cond_dag_update(cond, k);
+                        }
                     }
                     if late {
                         self.mark_cond_late();
                     }
                 } else {
+                    self.cond_dag_write_not_run(cond, dst_ureg);
                     self.compute_not_run(compute);
                     // An ALU operation reading the register next waits as
                     // if it had run (set 227, tr_late_alu and cu_then_tr).
@@ -4851,13 +4959,19 @@ impl<'p> Machine<'p> {
                         }
                         SubAddr::Abs { addr } => addr,
                     };
+                    if let SubAddr::Dag { pm, i_reg, post_modify: true, .. } | SubAddr::Imm { pm, i_reg, post_modify: true, .. } = addr {
+                        self.cond_dag_update(cond, ((i_reg & 7) + if pm { 8 } else { 0 }) as usize);
+                    }
                     if !is_byte_space(a) {
                         return Err(format!("{} access to 0x{a:08x}, outside byte space", width.suffix()));
                     }
                     // PEy takes the bytes after PEx's.
                     let a = if self.pey { a + k } else { a };
                     match store {
-                        Some(v) => self.write_sub_word(a, v, k)?,
+                        Some(v) => {
+                            self.cond_store_wait(cond, a);
+                            self.write_sub_word(a, v, k)?
+                        }
                         None => {
                             let v = self.read_sub_word(a, k)?;
                             let bits = 8 * k;
@@ -4868,6 +4982,27 @@ impl<'p> Machine<'p> {
                             };
                             self.set_ureg(ureg, v)?;
                         }
+                    }
+                } else {
+                    let (n, v, post) = match addr {
+                        SubAddr::Dag { pm, i_reg, m_reg, post_modify } => {
+                            let m = ((m_reg & 7) + if pm { 8 } else { 0 }) as usize;
+                            self.dag_wait(16 + m);
+                            (((i_reg & 7) + if pm { 8 } else { 0 }) as usize, self.m[m] as i32, post_modify)
+                        }
+                        SubAddr::Imm { pm, i_reg, offset, post_modify } => {
+                            (((i_reg & 7) + if pm { 8 } else { 0 }) as usize, offset as i32, post_modify)
+                        }
+                        SubAddr::Abs { .. } => return Ok(false),
+                    };
+                    self.dag_wait(n);
+                    let a = if post { self.i[n] } else { (self.i[n] as i64 + v as i64 * width.bytes() as i64) as u32 };
+                    self.skipped_at(cond, a, write);
+                    if post {
+                        self.cond_dag_update(cond, n);
+                    }
+                    if !write {
+                        self.cond_dag_write_not_run(cond, ureg);
                     }
                 }
             }
@@ -5694,6 +5829,32 @@ mod tests {
         assert_eq!(jump("IF EQ COMPU (R0, R3), R8 = R3"), jump("NOP") + 4);
         let read = |between: &str| cycles(&["R9 = 5", "R1 = 0", "R4 = 5", "COMP (R1, R4)", between, "R10 = R8 + R9"]);
         assert_eq!(read("IF EQ R8 = R9"), read("NOP") + 1);
+    }
+
+    /// A conditional access that does not run waits for its I register as
+    /// one that runs does, and an I register a conditional operation
+    /// writes or post-modifies, run or not, is ready for another access
+    /// seven cycles after the condition was set (sets 229, 239, 240).
+    #[test]
+    fn a_conditional_access_not_run_costs_what_one_run_costs() {
+        let run = |r1: &str, body: &[&str]| {
+            let mut src = vec!["R3 = 0x2c0000", "I0 = R3", "I4 = R3", "R4 = 0", r1, "NOP", "NOP", "NOP", "NOP", "NOP", "COMP (R4, R1)"];
+            src.extend_from_slice(body);
+            cycles(&src)
+        };
+        let i4 = ["IF EQ I4 = R3", "IF EQ R0 = DM (0x1, I4)"];
+        assert_eq!(run("R1 = 1", &i4), run("R1 = 0", &i4));
+        assert_eq!(run("R1 = 0", &i4), run("R1 = 0", &["I4 = R3", "R0 = DM (0x1, I4)"]) + 1);
+        assert_eq!(run("R1 = 0", &["NOP", "IF EQ I4 = R3", "R0 = DM (0x1, I4)"]), run("R1 = 0", &["NOP", "I4 = R3", "R0 = DM (0x1, I4)"]));
+        let post = |r1: &str, between: &[&str]| {
+            let mut body = vec!["IF EQ R0 = DM (I0, M0)"];
+            body.extend_from_slice(between);
+            body.push("R5 = DM (0x1, I0)");
+            run(r1, &body)
+        };
+        assert_eq!(post("R1 = 1", &[]), post("R1 = 0", &[]));
+        assert_eq!(post("R1 = 1", &[]), run("R1 = 1", &["R0 = DM (I0, M0)", "R5 = DM (0x1, I0)"]) + 5);
+        assert_eq!(post("R1 = 1", &["NOP"; 6]), post("R1 = 1", &[]) + 1);
     }
 
     /// Its slots run before the cycles the flush loses, so a pass waits
