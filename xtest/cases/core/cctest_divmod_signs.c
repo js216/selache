@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xe53 */
+/* @exp_ticks 0x9b1 */
 /* @sim_err 8 */
 
 /* Each of ___div32, ___mod32, ___div64 and ___mod64 against the answer C99

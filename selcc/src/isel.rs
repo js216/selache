@@ -2574,7 +2574,7 @@ pub fn select_with_name(
                     counter: &mut call_site_counter,
                     return_labels: &mut call_return_labels,
                 };
-                emit_runtime_call_64_c_abi(&mut instrs, "___div64", *dst, *lhs, *rhs, &mut ctx);
+                emit_runtime_call_64_divmod(&mut instrs, "___div64", *dst, *lhs, *rhs, &mut ctx);
             }
 
             IrOp::UDiv64(dst, lhs, rhs) => {
@@ -2592,7 +2592,7 @@ pub fn select_with_name(
                     counter: &mut call_site_counter,
                     return_labels: &mut call_return_labels,
                 };
-                emit_runtime_call_64_c_abi(&mut instrs, "___mod64", *dst, *lhs, *rhs, &mut ctx);
+                emit_runtime_call_64_divmod(&mut instrs, "___mod64", *dst, *lhs, *rhs, &mut ctx);
             }
 
             IrOp::UMod64(dst, lhs, rhs) => {

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x21f160c8 */
-/* @exp_ticks 0x27c8e6 */
+/* @exp_ticks 0x18205b */
 /* @sim_err 8 */
 /* ___div64 and ___mod64 take four words, so the high half of the second
  * argument goes on the stack.  A stack argument is the caller's to

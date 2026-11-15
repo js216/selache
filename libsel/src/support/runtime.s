@@ -9,8 +9,7 @@
 //
 //    __sel_divrem_u32 -- unsigned 32-bit divmod
 //    __sel_divrem_s32 -- signed 32-bit divmod
-//    __sel_divrem_u64 -- unsigned 64-bit divmod
-//    __sel_divrem_s64 -- signed 64-bit divmod
+//    ___udiv64, ___umod64, ___div64, ___mod64 -- 64-bit, below
 //
 // Register conventions match the SHARC+ C calling convention
 // (per the SHARC+ Core Programming Reference, chapter 6), so
@@ -26,14 +25,6 @@
 //     the R4/R8 argument registers, so selcc's CALLEE_SAVED set (R8-R15,
 //     of which only the R8 argument is touched) survives the call. The
 //     selcc isel lowers `/` and `%` straight to these helpers.
-//
-//   __sel_divrem_u64. / __sel_divrem_s64.
-//     In:  R12:R13 = dividend low:high
-//          R14:R15 = divisor  low:high
-//     Out: R12:R13 = quotient low:high
-//          R14:R15 = remainder low:high
-//     Clobbers: R0, R1, R4, R8, R12, R13, R14, R15 (the caller has
-//     already spilled R13/R14/R15 across these helpers).
 //
 // IMPORTANT: R2 is NOT in the C ABI's clobber list -- it is callee-
 // preserved. Every helper here spills R2 at entry and reloads it
@@ -246,490 +237,239 @@ __sel_divrem_s32.:
       .type __sel_divrem_s32.,STT_FUNC;
 
 // =====================================================================
-// __sel_divrem_u64: unsigned 64-bit divide and remainder
+// ___udiv64, ___umod64, ___div64, ___mod64: 64-bit divide and remainder
 // =====================================================================
-// Same shift-and-subtract scheme widened to 64 bits. The running
-// remainder lives in R1:R0 (high:low); the dividend/quotient pair is
-// R13:R12; the divisor stays parked in R15:R14 until the very end,
-// when the remainder is moved into those registers for the return.
+// selcc's 64-bit `/` and `%`:
 //
-// `R12 + R12` shifts the dividend-low; the CI chain propagates the
-// shift through R13 and then through R1:R0. The trial subtract uses
-// the standard two-instruction SBC pair (`R - R` then
-// `R - R + CI - 1`) and checks AC of the high half, which is the
-// unsigned 64-bit no-borrow flag.
+//   In:  R5:R4 = dividend hi:lo,  R9:R8 = divisor hi:lo
+//   Out: R1:R0 = quotient or remainder
+//   Clobbers R0, R1, R3-R7 (+ ASTAT, LCNTR, I12); R2 is spilled at
+//   entry and R8-R15 are left as they are.
 //
-// As with the 32-bit helper, we short-circuit divisors with the very
-// top bit set: when R15 >= 0x80000000 the quotient is 0 or 1 because
-// 2 * divisor exceeds 2**64.
-
-.SECTION/PM seg_pmco_divrem_u64;
-
-.GLOBAL __sel_divrem_u64.;
-__sel_divrem_u64.:
-      DM(I7, M7) = R2;
-
-      // Fast path: dividend (R13:R12) < divisor (R15:R14) -> quotient 0,
-      // remainder = dividend. A 64-bit subtract-with-borrow leaves AC = 1
-      // when dividend >= divisor (no borrow); AC = 0 means dividend is the
-      // smaller value, so the full 64-iteration divide can be skipped.
-      // This collapses the common "small value / larger value" case
-      // (e.g. 2 / 0xFFFFFFFB) to a handful of instructions.
-      R4 = R12 - R14;
-      R8 = R13 - R15 + CI - 1;
-      IF AC JUMP .u64_normal;
-      R14 = R12;
-      R15 = R13;
-      R12 = 0;
-      R13 = 0;
-      R2 = DM(M6, I7);
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
-
-.u64_normal:
-      // Both operands fit in 32 bits -> reuse the proven shift/subtract
-      // loop body but only 32 iterations with the dividend pre-positioned
-      // in the high word, so its 32 significant bits are consumed (the
-      // top-32 zero iterations of the full loop are skipped). Reaching
-      // here means dividend >= divisor.
-      R4 = R13 OR R15;
-      IF NE JUMP .u64_full;
-      // One step per quotient bit, as in __sel_divrem_u32: the divisor (R14)
-      // is shifted up under the dividend's (R12) top bit, subtracted where
-      // it fits and shifted back down.  Only R5/R6 are off-limits inside
-      // __sel_divrem_u64 (not in its clobber set); R2 was spilled at entry.
-      // Reaching here means dividend >= divisor >= 1.  A divisor at or
-      // above 2**31 shifted up could not be held in 32 bits, so the quotient
-      // (0 or 1 there) is left to the full loop.
-      R14 = PASS R14;
-      IF LT JUMP .u64_full;
-      R4 = LEFTZ R12;            // leading zeros of the dividend
-      R8 = LEFTZ R14;            // leading zeros of the divisor
-      R8 = R8 - R4;              // how far the divisor moves up
-      R14 = LSHIFT R14 BY R8;
-      R4 = 1;
-      R8 = R8 + R4;              // quotient bits
-      R2 = -1;                   // shift count for the divisor
-      R0 = 0;                    // quotient
-      LCNTR = R8, DO .u64_b32_end UNTIL LCE;
-            R0 = R0 + R0;
-            R4 = R12 - R14;
-            IF AC R12 = R4;
-            IF AC R0 = BSET R0 BY 0;
-.u64_b32_end:
-            R14 = LSHIFT R14 BY R2;
-      R14 = R12;                 // remainder low
-      R15 = 0;                   // remainder high
-      R12 = R0;                  // quotient low
-      R13 = 0;                   // quotient high
-      R2 = DM(M6, I7);
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
-
-.u64_full:
-      R15 = PASS R15;
-      IF LT JUMP .u64_big_divisor;
-      // One step per quotient bit, as in __sel_divrem_u32: the divisor (R15:R14)
-      // is shifted up under the dividend's top bit, subtracted from what is
-      // left of the dividend (R1:R0) where it fits, and shifted back down.
-      // The quotient builds in R13:R12.  Reaching here means dividend >=
-      // divisor >= 1 and divisor < 2**63, so the shifted divisor fits.
-      R0 = R12;
-      R1 = R13;
-      R4 = LEFTZ R13;                  // leading zeros of the dividend
-      R13 = PASS R13;
-      IF NE JUMP .u64_lz_n_done;
-      R4 = LEFTZ R12;
-      R8 = 32;
-      R4 = R4 + R8;
-.u64_lz_n_done:
-      R8 = LEFTZ R15;                  // leading zeros of the divisor
-      R15 = PASS R15;
-      IF NE JUMP .u64_lz_d_done;
-      R8 = LEFTZ R14;
-      R2 = 32;
-      R8 = R8 + R2;
-.u64_lz_d_done:
-      R8 = R8 - R4;                    // how far the divisor moves up
-      R2 = 1;
-      R2 = R8 + R2;                    // quotient bits
-      R4 = 32;
-      R4 = R8 - R4;                    // shift count less 32
-      IF LT JUMP .u64_shift_small;
-      R15 = LSHIFT R14 BY R4;          // 32 or more: low word into high
-      R14 = 0;
-      JUMP .u64_shifted;
-.u64_shift_small:
-      R8 = PASS R8;
-      IF EQ JUMP .u64_shifted;
-      R15 = LSHIFT R15 BY R8;
-      R15 = R15 OR LSHIFT R14 BY R4;   // the bits carried out of the low word
-      R14 = LSHIFT R14 BY R8;
-.u64_shifted:
-      R12 = 0;
-      R13 = 0;
-      LCNTR = R2, DO .u64_loop_end UNTIL LCE;
-            R12 = R12 + R12;           // quotient << 1
-            R13 = R13 + R13 + CI;
-            R4  = R0  - R14;           // trial - low
-            R8  = R1  - R15 + CI - 1;  // trial - high (SBC), AC = 64-bit >=
-            IF AC R0 = R4;
-            IF AC R1 = R8;
-            IF AC R12 = BSET R12 BY 0;
-            R14 = FEXT R14 BY 1:31;    // divisor >> 1
-            R14 = R14 OR FDEP R15 BY 31:1;
-.u64_loop_end:
-            R15 = FEXT R15 BY 1:31;
-
-      R14 = R0;
-      R15 = R1;
-      R2 = DM(M6, I7);
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
-
-.u64_big_divisor:
-      // divisor >= 2**63: quotient is 0 or 1. AC from the SBC below
-      // is not reliable when the low-word subtract is exactly equal on
-      // this target, so compare the high words first and only use AC for
-      // the equal-high low-word comparison.
-      R0 = R12;                        // default remainder = dividend
-      R1 = R13;
-      R13 = PASS R13;
-      IF GE JUMP .u64_big_zero;
-      COMP(R13, R15);
-      IF LT JUMP .u64_big_zero;
-      IF EQ JUMP .u64_big_high_eq;
-      R4 = R12 - R14;
-      R8 = R13 - R15 + CI - 1;
-      JUMP .u64_big_commit;
-.u64_big_high_eq:
-      R4 = R12 - R14;
-      IF NOT AC JUMP .u64_big_zero;
-      R8 = 0;
-.u64_big_commit:
-      R0 = R4;
-      R1 = R8;
-      R12 = 0;
-      R13 = 0;
-      R12 = BSET R12 BY 0;
-      JUMP .u64_big_done;
-.u64_big_zero:
-      R12 = 0;
-      R13 = 0;
-.u64_big_done:
-      R14 = R0;
-      R15 = R1;
-      R2 = DM(M6, I7);
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
-.__sel_divrem_u64..end:
-      .type __sel_divrem_u64.,STT_FUNC;
-
-// =====================================================================
-// __sel_divrem_s64: signed 64-bit divide and remainder
-// =====================================================================
-// Structure mirrors the 32-bit signed helper: record sign masks,
-// absolute-value both operands, run the unsigned core inline, then
-// sign-fixup the results.
+// A signed entry takes the operands' magnitudes and notes whether the
+// result is negated: a quotient where the signs differ, a remainder
+// where the dividend is negative (C99 6.5.5: division truncates toward
+// zero).  The unsigned core then divides R5:R4 by R7:R6 into a quotient
+// R1:R0 and a remainder R5:R4, by the narrowest case that holds:
 //
-// Spill layout on entry (each `DM(I7, M7) = x` push decrements I7):
-//   0) caller's R2              (lands at DM(+3, I7_final))
-//   1) dividend sign mask       (lands at DM(+2, I7_final))
-//   2) quotient sign mask       (lands at DM(+1, I7_final))
-// We cannot keep quotient sign in R4 across the loop because R4 is
-// reused as the 64-bit trial-subtract scratch inside the loop body.
-
-.SECTION/PM seg_pmco_divrem_s64;
-
-.GLOBAL __sel_divrem_s64.;
-__sel_divrem_s64.:
-      DM(I7, M7) = R2;
-
-      // Sign masks via the register-count shifter form; the immediate-count
-      // `ASHIFT BY -31` is miscompiled on this target and hangs the core
-      // (see __sel_divrem_s32).
-      R0 = -31;
-      R8 = ASHIFT R13 BY R0;           // dividend sign
-      R4 = ASHIFT R15 BY R0;           // divisor sign
-      R4 = R4 XOR R8;                  // quotient sign
-      DM(I7, M7) = R8;
-      DM(I7, M7) = R4;
-
-      // abs(R13:R12) if dividend was negative (R8 nonzero).
-      R8 = PASS R8;
-      IF GE JUMP .s64_abs_div_done;
-      R2 = 0;
-      R12 = R2 - R12;
-      R13 = R2 - R13 + CI - 1;
-.s64_abs_div_done:
-
-      // abs(R15:R14) if divisor was negative.
-      R15 = PASS R15;
-      IF GE JUMP .s64_abs_dsr_done;
-      R2 = 0;
-      R14 = R2 - R14;
-      R15 = R2 - R15 + CI - 1;
-.s64_abs_dsr_done:
-
-      // --- Inline unsigned 64-bit core (R13:R12 / R15:R14). ---
-      R15 = PASS R15;
-      IF LT JUMP .s64_big_divisor;
-
-      R0 = 0;
-      R1 = 0;
-      LCNTR = 64, DO .s64_loop_end UNTIL LCE;
-            R12 = R12 + R12;
-            R13 = R13 + R13 + CI;
-            R0  = R0  + R0  + CI;
-            R1  = R1  + R1  + CI;
-            R4  = R0  - R14;
-            R8  = R1  - R15 + CI - 1;
-            IF AC R0 = R4;
-            IF AC R1 = R8;
-.s64_loop_end:
-            IF AC R12 = BSET R12 BY 0;
-      R14 = R0;
-      R15 = R1;
-      JUMP .s64_fixup_signs;
-
-.s64_big_divisor:
-      R0 = R12;
-      R1 = R13;
-      R13 = PASS R13;
-      IF GE JUMP .s64_big_zero;
-      COMP(R13, R15);
-      IF LT JUMP .s64_big_zero;
-      IF EQ JUMP .s64_big_high_eq;
-      R4 = R12 - R14;
-      R8 = R13 - R15 + CI - 1;
-      JUMP .s64_big_commit;
-.s64_big_high_eq:
-      R4 = R12 - R14;
-      IF NOT AC JUMP .s64_big_zero;
-      R8 = 0;
-.s64_big_commit:
-      R0 = R4;
-      R1 = R8;
-      R12 = 0;
-      R13 = 0;
-      R12 = BSET R12 BY 0;
-      JUMP .s64_big_done;
-.s64_big_zero:
-      R12 = 0;
-      R13 = 0;
-.s64_big_done:
-      R14 = R0;
-      R15 = R1;
-      // fall through
-
-.s64_fixup_signs:
-      R4 = DM(M6, I7);                 // quotient sign
-      R8 = DM(2, I7);                  // dividend sign
-
-      R4 = PASS R4;
-      IF GE JUMP .s64_q_done;
-      R2 = 0;
-      R12 = R2 - R12;
-      R13 = R2 - R13 + CI - 1;
-.s64_q_done:
-      R8 = PASS R8;
-      IF GE JUMP .s64_r_done;
-      R2 = 0;
-      R14 = R2 - R14;
-      R15 = R2 - R15 + CI - 1;
-.s64_r_done:
-      R2 = DM(3, I7);                  // caller's R2
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
-.__sel_divrem_s64..end:
-      .type __sel_divrem_s64.,STT_FUNC;
-
-// ===== 64-bit divide/modulo wrappers (selcc CJUMP ABI) ===============
-// These four wrappers are the entry points selcc emits for `long long`
-// `/` and `%`. The ABI mirrors the 32-bit divmod wrappers above:
+//   * a dividend below the divisor: quotient 0;
+//   * both operands fit a word: the word division, one step a quotient
+//     bit;
+//   * the divisor fits a word below 2^31: the high word divided by it,
+//     then the 32 bits of the low word brought down under the remainder,
+//     which stays below 2^32 because the divisor is below 2^31;
+//   * a divisor of 2^63 or more: quotient 1 (the dividend reaches it);
+//   * otherwise one step a quotient bit, the divisor moved up under the
+//     dividend's top bit.
 //
-//   In:  R4:R5 = dividend lo:hi,  R8:R9 = divisor lo:hi
-//   Out: R0:R1 = result    lo:hi   (quotient or remainder)
-//
-// They are entered via CJUMP (selcc pushes the caller's R2 and the
-// return PC in the two CJUMP delay slots). Internally each wrapper
-// CJUMPs to `__sel_divrem_[us]64.` (which uses R12:R13 for dividend and
-// R14:R15 for divisor and returns quotient in R12:R13 / remainder in
-// R14:R15) and then moves the wanted half into R0:R1 before returning
-// via the standard `JUMP (M14,I12) (DB); RFRAME` epilogue.
-//
-// Picking R4/R5/R8/R9 for the inputs (instead of R0:R1/R2:R3) avoids
-// the R2 collision that otherwise destroys an input: the CJUMP delay
-// slot's `DM(I7,M7) = R2` push spills the *caller's* R2 as the
-// frame-link slot, so any argument passed in R2 would be silently
-// reinterpreted as the saved frame link by the wrapper's epilogue.
+// The mode word, pushed below the caller's R2, has bit 0 set for a
+// remainder and bit 1 for a negated result.  Division by zero is
+// undefined (C99 6.5.5p5); each case ends for any operands.
 
-// Signed 64-bit public wrappers (selcc divmod ABI), routed through the
-// assembly __sel_divrem_s64 so they are immune to compiler miscompiles.
-.SECTION/PM seg_pmco_div64_asm;
+.SECTION/PM seg_pmco_divrem64;
 
-
-.___div64_asm.:
-      DM(I7, M7) = R8;
-      DM(I7, M7) = R9;
-      DM(I7, M7) = R10;
-      DM(I7, M7) = R11;
-      DM(I7, M7) = R12;
-      DM(I7, M7) = R13;
-      DM(I7, M7) = R14;
-      DM(I7, M7) = R15;
-      // Move to __sel_divrem_s64 ABI: R12:R13 = dividend, R14:R15 = divisor
-      R12 = R4;
-      R13 = R5;
-      R14 = R8;
-      R15 = R9;
-      R2 = I6;
-      CJUMP __sel_divrem_s64. (DB);
-      DM(I7, M7) = R2;
-      DM(I7, M7) = .___div64_ret - 1;
-.___div64_ret:
-      // Quotient in R12:R13 → R0:R1
-      R0 = R12;
-      R1 = R13;
-      R15 = DM(1, I7);
-      R14 = DM(2, I7);
-      R13 = DM(3, I7);
-      R12 = DM(4, I7);
-      R11 = DM(5, I7);
-      R10 = DM(6, I7);
-      R9 = DM(7, I7);
-      R8 = DM(8, I7);
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
-.___div64_asm..end:
-      .type .___div64_asm.,STT_FUNC;
-
-
-.___mod64_asm.:
-      DM(I7, M7) = R8;
-      DM(I7, M7) = R9;
-      DM(I7, M7) = R10;
-      DM(I7, M7) = R11;
-      DM(I7, M7) = R12;
-      DM(I7, M7) = R13;
-      DM(I7, M7) = R14;
-      DM(I7, M7) = R15;
-      R12 = R4;
-      R13 = R5;
-      R14 = R8;
-      R15 = R9;
-      R2 = I6;
-      CJUMP __sel_divrem_s64. (DB);
-      DM(I7, M7) = R2;
-      DM(I7, M7) = .___mod64_ret - 1;
-.___mod64_ret:
-      // Remainder in R14:R15 → R0:R1
-      R0 = R14;
-      R1 = R15;
-      R15 = DM(1, I7);
-      R14 = DM(2, I7);
-      R13 = DM(3, I7);
-      R12 = DM(4, I7);
-      R11 = DM(5, I7);
-      R10 = DM(6, I7);
-      R9 = DM(7, I7);
-      R8 = DM(8, I7);
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
-.___mod64_asm..end:
-      .type .___mod64_asm.,STT_FUNC;
-
-// ___udiv64 -- unsigned 64-bit division for selcc
-.SECTION/PM seg_pmco_udiv64;
-
-      .GLOBAL ___udiv64.;
+.GLOBAL ___udiv64.;
 ___udiv64.:
-      DM(I7, M7) = R8;
-      DM(I7, M7) = R9;
-      DM(I7, M7) = R10;
-      DM(I7, M7) = R11;
-      DM(I7, M7) = R12;
-      DM(I7, M7) = R13;
-      DM(I7, M7) = R14;
-      DM(I7, M7) = R15;
-      R12 = R4;
-      R13 = R5;
-      R14 = R8;
-      R15 = R9;
-      R2 = I6;
-      CJUMP __sel_divrem_u64. (DB);
       DM(I7, M7) = R2;
-      DM(I7, M7) = .___udiv64_ret - 1;
-.___udiv64_ret:
-      R0 = R12;
-      R1 = R13;
-      R15 = DM(1, I7);
-      R14 = DM(2, I7);
-      R13 = DM(3, I7);
-      R12 = DM(4, I7);
-      R11 = DM(5, I7);
-      R10 = DM(6, I7);
-      R9 = DM(7, I7);
-      R8 = DM(8, I7);
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
+      R2 = 0;
+      JUMP .d64_core (DB);
+      R6 = R8;
+      R7 = R9;
 .___udiv64..end:
       .type ___udiv64.,STT_FUNC;
 
-// ___umod64 -- unsigned 64-bit modulo for selcc
-.SECTION/PM seg_pmco_umod64;
-
-      .GLOBAL ___umod64.;
+.GLOBAL ___umod64.;
 ___umod64.:
-      DM(I7, M7) = R8;
-      DM(I7, M7) = R9;
-      DM(I7, M7) = R10;
-      DM(I7, M7) = R11;
-      DM(I7, M7) = R12;
-      DM(I7, M7) = R13;
-      DM(I7, M7) = R14;
-      DM(I7, M7) = R15;
-      R12 = R4;
-      R13 = R5;
-      R14 = R8;
-      R15 = R9;
-      R2 = I6;
-      CJUMP __sel_divrem_u64. (DB);
       DM(I7, M7) = R2;
-      DM(I7, M7) = .___umod64_ret - 1;
-.___umod64_ret:
-      R0 = R14;
-      R1 = R15;
-      R15 = DM(1, I7);
-      R14 = DM(2, I7);
-      R13 = DM(3, I7);
-      R12 = DM(4, I7);
-      R11 = DM(5, I7);
-      R10 = DM(6, I7);
-      R9 = DM(7, I7);
-      R8 = DM(8, I7);
+      R2 = 1;
+      JUMP .d64_core (DB);
+      R6 = R8;
+      R7 = R9;
+.___umod64..end:
+      .type ___umod64.,STT_FUNC;
+
+.GLOBAL ___mod64.;
+___mod64.:
+      DM(I7, M7) = R2;
+      JUMP .d64_signed (DB);
+      R2 = 1;
+      NOP;
+.___mod64..end:
+      .type ___mod64.,STT_FUNC;
+
+.GLOBAL ___div64.;
+___div64.:
+      DM(I7, M7) = R2;
+      R2 = 0;
+.d64_signed:
+      R6 = R8;
+      R7 = R9;
+      R5 = PASS R5;
+      IF GE JUMP .d64_dividend_done;
+      R3 = 0;
+      R4 = R3 - R4;
+      R5 = R3 - R5 + CI - 1;
+      R3 = 2;
+      R2 = R2 XOR R3;                  // both results negated
+.d64_dividend_done:
+      R7 = PASS R7;
+      IF GE JUMP .d64_core;
+      R3 = 0;
+      R6 = R3 - R6;
+      R7 = R3 - R7 + CI - 1;
+      R1 = 1;
+      R3 = R2 AND R1;
+      R3 = R3 XOR R1;                  // 1 for a quotient, 0 for a remainder
+      R3 = R3 + R3;
+      R2 = R2 XOR R3;                  // a quotient negated
+.d64_core:
+      R3 = R4 - R6;
+      R3 = R5 - R7 + CI - 1;           // AC: dividend at least the divisor
+      DM(I7, M7) = R2;                 // the mode word
+      R0 = 0;
+      R1 = 0;
+      IF NOT AC JUMP .d64_done;        // quotient 0, remainder the dividend
+      R3 = R5 OR R7;
+      IF NE JUMP .d64_wide;
+
+      // Both words: R4 / R6.
+      R6 = PASS R6;
+      IF LT JUMP .d64_word_big;
+      R3 = LEFTZ R4;
+      R1 = LEFTZ R6;
+      R1 = R1 - R3;                    // how far the divisor moves up
+      R6 = LSHIFT R6 BY R1;
+      R3 = 1;
+      R1 = R1 + R3;                    // quotient bits
+      R5 = -1;
+      LCNTR = R1, DO .d64_word_end UNTIL LCE;
+            R0 = R0 + R0;
+            R3 = R4 - R6;              // AC: no borrow
+            IF AC R4 = R3;
+            IF AC R0 = BSET R0 BY 0;
+.d64_word_end:
+            R6 = LSHIFT R6 BY R5;
+      R1 = 0;
+      R5 = 0;
+      JUMP .d64_done;
+.d64_word_big:
+      // A divisor of 2^31 or more: quotient 1.
+      R4 = R4 - R6;
+      R0 = 1;
+      JUMP .d64_done;
+
+.d64_wide:
+      R7 = PASS R7;
+      IF NE JUMP .d64_full;
+      R6 = PASS R6;
+      IF LT JUMP .d64_full;
+      // The divisor fits a word below 2^31, the dividend does not: the
+      // high word divided first, into R1, its remainder left in R5.
+      R3 = R5 - R6;
+      IF NOT AC JUMP .d64_low;
+      R3 = LEFTZ R5;
+      R0 = LEFTZ R6;
+      R0 = R0 - R3;
+      R2 = LSHIFT R6 BY R0;
+      R3 = 1;
+      R0 = R0 + R3;
+      R7 = -1;
+      LCNTR = R0, DO .d64_high_end UNTIL LCE;
+            R1 = R1 + R1;
+            R3 = R5 - R2;
+            IF AC R5 = R3;
+            IF AC R1 = BSET R1 BY 0;
+.d64_high_end:
+            R2 = LSHIFT R2 BY R7;
+.d64_low:
+      // The low word's bits under the remainder, one a step; its quotient
+      // bits take their place in R4.
+      LCNTR = 32, DO .d64_low_end UNTIL LCE;
+            R4 = R4 + R4;
+            R5 = R5 + R5 + CI;
+            R3 = R5 - R6;
+            IF AC R5 = R3;
+.d64_low_end:
+            IF AC R4 = BSET R4 BY 0;
+      R0 = R4;
+      R4 = R5;
+      R5 = 0;
+      JUMP .d64_done;
+
+.d64_full:
+      R7 = PASS R7;
+      IF GE JUMP .d64_steps;
+      R3 = R4 - R6;
+      R2 = R5 - R7 + CI - 1;
+      // A divisor of 2^63 or more: quotient 1, remainder the difference.
+      R4 = R3;
+      R5 = R2;
+      R0 = 1;
+      JUMP .d64_done;
+.d64_steps:
+      // One step a quotient bit, the divisor moved up under the
+      // dividend's top bit; the dividend is at least the divisor, which
+      // is below 2^63, so the moved divisor fits.
+      R1 = 32;
+      R3 = LEFTZ R4;
+      R3 = R3 + R1;
+      R2 = LEFTZ R5;
+      R5 = PASS R5;
+      IF NE R3 = PASS R2;              // the dividend's leading zeros
+      R2 = LEFTZ R6;
+      R2 = R2 + R1;
+      R0 = LEFTZ R7;
+      R7 = PASS R7;
+      IF NE R2 = PASS R0;              // the divisor's
+      R0 = 0;
+      R3 = R2 - R3;                    // how far the divisor moves up
+      R2 = 32;
+      R2 = R3 - R2;
+      IF LT JUMP .d64_shift_small;
+      R7 = LSHIFT R6 BY R2;            // 32 or more: low word into high
+      R6 = 0;
+      JUMP .d64_shifted;
+.d64_shift_small:
+      R3 = PASS R3;
+      IF EQ JUMP .d64_shifted;
+      R7 = LSHIFT R7 BY R3;
+      R7 = R7 OR LSHIFT R6 BY R2;      // the bits carried out of the low word
+      R6 = LSHIFT R6 BY R3;
+.d64_shifted:
+      R2 = 1;
+      R2 = R3 + R2;                    // quotient bits
+      R1 = 0;
+      LCNTR = R2, DO .d64_steps_end UNTIL LCE;
+            R0 = R0 + R0;
+            R1 = R1 + R1 + CI;
+            R3 = R4 - R6;
+            R2 = R5 - R7 + CI - 1;     // AC: 64-bit no borrow
+            IF AC R4 = R3;
+            IF AC R5 = R2;
+            IF AC R0 = BSET R0 BY 0;
+            R6 = FEXT R6 BY 1:31;      // divisor >> 1
+            R6 = R6 OR FDEP R7 BY 31:1;
+.d64_steps_end:
+            R7 = FEXT R7 BY 1:31;
+
+.d64_done:
+      // The mode word's bits tested into SZ, which the computes under
+      // them leave as it is.
+      R2 = DM(1, I7);
+      BTST R2 BY 0;
+      IF NOT SZ R0 = PASS R4;
+      IF NOT SZ R1 = PASS R5;
+      BTST R2 BY 1;
+      R3 = 0;
+      IF NOT SZ R0 = R3 - R0;
+      IF NOT SZ R1 = R3 - R1 + CI - 1;
+      R2 = DM(2, I7);                  // caller's R2
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
-.___umod64..end:
-      .type ___umod64.,STT_FUNC;
+.___div64..end:
+      .type ___div64.,STT_FUNC;
 
 // ===== 32-bit divide/modulo helpers ====================================
 // SHARC+ C calling convention: R4 = dividend, R8 = divisor,

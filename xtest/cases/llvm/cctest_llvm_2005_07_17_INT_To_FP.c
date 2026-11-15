@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x59d415d */
-/* @sim_err 24 */
+/* @exp_ticks 0x59d4159 */
+/* @sim_err 8 */
 /* @expect_out */
 
 // Test the various SINT-TO-FP and UINT-TO-FP conversions.

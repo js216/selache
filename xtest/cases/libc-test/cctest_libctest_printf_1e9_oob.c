@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (libc-test 7b95dfa)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x2245 */
-/* @sim_err 414 */
+/* @exp_ticks 0x2209 */
+/* @sim_err 308 */
 /* @expect_out */
 /* @sources libctest_print.c */
 

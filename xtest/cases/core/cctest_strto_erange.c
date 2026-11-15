@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x297f */
+/* @exp_ticks 0x28ef */
 /* @sim_err 8 */
 
 /* libsel had two definitions of ERANGE and they had drifted: the

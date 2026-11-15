@@ -1467,7 +1467,6 @@ fn split_runtime_code_section(name: &str) -> Option<&'static str> {
         "__sel_udiv32_c" => Some("seg_swco___sel_udiv32_c"),
         "__sel_umod32_c" => Some("seg_swco___sel_umod32_c"),
         "divmod_u64" => Some("seg_swco_divmod_u64"),
-        "___div64" | "___mod64" => Some("seg_l1_block1_swco"),
         _ => None,
     }
 }

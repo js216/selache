@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x8e98 */
+/* @exp_ticks 0x8363 */
 /* @sim_err 8 */
 
 /* libsel's double divide refines a float reciprocal with a product into R0

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0 */
-/* @exp_ticks 0x5ed */
+/* @exp_ticks 0x529 */
 /* @sim_err 8 */
 /* C99 7.20.1.4 takes the longest initial subsequence of the expected form.
  * "0x" with no hex digit after it is not one, but the "0" is -- so the

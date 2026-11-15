@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1c4 */
+/* @exp_ticks 0x17a */
 /* @sim_err 8 */
 
 /* The loop keeps two globals in registers and stores them after it, the

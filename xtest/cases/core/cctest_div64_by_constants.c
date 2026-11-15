@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa6ae99b9 */
-/* @exp_ticks 0x1efb */
+/* @exp_ticks 0x19eb */
 /* @sim_err 8 */
 
 /* Dividends widened from words and full 64-bit ones, each divided by

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xccf01094 */
-/* @exp_ticks 0xeddd */
+/* @exp_ticks 0xdcd2 */
 /* @sim_err 8 */
 
 /* The run-time divide takes one step per quotient bit; operands of similar
