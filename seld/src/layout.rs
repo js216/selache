@@ -439,7 +439,8 @@ fn named_later(later: &[OutputSection], path: &str, sec_name: &str, variables: &
 /// The units that later rules naming their inputs outright (no
 /// wildcard) will take in `memory`: each live input they match that no
 /// rule has claimed yet, with its worst-case alignment padding, keyed by
-/// (object, section).
+/// (object, section), and whether a rule after that one names it too,
+/// so that it can spill.
 fn held_for_later(
     later: &[OutputSection],
     memory: &str,
@@ -448,9 +449,9 @@ fn held_for_later(
     claimed: &std::collections::HashSet<(usize, usize)>,
     live_sections: &LiveSections,
     stride: u32,
-) -> Vec<((usize, usize), u32)> {
+) -> Vec<((usize, usize), u32, bool)> {
     let mut held = Vec::new();
-    for o in later.iter().filter(|o| o.target_memory == memory) {
+    for (i, o) in later.iter().enumerate().filter(|(_, o)| o.target_memory == memory) {
         let code = matches!(o.qualifier, SectionQualifier::Sw | SectionQualifier::Pm);
         for spec in o.input_sections.iter().filter(|s| !s.sections.iter().any(|p| p.contains('*'))) {
             let refs = resolve_object_refs(&spec.objects, variables);
@@ -464,13 +465,14 @@ fn held_for_later(
                         || claimed.contains(&(oi, si))
                         || !live_sections.is_live(oi, si)
                         || (sec.sh_type != SHT_PROGBITS && sec.sh_type != SHT_NOBITS)
-                        || held.iter().any(|(k, _)| *k == (oi, si))
+                        || held.iter().any(|(k, _, _)| *k == (oi, si))
                     {
                         continue;
                     }
                     let bytes = if code { (sec.sh_size + 3) & !3 } else { sec.sh_size };
                     let align = o.alignment.unwrap_or(1).max(sec.sh_addralign).max(1);
-                    held.push(((oi, si), bytes.div_ceil(stride.max(1)) + align - 1));
+                    let can_spill = named_later(&later[i + 1..], &obj.path, name, variables);
+                    held.push(((oi, si), bytes.div_ceil(stride.max(1)) + align - 1, can_spill));
                 }
             }
         }
@@ -591,10 +593,21 @@ fn place_output_section(
                 // output section naming it, as a later rule for the same
                 // input is the LDF's way of saying where the rest may
                 // spill; with no such rule the overflow is an error.
-                let held_units = held.iter().filter(|(k, _)| *k != (obj_idx, sec_idx)).map(|(_, u)| u).sum();
-                let addr = match cursor.allocate(alloc_size, effective_align, held_units, &out_sec.name) {
+                // A section with nowhere else to go may take the room
+                // held for a later one that can spill.
+                let held_units = |all: bool| {
+                    held.iter()
+                        .filter(|(k, _, can_spill)| *k != (obj_idx, sec_idx) && (all || !can_spill))
+                        .map(|(_, u, _)| u)
+                        .sum()
+                };
+                let spills = named_later(later, &obj.path, sec_name, variables);
+                let addr = match cursor.allocate(alloc_size, effective_align, held_units(true), &out_sec.name) {
                     Ok(addr) => addr,
-                    Err(Error::LayoutOverflow { .. }) if named_later(later, &obj.path, sec_name, variables) => continue,
+                    Err(Error::LayoutOverflow { .. }) if spills => continue,
+                    Err(Error::LayoutOverflow { .. }) => {
+                        cursor.allocate(alloc_size, effective_align, held_units(false), &out_sec.name)?
+                    }
                     Err(e) => return Err(e),
                 };
 
@@ -948,6 +961,48 @@ mod tests {
             at,
             [("auto".to_string(), 0x1000), ("late".to_string(), 0x1006), ("spill".to_string(), 0x2000)]
         );
+    }
+
+    /// A 6-byte `seg_code` with no other rule against a 12-byte segment
+    /// a later rule also names a 10-byte `seg_dmda` for, which a rule
+    /// after that spills to `big`: the code takes the room and the data
+    /// spills.
+    #[test]
+    fn room_held_for_a_section_that_can_spill_gives_way() {
+        let text = "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+             MEMORY { small { TYPE(BW RAM) START(0x1000) END(0x100B) WIDTH(8) }\n\
+             big { TYPE(BW RAM) START(0x2000) END(0x2FFF) WIDTH(8) } }\n\
+             PROCESSOR p0 { OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS {\n\
+             code BW { INPUT_SECTIONS( $OBJECTS(seg_code) ) } > small\n\
+             data BW { INPUT_SECTIONS( $OBJECTS(seg_dmda) ) } > small\n\
+             spill BW { INPUT_SECTIONS( $OBJECTS(seg_dmda) ) } > big } }\n";
+        let shdr = |sh_type: u32, sh_offset: u32, sh_size: u32| selelf::elf::Elf32Shdr {
+            sh_name: 0,
+            sh_type,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset,
+            sh_size,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 0,
+            sh_entsize: 0,
+        };
+        let objects = vec![InputObject {
+            path: "a.doj".into(),
+            data: vec![0; 16],
+            sections: vec![shdr(0, 0, 0), shdr(SHT_PROGBITS, 0, 6), shdr(SHT_PROGBITS, 6, 10)],
+            section_names: vec![String::new(), "seg_code".into(), "seg_dmda".into()],
+            endian: selelf::elf::Endian::Little,
+        }];
+        let live = LiveSections::all(&objects);
+        let mut vars = HashMap::new();
+        vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
+        let ldf = crate::ldf_parse::parse(text, &HashMap::new()).unwrap();
+        let l = layout(&ldf, &objects, &vars, None, &live).unwrap();
+        let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
+        at.sort();
+        assert_eq!(at, [("code".to_string(), 0x1000), ("spill".to_string(), 0x2000)]);
     }
 
     #[test]
