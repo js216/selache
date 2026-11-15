@@ -471,6 +471,11 @@ impl ConflictCache {
         self.sets[(addr & 15) as usize].iter().any(Option::is_some)
     }
 
+    /// Whether the unit is cached, leaving the cache as it is.
+    fn holds(&self, unit: u32) -> bool {
+        self.sets[(unit & 15) as usize].contains(&Some(unit))
+    }
+
     /// Whether the unit is cached; a miss caches it.
     fn fetch(&mut self, unit: u32) -> bool {
         let k = (unit & 15) as usize;
@@ -592,6 +597,8 @@ pub struct Machine<'p> {
     pcstk: Vec<u32>,
     sts: Vec<(u32, u32)>,
     pub pc: u32,
+    /// The address of the instruction running now.
+    cur_pc: u32,
     /// A taken delayed branch: its target and how many delay-slot
     /// instructions are still to run.
     pending: Option<(u32, u8)>,
@@ -695,6 +702,8 @@ pub struct Machine<'p> {
     l2_read_issue: u64,
     /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
+    /// The instruction count at that read.
+    l2_read_at: u64,
     /// The load under way goes over the PM bus (DAG2).
     l2_pm: bool,
     /// When the last PM load of the word the DM half had just read had its data.
@@ -896,6 +905,8 @@ impl<'p> Machine<'p> {
             l2_read_early: false,
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
+            l2_read_at: 0,
+            cur_pc: 0,
             l2_pm: false,
             l2_pm_same: 0,
             dag_held: 0,
@@ -1164,7 +1175,14 @@ impl<'p> Machine<'p> {
         // spd_iw_*_010: an L2 load held for I4, a stack store, a second L2
         // load; sp_s0_s0, heat_3d's spill of a double).
         let formed = (self.cur_x + self.dag_held).max(self.prev_addr + 1).max(self.addr_chain + 1);
-        let early = if self.l2_pm && word != self.l2_read_word.0 {
+        // Out of a hardware loop, a PM read whose fetch the conflict cache
+        // holds requests as a DM read does: on the board 1 to 4 PM loads
+        // in line cost what DM loads do in a jump loop, run after run (set
+        // 222; set 248, pg_jl_* against pg_line_*), not run once (set 246,
+        // pl_pm_line*).
+        let in_loop = self.loops.last().is_some_and(|lp| (lp.start..=lp.end).contains(&self.cur_pc));
+        let cached = !in_loop && self.mode2 & MODE2_CADIS == 0 && self.conflict_cache.holds(self.fetch_peek(1));
+        let early = if self.l2_pm && !cached && word != self.l2_read_word.0 {
             self.cycles.saturating_sub(1).max(formed)
         } else {
             formed
@@ -1173,16 +1191,20 @@ impl<'p> Machine<'p> {
         while let Some(m) = self.l2_merges.iter().find(|m| m.0 <= request && request < m.1) {
             request = m.1;
         }
-        let same_pm = self.l2_pm && word == self.l2_read_word.0;
-        if word != self.l2_read_word.0 {
+        let same_pm = self.l2_pm && word == self.l2_read_word.0 && self.l2_read_at == self.instret;
+        if word != self.l2_read_word.0 || self.l2_pm && !same_pm {
             request = request.max(self.l2_read_word.1 + Self::L2_READ_INTERVAL);
         }
         self.l2_read_word = (word, request);
+        self.l2_read_at = self.instret;
         let mut data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP);
-        // A PM load of the word the DM half just read has it two cycles
-        // after the DM half could, and one such load every 11 cycles at most
-        // (set 136, l2_same_*: 11, 13, 14 and 26 cycles a pass in loops of
-        // 1 to 4 instructions, where the DM load alone takes 6, 12, 13, 24).
+        // A PM load of the word its instruction's DM half read has it two
+        // cycles after the DM half could, and one such load every 11 cycles
+        // at most (set 136, l2_same_*: 11, 13, 14 and 26 cycles a pass in
+        // loops of 1 to 4 instructions, where the DM load alone takes 6, 12,
+        // 13, 24); a PM load of the word an earlier instruction read waits
+        // for nothing more (set 222, lp_pm1_* and lp_pms*: a jump loop
+        // reading one word, run after run, costs what a DM load does).
         if same_pm {
             data = (data.max(self.cycles) + Self::L2_PM_SAME_WAIT).max(self.l2_pm_same + Self::L2_PM_SAME_INTERVAL);
             self.l2_pm_same = data;
@@ -3743,6 +3765,7 @@ impl<'p> Machine<'p> {
         // In a delayed branch's slots the fetch has gone to the target.
         let fetching = self.pending.map_or(pc, |(target, _)| target);
         self.pc = next;
+        self.cur_pc = pc;
         self.instret += 1;
         self.cycles += 1;
         if is_l2_code(pc) {

@@ -408,20 +408,17 @@ two agree (sw_l*, sw_p*).  Not established.
 
 ## selsim: PM loads from L2 in line
 
-simcal_mb.py set 222 (2026-11-14): loads from L2 in line through an I8
-set five NOPs before cost the board what the same loads over the DM bus
-cost, 256 runs each: 1 to 4 loads of successive words take 1352, 1418,
-1485 and 1552 ticks, of one word the same, over the DM bus 1351, 1415,
-1479 and 1543.  selsim charges each PM load its 22 cycles in turn (1415,
-2119, 2824 and 3528 ticks; one word 1415 to 2439), from the rule that a
-PM request goes out a stage before the load executes (set 136: a loop of
-one PM load from L2 takes 22 cycles a pass, of a DM load 6).  Two PM
-loads one or two NOPs apart overlap on the board as well (1418, 1451),
-three NOPs apart they do not (2120, selsim 2248); a DM load after a PM
-one costs a cycle a run less than selsim has (1415 against 1448).  Set
-217's pu_ld2_l2 is the same pair (board 1354 to 2766 by place and loop,
-selsim 2055 to 4168).  A rule that fits set 136's loops, these and the
-three-NOP gap is not established.
+simcal_mb.py sets 222, 246 and 248 (2026-11-14 and 15): out of a
+hardware loop a PM load from L2 whose fetch the conflict cache holds
+requests its word as a DM load does, so loads in a jump loop overlap,
+run after run; run once in line, or in a hardware loop, they go one by
+one as selsim has had them (a stage before they execute).  In selsim
+since then.  Left: in set 222 the board's runs differ by 1 or 2 cycles
+with one NOP of padding where selsim's do not (lp_pms1_p1, lp_pmdm_p0);
+a PM load in a DO loop entered right after a DM load from L2 costs the
+board what a DM load does and selsim 2 cycles more a run (set 247,
+le_pm_*); cctest_gcc_20020406_1 went 0 to -16 with one cached read of
+DUPFFexgcd's.  Not established.
 
 ## selsim: a loop's first pass in L2 code
 
