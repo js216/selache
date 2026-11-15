@@ -423,35 +423,19 @@ one costs a cycle a run less than selsim has (1415 against 1448).  Set
 selsim 2055 to 4168).  A rule that fits set 136's loops, these and the
 three-NOP gap is not established.
 
-## selsim: a branch's wait for its flags on a loop's first pass
+## selsim: a loop's first pass in L2 code
 
-simcal_mb.py sets 213 and 221 (2026-11-14): a conditional jump at place
-1 to 5 of a hardware loop's body whose flags the instruction before
-sets costs the first pass what a DAG wait of five there does
-(first_pass_extra: 2, 3, 4, 5 and 1 cycles at places 1 to 5, none
-later), taken or not, once a run of the loop whatever its passes; selsim
-charges the wait alone.  Set 211 shows it too: a delayed conditional
-jump to itself at places 3 to 5 of a DO loop's body.  Holding the
-flag wait with the DAG and compute waits in that rule makes the three
-sets exact, and of the older sets moves only 142 to 145 and 167, 112
-variants, each from 1 to 10 cycles a run short to exact (polybench lu's
-loops and set 167's jumps after their flags' setter early in a loop).
-Over 550 corpus cases built at 070cb8cc (every tenth core and csmith
-case, every fifth tsvc, every twentieth gcc, all llvm-bench) it moves
-16, against their board counts: 13 closer (cctest_gcc_dgt_crc_4 and
-_crc8_data8_xorOustideFor -1528 to 0, cctest_vla_loop_lifetime -600 to
-0, polybench lu -96 to 0, ludcmp -288 to +48, tsvc s114 -8304 to
--7304), cctest_perf_far_exit 0 to +8 and tsvc s255 +32 to +40, at their
-@sim_err of 8 and 40, and cctest_llvm_bench_misc_lowercase from -8 to
--72 against 16.  far_exit's change is 2 cycles, a jump at place 1 of a
-200-pass loop's body, which carry the count across a tick.  lowercase's own change is +3 cycles (a
-1000-pass loop testing `R0 = PASS R0` at place 2, set 221's
-fj_*_s2_j2 shape) and +1 in malloc; the rest is a putchar poll fewer:
-the program waits on UART0 about 74000 cycles a character, and the
-cycles move the end of a wait across a 72-cycle poll, every later
-character's wait with it.  The board has the old count of polls, so
-selsim's UART wait or another 4 cycles before it are off; which is not
-established, and the rule is not in selsim (branch todo-sim-firstpass).
+simcal_mb.py sets 213, 221, 244 and 245 (2026-11-14 and 15): on a
+hardware loop's first pass a conditional jump right after its flags'
+setter costs what a DAG wait of five there does (first_pass_extra), and
+a jump that goes by time 2 of the pass costs the run up to time 3 taken,
+a cycle not taken; both are in selsim for code in L1.  Set 251 runs sets
+221 and 245 with the code in L2, where the board takes 10 to 20 % longer
+than selsim with or without the rules (the L2 fetch, Simulation in
+TODO), so whether the first pass in L2 pays them is not established;
+counted there, libsel's formatter loops put llvm 2005_07_17_INT_To_FP
+(+24), 2003_08_11_VaListArg (+16) and five other printing cases over the
+board.
 
 ## selsim: an unconditional jump to the next instruction before a conditional jump
 

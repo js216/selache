@@ -1,0 +1,26 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb fj_a0_pre0 195
+mb fj_a0_pre4 211
+mb fj_a0_pre8 227
+mb fj_a0_ct 219
+mb fj_a0_cn 203
+mb fj_a0_db 195
+mb fj_a1_pre0 199
+mb fj_a1_pre4 215
+mb fj_a1_pre8 231
+mb fj_a1_ct 223
+mb fj_a1_cn 203
+mb fj_a1_db 199
+mb fj_a2_pre0 203
+mb fj_a2_pre4 219
+mb fj_a2_pre8 235
+mb fj_a2_ct 227
+mb fj_a2_cn 203
+mb fj_a2_db 203
+mb fj_a3_pre0 207
+mb fj_a3_pre4 223
+mb fj_a3_pre8 239
+mb fj_a3_ct 231
+mb fj_a3_cn 199
+mb fj_a3_db 207
+got 55 ticks 40fe9

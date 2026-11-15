@@ -714,6 +714,7 @@ pub struct Machine<'p> {
     addr_ready: u64,
     /// The cycles this instruction waited for a compute's result.
     compute_held: u64,
+    flag_held: u64,
     /// The running instruction is in a taken delayed branch's slots.
     in_slot: bool,
     /// The instret of the last conditional shift whose condition the
@@ -903,6 +904,7 @@ impl<'p> Machine<'p> {
             pm_store_load: [0; 16],
             addr_ready: 0,
             compute_held: 0,
+            flag_held: 0,
             in_slot: false,
             late_cond_shift: (0, Vec::new()),
             l2_fetch_part: 0,
@@ -3683,7 +3685,8 @@ impl<'p> Machine<'p> {
         }
         let set = Self::cond_flags(cond).iter().map(|&g| self.flags_before[g]).max().unwrap_or(0);
         let since = self.cycles.saturating_sub(set + 1);
-        self.cycles += 5u64.saturating_sub(since);
+        self.flag_held = 5u64.saturating_sub(since);
+        self.cycles += self.flag_held;
     }
 
     fn resolve(pc: u32, t: BranchTarget) -> u32 {
@@ -3773,6 +3776,7 @@ impl<'p> Machine<'p> {
         self.addr_ready = 0;
         self.dag_waited_on = 0;
         self.compute_held = 0;
+        self.flag_held = 0;
         self.in_slot = in_delay;
         self.dp_imposed = 0;
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
@@ -3801,6 +3805,7 @@ impl<'p> Machine<'p> {
                 missed_in_line += u64::from(in_line);
             }
         }
+        let flushes_before = self.flushes;
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
@@ -3970,8 +3975,16 @@ impl<'p> Machine<'p> {
         }
 
         // An E2-active loop's first pass: a wait early in it costs more on
-        // the board than the wait (first_pass_extra).
-        let held = self.dag_held + self.compute_held;
+        // the board than the wait (first_pass_extra), a branch's for its
+        // flags too (xtest/simcal_mb.py sets 213 and 221: a conditional
+        // jump at places 1 to 5 after its flags' setter, taken or not).
+        // Code in L2 was not measured for it: there the fetch costs more
+        // than the rule (set 251, sets 221 and 245 in L2, 10 to 20 % long
+        // on the board against selsim either way), and the flags' wait of
+        // libsel's formatter loops counted put cctest_llvm cases such as
+        // 2005_07_17_INT_To_FP over the board.
+        let flag_held = if is_l2_code(pc) { 0 } else { self.flag_held };
+        let held = self.dag_held + self.compute_held + flag_held;
         let body_len = match self.loops.last() {
             Some(lp) if self.dp_imposed > 0 && lp.first.is_some() => Some(self.loop_body(lp.start, lp.end).map_err(Self::stop)?.len()),
             _ => None,
@@ -3981,6 +3994,19 @@ impl<'p> Machine<'p> {
                 let at = u64::from(fp.place) + fp.late;
                 let extra = first_pass_extra(at, held);
                 lp.exit.wait(at, held, extra);
+                // A jump that goes by time 2 of the first pass, its waits
+                // done, costs the loop's run up to time 3 taken, a cycle
+                // not, delayed or not, what the rule above charges it
+                // included (xtest/simcal_mb.py sets 244 and 245: places 0
+                // to 2 against every later target, 1 to 8 passes, NOPs
+                // before the DO; set 233; set 221: none once its flags'
+                // wait puts it past time 2).
+                if let (Instruction::Branch { call: false, la: false, .. }, 0..=2, false) = (instr, at + held, is_l2_code(pc)) {
+                    let jump = if self.flushes != flushes_before { 3 - at - held } else { 1 };
+                    let more = jump.saturating_sub(extra);
+                    lp.exit.extra += more;
+                    lp.exit.left += more;
+                }
                 if self.dp_imposed > 0 {
                     let len = body_len.unwrap_or(0);
                     fp.late += lp.exit.dp_stall(len, fp.place, self.dp_imposed, fp.late + held - extra);
