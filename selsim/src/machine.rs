@@ -4246,6 +4246,9 @@ impl<'p> Machine<'p> {
                 true
             }
             // No data register, so nothing for PEy to do.
+            // A compute beside a DAG modify runs on PEy too; the modify
+            // is the DAG's alone.
+            DagModify { compute: Some(_), .. } => true,
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
             Branch { call: false, .. } => false,
             // A store goes to both locations whatever is stored: a register
@@ -4650,11 +4653,24 @@ impl<'p> Machine<'p> {
                     _ => return Err(format!("BIT op {op}")),
                 }
             }
-            // Bits as selinstr's StackOp: 0x10 PUSH STS, 0x08 POP STS,
-            // 0x01 FLUSH CACHE.
+            // Bits as selinstr's StackOp: 0x20 POP LOOP, 0x10 PUSH STS,
+            // 0x08 POP STS, 0x02 POP PCSTK, 0x01 FLUSH CACHE.
             StackOp { ops } => {
                 if ops & 0x01 != 0 {
                     self.conflict_cache = ConflictCache::default();
+                }
+                // The loop address and counter stacks pop together; the
+                // counter entry is the one an LCE loop pushed, as (LA)
+                // pops it.
+                if ops & 0x20 != 0 {
+                    let lp = self.loops.pop().ok_or("POP LOOP with an empty loop stack")?;
+                    self.cycles += lp.exit.cost(false);
+                    if lp.term == 15 {
+                        self.curlcntr.pop();
+                    }
+                }
+                if ops & 0x02 != 0 {
+                    self.pcstk.pop().ok_or("POP PCSTK with an empty PC stack")?;
                 }
                 if ops & 0x10 != 0 {
                     self.sts.push((self.mode1, self.astat_x()));
@@ -4664,7 +4680,7 @@ impl<'p> Machine<'p> {
                     self.mode1 = m1;
                     self.astat = Astat::from_u32(a);
                 }
-                if ops & !0x19 != 0 {
+                if ops & !0x3B != 0 {
                     return Err(format!("stack op {ops:#x} is not modelled"));
                 }
             }
@@ -6663,6 +6679,50 @@ mod tests {
             "FLUSH CACHE",
         ]);
         assert_ne!(m.mode1 & 0x10000, 0);
+    }
+
+    /// POP LOOP and POP PCSTK inside a counter loop leave it: a jump out
+    /// runs on with no loop or PC stack entry left.
+    #[test]
+    fn pop_loop_and_pcstk_leave_a_loop() {
+        let m = run(&[
+            "LCNTR = 5 , DO (PC, 8) UNTIL LCE",
+            "R0 = R0 + 1",
+            "POP LOOP , POP PCSTK",
+            "JUMP (PC, 9)",
+            "NOP",
+            "NOP",
+            "NOP",
+            "NOP",
+            "NOP",
+            "NOP",
+            "NOP",
+            "NOP",
+            "R1 = 7",
+        ]);
+        assert_eq!((m.r[0] >> 8, m.r[1] >> 8), (1, 7));
+        assert!(m.loops.is_empty() && m.pcstk.is_empty() && m.curlcntr.is_empty());
+    }
+
+    /// In SIMD mode a compute beside a DAG modify runs on both elements
+    /// and the modify once.
+    #[test]
+    fn simd_compute_beside_a_dag_modify() {
+        let m = run(&[
+            "R2 = 3",
+            "R8 = 4",
+            "I5 = 0x2C0000",
+            "M5 = 2",
+            "S2 = R8",
+            "S8 = R8",
+            "BIT SET MODE1 0x200000",
+            "NOP",
+            "R0 = R2 + R8 , I4 = MODIFY (I5, M5)",
+            "BIT CLR MODE1 0x200000",
+            "NOP",
+            "R3 = S0",
+        ]);
+        assert_eq!((m.r[0] >> 8, m.r[3] >> 8, m.i[4]), (7, 8, 0x2C0002));
     }
 
     const MN: u32 = 1 << 6;
