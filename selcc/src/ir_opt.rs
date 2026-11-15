@@ -4474,6 +4474,317 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
     start
 }
 
+/// The most quotient bits an unsigned 64-bit division by a constant takes
+/// in line, a compare and subtract each: a step costs about one pass of the
+/// runtime's loop, and the call's set-up and return outweigh this many.
+const WIDE_QUOTIENT_BITS: u32 = 4;
+
+/// A 64-bit division or remainder by a constant, made of words where the
+/// operands allow (SELCC_NO=narrow_divisions: each stays a runtime call):
+///
+/// * a dividend nearer zero than the divisor: the quotient 0, the
+///   remainder the dividend;
+/// * a dividend widened from a word and a divisor that fits one: the word
+///   division, widened -- a quotient and remainder of word values are word
+///   values, but for a signed one divided by -1;
+/// * a power of two: shifts and masks;
+/// * an unsigned divisor of 2^60 or more: a quotient of at most four bits,
+///   a step of compare and subtract each (`step_wide_divisions`).
+///
+/// Operands are followed through pairs set once.
+pub fn narrow_wide_divisions(ops: &[IrOp]) -> Vec<IrOp> {
+    narrow_divisions(ops, false)
+}
+
+/// The steps of `narrow_wide_divisions` for a large unsigned divisor, made
+/// once dead-code elimination is done: a division nothing reads goes
+/// whole, where its steps would leave a compare behind.
+pub fn step_wide_divisions(ops: &[IrOp]) -> Vec<IrOp> {
+    narrow_divisions(ops, true)
+}
+
+fn narrow_divisions(ops: &[IrOp], steps: bool) -> Vec<IrOp> {
+    if crate::switches::off("narrow_divisions") {
+        return ops.to_vec();
+    }
+    let mut defs: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for d in dest_vregs(op) {
+            *defs.entry(d).or_insert(0) += 1;
+        }
+    }
+    let once = |v: &VReg| defs.get(v) == Some(&1);
+    let mut def_at: HashMap<VReg, usize> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        for d in dest_vregs(op) {
+            if once(&d) {
+                def_at.insert(d, i);
+            }
+        }
+    }
+    let def = |v: VReg| def_at.get(&v).map(|&i| &ops[i]);
+    let imm = |v: VReg| match def(v) {
+        Some(IrOp::LoadImm(_, k)) => Some(w32(*k)),
+        _ => None,
+    };
+    // The values a word set once may hold, signed.
+    let word = |v: VReg| -> (i64, i64) {
+        let full = (i32::MIN as i64, i32::MAX as i64);
+        match def(v) {
+            Some(IrOp::LoadImm(_, k)) => (w32(*k), w32(*k)),
+            Some(IrOp::BitAnd(_, x, y)) => match (imm(*x), imm(*y)) {
+                (_, Some(m)) | (Some(m), _) if m >= 0 => (0, m),
+                _ => full,
+            },
+            Some(IrOp::Lshr(_, _, k)) => match imm(*k) {
+                Some(c) if (-31..=-1).contains(&c) => (0, (1i64 << (32 + c)) - 1),
+                _ => full,
+            },
+            Some(IrOp::BitFieldExtract { len, signed, .. }) if (1..32).contains(len) => {
+                if *signed {
+                    (-(1i64 << (len - 1)), (1i64 << (len - 1)) - 1)
+                } else {
+                    (0, (1i64 << len) - 1)
+                }
+            }
+            _ => full,
+        }
+    };
+    // A pair set once: its constant, or the range of the word it widens
+    // and whether it widens one; through copies, and a constant through
+    // negations and complements.
+    let pair = |v: VReg| -> Option<(i128, i128, bool)> {
+        let set_once = |v: VReg| once(&v) && once(&(v + 1)) && def_at.get(&v) == def_at.get(&(v + 1));
+        let mut v = v;
+        for _ in 0..8 {
+            match def(v).filter(|_| set_once(v)) {
+                Some(IrOp::Copy64(_, s)) => v = *s,
+                _ => break,
+            }
+        }
+        if !set_once(v) {
+            return None;
+        }
+        let constant = |mut v: VReg| -> Option<i64> {
+            let mut outer: Vec<fn(i64) -> i64> = Vec::new();
+            for _ in 0..8 {
+                if !set_once(v) {
+                    return None;
+                }
+                match def(v)? {
+                    IrOp::LoadImm64(_, k) => return Some(outer.iter().rev().fold(*k, |k, f| f(k))),
+                    IrOp::Neg64(_, s) => {
+                        outer.push(i64::wrapping_neg);
+                        v = *s;
+                    }
+                    IrOp::BitNot64(_, s) => {
+                        outer.push(|k| !k);
+                        v = *s;
+                    }
+                    IrOp::Copy64(_, s) => v = *s,
+                    _ => return None,
+                }
+            }
+            None
+        };
+        if let Some(k) = constant(v) {
+            return Some((k as i128, k as i128, false));
+        }
+        match def(v)? {
+            IrOp::SExtToLongLong(_, s) => {
+                let (lo, hi) = if once(s) { word(*s) } else { (i32::MIN as i64, i32::MAX as i64) };
+                Some((lo as i128, hi as i128, true))
+            }
+            IrOp::IntToLongLong(_, s) => {
+                let (lo, hi) = if once(s) { word(*s) } else { (i32::MIN as i64, i32::MAX as i64) };
+                Some(if lo == hi {
+                    let k = lo as u32 as i128;
+                    (k, k, true)
+                } else if lo >= 0 {
+                    (lo as i128, hi as i128, true)
+                } else {
+                    (0, u32::MAX as i128, true)
+                })
+            }
+            _ => None,
+        }
+    };
+    // A division nothing reads is left for dead-code elimination: its
+    // replacement would keep a compare, which writes the flags.
+    let read: HashSet<VReg> = ops.iter().flat_map(source_vregs).collect();
+    let mut next = fresh_vreg(ops);
+    let mut fresh = |n: u32| {
+        let v = next;
+        next += n;
+        v
+    };
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let (d, a, b, signed, rem) = match op {
+            IrOp::Div64(d, a, b) => (*d, *a, *b, true, false),
+            IrOp::Mod64(d, a, b) => (*d, *a, *b, true, true),
+            IrOp::UDiv64(d, a, b) => (*d, *a, *b, false, false),
+            IrOp::UMod64(d, a, b) => (*d, *a, *b, false, true),
+            _ => {
+                out.push(op.clone());
+                continue;
+            }
+        };
+        if !read.contains(&d) && !read.contains(&(d + 1)) {
+            out.push(op.clone());
+            continue;
+        }
+        let Some((c, c_hi, _)) = pair(b) else {
+            out.push(op.clone());
+            continue;
+        };
+        if c != c_hi {
+            out.push(op.clone());
+            continue;
+        }
+        // The divisor as the operation reads it, and the dividend's range
+        // in the same terms.
+        let c = if signed { c } else { c as i64 as u64 as i128 };
+        let (lo, hi, widened) = pair(a).unwrap_or((i64::MIN as i128, i64::MAX as i128, false));
+        let range = if signed || lo >= 0 { Some((lo, hi)) } else { None };
+        if c == 0 {
+            out.push(op.clone());
+            continue;
+        }
+        let bits = (c as u64).leading_zeros() + 1;
+        let stepped = !signed
+            && bits <= WIDE_QUOTIENT_BITS
+            && !c.unsigned_abs().is_power_of_two()
+            && !range.is_some_and(|(_, hi)| hi < c);
+        if steps != stepped {
+            out.push(op.clone());
+            continue;
+        }
+        if range.is_some_and(|(lo, hi)| -c.abs() < lo && hi < c.abs()) {
+            out.push(if rem { IrOp::Copy64(d, a) } else { IrOp::LoadImm64(d, 0) });
+            continue;
+        }
+        let word_value = |v: i128, s: bool| if s { i32::try_from(v).is_ok() } else { u32::try_from(v).is_ok() };
+        if let Some((lo, hi)) = range.filter(|_| widened) {
+            // Signed word division where both fit a signed word, unsigned
+            // where the dividend is not negative and both fit an unsigned.
+            let s = word_value(lo, true) && word_value(hi, true) && word_value(c, true) && c != -1;
+            let u = lo >= 0 && word_value(hi, false) && c > 0 && word_value(c, false);
+            if s || u {
+                let (n, cv, q) = (fresh(1), fresh(1), fresh(1));
+                out.push(IrOp::LongLongToInt(n, a));
+                out.push(IrOp::LoadImm(cv, w32(c as i64)));
+                out.push(match (s, rem) {
+                    (true, false) => IrOp::Div(q, n, cv),
+                    (true, true) => IrOp::Mod(q, n, cv),
+                    (false, false) => IrOp::UDiv(q, n, cv),
+                    (false, true) => IrOp::UMod(q, n, cv),
+                });
+                out.push(if s { IrOp::SExtToLongLong(d, q) } else { IrOp::IntToLongLong(d, q) });
+                continue;
+            }
+        }
+        // A power of two: a shift and a mask, rounded toward zero where
+        // signed by adding 2^k - 1 to a negative dividend first.
+        let m = c.unsigned_abs();
+        if m.is_power_of_two() && (!signed || m < 1 << 63) {
+            let k = m.trailing_zeros() as i64;
+            let neg = signed && c < 0;
+            if !signed {
+                if rem {
+                    let mask = fresh(2);
+                    out.push(IrOp::LoadImm64(mask, (m - 1) as i64));
+                    out.push(IrOp::BitAnd64(d, a, mask));
+                } else if k == 0 {
+                    out.push(IrOp::Copy64(d, a));
+                } else {
+                    let kv = fresh(1);
+                    out.push(IrOp::LoadImm(kv, k));
+                    out.push(IrOp::UShr64(d, a, kv));
+                }
+                continue;
+            }
+            if k == 0 {
+                out.push(match (rem, neg) {
+                    (true, _) => IrOp::LoadImm64(d, 0),
+                    (false, false) => IrOp::Copy64(d, a),
+                    (false, true) => IrOp::Neg64(d, a),
+                });
+                continue;
+            }
+            let (s63, sign, lift, bias, biased) = (fresh(1), fresh(2), fresh(1), fresh(2), fresh(2));
+            out.push(IrOp::LoadImm(s63, 63));
+            out.push(IrOp::Shr64(sign, a, s63));
+            out.push(IrOp::LoadImm(lift, 64 - k));
+            out.push(IrOp::UShr64(bias, sign, lift));
+            out.push(IrOp::Add64(biased, a, bias));
+            if rem {
+                let (mask, low) = (fresh(2), fresh(2));
+                out.push(IrOp::LoadImm64(mask, -(m as i64)));
+                out.push(IrOp::BitAnd64(low, biased, mask));
+                out.push(IrOp::Sub64(d, a, low));
+            } else {
+                let (kv, q) = (fresh(1), fresh(2));
+                out.push(IrOp::LoadImm(kv, k));
+                if neg {
+                    out.push(IrOp::Shr64(q, biased, kv));
+                    out.push(IrOp::Neg64(d, q));
+                } else {
+                    out.push(IrOp::Shr64(d, biased, kv));
+                }
+            }
+            continue;
+        }
+        // A quotient of a few bits: the last steps of a long division, each
+        // taking the divisor shifted where the remainder reaches it.
+        if steps {
+            let mut r = a;
+            let mut q: Option<VReg> = None;
+            for j in (0..bits).rev() {
+                let t = if j == 0 {
+                    b
+                } else {
+                    let t = fresh(2);
+                    out.push(IrOp::LoadImm64(t, ((c as u64) << j) as i64));
+                    t
+                };
+                let (all, m) = (fresh(1), fresh(1));
+                out.push(IrOp::LoadImm(all, -1));
+                out.push(IrOp::LoadImm(m, 0));
+                out.push(IrOp::UCmp64(r, t));
+                out.push(IrOp::CondMove(m, all, Cond::Ge));
+                if rem || j > 0 {
+                    let (m64, take) = (fresh(2), fresh(2));
+                    let left = if rem && j == 0 { d } else { fresh(2) };
+                    out.push(IrOp::SExtToLongLong(m64, m));
+                    out.push(IrOp::BitAnd64(take, t, m64));
+                    out.push(IrOp::Sub64(left, r, take));
+                    r = left;
+                }
+                if !rem {
+                    let (bit, qb) = (fresh(1), fresh(1));
+                    out.push(IrOp::LoadImm(bit, 1 << j));
+                    out.push(IrOp::BitAnd(qb, m, bit));
+                    q = Some(match q {
+                        None => qb,
+                        Some(p) => {
+                            let s = fresh(1);
+                            out.push(IrOp::BitOr(s, p, qb));
+                            s
+                        }
+                    });
+                }
+            }
+            if let Some(q) = q {
+                out.push(IrOp::IntToLongLong(d, q));
+            }
+            continue;
+        }
+        out.push(op.clone());
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -6462,4 +6773,194 @@ mod tests {
             "second LoadGlobal should reuse the first: {out:?}"
         );
     }
+
+    /// Both halves of the narrowing, in the order the pipeline runs them.
+    fn both(ops: &[IrOp]) -> Vec<IrOp> {
+        step_wide_divisions(&narrow_wide_divisions(ops))
+    }
+
+    /// Runs the straight-line word and pair operations
+    /// `narrow_wide_divisions` makes, the runtime calls by their C meaning.
+    fn run_divisions(ops: &[IrOp], regs: &mut HashMap<VReg, u32>) {
+        let mut flags = (false, false);
+        let pair = |r: &HashMap<VReg, u32>, v: VReg| (r[&(v + 1)] as u64) << 32 | r[&v] as u64;
+        let set = |r: &mut HashMap<VReg, u32>, v: VReg, x: u64| {
+            r.insert(v, x as u32);
+            r.insert(v + 1, (x >> 32) as u32);
+        };
+        for op in ops {
+            match *op {
+                IrOp::LoadImm(d, k) => {
+                    regs.insert(d, k as u32);
+                }
+                IrOp::LoadImm64(d, k) => set(regs, d, k as u64),
+                IrOp::Copy64(d, a) => set(regs, d, pair(regs, a)),
+                IrOp::SExtToLongLong(d, a) => set(regs, d, regs[&a] as i32 as i64 as u64),
+                IrOp::IntToLongLong(d, a) => set(regs, d, regs[&a] as u64),
+                IrOp::LongLongToInt(d, a) => {
+                    regs.insert(d, regs[&a]);
+                }
+                IrOp::BitAnd(d, a, b) => {
+                    regs.insert(d, regs[&a] & regs[&b]);
+                }
+                IrOp::BitOr(d, a, b) => {
+                    regs.insert(d, regs[&a] | regs[&b]);
+                }
+                IrOp::BitAnd64(d, a, b) => set(regs, d, pair(regs, a) & pair(regs, b)),
+                IrOp::Sub64(d, a, b) => set(regs, d, pair(regs, a).wrapping_sub(pair(regs, b))),
+                IrOp::Add64(d, a, b) => set(regs, d, pair(regs, a).wrapping_add(pair(regs, b))),
+                IrOp::Neg64(d, a) => set(regs, d, pair(regs, a).wrapping_neg()),
+                IrOp::BitNot64(d, a) => set(regs, d, !pair(regs, a)),
+                IrOp::Shr64(d, a, k) => set(regs, d, ((pair(regs, a) as i64) >> regs[&k]) as u64),
+                IrOp::UShr64(d, a, k) => set(regs, d, pair(regs, a) >> regs[&k]),
+                IrOp::UCmp64(a, b) => flags = (pair(regs, a) >= pair(regs, b), true),
+                IrOp::CondMove(d, a, Cond::Ge) => {
+                    assert!(flags.1, "a conditional move after no compare");
+                    if flags.0 {
+                        regs.insert(d, regs[&a]);
+                    }
+                }
+                IrOp::Div(d, a, b) => {
+                    regs.insert(d, (regs[&a] as i32).wrapping_div(regs[&b] as i32) as u32);
+                }
+                IrOp::Mod(d, a, b) => {
+                    regs.insert(d, (regs[&a] as i32).wrapping_rem(regs[&b] as i32) as u32);
+                }
+                IrOp::UDiv(d, a, b) => {
+                    regs.insert(d, regs[&a] / regs[&b]);
+                }
+                IrOp::UMod(d, a, b) => {
+                    regs.insert(d, regs[&a] % regs[&b]);
+                }
+                IrOp::Div64(d, a, b) => set(regs, d, (pair(regs, a) as i64).wrapping_div(pair(regs, b) as i64) as u64),
+                IrOp::Mod64(d, a, b) => set(regs, d, (pair(regs, a) as i64).wrapping_rem(pair(regs, b) as i64) as u64),
+                IrOp::UDiv64(d, a, b) => set(regs, d, pair(regs, a) / pair(regs, b)),
+                IrOp::UMod64(d, a, b) => set(regs, d, pair(regs, a) % pair(regs, b)),
+                IrOp::WriteGlobal64(..) => {}
+                ref other => panic!("not run here: {other:?}"),
+            }
+        }
+    }
+
+    /// Each 64-bit division of `x` (in vreg 0) by `c`, widened as `widen`
+    /// makes it, against the same division narrowed.
+    fn check_narrowed(widen: fn(VReg, VReg) -> IrOp, xs: &[u32], cs: &[i64]) -> usize {
+        let mut narrowed = 0;
+        for &c in cs {
+            for make in [IrOp::Div64, IrOp::Mod64, IrOp::UDiv64, IrOp::UMod64] {
+                let ops = vec![widen(10, 0), IrOp::LoadImm64(12, c), make(14, 10, 12), IrOp::WriteGlobal64(14, "r".into())];
+                let out = both(&ops);
+                if out.len() != ops.len() || !matches!(out[2], IrOp::Div64(..) | IrOp::Mod64(..) | IrOp::UDiv64(..) | IrOp::UMod64(..)) {
+                    narrowed += 1;
+                }
+                for &x in xs {
+                    let (mut want, mut got) = (HashMap::from([(0, x)]), HashMap::from([(0, x)]));
+                    run_divisions(&ops, &mut want);
+                    run_divisions(&out, &mut got);
+                    assert_eq!((got[&14], got[&15]), (want[&14], want[&15]), "x={x:#x} c={c:#x}: {out:?}");
+                }
+            }
+        }
+        narrowed
+    }
+
+    #[test]
+    fn wide_divisions_of_widened_words_are_word_divisions() {
+        let xs = [0, 1, 2, 7, 0x7fff_ffff, 0x8000_0000, 0x8000_0001, 0xffff_ffff, 0xffff_fffe, 12345, 0xdead_beef];
+        let cs = [1, 2, 3, 7, -1, -2, -7, 0x7fff_ffff, -0x8000_0000, 0x8000_0000, 0xffff_ffff, 0x1_0000_0000, 509340509,
+            8185918062915758447, -8185918062915758447, i64::MIN, i64::MAX];
+        assert!(check_narrowed(IrOp::SExtToLongLong, &xs, &cs) > 0);
+        assert!(check_narrowed(IrOp::IntToLongLong, &xs, &cs) > 0);
+    }
+
+    #[test]
+    fn a_large_unsigned_divisor_is_a_few_compare_and_subtract_steps() {
+        let cs: Vec<i64> = [1u64 << 63, (1 << 63) + 1, u64::MAX, u64::MAX - 1, 1 << 62, (1 << 62) + 3, 1 << 61,
+            0x1fff_ffff_ffff_ffff, 1 << 60, 8996543173899973184, 0x7cda_2459_d6c5_f240]
+            .iter()
+            .map(|&c| c as i64)
+            .collect();
+        for &c in &cs {
+            for make in [IrOp::UDiv64, IrOp::UMod64] {
+                let ops = vec![IrOp::LoadImm64(12, c), make(14, 10, 12), IrOp::WriteGlobal64(14, "r".into())];
+                let out = both(&ops);
+                assert!(!out.iter().any(|op| matches!(op, IrOp::UDiv64(..) | IrOp::UMod64(..))), "c={c:#x}: {out:?}");
+                let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+                let edges = [0, 1, c as u64 - 1, c as u64, c as u64 + 1, (c as u64).wrapping_mul(2), u64::MAX, u64::MAX - 1];
+                for k in 0..200 {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let v = if k < edges.len() { edges[k] } else { x };
+                    let regs = HashMap::from([(10, v as u32), (11, (v >> 32) as u32)]);
+                    let (mut want, mut got) = (regs.clone(), regs);
+                    run_divisions(&ops, &mut want);
+                    run_divisions(&out, &mut got);
+                    assert_eq!((got[&14], got[&15]), (want[&14], want[&15]), "x={v:#x} c={c:#x}");
+                }
+            }
+        }
+        let small = vec![IrOp::LoadImm64(12, (1 << 59) + 1), IrOp::UDiv64(14, 10, 12), IrOp::WriteGlobal64(14, "r".into())];
+        assert_eq!(both(&small), small);
+        let off = crate::switches::with_off("narrow_divisions", || both(&[IrOp::LoadImm64(12, -1), IrOp::UDiv64(14, 10, 12), IrOp::WriteGlobal64(14, "r".into())]));
+        assert!(matches!(off[1], IrOp::UDiv64(..)));
+    }
+
+    #[test]
+    fn a_wide_division_by_a_power_of_two_is_shifts() {
+        let mut cs: Vec<i64> = (0..63).flat_map(|k| [1i64 << k, -(1i64 << k)]).collect();
+        cs.push(i64::MIN);
+        for &c in &cs {
+            for make in [IrOp::Div64, IrOp::Mod64, IrOp::UDiv64, IrOp::UMod64] {
+                let ops = vec![IrOp::LoadImm64(12, c), make(14, 10, 12), IrOp::WriteGlobal64(14, "r".into())];
+                let out = both(&ops);
+                let signed = matches!(ops[1], IrOp::Div64(..) | IrOp::Mod64(..));
+                let left = out.iter().any(|op| matches!(op, IrOp::Div64(..) | IrOp::Mod64(..) | IrOp::UDiv64(..) | IrOp::UMod64(..)));
+                assert_eq!(left, signed && c == i64::MIN, "c={c:#x}: {out:?}");
+                let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+                let edges = [0, 1, u64::MAX, 1 << 63, (1 << 63) - 1, (1 << 63) + 1, c as u64, (c as u64).wrapping_sub(1), (c as u64).wrapping_add(1)];
+                for j in 0..100 {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let v = if j < edges.len() { edges[j] } else { x >> (j % 64) };
+                    if signed && v == 1 << 63 && c == -1 {
+                        continue;
+                    }
+                    let regs = HashMap::from([(10, v as u32), (11, (v >> 32) as u32)]);
+                    let (mut want, mut got) = (regs.clone(), regs);
+                    run_divisions(&ops, &mut want);
+                    run_divisions(&out, &mut got);
+                    assert_eq!((got[&14], got[&15]), (want[&14], want[&15]), "x={v:#x} c={c:#x}: {out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_division_sees_through_copies_and_negated_constants() {
+        for make in [IrOp::Div64, IrOp::Mod64] {
+            let ops = vec![
+                IrOp::SExtToLongLong(30, 0),
+                IrOp::Copy64(10, 30),
+                IrOp::LoadImm64(20, 7),
+                IrOp::Neg64(22, 20),
+                IrOp::BitNot64(24, 22),
+                IrOp::BitNot64(12, 24),
+                make(14, 10, 12),
+                IrOp::WriteGlobal64(14, "r".into()),
+            ];
+            let out = both(&ops);
+            assert!(out.iter().any(|op| matches!(op, IrOp::Div(..) | IrOp::Mod(..))), "{out:?}");
+            for x in [0u32, 1, 6, 7, 8, 0xffff_fff9, 0x8000_0000, 0x7fff_ffff] {
+                let (mut want, mut got) = (HashMap::from([(0, x)]), HashMap::from([(0, x)]));
+                run_divisions(&ops, &mut want);
+                run_divisions(&out, &mut got);
+                assert_eq!((got[&14], got[&15]), (want[&14], want[&15]), "x={x:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_division_nothing_reads_is_left_as_it_is() {
+        let ops = vec![IrOp::SExtToLongLong(10, 0), IrOp::LoadImm64(12, 1 << 62), IrOp::UMod64(14, 10, 12)];
+        assert_eq!(both(&ops), ops);
+    }
+
 }

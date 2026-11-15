@@ -5655,7 +5655,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 31] = [
+const IR_PASS_NAMES: [&str; 32] = [
     "branch_arith",
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
@@ -5675,6 +5675,7 @@ const IR_PASS_NAMES: [&str; 31] = [
     "forward_stack_loads",
     "hoist_invariants",
     "index_walks",
+    "narrow_wide_divisions",
     "number_values",
     "pair_lanes",
     "pipeline",
@@ -5922,6 +5923,26 @@ fn emit_function_with(
         }
     }
 
+    // Pin one vreg per ABI argument *slot*, not per parameter. Struct-
+    // by-value parameters consume multiple ABI slots (one 32-bit word
+    // each), so `params.len()` understates the count and leaves
+    // trailing struct words unpinned — regalloc then assigns those
+    // vregs to arbitrary registers and reads uninitialised data for
+    // every field past the first ABI slot of a multi-word struct.
+    let num_params = (lower_result.arg_slots as usize).min(target::ARG_REGS.len()) as u32;
+
+    // Scalar locals whose address is never taken live in vregs from here
+    // on.  The graph-colouring allocator is what keeps them in registers;
+    // the block-local one would flush them to memory at every label.
+    let graph = graph_allocator_for(&func.name);
+    let volatile: HashSet<crate::ir::VReg> = lower_result.volatile_loads.iter().copied().collect();
+    ir = if run("promote_frame_slots") && graph {
+        ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects, &lower_result.double_objects)
+    } else {
+        ir
+    };
+    ir = ir_pass!(ir, "narrow_wide_divisions", ir_opt::narrow_wide_divisions);
+
     // Decide up-front whether this function participates in an ABI
     // shape that routes data through R1: struct-by-value returns use
     // R0:R1 (or R1 as the hidden destination pointer), and 64-bit
@@ -5949,24 +5970,6 @@ fn emit_function_with(
         )
     });
 
-    // Pin one vreg per ABI argument *slot*, not per parameter. Struct-
-    // by-value parameters consume multiple ABI slots (one 32-bit word
-    // each), so `params.len()` understates the count and leaves
-    // trailing struct words unpinned — regalloc then assigns those
-    // vregs to arbitrary registers and reads uninitialised data for
-    // every field past the first ABI slot of a multi-word struct.
-    let num_params = (lower_result.arg_slots as usize).min(target::ARG_REGS.len()) as u32;
-
-    // Scalar locals whose address is never taken live in vregs from here
-    // on.  The graph-colouring allocator is what keeps them in registers;
-    // the block-local one would flush them to memory at every label.
-    let graph = graph_allocator_for(&func.name);
-    let volatile: HashSet<crate::ir::VReg> = lower_result.volatile_loads.iter().copied().collect();
-    ir = if run("promote_frame_slots") && graph {
-        ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects, &lower_result.double_objects)
-    } else {
-        ir
-    };
     // Loop work on the promoted IR: invariants out, counted loops onto
     // the loop hardware, and the counters those leave behind removed.
     use crate::switches::off;
@@ -6074,6 +6077,7 @@ fn emit_function_with(
     // magic-number multiply sequence (avoids the slow software divide).
     ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+    ir = ir_pass!(ir, "narrow_wide_divisions", ir_opt::step_wide_divisions);
     // Removing what nothing reads can have emptied a loop body.
     ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };
     // Not an optimisation: no instruction computes it.
