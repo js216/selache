@@ -1,0 +1,182 @@
+cmmr sysctl 0 l1c 0 btb 9
+.mb ug_g1_k0 278364
+.tv ug_g1_k0 a09854c9 a09854d8 a09854da a0997749 4 5 6 7 8 9 a b c d e f
+.mb ug_g1_k24 1160110
+.tv ug_g1_k24 a1063b81 a1063b90 a1063b92 a1075e01 4 5 6 7 8 9 a b c d e f
+.mb ug_g1_k48 2069698
+.tv ug_g1_k48 a1754411 a1754420 a1754422 a1766691 4 5 6 7 8 9 a b c d e f
+.mb ug_g9_k0 2979277
+.tv ug_g9_k0 a1e32a91 a1e32aa8 a1e32aaa a1e44d19 4 5 6 7 8 9 a b c d e f
+.mb ug_g9_k24 3870305
+.tv ug_g9_k24 a2511131 a2511148 a251114a a25233b9 4 5 6 7 8 9 a b c d e f
+.mb ug_g9_k48 4779890
+.tv ug_g9_k48 a2c019c9 a2c019e0 a2c019e2 a2c13c51 4 5 6 7 8 9 a b c d e f
+.mb ug_g37_k0 5689453
+.tv ug_g37_k0 a32f2299 a32f22cc a32f22ce a3304541 4 5 6 7 8 9 a b c d e f
+.mb ug_g37_k24 6599051
+.tv ug_g37_k24 a39f4d81 a39f4db4 a39f4db6 a3a07029 4 5 6 7 8 9 a b c d e f
+.mb ug_g37_k48 7527205
+.tv ug_g37_k48 a4109a51 a4109a84 a4109a86 a411bcf9 4 5 6 7 8 9 a b c d e f
+.mb ug_g101_k0 8455303
+.tv ug_g101_k0 a481e731 a481e7a4 a481e7a6 a4830a19 4 5 6 7 8 9 a b c d e f
+.mb ug_g101_k24 9383467
+.tv ug_g101_k24 a4f45681 a4f456f4 a4f456f6 a4f57969 4 5 6 7 8 9 a b c d e f
+.mb ug_g101_k48 10330203
+.tv ug_g101_k48 a56909f1 a5690a64 a5690a66 a56a2cd9 4 5 6 7 8 9 a b c d e f
+.mb ug_g263_k0 11286075
+.tv ug_g263_k0 a5dc9c21 a5dc9d36 a5dc9d38 a5ddbfa9 4 5 6 7 8 9 a b c d e f
+.mb ug_g263_k24 12223567
+.tv ug_g263_k24 a6502ea9 a6502fbe a6502fc0 a6515231 4 5 6 7 8 9 a b c d e f
+.mb ug_g263_k48 13179622
+.tv ug_g263_k48 a6c4e379 a6c4e48e a6c4e490 a6c60701 4 5 6 7 8 9 a b c d e f
+.mb ug_g500_k0 14135473
+.tv ug_g500_k0 a7387709 a738790b a738790d a7399b81 4 5 6 7 8 9 a b c d e f
+.mb ug_g500_k24 15073019
+.tv ug_g500_k24 a7ac0b89 a7ac0d8b a7ac0d8d a7ad3001 4 5 6 7 8 9 a b c d e f
+.mb ug_g500_k48 16029137
+.tv ug_g500_k48 a820c1f9 a820c3fb a820c3fd a821e671 4 5 6 7 8 9 a b c d e f
+.mb ug_g777_k0 16985004
+.tv ug_g777_k0 a89457a9 a8945ac0 a8945ac2 a8957d31 4 5 6 7 8 9 a b c d e f
+.mb ug_g777_k24 17922622
+.tv ug_g777_k24 a907ee21 a907f138 a907f13a a90913a9 4 5 6 7 8 9 a b c d e f
+.mb ug_g777_k48 18878803
+.tv ug_g777_k48 a97ca6c9 a97ca9e0 a97ca9e2 a97dcc51 4 5 6 7 8 9 a b c d e f
+.mb ug_g1000_k0 19834789
+.tv ug_g1000_k0 a9f16051 a9f16447 a9f16449 a9f286b9 4 5 6 7 8 9 a b c d e f
+.mb ug_g1000_k24 20791026
+.tv ug_g1000_k24 aa673ca9 aa67409f aa6740a1 aa686311 4 5 6 7 8 9 a b c d e f
+.mb ug_g1000_k48 21765818
+.tv ug_g1000_k48 aade3af1 aade3ee7 aade3ee9 aadf6159 4 5 6 7 8 9 a b c d e f
+.mb ug_g1500_k0 22740174
+.tv ug_g1500_k0 ab541949 ab541f33 ab541f35 ab5541a9 4 5 6 7 8 9 a b c d e f
+.mb ug_g1500_k24 23696539
+.tv ug_g1500_k24 abc9f999 abc9ff83 abc9ff85 abcb21f9 4 5 6 7 8 9 a b c d e f
+.mb ug_g1500_k48 24671458
+.tv ug_g1500_k48 ac40fbd1 ac4101bb ac4101bd ac422431 4 5 6 7 8 9 a b c d e f
+.mb ug_g2000_k0 25645939
+.tv ug_g2000_k0 acb6de19 acb6e5f7 acb6e5f9 acb80869 4 5 6 7 8 9 a b c d e f
+.mb ug_g2000_k24 26602429
+.tv ug_g2000_k24 ad2cc261 ad2cca3f ad2cca41 ad2decb1 4 5 6 7 8 9 a b c d e f
+.mb ug_g2000_k48 27577475
+.tv ug_g2000_k48 ada3c891 ada3d06f ada3d071 ada4f2e1 4 5 6 7 8 9 a b c d e f
+.mb ug_g2500_k0 28552084
+.tv ug_g2500_k0 ae19aed1 ae19b8a3 ae19b8a5 ae1adb19 4 5 6 7 8 9 a b c d e f
+.mb ug_g2500_k24 29508702
+.tv ug_g2500_k24 ae8f9709 ae8fa0db ae8fa0dd ae90c351 4 5 6 7 8 9 a b c d e f
+.mb ug_g2500_k48 30483874
+.tv ug_g2500_k48 af06a129 af06aafb af06aafd af07cd71 4 5 6 7 8 9 a b c d e f
+.mb ug_g3000_k0 31458608
+.tv ug_g3000_k0 af7c8b51 af7c9717 af7c9719 af7db989 4 5 6 7 8 9 a b c d e f
+.mb ug_g3000_k24 32415350
+.tv ug_g3000_k24 aff27771 aff28337 aff28339 aff3a5a9 4 5 6 7 8 9 a b c d e f
+.mb ug_g3000_k48 33390647
+.tv ug_g3000_k48 b0698581 b0699147 b0699149 b06ab3b9 4 5 6 7 8 9 a b c d e f
+.mb ug_g3500_k0 34365508
+.tv ug_g3500_k0 b0df7361 b0df811b b0df811d b0e0a391 4 5 6 7 8 9 a b c d e f
+.mb ug_g3500_k24 35322370
+.tv ug_g3500_k24 b1556381 b155713b b155713d b15693b1 4 5 6 7 8 9 a b c d e f
+.mb ug_g3500_k48 36297795
+.tv ug_g3500_k48 b1cc7589 b1cc8343 b1cc8345 b1cda5b9 4 5 6 7 8 9 a b c d e f
+.mb ug_g3712_k0 37273034
+.tv ug_g3712_k0 b2426631 b24274bf b24274c1 b2439731 4 5 6 7 8 9 a b c d e f
+.mb ug_g3712_k24 38229948
+.tv ug_g3712_k24 b2b857f1 b2b8667f b2b86681 b2b988f1 4 5 6 7 8 9 a b c d e f
+.mb ug_g3712_k48 39205425
+.tv ug_g3712_k48 b32f6b99 b32f7a27 b32f7a29 b3309c99 4 5 6 7 8 9 a b c d e f
+.mb ug_g4000_k0 40180650
+.tv ug_g4000_k0 b3a55e31 b3a56ddf b3a56de1 b3a69051 4 5 6 7 8 9 a b c d e f
+.mb ug_g4000_k24 41137636
+.tv ug_g4000_k24 b41b51f9 b41b61a7 b41b61a9 b41c8419 4 5 6 7 8 9 a b c d e f
+.mb ug_g4000_k48 42113178
+.tv ug_g4000_k48 b49267b1 b492775f b4927761 b49399d1 4 5 6 7 8 9 a b c d e f
+.mb ug_g4500_k0 43088284
+.tv ug_g4500_k0 b5085d79 b5086f1b b5086f1d b5099191 4 5 6 7 8 9 a b c d e f
+.mb ug_g4500_k24 44045399
+.tv ug_g4500_k24 b57e5539 b57e66db b57e66dd b57f8951 4 5 6 7 8 9 a b c d e f
+.mb ug_g4500_k48 45021068
+.tv ug_g4500_k48 b5f56ee1 b5f58083 b5f58085 b5f6a2f9 4 5 6 7 8 9 a b c d e f
+.mb ug_g5000_k0 45996299
+.tv ug_g5000_k0 b66b6891 b66b7c27 b66b7c29 b66c9e99 4 5 6 7 8 9 a b c d e f
+.mb ug_g5000_k24 46953538
+.tv ug_g5000_k24 b6e16431 b6e177c7 b6e177c9 b6e29a39 4 5 6 7 8 9 a b c d e f
+.mb ug_g5000_k48 47929331
+.tv ug_g5000_k48 b75881b9 b758954f b7589551 b759b7c1 4 5 6 7 8 9 a b c d e f
+.mb ug_g5500_k0 48904687
+.tv ug_g5500_k0 b7ce7f51 b7ce94db b7ce94dd b7cfb751 4 5 6 7 8 9 a b c d e f
+.mb ug_g5500_k24 49862052
+.tv ug_g5500_k24 b8447ee1 b844946b b844946d b845b6e1 4 5 6 7 8 9 a b c d e f
+.mb ug_g5500_k48 50837971
+.tv ug_g5500_k48 b8bba059 b8bbb5e3 b8bbb5e5 b8bcd859 4 5 6 7 8 9 a b c d e f
+.mb ug_g6000_k0 51813452
+.tv ug_g6000_k0 b931a1e1 b931b95f b931b961 b932dbd1 4 5 6 7 8 9 a b c d e f
+.mb ug_g6000_k24 52770942
+.tv ug_g6000_k24 b9a7a561 b9a7bcdf b9a7bce1 b9a8df51 4 5 6 7 8 9 a b c d e f
+.mb ug_g6000_k48 53746987
+.tv ug_g6000_k48 ba1ecac9 ba1ee247 ba1ee249 ba2004b9 4 5 6 7 8 9 a b c d e f
+.mb ug_g6500_k0 54722595
+.tv ug_g6500_k0 ba94d041 ba94e9b3 ba94e9b5 ba960c29 4 5 6 7 8 9 a b c d e f
+.mb ug_g6500_k24 55680212
+.tv ug_g6500_k24 bb0ad7b1 bb0af123 bb0af125 bb0c1399 4 5 6 7 8 9 a b c d e f
+.mb ug_g6500_k48 56656383
+.tv ug_g6500_k48 bb820109 bb821a7b bb821a7d bb833cf1 4 5 6 7 8 9 a b c d e f
+.mb ug_g7000_k0 57632116
+.tv ug_g7000_k0 bbf80a69 bbf825cf bbf825d1 bbf94841 4 5 6 7 8 9 a b c d e f
+.mb ug_g7000_k24 58589857
+.tv ug_g7000_k24 bc6e15b9 bc6e311f bc6e3121 bc6f5391 4 5 6 7 8 9 a b c d e f
+.mb ug_g7000_k48 59566152
+.tv ug_g7000_k48 bce542f1 bce55e57 bce55e59 bce680c9 4 5 6 7 8 9 a b c d e f
+.mb ug_g7423_k0 60542077
+.tv ug_g7423_k0 bd5b4fe9 bd5b6cf6 bd5b6cf8 bd5c8f69 4 5 6 7 8 9 a b c d e f
+.mb ug_g7423_k24 61499924
+.tv ug_g7423_k24 bdd15e89 bdd17b96 bdd17b98 bdd29e09 4 5 6 7 8 9 a b c d e f
+.mb ug_g7423_k48 62476325
+.tv ug_g7423_k48 be488f11 be48ac1e be48ac20 be49ce91 4 5 6 7 8 9 a b c d e f
+.mb ug_g7424_k0 63452725
+.tv ug_g7424_k0 bebe9db1 bebebabf bebebac1 bebfdd31 4 5 6 7 8 9 a b c d e f
+.mb ug_g7424_k24 64410572
+.tv ug_g7424_k24 bf34ac61 bf34c96f bf34c971 bf35ebe1 4 5 6 7 8 9 a b c d e f
+.mb ug_g7424_k48 65386975
+.tv ug_g7424_k48 bfabdcf9 bfabfa07 bfabfa09 bfad1c79 4 5 6 7 8 9 a b c d e f
+.mb ug_g7500_k0 66363312
+.tv ug_g7500_k0 c021ebb9 c0220913 c0220915 c0232b89 4 5 6 7 8 9 a b c d e f
+.mb ug_g7500_k24 67321173
+.tv ug_g7500_k24 c097fb19 c0981873 c0981875 c0993ae9 4 5 6 7 8 9 a b c d e f
+.mb ug_g7500_k48 68297598
+.tv ug_g7500_k48 c10f2c61 c10f49bb c10f49bd c1106c31 4 5 6 7 8 9 a b c d e f
+.mb ug_g8000_k0 69273585
+.tv ug_g8000_k0 c1853d69 c1855cb7 c1855cb9 c1867f29 4 5 6 7 8 9 a b c d e f
+.mb ug_g8000_k24 70231571
+.tv ug_g8000_k24 c1fb50a9 c1fb6ff7 c1fb6ff9 c1fc9269 4 5 6 7 8 9 a b c d e f
+.mb ug_g8000_k48 71208120
+.tv ug_g8000_k48 c27285d1 c272a51f c272a521 c273c791 4 5 6 7 8 9 a b c d e f
+.mb ug_g9000_k0 72183794
+.tv ug_g9000_k0 c2e89cb1 c2e8bfe7 c2e8bfe9 c2e9e259 4 5 6 7 8 9 a b c d e f
+.mb ug_g9000_k24 73142030
+.tv ug_g9000_k24 c35eb7c1 c35edaf7 c35edaf9 c35ffd69 4 5 6 7 8 9 a b c d e f
+.mb ug_g9000_k48 74118829
+.tv ug_g9000_k48 c3d5f4b9 c3d617ef c3d617f1 c3d73a61 4 5 6 7 8 9 a b c d e f
+.mb ug_g11000_k0 75093878
+.tv ug_g11000_k0 c44d3981 c44d6487 c44d6489 c44e86f9 4 5 6 7 8 9 a b c d e f
+.mb ug_g11000_k24 76071177
+.tv ug_g11000_k24 c4c5a801 c4c5d307 c4c5d309 c4c6f579 4 5 6 7 8 9 a b c d e f
+.mb ug_g11000_k48 77067030
+.tv ug_g11000_k48 c53f3869 c53f636f c53f6371 c54085e1 4 5 6 7 8 9 a b c d e f
+.mb ug_g13000_k0 78061133
+.tv ug_g13000_k0 c5b7aeb9 c5b7e18f c5b7e191 c5b90401 4 5 6 7 8 9 a b c d e f
+.mb ug_g13000_k24 79038932
+.tv ug_g13000_k24 c6302cd9 c6305faf c6305fb1 c6318221 4 5 6 7 8 9 a b c d e f
+.mb ug_g13000_k48 80035285
+.tv ug_g13000_k48 c6a9cce1 c6a9ffb7 c6a9ffb9 c6ab2229 4 5 6 7 8 9 a b c d e f
+.mb ug_g15000_k0 81029888
+.tv ug_g15000_k0 c72252d1 c7228d77 c7228d79 c723afe9 4 5 6 7 8 9 a b c d e f
+.mb ug_g15000_k24 82008187
+.tv ug_g15000_k24 c79ae099 c79b1b3f c79b1b41 c79c3db1 4 5 6 7 8 9 a b c d e f
+.mb ug_g15000_k48 83005041
+.tv ug_g15000_k48 c8149049 c814caef c814caf1 c815ed61 4 5 6 7 8 9 a b c d e f
+.mb ug_g22272_k0 83995532
+.tv ug_g22272_k0 c88d3a41 c88d914f c88d9151 c88eb3c1 4 5 6 7 8 9 a b c d e f
+.mb ug_g22272_k24 84975643
+.tv ug_g22272_k24 c90600e9 c90657f7 c90657f9 c9077a69 4 5 6 7 8 9 a b c d e f
+.mb ug_g22272_k48 85974317
+.tv ug_g22272_k48 c97fe979 c9804087 c9804089 c98162f9 4 5 6 7 8 9 a b c d e f
+got 55 ticks 52ef993

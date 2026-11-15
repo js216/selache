@@ -273,10 +273,21 @@ UART0 starts on SCLK0's grid, the first edge at least 6 cycles after the
 write, and UART0_STAT shows it sent 14 cycles after its last bit; selsim
 started it at the write and showed it 18 cycles on.  Both sets now match
 to the cycle (448 reads), and of the seven corpus cases the change moved
-six came closer to the board, four exact.  Printing without a pause,
-selsim's poll still catches THRE a poll (72 cycles) early now and then,
-a character or a few in fifty, and catches up after; what its read does
-there that the board's does not is not established.
+six came closer to the board, four exact.
+
+2026-11-15, simcal_mb.py sets 242, 243 and 250: system MMR writes land
+40 cycles apart, five SCLK0 cycles, not 41, and a read after a write
+waits out its 59th cycle, not its 58th.  The cycle a write too many was
+xtest_timer_init's six writes before the timer's first read: the read
+came out a grid step late at five phases of eight, so a case printing
+while "start" was still going out met UART0's polls a step off and
+selsim saw THRE a poll (72 cycles) early in one phase of nine.  Over
+7002 corpus cases 47 move, each by that poll, 45 closer (39 from -72 to
+exact); lacc_c89_union_float_assign (-16 to +56) and llvm
+2003_10_12_GlobalVarInitializers (-8 to +64) now show the error of
+their own code past the poll.  Still open (set 249): a character
+written within about 80 cycles of enabling UART0 goes out on the board
+as if written then; selsim starts it at the write.
 
 ## selsim: FIR0 soft lengths and long loads
 

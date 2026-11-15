@@ -1078,11 +1078,15 @@ impl<'p> Machine<'p> {
 
     /// A system MMR read waits for the system MMR writes before it to
     /// land: on the board a TIMER0 read right after a write to TIMER0 or
-    /// to UART0 ends 56 cycles later than alone, each further write 41
-    /// more (xtest/simcal_mb.py set 95; sets 90 and 94 for UART0_STAT
-    /// after UART0_THR).
-    const SMMR_WRITE_TO_READ: u64 = 58;
-    const SMMR_WRITE_SPACING: u64 = 41;
+    /// to UART0 ends 56 cycles later than alone, each further write 40
+    /// more, five SCLK0 cycles, whatever the phase the writes start at
+    /// (xtest/simcal_mb.py set 95; set 250: 1 to 8 writes at each phase;
+    /// sets 90 and 94 for UART0_STAT after UART0_THR).  The read waits out
+    /// the write's 59th cycle: a write a cycle past a SCLK0 edge pushes the
+    /// read a grid step later, at both reads (set 243; set 242 for the
+    /// poll after it).
+    const SMMR_WRITE_TO_READ: u64 = 59;
+    const SMMR_WRITE_SPACING: u64 = 40;
 
     /// UART0_STAT shows a character sent this many cycles after its last
     /// bit's time is up (xtest/simcal_mb.py set 134).
