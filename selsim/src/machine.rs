@@ -4276,6 +4276,24 @@ impl<'p> Machine<'p> {
     /// the DAG registers as they were before PEx's half moved them.
     fn simd_y(&mut self, instr: &Instruction, before: [u32; 16], pc: u32, next: u32) -> Result<(), String> {
         use Instruction::*;
+        // A transfer from a data register into one with no complement is
+        // PEx's alone; PEy runs only the compute beside it (on the board
+        // `R1 = R15 + R2, M4 = R15` leaves M4 with R15, not S15).  Under a
+        // condition the transfer needs it true in both elements (Type 5a),
+        // which is not modelled.
+        let compute_only;
+        let instr = match *instr {
+            UregTransfer { src_ureg, dst_ureg, cond, compute: Some(compute) }
+                if is_complemented(src_ureg) && !is_complemented(dst_ureg) =>
+            {
+                if cond != 31 {
+                    return Err("SIMD conditional transfer into a register with no complement is not modelled".into());
+                }
+                compute_only = Compute { cond, compute };
+                &compute_only
+            }
+            _ => instr,
+        };
         let doubled = match *instr {
             Compute { .. } | DualMove { .. } => true,
             ComputeLoadStore { .. } | ImmShift { .. } | ImmShiftMem { .. } => true,
@@ -4290,14 +4308,8 @@ impl<'p> Machine<'p> {
             URegMove { dest, .. } | UregTransfer { dst_ureg: dest, compute: None, .. } => is_complemented(dest),
             // With a compute PEy runs it and the transfer between the
             // complements (Programming Reference, Type 5a); a register
-            // with no complement is its own, so only a transfer from a
-            // data register into one without a complement has no PEy half
-            // to run again.
-            UregTransfer { src_ureg, dst_ureg, compute: Some(_), .. }
-                if is_complemented(dst_ureg) || !is_complemented(src_ureg) =>
-            {
-                true
-            }
+            // with no complement is its own.
+            UregTransfer { compute: Some(_), .. } => true,
             // No data register, so nothing for PEy to do.
             // A compute beside a DAG modify runs on PEy too; the modify
             // is the DAG's alone.
@@ -6776,6 +6788,28 @@ mod tests {
             "R3 = S0",
         ]);
         assert_eq!((m.r[0] >> 8, m.r[3] >> 8, m.i[4]), (7, 8, 0x2C0002));
+    }
+
+    /// A compute beside a transfer from a data register into one with no
+    /// complement: PEy runs the compute, and the register gets PEx's value
+    /// alone (on the board M4 = R15's 0x11 and S1 = 0x23).
+    #[test]
+    fn simd_compute_beside_a_transfer_into_a_dag_register() {
+        let m = run(&[
+            "R15 = 0x11",
+            "R2 = 1",
+            "S15 = R15",
+            "S2 = R2",
+            "R3 = 0x22",
+            "S15 = R3",
+            "BIT SET MODE1 0x200000",
+            "NOP",
+            "R1 = R15 + R2 , M4 = R15",
+            "BIT CLR MODE1 0x200000",
+            "NOP",
+            "R3 = S1",
+        ]);
+        assert_eq!((m.m[4], m.r[1] >> 8, m.r[3] >> 8), (0x11, 0x12, 0x23));
     }
 
     const MN: u32 = 1 << 6;
