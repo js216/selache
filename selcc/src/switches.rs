@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 146] = [
+pub const SWITCHES: [(&str, &str); 147] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -67,6 +67,7 @@ pub const SWITCHES: [(&str, &str); 146] = [
     ("frame_layout", "frame objects keep the order they were declared in, however often a loop reaches them"),
     ("frame_live", "frame objects share slots only when their blocks are never alive at once, not wherever their values are never wanted at once"),
     ("frame_objects", "an escaped frame address reaches every slot below it, not only its object's"),
+    ("frame_peaks", "the inliner's frame cap adds up the frames of all the calls it inlines, though calls apart share slots, and forgets in its second round what the first added"),
     ("frame_reuse", "the objects of blocks that are never alive at once each keep slots of their own"),
     ("fuse", "no two instructions are merged into one"),
     ("global_apart", "accesses through walks of two different globals may touch one word"),

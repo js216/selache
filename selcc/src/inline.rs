@@ -28,7 +28,9 @@
 //! `INLINE_UNIT_GROWTH` percent (large-unit-insns 10000 and
 //! inline-unit-growth 40), and a frame past `LARGE_STACK_FRAME` words by
 //! at most `LARGE_STACK_FRAME_GROWTH` percent (large-stack-frame 256
-//! bytes, large-stack-frame-growth 1000).
+//! bytes, large-stack-frame-growth 1000).  As gcc counts it, the frame is
+//! the function's own and the largest of the inlined calls', not their
+//! sum: their objects share slots.
 //!
 //! Functions are taken callees first, so a callee has had its own calls
 //! inlined before it is measured and copied.  A function on a call cycle
@@ -423,6 +425,11 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
     let mut size: Vec<i64> = fns.iter().map(|f| cost(&f.ir.ops)).collect();
     let size0 = size.clone();
     let frames0: Vec<i64> = fns.iter().map(|f| f.ir.frame_size as i64).collect();
+    // The frame each function is expected to take, as gcc estimates it:
+    // its own and the largest of the calls inlined into it, whose objects
+    // share slots, being never wanted at once.
+    let peaks = !crate::switches::off("frame_peaks");
+    let mut inlined_peak = vec![0i64; fns.len()];
     let unit0: i64 = size.iter().sum();
     let unit_cap = LARGE_UNIT_INSNS.max(unit0 + unit0 * INLINE_UNIT_GROWTH / 100);
     let mut unit = unit0;
@@ -439,12 +446,12 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                 LARGE_FUNCTION_INSNS.max(size0[c] + size0[c] * LARGE_FUNCTION_GROWTH / 100);
             let frame0 = frames0[c];
             let frame_cap = LARGE_STACK_FRAME.max(frame0 + frame0 * LARGE_STACK_FRAME_GROWTH / 100);
+            let mut frame = if peaks { frame0 + inlined_peak[c] } else { frame0 };
             let known = constants(&ops);
             let looped = in_loop(&ops);
             let mut memo: HashMap<(usize, Vec<Option<i64>>), i64> = HashMap::new();
             let mut take: Vec<Option<usize>> = vec![None; ops.len()];
             let mut grown = size[c];
-            let mut frame = frame0;
             for (i, op) in ops.iter().enumerate() {
                 let Some((name, args)) = call_of(op) else {
                     continue;
@@ -496,7 +503,11 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                 let growth = body - op_cost(op);
                 // A callee called only here leaves the unit with its call.
                 let unit_growth = if once { growth - size[t] } else { growth };
-                let new_frame = frame + callee.frame_size as i64;
+                let new_frame = if peaks {
+                    frame.max(frame0 + frames0[t] + inlined_peak[t])
+                } else {
+                    frame + callee.frame_size as i64
+                };
                 // gcc checks these limits on every edge, a callee called
                 // once included (`can_inline_edge_by_limits_p`).
                 if grown + growth > fn_cap || unit + unit_growth > unit_cap || new_frame > frame_cap {
@@ -507,6 +518,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                 frame = new_frame;
                 take[i] = Some(t);
             }
+            inlined_peak[c] = frame - frame0;
             if take.iter().all(Option::is_none) {
                 fns[c].ir.ops = ops;
                 continue;
@@ -763,5 +775,32 @@ mod tests {
         let main = &fns[2].ir.ops;
         assert!(!main.iter().any(|op| matches!(op, IrOp::Call(_, n, _) if n == "once")), "{main:?}");
         assert_eq!(main.iter().filter(|op| matches!(op, IrOp::Call(_, n, _) if n == "twice")).count(), 2);
+    }
+
+    /// Calls inlined one after another share their frame slots, so the
+    /// frame cap counts the largest of their frames, not the sum, and a
+    /// call taken first does not use up the room of the others.
+    #[test]
+    fn calls_apart_count_their_largest_frame() {
+        let f = |name: &str, is_static: bool, ops: Vec<IrOp>, frame: u32| Fn {
+            name: name.into(),
+            is_static,
+            may_inline: true,
+            may_take: true,
+            section: None,
+            ir: lowered(ops, 0, frame),
+        };
+        let small = vec![IrOp::FrameAddr(1, 0), IrOp::Store(0, 1, 0), IrOp::Ret(None)];
+        let mut ops: Vec<IrOp> = vec![IrOp::Call(0, "big".into(), vec![])];
+        ops.extend((1..=40).map(|k| IrOp::Call(k, "small".into(), vec![])));
+        ops.push(IrOp::Ret(None));
+        let mut fns = vec![
+            f("big", true, vec![IrOp::FrameAddr(1, 0), IrOp::Store(0, 1, 0), IrOp::Ret(None)], 50),
+            f("small", true, small, 2),
+            f("main", false, ops, 6),
+        ];
+        inline_calls(&mut fns, &HashSet::new());
+        let main = &fns[2].ir.ops;
+        assert!(!main.iter().any(|op| matches!(op, IrOp::Call(..))), "{main:?}");
     }
 }
