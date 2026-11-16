@@ -2035,6 +2035,13 @@ impl<'p> Machine<'p> {
         let addr = self.i[n];
         let s = match width {
             MemWidth::Normal => 1,
+            // In long-word or short-word space a normal-word MODIFY
+            // raises ILADI (Table 6-12; the data sheet's Table 2 puts L1's
+            // long words at 0x40000-0x7FFFF and short words at
+            // 0x100000-0x1FFFFF).
+            MemWidth::Nw if (0x0004_0000..0x0008_0000).contains(&addr) || (0x0010_0000..0x0020_0000).contains(&addr) => {
+                return Err(format!("(NW) MODIFY of 0x{addr:08x}, in long-word or short-word space: ILADI"))
+            }
             MemWidth::Nw => self.scale_for(addr),
             // Outside byte space a short-word MODIFY raises ILADI
             // (Programming Reference, Table 6-12; on the board trap 8).
@@ -5765,6 +5772,25 @@ mod tests {
         let m = run(&["I4 = 0x3108BA00", "R0 = DM (49, I4)", "R1 = 3", "DM (49, I4) = R1", "R1 = DM (49, I4)",
                       "R2 = DM (136, I4)", "R3 = DM (0x3108B84C)"]);
         assert_eq!([0, 1, 2, 3].map(|k| (m.r[k] >> 8) as u32), [1, 3, 1, u32::MAX]);
+    }
+
+    /// A normal-word MODIFY of an address in long-word or short-word space
+    /// is illegal too (Table 6-12); the board raises ILADI on one in
+    /// short-word space (I4 = 0x19F818).  In normal-word space it steps a
+    /// word, in byte space four bytes.
+    #[test]
+    fn a_normal_word_modify_in_long_or_short_word_space_faults() {
+        for a in ["0x19F818", "0x48000"] {
+            let code = [format!("I4 = {a}"), "M4 = 3".into(), "I4 = MODIFY (I4, M4) (NW)".into()];
+            let refs: Vec<&str> = code.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program(&refs)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("ILADI")), "{a}");
+        }
+        let m = run(&["I4 = 0x90000", "M4 = 3", "I4 = MODIFY (I4, M4) (NW)"]);
+        assert_eq!(m.i[4], 0x90003);
+        let m = run(&["I4 = 0x240000", "M4 = 3", "I4 = MODIFY (I4, M4) (NW)"]);
+        assert_eq!(m.i[4], 0x24000C);
     }
 
     /// A read of a register selsim does not model faults with its
