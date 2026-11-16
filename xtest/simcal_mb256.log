@@ -1,0 +1,26 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sw_pm_n1_g0 12
+mb sw_pm_n1_g4 15
+mb sw_pm_n1_g12 16
+mb sw_pm_n2_g0 12
+mb sw_pm_n2_g4 15
+mb sw_pm_n2_g12 16
+mb sw_pm_n4_g0 15
+mb sw_pm_n4_g4 16
+mb sw_pm_n4_g12 17
+mb sw_pm_n8_g0 16
+mb sw_pm_n8_g4 16
+mb sw_pm_n8_g12 17
+mb sw_dm_n1_g0 12
+mb sw_dm_n1_g4 15
+mb sw_dm_n1_g12 16
+mb sw_dm_n2_g0 12
+mb sw_dm_n2_g4 15
+mb sw_dm_n2_g12 16
+mb sw_dm_n4_g0 15
+mb sw_dm_n4_g4 16
+mb sw_dm_n4_g12 17
+mb sw_dm_n8_g0 16
+mb sw_dm_n8_g4 16
+mb sw_dm_n8_g12 17
+got 55 ticks 45869

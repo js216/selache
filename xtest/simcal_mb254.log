@@ -1,0 +1,23 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb dp_do_k0_n 39
+mb dp_do_k0_p 72
+mb dp_jl_k0 80
+mb dp_do_k1_n 45
+mb dp_do_k1_p 68
+mb dp_jl_k1 80
+mb dp_do_k2_n 60
+mb dp_do_k2_p 70
+mb dp_jl_k2 85
+mb dp_do_k3_n 66
+mb dp_do_k3_p 108
+mb dp_jl_k3 124
+mb dp_do_k4_n 65
+mb dp_do_k4_p 107
+mb dp_jl_k4 124
+mb dp_do_k5_n 69
+mb dp_do_k5_p 74
+mb dp_jl_k5 128
+mb dp_do_k6_n 69
+mb dp_do_k6_p 69
+mb dp_jl_k6 128
+got 55 ticks 38371

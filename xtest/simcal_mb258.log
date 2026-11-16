@@ -1,0 +1,22 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb dh_dm_k0 16
+mb dh_pm_k0 16
+mb dh_none_k0 13
+mb dh_pmonly_k0 16
+mb dh_dm_k1 16
+mb dh_pm_k1 16
+mb dh_none_k1 13
+mb dh_pmonly_k1 16
+mb dh_dm_k2 16
+mb dh_pm_k2 16
+mb dh_none_k2 16
+mb dh_pmonly_k2 16
+mb dh_dm_k3 16
+mb dh_pm_k3 16
+mb dh_none_k3 16
+mb dh_pmonly_k3 16
+mb dh_dm_k4 16
+mb dh_pm_k4 16
+mb dh_none_k4 16
+mb dh_pmonly_k4 16
+got 55 ticks 35621

@@ -1,0 +1,14 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb gz_stl2_g0 13
+mb gz_stb1_g0 13
+mb gz_ldb1_g0 13
+mb gz_none_g0 13
+mb gz_dual_d_g0 13
+mb gz_dual_p_g0 13
+mb gz_stl2_g4 16
+mb gz_stb1_g4 16
+mb gz_ldb1_g4 16
+mb gz_none_g4 16
+mb gz_dual_d_g4 16
+mb gz_dual_p_g4 16
+got 55 ticks 238a9

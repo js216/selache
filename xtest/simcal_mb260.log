@@ -1,0 +1,10 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sd_l2_n0 116
+mb sd_l2_n1 120
+mb sd_l2_n2 120
+mb sd_l2_n4 128
+mb sd_b1_n0 116
+mb sd_b1_n1 120
+mb sd_b1_n2 120
+mb sd_b1_n4 124
+got 55 ticks 17149

@@ -1,0 +1,14 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ba_near_g0 12
+mb ba_near_g4 15
+mb ba_near_g12 16
+mb ba_b0_g0 12
+mb ba_b0_g4 15
+mb ba_b0_g12 16
+mb ba_b128k_g0 12
+mb ba_b128k_g4 15
+mb ba_b128k_g12 16
+mb ba_b512k_g0 12
+mb ba_b512k_g4 15
+mb ba_b512k_g12 16
+got 55 ticks 22f99

@@ -1,0 +1,10 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb nu_ld_iw_dual 121
+mb nu_ld_iw_pm 68
+mb nu_ld_nop_dual 72
+mb nu_ld_nop_pm 68
+mb nu_nop_iw_dual 81
+mb nu_nop_iw_pm 71
+mb nu_nop_nop_dual 72
+mb nu_nop_nop_pm 71
+got 55 ticks 1bc0d
