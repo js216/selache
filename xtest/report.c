@@ -100,6 +100,10 @@ static unsigned put_fault(char *s, unsigned n)
 // timer wraps every 2^32 ticks.  The core's cycles since startup tell how
 // many times it did: startup ran before the timed window opened and this
 // runs after it closed, both far less than half a wrap away.
+// The result line, out of the stack: a case's deepest stack is its own.
+#pragma section("seg_l1_block3_bss", NO_INIT)
+static char wide[128];
+
 #pragma section("seg_l1_block3_swco")
 void xtest_report(const char *fmt, ...)
 {
@@ -115,7 +119,6 @@ void xtest_report(const char *fmt, ...)
 
    // CR LF, the fault line if any, then fmt with its last conversion made
    // %llx.
-   char wide[128];
    wide[0] = '\r';
    wide[1] = '\n';
    unsigned n = put_fault(wide, 2), last = 0;
