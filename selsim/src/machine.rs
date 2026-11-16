@@ -120,6 +120,13 @@ const DAI_RESET: [(u32, u32); 30] = [
     (0x190, 0x0569_4F9E), (0x1C0, 0x3DEF_7BDE), (0x1C4, 0x3DEF_7BDE), (0x1E0, 0x0E24_82CA), (0x1E4, 0x1348_D30F),
     (0x1E8, 0x1A55_45D6), (0x1EC, 0x1D71_F79B), (0x2E8, 0), (0x2EC, 0), (0x200, 0),
 ];
+/// The system protection unit's secure peripheral registers (reset 1)
+/// and its secure check register (reset all ones), which read back their
+/// writes.  What they guard is not modelled: a DMA selsim runs reaches
+/// memory whatever its peripheral's MSEC.
+const SPU0_SECUREP: u32 = 0x3108_BA00;
+const SPU0_SECUREPS: u32 = 137;
+const SPU0_SECURECHK: u32 = 0x3108_B84C;
 const PADS0_DAI0_IE: u32 = 0x3100_4460;
 const PADS0_DAI1_IE: u32 = 0x3100_4464;
 
@@ -1182,6 +1189,10 @@ impl<'p> Machine<'p> {
                     _ if uartdma::UartDma::holds(a) => self.uart_dma.read(a, self.cycles)?,
                     _ if dai_reset(a).is_some() => self.mmr.get(&a).copied().unwrap_or(dai_reset(a).unwrap_or(0)),
                     PADS0_DAI0_IE | PADS0_DAI1_IE => self.mmr.get(&a).copied().unwrap_or(0),
+                    _ if (SPU0_SECUREP..SPU0_SECUREP + 4 * SPU0_SECUREPS).contains(&a) && a % 4 == 0 => {
+                        self.mmr.get(&a).copied().unwrap_or(1)
+                    }
+                    SPU0_SECURECHK => self.mmr.get(&a).copied().unwrap_or(u32::MAX),
                     UART0_STAT => {
                         self.cycles = self.cycles.max(self.smmr_write_done);
                         self.uart_stat(self.cycles)
@@ -5745,6 +5756,15 @@ mod tests {
         let m = run(&["I4 = 0x310C9000", "R0 = DM (0x30, I4)", "R1 = 0x7", "DM (0x30, I4) = R1", "R1 = DM (0x30, I4)",
                       "I5 = 0x310CA000", "R2 = DM (0x7B, I5)", "R3 = DM (0x7B, I4)", "I6 = 0x31004460", "R4 = DM (0, I6)"]);
         assert_eq!([0, 1, 2, 3, 4].map(|k| (m.r[k] >> 8) as u32), [0x2526_30C2, 7, 0x1D71_F79B, 0x1D71_F79B, 0]);
+    }
+
+    /// The SPU's secure peripheral registers read 1 until written, its
+    /// secure check register all ones.
+    #[test]
+    fn the_spu_registers_read_back() {
+        let m = run(&["I4 = 0x3108BA00", "R0 = DM (49, I4)", "R1 = 3", "DM (49, I4) = R1", "R1 = DM (49, I4)",
+                      "R2 = DM (136, I4)", "R3 = DM (0x3108B84C)"]);
+        assert_eq!([0, 1, 2, 3].map(|k| (m.r[k] >> 8) as u32), [1, 3, 1, u32::MAX]);
     }
 
     /// A read of a register selsim does not model faults with its
