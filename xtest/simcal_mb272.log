@@ -1,0 +1,8 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pd_b1_dual 68
+mb pd_b1_seq 69
+mb pd_b1_pm 68
+mb pd_l2_dual 72
+mb pd_l2_seq 72
+mb pd_l2_pm 68
+got 55 ticks 12441

@@ -1,0 +1,9 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb px_none 75
+mb px_stb1 71
+mb px_ldb1 71
+mb px_ldl2 108
+mb px_pldb1 75
+mb px_pstb1 75
+mb px_ldl2_pldb1 112
+got 55 ticks 141b5

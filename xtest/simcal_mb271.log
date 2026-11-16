@@ -1,0 +1,10 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pg2_g0 68
+mb pg2_g1 68
+mb pg2_g2 75
+mb pg2_g3 112
+mb pg2_g4 112
+mb pg2_g6 116
+mb pg2_g8 120
+mb pg2_g12 128
+got 55 ticks 14881
