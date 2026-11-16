@@ -6052,6 +6052,14 @@ fn emit_function_with(
     };
     // SELCC_NO=pair_lanes: no SIMD regions.
     ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
+    // SELCC_NO=jam_passes: an outer loop's passes one at a time.
+    ir = match run("pair_lanes") && graph && simd && !off("pair_lanes") && !off("jam_passes") {
+        true => match crate::simd::jam_passes(&ir) {
+            j if j != ir => dead(j),
+            _ => ir,
+        },
+        false => ir,
+    };
     // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
     // are gated inside.
     ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 112] = [
+pub const SWITCHES: [(&str, &str); 113] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -75,6 +75,7 @@ pub const SWITCHES: [(&str, &str); 112] = [
     ("inline_fminmax", "copysignf, fminf and fmaxf are calls to libsel's, not compiled in line"),
     ("inline_scopes", "an inlined call's objects are the function's own, never sharing slots with another call's"),
     ("inner_unswitch", "an invariant test in a loop with no loop inside stays in it"),
+    ("jam_passes", "a loop with a loop inside runs its passes one at a time, never two at once on PEx and PEy"),
     ("jump_ends", "a value the graph allocator finds live at the function's entry only through the edge it keeps from an unconditional jump to what follows it stays live up to the entry"),
     ("jump_tables", "a switch on many dense constant cases searches them rather than jumping through a table"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
