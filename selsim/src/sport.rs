@@ -107,13 +107,15 @@ pub enum Drive {
     Count { start: u32, step: u32 },
 }
 
-/// The bench: what drives the DAI pins, by DAI and pin buffer.  Each line
-/// of its text drives one pin: `clock DAI PB PERIOD`, `frame DAI PB CLOCK
-/// EVERY`, `words DAI PB WORD...` (hexadecimal) or `count DAI PB START
-/// STEP`; `#` starts a comment.
+/// The bench: what drives the DAI pins, by DAI and pin buffer, and the
+/// levels on port pins.  Each line of its text drives one pin: `clock DAI
+/// PB PERIOD`, `frame DAI PB CLOCK EVERY`, `words DAI PB WORD...`
+/// (hexadecimal), `count DAI PB START STEP` or `pin PORT N LEVEL` (port
+/// A, pin N, 0 or 1); `#` starts a comment.
 #[derive(Debug, Default, Clone)]
 pub struct Bench {
     pins: Vec<((u8, u8), Drive)>,
+    levels: Vec<(u8, u8, bool)>,
 }
 
 impl Bench {
@@ -126,6 +128,14 @@ impl Bench {
             }
             let bad = || format!("bench line {}: `{line}`", n + 1);
             let num = |i: usize| f.get(i).and_then(|v| v.parse::<u32>().ok()).ok_or_else(bad);
+            if f[0] == "pin" {
+                let level = num(3)?;
+                if f.get(1) != Some(&"A") || num(2)? > 15 || level > 1 {
+                    return Err(bad());
+                }
+                b.levels.push((0, num(2)? as u8, level == 1));
+                continue;
+            }
             let (dai, pb) = (num(1)?, num(2)?);
             if dai > 1 || !(1..=20).contains(&pb) {
                 return Err(bad());
@@ -142,6 +152,11 @@ impl Bench {
             b.pins.push(((dai as u8, pb as u8), drive));
         }
         Ok(b)
+    }
+
+    /// The level the bench holds port pin n at, if any (port A only).
+    pub fn level(&self, port: u8, n: u8) -> Option<bool> {
+        self.levels.iter().find(|l| (l.0, l.1) == (port, n)).map(|l| l.2)
     }
 
     fn pin(&self, dai: u8, pb: u8) -> Option<&Drive> {

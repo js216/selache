@@ -142,7 +142,15 @@ fn dai_reset(a: u32) -> Option<u32> {
     };
     DAI_RESET.iter().find(|r| r.0 == off).map(|r| r.1)
 }
+/// PORTA's function enable, data, direction and input enable registers,
+/// each with its SET and CLR alias four and eight bytes on, and DATA's
+/// TGL: DATA reads the outputs it drives and, where the input buffer is
+/// on, the levels the bench holds the pins at.
 const PORTA_FER: u32 = 0x3100_4000;
+const PORTA_DATA: u32 = 0x3100_400C;
+const PORTA_DIR: u32 = 0x18;
+const PORTA_INEN: u32 = 0x24;
+const PORTA_DATA_TGL: u32 = 0x3100_4034;
 const PORTA_MUX: u32 = 0x3100_4030;
 const SHBTB_CFG: u32 = 0x0003_1400;
 const DPM0_PER_DIS0: u32 = 0x3109_0070;
@@ -1261,6 +1269,21 @@ impl<'p> Machine<'p> {
                     }
                     // Plain read/write configuration registers: a read
                     // returns the last write, 0 before one.
+                    PORTA_DATA => {
+                        let reg = |o: u32| self.mmr.get(&(PORTA_FER + o)).copied().unwrap_or(0);
+                        let (dir, inen) = (reg(PORTA_DIR), reg(PORTA_INEN));
+                        let mut v = reg(PORTA_DATA - PORTA_FER) & dir;
+                        for n in 0..16 {
+                            if inen & !dir & 1 << n != 0 {
+                                match self.sports.bench.level(0, n as u8) {
+                                    Some(level) => v |= u32::from(level) << n,
+                                    None => return Err(format!("PORTA pin {n} is read as an input but the bench does not drive it")),
+                                }
+                            }
+                        }
+                        v
+                    }
+                    _ if PORTA_FER < a && a <= PORTA_FER + 0x2C && (a - PORTA_FER) % 0xC == 0 => self.mmr.get(&a).copied().unwrap_or(0),
                     PORTA_FER | PORTA_MUX | SHBTB_CFG | DPM0_PER_DIS0 | SYSCTL | L1C_CFG => {
                         self.mmr.get(&a).copied().unwrap_or(0)
                     }
@@ -1624,6 +1647,19 @@ impl<'p> Machine<'p> {
                     UART0_IMSK_SET => self.uart_imsk |= v,
                     UART0_IMSK_CLR => self.uart_imsk &= !v,
                     _ => {}
+                }
+                if (PORTA_FER..PORTA_FER + 0x30).contains(&a) || a == PORTA_DATA_TGL {
+                    let o = a - PORTA_FER;
+                    let (base, op) = if a == PORTA_DATA_TGL { (PORTA_DATA, 3) } else { (PORTA_FER + o / 0xC * 0xC, o % 0xC / 4) };
+                    let cur = self.mmr.get(&base).copied().unwrap_or(0);
+                    let new = match op {
+                        0 => v,
+                        1 => cur | v,
+                        2 => cur & !v,
+                        _ => cur ^ v,
+                    };
+                    self.mmr.insert(base, new);
+                    return Ok(());
                 }
                 if a == sport::DAI0_GBL_SP_EN {
                     self.mmr.insert(a, v);
@@ -5946,6 +5982,22 @@ mod tests {
         assert!(matches!(m.run(100_000), Stop::Halted));
         let v = |k: usize| (m.r[k] >> 8) as u32;
         assert_eq!([v(2), v(3), v(4), v(5), v(6)], [0x20000200, 0x20000203, b'h'.into(), b'i'.into(), b'!'.into()]);
+    }
+
+    /// PORTA's data register reads its outputs and the bench's levels on
+    /// the pins with their input buffers on; FER, DIR and INEN take their
+    /// SET and CLR aliases.
+    #[test]
+    fn porta_reads_the_bench_levels() {
+        let src = ["I4 = 0x31004000", "R0 = 0x300", "DM (1, I4) = R0", "R0 = 0x100", "DM (2, I4) = R0", "R1 = DM (0, I4)",
+                   "R0 = 0x300", "DM (10, I4) = R0", "R0 = 0x1000", "DM (7, I4) = R0", "DM (4, I4) = R0", "R2 = DM (3, I4)"];
+        let p = Box::leak(Box::new(program(&src)));
+        let mut m = zeroed(p);
+        m.set_bench(sport::Bench::parse("pin A 8 1\npin A 9 0\n").unwrap());
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!([(m.r[1] >> 8) as u32, (m.r[2] >> 8) as u32], [0x200, 0x1100]);
+        let mut undriven = zeroed(p);
+        assert!(matches!(undriven.run(1000), Stop::Fault(f) if f.contains("pin 8")));
     }
 
     /// A read of a register selsim does not model faults with its

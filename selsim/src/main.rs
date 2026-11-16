@@ -20,7 +20,8 @@ Runs the program, writing what it sends to UART0 on stdout.
   -dai BENCH
            drive the DAI pins as the file BENCH says: per line `clock DAI
            PB PERIOD` (core cycles), `frame DAI PB CLOCK EVERY` (clocks),
-           `words DAI PB HEX...` or `count DAI PB START STEP`
+           `words DAI PB HEX...`, `count DAI PB START STEP` or
+           `pin A N LEVEL` (PORTA pin N held at 0 or 1)
   -uart-in FILE
            send UART0 the bytes of FILE, back to back from the enable of
            its receive DMA channel
