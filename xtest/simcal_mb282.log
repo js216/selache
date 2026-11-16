@@ -1,0 +1,9 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb us_dep 79
+mb us_nost 71
+mb us_l1 38
+mb us_reg 79
+mb us_reg_nold 38
+mb us_walk 71
+mb us_st_ld 78
+got 55 ticks 12d517

@@ -1,0 +1,12 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb so_pm_c0 30
+mb so_pm_same_c0 28
+mb so_dm_c0 27
+mb so_add_dm_c0 27
+mb so_pm_n1_c0 37
+mb so_pm_n2_c0 41
+mb so_dm_n1_c0 37
+mb so_pm_c1 38
+mb so_dm_c1 28
+mb so_pm_n1_c1 40
+got 55 ticks 1d73d1
