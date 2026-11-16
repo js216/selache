@@ -83,6 +83,25 @@ const CGU0_STAT: u32 = 0x3108_D008;
 const CGU0_DIV: u32 = 0x3108_D00C;
 const CGU0_DIVEX: u32 = 0x3108_D040;
 const CGU0_RESET: [(u32, u32); 4] = [(CGU0_CTL, 0x0000_3C00), (CGU0_STAT, 0x0000_000F), (CGU0_DIV, 0x0A03_4482), (CGU0_DIVEX, 0x0020_0030)];
+/// The housekeeping ADC as far as the thermal monitor needs it: its
+/// control register (reset 0x1AA, powered down) and RDY in its status,
+/// set once a write has powered it up and taken it out of reset.  The two
+/// sample clocks the HRM gives that between are not modelled.
+const HADC0_CTL: u32 = 0x3101_6000;
+const HADC0_STAT: u32 = 0x3101_600C;
+const HADC0_CTL_RESET: u32 = 0x1AA;
+const HADC_CTL_NRST: u32 = 1 << 0;
+const HADC_CTL_PD: u32 = 1 << 1;
+/// The thermal monitor: its configuration registers read back their
+/// writes, and its temperature reads a die held at 25 degrees C (Q8.7)
+/// once TMPU powers it up.
+const TMU0_CTL: u32 = 0x3101_6800;
+const TMU0_TEMP: u32 = 0x3101_6804;
+const TMU0_AVG: u32 = 0x3101_6808;
+const TMU0_GAIN: u32 = 0x3101_6824;
+const TMU0_OFFSET: u32 = 0x3101_682C;
+const TMU_CTL_TMPU: u32 = 1 << 0;
+const TMU_DIE_TEMP: u32 = 25 << 7;
 const PORTA_FER: u32 = 0x3100_4000;
 const PORTA_MUX: u32 = 0x3100_4030;
 const SHBTB_CFG: u32 = 0x0003_1400;
@@ -1127,6 +1146,15 @@ impl<'p> Machine<'p> {
                     }
                     SEC0_FSTAT => 0,
                     CGU0_CTL | CGU0_STAT | CGU0_DIV | CGU0_DIVEX => CGU0_RESET.iter().find(|r| r.0 == a).map_or(0, |r| r.1),
+                    HADC0_CTL => self.mmr.get(&a).copied().unwrap_or(HADC0_CTL_RESET),
+                    HADC0_STAT => {
+                        let ctl = self.mmr.get(&HADC0_CTL).copied().unwrap_or(HADC0_CTL_RESET);
+                        u32::from(ctl & (HADC_CTL_NRST | HADC_CTL_PD) == HADC_CTL_NRST)
+                    }
+                    TMU0_CTL | TMU0_AVG | TMU0_GAIN | TMU0_OFFSET => self.mmr.get(&a).copied().unwrap_or(0),
+                    TMU0_TEMP => {
+                        if self.mmr.get(&TMU0_CTL).copied().unwrap_or(0) & TMU_CTL_TMPU != 0 { TMU_DIE_TEMP } else { 0 }
+                    }
                     _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
                 };
                 if (0x3000_0000..0x4000_0000).contains(&a) {
@@ -5592,6 +5620,15 @@ mod tests {
         let p = Box::leak(Box::new(program(&["I4 = 0x3108D000", "R0 = 0x3C01", "DM (0, I4) = R0"])));
         let mut w = zeroed(p);
         assert!(matches!(w.run(100), Stop::Fault(f) if f.contains("CGU")));
+    }
+
+    /// The housekeeping ADC is ready once powered up and out of reset, and
+    /// the thermal monitor reads 25 degrees C once powered up.
+    #[test]
+    fn the_thermal_monitor_reads_a_fixed_die() {
+        let m = run(&["I4 = 0x31016000", "R0 = DM (3, I4)", "R4 = DM (0, I4)", "R1 = 0x2001", "DM (0, I4) = R1",
+                      "R1 = DM (3, I4)", "I5 = 0x31016800", "R2 = DM (1, I5)", "R3 = 1", "DM (0, I5) = R3", "R3 = DM (1, I5)"]);
+        assert_eq!([0, 4, 1, 2, 3].map(|k| (m.r[k] >> 8) as u32), [0, 0x1AA, 1, 0, 25 * 128]);
     }
 
     /// A read of a register selsim does not model faults with its
