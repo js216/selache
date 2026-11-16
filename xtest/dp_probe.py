@@ -99,7 +99,7 @@ def build(name, probe, sel=None, stamps=0):
 
 
 def sim(dxe):
-    p = subprocess.run([str(REL / "selsim"), "-max", "400000000", str(dxe)], capture_output=True, text=True, timeout=300)
+    p = subprocess.run([str(REL / "selsim"), "-max", "400000000", str(dxe)], capture_output=True, text=True, errors="replace", timeout=300)
     m = re.search(r"got ([0-9a-fA-F]+) ticks", p.stdout + p.stderr)
     return int(m.group(1), 16) if m else None
 

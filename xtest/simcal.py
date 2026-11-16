@@ -47,7 +47,7 @@ def run(args):
     sim, dxe = args
     try:
         p = subprocess.run([sim, "-stats", dxe], capture_output=True,
-                           text=True, timeout=600)
+                           text=True, errors="replace", timeout=600)
     except subprocess.TimeoutExpired:
         return None, "TIMEOUT"
     m = re.search(r"got ([0-9a-f]+) ticks ([0-9a-f]+)", p.stdout)

@@ -7,7 +7,7 @@ use std::process;
 use selsim::machine::{Machine, Stop};
 
 const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] [-dai BENCH] [-uart-in FILE] file.dxe
-Runs the program, writing what it sends to UART0 on stdout.
+Runs the program, writing the bytes it sends UART0 on stdout as they are.
   -trace   print every instruction on stderr, with the cycles before it
   -trace-pc LO-HI
            trace only the instructions at hex addresses LO up to HI
@@ -144,7 +144,10 @@ fn main() {
     m.watch_store = watch;
     m.log_stores = stores;
     let stop = m.run(max);
-    print!("{}", String::from_utf8_lossy(&m.uart));
+    if let Err(e) = write_uart(&mut std::io::stdout(), &m.uart) {
+        eprintln!("selsim: stdout: {e}");
+        process::exit(1);
+    }
     if stats {
         eprintln!("selsim: {} instructions, {} cycles", m.instret, m.cycles);
         if let Some(d) = m.stack_depth() {
@@ -170,6 +173,11 @@ fn main() {
             process::exit(2);
         }
     }
+}
+
+/// What the program sent UART0, as sent: binary frames pass whole.
+fn write_uart(out: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
+    out.write_all(bytes)
 }
 
 /// The cycles and runs of each instruction so far: a step is charged the
@@ -216,5 +224,15 @@ fn print_profile(prog: &selsim::load::Program, per_pc: std::collections::HashMap
     for (pc, (c, n)) in pcs.iter().take(30) {
         let text = prog.code.get(pc).map_or("?".to_owned(), |d| d.text.clone());
         eprintln!("  {c:>10} {n:>10} {:>8.2}  {pc:08x} {:<24} {text}", *c as f64 / *n as f64, prog.locate(*pc));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uart_bytes_go_out_as_sent() {
+        let mut out = Vec::new();
+        super::write_uart(&mut out, &[b'o', b'k', 0xBE, 0x00, 0xFF]).unwrap();
+        assert_eq!(out, [b'o', b'k', 0xBE, 0x00, 0xFF]);
     }
 }

@@ -47,7 +47,7 @@ def run(args):
         return name, "NOBUILD", ""
     try:
         p = subprocess.run([SIM, "-max", "400000000", dxe],
-                           capture_output=True, text=True, timeout=300)
+                           capture_output=True, text=True, errors="replace", timeout=300)
     except subprocess.TimeoutExpired:
         return name, "TIMEOUT", ""
     if p.returncode != 0:

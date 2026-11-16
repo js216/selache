@@ -105,7 +105,7 @@ def build_and_run(args):
         if "SELCC_NO" in p.stderr:
             return name, switch, None, None, p.stderr.strip()[:300]
     p = subprocess.run([os.path.join(TOOLS, "selsim"), "-max", "400000000", "-stats", stem + ".dxe"],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, errors="replace", timeout=600)
     m = re.search(r"got ([0-9a-f]+) ticks ([0-9a-f]+)", p.stdout)
     st = re.search(r"selsim: stack (\d+) bytes", p.stderr)
     if p.returncode != 0 or not m or not st:
