@@ -1,0 +1,25 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sh_g_k0 84
+mb sh_g_k1 84
+mb sh_g_k2 85
+mb sh_g_k3 125
+mb sh_g_k4 125
+mb sh_g_k5 129
+mb sh_g_k6 129
+mb sh_gm_k0 84
+mb sh_gm_k1 85
+mb sh_gm_k2 125
+mb sh_gm_k3 125
+mb sh_gm_k4 129
+mb sh_gi_k0 84
+mb sh_gi_k1 125
+mb sh_gma_k0 125
+mb sh_gma_k1 125
+mb sh_gma_k2 129
+mb sh_gma_k3 129
+mb sh_g1_ma 77
+mb sh_nd_ma 109
+mb sh_nd_k1 67
+mb sh_dm_gma 125
+mb sh_dm_g_k1 83
+got 55 ticks 39ea13

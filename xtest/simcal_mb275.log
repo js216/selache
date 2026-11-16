@@ -1,0 +1,19 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ea_wk 61
+mb ea_wk0 61
+mb ea_inc 80
+mb ea_inc0 73
+mb ea_inc_n1 80
+mb ea_inc_n2 76
+mb ea_old 80
+mb ea_two 65
+mb ea_two_dual 65
+mb ea_ch_k0 84
+mb ea_ch_k3 125
+mb ea_chs_k0 76
+mb ea_chs_k3 117
+mb eb_none 75
+mb eb_b1b2 71
+mb eb_l2b2 108
+mb eb_pb2 75
+got 55 ticks 2958d3

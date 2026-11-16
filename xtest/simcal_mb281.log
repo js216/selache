@@ -1,0 +1,9 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb uw_full 127
+mb uw_no_st1 119
+mb uw_no_st3 119
+mb uw_no_pm 128
+mb ux_stl2 71
+mb ux_stl2_ldl2 112
+mb ux_ldl2 108
+got 55 ticks 14f4d7

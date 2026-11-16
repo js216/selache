@@ -1,0 +1,14 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sa_add_st_p0 30
+mb sa_pm_st_p0 28
+mb sa_add_st_p1 30
+mb sa_pm_st_p1 29
+mb sa_add_pl2_p0 57
+mb sa_pm_pl2_p0 57
+mb sa_add_pl2_p1 59
+mb sa_pm_pl2_p1 59
+mb sa_add_none_p0 56
+mb sa_pm_none_p0 56
+mb sa_add_none_p1 59
+mb sa_pm_none_p1 59
+got 55 ticks 26a819

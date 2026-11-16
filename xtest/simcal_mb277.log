@@ -1,0 +1,11 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ek_k5 75
+mb ek_k6 79
+mb ek_k7 79
+mb ek_k8 83
+mb ek_k10 87
+mb ek_k12 91
+mb ek_k16 99
+mb ek_mod 72
+mb ek_post 64
+got 55 ticks 153d59

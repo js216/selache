@@ -1,0 +1,6 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb en_two_inst 121
+mb en_one_inst 73
+mb en_unroll 64
+mb en_unroll1 64
+got 55 ticks e4d13

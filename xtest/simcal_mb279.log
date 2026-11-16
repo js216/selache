@@ -1,0 +1,12 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb eu_o0_s0 72
+mb eu_o0_s1 79
+mb eu_o0_s2 74
+mb eu_o0_s4 72
+mb eu_o1_s0 85
+mb eu_o1_s1 80
+mb eu_o1_s2 85
+mb eu_o1_s4 85
+mb eu_post_o0 64
+mb eu_post_o1 77
+got 55 ticks 1b0b97

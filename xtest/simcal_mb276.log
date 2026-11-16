@@ -1,0 +1,11 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb ei_k0 84
+mb ei_k1 80
+mb ei_k2 80
+mb ei_k3 75
+mb ei_k4 75
+mb ei_alt 73
+mb ei_alt_rd 81
+mb ei_keep 113
+mb ei_keep_k0 73
+got 55 ticks 163b12
