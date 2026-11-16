@@ -1,0 +1,13 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pj_tk 14
+mb pj_nt 16
+mb pj_no 15
+mb ps_g0 12
+mb pss_g0 12
+mb ps_g4 15
+mb pss_g4 15
+mb ps_g12 16
+mb pss_g12 16
+mb ps_g32 18
+mb pss_g32 18
+got 55 ticks 19345

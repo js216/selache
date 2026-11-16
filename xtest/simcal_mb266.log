@@ -1,0 +1,34 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pt_on_pm_g0_k0 15
+mb pt_on_pm_g0_k8 16
+mb pt_on_pm_g0_k32 19
+mb pt_on_pm_g0_k64 23
+mb pt_on_pm_g2_k0 15
+mb pt_on_pm_g2_k8 16
+mb pt_on_pm_g2_k32 19
+mb pt_on_pm_g2_k64 23
+mb pt_on_dm_g0_k0 12
+mb pt_on_dm_g0_k8 13
+mb pt_on_dm_g0_k32 16
+mb pt_on_dm_g0_k64 20
+mb pt_on_dm_g2_k0 12
+mb pt_on_dm_g2_k8 13
+mb pt_on_dm_g2_k32 16
+mb pt_on_dm_g2_k64 20
+mb pt_off_pm_g0_k0 17
+mb pt_off_pm_g0_k8 18
+mb pt_off_pm_g0_k32 21
+mb pt_off_pm_g0_k64 25
+mb pt_off_pm_g2_k0 17
+mb pt_off_pm_g2_k8 18
+mb pt_off_pm_g2_k32 21
+mb pt_off_pm_g2_k64 25
+mb pt_off_dm_g0_k0 14
+mb pt_off_dm_g0_k8 15
+mb pt_off_dm_g0_k32 18
+mb pt_off_dm_g0_k64 22
+mb pt_off_dm_g2_k0 14
+mb pt_off_dm_g2_k8 15
+mb pt_off_dm_g2_k32 18
+mb pt_off_dm_g2_k64 22
+got 55 ticks 6c0a9

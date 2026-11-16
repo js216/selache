@@ -1,0 +1,14 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pw_pstb1_k0 13
+mb pw_pstb1_k6 13
+mb pw_pstl2_k0 13
+mb pw_pstl2_k6 13
+mb pw_pldb1_k0 13
+mb pw_pldb1_k6 13
+mb pw_mmr_k0 23
+mb pw_mmr_k6 24
+mb pw_ldl2_k0 13
+mb pw_ldl2_k6 16
+mb pw_none_k0 12
+mb pw_none_k6 13
+got 55 ticks 22f99

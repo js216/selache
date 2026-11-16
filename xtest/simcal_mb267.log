@@ -1,0 +1,26 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb pq_on_none_k0 15
+mb pq_on_none_k6 16
+mb pq_on_stamp_k0 12
+mb pq_on_stamp_k6 13
+mb pq_on_stb1_k0 12
+mb pq_on_stb1_k6 13
+mb pq_on_ldb1_k0 12
+mb pq_on_ldb1_k6 13
+mb pq_on_ldl2_k0 12
+mb pq_on_ldl2_k6 15
+mb pq_on_r2_k0 15
+mb pq_on_r2_k6 16
+mb pq_off_none_k0 17
+mb pq_off_none_k6 18
+mb pq_off_stamp_k0 14
+mb pq_off_stamp_k6 15
+mb pq_off_stb1_k0 14
+mb pq_off_stb1_k6 15
+mb pq_off_ldb1_k0 14
+mb pq_off_ldb1_k6 15
+mb pq_off_ldl2_k0 14
+mb pq_off_ldl2_k6 17
+mb pq_off_r2_k0 17
+mb pq_off_r2_k6 18
+got 55 ticks 4c529
