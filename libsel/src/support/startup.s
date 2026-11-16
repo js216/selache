@@ -15,12 +15,14 @@
 #define BIT_MODE1_RND32  0x00010000
 #define BIT_MODE1_CBUFEN 0x01000000
 #define BIT_MODE2_CADIS  0x00000010
+#define REG_SYSCTL       0x00030024
+#define BITP_SYSCTL_IIVT 2
 
 // ============================================================
 // Interrupt Vector Table (PRM chapter 17, Table 17-3)
 // ============================================================
 // Each IVT slot holds 4 NW (48-bit) instructions = 24 bytes.
-// Unused slots are filled with RTIs.
+// Slots 2 to 31 trap (below).
 
 .SECTION/CODE/NW/DOUBLEANY iv_code;
 
@@ -38,23 +40,45 @@ ___interrupt_table:
    NOP;
    NOP;
 
-// The remaining slots are unused. A spurious interrupt should
-// never fire; if one does, trap it by jumping into an infinite
-// IDLE loop rather than silently returning via RTI. This way a
-// stray interrupt shows up as a hard hang (core stopped, UART
-// output ceases) rather than a mysterious corruption from a
-// re-entered code path.
-   JUMP .spurious_trap; NOP; NOP; NOP;  // 0x08
-   JUMP .spurious_trap; NOP; NOP; NOP;  // 0x0c
-   JUMP .spurious_trap; NOP; NOP; NOP;  // 0x10
-   JUMP .spurious_trap; NOP; NOP; NOP;  // 0x14
-   JUMP .spurious_trap; NOP; NOP; NOP;  // 0x18
+// The boot ROM leaves PARI, ILOPI, CB7I, IICDI, SOVFI and ILADI unmasked
+// with interrupts on (IMASK 0x1FB, MODE1.IRPTEN; on the board
+// 2026-11-16), and its own vector table in use (SYSCTL.IIVT clear), whose
+// handlers raise SEC source 32 as a fault and stop: a short-word store or
+// MODIFY (SW) outside byte space asserts ~SYS_FAULT and says nothing.
+// `start` sets IIVT, and every slot here past reset reports its number
+// and the fault state on UART0 and stops (__sel_trap below), so a program
+// that takes one says why.
+   R0 = 2; JUMP __sel_trap; NOP; NOP;  // 0x08 reserved
+   R0 = 3; JUMP __sel_trap; NOP; NOP;  // 0x0c PARI, L1 parity
+   R0 = 4; JUMP __sel_trap; NOP; NOP;  // 0x10 ILOPI, illegal opcode
+   R0 = 5; JUMP __sel_trap; NOP; NOP;  // 0x14 CB7I
+   R0 = 6; JUMP __sel_trap; NOP; NOP;  // 0x18 IICDI
+   R0 = 7; JUMP __sel_trap; NOP; NOP;  // 0x1c SOVFI
+   R0 = 8; JUMP __sel_trap; NOP; NOP;  // 0x20 ILADI, illegal address space
+   R0 = 9; JUMP __sel_trap; NOP; NOP;  // 0x24
+   R0 = 10; JUMP __sel_trap; NOP; NOP;  // 0x28
+   R0 = 11; JUMP __sel_trap; NOP; NOP;  // 0x2c
+   R0 = 12; JUMP __sel_trap; NOP; NOP;  // 0x30
+   R0 = 13; JUMP __sel_trap; NOP; NOP;  // 0x34
+   R0 = 14; JUMP __sel_trap; NOP; NOP;  // 0x38
+   R0 = 15; JUMP __sel_trap; NOP; NOP;  // 0x3c SECI
+   R0 = 16; JUMP __sel_trap; NOP; NOP;  // 0x40
+   R0 = 17; JUMP __sel_trap; NOP; NOP;  // 0x44
+   R0 = 18; JUMP __sel_trap; NOP; NOP;  // 0x48
+   R0 = 19; JUMP __sel_trap; NOP; NOP;  // 0x4c
+   R0 = 20; JUMP __sel_trap; NOP; NOP;  // 0x50 RINSEQI
+   R0 = 21; JUMP __sel_trap; NOP; NOP;  // 0x54
+   R0 = 22; JUMP __sel_trap; NOP; NOP;  // 0x58
+   R0 = 23; JUMP __sel_trap; NOP; NOP;  // 0x5c
+   R0 = 24; JUMP __sel_trap; NOP; NOP;  // 0x60
+   R0 = 25; JUMP __sel_trap; NOP; NOP;  // 0x64
+   R0 = 26; JUMP __sel_trap; NOP; NOP;  // 0x68
+   R0 = 27; JUMP __sel_trap; NOP; NOP;  // 0x6c
+   R0 = 28; JUMP __sel_trap; NOP; NOP;  // 0x70
+   R0 = 29; JUMP __sel_trap; NOP; NOP;  // 0x74
+   R0 = 30; JUMP __sel_trap; NOP; NOP;  // 0x78
+   R0 = 31; JUMP __sel_trap; NOP; NOP;  // 0x7c
 .___interrupt_table.end:
-
-.spurious_trap:
-   IDLE;
-   JUMP .spurious_trap;
-.spurious_trap.end:
 
 // ============================================================
 // Reset entry: bring the core into a usable state
@@ -81,7 +105,10 @@ start:
       .NOCOMPRESS;
       R1 = EMUCLK2; R0 = EMUCLK;
       DM(__sel_start_cycles. + 4) = R1; DM(__sel_start_cycles.) = R0;
-      NOP; NOP; NOP; NOP; NOP; NOP; NOP; NOP;
+      // Vectors from this file's table, not the boot ROM's: in place of
+      // three of the NOPs, so that no code moves.
+      R0 = DM(REG_SYSCTL); R0 = BSET R0 BY BITP_SYSCTL_IIVT; DM(REG_SYSCTL) = R0;
+      NOP; NOP; NOP; NOP; NOP;
       .COMPRESS;
 
       // M-register defaults the C calling convention expects. M14=+1 is load-bearing: it compensates the -1
@@ -149,6 +176,88 @@ start:
       JUMP .halt;
 
 .start.end:
+
+// A vector taken: "trap" and, in hex, the vector's number (R0), the PC
+// stack's top, STKYx, IRPTL, SEC0_FSTAT and SEC0_FSID on UART0; then,
+// once the line is out and a little after, SEC source 32 raised, which
+// the boot ROM enables as a fault, so that ~SYS_FAULT ends the run as the
+// ROM's own handlers did; then IDLE for good.  No stack, no call: I13 and I14 carry the returns.  In
+// block 3 after everything else, so that nothing placed by heat moves.
+#define REG_UART0_STAT  0x31003008
+#define REG_UART0_THR   0x31003024
+#define REG_SEC0_FSTAT  0x31089014
+#define REG_SEC0_FSID   0x31089018
+#define REG_SEC0_RAISE  0x31089008
+
+.SECTION/SW seg_l1_block3_swco;
+.GLOBAL __sel_trap;
+__sel_trap:
+      M13 = 0;
+      R4 = PCSTK; R5 = STKYX; R6 = IRPTL;
+      R7 = DM(REG_SEC0_FSTAT); R8 = DM(REG_SEC0_FSID);
+      R12 = 13; I13 = .sel_trap_lf; JUMP .sel_putc;
+.sel_trap_lf:
+      R12 = 10; I13 = .sel_trap_word; JUMP .sel_putc;
+.sel_trap_word:
+      R3 = 0x70617274;
+      R13 = 4;
+.sel_trap_ch:
+      R12 = 0xFF; R12 = R3 AND R12; R3 = LSHIFT R3 BY -8;
+      I13 = .sel_trap_ch1; JUMP .sel_putc;
+.sel_trap_ch1:
+      R13 = R13 - 1;
+      IF NE JUMP .sel_trap_ch;
+      R1 = R0; I14 = .sel_trap_w4; JUMP .sel_hex;
+.sel_trap_w4:
+      R1 = R4; I14 = .sel_trap_w5; JUMP .sel_hex;
+.sel_trap_w5:
+      R1 = R5; I14 = .sel_trap_w6; JUMP .sel_hex;
+.sel_trap_w6:
+      R1 = R6; I14 = .sel_trap_w7; JUMP .sel_hex;
+.sel_trap_w7:
+      R1 = R7; I14 = .sel_trap_w8; JUMP .sel_hex;
+.sel_trap_w8:
+      R1 = R8; I14 = .sel_trap_cr; JUMP .sel_hex;
+.sel_trap_cr:
+      R12 = 13; I13 = .sel_trap_nl; JUMP .sel_putc;
+.sel_trap_nl:
+      R12 = 10; I13 = .sel_trap_out; JUMP .sel_putc;
+.sel_trap_out:
+      R15 = DM(REG_UART0_STAT); R14 = 0x80; R15 = R15 AND R14;
+      IF EQ JUMP .sel_trap_out;
+      R13 = 0x100000;
+.sel_trap_wait:
+      R13 = R13 - 1;
+      IF NE JUMP .sel_trap_wait;
+      R13 = 32;
+      DM(REG_SEC0_RAISE) = R13;
+.sel_trap_idle:
+      IDLE;
+      JUMP .sel_trap_idle;
+
+// A space and R1 in eight hex digits; returns through I14.
+.sel_hex:
+      R12 = 32; I13 = .sel_hex_go; JUMP .sel_putc;
+.sel_hex_go:
+      R10 = 8; R11 = 10; R9 = 39; R2 = 48;
+.sel_hex_digit:
+      R12 = LSHIFT R1 BY -28; R1 = LSHIFT R1 BY 4;
+      COMP (R12, R11);
+      IF GE R12 = R12 + R9;
+      R12 = R12 + R2;
+      I13 = .sel_hex_next; JUMP .sel_putc;
+.sel_hex_next:
+      R10 = R10 - 1;
+      IF NE JUMP .sel_hex_digit;
+      JUMP (M13, I14);
+
+// R12 to UART0 once its transmit register is free; returns through I13.
+.sel_putc:
+      R15 = DM(REG_UART0_STAT); R14 = 0x20; R15 = R15 AND R14;
+      IF EQ JUMP .sel_putc;
+      DM(REG_UART0_THR) = R12;
+      JUMP (M13, I13);
+.__sel_trap.end:
 
 // The core cycle count at start, low word first; last in block 3, so that
 // nothing placed by heat moves for it.

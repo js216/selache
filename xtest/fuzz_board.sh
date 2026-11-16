@@ -31,7 +31,10 @@
 # result (xtest/report.c), so this reads the UART on until that result, at
 # most FAULT_TAIL_MS (20 s), and puts the line in the case's reason: the
 # SEC's FSTAT, FSID (the source's number in the low byte), that source's
-# SSTAT, then L2CTL0's STAT, ET0, EADDR0, ET1 and EADDR1.
+# SSTAT, then L2CTL0's STAT, ET0, EADDR0, ET1 and EADDR1.  A case that
+# takes a core exception prints a "trap" line itself before it raises the
+# fault (libsel/src/support/startup.s); that line is the reason then, and
+# no tail is read.
 #
 # Set BOARD_BIN if dsp_load is not in /tmp (a board booted from the read-only
 # rootfs has no /mnt/bin; the firmware README deploys to /tmp).
@@ -207,7 +210,7 @@ run_case()
       t1=$(now_cs)
       ms=$(((t1 - t0) * 10))
    fi
-   if [ -n "$faulted" ]; then
+   if [ -n "$faulted" ] && ! tr -d '\000\r' < "$DSP_OUT" | grep -a -q '^trap '; then
       { flock 8; fault_tail; } 8> "$BOARD_LOCK"
       printf '== after the fault, %s ms budget ==\n' "$fault_tail_ms" >> "$LOADER_LOG"
       read_answer
@@ -219,7 +222,7 @@ run_case()
    fi
 
    why=
-   cause=$(tr -d '\000\r' < "$DSP_OUT" | grep -a -m 1 '^fault ')
+   cause=$(tr -d '\000\r' < "$DSP_OUT" | grep -a -m 1 -E '^(fault|trap) ')
    if [ -n "$faulted" ]; then
       verdict=FAULT; why="$faulted${cause:+; $cause}"
    elif ! fault_clear; then
