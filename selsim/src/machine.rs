@@ -106,6 +106,34 @@ const TMU0_GAIN: u32 = 0x3101_6824;
 const TMU0_OFFSET: u32 = 0x3101_682C;
 const TMU_CTL_TMPU: u32 = 1 << 0;
 const TMU_DIE_TEMP: u32 = 25 << 7;
+/// The DAIs' signal routing unit, pin buffer enables and SPORT group
+/// enable, and the DAI pads' input enables: configuration registers that
+/// read back their writes, from their reset values (HRM register list).
+/// The routes they set lead nowhere yet: no SPORT is modelled.
+const DAI0_BASE: u32 = 0x310C_9000;
+const DAI1_BASE: u32 = 0x310C_A000;
+const DAI_RESET: [(u32, u32); 30] = [
+    (0x0C0, 0x2526_30C2), (0x0C4, 0x3DEF_7BDE), (0x0C8, 0x0000_7BDE), (0x0CC, 0x3C00_0000), (0x0D0, 0x3DEF_03DE),
+    (0x0D4, 0x0000_03DE), (0x100, 0x0814_4040), (0x104, 0x0F38_B289), (0x108, 0x0000_0450), (0x10C, 0),
+    (0x110, 0), (0x114, 0), (0x118, 0x00FB_EFBE), (0x140, 0x2736_B4E3), (0x144, 0x3DEF_7BDE),
+    (0x148, 0x0000_7BDE), (0x150, 0x0000_03DE), (0x180, 0x04C8_0A94), (0x184, 0x04E8_4B96), (0x188, 0x0366_8C98),
+    (0x190, 0x0569_4F9E), (0x1C0, 0x3DEF_7BDE), (0x1C4, 0x3DEF_7BDE), (0x1E0, 0x0E24_82CA), (0x1E4, 0x1348_D30F),
+    (0x1E8, 0x1A55_45D6), (0x1EC, 0x1D71_F79B), (0x2E8, 0), (0x2EC, 0), (0x200, 0),
+];
+const PADS0_DAI0_IE: u32 = 0x3100_4460;
+const PADS0_DAI1_IE: u32 = 0x3100_4464;
+
+/// A DAI configuration register's reset value, None for any other address.
+fn dai_reset(a: u32) -> Option<u32> {
+    let off = if (DAI0_BASE..DAI0_BASE + 0x300).contains(&a) {
+        a - DAI0_BASE
+    } else if (DAI1_BASE..DAI1_BASE + 0x300).contains(&a) {
+        a - DAI1_BASE
+    } else {
+        return None;
+    };
+    DAI_RESET.iter().find(|r| r.0 == off).map(|r| r.1)
+}
 const PORTA_FER: u32 = 0x3100_4000;
 const PORTA_MUX: u32 = 0x3100_4030;
 const SHBTB_CFG: u32 = 0x0003_1400;
@@ -1152,6 +1180,8 @@ impl<'p> Machine<'p> {
                 }
                 let v = match a {
                     _ if uartdma::UartDma::holds(a) => self.uart_dma.read(a, self.cycles)?,
+                    _ if dai_reset(a).is_some() => self.mmr.get(&a).copied().unwrap_or(dai_reset(a).unwrap_or(0)),
+                    PADS0_DAI0_IE | PADS0_DAI1_IE => self.mmr.get(&a).copied().unwrap_or(0),
                     UART0_STAT => {
                         self.cycles = self.cycles.max(self.smmr_write_done);
                         self.uart_stat(self.cycles)
@@ -5706,6 +5736,15 @@ mod tests {
         assert_eq!([(m.r[0] >> 8) as u32 & 1, (m.r[2] >> 8) as u32], [0, 0x20000200]);
         let char_cycles = 10 * 4 * CCLK_PER_SCLK0;
         assert!(m.cycles > 5 * char_cycles && m.cycles < 7 * char_cycles, "{}", m.cycles);
+    }
+
+    /// The DAI's routing registers read their reset values, then their
+    /// writes, as the read-modify-write of one field needs.
+    #[test]
+    fn the_dai_routing_registers_read_back() {
+        let m = run(&["I4 = 0x310C9000", "R0 = DM (0x30, I4)", "R1 = 0x7", "DM (0x30, I4) = R1", "R1 = DM (0x30, I4)",
+                      "I5 = 0x310CA000", "R2 = DM (0x7B, I5)", "R3 = DM (0x7B, I4)", "I6 = 0x31004460", "R4 = DM (0, I6)"]);
+        assert_eq!([0, 1, 2, 3, 4].map(|k| (m.r[k] >> 8) as u32), [0x2526_30C2, 7, 0x1D71_F79B, 0x1D71_F79B, 0]);
     }
 
     /// A read of a register selsim does not model faults with its
