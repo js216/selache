@@ -706,6 +706,8 @@ pub struct Machine<'p> {
     l2_read_at: u64,
     /// The load under way goes over the PM bus (DAG2).
     l2_pm: bool,
+    /// A PM load from L2 requests a stage before it executes, not three.
+    l2_pm_late: bool,
     /// When the last PM load of the word the DM half had just read had its data.
     l2_pm_same: u64,
     /// Cycles the running instruction waited for a DAG register.
@@ -908,6 +910,7 @@ impl<'p> Machine<'p> {
             l2_read_at: 0,
             cur_pc: 0,
             l2_pm: false,
+            l2_pm_late: true,
             l2_pm_same: 0,
             dag_held: 0,
             prev_addr: 0,
@@ -1013,7 +1016,7 @@ impl<'p> Machine<'p> {
             Some(p) => {
                 self.note_block(p);
                 if is_l2(p) {
-                    self.l2_read(p);
+                    self.l2_read(p, true);
                 }
                 Ok(u32::from_le_bytes([
                     self.peek8(p),
@@ -1071,6 +1074,7 @@ impl<'p> Machine<'p> {
                     // full latency).
                     self.held_pipeline = true;
                     self.mmr_done = self.cycles;
+                    self.l2_pm_late = true;
                 }
                 Ok(v)
             }
@@ -1126,6 +1130,8 @@ impl<'p> Machine<'p> {
     const L2_READ_LATENCY: u64 = 22;
     const L2_WRITE_LATENCY: u64 = 22;
     const L2_READ_INTERVAL: u64 = 2;
+    const L2_HALF_OFF_WAIT: u64 = 2;
+    const L2_ODD_OFF_WAIT: u64 = 6;
     const L2_PM_SAME_WAIT: u64 = 2;
     const L2_PM_SAME_INTERVAL: u64 = 11;
 
@@ -1144,7 +1150,7 @@ impl<'p> Machine<'p> {
     /// A read of an L2 word waits for a write of that word still under
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
     /// word after the one just stored does not wait).
-    fn l2_read(&mut self, p: u32) {
+    fn l2_read(&mut self, p: u32, whole: bool) {
         self.data_blocks |= DATA_L2_READ;
         let word = p >> 2;
         let pending = self.l2_writes.iter().filter(|w| w.0 == word).map(|w| w.1).max().unwrap_or(0);
@@ -1159,10 +1165,15 @@ impl<'p> Machine<'p> {
         // loads its vectors: 56 cycles on the board, 36 when the request
         // went out three stages early regardless).
         // Over the PM bus the request goes out a stage before the load
-        // executes, not three: a loop of one PM load from L2 takes 22
-        // cycles a pass, 24, 24 and 26 with 1 to 3 NOPs, where one of a DM
-        // load takes 6 (xtest/simcal_mb.py set 136).  The word the DM half
-        // just read is another matter, below.
+        // executes, not three, after a system MMR read or a PM access to
+        // L1 until a DM access or a taken jump: a loop of one PM load from
+        // L2 takes 22 cycles a pass, 24, 24 and 26 with 1 to 3 NOPs, where
+        // one of a DM load takes 6 (xtest/simcal_mb.py set 136); in DO
+        // loops a PM load from L2 after a load from L2 or a store to or a
+        // load from block 1 overlaps as a DM load does, after a PM access
+        // to block 1 it does not (sets 270 to 272; sets 247, 252 and 265
+        // to 269 in jump loops and in line).  The word the DM half just
+        // read is another matter, below.
         // An instruction held forming its address holds the one behind it
         // there too: a read right after `DM(3, I4) = R1`, which waited for
         // `I4 = R3`, requests a cycle after that store formed its address
@@ -1182,12 +1193,25 @@ impl<'p> Machine<'p> {
         // pl_pm_line*).
         let in_loop = self.loops.last().is_some_and(|lp| (lp.start..=lp.end).contains(&self.cur_pc));
         let cached = !in_loop && self.mode2 & MODE2_CADIS == 0 && self.conflict_cache.holds(self.fetch_peek(1));
-        let early = if self.l2_pm && !cached && word != self.l2_read_word.0 {
+        let early = if self.l2_pm && self.l2_pm_late && !cached && word != self.l2_read_word.0 {
             self.cycles.saturating_sub(1).max(formed)
         } else {
             formed
         };
         let mut request = early.max(pending).max(self.addr_ready.saturating_sub(3));
+        // A whole word read from a byte address off a word's first byte
+        // requests later: 6 cycles from its second or fourth byte, 2 from
+        // its third (xtest/simcal_mb.py set 279: a load through I1 stepping
+        // one, two or four bytes a pass from a word's first or second byte,
+        // through `I1 = R1` or walking by post-modify; sets 273 to 278,
+        // whose loads stepped a byte a pass).
+        if whole {
+            request += match p & 3 {
+                0 => 0,
+                2 => Self::L2_HALF_OFF_WAIT,
+                _ => Self::L2_ODD_OFF_WAIT,
+            };
+        }
         while let Some(m) = self.l2_merges.iter().find(|m| m.0 <= request && request < m.1) {
             request = m.1;
         }
@@ -1752,7 +1776,7 @@ impl<'p> Machine<'p> {
             .ok_or_else(|| format!("byte or short-word read of the register at 0x{a:08x} is not modelled"))?;
         self.note_block(p);
         if is_l2(p) {
-            self.l2_read(p);
+            self.l2_read(p, false);
         }
         Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
     }
@@ -3892,6 +3916,14 @@ impl<'p> Machine<'p> {
         // conflict cache, whatever block its data is in (set 28: block 0
         // and block 1 alike); only DM accesses take the block from it.
         let pm_bus = Self::uses_pm_bus(&instr);
+        let dual = matches!(instr, Instruction::DualMove { .. });
+        if pm_bus && !dual && self.data_blocks & 0x0F != 0 {
+            self.l2_pm_late = true;
+        } else if (!pm_bus || dual) && self.data_blocks != 0 || self.flushes != flushes_before {
+            // A dual move's DM half counts as a DM access (set 273,
+            // sg_b1_nogather: its DM half in block 1, its PM half in L2).
+            self.l2_pm_late = false;
+        }
         if pm_bus && self.data_blocks & 0x8F != 0 {
             // The fetch it meets is F1's the cycle after (sets 28 and 2: a
             // jump loop of 8 to 64 PM reads within a tick of the board,
@@ -3974,6 +4006,14 @@ impl<'p> Machine<'p> {
                 self.y_hist = [self.y_hist[0] + 1, self.y_hist[0], self.y_hist[1]];
                 self.addr_conflict = true;
             }
+        }
+        // So does a wait for a compute's operands, a cycle for each cycle
+        // waited: an L2 load three instructions after a gather from L2
+        // overlaps the gather's wait, but not with a product and the sum
+        // waiting for it between (xtest/simcal_mb.py set 274, sh_gma_k0,
+        // sh_gi_k1 and sh_dm_gma against sh_gm_k1 and sh_g_k2).
+        for _ in 0..self.compute_held {
+            self.y_hist = [self.y_hist[0] + 1, self.y_hist[0], self.y_hist[1]];
         }
         // A dual move in one block last in a body of two takes no cycle
         // for it on the last pass (set 105, d_b2p1: one a pass less one a
@@ -5516,6 +5556,41 @@ mod tests {
             cycles(&["R3 = 0x20000000", "NOP", "NOP", "NOP", set_i4, "R1 = DM(I4, M5)"])
         };
         assert_eq!(with("I4 = R3"), with("I4 = 0x20000000") + 4);
+    }
+
+    /// A PM load from L2 requests three stages early after a DM access,
+    /// one after a PM access to L1 (xtest/simcal_mb.py sets 270 to 272).
+    #[test]
+    fn a_pm_load_from_l2_requests_late_after_a_pm_access_to_l1() {
+        let with = |before: &str| {
+            cycles(&["I0 = 0x2C0000", "I8 = 0x2C0010", "I10 = 0x20000000", "M5 = 0", "M13 = 0", "NOP", "NOP", "NOP", "NOP",
+                     "NOP", before, "NOP", "NOP", "NOP", "NOP", "R1 = PM(I10, M13)", "R2 = R1"])
+        };
+        assert_eq!(with("R0 = PM(I8, M13)"), with("R0 = DM(I0, M5)") + 2);
+    }
+
+    /// A wait for a compute's operands holds an L2 read behind it at its
+    /// request as a fetch conflict does: three instructions after an L2
+    /// load, with a product and a sum reading it between, the read no
+    /// longer overlaps the load (xtest/simcal_mb.py set 274).
+    #[test]
+    fn a_compute_wait_holds_back_an_l2_request() {
+        let with = |sum: &str| {
+            cycles(&["I4 = 0x20000000", "I0 = 0x20000100", "M5 = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "R5 = DM(I4, M5)",
+                     "F12 = F0 * F5", sum, "R1 = DM(I0, M5)", "R2 = R1"])
+        };
+        let (waits, free) = (with("F9 = F9 + F12"), with("F9 = F9 + F1"));
+        assert!(waits >= free + 20, "{waits} {free}");
+    }
+
+    /// A whole word read from L2 at a byte address off a word's first byte
+    /// requests later, the more so from an odd byte (xtest/simcal_mb.py
+    /// set 279).
+    #[test]
+    fn an_unaligned_l2_word_read_requests_later() {
+        let at = |a: &str| cycles(&["I1 = 0x20000000", "I2 = 0x20000002", "I3 = 0x20000001", "M5 = 0", "NOP", "NOP", "NOP",
+                                    "NOP", &format!("R0 = DM(I{a}, M5)"), "R1 = R0"]);
+        assert_eq!([at("2") - at("1"), at("3") - at("1")], [2, 6]);
     }
 
     /// An indirect jump right after a load of its I register takes a
