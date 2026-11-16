@@ -185,6 +185,19 @@ impl uartdma::Uart for Machine<'_> {
     fn uart_asks(&self) -> bool {
         self.uart_imsk & UART_IMSK_ETBEI != 0
     }
+
+    fn uart_char(&self) -> u64 {
+        if self.mmr.get(&UART0_CTL).copied().unwrap_or(0) & 1 == 0 {
+            return 0;
+        }
+        self.uart_char_cycles()
+    }
+
+    fn dma_write_byte(&mut self, addr: u32, v: u8) -> Result<(), String> {
+        let p = fir::core_addr(addr)?;
+        self.poke8(p, v);
+        Ok(())
+    }
 }
 
 /// FIR0's DMA reads and writes memory as it is, past the core's timing.
@@ -1182,6 +1195,12 @@ impl<'p> Machine<'p> {
         if self.sports.busy() {
             self.sport_advance()?;
         }
+        if self.uart_dma.busy() {
+            let mut d = std::mem::take(&mut self.uart_dma);
+            let r = d.advance(self.cycles, self);
+            self.uart_dma = d;
+            r?;
+        }
         match self.phys(a)? {
             Some(p) => {
                 self.note_block(p);
@@ -1207,7 +1226,12 @@ impl<'p> Machine<'p> {
                     return r;
                 }
                 let v = match a {
-                    _ if uartdma::UartDma::holds(a) => self.uart_dma.read(a, self.cycles)?,
+                    _ if uartdma::UartDma::holds(a) => {
+                        let mut d = std::mem::take(&mut self.uart_dma);
+                        let r = d.read(a, self.cycles, self);
+                        self.uart_dma = d;
+                        r?
+                    }
                     _ if sport::Sports::holds(a) => {
                         let mut sp = std::mem::take(&mut self.sports);
                         let r = sp.read(a, self.cycles, self);
@@ -1494,6 +1518,11 @@ impl<'p> Machine<'p> {
         self.sports.bench = bench;
     }
 
+    /// What the host sends UART0.
+    pub fn set_uart_input(&mut self, bytes: Vec<u8>) {
+        self.uart_dma.input = bytes;
+    }
+
     /// Bring FIR0 up to the present: what it has written by now is in
     /// memory before the core looks.
     fn fir_advance(&mut self) -> Result<(), String> {
@@ -1540,6 +1569,12 @@ impl<'p> Machine<'p> {
         }
         if self.sports.busy() {
             self.sport_advance()?;
+        }
+        if self.uart_dma.busy() {
+            let mut d = std::mem::take(&mut self.uart_dma);
+            let r = d.advance(self.cycles, self);
+            self.uart_dma = d;
+            r?;
         }
         match self.phys_store(a)? {
             Some(p) => {
@@ -5894,6 +5929,23 @@ mod tests {
         let mut idle = zeroed(p);
         assert!(matches!(idle.run(100_000), Stop::Halted));
         assert_eq!((idle.r[1] >> 8) as u32, 0x20000100);
+    }
+
+    /// DMA21's ring takes what the host sends UART0, a byte a character
+    /// time from the channel's enable.
+    #[test]
+    fn uart0_receives_into_its_ring() {
+        let src = ["I4 = 0x31003000", "R0 = 0x301", "DM (1, I4) = R0", "R0 = 0x80000004", "DM (4, I4) = R0",
+                   "I6 = 0x31026000", "R1 = 0x20000200", "DM (1, I6) = R1", "R1 = 8", "DM (3, I6) = R1", "R1 = 1",
+                   "DM (4, I6) = R1", "R1 = 0x1003", "DM (2, I6) = R1", "R2 = DM (11, I6)",
+                   "LCNTR = 1500 , DO (PC, 1) UNTIL LCE", "NOP", "R3 = DM (11, I6)", "I1 = 0x20000200",
+                   "R4 = DM (I1, 1) (BW)", "R5 = DM (I1, 1) (BW)", "R6 = DM (I1, 1) (BW)"];
+        let p = Box::leak(Box::new(program(&src)));
+        let mut m = zeroed(p);
+        m.set_uart_input(b"hi!".to_vec());
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        let v = |k: usize| (m.r[k] >> 8) as u32;
+        assert_eq!([v(2), v(3), v(4), v(5), v(6)], [0x20000200, 0x20000203, b'h'.into(), b'i'.into(), b'!'.into()]);
     }
 
     /// A read of a register selsim does not model faults with its

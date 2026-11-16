@@ -15,9 +15,9 @@
 //! last byte has left the channel: into the UART with DMA_CFG.SYNC, into
 //! the channel's four-byte FIFO without (HRM 17, Mixing DMA and Core
 //! Modes); DMA_STAT.RUN reads nonzero until the last byte is in the UART.
-//! None of these times was measured on the board.  A receive ring's
-//! DMA_ADDR_CUR moves a byte for each byte received; selsim's UART
-//! receives none.
+//! None of these times was measured on the board.  A receive ring takes
+//! the bytes the host gives UART0 (`input`), back to back at the line's
+//! rate from the channel's enable, each written as its stop bit ends.
 
 pub const TX_BASE: u32 = 0x3102_6080;
 pub const RX_BASE: u32 = 0x3102_6000;
@@ -72,6 +72,9 @@ pub struct UartDma {
     /// Enabled and waiting for UART0 to ask (ETBEI).
     armed: bool,
     received: u32,
+    /// What the host sends UART0, and when the next byte is in.
+    pub input: Vec<u8>,
+    next_in: Option<u64>,
 }
 
 /// What the channels need of the machine.
@@ -83,6 +86,9 @@ pub trait Uart {
     fn uart_take(&mut self, byte: u8, at: u64) -> u64;
     /// Whether UART0 asks for transmit data (UART_IMSK.ETBEI).
     fn uart_asks(&self) -> bool;
+    /// A character's time on the line now, 0 with no rate set.
+    fn uart_char(&self) -> u64;
+    fn dma_write_byte(&mut self, addr: u32, v: u8) -> Result<(), String>;
 }
 
 impl UartDma {
@@ -98,7 +104,8 @@ impl UartDma {
         }
     }
 
-    pub fn read(&mut self, a: u32, now: u64) -> Result<u32, String> {
+    pub fn read(&mut self, a: u32, now: u64, bus: &mut dyn Uart) -> Result<u32, String> {
+        self.advance(now, bus)?;
         let (tx, off) = Self::reg(a);
         let c = if tx { &self.tx } else { &self.rx };
         Ok(match off {
@@ -145,6 +152,7 @@ impl UartDma {
                         self.armed = false;
                     } else {
                         self.received = 0;
+                        self.next_in = None;
                     }
                     if v & CFG_EN != 0 {
                         let c = if tx { &self.tx } else { &self.rx };
@@ -157,6 +165,8 @@ impl UartDma {
                         if tx {
                             self.armed = true;
                             self.kick(now, bus)?;
+                        } else {
+                            self.next_in = Some(now);
                         }
                     }
                 }
@@ -171,6 +181,27 @@ impl UartDma {
                 }
             }
             _ => return Err(format!("write of UART0 DMA register 0x{a:08x} is not modelled")),
+        }
+        Ok(())
+    }
+
+    /// Whether received bytes are still to come.
+    pub fn busy(&self) -> bool {
+        self.next_in.is_some() && (self.received as usize) < self.input.len()
+    }
+
+    /// The bytes received by `now` written into the ring.
+    pub fn advance(&mut self, now: u64, bus: &mut dyn Uart) -> Result<(), String> {
+        while let Some(t) = self.next_in {
+            let char = bus.uart_char();
+            let k = self.received as usize;
+            if char == 0 || k >= self.input.len() || t + char > now {
+                break;
+            }
+            let at = self.rx.addrstart + if self.rx.xcnt == 0 { 0 } else { self.received % self.rx.xcnt };
+            bus.dma_write_byte(at, self.input[k])?;
+            self.received += 1;
+            self.next_in = Some(t + char);
         }
         Ok(())
     }
