@@ -1,0 +1,8 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb sg_b1_full 125
+mb sg_b1_nodm 125
+mb sg_b1_nogather 68
+mb sg_l2_full 129
+mb sg_l2_nodm 125
+mb sg_l2_nogather 73
+got 55 ticks 14d09
