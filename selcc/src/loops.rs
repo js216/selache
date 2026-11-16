@@ -3931,14 +3931,23 @@ pub fn hoist_dag_setup(ops: &[IrOp]) -> Vec<IrOp> {
     })
 }
 
-/// Take an invariant test out of a loop with a loop inside: the test goes
-/// before it, choosing between two copies of the loop, one where the
-/// branch is always taken and one where it never is.  At most three tests
-/// a function, as each doubles the loop.
-pub fn unswitch(ops: &[IrOp]) -> Vec<IrOp> {
+/// The fewest known passes a loop with none inside is unswitched for.
+const INNER_UNSWITCH_PASSES: i64 = 16;
+
+/// Take an invariant test out of a loop with a loop inside, or with
+/// `inner` out of one with none inside: the test goes before it, choosing
+/// between two copies of the loop, one where the branch is always taken
+/// and one where it never is.  At most three tests a function each way,
+/// as each doubles the loop.  A loop with none inside is unswitched before
+/// the loop passes, which then find its copies straight.
+/// SELCC_NO=inner_unswitch: only loops with a loop inside.
+pub fn unswitch(ops: &[IrOp], inner: bool) -> Vec<IrOp> {
+    if inner && crate::switches::off("inner_unswitch") {
+        return ops.to_vec();
+    }
     let mut ops = ops.to_vec();
     for _ in 0..3 {
-        match unswitch_once(&ops) {
+        match unswitch_once(&ops, inner) {
             Some(mut new) => {
                 // Dropping code can leave a jump to the next instruction.
                 loop {
@@ -4004,22 +4013,82 @@ fn drop_unreachable(ops: &[IrOp]) -> Vec<IrOp> {
     out
 }
 
-fn unswitch_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
+/// Whether `v` is worked out in `ops[lo..=hi]`, a loop, from a value the
+/// loop carries from one pass to the next: through computes, not loads.
+fn stepped(ops: &[IrOp], lo: usize, hi: usize, v: VReg, depth: usize) -> bool {
+    let defs: Vec<usize> = (lo..=hi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect();
+    let Some(&first) = defs.first() else { return false };
+    if depth > 8 {
+        return true;
+    }
+    if (lo..=first).any(|k| source_vregs(&ops[k]).contains(&v)) {
+        return true;
+    }
+    defs.iter().any(|&d| match &ops[d] {
+        IrOp::Load(..) | IrOp::LoadSub(..) | IrOp::Load64(..) | IrOp::LoadGlobal(..) | IrOp::ReadGlobal(..) => false,
+        op => source_vregs(op).into_iter().any(|s| s != 0 && stepped(ops, lo, hi, s, depth + 1)),
+    })
+}
+
+/// The innermost loop around `ops[h..=e]`, from its first operation to its
+/// last: a hardware loop whose body holds it, or a jump from past it back
+/// to before it.
+fn enclosing(ops: &[IrOp], labels: &HashMap<Label, usize>, h: usize, e: usize) -> Option<(usize, usize)> {
+    ops.iter()
+        .enumerate()
+        .filter_map(|(k, op)| match op {
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } if k < h => {
+                labels.get(end_label).filter(|&&x| x > e).map(|&x| (k, x))
+            }
+            _ if k > e => op.targets().iter().filter_map(|l| labels.get(l).copied()).filter(|&x| x < h).min().map(|x| (x, k)),
+            _ => None,
+        })
+        .min_by_key(|&(lo, hi)| hi - lo)
+}
+
+fn unswitch_once(ops: &[IrOp], inner: bool) -> Option<Vec<IrOp>> {
     let labels = label_positions(ops);
+    let defs = def_counts(ops);
     let live = flags_live_out(ops);
     let is_loop = |op: &IrOp| matches!(op, IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. });
     for (h, op) in ops.iter().enumerate() {
         let (IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }) = op else { continue };
         let Some(&e) = labels.get(end_label) else { continue };
-        if e <= h || !(h + 1..e).any(|k| is_loop(&ops[k])) || e - h > 400 || (h > 0 && live[h - 1]) {
+        if e <= h || (h + 1..e).any(|k| is_loop(&ops[k])) == inner || e - h > 400 || (h > 0 && live[h - 1]) {
             continue;
         }
+        // A loop with none inside of a few known passes: its test costs
+        // less there than the test before it, the jump and what the copy
+        // holds (libsel's dec_chunk, 9 digits a call, 9 cycles slower).
+        // Its count, or for one counted up from a start to a known bound,
+        // `bound - i`, that bound, the most it runs from a start of zero
+        // or more.
+        let passes = match ops[h] {
+            IrOp::HardwareLoop { count, .. } => Some(count),
+            IrOp::HardwareLoopReg { count, .. } => crate::swp::known(ops, &defs, count, 0).or_else(|| {
+                match ops[..h].iter().rev().find(|op| dest_vregs(op).contains(&count)) {
+                    Some(IrOp::Sub(_, bound, _)) => crate::swp::known(ops, &defs, *bound, 0),
+                    _ => None,
+                }
+            }),
+            _ => None,
+        };
+        if inner && passes.is_some_and(|n| n < INNER_UNSWITCH_PASSES) {
+            continue;
+        }
+        // One of a count known only at run time inside another loop takes
+        // no test on a value that loop steps: the test would only move to
+        // that loop's passes, while the copy holds registers through it
+        // (cctest_embench_depthconv's filter row, a few passes, its test
+        // on the row the loop around it steps: 8 % slower in spills).
+        let around = if inner && passes.is_none() { enclosing(ops, &labels, h, e) } else { None };
         let defined_in: HashSet<VReg> = (h + 1..e).flat_map(|k| dest_vregs(&ops[k])).collect();
         for b in h + 2..e {
             let IrOp::BranchCond(_, t) = ops[b] else { continue };
             let test = &ops[b - 1];
             if !matches!(test, IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..))
                 || source_vregs(test).iter().any(|v| defined_in.contains(v))
+                || around.is_some_and(|(lo, hi)| source_vregs(test).into_iter().any(|v| stepped(ops, lo, hi, v, 0)))
                 || live[b]
                 || !labels.get(&t).is_some_and(|&p| p > b && p <= e)
             {
@@ -4081,6 +4150,21 @@ fn unswitch_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
                     other => other.clone(),
                 }
             };
+            // The copy's own names for the values only the loop reads and
+            // writes: each then has one definition, as the loop passes
+            // want of an address they walk.  Each name moved by one offset
+            // past every vreg there is, so a 64-bit value's high half,
+            // the vreg after its low half's and named nowhere, moves with
+            // it (cctest_llvm_bench_polybench_symm's doubles).  A copy of a
+            // loop with a loop inside keeps the names, as it always has.
+            let outside: HashSet<VReg> =
+                (0..ops.len()).filter(|k| !(h..=e).contains(k)).flat_map(|k| source_vregs(&ops[k]).into_iter().chain(dest_vregs(&ops[k]))).collect();
+            let offset = fresh_vreg(ops) + 1;
+            let own: HashMap<VReg, VReg> = match inner {
+                true => defined_in.iter().filter(|&&v| !outside.contains(&v) && v != 0).map(|&v| (v, v + offset)).collect(),
+                false => HashMap::new(),
+            };
+            let renamed = |op: &IrOp| crate::ir::map_vregs(&renamed(op), &|v| own.get(&v).copied().unwrap_or(v));
             let mut out = ops[..h].to_vec();
             out.push(test.clone());
             out.push(IrOp::BranchCond(match ops[b] { IrOp::BranchCond(c, _) => c, _ => unreachable!() }, taken));
@@ -5179,13 +5263,41 @@ mod tests {
             IrOp::Label(8),
             IrOp::Ret(None),
         ];
-        let out = unswitch(&ops);
+        let out = unswitch(&ops, false);
         let first = out.iter().position(|op| matches!(op, IrOp::HardwareLoop { count: 3, .. })).unwrap();
         assert_eq!(out[first - 2], IrOp::UCmp(1, 2), "{out:?}");
         assert_eq!(out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 3, .. })).count(), 2, "{out:?}");
         assert_eq!(out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 2, .. })).count(), 1, "{out:?}");
         assert_eq!(out.iter().filter(|op| matches!(op, IrOp::BranchCond(..))).count(), 1, "{out:?}");
         assert_eq!(out.iter().filter(|op| matches!(op, IrOp::StoreGlobal(_, n) if n == "h")).count(), 2, "{out:?}");
+    }
+
+    /// The copy an invariant test leaves names what only the loop sets
+    /// afresh, and a 64-bit value's high half, the vreg after its low
+    /// half's, with it: no other value takes that vreg.
+    #[test]
+    fn an_unswitched_copy_keeps_64_bit_pairs_whole() {
+        let mut ops = vec![IrOp::HardwareLoop { count: 20, end_label: 8 }];
+        for d in 0..8u32 {
+            ops.extend([IrOp::Load64(100 + 2 * d, 50, 8 * d as i32), IrOp::Store64(100 + 2 * d, 51, 8 * d as i32)]);
+        }
+        for k in 0..16u32 {
+            ops.extend([IrOp::LoadImm(200 + k, i64::from(k)), IrOp::StoreGlobal(200 + k, "g".into())]);
+        }
+        ops.extend([IrOp::UCmp(1, 2), IrOp::BranchCond(Cond::Ge, 5), IrOp::StoreGlobal(2, "h".into()), IrOp::Label(5), IrOp::Label(8), IrOp::Ret(None)]);
+        let out = unswitch(&ops, true);
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 20, .. })).count(), 2, "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::Load64(..))).count(), 16, "{out:?}");
+        let anchor = |op: &IrOp| match op {
+            IrOp::Load64(d, ..) | IrOp::Store64(d, ..) => Some(*d),
+            _ => None,
+        };
+        for op in &out {
+            if let Some(d) = anchor(op) {
+                let other = out.iter().find(|o| anchor(o) != Some(d) && source_vregs(o).into_iter().chain(dest_vregs(o)).any(|v| v == d + 1));
+                assert!(other.is_none(), "{d}'s high half named by {other:?}: {out:?}");
+            }
+        }
     }
 
     /// What follows a jump up to a label something jumps to goes, and so

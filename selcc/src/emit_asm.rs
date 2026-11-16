@@ -6034,6 +6034,16 @@ fn emit_function_with(
     };
     // SELCC_NO=promote_globals: a loop reads and writes globals in memory.
     ir = if graph && !off("promote_globals") { crate::loops::promote_globals(&ir, &plain) } else { ir };
+    // A loop with no loop inside unswitched, its copies straight: the
+    // labels of the tests it took out go.  Nothing taken out, nothing to
+    // clear.
+    ir = match graph && !off("unswitch") {
+        true => match crate::loops::unswitch(&ir, true) {
+            u if u != ir => dead(ir_opt::remove_unreferenced_labels(&u)),
+            _ => ir,
+        },
+        false => ir,
+    };
     // SELCC_NO=index_walks: indexed accesses stay indexed.
     ir = if run("index_walks") && graph && !off("index_walks") {
         dead(crate::loops::index_walks(&ir))
@@ -6067,7 +6077,7 @@ fn emit_function_with(
     ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
     ir = if run("dag_walks") && graph && !off("dag_setup") { crate::loops::hoist_dag_setup(&ir) } else { ir };
     // SELCC_NO=unswitch: invariant tests stay in the loops around loops.
-    ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir)) } else { ir };
+    ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir, false)) } else { ir };
     // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
     ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
     ir = if graph { crate::loops::unroll_inner_loops(&ir) } else { ir };

@@ -25339,6 +25339,22 @@ mod tests {
         assert!(!body.contains("LSHIFT"), "{asm}");
     }
 
+    /// An invariant test in a loop with no loop inside goes before it, the
+    /// loop copied for each way: neither copy branches.
+    #[test]
+    fn an_invariant_test_in_an_inner_loop_is_taken_out() {
+        let asm = asm_of(
+            "void f(float *a, const float *b, const unsigned *t, unsigned n, unsigned c) {\n\
+             for (unsigned i = 0; i < n; i++) { a[i] = b[t[i] >> 16]; if (c != 0U) a[i] += b[t[i] & 0xFFFFU]; } }",
+        );
+        let tops: Vec<usize> = asm.match_indices("UNTIL LCE").map(|(k, _)| k).collect();
+        assert_eq!(tops.len(), 2, "{asm}");
+        for top in tops {
+            let body = &asm[top..top + asm[top..].find(":\n").unwrap()];
+            assert!(!body.contains("JUMP"), "{asm}");
+        }
+    }
+
     /// A select on a float comparison moves on the comparison's flags,
     /// not on its value tested against zero.
     #[test]
