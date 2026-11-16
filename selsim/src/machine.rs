@@ -19,6 +19,7 @@ use crate::dp;
 use crate::fir::{self, Fir};
 use crate::fp;
 use crate::load::Program;
+use crate::sport;
 use crate::uartdma;
 
 const MASK40: u64 = 0xFF_FFFF_FFFF;
@@ -152,6 +153,17 @@ const L1C_CFG: u32 = 0x0003_e000;
 /// The SEC's fault status, which xtest's harness reads before its result
 /// line; selsim raises no system fault.
 const SEC0_FSTAT: u32 = 0x3108_9014;
+
+/// The SPORTs' channels read and write memory as it is.
+impl sport::Bus for Machine<'_> {
+    fn dma_read(&mut self, addr: u32) -> Result<u32, String> {
+        fir::Bus::dma_read(self, addr)
+    }
+
+    fn dma_write(&mut self, addr: u32, v: u32) -> Result<(), String> {
+        fir::Bus::dma_write(self, addr, v)
+    }
+}
 
 /// UART0's channels read memory as it is and feed the UART as a write to
 /// UART0_THR does.
@@ -698,6 +710,7 @@ pub struct Machine<'p> {
     /// UART0_IMSK, as UART0_IMSK_SET and _CLR leave it.
     uart_imsk: u32,
     uart_dma: uartdma::UartDma,
+    sports: sport::Sports,
     /// The FIR accelerator, FIR0, and when the core last wrote one of
     /// its registers.
     fir: Fir,
@@ -956,6 +969,7 @@ impl<'p> Machine<'p> {
             uart_tx: Vec::new(),
             uart_imsk: 0,
             uart_dma: uartdma::UartDma::default(),
+            sports: sport::Sports::default(),
             fir: Fir::default(),
             fir_written: 0,
             instret: 0,
@@ -1187,6 +1201,12 @@ impl<'p> Machine<'p> {
                 }
                 let v = match a {
                     _ if uartdma::UartDma::holds(a) => self.uart_dma.read(a, self.cycles)?,
+                    _ if sport::Sports::holds(a) => {
+                        let mut sp = std::mem::take(&mut self.sports);
+                        let r = sp.read(a, self.cycles, self);
+                        self.sports = sp;
+                        r?
+                    }
                     _ if dai_reset(a).is_some() => self.mmr.get(&a).copied().unwrap_or(dai_reset(a).unwrap_or(0)),
                     PADS0_DAI0_IE | PADS0_DAI1_IE => self.mmr.get(&a).copied().unwrap_or(0),
                     _ if (SPU0_SECUREP..SPU0_SECUREP + 4 * SPU0_SECUREPS).contains(&a) && a % 4 == 0 => {
@@ -1528,6 +1548,12 @@ impl<'p> Machine<'p> {
                 }
                 if a == UART0_THR {
                     self.uart_send(v as u8, self.cycles);
+                }
+                if sport::Sports::holds(a) {
+                    let mut sp = std::mem::take(&mut self.sports);
+                    let r = sp.write(a, v, self.cycles, self);
+                    self.sports = sp;
+                    return r;
                 }
                 if uartdma::UartDma::holds(a) {
                     let mut d = std::mem::take(&mut self.uart_dma);
@@ -5791,6 +5817,29 @@ mod tests {
         assert_eq!(m.i[4], 0x90003);
         let m = run(&["I4 = 0x240000", "M4 = 3", "I4 = MODIFY (I4, M4) (NW)"]);
         assert_eq!(m.i[4], 0x24000C);
+    }
+
+    /// SPORT4A, clocked inside, takes a word a frame from its channel:
+    /// (FSDIV + 1) (CLKDIV + 1) SCLK0 cycles a frame, the first FSDIV + 3
+    /// clocks after the enable, so a stopping run of three words is done
+    /// two frames after the first; an autobuffer channel's address goes
+    /// round its ring.  An externally clocked receiver gets nothing.
+    #[test]
+    fn a_sport_transmits_from_its_channel_frame_by_frame() {
+        let send = |flow: &str| {
+            run(&["I4 = 0x31023000", "R0 = 0x20000000", "DM (1, I4) = R0", "R0 = 3", "DM (3, I4) = R0", "R0 = 4",
+                  "DM (4, I4) = R0", flow, "DM (2, I4) = R0", "I5 = 0x31002400", "R0 = 0x40007", "DM (1, I5) = R0",
+                  "I6 = 0x31022000", "R5 = 0x20000100", "DM (1, I6) = R5", "R5 = 2", "DM (3, I6) = R5", "R5 = 4",
+                  "DM (4, I6) = R5", "R5 = 0x1223", "DM (2, I6) = R5", "I7 = 0x31002000", "R5 = 0x010821F1",
+                  "DM (0, I7) = R5", "R0 = 0x020075F1", "R1 = EMUCLK", "DM (0, I5) = R0", "R2 = 1",
+                  "R3 = DM (12, I4)", "R3 = R3 AND R2", "IF EQ JUMP (PC, -2)", "R4 = EMUCLK", "R6 = DM (11, I6)",
+                  "R7 = DM (11, I4)"])
+        };
+        let m = send("R0 = 0x100221");
+        let clock = 8 * CCLK_PER_SCLK0;
+        let took = ((m.r[4] - m.r[1]) >> 8) as u64;
+        assert!((7 * clock + 2 * 5 * clock..7 * clock + 2 * 5 * clock + 2 * clock).contains(&took), "{took}");
+        assert_eq!([(m.r[6] >> 8) as u32, (m.r[7] >> 8) as u32], [0x20000100, 0x2000000C]);
     }
 
     /// A read of a register selsim does not model faults with its
