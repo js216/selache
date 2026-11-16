@@ -1892,7 +1892,7 @@ impl<'p> Machine<'p> {
     /// MODIFY(I, v): unscaled unless the (NW)/(SW) form asks, and
     /// circular whatever CBUFEN says.
     /// `Idst = MODIFY(In, v)`: circular per In's B and L.
-    fn modify(&mut self, n: usize, dst: usize, v: i32, width: MemWidth) {
+    fn modify(&mut self, n: usize, dst: usize, v: i32, width: MemWidth) -> Result<(), String> {
         // I7 modified after RFRAME waits as a read of it does: a cycle
         // first at a return address from code in block 1, none from block
         // 0 (callees written by hand, `I7 = MODIFY (I7, 0)`).
@@ -1904,16 +1904,14 @@ impl<'p> Machine<'p> {
         let s = match width {
             MemWidth::Normal => 1,
             MemWidth::Nw => self.scale_for(addr),
-            MemWidth::Sw => {
-                if is_byte_space(addr) {
-                    2
-                } else {
-                    1
-                }
-            }
+            // Outside byte space a short-word MODIFY raises ILADI
+            // (Programming Reference, Table 6-12; on the board trap 8).
+            MemWidth::Sw if is_byte_space(addr) => 2,
+            MemWidth::Sw => return Err(format!("(SW) MODIFY of 0x{addr:08x}, outside byte space: ILADI")),
         };
         let len = self.l[n] as i64 * s;
         self.i[dst] = self.wrap(n, addr as i64 + v as i64 * s, len);
+        Ok(())
     }
 
     /// Programming Reference table 4-38: a DAG register loaded from
@@ -4764,7 +4762,7 @@ impl<'p> Machine<'p> {
                 if bitrev {
                     return Err("BITREV is not modelled".into());
                 }
-                self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width);
+                self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width)?;
             }
             IndirectBranch {
                 call,
@@ -4955,7 +4953,7 @@ impl<'p> Machine<'p> {
                     if let Some(c) = compute {
                         self.compute(&c)?;
                     }
-                    self.modify(n, d, mv, width);
+                    self.modify(n, d, mv, width)?;
                 } else {
                     self.compute_not_run(compute);
                 }
@@ -5552,6 +5550,18 @@ mod tests {
         let p = Box::leak(Box::new(program(&["R0 = DM (0x28240010)"])));
         let mut m = zeroed(p);
         assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("L1 system alias")));
+    }
+
+    /// A short-word MODIFY of an address outside byte space is illegal
+    /// (Programming Reference, Table 6-12): on the board it raises ILADI.
+    /// Inside byte space it steps two bytes a short word.
+    #[test]
+    fn a_short_word_modify_outside_byte_space_faults() {
+        let p = Box::leak(Box::new(program(&["I4 = 0x1FFF6D84", "M4 = 0x50", "I4 = MODIFY (I4, M4) (SW)"])));
+        let mut m = zeroed(p);
+        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("outside byte space")));
+        let m = run(&["I4 = 0x20000000", "M4 = 0x50", "I4 = MODIFY (I4, M4) (SW)"]);
+        assert_eq!(m.i[4], 0x200000A0);
     }
 
     /// A read of a register selsim does not model faults with its
