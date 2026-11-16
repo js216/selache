@@ -773,6 +773,12 @@ pub struct Machine<'p> {
 /// depends on memory it never set does not pass by accident.
 const POISON: u8 = 0xA5;
 
+/// Where an access to an address the part has no memory at lands: such a
+/// read gives 0 and a write is lost (see `phys`).
+const VOID: u32 = 0xFFFF_FF00;
+/// The same in DMC0's normal-word window, whose loads take longer.
+const VOID_DMC: u32 = 0xFFFF_FF10;
+
 fn sext24(v: u32) -> i32 {
     ((v << 8) as i32) >> 8
 }
@@ -952,6 +958,9 @@ impl<'p> Machine<'p> {
     // ------------------------------------------------------------------
 
     fn poke8(&mut self, a: u32, v: u8) {
+        if a >= VOID {
+            return;
+        }
         let page = self
             .pages
             .entry(a >> 12)
@@ -960,13 +969,26 @@ impl<'p> Machine<'p> {
     }
 
     fn peek8(&self, a: u32) -> u8 {
+        if a >= VOID {
+            return 0;
+        }
         self.pages
             .get(&(a >> 12))
             .map_or(POISON, |p| p[(a & 0xFFF) as usize])
     }
 
     /// The byte address a 32-bit access to `a` lands on, or `None` for
-    /// a memory-mapped register.
+    /// a memory-mapped register.  On the board a load from an address the
+    /// part has no memory at gives 0 and raises no fault, and a store
+    /// there is lost: normal-word 0x00040000, 0x00100000 to 0x02000000,
+    /// 0x09000000, 0x10000000 to 0x18000000 (DMC0's window; the ADSP-21565
+    /// has no DMC), byte 0x00280000, 0x20118000 and up, 0x40000000,
+    /// 0x50000000, 0x80000000 and 0xA0000000.  A load from SPI2/OSPI0's
+    /// memory window and a store to DMC0's never complete: the board stops
+    /// answering.  Normal-word 0x08000000 up is L2 and the boot ROM a word
+    /// at a time, as the data sheet's table 3 has it (probes on the board
+    /// 2026-11-16, one load or store a run; xtest/cases/core/
+    /// cctest_memory_outside_the_map.c keeps the gist).
     fn phys(&self, a: u32) -> Result<Option<u32>, String> {
         if is_byte_space(a) {
             if (0x3000_0000..0x4000_0000).contains(&a) {
@@ -977,36 +999,70 @@ impl<'p> Machine<'p> {
             if (0x2824_0000..0x2840_0000).contains(&a) {
                 return Err(format!("core access to the L1 system alias 0x{a:08x} is not modelled"));
             }
+            if (0x6000_0000..0x8000_0000).contains(&a) {
+                return Err(format!("load or store at 0x{a:08x}, in SPI2/OSPI0's memory window: the board hangs"));
+            }
             // SISD normal-word accesses have no alignment restriction
             // (Programming Reference table 6-13).
-            return Self::memory(a).map(Some);
+            return Ok(Some(Self::memory(a)));
         }
         if (0x0003_0000..0x0004_0000).contains(&a) {
             return Ok(None);
         }
         if (0x0009_0000..0x0010_0000).contains(&a) {
-            return Self::memory(a * 4).map(Some);
+            return Ok(Some(Self::memory(a * 4)));
         }
-        Err(format!("access to unmapped address 0x{a:08x}"))
+        if (0x0800_0000..0x0804_6000).contains(&a) {
+            return Ok(Some(Self::memory(0x2000_0000 + (a - 0x0800_0000) * 4)));
+        }
+        if (0x0400_0000..0x0800_0000).contains(&a) {
+            return Err(format!("load or store at 0x{a:08x}, in SPI2/OSPI0's memory window: the board hangs"));
+        }
+        if (0x1000_0000..0x1800_0000).contains(&a) {
+            return Ok(Some(VOID_DMC));
+        }
+        if (0x0A09_0000..0x0A0E_8000).contains(&a) {
+            return Err(format!("core access to the L1 system alias 0x{a:08x} is not modelled"));
+        }
+        // Long-word and extended-precision addresses read as normal words
+        // are not measured.
+        if (0x0004_8000..0x0009_0000).contains(&a) {
+            return Err(format!("normal-word access to the long-word address 0x{a:08x} is not modelled"));
+        }
+        Ok(Some(VOID))
     }
 
-    /// A byte address the part has memory at: the four L1 blocks, L2 and
-    /// the boot ROM after it (ADSP-2156x data sheet tables 2 and 3, the
-    /// 1 MB of L2 the ADSP-21565 has).  The L1 windows are larger than
-    /// the blocks in them.
-    fn memory(p: u32) -> Result<u32, String> {
-        const RAM: [(u32, u32); 6] = [
-            (0x0024_0000, 0x0027_0000),
-            (0x002C_0000, 0x002F_0000),
-            (0x0030_0000, 0x0032_0000),
-            (0x0038_0000, 0x003A_0000),
+    /// `phys` for a store: one to DMC0's normal-word window never
+    /// completes on the board (a store to 0x120DC3D0).
+    fn phys_store(&self, a: u32) -> Result<Option<u32>, String> {
+        if !is_byte_space(a) && (0x1000_0000..0x1800_0000).contains(&a) {
+            return Err(format!("store to 0x{a:08x}, in DMC0's normal-word window: the board hangs"));
+        }
+        self.phys(a)
+    }
+
+    /// Where a byte address lands: the four L1 blocks, L2 and the boot
+    /// ROM after it (ADSP-2156x data sheet tables 2 and 3, the 1 MB of L2
+    /// the ADSP-21565 has), or VOID.  Blocks 0 and 1 hold memory to the
+    /// end of their 256 KB windows (a store at 0x270000 reads back;
+    /// 0x278000 and 0x2F0000 hold data); blocks 2 and 3 repeat every 128
+    /// KB to the end of theirs (0x320000, 0x340000 and 0x360000 read what
+    /// 0x300000 holds, 0x3A0000 and 0x3C0000 what 0x380000 does).
+    fn memory(p: u32) -> u32 {
+        const RAM: [(u32, u32); 4] = [
+            (0x0024_0000, 0x0028_0000),
+            (0x002C_0000, 0x0030_0000),
             (0x2000_0000, 0x2010_0000),
             (0x2010_0000, 0x2011_8000),
         ];
         if RAM.iter().any(|&(lo, hi)| (lo..hi).contains(&p)) {
-            Ok(p)
+            p
+        } else if (0x0030_0000..0x0038_0000).contains(&p) {
+            0x0030_0000 + (p - 0x0030_0000) % 0x2_0000
+        } else if (0x0038_0000..0x0040_0000).contains(&p) {
+            0x0038_0000 + (p - 0x0038_0000) % 0x2_0000
         } else {
-            Err(format!("access to 0x{p:08x}, where the part has no memory"))
+            VOID + (p & 3)
         }
     }
 
@@ -1019,7 +1075,9 @@ impl<'p> Machine<'p> {
             Some(p) => {
                 self.note_block(p);
                 if is_l2(p) {
-                    self.l2_read(p, true);
+                    self.l2_read(p, true, Self::L2_READ_LATENCY);
+                } else if p >= VOID {
+                    self.l2_read(p, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
                 }
                 Ok(u32::from_le_bytes([
                     self.peek8(p),
@@ -1134,6 +1192,13 @@ impl<'p> Machine<'p> {
     const L2_READ_LATENCY: u64 = 22;
     const L2_WRITE_LATENCY: u64 = 22;
     const L2_READ_INTERVAL: u64 = 2;
+    /// A load from where the part has no memory waits as an L2 read does,
+    /// for less (xtest/simcal_mb.py set 284: in a loop of 5 a load from
+    /// byte 0x20200000 costs 7 cycles a pass, one from normal word
+    /// 0x120DC3D0 11, one from L2 19; a store none; two byte loads in a
+    /// row cost 10, 2 more than here).
+    const VOID_LATENCY: u64 = 10;
+    const DMC_VOID_LATENCY: u64 = 14;
     const L2_HALF_OFF_WAIT: u64 = 2;
     const L2_ODD_OFF_WAIT: u64 = 6;
     const L2_PM_SAME_WAIT: u64 = 2;
@@ -1154,7 +1219,7 @@ impl<'p> Machine<'p> {
     /// A read of an L2 word waits for a write of that word still under
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
     /// word after the one just stored does not wait).
-    fn l2_read(&mut self, p: u32, whole: bool) {
+    fn l2_read(&mut self, p: u32, whole: bool, latency: u64) {
         self.data_blocks |= DATA_L2_READ;
         let word = p >> 2;
         let pending = self.l2_writes.iter().filter(|w| w.0 == word).map(|w| w.1).max().unwrap_or(0);
@@ -1225,7 +1290,7 @@ impl<'p> Machine<'p> {
         }
         self.l2_read_word = (word, request);
         self.l2_read_at = self.instret;
-        let mut data = sysclk_edge(request + Self::L2_READ_LATENCY).max(self.mmr_done + MMR_L2_GAP);
+        let mut data = sysclk_edge(request + latency).max(self.mmr_done + MMR_L2_GAP);
         // A PM load of the word its instruction's DM half read has it two
         // cycles after the DM half could, and one such load every 11 cycles
         // at most (set 136, l2_same_*: 11, 13, 14 and 26 cycles a pass in
@@ -1325,7 +1390,7 @@ impl<'p> Machine<'p> {
         if self.fir.busy() {
             self.fir_advance()?;
         }
-        match self.phys(a)? {
+        match self.phys_store(a)? {
             Some(p) => {
                 self.check_code_store(p, 4)?;
                 self.note_block(p);
@@ -1780,7 +1845,9 @@ impl<'p> Machine<'p> {
             .ok_or_else(|| format!("byte or short-word read of the register at 0x{a:08x} is not modelled"))?;
         self.note_block(p);
         if is_l2(p) {
-            self.l2_read(p, false);
+            self.l2_read(p, false, Self::L2_READ_LATENCY);
+        } else if p >= VOID {
+            self.l2_read(p, false, Self::VOID_LATENCY);
         }
         Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
     }
@@ -1809,7 +1876,7 @@ impl<'p> Machine<'p> {
             }
         }
         let p = self
-            .phys(a)?
+            .phys_store(a)?
             .ok_or_else(|| format!("byte or short-word write of the register at 0x{a:08x} is not modelled"))?;
         self.check_code_store(p, k)?;
         self.note_block(p);
@@ -5499,6 +5566,26 @@ mod tests {
         assert_eq!((m.r[0] >> 8, m.r[2] >> 8), (0, 0x40));
         let m = run(&["R0 = DM (0x30024)", "R1 = DM (0x3E000)", "R2 = 1", "R2 = DM (0x31089014)"]);
         assert_eq!((m.r[0], m.r[1], m.r[2]), (0, 0, 0));
+    }
+
+    /// Where the part has no memory a load gives 0 and a store is lost;
+    /// normal-word 0x08000000 up is L2; blocks 2 and 3 repeat every 128 KB;
+    /// SPI2/OSPI0's window and a store to DMC0's hang the board
+    /// (see `phys`).
+    #[test]
+    fn the_memory_map_outside_the_documented_blocks() {
+        let m = run(&["I4 = 0x120DC3D0", "R0 = 1", "R0 = DM(I4, M5)", "I4 = 0x20200000", "R1 = 0x55", "DM(I4, M5) = R1",
+                      "R1 = 1", "R1 = DM(I4, M5)"]);
+        assert_eq!((m.r[0], m.r[1]), (0, 0));
+        let m = run(&["I4 = 0x20000400", "R0 = 0x1234", "DM(I4, M5) = R0", "I4 = 0x08000100", "R1 = DM(I4, M5)",
+                      "I4 = 0x00300010", "DM(I4, M5) = R0", "I4 = 0x00360010", "R2 = DM(I4, M5)"]);
+        assert_eq!((m.r[1] >> 8, m.r[2] >> 8), (0x1234, 0x1234));
+        for hang in [&["I4 = 0x04000000", "R0 = DM(I4, M5)"][..], &["I4 = 0x60000000", "R0 = DM(I4, M5)"],
+                     &["I4 = 0x10000000", "DM(I4, M5) = R0"]] {
+            let p = Box::leak(Box::new(program(hang)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("the board hangs")));
+        }
     }
 
     /// Taken branches lose six cycles unconditional, eleven conditional,

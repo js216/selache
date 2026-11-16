@@ -1,0 +1,11 @@
+cmmr sysctl 0 l1c 0 btb 9
+mb vo_nw_dmc 43
+mb vo_b_void 35
+mb vo_b_void_st 21
+mb vo_nw_l2 59
+mb vo_b_l2 59
+mb vo_b2_mir 21
+mb vo_b2 21
+mb vo_nw_dmc2 47
+mb vo_b_void2 43
+got 55 ticks 193457
