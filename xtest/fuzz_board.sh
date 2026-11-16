@@ -26,6 +26,12 @@
 # ~SYS_FAULT fails the case the moment it is asserted (dsp_load watches it
 # while it waits for the answer) and again if it is asserted after the
 # answer; the next case's boot resets the DSP, so the queue carries on.
+# dsp_load stops reading at the fault, but the core runs on after one and
+# the harness prints a "fault" line with the SEC's fault status before its
+# result (xtest/report.c), so this reads the UART on until that result, at
+# most FAULT_TAIL_MS (20 s), and puts the line in the case's reason: the
+# SEC's FSTAT, FSID (the source's number in the low byte), that source's
+# SSTAT, then L2CTL0's STAT, ET0, EADDR0, ET1 and EADDR1.
 #
 # Set BOARD_BIN if dsp_load is not in /tmp (a board booted from the read-only
 # rootfs has no /mnt/bin; the firmware README deploys to /tmp).
@@ -42,6 +48,8 @@ baud=${DSP_BAUD:-115200}
 # 64-bit ticks (xtest/report.c), so a case may run past the timer's 40.2 s
 # wrap and still report its real count.
 wait_ms=${DSP_WAIT_MS:-120000}
+fault_tail_ms=${FAULT_TAIL_MS:-20000}
+uart=${DSP_UART:-/dev/ttySTM4}
 
 # A case that does not answer in `wait_ms` gets one more chance with this
 # much longer wait before it is called a hang.  The host-side filter keeps
@@ -77,6 +85,20 @@ fi
 fault_clear()
 {
    locked "$loader" fault > /dev/null 2>&1
+}
+
+# What a faulted case still prints, into $DSP_OUT, up to its result line or
+# `fault_tail_ms`: each cat returns after a second without data.
+fault_tail()
+{
+   saved=$(stty -F "$uart" -g) || return
+   stty -F "$uart" min 0 time 10
+   end=$(( $(now_cs) + fault_tail_ms / 10 ))
+   while [ "$(now_cs)" -lt "$end" ]; do
+      cat "$uart" >> "$DSP_OUT"
+      tr -d '\000\r' < "$DSP_OUT" | grep -a -q '^got ' && break
+   done
+   stty -F "$uart" "$saved"
 }
 
 now_cs()
@@ -185,6 +207,11 @@ run_case()
       t1=$(now_cs)
       ms=$(((t1 - t0) * 10))
    fi
+   if [ -n "$faulted" ]; then
+      { flock 8; fault_tail; } 8> "$BOARD_LOCK"
+      printf '== after the fault, %s ms budget ==\n' "$fault_tail_ms" >> "$LOADER_LOG"
+      read_answer
+   fi
    if [ -n "$ticks" ]; then
       cyc=$((0x$ticks)); us=$((cyc * 1000 / ticks_per_ms))
    else
@@ -192,10 +219,11 @@ run_case()
    fi
 
    why=
+   cause=$(tr -d '\000\r' < "$DSP_OUT" | grep -a -m 1 '^fault ')
    if [ -n "$faulted" ]; then
-      verdict=FAULT; why=$faulted
+      verdict=FAULT; why="$faulted${cause:+; $cause}"
    elif ! fault_clear; then
-      verdict=FAULT; why="~SYS_FAULT asserted after the answer"
+      verdict=FAULT; why="~SYS_FAULT asserted after the answer${cause:+; $cause}"
    elif [ -n "$garbled" ]; then
       verdict=GARBLED; why="a 'got' line with no hex result in it"
    elif [ -z "$got" ]; then
