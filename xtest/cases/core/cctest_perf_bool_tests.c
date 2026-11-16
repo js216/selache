@@ -5,8 +5,8 @@
 /* @expect 0x30fcb333 */
 /* @exp_ticks 0x3ad2 */
 /* @sim_err 8 */
-/* @max_ticks 125000 */
-/* @slow_without bool_moves,cond_compares,direct_tests */
+/* @max_ticks 121500 */
+/* @slow_without bool_moves,direct_tests */
 
 /* A test of (_Bool)x branches on x, and one of a 64-bit comparison on
    the comparison; a conversion to _Bool or a comparison's value kept is

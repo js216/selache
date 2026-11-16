@@ -7,7 +7,7 @@
 /* @expect 0x0 */
 /* @exp_ticks 0x4604f */
 /* @sim_err 8 */
-/* @max_ticks 2433000 */
+/* @max_ticks 2295900 */
 /* @slow_without spill_order */
 
 /* cctest_tf_f64_mul_12's vectors: the loop spills a pair it stores on

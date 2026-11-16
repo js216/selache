@@ -5,7 +5,7 @@
 /* @expect 0x3b380428 */
 /* @exp_ticks 0x18fc */
 /* @sim_err 8 */
-/* @max_ticks 230000 */
+/* @max_ticks 61300 */
 /* @slow_without narrow_compares */
 
 /* Each compare is of a word widened to 64 bits against a constant or
