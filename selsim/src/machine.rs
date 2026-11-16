@@ -74,6 +74,15 @@ const BOOT_REGS: [u32; 96] = [
     0xc0400000, 0x40e00000, 0x8a38bfba, 0x41700000, 0x40c00000, 0x40800000, 0xc1300000, 0x40800000,
     0xc1f00000, 0xc2c00000, 0x1200c680, 0x0208e658, 0xc2480000, 0xc2300000, 0x90102010, 0x00638000,
 ];
+/// The clock generation unit as the boot ROM leaves it, at its reset
+/// values (Hardware Reference, CGU register list): MSEL 60, DF 0, CSEL 2,
+/// SYSSEL 4, S0SEL 4, so CCLK is the VCO over 2 and SCLK0 over 16, the
+/// eight to one CCLK_PER_SCLK0 stands for.
+const CGU0_CTL: u32 = 0x3108_D000;
+const CGU0_STAT: u32 = 0x3108_D008;
+const CGU0_DIV: u32 = 0x3108_D00C;
+const CGU0_DIVEX: u32 = 0x3108_D040;
+const CGU0_RESET: [(u32, u32); 4] = [(CGU0_CTL, 0x0000_3C00), (CGU0_STAT, 0x0000_000F), (CGU0_DIV, 0x0A03_4482), (CGU0_DIVEX, 0x0020_0030)];
 const PORTA_FER: u32 = 0x3100_4000;
 const PORTA_MUX: u32 = 0x3100_4030;
 const SHBTB_CFG: u32 = 0x0003_1400;
@@ -1117,6 +1126,7 @@ impl<'p> Machine<'p> {
                         self.mmr.get(&a).copied().unwrap_or(0)
                     }
                     SEC0_FSTAT => 0,
+                    CGU0_CTL | CGU0_STAT | CGU0_DIV | CGU0_DIVEX => CGU0_RESET.iter().find(|r| r.0 == a).map_or(0, |r| r.1),
                     _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
                 };
                 if (0x3000_0000..0x4000_0000).contains(&a) {
@@ -1410,6 +1420,10 @@ impl<'p> Machine<'p> {
                     self.cycles = self.cycles.max(r?);
                     self.fir_written = self.cycles;
                     return Ok(());
+                }
+                // selsim's clocks stay where the boot ROM left them.
+                if [CGU0_CTL, CGU0_DIV, CGU0_DIVEX].contains(&a) {
+                    return Err(format!("write of 0x{v:08x} to the CGU at 0x{a:08x} is not modelled"));
                 }
                 if (0x3000_0000..0x4000_0000).contains(&a) {
                     self.smmr_write_done =
@@ -5562,6 +5576,22 @@ mod tests {
         assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("outside byte space")));
         let m = run(&["I4 = 0x20000000", "M4 = 0x50", "I4 = MODIFY (I4, M4) (SW)"]);
         assert_eq!(m.i[4], 0x200000A0);
+    }
+
+    /// The CGU reads what the boot ROM leaves, its reset values, whose
+    /// CCLK to SCLK0 ratio is the one selsim times the system clock by; a
+    /// write that would change the clocks stops the run.
+    #[test]
+    fn the_cgu_reads_its_reset_clocks() {
+        let m = run(&["I4 = 0x3108D000", "R0 = DM (0, I4)", "R1 = DM (3, I4)", "R2 = DM (2, I4)"]);
+        let (ctl, div) = ((m.r[0] >> 8) as u32, (m.r[1] >> 8) as u32);
+        assert_eq!([ctl, div, (m.r[2] >> 8) as u32], [0x3C00, 0x0A03_4482, 0xF]);
+        let (csel, syssel, s0sel) = (div & 0x1F, (div >> 8) & 0x1F, (div >> 5) & 7);
+        assert_eq!((ctl >> 8) & 0x3F, 60);
+        assert_eq!(u64::from(syssel * s0sel / csel), CCLK_PER_SCLK0);
+        let p = Box::leak(Box::new(program(&["I4 = 0x3108D000", "R0 = 0x3C01", "DM (0, I4) = R0"])));
+        let mut w = zeroed(p);
+        assert!(matches!(w.run(100), Stop::Fault(f) if f.contains("CGU")));
     }
 
     /// A read of a register selsim does not model faults with its
