@@ -1,0 +1,30 @@
+cmmr sysctl 4 l1c 0 btb 9
+mb vm_00200000 23
+mb vm_00800000 43
+mb vm_01000000 264
+mb vm_02000000 35
+mb vm_03000000 35
+mb vm_03fffff0 35
+mb vm_08046000 35
+mb vm_08100000 35
+mb vm_08800000 35
+mb vm_09800000 35
+mb vm_09fffff0 35
+mb vm_0a000000 75
+mb vm_0b000000 39
+mb vm_0c000000 1652
+mb vm_0e000000 47
+mb vm_0ffffff0 47
+mb vm_1c000000 35
+mb vm_1ffffff0 35
+mb vm_002a0000 21
+mb vm_002b0000 21
+mb vm_20200000 35
+mb vm_28000000 75
+mb vm_2c000000 39
+mb vm_40000000 264
+mb vm_50000000 35
+mb vm_80000000 43
+mb vm_c0000000 35
+mb vm_f0000000 35
+got 55 ticks 4fb899

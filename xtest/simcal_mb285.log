@@ -1,0 +1,19 @@
+cmmr sysctl 4 l1c 0 btb 9
+mb vp_nw_100000 23
+mb vp_nw_9000000 247
+mb vp_nw_18000000 35
+mb vp_b_280000 21
+mb vp_bw_ld 35
+mb vp_sw_ld 35
+mb vp_bw_st 21
+mb vp_sw_st 21
+mb vp_b2_same 43
+mb vp_b2_k0 43
+mb vp_d2_k0 47
+mb vp_b2_k1 43
+mb vp_d2_k1 47
+mb vp_b2_k2 43
+mb vp_d2_k2 51
+mb vp_b2_k3 59
+mb vp_d2_k3 75
+got 55 ticks 2d4fd3
