@@ -11,3 +11,4 @@ pub mod fir;
 pub mod fp;
 pub mod load;
 pub mod machine;
+pub mod uartdma;

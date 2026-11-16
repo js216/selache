@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0
+// uartdma.rs --- DMA20 and DMA21, UART0's transmit and receive channels
+// Copyright (c) 2026 Jakob Kastelic
+
+//! UART0's DMA channels (Hardware Reference chapters 17 and 27) in the
+//! one shape they are modelled in: register mode, one byte a transfer at
+//! both ends, XMOD 1, a transmit run that stops (FLOW 0) and a receive ring
+//! in autobuffer mode (FLOW 1); anything else stops the run.
+//!
+//! A transmit run starts when the channel is enabled and UART0 asks for
+//! data (UART_IMSK.ETBEI).  Its bytes go into the UART as the UART takes
+//! them, two characters held at a time, so the line runs at its rate; the
+//! channel's own latency is not modelled.  The bytes are read as the run
+//! starts.  With DMA_CFG.INT at XCNT, DMA_STAT.IRQDONE comes once the
+//! last byte has left the channel: into the UART with DMA_CFG.SYNC, into
+//! the channel's four-byte FIFO without (HRM 17, Mixing DMA and Core
+//! Modes); DMA_STAT.RUN reads nonzero until the last byte is in the UART.
+//! None of these times was measured on the board.  A receive ring's
+//! DMA_ADDR_CUR moves a byte for each byte received; selsim's UART
+//! receives none.
+
+pub const TX_BASE: u32 = 0x3102_6080;
+pub const RX_BASE: u32 = 0x3102_6000;
+pub const SPAN: u32 = 0x80;
+
+const ADDRSTART: u32 = 0x04;
+const CFG: u32 = 0x08;
+const XCNT: u32 = 0x0C;
+const XMOD: u32 = 0x10;
+const ADDR_CUR: u32 = 0x2C;
+const STAT: u32 = 0x30;
+const XCNT_CUR: u32 = 0x34;
+
+const CFG_EN: u32 = 1 << 0;
+const CFG_WNR: u32 = 1 << 1;
+const CFG_SYNC: u32 = 1 << 2;
+const CFG_FLOW_POS: u32 = 12;
+const CFG_INT_POS: u32 = 20;
+/// EN, WNR, SYNC, PSIZE and MSIZE at one byte, FLOW and INT.
+const CFG_MODELLED: u32 = CFG_EN | CFG_WNR | CFG_SYNC | (7 << CFG_FLOW_POS) | (3 << CFG_INT_POS);
+
+const STAT_IRQDONE: u32 = 1 << 0;
+const STAT_RUN_POS: u32 = 8;
+/// What DMA_STAT reads at rest (HRM register list).
+const STAT_RESET: u32 = 0x6000;
+/// The transmit FIFO between memory and the UART.
+const TX_FIFO: usize = 4;
+
+#[derive(Debug, Default, Clone)]
+struct Channel {
+    addrstart: u32,
+    cfg: u32,
+    xcnt: u32,
+    xmod: u32,
+}
+
+/// A transmit run under way: when each byte left memory and when it went
+/// into the UART.
+#[derive(Debug, Default, Clone)]
+struct Run {
+    start: u32,
+    copied: Vec<u64>,
+    entered: Vec<u64>,
+    done: u64,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct UartDma {
+    tx: Channel,
+    rx: Channel,
+    run: Option<Run>,
+    /// Enabled and waiting for UART0 to ask (ETBEI).
+    armed: bool,
+    received: u32,
+}
+
+/// What the channels need of the machine.
+pub trait Uart {
+    /// The byte at a system address.
+    fn dma_byte(&mut self, addr: u32) -> Result<u8, String>;
+    /// Hands one byte to UART0 no sooner than `at`; the cycle the UART
+    /// took it.
+    fn uart_take(&mut self, byte: u8, at: u64) -> u64;
+    /// Whether UART0 asks for transmit data (UART_IMSK.ETBEI).
+    fn uart_asks(&self) -> bool;
+}
+
+impl UartDma {
+    pub fn holds(a: u32) -> bool {
+        (RX_BASE..RX_BASE + SPAN).contains(&a) || (TX_BASE..TX_BASE + SPAN).contains(&a)
+    }
+
+    fn reg(a: u32) -> (bool, u32) {
+        if a >= TX_BASE {
+            (true, a - TX_BASE)
+        } else {
+            (false, a - RX_BASE)
+        }
+    }
+
+    pub fn read(&mut self, a: u32, now: u64) -> Result<u32, String> {
+        let (tx, off) = Self::reg(a);
+        let c = if tx { &self.tx } else { &self.rx };
+        Ok(match off {
+            ADDRSTART => c.addrstart,
+            CFG => c.cfg,
+            XCNT => c.xcnt,
+            XMOD => c.xmod,
+            ADDR_CUR if tx => match &self.run {
+                Some(r) => r.start + r.copied.iter().filter(|&&t| t <= now).count() as u32,
+                None => c.addrstart,
+            },
+            ADDR_CUR => c.addrstart + if c.xcnt == 0 { 0 } else { self.received % c.xcnt },
+            XCNT_CUR if tx => match &self.run {
+                Some(r) => c.xcnt - r.copied.iter().filter(|&&t| t <= now).count() as u32,
+                None => c.xcnt,
+            },
+            STAT if tx => {
+                let done = self.run.as_ref().is_some_and(|r| r.done <= now);
+                let running = self.armed || self.run.as_ref().is_some_and(|r| r.entered.last().is_some_and(|&t| t > now));
+                STAT_RESET | u32::from(done) * STAT_IRQDONE | u32::from(running) << STAT_RUN_POS
+            }
+            STAT => STAT_RESET,
+            _ => return Err(format!("read of UART0 DMA register 0x{a:08x} is not modelled")),
+        })
+    }
+
+    pub fn write(&mut self, a: u32, v: u32, now: u64, bus: &mut dyn Uart) -> Result<(), String> {
+        let (tx, off) = Self::reg(a);
+        match off {
+            ADDRSTART | XCNT | XMOD | CFG => {
+                let c = if tx { &mut self.tx } else { &mut self.rx };
+                match off {
+                    ADDRSTART => c.addrstart = v,
+                    XCNT => c.xcnt = v,
+                    XMOD => c.xmod = v,
+                    _ => c.cfg = v,
+                }
+                if off == CFG {
+                    if v & !CFG_MODELLED != 0 {
+                        return Err(format!("UART0 DMA configuration 0x{v:08x} is not modelled"));
+                    }
+                    if tx {
+                        self.run = None;
+                        self.armed = false;
+                    } else {
+                        self.received = 0;
+                    }
+                    if v & CFG_EN != 0 {
+                        let c = if tx { &self.tx } else { &self.rx };
+                        let flow = (v >> CFG_FLOW_POS) & 7;
+                        let want = if tx { (false, 0) } else { (true, 1) };
+                        if (v & CFG_WNR != 0, flow) != want || c.xmod != 1 {
+                            return Err(format!("UART0 DMA {} with configuration 0x{v:08x}, XMOD {} is not modelled",
+                                               if tx { "transmit" } else { "receive" }, c.xmod));
+                        }
+                        if tx {
+                            self.armed = true;
+                            self.kick(now, bus)?;
+                        }
+                    }
+                }
+            }
+            STAT => {
+                if v & STAT_IRQDONE != 0 && tx {
+                    if let Some(r) = self.run.as_mut() {
+                        if r.done <= now {
+                            r.done = u64::MAX;
+                        }
+                    }
+                }
+            }
+            _ => return Err(format!("write of UART0 DMA register 0x{a:08x} is not modelled")),
+        }
+        Ok(())
+    }
+
+    /// UART0 may have started asking for data: an armed run starts.
+    pub fn kick(&mut self, now: u64, bus: &mut dyn Uart) -> Result<(), String> {
+        if !self.armed || !bus.uart_asks() {
+            return Ok(());
+        }
+        self.armed = false;
+        let n = self.tx.xcnt as usize;
+        let mut run = Run { start: self.tx.addrstart, ..Run::default() };
+        for k in 0..n {
+            let byte = bus.dma_byte(self.tx.addrstart + k as u32)?;
+            let copied = if k < TX_FIFO { now } else { run.entered[k - TX_FIFO] };
+            run.copied.push(copied);
+            let entered = bus.uart_take(byte, copied.max(run.entered.last().copied().unwrap_or(now)));
+            run.entered.push(entered);
+        }
+        let last = |v: &Vec<u64>| v.last().copied().unwrap_or(now);
+        run.done = if (self.tx.cfg >> CFG_INT_POS) & 3 == 0 {
+            u64::MAX
+        } else if self.tx.cfg & CFG_SYNC != 0 {
+            last(&run.entered)
+        } else {
+            last(&run.copied)
+        };
+        self.run = Some(run);
+        Ok(())
+    }
+}

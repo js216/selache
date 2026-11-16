@@ -19,6 +19,7 @@ use crate::dp;
 use crate::fir::{self, Fir};
 use crate::fp;
 use crate::load::Program;
+use crate::uartdma;
 
 const MASK40: u64 = 0xFF_FFFF_FFFF;
 
@@ -51,6 +52,9 @@ const UART_STAT_THRE: u32 = 1 << 5;
 const UART_STAT_TEMT: u32 = 1 << 7;
 const UART0_CTL: u32 = 0x3100_3004;
 const UART0_CLK: u32 = 0x3100_3010;
+const UART0_IMSK_SET: u32 = 0x3100_3018;
+const UART0_IMSK_CLR: u32 = 0x3100_301C;
+const UART_IMSK_ETBEI: u32 = 1 << 1;
 /// Core cycles to one cycle of SCLK0, which clocks UART0 (TIMER0 counts
 /// it too: a tick of xtest's timer is eight cycles).
 const CCLK_PER_SCLK0: u64 = 8;
@@ -113,6 +117,24 @@ const L1C_CFG: u32 = 0x0003_e000;
 /// The SEC's fault status, which xtest's harness reads before its result
 /// line; selsim raises no system fault.
 const SEC0_FSTAT: u32 = 0x3108_9014;
+
+/// UART0's channels read memory as it is and feed the UART as a write to
+/// UART0_THR does.
+impl uartdma::Uart for Machine<'_> {
+    fn dma_byte(&mut self, addr: u32) -> Result<u8, String> {
+        Ok(self.peek8(fir::core_addr(addr)?))
+    }
+
+    fn uart_take(&mut self, byte: u8, at: u64) -> u64 {
+        let entered = if self.uart_tx.len() >= 2 { at.max(self.uart_tx[self.uart_tx.len() - 2]) } else { at };
+        self.uart_send(byte, entered);
+        entered
+    }
+
+    fn uart_asks(&self) -> bool {
+        self.uart_imsk & UART_IMSK_ETBEI != 0
+    }
+}
 
 /// FIR0's DMA reads and writes memory as it is, past the core's timing.
 impl fir::Bus for Machine<'_> {
@@ -638,6 +660,9 @@ pub struct Machine<'p> {
     pub uart: Vec<u8>,
     /// When each character written to UART0 and not yet sent is out.
     uart_tx: Vec<u64>,
+    /// UART0_IMSK, as UART0_IMSK_SET and _CLR leave it.
+    uart_imsk: u32,
+    uart_dma: uartdma::UartDma,
     /// The FIR accelerator, FIR0, and when the core last wrote one of
     /// its registers.
     fir: Fir,
@@ -894,6 +919,8 @@ impl<'p> Machine<'p> {
             mmr: HashMap::new(),
             uart: Vec::new(),
             uart_tx: Vec::new(),
+            uart_imsk: 0,
+            uart_dma: uartdma::UartDma::default(),
             fir: Fir::default(),
             fir_written: 0,
             instret: 0,
@@ -1124,6 +1151,7 @@ impl<'p> Machine<'p> {
                     return r;
                 }
                 let v = match a {
+                    _ if uartdma::UartDma::holds(a) => self.uart_dma.read(a, self.cycles)?,
                     UART0_STAT => {
                         self.cycles = self.cycles.max(self.smmr_write_done);
                         self.uart_stat(self.cycles)
@@ -1458,19 +1486,40 @@ impl<'p> Machine<'p> {
                         (self.cycles + Self::SMMR_WRITE_TO_READ).max(self.smmr_write_done + Self::SMMR_WRITE_SPACING);
                 }
                 if a == UART0_THR {
-                    self.uart.push(v as u8);
-                    let char_cycles = self.uart_char_cycles();
-                    // From idle the character starts on SCLK0's grid, the
-                    // first edge at least 6 cycles after the write: the
-                    // first read to see it sent moves by a grid step as the
-                    // write moves 8 cycles, and not between (set 134).
-                    let start = self.uart_tx.last().copied().unwrap_or(0).max((self.cycles + 6).div_ceil(MMR_GRID) * MMR_GRID);
-                    self.uart_tx.push(start + char_cycles);
+                    self.uart_send(v as u8, self.cycles);
+                }
+                if uartdma::UartDma::holds(a) {
+                    let mut d = std::mem::take(&mut self.uart_dma);
+                    let r = d.write(a, v, self.cycles, self);
+                    self.uart_dma = d;
+                    return r;
+                }
+                match a {
+                    UART0_IMSK_SET => self.uart_imsk |= v,
+                    UART0_IMSK_CLR => self.uart_imsk &= !v,
+                    _ => {}
+                }
+                if a == UART0_IMSK_SET {
+                    let mut d = std::mem::take(&mut self.uart_dma);
+                    let r = d.kick(self.cycles, self);
+                    self.uart_dma = d;
+                    r?;
                 }
                 self.mmr.insert(a, v);
             }
         }
         Ok(())
+    }
+
+    /// A character into UART0's holding register at `at`: from idle it
+    /// starts on SCLK0's grid, the first edge at least 6 cycles after the
+    /// write: the first read to see it sent moves by a grid step as the
+    /// write moves 8 cycles, and not between (set 134).
+    fn uart_send(&mut self, byte: u8, at: u64) {
+        self.uart.push(byte);
+        let char_cycles = self.uart_char_cycles();
+        let start = self.uart_tx.last().copied().unwrap_or(0).max((at + 6).div_ceil(MMR_GRID) * MMR_GRID);
+        self.uart_tx.push(start + char_cycles);
     }
 
     /// UART0 holds two characters, the one in its holding register and
@@ -5629,6 +5678,34 @@ mod tests {
         let m = run(&["I4 = 0x31016000", "R0 = DM (3, I4)", "R4 = DM (0, I4)", "R1 = 0x2001", "DM (0, I4) = R1",
                       "R1 = DM (3, I4)", "I5 = 0x31016800", "R2 = DM (1, I5)", "R3 = 1", "DM (0, I5) = R3", "R3 = DM (1, I5)"]);
         assert_eq!([0, 4, 1, 2, 3].map(|k| (m.r[k] >> 8) as u32), [0, 0x1AA, 1, 0, 25 * 128]);
+    }
+
+    /// DMA20 sends a run of bytes from L2 through UART0 once UART0 asks
+    /// for data, at the line's rate, and reports done (SYNC) once the last
+    /// byte is in the UART; DMA21's ring address stays put with nothing
+    /// received.
+    #[test]
+    fn uart0_sends_by_dma() {
+        let mut src = vec!["I4 = 0x31003000".to_owned(), "R0 = 0x301".to_owned(), "DM (1, I4) = R0".to_owned(),
+                           "R0 = 0x80000004".to_owned(), "DM (4, I4) = R0".to_owned(), "I1 = 0x20000100".to_owned()];
+        for (k, c) in b"hello\r\n".iter().enumerate() {
+            src.push(format!("R0 = {c}"));
+            src.push(format!("DM ({k}, I1) = R0 (BW)"));
+        }
+        src.extend(["I5 = 0x31026080", "R0 = 0x20000100", "DM (1, I5) = R0", "R0 = 7", "DM (3, I5) = R0", "R0 = 1",
+                    "DM (4, I5) = R0", "R0 = 0x100005", "DM (2, I5) = R0", "R0 = DM (12, I5)", "R1 = 2", "DM (6, I4) = R1",
+                    "I6 = 0x31026000", "R1 = 0x20000200", "DM (1, I6) = R1", "R1 = 16", "DM (3, I6) = R1", "R1 = 1",
+                    "DM (4, I6) = R1", "R1 = 0x1003", "DM (2, I6) = R1", "R2 = DM (11, I6)", "R1 = 1"]
+            .map(str::to_owned));
+        src.push("R3 = DM (12, I5)".to_owned());
+        src.push("R3 = R3 AND R1".to_owned());
+        src.push("IF EQ JUMP (PC, -2)".to_owned());
+        let src: Vec<&str> = src.iter().map(String::as_str).collect();
+        let m = run(&src);
+        assert_eq!(m.uart, b"hello\r\n");
+        assert_eq!([(m.r[0] >> 8) as u32 & 1, (m.r[2] >> 8) as u32], [0, 0x20000200]);
+        let char_cycles = 10 * 4 * CCLK_PER_SCLK0;
+        assert!(m.cycles > 5 * char_cycles && m.cycles < 7 * char_cycles, "{}", m.cycles);
     }
 
     /// A read of a register selsim does not model faults with its
