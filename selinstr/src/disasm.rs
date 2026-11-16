@@ -1128,7 +1128,17 @@ fn decode_type7(word: u64) -> String {
         ""
     };
 
-    let modify = format!("I{dst}=MODIFY (I{src},M{m}){suffix}");
+    if nw && sw && bit(word, 29) {
+        return format!("??? 0x{word:012X}");
+    }
+    let modify = if nw && sw {
+        // Type 7d: bit 28 B registers, bit 27 W2B.
+        let r = if bit(word, 28) { 'B' } else { 'I' };
+        let op = if bit(word, 27) { "W2B" } else { "B2W" };
+        format!("{r}{dst}={op} ({r}{src})")
+    } else {
+        format!("I{dst}=MODIFY (I{src},M{m}){suffix}")
+    };
     let mut out = String::new();
     if cond != 31 {
         write!(out, "IF {} ", cond_name(cond)).unwrap();
@@ -2254,6 +2264,18 @@ mod tests {
         assert_eq!(dis(0x0400_d900_1012), "IF EQ R0 = R1 + R2 , I2=MODIFY (I3,M3)");
         assert_eq!(dis(0x0402_d800_0000), "IF LT I3=MODIFY (I3,M3)");
         assert_eq!(dis(0x043e_d980_0000), "I2=MODIFY (I3,M3)(SW)");
+    }
+
+    /// Type 7d, the words set 303 ran on the board: bits 39 and 23 set,
+    /// bit 28 B registers, bit 27 W2B, bit 29 an illegal opcode.
+    #[test]
+    fn test_type7d_address_switch() {
+        assert_eq!(dis(0x04bf_0080_0000), "I4=B2W (I4)");
+        assert_eq!(dis(0x04bf_0880_0000), "I4=W2B (I4)");
+        assert_eq!(dis(0x04bf_1080_0000), "B4=B2W (B4)");
+        assert_eq!(dis(0x04bf_1880_0000), "B4=W2B (B4)");
+        assert_eq!(dis(0x04bf_2080_0000), "??? 0x04BF20800000");
+        assert_eq!(dis(0x04ff_0e80_0000), "I10=W2B (I12)");
     }
 
     #[test]

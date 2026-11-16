@@ -1,0 +1,188 @@
+cmmr sysctl 4 l1c 0 btb 9
+mb ac_ib_00090000 11
+tv ac_ib_00090000 90000 90000 90000 1 4 5 6 7 8 9 a b c d e f
+mb ac_iw_00090000 11
+tv ac_iw_00090000 240000 90000 90000 1 4 5 6 7 8 9 a b c d e f
+mb ac_bb_00090000 11
+tv ac_bb_00090000 90000 90000 90000 1 4 5 6 7 8 9 a b c d e f
+mb ac_bw_00090000 11
+tv ac_bw_00090000 90000 240000 90000 1 4 5 6 7 8 9 a b c d e f
+mb ac_i2_00090000 11
+tv ac_i2_00090000 90000 90000 240000 1 4 5 6 7 8 9 a b c d e f
+mb ac_c_00090000 11
+tv ac_c_00090000 240000 90000 90000 2 4 5 6 7 8 9 a b c d e f
+mb ac_ib_00800000 11
+tv ac_ib_00800000 800000 800000 800000 1 4 5 6 7 8 9 a b c d e f
+mb ac_iw_00800000 11
+tv ac_iw_00800000 82000000 800000 800000 1 4 5 6 7 8 9 a b c d e f
+mb ac_bb_00800000 11
+tv ac_bb_00800000 800000 800000 800000 1 4 5 6 7 8 9 a b c d e f
+mb ac_bw_00800000 11
+tv ac_bw_00800000 800000 82000000 800000 1 4 5 6 7 8 9 a b c d e f
+mb ac_i2_00800000 11
+tv ac_i2_00800000 800000 800000 82000000 1 4 5 6 7 8 9 a b c d e f
+mb ac_c_00800000 11
+tv ac_c_00800000 82000000 800000 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00000000 12
+tv w2b_00000000 0 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00010000 12
+tv w2b_00010000 10000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00030000 12
+tv w2b_00030000 30000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0003ffff 12
+tv w2b_0003ffff 3ffff 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00040000 12
+tv w2b_00040000 40000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00048000 12
+tv w2b_00048000 48000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0004ffff 12
+tv w2b_0004ffff 4ffff 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00060000 12
+tv w2b_00060000 60000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0007ffff 12
+tv w2b_0007ffff 7ffff 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00080000 12
+tv w2b_00080000 200000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0008ffff 12
+tv w2b_0008ffff 23fffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_000b0000 12
+tv w2b_000b0000 2c0000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_000c0000 12
+tv w2b_000c0000 300000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_000e0000 12
+tv w2b_000e0000 380000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_000fffff 12
+tv w2b_000fffff 3ffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00100000 12
+tv w2b_00100000 100000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00200000 12
+tv w2b_00200000 200000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0023ffff 12
+tv w2b_0023ffff 23ffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_003fffff 12
+tv w2b_003fffff 3fffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00400000 12
+tv w2b_00400000 81000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00800000 12
+tv w2b_00800000 82000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00980000 12
+tv w2b_00980000 82600000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_00ffffff 12
+tv w2b_00ffffff 83fffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_01000000 12
+tv w2b_01000000 40000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_01800000 12
+tv w2b_01800000 42000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_01ffffff 12
+tv w2b_01ffffff 43fffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_02000000 12
+tv w2b_02000000 50000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_03ffffff 12
+tv w2b_03ffffff 57fffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_04000000 12
+tv w2b_04000000 60000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_07ffffff 12
+tv w2b_07ffffff 6ffffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_08000000 12
+tv w2b_08000000 20000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_09000000 12
+tv w2b_09000000 24000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0a000000 12
+tv w2b_0a000000 28000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0c000000 12
+tv w2b_0c000000 30000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_0fffffff 12
+tv w2b_0fffffff 3ffffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_10000000 12
+tv w2b_10000000 80000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_14000000 12
+tv w2b_14000000 90000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_17ffffff 12
+tv w2b_17ffffff 9ffffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_18000000 12
+tv w2b_18000000 c0000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb w2b_1fffffff 12
+tv w2b_1fffffff dffffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_00000000 12
+tv b2w_00000000 0 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_00100000 12
+tv b2w_00100000 100000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_001ffffc 12
+tv b2w_001ffffc 1ffffc 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_00200000 12
+tv b2w_00200000 80000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_0023fffc 12
+tv b2w_0023fffc 8ffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_00280000 12
+tv b2w_00280000 a0000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_003ffffc 12
+tv b2w_003ffffc fffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_00400000 12
+tv b2w_00400000 400000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_01000000 12
+tv b2w_01000000 1000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_10000000 12
+tv b2w_10000000 10000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_1ffffffc 12
+tv b2w_1ffffffc 1ffffffc 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_20000000 12
+tv b2w_20000000 8000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_20000001 12
+tv b2w_20000001 8000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_20000004 12
+tv b2w_20000004 8000001 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_28000000 12
+tv b2w_28000000 a000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_3ffffffc 12
+tv b2w_3ffffffc fffffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_40000000 12
+tv b2w_40000000 1000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_43fffffc 12
+tv b2w_43fffffc 1ffffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_44000000 12
+tv b2w_44000000 44000000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_4ffffffc 12
+tv b2w_4ffffffc 4ffffffc 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_50000000 12
+tv b2w_50000000 2000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_57fffffc 12
+tv b2w_57fffffc 3ffffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_58000000 12
+tv b2w_58000000 58000000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_60000000 12
+tv b2w_60000000 4000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_6ffffffc 12
+tv b2w_6ffffffc 7ffffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_70000000 12
+tv b2w_70000000 70000000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_80000000 12
+tv b2w_80000000 10000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_9ffffffc 12
+tv b2w_9ffffffc 17ffffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_a0000000 12
+tv b2w_a0000000 a0000000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_bffffffc 12
+tv b2w_bffffffc bffffffc 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_c0000000 12
+tv b2w_c0000000 18000000 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_dffffffc 12
+tv b2w_dffffffc 1fffffff 0 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_e0000000 12
+tv b2w_e0000000 e0000000 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb b2w_fffffffc 12
+tv b2w_fffffffc fffffffc 100 800000 2 4 5 6 7 8 9 a b c d e f
+mb vm_00040000 23
+mb vm_00100000 23
+mb vm_00180000 21
+mb vm_00400000 43
+mb vm_09000000 247
+mb vm_0c000000 1651
+mb vm_0e000000 47
+mb vm_00200000 23
+mb vm_00210000 23
+mb vm_22000000 35
+mb vm_24000000 247
+mb vm_26000000 35
+mb vm_81000000 43
+mb vm_a0000000 43
+got 55 ticks 4086a92

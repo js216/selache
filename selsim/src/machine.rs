@@ -714,6 +714,10 @@ pub struct Machine<'p> {
     stky: u32,
     pub mode1: u32,
     mode2: u32,
+    /// IMASK and IRPTL, of which only ILADI's bit is acted on: unmasked
+    /// an ILADI stops the run where the board traps, masked it is latched.
+    imask: u32,
+    irptl: u32,
     ustat: [u32; 4],
     px: u64,
     lcntr: u32,
@@ -900,10 +904,59 @@ pub struct Machine<'p> {
 const POISON: u8 = 0xA5;
 
 /// Where an access to an address the part has no memory at lands: such a
-/// read gives 0 and a write is lost (see `phys`).
-const VOID: u32 = 0xFFFF_FF00;
-/// The same in DMC0's normal-word window, whose loads take longer.
-const VOID_DMC: u32 = 0xFFFF_FF10;
+/// read gives 0 and a write is lost (see `phys`).  In the core's private
+/// space, below byte 0x00400000, a load from it costs nothing more.
+const VOID_CORE: u32 = 0xFFFF_FF00;
+/// The same in the system's address space, where a load waits.
+const VOID: u32 = 0xFFFF_FF10;
+/// The same in DMC0's window, whose loads take longer.
+const VOID_DMC: u32 = 0xFFFF_FF20;
+
+/// ILADI's bit in IMASK and IRPTL.
+const ILADI: u32 = 1 << 8;
+
+/// Where the normal-word space maps into the byte space: each range
+/// of normal-word addresses and the byte address its start lands on, a
+/// normal word to four bytes.  W2B and B2W convert by it, and an access
+/// through a normal-word address lands where its byte address does
+/// (board, xtest/simcal_mb.py set 303: W2B and B2W at the ends and inside
+/// each range; a load costs the same through either address).  Byte
+/// 0x00400000 to 0x00FFFFFF of DMC0's window is reached from normal word
+/// 0x00400000 too, but B2W gives the other.  Normal-word addresses below
+/// 0x00080000 and at 0x00100000 to 0x001FFFFF (long-word and short-word
+/// space) have no byte equivalent, nor have the byte ones none of these
+/// reach.
+const WORD_SPACE: [(u32, u32, u32); 8] = [
+    (0x0008_0000, 0x0010_0000, 0x0020_0000),
+    (0x0800_0000, 0x1000_0000, 0x2000_0000),
+    (0x0100_0000, 0x0200_0000, 0x4000_0000),
+    (0x0200_0000, 0x0400_0000, 0x5000_0000),
+    (0x0400_0000, 0x0800_0000, 0x6000_0000),
+    (0x1000_0000, 0x1800_0000, 0x8000_0000),
+    (0x1800_0000, 0x2000_0000, 0xC000_0000),
+    (0x0040_0000, 0x0100_0000, 0x8100_0000),
+];
+
+/// W2B: the byte address of normal-word `a`, `a` itself in byte space,
+/// or `None` where there is none (ILADI).
+fn word_to_byte(a: u32) -> Option<u32> {
+    if is_byte_space(a) {
+        return Some(a);
+    }
+    WORD_SPACE.iter().find(|&&(lo, hi, _)| (lo..hi).contains(&a)).map(|&(lo, _, b)| b + (a - lo) * 4)
+}
+
+/// B2W: the normal-word address of byte `a`, `a` itself in normal-word
+/// space, or `None` where there is none (ILADI).
+fn byte_to_word(a: u32) -> Option<u32> {
+    if !is_byte_space(a) {
+        return WORD_SPACE.iter().any(|&(lo, hi, _)| (lo..hi).contains(&a)).then_some(a);
+    }
+    WORD_SPACE[..7]
+        .iter()
+        .find(|&&(lo, hi, b)| a >= b && a - b < (hi - lo) * 4)
+        .map(|&(lo, _, b)| lo + (a - b) / 4)
+}
 
 fn sext24(v: u32) -> i32 {
     ((v << 8) as i32) >> 8
@@ -915,9 +968,10 @@ fn is_complemented(ureg: u32) -> bool {
 }
 
 /// Byte-addressed space: L1 byte space, L2 and the system MMRs.  The
-/// DAGs scale offsets and modifiers only for addresses in it.
+/// DAGs scale offsets and modifiers only for addresses in it.  W2B leaves
+/// 0x00200000 up as it is (set 303).
 fn is_byte_space(a: u32) -> bool {
-    (0x0024_0000..0x0040_0000).contains(&a) || a >= 0x2000_0000
+    (0x0020_0000..0x0040_0000).contains(&a) || a >= 0x2000_0000
 }
 
 /// Code in L2, by its 16-bit address: the executable alias seld places
@@ -979,6 +1033,9 @@ impl<'p> Machine<'p> {
             stky: 0,
             mode1: 0,
             mode2: 0,
+            // As the boot ROM leaves it (libsel/src/support/startup.s).
+            imask: 0x1FB,
+            irptl: 0,
             ustat: [0; 4],
             px: 0,
             lcntr: 0,
@@ -1087,7 +1144,7 @@ impl<'p> Machine<'p> {
     // ------------------------------------------------------------------
 
     fn poke8(&mut self, a: u32, v: u8) {
-        if a >= VOID {
+        if a >= VOID_CORE {
             return;
         }
         let page = self
@@ -1098,7 +1155,7 @@ impl<'p> Machine<'p> {
     }
 
     fn peek8(&self, a: u32) -> u8 {
-        if a >= VOID {
+        if a >= VOID_CORE {
             return 0;
         }
         self.pages
@@ -1107,58 +1164,50 @@ impl<'p> Machine<'p> {
     }
 
     /// The byte address a 32-bit access to `a` lands on, or `None` for
-    /// a memory-mapped register.  On the board a load from an address the
-    /// part has no memory at gives 0 and raises no fault, and a store
-    /// there is lost: normal-word 0x00040000, 0x00100000 to 0x02000000,
-    /// 0x09000000, 0x10000000 to 0x18000000 (DMC0's window; the ADSP-21565
-    /// has no DMC), byte 0x00280000, 0x20118000 and up, 0x40000000,
-    /// 0x50000000, 0x80000000 and 0xA0000000.  A load from SPI2/OSPI0's
-    /// memory window and a store to DMC0's never complete: the board stops
-    /// answering.  Normal-word 0x08000000 up is L2 and the boot ROM a word
-    /// at a time, as the data sheet's table 3 has it (probes on the board
-    /// 2026-11-16, one load or store a run; xtest/cases/core/
-    /// cctest_memory_outside_the_map.c keeps the gist).
+    /// a memory-mapped register.  A normal-word address lands where its
+    /// byte address does (`WORD_SPACE`).  On the board a load from an
+    /// address the part has no memory at gives 0 and raises no fault, and
+    /// a store there is lost: normal-word 0x00040000, 0x00100000 to
+    /// 0x02000000, 0x09000000, 0x10000000 to 0x18000000, byte 0x00280000,
+    /// 0x20118000 and up, 0x40000000, 0x50000000, 0x80000000 and
+    /// 0xA0000000 (the ADSP-21565 has no DMC).  A load from SPI2/OSPI0's
+    /// memory window and a store to DMC0's normal-word one never complete:
+    /// the board stops answering.  (Probes on the board 2026-11-16, one
+    /// load or store a run; xtest/cases/core/cctest_memory_outside_the_map.c
+    /// keeps the gist.)
     fn phys(&self, a: u32) -> Result<Option<u32>, String> {
-        if is_byte_space(a) {
-            if (0x3000_0000..0x4000_0000).contains(&a) {
-                return Ok(None);
+        let b = if is_byte_space(a) {
+            a
+        } else if (0x0003_0000..0x0004_0000).contains(&a) {
+            return Ok(None);
+        } else if (0x0004_8000..0x0008_0000).contains(&a) {
+            // Long-word and extended-precision addresses read as normal
+            // words are not measured.
+            return Err(format!("normal-word access to the long-word address 0x{a:08x} is not modelled"));
+        } else {
+            match word_to_byte(a) {
+                // A normal-word access to the system MMRs is not modelled:
+                // it reads 0, as such a load does on the board where no
+                // register answers.
+                Some(b) if (0x3000_0000..0x4000_0000).contains(&b) => return Ok(Some(VOID)),
+                Some(b) => b,
+                None => return Ok(Some(VOID_CORE)),
             }
-            // L1 seen from the system side, where the DMA reaches it (fir.rs).
-            // A core access there is not measured, so it is not guessed at.
-            if (0x2824_0000..0x2840_0000).contains(&a) {
-                return Err(format!("core access to the L1 system alias 0x{a:08x} is not modelled"));
-            }
-            if (0x6000_0000..0x8000_0000).contains(&a) {
-                return Err(format!("load or store at 0x{a:08x}, in SPI2/OSPI0's memory window: the board hangs"));
-            }
-            // SISD normal-word accesses have no alignment restriction
-            // (Programming Reference table 6-13).
-            return Ok(Some(Self::memory(a)));
-        }
-        if (0x0003_0000..0x0004_0000).contains(&a) {
+        };
+        if (0x3000_0000..0x4000_0000).contains(&b) {
             return Ok(None);
         }
-        if (0x0009_0000..0x0010_0000).contains(&a) {
-            return Ok(Some(Self::memory(a * 4)));
+        // L1 seen from the system side, where the DMA reaches it (fir.rs).
+        // A core access there is not measured, so it is not guessed at.
+        if (0x2824_0000..0x2840_0000).contains(&b) {
+            return Err(format!("core access to the L1 system alias 0x{b:08x} is not modelled"));
         }
-        if (0x0800_0000..0x0804_6000).contains(&a) {
-            return Ok(Some(Self::memory(0x2000_0000 + (a - 0x0800_0000) * 4)));
-        }
-        if (0x0400_0000..0x0800_0000).contains(&a) {
+        if (0x6000_0000..0x8000_0000).contains(&b) {
             return Err(format!("load or store at 0x{a:08x}, in SPI2/OSPI0's memory window: the board hangs"));
         }
-        if (0x1000_0000..0x1800_0000).contains(&a) {
-            return Ok(Some(VOID_DMC));
-        }
-        if (0x0A09_0000..0x0A0E_8000).contains(&a) {
-            return Err(format!("core access to the L1 system alias 0x{a:08x} is not modelled"));
-        }
-        // Long-word and extended-precision addresses read as normal words
-        // are not measured.
-        if (0x0004_8000..0x0009_0000).contains(&a) {
-            return Err(format!("normal-word access to the long-word address 0x{a:08x} is not modelled"));
-        }
-        Ok(Some(VOID))
+        // SISD normal-word accesses have no alignment restriction
+        // (Programming Reference table 6-13).
+        Ok(Some(Self::memory(b)))
     }
 
     /// `phys` for a store: one to DMC0's normal-word window never
@@ -1172,7 +1221,9 @@ impl<'p> Machine<'p> {
 
     /// Where a byte address lands: the four L1 blocks, L2 and the boot
     /// ROM after it (ADSP-2156x data sheet tables 2 and 3, the 1 MB of L2
-    /// the ADSP-21565 has), or VOID.  Blocks 0 and 1 hold memory to the
+    /// the ADSP-21565 has), or a void: VOID_CORE in the core's private
+    /// space, VOID_DMC in DMC0's window (data sheet figure 4), VOID
+    /// elsewhere.  Blocks 0 and 1 hold memory to the
     /// end of their 256 KB windows (a store at 0x270000 reads back;
     /// 0x278000 and 0x2F0000 hold data); blocks 2 and 3 repeat every 128
     /// KB to the end of theirs (0x320000, 0x340000 and 0x360000 read what
@@ -1190,6 +1241,10 @@ impl<'p> Machine<'p> {
             0x0030_0000 + (p - 0x0030_0000) % 0x2_0000
         } else if (0x0038_0000..0x0040_0000).contains(&p) {
             0x0038_0000 + (p - 0x0038_0000) % 0x2_0000
+        } else if p < 0x0040_0000 {
+            VOID_CORE + (p & 3)
+        } else if (0x8000_0000..0xC000_0000).contains(&p) {
+            VOID_DMC + (p & 3)
         } else {
             VOID + (p & 3)
         }
@@ -1778,6 +1833,8 @@ impl<'p> Machine<'p> {
                 0x7 => self.astat_y.to_u32(),
                 0x8 => self.stky,
                 0x9 => self.stky_y,
+                0xA => self.irptl,
+                0xB => self.imask,
                 0xE => self.ustat[2],
                 0xF => self.ustat[3],
                 _ => 0,
@@ -1835,6 +1892,8 @@ impl<'p> Machine<'p> {
                 0x7 => self.astat_y = Astat::from_u32(v),
                 0x8 => self.stky = v,
                 0x9 => self.stky_y = v,
+                0xA => self.irptl = v,
+                0xB => self.imask = v,
                 0xE => self.ustat[2] = v,
                 0xF => self.ustat[3] = v,
                 _ => {}
@@ -2107,7 +2166,7 @@ impl<'p> Machine<'p> {
         if is_l2(p) {
             self.l2_read(p, false, Self::L2_READ_LATENCY);
         } else if p >= VOID {
-            self.l2_read(p, false, Self::VOID_LATENCY);
+            self.l2_read(p, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
         }
         Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
     }
@@ -2146,6 +2205,16 @@ impl<'p> Machine<'p> {
         for j in 0..k {
             self.poke8(p + j, (v >> (8 * j)) as u8);
         }
+        Ok(())
+    }
+
+    /// An illegal address space interrupt: the run stops where the board
+    /// traps, unless IMASK masks it.
+    fn iladi(&mut self, why: String) -> Result<(), String> {
+        if self.imask & ILADI != 0 {
+            return Err(format!("{why}: ILADI"));
+        }
+        self.irptl |= ILADI;
         Ok(())
     }
 
@@ -3302,6 +3371,7 @@ impl<'p> Machine<'p> {
             | DualMove { compute: Some(c), .. }
             | UregDagMove { compute: Some(c), .. }
             | DagModify { compute: Some(c), .. }
+            | AddrSwitch { compute: Some(c), .. }
             | UregTransfer { compute: Some(c), .. } => Self::compute_reads(c),
             ImmShift { rx, .. } | ImmShiftMem { rx, .. } => vec![*rx],
             _ => Vec::new(),
@@ -3318,6 +3388,7 @@ impl<'p> Machine<'p> {
             | DualMove { compute, .. }
             | UregDagMove { compute, .. }
             | DagModify { compute, .. }
+            | AddrSwitch { compute, .. }
             | UregTransfer { compute, .. } => compute,
             BranchCompute { compute, .. } => Some(compute.op),
             IndirectBranch { compute, .. } => compute.map(|c| c.op),
@@ -4697,8 +4768,8 @@ impl<'p> Machine<'p> {
             // No data register, so nothing for PEy to do.
             // A compute beside a DAG modify runs on PEy too; the modify
             // is the DAG's alone.
-            DagModify { compute: Some(_), .. } => true,
-            DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | BitOp { .. } => false,
+            DagModify { compute: Some(_), .. } | AddrSwitch { compute: Some(_), .. } => true,
+            DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | AddrSwitch { compute: None, .. } | BitOp { .. } => false,
             Branch { call: false, .. } => false,
             // A store goes to both locations whatever is stored: a register
             // with no complement, or an immediate, is written twice
@@ -5221,6 +5292,47 @@ impl<'p> Machine<'p> {
                         self.compute(&c)?;
                     }
                     self.modify(n, d, mv, width)?;
+                } else {
+                    self.compute_not_run(compute);
+                }
+            }
+            AddrSwitch {
+                pm,
+                breg,
+                to_byte,
+                src,
+                dst,
+                cond,
+                compute,
+            } => {
+                if self.cond(cond)? {
+                    let base = if pm { 8 } else { 0 };
+                    let (n, d) = (((src & 7) + base) as usize, ((dst & 7) + base) as usize);
+                    let v = if breg {
+                        self.b[n]
+                    } else {
+                        self.dag_wait(n);
+                        self.i[n]
+                    };
+                    if let Some(c) = compute {
+                        self.compute(&c)?;
+                    }
+                    let r = if to_byte { word_to_byte(v) } else { byte_to_word(v) };
+                    // With no equivalent the register keeps its value
+                    // (Programming Reference, Table 6-4).
+                    let r = match r {
+                        Some(r) => r,
+                        None => {
+                            self.iladi(format!("{} of 0x{v:08x}, which has no equivalent", if to_byte { "W2B" } else { "B2W" }))?;
+                            v
+                        }
+                    };
+                    // B2W or W2B of a B register leaves I as it is.
+                    if breg {
+                        self.b[d] = r;
+                    } else {
+                        self.i[d] = r;
+                    }
                 } else {
                     self.compute_not_run(compute);
                 }
@@ -6041,6 +6153,64 @@ mod tests {
             let p = Box::leak(Box::new(program(hang)));
             let mut m = zeroed(p);
             assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("the board hangs")));
+        }
+    }
+
+    /// W2B and B2W convert by the board's map (set 303); with no
+    /// equivalent the register keeps its value and ILADI stops the run,
+    /// or with IMASK masking it is latched in IRPTL.  B2W or W2B of a B
+    /// register leaves I alone.
+    #[test]
+    fn w2b_and_b2w_convert_as_the_board_does() {
+        let w2b = [(0x00090000u32, 0x00240000u32), (0x00080000, 0x00200000), (0x000FFFFF, 0x003FFFFC), (0x00200000, 0x00200000),
+                   (0x00400000, 0x81000000), (0x00FFFFFF, 0x83FFFFFC), (0x01000000, 0x40000000), (0x01FFFFFF, 0x43FFFFFC),
+                   (0x02000000, 0x50000000), (0x03FFFFFF, 0x57FFFFFC), (0x04000000, 0x60000000), (0x07FFFFFF, 0x6FFFFFFC),
+                   (0x08000000, 0x20000000), (0x0FFFFFFF, 0x3FFFFFFC), (0x10000000, 0x80000000), (0x17FFFFFF, 0x9FFFFFFC),
+                   (0x18000000, 0xC0000000), (0x1FFFFFFF, 0xDFFFFFFC), (0x20200000, 0x20200000)];
+        let b2w = [(0x00240000u32, 0x00090000u32), (0x00200000, 0x00080000), (0x20000001, 0x08000000), (0x3FFFFFFC, 0x0FFFFFFF),
+                   (0x43FFFFFC, 0x01FFFFFF), (0x50000000, 0x02000000), (0x6FFFFFFC, 0x07FFFFFF), (0x80000000, 0x10000000),
+                   (0x9FFFFFFC, 0x17FFFFFF), (0xC0000000, 0x18000000), (0xDFFFFFFC, 0x1FFFFFFF), (0x00400000, 0x00400000),
+                   (0x01000000, 0x01000000)];
+        for (op, pairs) in [("W2B", &w2b[..]), ("B2W", &b2w[..])] {
+            for &(a, b) in pairs {
+                let m = run(&[&format!("I4 = 0x{a:08X}"), &format!("I12 = 0x{a:08X}"), &format!("I4 = {op}(I4)"),
+                              &format!("I10 = {op}(I12)")]);
+                assert_eq!((m.i[4], m.i[10]), (b, b), "{op} 0x{a:08x}");
+            }
+        }
+        let m = run(&["B4 = 0x00090000", "B4 = W2B(B4)", "I2 = 0x00090000", "R1 = 1", "R1 = R1 + R1, I2 = W2B(I2)"]);
+        assert_eq!((m.b[4], m.i[4], m.i[2], m.r[1] >> 8), (0x00240000, 0x00090000, 0x00240000, 2));
+        for (op, a) in [("W2B", 0x00040000u32), ("W2B", 0x00100000), ("B2W", 0x00100000), ("B2W", 0xA0000000),
+                        ("B2W", 0x44000000), ("B2W", 0xE0000000)] {
+            let p = Box::leak(Box::new(program(&[&format!("I4 = 0x{a:08X}"), &format!("I4 = {op}(I4)")])));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("ILADI")), "{op} 0x{a:08x}");
+            let m = run(&["BIT CLR IMASK 0x100", &format!("I4 = 0x{a:08X}"), &format!("I4 = {op}(I4)"), "R0 = IRPTL"]);
+            assert_eq!((m.i[4], m.r[0] >> 8), (a, 0x100), "{op} 0x{a:08x}");
+        }
+    }
+
+    /// A load through a normal-word address costs what one through its
+    /// byte address does: DMC0's window from normal word 0x00400000 up
+    /// and 0x10000000 up and from byte 0x80000000 alike; in the core's
+    /// private space a load from nothing costs what one from L1 does
+    /// (set 286: normal word 0x00800000 and byte 0x80000000 43 SCLK ticks
+    /// as DMC0's normal-word window, byte 0x002A0000 21 as a store's loop).
+    #[test]
+    fn a_load_from_nothing_costs_by_its_byte_address() {
+        let ld = |a: u32| {
+            cycles(&[&format!("I4 = 0x{a:08X}"), "NOP", "NOP", "NOP", "NOP", "LCNTR = 16 , DO (PC, 5) UNTIL LCE",
+                     "R0 = DM(I4, M5)", "NOP", "NOP", "NOP", "NOP"])
+        };
+        let dmc = ld(0x120DC3D0);
+        assert!(dmc > ld(0x20200000));
+        for a in [0x00800000u32, 0x00400000, 0x80000000, 0x82000000, 0xA0000000] {
+            assert_eq!(ld(a), dmc, "0x{a:08x}");
+        }
+        assert_eq!(ld(0x0B000000), ld(0x2C000000));
+        let l1 = ld(0x002C0100);
+        for a in [0x002A0000u32, 0x00280000, 0x00200000, 0x00100000, 0x00040000] {
+            assert_eq!(ld(a), l1, "0x{a:08x}");
         }
     }
 

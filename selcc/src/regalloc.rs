@@ -1847,6 +1847,7 @@ impl Allocator {
             | Instruction::BitOp { .. }
             | Instruction::StackOp { .. }
             | Instruction::DagModify { .. }
+            | Instruction::AddrSwitch { .. }
             | Instruction::RegisterSwap { .. }
             | Instruction::ImmStore { .. }
             | Instruction::DoUntil { .. } => mi.instr,

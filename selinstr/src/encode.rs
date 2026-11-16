@@ -1063,6 +1063,25 @@ pub enum Instruction {
         /// Optional compute
         compute: Option<ComputeOp>,
     },
+    /// Type 7d: compute + `Ia = W2B(Ib)`, `Ia = B2W(Ib)` or the same on
+    /// B registers: an address switched between normal-word and byte
+    /// space.
+    AddrSwitch {
+        /// 0=DAG1, 1=DAG2
+        pm: bool,
+        /// B registers, not I registers
+        breg: bool,
+        /// W2B, not B2W
+        to_byte: bool,
+        /// Source register index within DAG (0-7)
+        src: u8,
+        /// Destination register index within DAG (0-7)
+        dst: u8,
+        /// Condition code (31=TRUE)
+        cond: u8,
+        /// Optional compute
+        compute: Option<ComputeOp>,
+    },
     /// Type 5b: Compute, dreg<->cdreg (SIMD register swap).
     RegisterSwap {
         /// Data register index (0-15, R0-R15)
@@ -1335,6 +1354,15 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             cond,
             compute,
         } => encode_type7a(pm, i_reg, dst, m_reg, width, cond, &compute),
+        Instruction::AddrSwitch {
+            pm,
+            breg,
+            to_byte,
+            src,
+            dst,
+            cond,
+            compute,
+        } => encode_type7d(pm, breg, to_byte, src, dst, cond, &compute),
         Instruction::RegisterSwap {
             dreg,
             cdreg,
@@ -2382,6 +2410,36 @@ fn encode_type7a(
         | ((m_reg as u64) << 27)
         | (((i_reg ^ dst) as u64) << 24)
         | (sw << 23)
+        | (comp as u64))
+}
+
+/// Type 7d: `IF cond compute, Ia = W2B(Ib)` and the rest: Type 7a with
+/// bits 39 and 23 set, bit 28 for B registers, bit 27 for W2B (on the
+/// board, xtest/simcal_mb.py set 303; bit 29 set is an illegal opcode).
+fn encode_type7d(
+    pm: bool,
+    breg: bool,
+    to_byte: bool,
+    src: u8,
+    dst: u8,
+    cond: u8,
+    compute: &Option<ComputeOp>,
+) -> Result<u64, EncodeError> {
+    if src > 7 || dst > 7 {
+        return Err(EncodeError {
+            msg: format!("Type 7d register index out of range ({src}, {dst})"),
+        });
+    }
+    let comp = encode_compute_opt(compute)?;
+    Ok((0x04u64 << 40)
+        | (1 << 39)
+        | ((pm as u64) << 38)
+        | ((cond as u64 & 0x1F) << 33)
+        | ((src as u64) << 30)
+        | ((breg as u64) << 28)
+        | ((to_byte as u64) << 27)
+        | (((src ^ dst) as u64) << 24)
+        | (1 << 23)
         | (comp as u64))
 }
 

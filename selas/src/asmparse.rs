@@ -689,6 +689,12 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
         return Ok((instr, None));
     }
 
+    if !upper.starts_with("IF ") {
+        if let Some(instr) = parse_addr_switch(&upper, 31, line)? {
+            return Ok((instr, None));
+        }
+    }
+
     // Ii=MODIFY (Ii, Mm)(NW) or Ii=BITREV (Ii, data32) — enhanced Type 7/19
     // Match when "=MODIFY" or "=BITREV" appears
     // Also handles compound: "compute , I7=MODIFY (I7,M6)(NW)"
@@ -1429,6 +1435,10 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         return Ok((instr, None));
     }
 
+    if let Some(instr) = parse_addr_switch(rest, cond_code, line)? {
+        return Ok((instr, None));
+    }
+
     // IF cond MODIFY(Ii, Mm) / IF cond Ia = MODIFY(Ib, Mm) — no compute
     if rest.starts_with("MODIFY(") || rest.starts_with("MODIFY (") {
         let modify = parse_dag_modify(rest, line)?;
@@ -2121,6 +2131,45 @@ fn parse_modify_expr(text: &str, dst: Option<u8>, line: u32) -> Result<Instructi
         cond: 31,
         compute: None,
     })
+}
+
+/// `[compute ,] Ia = W2B(Ib)`, `Ia = B2W(Ib)` or the same on B
+/// registers (Type 7d), or `None` for any other instruction.
+fn parse_addr_switch(text: &str, cond: u8, line: u32) -> Result<Option<Instruction>> {
+    if !assigns_from(text, "W2B") && !assigns_from(text, "B2W") {
+        return Ok(None);
+    }
+    let (compute, op) = match last_comma_outside_parens(text) {
+        Some(c) if text[..c].trim().is_empty() => (None, text[c + 1..].trim()),
+        Some(c) => (Some(parse_compute_op(text[..c].trim(), line)?), text[c + 1..].trim()),
+        None => (None, text.trim()),
+    };
+    let bad = || Error::Parse {
+        line,
+        msg: format!("expected Ia = W2B(Ib) or Ba = B2W(Bb): {op}"),
+    };
+    let (lhs, rhs) = op.split_once('=').ok_or_else(bad)?;
+    let (lhs, rhs) = (lhs.trim(), rhs.trim());
+    let to_byte = rhs.starts_with("W2B");
+    let arg = rhs[3..].trim().strip_prefix('(').and_then(|a| a.strip_suffix(')')).ok_or_else(bad)?.trim();
+    let kind = if lhs.starts_with('B') { 'B' } else { 'I' };
+    let dst = parse_reg_index(lhs, kind, line)?;
+    let src = parse_reg_index(arg, kind, line)?;
+    if dst > 15 || src > 15 || (src >= 8) != (dst >= 8) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("{lhs} and {arg} are not in one DAG"),
+        });
+    }
+    Ok(Some(Instruction::AddrSwitch {
+        pm: src >= 8,
+        breg: kind == 'B',
+        to_byte,
+        src: src & 7,
+        dst: dst & 7,
+        cond,
+        compute,
+    }))
 }
 
 /// A Type 7 MODIFY with its condition and compute set.  A Type 19
@@ -6766,6 +6815,22 @@ mod tests {
             }
         }
         roundtrip(&parse_instruction("F8 = F1 * F5 , F12 = F8 + F12 , I1=MODIFY (I1,M6)(NW)").unwrap());
+    }
+
+    /// Type 7d: W2B and B2W on I and B registers, with a condition and a
+    /// compute or without, as the Programming Reference writes them; the
+    /// word is the one set 303 ran on the board.
+    #[test]
+    fn an_address_switch_assembles() {
+        for text in ["I4 = W2B(I4)", "I0 = B2W(I2)", "IF AV B4 = W2B(B1)", "R1=R2-R3, I0 = B2W(I0)",
+                     "IF EQ R1=R2-R3, I10 = W2B(I12)", "B9 = B2W(B9)"] {
+            let i = parse_instruction(text).unwrap_or_else(|e| panic!("`{text}`: {e}"));
+            assert!(matches!(i, Instruction::AddrSwitch { .. }), "`{text}`: {i:?}");
+            roundtrip(&i);
+        }
+        let w = encode::encode(&parse_instruction("I4 = W2B(I4)").unwrap()).unwrap();
+        assert_eq!(w, [0x04, 0xbf, 0x08, 0x80, 0x00, 0x00]);
+        assert!(parse_instruction("I4 = W2B(I12)").is_err());
     }
 
     #[test]
