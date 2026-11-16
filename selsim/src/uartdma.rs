@@ -10,14 +10,15 @@
 //! A transmit run starts when the channel is enabled and UART0 asks for
 //! data (UART_IMSK.ETBEI).  Its bytes go into the UART as the UART takes
 //! them, two characters held at a time, so the line runs at its rate; the
-//! channel's own latency is not modelled.  The bytes are read as the run
-//! starts.  With DMA_CFG.INT at XCNT, DMA_STAT.IRQDONE comes once the
-//! last byte has left the channel: into the UART with DMA_CFG.SYNC, into
-//! the channel's four-byte FIFO without (HRM 17, Mixing DMA and Core
-//! Modes); DMA_STAT.RUN reads nonzero until the last byte is in the UART.
-//! None of these times was measured on the board.  A receive ring takes
-//! the bytes the host gives UART0 (`input`), back to back at the line's
-//! rate from the channel's enable, each written as its stop bit ends.
+//! bytes are read as the run starts.  With DMA_CFG.SYNC and INT at XCNT,
+//! DMA_STAT.IRQDONE comes once the last byte is in the UART, as on the
+//! board within 70 cycles over 1 to 8 bytes (xtest/simcal_mb.py set 302);
+//! DMA_STAT.RUN reads nonzero until then.  Without SYNC the board reports
+//! done within some 300 cycles of the start for up to eight bytes, a
+//! FIFO's worth whose depth and timing are not established, so a run
+//! without SYNC stops the run.  A receive ring takes the bytes the host
+//! gives UART0 (`input`), back to back at the line's rate from the
+//! channel's enable, each written as its stop bit ends.
 
 pub const TX_BASE: u32 = 0x3102_6080;
 pub const RX_BASE: u32 = 0x3102_6000;
@@ -162,6 +163,9 @@ impl UartDma {
                             return Err(format!("UART0 DMA {} with configuration 0x{v:08x}, XMOD {} is not modelled",
                                                if tx { "transmit" } else { "receive" }, c.xmod));
                         }
+                        if tx && v & CFG_SYNC == 0 && (v >> CFG_INT_POS) & 3 != 0 {
+                            return Err(format!("UART0 transmit DMA done without SYNC (0x{v:08x}) is not modelled"));
+                        }
                         if tx {
                             self.armed = true;
                             self.kick(now, bus)?;
@@ -222,13 +226,7 @@ impl UartDma {
             run.entered.push(entered);
         }
         let last = |v: &Vec<u64>| v.last().copied().unwrap_or(now);
-        run.done = if (self.tx.cfg >> CFG_INT_POS) & 3 == 0 {
-            u64::MAX
-        } else if self.tx.cfg & CFG_SYNC != 0 {
-            last(&run.entered)
-        } else {
-            last(&run.copied)
-        };
+        run.done = if (self.tx.cfg >> CFG_INT_POS) & 3 == 0 { u64::MAX } else { last(&run.entered) };
         self.run = Some(run);
         Ok(())
     }

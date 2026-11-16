@@ -5967,6 +5967,16 @@ mod tests {
         assert_eq!((idle.r[1] >> 8) as u32, 0x20000100);
     }
 
+    /// A transmit run that reports done without SYNC stops the run: the
+    /// board's timing of it is not established (xtest/simcal_mb.py set
+    /// 302).
+    #[test]
+    fn uart0_dma_done_without_sync_is_not_modelled() {
+        let p = Box::leak(Box::new(program(&["I5 = 0x31026080", "R0 = 1", "DM (4, I5) = R0", "R0 = 0x100001", "DM (2, I5) = R0"])));
+        let mut m = zeroed(p);
+        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("without SYNC")));
+    }
+
     /// DMA21's ring takes what the host sends UART0, a byte a character
     /// time from the channel's enable.
     #[test]
