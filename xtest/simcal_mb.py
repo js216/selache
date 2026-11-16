@@ -326,10 +326,18 @@ jumps over 48 NOPs, out of reach of the fetches before the jump; set 292
 that jump after 0 to 11 stamped 32-bit instructions, at 8 places; set
 293 stamps around each of a dozen kinds of instruction in L2 code, at 4
 places; set 294 set 283's one-instruction loops of an L2 load timed by
-EMUCLK over 4, 16 and 64 passes.
+EMUCLK over 4, 16 and 64 passes; set 295 three-instruction SIMD DO
+loops between MODE1 writes, data in block 3, as pair_passes makes them
+of cctest_perf_dag_reuse's loops; set 296 set 105's dual move first in
+loops of 1 to 4, SIMD or not; set 297 set 295's dual-load loop with
+each of its other instructions changed; set 298 that loop k NOPs after
+the MODE1 write that turns SIMD on, or after one that changes nothing;
+set 299 what follows a loop: a MODE1 write 0 to 3 NOPs after it; set
+300 set 295's loops at 16 places; set 301 stamps right after those loops,
+one an instruction.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226|227|228|229|230|231|232|233|234|235|236|237|238|239|240|241|242|243|244|245|246|247|248|249|250|251|252|253|254|255|256|257|258|259|260|261|262|263|264|265|266|267|268|269|270|271|272|273|274|275|276|277|278|279|280|281|282|283|284|285|286|287|288|289|290|291|292|293|294 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226|227|228|229|230|231|232|233|234|235|236|237|238|239|240|241|242|243|244|245|246|247|248|249|250|251|252|253|254|255|256|257|258|259|260|261|262|263|264|265|266|267|268|269|270|271|272|273|274|275|276|277|278|279|280|281|282|283|284|285|286|287|288|289|290|291|292|293|294|295|296|297|298|299|300|301 <case.c>
 """
 
 import sys
@@ -6777,18 +6785,194 @@ def set294():
                         + " ".join(b[:-1] + ["{L}e: " + b[-1]]) + " " + T + " NOP; R5 = I2; I4 = R5;" + off))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237", "238", "239", "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251", "252", "253", "254", "255", "256", "257", "258", "259", "260", "261", "262", "263", "264", "265", "266", "267", "268", "269", "270", "271", "272", "273", "274", "275", "276", "277", "278", "279", "280", "281", "282", "283", "284", "285", "286", "287", "288", "289", "290", "291", "292", "293", "294"):
+def set295():
+    # Three-instruction DO loops of 1 to 64 passes as pair_passes makes of
+    # cctest_perf_dag_reuse's loops, data in block 3 (p[7]), SIMD between
+    # BIT SET and BIT CLR MODE1 0x200000 with M 2, or the same loop
+    # without SIMD with M 1: a load, an add and a PM store; a dual load,
+    # a subtract and a store.  EMUCLK stamps before the MODE1 write and
+    # after the NOP that follows its clear.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "R5 = M1; R4 = M8; R2 = M9; I4 = R2; "
+    back = " M1 = R5; M8 = R4; R2 = I4; M9 = R2;"
+    for simd in (0, 1):
+        m = 2 if simd else 1
+        on, off = ("BIT SET MODE1 0x200000; ", " BIT CLR MODE1 0x200000; NOP;") if simd else ("", " NOP;")
+        for n in (1, 2, 4, 16, 64):
+            a = (save + "R1 = DM(7, I5); R0 = 0x100; R0 = R1 + R0; R2 = 3; R3 = " + str(m) + "; M0 = R3; I3 = R1; M8 = R3; "
+                 "I8 = R0; NOP; NOP; NOP; NOP; " + T + " " + on + "S2 = R2; LCNTR = " + str(n) + ", DO {L}e UNTIL LCE; "
+                 "R3 = DM(I3, M0); R3 = R3 + R2; {L}e: PM(I8, M8) = R3;" + off + " " + T + back)
+            v(f"sd_add_s{simd}_n{n}", B0, "trace1", q(a))
+            b = (save + "R1 = DM(7, I5); I2 = R1; R0 = 0x100; R0 = R1 + R0; I10 = R0; R0 = 0x200; R0 = R1 + R0; R3 = "
+                 + str(m) + "; M1 = R3; M9 = R3; NOP; NOP; NOP; NOP; " + T + " " + on + "I3 = R0; LCNTR = " + str(n)
+                 + ", DO {L}e UNTIL LCE; R1 = DM(I2, M1), R0 = PM(I10, M9); R0 = R1 - R0; {L}e: DM(I3, M1) = R0;"
+                 + off + " " + T + back)
+            v(f"sd_sub_s{simd}_n{n}", B0, "trace1", q(b))
+
+
+def set296():
+    # Set 105's dual move first in a counter loop of 1 to 4 instructions,
+    # both halves in block 2 (s) or in blocks 2 and 1 (d), 1, 2 and 8
+    # passes, with SIMD on (MODE1 0x200000 set four NOPs before the first
+    # stamp, cleared after the second) or off.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    pm = {"s": "PM(I10, M13)", "d": "PM(I8, M13)"}
+    for simd in (0, 1):
+        on, off = ("BIT SET MODE1 0x200000; NOP; NOP; NOP; NOP; ", " BIT CLR MODE1 0x200000; NOP;") if simd else ("", "")
+        for blen in range(1, 5):
+            for blk in ("s", "d"):
+                for cnt in (1, 2, 8):
+                    body = ["NOP;"] * blen
+                    body[0] = f"R4 = DM(I4, M5), R3 = {pm[blk]};"
+                    loop = f"LCNTR = {cnt}, DO {{L}}e UNTIL LCE; " + " ".join(body[:-1]) + " {L}e: " + body[-1]
+                    v(f"dq_s{simd}_b{blen}{blk}c{cnt}", B0, "trace1", q(on + T + " " + loop + " NOP; " + T + off))
+
+
+def set297():
+    # Set 295's sd_sub loop with one thing changed at a time: a NOP for
+    # the subtract or for the store, the store to block 1, the loads not
+    # walking (M 0); SIMD or not, 1, 2, 4 and 16 passes.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "R5 = M1; R4 = M8; R2 = M9; I4 = R2; "
+    back = " M1 = R5; M8 = R4; R2 = I4; M9 = R2;"
+    shapes = {"base": ("R0 = R1 - R0;", "DM(I3, M1) = R0;", ""), "nsub": ("NOP;", "DM(I3, M1) = R0;", ""),
+              "nst": ("R0 = R1 - R0;", "NOP;", ""), "stb1": ("R0 = R1 - R0;", "DM(I3, M1) = R0;", "b1"),
+              "still": ("R0 = R1 - R0;", "DM(I3, M1) = R0;", "m0")}
+    for simd in (0, 1):
+        m = 2 if simd else 1
+        on, off = ("BIT SET MODE1 0x200000; ", " BIT CLR MODE1 0x200000; NOP;") if simd else ("", " NOP;")
+        for tag, (mid, last, how) in shapes.items():
+            dst = "R0 = 0x200; R0 = R1 + R0; " if how != "b1" else "R0 = I0; R2 = 0x20; R0 = R0 + R2; "
+            step = "R3 = 0; M9 = R3; R3 = " + str(m) + "; M1 = R3;" if how == "m0" else "R3 = " + str(m) + "; M1 = R3; M9 = R3;"
+            for n in (1, 2, 4, 16):
+                b = (save + "R1 = DM(7, I5); I2 = R1; R0 = 0x100; R0 = R1 + R0; I10 = R0; " + dst + step
+                     + " NOP; NOP; NOP; NOP; " + T + " " + on + "I3 = R0; LCNTR = " + str(n)
+                     + ", DO {L}e UNTIL LCE; R1 = DM(I2, M1), R0 = PM(I10, M9); " + mid + " {L}e: " + last
+                     + off + " " + T + back)
+                v(f"se_{tag}_s{simd}_n{n}", B0, "trace1", q(b))
+
+
+def set298():
+    # Set 295's SIMD sd_sub loop, 2 and 8 passes, its DO 0 to 5 NOPs after
+    # BIT SET MODE1 0x200000; and the same loop without SIMD after BIT CLR
+    # MODE1 0x200000, a MODE1 write that changes nothing.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "R5 = M1; R4 = M8; R2 = M9; I4 = R2; "
+    back = " M1 = R5; M8 = R4; R2 = I4; M9 = R2;"
+    for simd in (0, 1):
+        m = 2 if simd else 1
+        wr = "BIT SET MODE1 0x200000; " if simd else "BIT CLR MODE1 0x200000; "
+        for k in range(6):
+            for n in (2, 8):
+                b = (save + "R1 = DM(7, I5); I2 = R1; R0 = 0x100; R0 = R1 + R0; I10 = R0; R0 = 0x200; R0 = R1 + R0; R3 = "
+                     + str(m) + "; M1 = R3; M9 = R3; I3 = R0; NOP; NOP; NOP; NOP; " + T + " " + wr + "NOP; " * k
+                     + "LCNTR = " + str(n) + ", DO {L}e UNTIL LCE; R1 = DM(I2, M1), R0 = PM(I10, M9); R0 = R1 - R0; "
+                     "{L}e: DM(I3, M1) = R0; BIT CLR MODE1 0x200000; NOP; " + T + back)
+                v(f"sf_s{simd}_k{k}_n{n}", B0, "trace1", q(b))
+
+
+def set299():
+    # Set 295's sd_sub and sd_add loops and set 296's dual move and two
+    # NOPs, 8 passes, SIMD or not, then BIT CLR MODE1 0x200000 0 to 3 NOPs
+    # after the loop, or no MODE1 write (k = 9).
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "R5 = M1; R4 = M8; R2 = M9; I4 = R2; "
+    back = " M1 = R5; M8 = R4; R2 = I4; M9 = R2;"
+    for simd in (0, 1):
+        m = 2 if simd else 1
+        on = "BIT SET MODE1 0x200000; " if simd else ""
+        bodies = {"sub": "R1 = DM(I2, M1), R0 = PM(I10, M9); R0 = R1 - R0; {L}e: DM(I3, M1) = R0;",
+                  "add": "R3 = DM(I2, M1); R3 = R3 + R2; {L}e: PM(I10, M9) = R3;",
+                  "nop": "R1 = DM(I2, M1), R0 = PM(I10, M9); NOP; {L}e: NOP;"}
+        for tag, body in bodies.items():
+            for k in (9, 0, 1, 2, 3):
+                after = (" NOP;" * k + " BIT CLR MODE1 0x200000;") if k != 9 else ""
+                if simd and k == 9:
+                    continue
+                b = (save + "R1 = DM(7, I5); I2 = R1; R0 = 0x100; R0 = R1 + R0; I10 = R0; R0 = 0x200; R0 = R1 + R0; R3 = "
+                     + str(m) + "; M1 = R3; M9 = R3; I3 = R0; R2 = 3; NOP; NOP; NOP; NOP; " + T + " " + on
+                     + "S2 = R2; LCNTR = 8, DO {L}e UNTIL LCE; " + body + after + " NOP; " + T
+                     + (" BIT CLR MODE1 0x200000;" if simd and k == 9 else "") + back)
+                v(f"sg_{tag}_s{simd}_k{k}", B0, "trace1", q(b))
+
+
+def set300():
+    # Set 295's sd_sub and sd_add loops, 8 passes, SIMD or not, moved by 0
+    # to 15 16-bit NOPs before them.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "R5 = M1; R4 = M8; R2 = M9; I4 = R2; "
+    back = " M1 = R5; M8 = R4; R2 = I4; M9 = R2;"
+    for simd in (0, 1):
+        m = 2 if simd else 1
+        on, off = ("BIT SET MODE1 0x200000; ", " BIT CLR MODE1 0x200000; NOP;") if simd else ("", " NOP;")
+        bodies = {"sub": "R1 = DM(I2, M1), R0 = PM(I10, M9); R0 = R1 - R0; {L}e: DM(I3, M1) = R0;",
+                  "add": "R3 = DM(I2, M1); R3 = R3 + R2; {L}e: PM(I10, M9) = R3;"}
+        for tag, body in bodies.items():
+            for pad in range(16):
+                b = (save + "R1 = DM(7, I5); I2 = R1; R0 = 0x100; R0 = R1 + R0; I10 = R0; R0 = 0x200; R0 = R1 + R0; R3 = "
+                     + str(m) + "; M1 = R3; M9 = R3; I3 = R0; R2 = 3; " + "NOP; " * pad + "NOP; NOP; NOP; NOP; " + T + " "
+                     + on + "S2 = R2; LCNTR = 8, DO {L}e UNTIL LCE; " + body + off + " " + T + back)
+                v(f"sh_{tag}_s{simd}_p{pad}", B0, "trace1", q(b))
+
+
+def set301():
+    # Set 295's sd_sub and sd_add loops and set 296's dual move and two
+    # NOPs, 8 passes, SIMD or not, then six stamps in a row, or BIT CLR
+    # MODE1 0x200000 (b) or a NOP (n) and five.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "R5 = M1; R4 = M8; R2 = M9; I4 = R2; "
+    back = " M1 = R5; M8 = R4; R2 = I4; M9 = R2;"
+    for simd in (0, 1):
+        m = 2 if simd else 1
+        on = "BIT SET MODE1 0x200000; " if simd else ""
+        bodies = {"sub": "R1 = DM(I2, M1), R0 = PM(I10, M9); R0 = R1 - R0; {L}e: DM(I3, M1) = R0;",
+                  "add": "R3 = DM(I2, M1); R3 = R3 + R2; {L}e: PM(I10, M9) = R3;",
+                  "nop": "R1 = DM(I2, M1), R0 = PM(I10, M9); NOP; {L}e: NOP;"}
+        for tag, body in bodies.items():
+            for first in ("t", "b", "n"):
+                lead = {"t": T, "b": "BIT CLR MODE1 0x200000;", "n": "NOP;"}[first]
+                tail = " BIT CLR MODE1 0x200000;" if simd and first != "b" else ""
+                b = (save + "R1 = DM(7, I5); I2 = R1; R0 = 0x100; R0 = R1 + R0; I10 = R0; R0 = 0x200; R0 = R1 + R0; R3 = "
+                     + str(m) + "; M1 = R3; M9 = R3; I3 = R0; R2 = 3; NOP; NOP; NOP; NOP; " + T + " " + on
+                     + "S2 = R2; LCNTR = 8, DO {L}e UNTIL LCE; " + body + " " + lead + " " + " ".join([T] * 5) + tail + back)
+                v(f"si_{tag}_s{simd}_{first}", B0, "trace1", q(b))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237", "238", "239", "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251", "252", "253", "254", "255", "256", "257", "258", "259", "260", "261", "262", "263", "264", "265", "266", "267", "268", "269", "270", "271", "272", "273", "274", "275", "276", "277", "278", "279", "280", "281", "282", "283", "284", "285", "286", "287", "288", "289", "290", "291", "292", "293", "294", "295", "296", "297", "298", "299", "300", "301"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222, "223": set223, "224": set224, "225": set225, "226": set226, "227": set227, "228": set228, "229": set229, "230": set230, "231": set231, "232": set232, "233": set233, "234": set234, "235": set235, "236": set236, "237": set237, "238": set238, "239": set239, "240": set240, "241": set241, "242": set242, "243": set243, "244": set244, "245": set245, "246": set246, "247": set247, "248": set248, "249": set249, "250": set250, "251": set251, "252": set252, "253": set253, "254": set254, "255": set255, "256": set256, "257": set257, "258": set258, "259": set259, "260": set260, "261": set261, "262": set262, "263": set263, "264": set264, "265": set265, "266": set266, "267": set267, "268": set268, "269": set269, "270": set270, "271": set271, "272": set272, "273": set273, "274": set274, "275": set275, "276": set276, "277": set277, "278": set278, "279": set279, "280": set280, "281": set281, "282": set282, "283": set283, "284": set284, "285": set285, "286": set286, "287": set287, "288": set288, "289": set289, "290": set290, "291": set291, "292": set292, "293": set293, "294": set294}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222, "223": set223, "224": set224, "225": set225, "226": set226, "227": set227, "228": set228, "229": set229, "230": set230, "231": set231, "232": set232, "233": set233, "234": set234, "235": set235, "236": set236, "237": set237, "238": set238, "239": set239, "240": set240, "241": set241, "242": set242, "243": set243, "244": set244, "245": set245, "246": set246, "247": set247, "248": set248, "249": set249, "250": set250, "251": set251, "252": set252, "253": set253, "254": set254, "255": set255, "256": set256, "257": set257, "258": set258, "259": set259, "260": set260, "261": set261, "262": set262, "263": set263, "264": set264, "265": set265, "266": set266, "267": set267, "268": set268, "269": set269, "270": set270, "271": set271, "272": set272, "273": set273, "274": set274, "275": set275, "276": set276, "277": set277, "278": set278, "279": set279, "280": set280, "281": set281, "282": set282, "283": set283, "284": set284, "285": set285, "286": set286, "287": set287, "288": set288, "289": set289, "290": set290, "291": set291, "292": set292, "293": set293, "294": set294, "295": set295, "296": set296, "297": set297, "298": set298, "299": set299, "300": set300, "301": set301}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
        '#pragma section("seg_l1_block2_bss")', "static int buf2[16];", "",
        "static int *ptrs[8];", ""]
+if sys.argv[1] in ("295", "297", "298", "299", "300", "301"):
+    out += ['#pragma section("seg_l1_block3_bss")', "static int buf3[1024];", ""]
 for name, sec, style, body in V:
     if style == "none":
         core = '"%0 = DM(M5, I1);" "%1 = DM(M5, I1);"'
@@ -6835,7 +7019,7 @@ for name, sec, style, body in V:
 out += ["int test_main(void)", "{", "   int buf0[16];",
         "   for (int k = 0; k < 16; k++) { buf0[k] = k; buf1[k] = k; buf2[k] = k; }",
         "   for (int k = 0; k < 1024; k++) bufl2[k] = k;",
-        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;",
+        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;" + (" ptrs[7] = buf3;" if sys.argv[1] in ("295", "297", "298", "299", "300", "301") else ""),
         '   printf("cmmr sysctl %x l1c %x btb %x\\r\\n", *(volatile unsigned *)0x30024, '
         '*(volatile unsigned *)0x3E000, *(volatile unsigned *)0x31400);']
 for name, sec, style, body in V:
