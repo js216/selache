@@ -3810,7 +3810,15 @@ impl<'p> Machine<'p> {
             self.y_hist = [y.saturating_sub(d), y.saturating_sub(d + 1), y.saturating_sub(d + 2)];
             self.held_pipeline = false;
         }
-        self.prev_addr = self.cur_x + self.dag_held;
+        // An instruction that waited for its DAG register forms its address
+        // no sooner than an L2 read through that register would request,
+        // whether it reads, writes or neither: a store through I1 just
+        // written from a value an L2 load brought holds the L2 load after
+        // it until then (xtest/simcal_mb.py set 281: each of
+        // cctest_gcc_dg_loop_unswitch_4's two such stores costs 4 cycles a
+        // pass, none in the old model, where the stall overlapped the
+        // load's wait).
+        self.prev_addr = (self.cur_x + self.dag_held).max(self.addr_ready.saturating_sub(3));
         // The chain runs ahead of an instruction's own address time only
         // as far as the instructions before it held the stage.
         let base = self.cur_x0 + self.dag_held;
@@ -5556,6 +5564,20 @@ mod tests {
             cycles(&["R3 = 0x20000000", "NOP", "NOP", "NOP", set_i4, "R1 = DM(I4, M5)"])
         };
         assert_eq!(with("I4 = R3"), with("I4 = 0x20000000") + 4);
+    }
+
+    /// A store whose I register waits for a value an L2 load brought
+    /// holds the next L2 load's request until the store's address forms
+    /// (xtest/simcal_mb.py set 281).
+    #[test]
+    fn a_store_held_for_its_i_register_holds_the_next_l2_request() {
+        let with = |store: &str| {
+            cycles(&["M5 = 0", "I2 = 0x20000000", "I4 = 0x20000040", "R1 = 0x20000080", "DM(I2, M5) = R1", "NOP", "NOP", "NOP",
+                     "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                     "NOP", "NOP", "NOP", "NOP", "R0 = DM(I2, M5)", "R0 = R0 + R3", "I1 = R0", store, "R3 = DM(I4, M5)", "R2 = R3"])
+        };
+        let (held, free) = (with("DM(0x0, I1) = R1"), with("NOP"));
+        assert!(held >= free + 4, "{held} {free}");
     }
 
     /// A PM load from L2 requests three stages early after a DM access,
