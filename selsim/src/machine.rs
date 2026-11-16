@@ -163,6 +163,10 @@ impl sport::Bus for Machine<'_> {
     fn dma_write(&mut self, addr: u32, v: u32) -> Result<(), String> {
         fir::Bus::dma_write(self, addr, v)
     }
+
+    fn dai(&self, addr: u32) -> u32 {
+        self.mmr.get(&addr).copied().unwrap_or(dai_reset(addr).unwrap_or(0))
+    }
 }
 
 /// UART0's channels read memory as it is and feed the UART as a write to
@@ -1175,6 +1179,9 @@ impl<'p> Machine<'p> {
         if self.fir.busy() {
             self.fir_advance()?;
         }
+        if self.sports.busy() {
+            self.sport_advance()?;
+        }
         match self.phys(a)? {
             Some(p) => {
                 self.note_block(p);
@@ -1473,6 +1480,20 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// Bring the SPORTs up to the present: what their channels have
+    /// written by now is in memory before the core looks.
+    fn sport_advance(&mut self) -> Result<(), String> {
+        let mut sp = std::mem::take(&mut self.sports);
+        let r = sp.advance(self.cycles, self);
+        self.sports = sp;
+        r
+    }
+
+    /// What drives the DAI pins from outside.
+    pub fn set_bench(&mut self, bench: sport::Bench) {
+        self.sports.bench = bench;
+    }
+
     /// Bring FIR0 up to the present: what it has written by now is in
     /// memory before the core looks.
     fn fir_advance(&mut self) -> Result<(), String> {
@@ -1516,6 +1537,9 @@ impl<'p> Machine<'p> {
         }
         if self.fir.busy() {
             self.fir_advance()?;
+        }
+        if self.sports.busy() {
+            self.sport_advance()?;
         }
         match self.phys_store(a)? {
             Some(p) => {
@@ -1565,6 +1589,13 @@ impl<'p> Machine<'p> {
                     UART0_IMSK_SET => self.uart_imsk |= v,
                     UART0_IMSK_CLR => self.uart_imsk &= !v,
                     _ => {}
+                }
+                if a == sport::DAI0_GBL_SP_EN {
+                    self.mmr.insert(a, v);
+                    let mut sp = std::mem::take(&mut self.sports);
+                    let r = sp.group(v, self.cycles, self);
+                    self.sports = sp;
+                    r?;
                 }
                 if a == UART0_IMSK_SET {
                     let mut d = std::mem::take(&mut self.uart_dma);
@@ -5840,6 +5871,29 @@ mod tests {
         let took = ((m.r[4] - m.r[1]) >> 8) as u64;
         assert!((7 * clock + 2 * 5 * clock..7 * clock + 2 * 5 * clock + 2 * clock).contains(&took), "{took}");
         assert_eq!([(m.r[6] >> 8) as u32, (m.r[7] >> 8) as u32], [0x20000100, 0x2000000C]);
+    }
+
+    /// SPORT0A, clocked from outside through the routing's reset values
+    /// (clock pin buffer 3, frame sync 4, primary data 1), takes a word a
+    /// frame from the bench's pins into its autobuffer ring, the first on
+    /// the sync after its enable; with no clock driven it takes nothing.
+    #[test]
+    fn a_sport_receives_what_the_bench_drives() {
+        let src = ["I4 = 0x31022000", "R0 = 0x20000100", "DM (1, I4) = R0", "R0 = 4", "DM (3, I4) = R0", "DM (4, I4) = R0",
+                   "R0 = 0x1223", "DM (2, I4) = R0", "I5 = 0x31002000", "R0 = 0x000821F1", "DM (0, I5) = R0", "R9 = EMUCLK",
+                   "LCNTR = 12000 , DO (PC, 1) UNTIL LCE", "NOP", "R1 = DM (11, I4)", "I6 = 0x20000100", "R2 = DM (0, I6)",
+                   "R3 = DM (1, I6)", "R4 = DM (2, I6)", "R5 = DM (3, I6)"];
+        let p = Box::leak(Box::new(program(&src)));
+        let mut m = zeroed(p);
+        m.set_bench(sport::Bench::parse("clock 0 3 40\nframe 0 4 3 32\ncount 0 1 100 1\n").unwrap());
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        let w: Vec<u32> = (2..6).map(|k| (m.r[k] >> 8) as u32).collect();
+        let first = ((m.r[9] >> 8) as u64).div_ceil(1280) as u32 + 100;
+        assert!(w[0] >= first && w.windows(2).all(|p| p[1] == p[0] + 1 || p[1] + 3 == p[0]), "{w:?} {first}");
+        assert!(((m.r[1] >> 8) as u32 - 0x20000100) % 4 == 0);
+        let mut idle = zeroed(p);
+        assert!(matches!(idle.run(100_000), Stop::Halted));
+        assert_eq!((idle.r[1] >> 8) as u32, 0x20000100);
     }
 
     /// A read of a register selsim does not model faults with its

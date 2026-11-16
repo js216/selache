@@ -6,7 +6,7 @@ use std::process;
 
 use selsim::machine::{Machine, Stop};
 
-const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] file.dxe
+const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] [-dai BENCH] file.dxe
 Runs the program, writing what it sends to UART0 on stdout.
   -trace   print every instruction on stderr, with the cycles before it
   -trace-pc LO-HI
@@ -17,6 +17,10 @@ Runs the program, writing what it sends to UART0 on stdout.
   -stores  report every store on stderr
   -profile print the cycles spent per function and the costliest
            instructions on stderr, each charged until the next begins
+  -dai BENCH
+           drive the DAI pins as the file BENCH says: per line `clock DAI
+           PB PERIOD` (core cycles), `frame DAI PB CLOCK EVERY` (clocks),
+           `words DAI PB HEX...` or `count DAI PB START STEP`
 Exit status: 0 halted, 2 fault, 3 instruction budget exhausted.";
 
 fn main() {
@@ -28,6 +32,7 @@ fn main() {
     let mut watch = None;
     let mut stores = false;
     let mut profile = false;
+    let mut bench = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -51,6 +56,16 @@ fn main() {
                     Some(v) => Some(v),
                     None => {
                         eprintln!("{USAGE}");
+                        process::exit(1);
+                    }
+                }
+            }
+            "-dai" => {
+                let path = args.next().unwrap_or_default();
+                bench = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| selsim::sport::Bench::parse(&t)) {
+                    Ok(b) => Some(b),
+                    Err(e) => {
+                        eprintln!("selsim: {path}: {e}");
                         process::exit(1);
                     }
                 }
@@ -102,6 +117,9 @@ fn main() {
     if profile {
         let log = steps.clone();
         m.watch = Some(Box::new(move |pc, cycles| log.borrow_mut().step(pc, cycles)));
+    }
+    if let Some(b) = bench {
+        m.set_bench(b);
     }
     m.trace = trace;
     m.trace_pc = trace_pc;

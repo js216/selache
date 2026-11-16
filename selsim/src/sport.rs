@@ -15,8 +15,13 @@
 //! FSDIV + 3 clocks after the enable (HRM 23, Frame Sync).  Each frame a
 //! transmitting half takes a word for each lane from its channel, which
 //! reads it from memory then; the words leave the part, and selsim drops
-//! them.  A receiving half is clocked from outside, and selsim has no
-//! clock there, so it receives nothing.  The channel's own latency and
+//! them.  A receiving half is clocked from outside: through the signal
+//! routing unit (DAI_CLK, DAI_FS and DAI_DAT, a pin buffer n named n - 1)
+//! from the DAI pins the bench drives (`Bench`), it takes a word a lane
+//! at the end of each word after a frame sync, the first on the sync
+//! after its enable, or after DAI_GBL_SP_EN's release for a half in the
+//! group; with nothing driving its clock it receives nothing.  Each frame
+//! a pin's words are the bench's next.  The channel's own latency and
 //! FIFO are not modelled: a stopping channel's IRQDONE comes as the SPORT
 //! takes its last word, with DMA_CFG.SYNC or without.  None of these
 //! times was measured on the board.
@@ -79,6 +84,80 @@ const CCLK_PER_SCLK0: u64 = 8;
 pub trait Bus {
     fn dma_read(&mut self, addr: u32) -> Result<u32, String>;
     fn dma_write(&mut self, addr: u32, v: u32) -> Result<(), String>;
+    /// A DAI register's value.
+    fn dai(&self, addr: u32) -> u32;
+}
+
+pub const DAI0_BASE: u32 = 0x310C_9000;
+pub const DAI1_BASE: u32 = 0x310C_A000;
+pub const DAI0_GBL_SP_EN: u32 = DAI0_BASE + 0x2E8;
+const GBL_SP_EN: u32 = 1 << 0;
+
+/// What drives a DAI pin from outside.
+#[derive(Debug, Clone)]
+pub enum Drive {
+    /// A clock of this many core cycles a period.
+    Clock(f64),
+    /// A frame sync on this clock pin every so many of its clocks, the
+    /// first at cycle 0.
+    Frame { clock: u8, every: u32 },
+    /// A word a frame, these in turn and over again.
+    Words(Vec<u32>),
+    /// A word a frame counting up from `start` by `step`.
+    Count { start: u32, step: u32 },
+}
+
+/// The bench: what drives the DAI pins, by DAI and pin buffer.  Each line
+/// of its text drives one pin: `clock DAI PB PERIOD`, `frame DAI PB CLOCK
+/// EVERY`, `words DAI PB WORD...` (hexadecimal) or `count DAI PB START
+/// STEP`; `#` starts a comment.
+#[derive(Debug, Default, Clone)]
+pub struct Bench {
+    pins: Vec<((u8, u8), Drive)>,
+}
+
+impl Bench {
+    pub fn parse(text: &str) -> Result<Bench, String> {
+        let mut b = Bench::default();
+        for (n, line) in text.lines().enumerate() {
+            let f: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
+            if f.is_empty() {
+                continue;
+            }
+            let bad = || format!("bench line {}: `{line}`", n + 1);
+            let num = |i: usize| f.get(i).and_then(|v| v.parse::<u32>().ok()).ok_or_else(bad);
+            let (dai, pb) = (num(1)?, num(2)?);
+            if dai > 1 || !(1..=20).contains(&pb) {
+                return Err(bad());
+            }
+            let drive = match f[0] {
+                "clock" => Drive::Clock(f.get(3).and_then(|v| v.parse().ok()).filter(|&p: &f64| p > 0.0).ok_or_else(bad)?),
+                "frame" => Drive::Frame { clock: num(3)? as u8, every: num(4)?.max(1) },
+                "count" => Drive::Count { start: num(3)?, step: num(4)? },
+                "words" if f.len() > 3 => Drive::Words(
+                    f[3..].iter().map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| bad())).collect::<Result<_, _>>()?,
+                ),
+                _ => return Err(bad()),
+            };
+            b.pins.push(((dai as u8, pb as u8), drive));
+        }
+        Ok(b)
+    }
+
+    fn pin(&self, dai: u8, pb: u8) -> Option<&Drive> {
+        self.pins.iter().find(|p| p.0 == (dai, pb)).map(|p| &p.1)
+    }
+}
+
+/// A receiving half's clock, frames and data pins, as the routing and the
+/// bench give them.
+#[derive(Debug, Clone)]
+struct Rx {
+    period: f64,
+    every: u32,
+    data: Vec<Drive>,
+    /// The frame whose words come next.
+    frame: u64,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -134,8 +213,12 @@ impl Channel {
 struct Half {
     ctl: u32,
     div: u32,
-    /// The next frame sync of an internally clocked half.
+    /// The next frame sync of an internally clocked half, the end of the
+    /// next word of a receiving one.
     next_frame: u64,
+    rx: Option<Rx>,
+    /// Enabled, waiting for DAI_GBL_SP_EN's release.
+    held: bool,
 }
 
 impl Half {
@@ -154,6 +237,37 @@ impl Half {
     fn frame(&self) -> u64 {
         (u64::from(self.div >> 16) + 1) * self.clock()
     }
+
+    fn word_bits(&self) -> f64 {
+        f64::from((self.ctl >> CTL_SLEN_POS) & 0x1F) + 1.0
+    }
+
+    /// When the word of frame k has come in.
+    fn rx_ready(&self, rx: &Rx, k: u64) -> u64 {
+        ((k as f64 * f64::from(rx.every) + self.word_bits()) * rx.period).ceil() as u64
+    }
+}
+
+/// The field of a routing register that feeds half i's clock, frame sync,
+/// or lane p's data: the register's offset in its DAI, the field's
+/// position and width (HRM Tables 22-22 to 22-24).
+fn route(i: usize, what: u8, lane: usize) -> Option<(u32, u32, u32)> {
+    let j = (i % 8) as u32;
+    match what {
+        0 if j < 6 => Some((0x0C0, 5 * j, 5)),
+        0 => Some((0x0D4, 5 * (j - 6), 5)),
+        1 if j < 6 => Some((0x140, 5 * j, 5)),
+        1 => None,
+        _ => {
+            let k = 2 * j + lane as u32;
+            Some(match k {
+                0..=4 => (0x100, 6 * k, 6),
+                5..=9 => (0x104, 6 * (k - 5), 6),
+                10..=11 => (0x108, 6 * (k - 10), 6),
+                _ => (0x118, 6 * (k - 12), 6),
+            })
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -162,6 +276,7 @@ pub struct Sports {
     channels: [Channel; HALVES],
     /// The soonest cycle anything is due.
     due: Option<u64>,
+    pub bench: Bench,
 }
 
 /// Which half or channel a register belongs to, and its offset.
@@ -198,7 +313,68 @@ impl Sports {
     /// Whether half i moves words through its channel frame by frame.
     fn active(&self, i: usize) -> bool {
         let h = &self.halves[i];
-        h.lanes() > 0 && h.internal() && h.ctl & CTL_SPTRAN != 0 && self.channels[i].running()
+        let moving = if h.ctl & CTL_SPTRAN != 0 { h.internal() } else { h.rx.is_some() && !h.held };
+        h.lanes() > 0 && moving && self.channels[i].running()
+    }
+
+    /// Half i, receiving, takes its clock, frame sync and data from the
+    /// pins its routing names, from the first frame sync at or after
+    /// `now`; none if the bench drives no clock there.
+    fn rx_start(&mut self, i: usize, now: u64, bus: &dyn Bus) -> Result<(), String> {
+        let (dai, base) = if i < 8 { (0u8, DAI0_BASE) } else { (1u8, DAI1_BASE) };
+        let source = |what: u8, lane: usize| -> Result<Option<u8>, String> {
+            let Some((off, pos, width)) = route(i, what, lane) else {
+                return Err(format!("SPORT half {i}'s frame sync routing is not modelled"));
+            };
+            let code = (bus.dai(base + off) >> pos) & ((1 << width) - 1);
+            Ok(if code < 20 { Some(code as u8 + 1) } else { None })
+        };
+        let h = &self.halves[i];
+        let rx = match (source(0, 0)?, source(1, 0)?) {
+            (Some(cp), Some(fp)) => match (self.bench.pin(dai, cp), self.bench.pin(dai, fp)) {
+                (Some(&Drive::Clock(period)), Some(&Drive::Frame { clock, every })) if clock == cp => {
+                    let mut data = Vec::new();
+                    for lane in 0..2 {
+                        let on = if lane == 0 { CTL_SPENPRI } else { CTL_SPENSEC };
+                        if h.ctl & on == 0 {
+                            continue;
+                        }
+                        match source(2, lane)?.and_then(|pb| self.bench.pin(dai, pb)) {
+                            Some(d @ (Drive::Words(_) | Drive::Count { .. })) => data.push(d.clone()),
+                            _ => return Err(format!("SPORT half {i}'s lane {lane} reads a DAI{dai} pin the bench drives no words on")),
+                        }
+                    }
+                    let first = (now as f64 / (period * f64::from(every))).ceil() as u64;
+                    Some(Rx { period, every, data, frame: first })
+                }
+                (None, _) => None,
+                _ => return Err(format!("SPORT half {i}'s clock and frame sync pins are not a clock and its frame sync")),
+            },
+            (None, _) => None,
+            _ => return Err(format!("SPORT half {i}'s routing from other than a pin is not modelled")),
+        };
+        let h = &mut self.halves[i];
+        if let Some(r) = &rx {
+            h.next_frame = h.rx_ready(r, r.frame);
+        }
+        h.rx = rx;
+        Ok(())
+    }
+
+    /// A write of DAI0_GBL_SP_EN: its release starts the halves held for it.
+    pub fn group(&mut self, v: u32, now: u64, bus: &dyn Bus) -> Result<(), String> {
+        for i in 0..8 {
+            let selected = v >> (4 + 2 * i) & 3 != 0;
+            let h = &mut self.halves[i];
+            if h.held && (v & GBL_SP_EN != 0 || !selected) {
+                h.held = false;
+                if h.ctl & CTL_SPTRAN == 0 {
+                    self.rx_start(i, now, bus)?;
+                }
+            }
+        }
+        self.reschedule();
+        Ok(())
     }
 
     /// Every frame due by `now`.
@@ -208,20 +384,40 @@ impl Sports {
                 if !self.active(i) || self.halves[i].next_frame != t {
                     continue;
                 }
-                for _ in 0..self.halves[i].lanes() {
+                let rx = self.halves[i].rx.clone();
+                for lane in 0..self.halves[i].lanes() as usize {
                     let c = &mut self.channels[i];
                     if !c.running() {
                         break;
                     }
                     let a = c.cur();
-                    bus.dma_read(a)?;
+                    match &rx {
+                        Some(r) => {
+                            let w = match &r.data[lane] {
+                                Drive::Words(v) => v[(r.frame % v.len() as u64) as usize],
+                                Drive::Count { start, step } => start.wrapping_add(step.wrapping_mul(r.frame as u32)),
+                                _ => 0,
+                            };
+                            bus.dma_write(a, w)?;
+                        }
+                        None => {
+                            bus.dma_read(a)?;
+                        }
+                    }
                     c.moved += 1;
                     if !c.autobuffer() && c.moved == c.per_buffer() {
                         c.irqdone = (c.cfg >> CFG_INT_POS) & 3 != 0;
                     }
                 }
-                let f = self.halves[i].frame();
-                self.halves[i].next_frame = t + f;
+                let h = &mut self.halves[i];
+                match h.rx.as_mut() {
+                    Some(r) => {
+                        r.frame += 1;
+                        let r = r.clone();
+                        h.next_frame = h.rx_ready(&r, r.frame);
+                    }
+                    None => h.next_frame = t + h.frame(),
+                }
             }
             self.reschedule();
         }
@@ -272,8 +468,17 @@ impl Sports {
                     }
                     let was = h.lanes() > 0;
                     h.ctl = v;
-                    if !was && h.lanes() > 0 {
+                    if h.lanes() == 0 {
+                        h.rx = None;
+                        h.held = false;
+                    } else if !was && v & CTL_SPTRAN != 0 {
                         h.next_frame = now + (u64::from(h.div >> 16) + 3) * h.clock();
+                    } else if !was {
+                        let gbl = bus.dai(DAI0_GBL_SP_EN);
+                        h.held = i < 8 && gbl >> (4 + 2 * i) & 3 != 0 && gbl & GBL_SP_EN == 0;
+                        if !h.held {
+                            self.rx_start(i, now, bus)?;
+                        }
                     }
                 }
                 DIV => h.div = v,
