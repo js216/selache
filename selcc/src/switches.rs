@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 147] = [
+pub const SWITCHES: [(&str, &str); 148] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -41,6 +41,7 @@ pub const SWITCHES: [(&str, &str); 147] = [
     ("dag_set_waits", "the loop cost estimate charges the wait after an I register is set for the scratch register alone"),
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
+    ("dead_cmoves", "a conditional move nothing reads stays, and with it the compare whose flags it takes"),
     ("derived_walks", "an index scaled by a stride the loop does not change is not walked"),
     ("direct_tests", "a test of a conversion to _Bool or of a 64-bit comparison makes its 0 or 1 first, then tests that"),
     ("down_walks", "a pointer stepped down by a stride passed in stays in an R register"),

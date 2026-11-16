@@ -5657,7 +5657,7 @@ struct UnitCtx<'a> {
 /// caller is responsible for converting each instruction to text.
 /// Every pass `ir_pass!` can withhold, so a name that is not one of
 /// them can be reported rather than silently skipping nothing.
-const IR_PASS_NAMES: [&str; 32] = [
+const IR_PASS_NAMES: [&str; 33] = [
     "branch_arith",
     "canonicalize_frame_indirect_accesses",
     "conditional_arith",
@@ -5668,6 +5668,7 @@ const IR_PASS_NAMES: [&str; 32] = [
     "dag_walks",
     "dead_code_eliminate",
     "detect_hardware_loops",
+    "drop_unread_compares",
     "elide_noop_hardware_loops",
     "fold_readonly_global_loads",
     "flag_tests",
@@ -6310,6 +6311,7 @@ fn emit_function_with(
     // magic-number multiply sequence (avoids the slow software divide).
     ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+    ir = ir_pass!(ir, "drop_unread_compares", ir_opt::drop_unread_compares);
     ir = ir_pass!(ir, "narrow_wide_divisions", ir_opt::step_wide_divisions);
     // Removing what nothing reads can have emptied a loop body.
     ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };

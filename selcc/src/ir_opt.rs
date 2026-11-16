@@ -1637,11 +1637,16 @@ pub fn dead_code_eliminate(ops: &[IrOp]) -> Vec<IrOp> {
 /// `ops` without the operations whose results nothing reads, or None
 /// when every one is read.
 fn dead_code_eliminate_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
-    // Collect the set of all vregs that appear as source operands.
+    // Collect the set of all vregs that appear as source operands; a
+    // conditional move's read of the register it may write keeps nothing.
     let mut used: HashSet<VReg> = HashSet::new();
+    let cmoves = !crate::switches::off("dead_cmoves");
     for op in ops {
-        for vreg in source_vregs(op) {
-            used.insert(vreg);
+        match op {
+            IrOp::CondMove(_, s, _) if cmoves => {
+                used.insert(*s);
+            }
+            _ => used.extend(source_vregs(op)),
         }
     }
 
@@ -4641,6 +4646,26 @@ fn find_step_start(ops: &[IrOp], store_idx: usize, body_start: usize) -> usize {
     start
 }
 
+/// A compare whose flags nothing reads, removed, and then what only it
+/// read: dead-code elimination keeps an operation with no destination.
+pub fn drop_unread_compares(ops: &[IrOp]) -> Vec<IrOp> {
+    let compare = |op: &IrOp| {
+        matches!(
+            op,
+            IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::Cmp64(..) | IrOp::UCmp64(..) | IrOp::FCmp(..) | IrOp::DCmp(..) | IrOp::Test(_)
+        )
+    };
+    if crate::switches::off("dead_cmoves") || !ops.iter().any(compare) {
+        return ops.to_vec();
+    }
+    let live = crate::loops::flags_live_out(ops);
+    let kept: Vec<IrOp> = ops.iter().zip(&live).filter(|(op, live)| **live || !compare(op)).map(|(op, _)| op.clone()).collect();
+    if kept.len() == ops.len() {
+        return kept;
+    }
+    dead_code_eliminate(&kept)
+}
+
 /// The most quotient bits an unsigned 64-bit division by a constant takes
 /// in line, a compare and subtract each: a step costs about one pass of the
 /// runtime's loop, and the call's set-up and return outweigh this many.
@@ -7130,4 +7155,34 @@ mod tests {
         assert_eq!(both(&ops), ops);
     }
 
+
+    #[test]
+    fn a_compare_whose_flags_nothing_reads_goes() {
+        let ops = vec![
+            IrOp::LoadImm(1, 3),
+            IrOp::Add(2, 0, 1),
+            IrOp::Cmp(2, 1),
+            IrOp::LoadImm(3, 7),
+            IrOp::UCmp(0, 3),
+            IrOp::BranchCond(Cond::Ge, 5),
+            IrOp::Label(5),
+            IrOp::Ret(None),
+        ];
+        let out = drop_unread_compares(&ops);
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Cmp(..) | IrOp::Add(..))), "{out:?}");
+        assert!(out.iter().any(|op| matches!(op, IrOp::UCmp(0, 3))), "{out:?}");
+    }
+
+    #[test]
+    fn a_conditional_move_nothing_reads_goes() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadImm(2, 1),
+            IrOp::UCmp(0, 2),
+            IrOp::CondMove(1, 2, Cond::Ge),
+            IrOp::CondMove(1, 0, Cond::Lt),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(drop_unread_compares(&dead_code_eliminate(&ops)), vec![IrOp::Ret(None)]);
+    }
 }
