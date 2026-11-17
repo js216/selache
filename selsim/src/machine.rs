@@ -907,6 +907,11 @@ const POISON: u8 = 0xA5;
 /// read gives 0 and a write is lost (see `phys`).  In the core's private
 /// space, below byte 0x00400000, a load from it costs nothing more.
 const VOID_CORE: u32 = 0xFFFF_FF00;
+/// The window below L1 block 0, normal word 0x80000 to 0x8FFFF (byte
+/// 0x200000, short word 0x100000 and long word 0x40000 on, data sheet table
+/// 2): a load there waits a cycle more than elsewhere in the private space
+/// (simcal_mb sets 286 and 303, one board tick over 16 passes).
+const VOID_LOW: u32 = 0xFFFF_FF04;
 /// The same in the system's address space, where a load waits.
 const VOID: u32 = 0xFFFF_FF10;
 /// The same in DMC0's window, whose loads take longer.
@@ -1221,6 +1226,9 @@ impl<'p> Machine<'p> {
         } else {
             match word_to_byte(a) {
                 Some(b) => b,
+                None if (0x0004_0000..0x0004_8000).contains(&a) || (0x0010_0000..0x0012_0000).contains(&a) => {
+                    return Ok(Some(VOID_LOW));
+                }
                 None => return Ok(Some(VOID_CORE)),
             }
         };
@@ -1272,6 +1280,8 @@ impl<'p> Machine<'p> {
             0x0030_0000 + (p - 0x0030_0000) % 0x2_0000
         } else if (0x0038_0000..0x0040_0000).contains(&p) {
             0x0038_0000 + (p - 0x0038_0000) % 0x2_0000
+        } else if (0x0020_0000..0x0024_0000).contains(&p) {
+            VOID_LOW + (p & 3)
         } else if p < 0x0040_0000 {
             VOID_CORE + (p & 3)
         } else if (0x8000_0000..0xC000_0000).contains(&p) {
@@ -1300,6 +1310,8 @@ impl<'p> Machine<'p> {
                 self.note_block(p);
                 if is_l2(p) {
                     self.l2_read(p, true, Self::L2_READ_LATENCY);
+                } else if (VOID_LOW..VOID_LOW + 4).contains(&p) {
+                    self.cycles += 1;
                 } else if p >= VOID {
                     self.l2_read(p, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
                 }
@@ -2196,6 +2208,8 @@ impl<'p> Machine<'p> {
         self.note_block(p);
         if is_l2(p) {
             self.l2_read(p, false, Self::L2_READ_LATENCY);
+        } else if (VOID_LOW..VOID_LOW + 4).contains(&p) {
+            self.cycles += 1;
         } else if p >= VOID {
             self.l2_read(p, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
         }
@@ -6167,6 +6181,18 @@ mod tests {
         assert_eq!((m.r[0], m.r[1], m.r[2]), (0, 0, 0));
     }
 
+    /// A load from the window below L1 block 0, in any of its views, waits a
+    /// cycle; one from the gap between blocks 0 and 1 does not.
+    #[test]
+    fn a_load_below_l1_block_0_waits_a_cycle() {
+        let cyc = |a: &str| run(&["NOP", &format!("R0 = DM ({a})"), "NOP", "NOP", "NOP"]).cycles;
+        let base = cyc("0x2A0000");
+        for a in ["0x200000", "0x210000", "0x80000", "0x40000", "0x100000"] {
+            assert_eq!(cyc(a), base + 1, "{a}");
+        }
+        assert_eq!(cyc("0x180000"), base);
+    }
+
     /// A normal-word address in the system MMR window reads and writes the
     /// register at its byte address, as on the board; a page of the window
     /// that holds no register reads 0.
@@ -6235,9 +6261,11 @@ mod tests {
     /// A load through a normal-word address costs what one through its
     /// byte address does: DMC0's window from normal word 0x00400000 up
     /// and 0x10000000 up and from byte 0x80000000 alike; in the core's
-    /// private space a load from nothing costs what one from L1 does
-    /// (set 286: normal word 0x00800000 and byte 0x80000000 43 SCLK ticks
-    /// as DMC0's normal-word window, byte 0x002A0000 21 as a store's loop).
+    /// private space a load from nothing costs what one from L1 does, but a
+    /// cycle more below block 0 (set 286: normal word 0x00800000 and byte
+    /// 0x80000000 43 SCLK ticks as DMC0's normal-word window, byte
+    /// 0x002A0000 21 as a store's loop; byte 0x00200000 23, and sets 303's
+    /// normal word 0x00040000 and 0x00100000 23).
     #[test]
     fn a_load_from_nothing_costs_by_its_byte_address() {
         let ld = |a: u32| {
@@ -6251,8 +6279,11 @@ mod tests {
         }
         assert_eq!(ld(0x0B000000), ld(0x2C000000));
         let l1 = ld(0x002C0100);
-        for a in [0x002A0000u32, 0x00280000, 0x00200000, 0x00100000, 0x00040000] {
+        for a in [0x002A0000u32, 0x00280000] {
             assert_eq!(ld(a), l1, "0x{a:08x}");
+        }
+        for a in [0x00200000u32, 0x00100000, 0x00040000] {
+            assert_eq!(ld(a), l1 + 16, "0x{a:08x}");
         }
     }
 
