@@ -835,6 +835,8 @@ pub struct Machine<'p> {
     l2_read_issue: u64,
     /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
+    /// When the last read from the void past the boot ROM requested.
+    l2_void_read: Option<u64>,
     /// The instruction count at that read.
     l2_read_at: u64,
     /// The load under way goes over the PM bus (DAG2).
@@ -1140,6 +1142,7 @@ impl<'p> Machine<'p> {
             l2_read_early: false,
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
+            l2_void_read: None,
             l2_read_at: 0,
             cur_pc: 0,
             l2_pm: false,
@@ -1475,8 +1478,9 @@ impl<'p> Machine<'p> {
     /// for less (xtest/simcal_mb.py set 284: in a loop of 5 a load from
     /// byte 0x20200000 costs 7 cycles a pass, one from normal word
     /// 0x120DC3D0 11, one from L2 19; a store none; two byte loads in a
-    /// row cost 10, 2 more than here).
+    /// row cost 10, below).
     const VOID_LATENCY: u64 = 10;
+    const VOID_READ_INTERVAL: u64 = 4;
     const DMC_VOID_LATENCY: u64 = 14;
     const L2_HALF_OFF_WAIT: u64 = 2;
     const L2_ODD_OFF_WAIT: u64 = 6;
@@ -1566,6 +1570,17 @@ impl<'p> Machine<'p> {
         let same_pm = self.l2_pm && word == self.l2_read_word.0 && self.l2_read_at == self.instret;
         if word != self.l2_read_word.0 || self.l2_pm && !same_pm {
             request = request.max(self.l2_read_word.1 + Self::L2_READ_INTERVAL);
+        }
+        // A read from the void past the boot ROM requests four cycles after
+        // the one before at the soonest, the same word or not (set 285:
+        // two loads from byte 0x20200000 with 0 to 2 NOPs between cost 43
+        // SCLK ticks for 16 passes, one 35; DMC0's void keeps the port's
+        // pace, d2_k*).
+        if (VOID..VOID_DMC).contains(&p) {
+            if let Some(t) = self.l2_void_read {
+                request = request.max(t + Self::VOID_READ_INTERVAL);
+            }
+            self.l2_void_read = Some(request);
         }
         self.l2_read_word = (word, request);
         self.l2_read_at = self.instret;
@@ -6179,6 +6194,29 @@ mod tests {
         assert_eq!((m.r[0] >> 8, m.r[2] >> 8), (0, 0x40));
         let m = run(&["R0 = DM (0x30024)", "R1 = DM (0x3E000)", "R2 = 1", "R2 = DM (0x31089014)"]);
         assert_eq!((m.r[0], m.r[1], m.r[2]), (0, 0, 0));
+    }
+
+    /// Two loads in a row from the void past the boot ROM request four
+    /// cycles apart, from one word or two; DMC0's void keeps the port's
+    /// two (set 285).
+    #[test]
+    fn void_reads_past_the_boot_rom_go_four_cycles_apart() {
+        // Cycles for 16 passes in the steady state: 32 passes less 16.
+        let ld = |a: &str, x: &[&str]| {
+            let run = |n: u32| {
+                let lp = format!("LCNTR = {n} , DO (PC, {}) UNTIL LCE", x.len() + 4);
+                let mut v = vec![format!("I4 = {a}"), "NOP".into(), "NOP".into(), "NOP".into(), "NOP".into(), lp];
+                v.extend(x.iter().map(|s| s.to_string()));
+                v.extend(["NOP", "NOP", "NOP", "NOP"].map(String::from));
+                cycles(&v.iter().map(String::as_str).collect::<Vec<_>>())
+            };
+            run(32) - run(16)
+        };
+        let one = ld("0x20200000", &["R0 = DM(I4, M5)"]);
+        assert_eq!(ld("0x20200000", &["R0 = DM(I4, M5)", "R5 = DM(4, I4)"]), one + 16 * 4);
+        assert_eq!(ld("0x20200000", &["R0 = DM(I4, M5)", "R5 = DM(0, I4)"]), one + 16 * 4);
+        let dmc = ld("0x120DC3D0", &["R0 = DM(I4, M5)"]);
+        assert_eq!(ld("0x120DC3D0", &["R0 = DM(I4, M5)", "R5 = DM(1, I4)"]), dmc + 16 * 2);
     }
 
     /// A load from the window below L1 block 0, in any of its views, waits a
