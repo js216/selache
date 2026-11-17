@@ -3779,17 +3779,21 @@ impl<'p> Machine<'p> {
         let now = self.instret;
         let mut stall = 0u64;
         let reads = Self::dp_reads(op);
-        // A 64-bit operation of one operand reads the register its unused
-        // Ry field names too, first: `F5:4 = FLOAT R4` waits two cycles
-        // after any compute into R0 the instruction before, none after
-        // one into R1 (xtest/simcal_mb.py set 102; ___lltod's FLOAT after
-        // an ASHIFT into R0, a cycle a call of cctest_llvm_bi_floatdidfnew).
+        // A 64-bit operation of one 32-bit operand, FLOAT or CVT to
+        // double, reads the register its unused Ry field names too,
+        // first: `F5:4 = FLOAT R4` waits two cycles after any compute into
+        // R0 the instruction before, none after one into R1
+        // (xtest/simcal_mb.py set 102; ___lltod's FLOAT after an ASHIFT
+        // into R0, a cycle a call of cctest_llvm_bi_floatdidfnew).  One of
+        // a pair does not, whatever its result: FIX, TRUNC, CVT to single,
+        // PASS, NEG and ABS (sets 335 and 336; cctest_tsvc_s1281's
+        // `F4 = CVT F5:4` after `F0 = F0 + F1`, two cycles a pass).
         // Counted in cycles: a conflict between gives it its time
         // (cctest_llvm_test_indvars: R0 written two instructions before,
         // the load between conflicting with the fetch, costs nothing).
         if let ComputeOp::Dfalu(d) = op {
             use DfaluOp::*;
-            if let Some(r) = self.ry.filter(|_| !matches!(d, Add { .. } | Sub { .. } | Comp { .. } | FixBy { .. } | TruncBy { .. } | FloatBy { .. } | Scalb { .. })) {
+            if let Some(r) = self.ry.filter(|_| matches!(d, Float { .. } | CvtFromSingle { .. })) {
                 let (p, made) = (self.producers[(r & 15) as usize], self.produced_cycle[(r & 15) as usize]);
                 if p.compute && p.at + 2 >= now && !reads.iter().any(|&(x, _)| x == r) {
                     stall = (made + 3).saturating_sub(self.cycles);
@@ -7119,6 +7123,20 @@ mod tests {
     fn a_double_float_waits_for_r0_from_the_one_before() {
         let after = |pre: &str| cycles(&["R1 = 1", "R2 = 3", pre, "F5:4 = FLOAT R2"]);
         assert_eq!(after("R0 = R1 + R2"), after("R3 = R1 + R2") + 2);
+    }
+
+    /// So does a CVT to double, the other one-operand 64-bit compute of
+    /// a 32-bit register; those of a pair do not, whatever their result
+    /// (sets 335 and 336: FIX, TRUNC, CVT to single, PASS, NEG and ABS
+    /// cost the same after a compute into R0 as after one into R1;
+    /// cctest_tsvc_s1281's F4 = CVT F5:4 after F0 = F0 + F1).
+    #[test]
+    fn only_a_32_bit_source_waits_for_r0() {
+        let after = |pre: &str, op: &str| cycles(&["R1 = 1", "R2 = 3", "R5 = 0x3FF00000", pre, op]);
+        assert_eq!(after("R0 = R1 + R2", "F5:4 = CVT F2"), after("R3 = R1 + R2", "F5:4 = CVT F2") + 2);
+        for op in ["F2 = CVT F5:4", "R2 = FIX F5:4", "R2 = TRUNC F5:4", "F7:6 = PASS F5:4", "F7:6 = -F5:4", "F7:6 = ABS F5:4"] {
+            assert_eq!(after("R0 = R1 + R2", op), after("R3 = R1 + R2", op), "{op}");
+        }
     }
 
     /// In code from L2 a late result waits as in L1, the fetch's cycles
