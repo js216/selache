@@ -946,6 +946,39 @@ fn word_to_byte(a: u32) -> Option<u32> {
     WORD_SPACE.iter().find(|&&(lo, hi, _)| (lo..hi).contains(&a)).map(|&(lo, _, b)| b + (a - lo) * 4)
 }
 
+/// The 4 KB pages of the system MMR window that hold a register, from the
+/// register lists of the ADSP-2156x Hardware Reference (3479 registers).
+/// A load elsewhere in the window gives 0 and a store there is lost, as
+/// at normal word 0x0C000000 and 0x0E000000 on the board (set 286).
+const MMR_PAGES: [(u32, u32); 48] = [
+    (0x3004_2000, 0x3005_0000), (0x3005_1000, 0x3005_3000), (0x3005_5000, 0x3005_D000),
+    (0x3006_3000, 0x3006_9000), (0x3006_A000, 0x3006_C000), (0x3006_D000, 0x3006_E000),
+    (0x3007_1000, 0x3007_2000), (0x3007_4000, 0x3007_6000), (0x3007_C000, 0x3007_E000),
+    (0x3008_8000, 0x3008_A000), (0x3020_0000, 0x3020_1000), (0x3030_1000, 0x3030_2000),
+    (0x3034_3000, 0x3034_9000), (0x3040_0000, 0x3040_2000), (0x3044_2000, 0x3044_3000),
+    (0x30FF_E000, 0x3100_0000), (0x3100_1000, 0x3100_6000), (0x3100_8000, 0x3100_9000),
+    (0x3100_B000, 0x3100_C000), (0x3101_1000, 0x3101_2000), (0x3101_6000, 0x3101_7000),
+    (0x3101_8000, 0x3101_9000), (0x3102_2000, 0x3102_4000), (0x3102_6000, 0x3102_8000),
+    (0x3102_D000, 0x3103_1000), (0x3107_0000, 0x3107_2000), (0x3108_0000, 0x3108_1000),
+    (0x3108_3000, 0x3108_5000), (0x3108_9000, 0x3109_1000), (0x3109_3000, 0x3109_5000),
+    (0x3109_7000, 0x3109_8000), (0x3109_A000, 0x3109_C000), (0x3109_D000, 0x3109_F000),
+    (0x310A_0000, 0x310A_2000), (0x310A_3000, 0x310A_4000), (0x310A_5000, 0x310A_A000),
+    (0x310C_3000, 0x310C_5000), (0x310C_9000, 0x310C_B000), (0x310C_D000, 0x310C_E000),
+    (0x310D_0000, 0x310D_1000), (0x310D_4000, 0x310D_5000), (0x310D_6000, 0x310D_7000),
+    (0x310D_8000, 0x310D_9000), (0x310E_0000, 0x310E_1000), (0x3110_2000, 0x3110_4000),
+    (0x3110_C000, 0x3110_E000), (0x3113_0000, 0x3113_2000), (0x3114_0000, 0x3114_2000),
+];
+
+/// A normal-word address in the system MMR window is the register at its
+/// byte address: on the board SEC0_FCTL reads 0x91 and TMU0_GAIN reads
+/// back a write through either (2026-11-17).
+fn mmr_alias(a: u32) -> u32 {
+    match word_to_byte(a) {
+        Some(b) if !is_byte_space(a) && (0x3000_0000..0x4000_0000).contains(&b) => b,
+        _ => a,
+    }
+}
+
 /// B2W: the normal-word address of byte `a`, `a` itself in normal-word
 /// space, or `None` where there is none (ILADI).
 fn byte_to_word(a: u32) -> Option<u32> {
@@ -1170,7 +1203,8 @@ impl<'p> Machine<'p> {
     /// a store there is lost: normal-word 0x00040000, 0x00100000 to
     /// 0x02000000, 0x09000000, 0x10000000 to 0x18000000, byte 0x00280000,
     /// 0x20118000 and up, 0x40000000, 0x50000000, 0x80000000 and
-    /// 0xA0000000 (the ADSP-21565 has no DMC).  A load from SPI2/OSPI0's
+    /// 0xA0000000 (the ADSP-21565 has no DMC), and the system MMR window
+    /// outside `MMR_PAGES`.  A load from SPI2/OSPI0's
     /// memory window and a store to DMC0's normal-word one never complete:
     /// the board stops answering.  (Probes on the board 2026-11-16, one
     /// load or store a run; xtest/cases/core/cctest_memory_outside_the_map.c
@@ -1186,16 +1220,13 @@ impl<'p> Machine<'p> {
             return Err(format!("normal-word access to the long-word address 0x{a:08x} is not modelled"));
         } else {
             match word_to_byte(a) {
-                // A normal-word access to the system MMRs is not modelled:
-                // it reads 0, as such a load does on the board where no
-                // register answers.
-                Some(b) if (0x3000_0000..0x4000_0000).contains(&b) => return Ok(Some(VOID)),
                 Some(b) => b,
                 None => return Ok(Some(VOID_CORE)),
             }
         };
         if (0x3000_0000..0x4000_0000).contains(&b) {
-            return Ok(None);
+            let page = b & !0xFFF;
+            return Ok(if MMR_PAGES.iter().any(|&(lo, hi)| (lo..hi).contains(&page)) { None } else { Some(VOID) });
         }
         // L1 seen from the system side, where the DMA reaches it (fir.rs).
         // A core access there is not measured, so it is not guessed at.
@@ -1251,7 +1282,7 @@ impl<'p> Machine<'p> {
     }
 
     pub fn read32(&mut self, a: u32) -> Result<u32, String> {
-        let a = self.implicit(a);
+        let a = mmr_alias(self.implicit(a));
         if self.fir.busy() {
             self.fir_advance()?;
         }
@@ -1631,7 +1662,7 @@ impl<'p> Machine<'p> {
     }
 
     pub fn write32(&mut self, a: u32, v: u32) -> Result<(), String> {
-        let a = self.implicit(a);
+        let a = mmr_alias(self.implicit(a));
         if self.log_stores {
             let pc = self.pc;
             self.note(format_args!("store {a:08x} {v:08x} pc {pc:x}"));
@@ -6134,6 +6165,17 @@ mod tests {
         assert_eq!((m.r[0] >> 8, m.r[2] >> 8), (0, 0x40));
         let m = run(&["R0 = DM (0x30024)", "R1 = DM (0x3E000)", "R2 = 1", "R2 = DM (0x31089014)"]);
         assert_eq!((m.r[0], m.r[1], m.r[2]), (0, 0, 0));
+    }
+
+    /// A normal-word address in the system MMR window reads and writes the
+    /// register at its byte address, as on the board; a page of the window
+    /// that holds no register reads 0.
+    #[test]
+    fn a_normal_word_alias_of_an_mmr_is_the_register() {
+        let m = run(&["R1 = 0x5", "DM (0x0C405A09) = R1", "R2 = DM (0x31016824)", "R3 = DM (0x0C405A09)"]);
+        assert_eq!((m.r[2] >> 8, m.r[3] >> 8), (5, 5));
+        let m = run(&["R0 = 1", "R0 = DM (0x30000000)", "R1 = 1", "R1 = DM (0x0E000000)"]);
+        assert_eq!((m.r[0], m.r[1]), (0, 0));
     }
 
     /// Where the part has no memory a load gives 0 and a store is lost;
