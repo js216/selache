@@ -1,0 +1,292 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb fs_16_m0_p0 9
+tv fs_16_m0_p0 351f08f9 12025d 351f08fb 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m0_p1 9
+tv fs_16_m0_p1 357f531a 1202e4 357f531c 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m1_p0 9
+tv fs_16_m1_p0 35df9d31 12036d 35df9d34 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m1_p1 9
+tv fs_16_m1_p1 363fe702 1203f5 363fe705 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m2_p0 9
+tv fs_16_m2_p0 36a03119 12047c 36a0311d 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m2_p1 10
+tv fs_16_m2_p1 37019d22 120505 37019d26 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m3_p0 10
+tv fs_16_m3_p0 37630931 12058d 37630936 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m3_p1 10
+tv fs_16_m3_p1 37c474fa 120617 37c474ff 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m4_p0 10
+tv fs_16_m4_p0 3825e109 1206a3 3825e10f 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m4_p1 10
+tv fs_16_m4_p1 38874d1a 12072e 38874d20 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m5_p0 10
+tv fs_16_m5_p0 38e8b929 1207b8 38e8b930 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m5_p1 10
+tv fs_16_m5_p1 394a24f2 120844 394a24f9 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m6_p0 10
+tv fs_16_m6_p0 39ab9101 1208cf 39ab9109 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m6_p1 10
+tv fs_16_m6_p1 3a0cfd12 12095c 3a0cfd1a 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m7_p0 10
+tv fs_16_m7_p0 3a6e6921 1209eb 3a6e692a 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m7_p1 10
+tv fs_16_m7_p1 3acfd532 120a79 3acfd53b 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m8_p0 10
+tv fs_16_m8_p0 3b3140f9 120b06 3b314103 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m8_p1 10
+tv fs_16_m8_p1 3b92ad0a 120b95 3b92ad14 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m9_p0 10
+tv fs_16_m9_p0 3bf41919 120c23 3bf41924 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m9_p1 10
+tv fs_16_m9_p1 3c55852a 120cb3 3c558535 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m10_p0 10
+tv fs_16_m10_p0 3cb81321 120d45 3cb8132d 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m10_p1 11
+tv fs_16_m10_p1 3d1bc30a 120dd6 3d1bc316 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m11_p0 11
+tv fs_16_m11_p0 3d7f72f9 120e66 3d7f7306 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m11_p1 11
+tv fs_16_m11_p1 3de32332 120ef8 3de3233f 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m12_p0 11
+tv fs_16_m12_p0 3e46d321 120f89 3e46d32f 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m12_p1 11
+tv fs_16_m12_p1 3eaa8312 12101c 3eaa8320 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m13_p0 11
+tv fs_16_m13_p0 3f0e3301 1210b1 3f0e3310 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m13_p1 11
+tv fs_16_m13_p1 3f71e2f2 121145 3f71e301 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m14_p0 11
+tv fs_16_m14_p0 3fd59329 1211d8 3fd59339 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m14_p1 11
+tv fs_16_m14_p1 4039431a 12126d 4039432a 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m15_p0 11
+tv fs_16_m15_p0 409cf309 121301 409cf31a 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m15_p1 11
+tv fs_16_m15_p1 4100a2fa 121397 4100a30b 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m16_p0 11
+tv fs_16_m16_p0 41645331 12142f 41645343 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m16_p1 11
+tv fs_16_m16_p1 41c80322 1214c6 41c80334 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m17_p0 11
+tv fs_16_m17_p0 422bb311 12155c 422bb324 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m17_p1 11
+tv fs_16_m17_p1 428f6302 1215f4 428f6315 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m18_p0 11
+tv fs_16_m18_p0 42f312f1 12168b 42f31305 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m18_p1 12
+tv fs_16_m18_p1 4356c332 121724 4356c346 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m19_p0 12
+tv fs_16_m19_p0 43ba7331 1217bf 43ba7346 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m19_p1 12
+tv fs_16_m19_p1 441e2332 121859 441e2347 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m20_p0 12
+tv fs_16_m20_p0 4481d331 1218f2 4481d347 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m20_p1 12
+tv fs_16_m20_p1 44e58332 12198d 44e58348 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m21_p0 12
+tv fs_16_m21_p0 45493331 121a27 45493348 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m21_p1 12
+tv fs_16_m21_p1 45ace332 121ac3 45ace349 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m22_p0 12
+tv fs_16_m22_p0 46109331 121b61 46109349 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m22_p1 12
+tv fs_16_m22_p1 46744332 121bfe 4674434a 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m23_p0 12
+tv fs_16_m23_p0 46d7f331 121c9a 46d7f34a 3 4 5 6 7 8 9 a b c d e f
+mb fs_16_m23_p1 12
+tv fs_16_m23_p1 473ba332 121d38 473ba34b 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m0_p0 9
+tv fs_32_m0_p0 479d0f01 121dbd 479d0f03 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m0_p1 9
+tv fs_32_m0_p1 47fd591a 121e44 47fd591c 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m1_p0 9
+tv fs_32_m1_p0 485da331 121ecd 485da334 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m1_p1 9
+tv fs_32_m1_p1 48bded02 121f56 48bded05 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m2_p0 9
+tv fs_32_m2_p0 491e3719 121fe1 491e371d 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m2_p1 10
+tv fs_32_m2_p1 497fa322 12206c 497fa326 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m3_p0 10
+tv fs_32_m3_p0 49e10f31 1220f6 49e10f36 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m3_p1 10
+tv fs_32_m3_p1 4a427afa 122183 4a427aff 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m4_p0 10
+tv fs_32_m4_p0 4aa3e709 122212 4aa3e70f 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m4_p1 10
+tv fs_32_m4_p1 4b05531a 1222a1 4b055320 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m5_p0 10
+tv fs_32_m5_p0 4b66bf29 122332 4b66bf30 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m5_p1 10
+tv fs_32_m5_p1 4bc82af2 1223c3 4bc82af9 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m6_p0 10
+tv fs_32_m6_p0 4c299701 122453 4c299709 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m6_p1 10
+tv fs_32_m6_p1 4c8b0312 1224e6 4c8b031a 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m7_p0 10
+tv fs_32_m7_p0 4cec6f21 12257b 4cec6f2a 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m7_p1 10
+tv fs_32_m7_p1 4d4ddb32 122610 4d4ddb3b 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m8_p0 10
+tv fs_32_m8_p0 4daf46f9 1226a7 4daf4703 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m8_p1 10
+tv fs_32_m8_p1 4e10b30a 12273e 4e10b314 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m9_p0 10
+tv fs_32_m9_p0 4e721f19 1227d4 4e721f24 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m9_p1 10
+tv fs_32_m9_p1 4ed38b2a 12286d 4ed38b35 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m10_p0 10
+tv fs_32_m10_p0 4f361921 122908 4f36192d 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m10_p1 11
+tv fs_32_m10_p1 4f99c90a 1229a3 4f99c916 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m11_p0 11
+tv fs_32_m11_p0 4ffd78f9 122a40 4ffd7906 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m11_p1 11
+tv fs_32_m11_p1 50612932 122add 5061293f 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m12_p0 11
+tv fs_32_m12_p0 50c4d921 122b79 50c4d92f 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m12_p1 11
+tv fs_32_m12_p1 51288912 122c18 51288920 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m13_p0 11
+tv fs_32_m13_p0 518c3901 122cb9 518c3910 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m13_p1 11
+tv fs_32_m13_p1 51efe8f2 122d5a 51efe901 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m14_p0 11
+tv fs_32_m14_p0 52539929 122dfd 52539939 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m14_p1 11
+tv fs_32_m14_p1 52b7491a 122ea0 52b7492a 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m15_p0 11
+tv fs_32_m15_p0 531af909 122f42 531af91a 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m15_p1 11
+tv fs_32_m15_p1 537ea8fa 122fe7 537ea90b 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m16_p0 11
+tv fs_32_m16_p0 53e25931 12308e 53e25943 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m16_p1 11
+tv fs_32_m16_p1 54460922 123135 54460934 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m17_p0 11
+tv fs_32_m17_p0 54a9b911 1231de 54a9b924 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m17_p1 11
+tv fs_32_m17_p1 550d6902 123287 550d6915 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m18_p0 11
+tv fs_32_m18_p0 557118f1 12332f 55711905 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m18_p1 12
+tv fs_32_m18_p1 55d4c932 1233da 55d4c946 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m19_p0 12
+tv fs_32_m19_p0 56387931 123487 56387946 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m19_p1 12
+tv fs_32_m19_p1 569c2932 123534 569c2947 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m20_p0 12
+tv fs_32_m20_p0 56ffd931 1235e3 56ffd947 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m20_p1 12
+tv fs_32_m20_p1 57638932 123692 57638948 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m21_p0 12
+tv fs_32_m21_p0 57c73931 123740 57c73948 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m21_p1 12
+tv fs_32_m21_p1 582ae932 1237f1 582ae949 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m22_p0 12
+tv fs_32_m22_p0 588e9931 1238a4 588e9949 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m22_p1 12
+tv fs_32_m22_p1 58f24932 123957 58f2494a 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m23_p0 12
+tv fs_32_m23_p0 5955f931 123a0c 5955f94a 3 4 5 6 7 8 9 a b c d e f
+mb fs_32_m23_p1 12
+tv fs_32_m23_p1 59b9a932 123ac1 59b9a94b 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m0_p0 9
+tv fs_48_m0_p0 5a1b1501 123b45 5a1b1503 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m0_p1 9
+tv fs_48_m0_p1 5a7b5f1a 123bcc 5a7b5f1c 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m1_p0 9
+tv fs_48_m1_p0 5adba931 123c55 5adba934 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m1_p1 9
+tv fs_48_m1_p1 5b3bf302 123cdf 5b3bf305 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m2_p0 9
+tv fs_48_m2_p0 5b9c3d19 123d6b 5b9c3d1d 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m2_p1 10
+tv fs_48_m2_p1 5bfda922 123df8 5bfda926 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m3_p0 10
+tv fs_48_m3_p0 5c5f1531 123e87 5c5f1536 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m3_p1 10
+tv fs_48_m3_p1 5cc080fa 123f17 5cc080ff 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m4_p0 10
+tv fs_48_m4_p0 5d21ed09 123fa9 5d21ed0f 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m4_p1 10
+tv fs_48_m4_p1 5d83591a 12403c 5d835920 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m5_p0 10
+tv fs_48_m5_p0 5de4c529 1240d1 5de4c530 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m5_p1 10
+tv fs_48_m5_p1 5e4630f2 124167 5e4630f9 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m6_p0 10
+tv fs_48_m6_p0 5ea79d01 1241ff 5ea79d09 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m6_p1 10
+tv fs_48_m6_p1 5f090912 124298 5f09091a 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m7_p0 10
+tv fs_48_m7_p0 5f6a7521 124333 5f6a752a 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m7_p1 10
+tv fs_48_m7_p1 5fcbe132 1243cf 5fcbe13b 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m8_p0 10
+tv fs_48_m8_p0 602d4cf9 12446d 602d4d03 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m8_p1 10
+tv fs_48_m8_p1 608eb90a 12450c 608eb914 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m9_p0 10
+tv fs_48_m9_p0 60f02519 1245ad 60f02524 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m9_p1 10
+tv fs_48_m9_p1 6151912a 12464f 61519135 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m10_p0 10
+tv fs_48_m10_p0 61b41f21 1246f3 61b41f2d 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m10_p1 11
+tv fs_48_m10_p1 6217cf0a 124798 6217cf16 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m11_p0 11
+tv fs_48_m11_p0 627b7ef9 12483f 627b7f06 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m11_p1 11
+tv fs_48_m11_p1 62df2f32 1248e7 62df2f3f 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m12_p0 11
+tv fs_48_m12_p0 6342df21 124991 6342df2f 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m12_p1 11
+tv fs_48_m12_p1 63a68f12 124a3c 63a68f20 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m13_p0 11
+tv fs_48_m13_p0 640a3f01 124ae9 640a3f10 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m13_p1 11
+tv fs_48_m13_p1 646deef2 124b97 646def01 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m14_p0 11
+tv fs_48_m14_p0 64d19f29 124c47 64d19f39 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m14_p1 11
+tv fs_48_m14_p1 65354f1a 124cf8 65354f2a 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m15_p0 11
+tv fs_48_m15_p0 6598ff09 124dab 6598ff1a 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m15_p1 11
+tv fs_48_m15_p1 65fcaefa 124e5f 65fcaf0b 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m16_p0 11
+tv fs_48_m16_p0 66605f31 124f15 66605f43 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m16_p1 11
+tv fs_48_m16_p1 66c40f22 124fcc 66c40f34 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m17_p0 11
+tv fs_48_m17_p0 6727bf11 125085 6727bf24 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m17_p1 11
+tv fs_48_m17_p1 678b6f02 12513f 678b6f15 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m18_p0 11
+tv fs_48_m18_p0 67ef1ef1 1251fb 67ef1f05 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m18_p1 12
+tv fs_48_m18_p1 6852cf32 1252b8 6852cf46 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m19_p0 12
+tv fs_48_m19_p0 68b67f31 125377 68b67f46 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m19_p1 12
+tv fs_48_m19_p1 691a2f32 125437 691a2f47 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m20_p0 12
+tv fs_48_m20_p0 697ddf31 1254f9 697ddf47 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m20_p1 12
+tv fs_48_m20_p1 69e18f32 1255bc 69e18f48 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m21_p0 12
+tv fs_48_m21_p0 6a453f31 125681 6a453f48 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m21_p1 12
+tv fs_48_m21_p1 6aa8ef32 125747 6aa8ef49 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m22_p0 12
+tv fs_48_m22_p0 6b0c9f31 12580f 6b0c9f49 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m22_p1 12
+tv fs_48_m22_p1 6b704f32 1258d8 6b704f4a 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m23_p0 12
+tv fs_48_m23_p0 6bd3ff31 1259a3 6bd3ff4a 3 4 5 6 7 8 9 a b c d e f
+mb fs_48_m23_p1 12
+tv fs_48_m23_p1 6c37af32 125a6f 6c37af4b 3 4 5 6 7 8 9 a b c d e f
+
+got 55 ticks 6f314d2

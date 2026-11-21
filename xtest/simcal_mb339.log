@@ -1,0 +1,156 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb ta_16_k0_p0 10
+tv ta_16_k0_p0 70d41ccd 70d41cce 70d41ccf 70d41cd0 70d41cd1 70d41cd2 6 7 8 9 a b c d e f
+mb ta_16_k0_p1 10
+tv ta_16_k0_p1 714f96ae 714f96af 714f96b0 714f96b1 714f96b2 714f96b3 6 7 8 9 a b c d e f
+mb ta_16_k0_p2 10
+tv ta_16_k0_p2 71cb108f 71cb1090 71cb1091 71cb1092 71cb1093 71cb1094 6 7 8 9 a b c d e f
+mb ta_16_k1_p0 10
+tv ta_16_k1_p0 72468ab5 72468ab7 72468ab9 72468abb 72468abd 72468abf 6 7 8 9 a b c d e f
+mb ta_16_k1_p1 10
+tv ta_16_k1_p1 72c20496 72c20498 72c2049a 72c2049c 72c2049e 72c204a0 6 7 8 9 a b c d e f
+mb ta_16_k1_p2 10
+tv ta_16_k1_p2 733d7ebf 733d7ec1 733d7ec3 733d7ec5 733d7ec7 733d7ec9 6 7 8 9 a b c d e f
+mb ta_16_k2_p0 11
+tv ta_16_k2_p0 73b8f8a5 73b8f8a8 73b8f8ab 73b8f8ae 73b8f8b1 73b8f8b4 6 7 8 9 a b c d e f
+mb ta_16_k2_p1 11
+tv ta_16_k2_p1 74347296 74347299 7434729c 7434729f 743472a2 743472a5 6 7 8 9 a b c d e f
+mb ta_16_k2_p2 11
+tv ta_16_k2_p2 74afeccf 74afecd2 74afecd5 74afecd8 74afecdb 74afecde 6 7 8 9 a b c d e f
+mb ta_16_k3_p0 11
+tv ta_16_k3_p0 752b66bd 752b66c1 752b66c5 752b66c9 752b66cd 752b66d1 6 7 8 9 a b c d e f
+mb ta_16_k3_p1 12
+tv ta_16_k3_p1 75a6e0b6 75a6e0ba 75a6e0be 75a6e0c2 75a6e0c6 75a6e0ca 6 7 8 9 a b c d e f
+mb ta_16_k3_p2 12
+tv ta_16_k3_p2 76225ab7 76225abb 76225abf 76225ac3 76225ac7 76225acb 6 7 8 9 a b c d e f
+mb ta_32_k0_p0 10
+tv ta_32_k0_p0 769dd4a5 769dd4a6 769dd4a7 769dd4a8 769dd4a9 769dd4aa 6 7 8 9 a b c d e f
+mb ta_32_k0_p1 10
+tv ta_32_k0_p1 77194ece 77194ecf 77194ed0 77194ed1 77194ed2 77194ed3 6 7 8 9 a b c d e f
+mb ta_32_k0_p2 10
+tv ta_32_k0_p2 7794c8af 7794c8b0 7794c8b1 7794c8b2 7794c8b3 7794c8b4 6 7 8 9 a b c d e f
+mb ta_32_k1_p0 10
+tv ta_32_k1_p0 7810428d 7810428f 78104291 78104293 78104295 78104297 6 7 8 9 a b c d e f
+mb ta_32_k1_p1 10
+tv ta_32_k1_p1 788bbcb6 788bbcb8 788bbcba 788bbcbc 788bbcbe 788bbcc0 6 7 8 9 a b c d e f
+mb ta_32_k1_p2 10
+tv ta_32_k1_p2 79073697 79073699 7907369b 7907369d 7907369f 790736a1 6 7 8 9 a b c d e f
+mb ta_32_k2_p0 11
+tv ta_32_k2_p0 7982b0c5 7982b0c8 7982b0cb 7982b0ce 7982b0d1 7982b0d4 6 7 8 9 a b c d e f
+mb ta_32_k2_p1 11
+tv ta_32_k2_p1 79fe2ab6 79fe2ab9 79fe2abc 79fe2abf 79fe2ac2 79fe2ac5 6 7 8 9 a b c d e f
+mb ta_32_k2_p2 11
+tv ta_32_k2_p2 7a79a4a7 7a79a4aa 7a79a4ad 7a79a4b0 7a79a4b3 7a79a4b6 6 7 8 9 a b c d e f
+mb ta_32_k3_p0 11
+tv ta_32_k3_p0 7af51e95 7af51e99 7af51e9d 7af51ea1 7af51ea5 7af51ea9 6 7 8 9 a b c d e f
+mb ta_32_k3_p1 12
+tv ta_32_k3_p1 7b70988e 7b709892 7b709896 7b70989a 7b70989e 7b7098a2 6 7 8 9 a b c d e f
+mb ta_32_k3_p2 12
+tv ta_32_k3_p2 7bec128f 7bec1293 7bec1297 7bec129b 7bec129f 7bec12a3 6 7 8 9 a b c d e f
+mb ta_48_k0_p0 10
+tv ta_48_k0_p0 7c678cc5 7c678cc6 7c678cc7 7c678cc8 7c678cc9 7c678cca 6 7 8 9 a b c d e f
+mb ta_48_k0_p1 10
+tv ta_48_k0_p1 7ce306a6 7ce306a7 7ce306a8 7ce306a9 7ce306aa 7ce306ab 6 7 8 9 a b c d e f
+mb ta_48_k0_p2 10
+tv ta_48_k0_p2 7d5e80cf 7d5e80d0 7d5e80d1 7d5e80d2 7d5e80d3 7d5e80d4 6 7 8 9 a b c d e f
+mb ta_48_k1_p0 10
+tv ta_48_k1_p0 7dd9faad 7dd9faaf 7dd9fab1 7dd9fab3 7dd9fab5 7dd9fab7 6 7 8 9 a b c d e f
+mb ta_48_k1_p1 10
+tv ta_48_k1_p1 7e55748e 7e557490 7e557492 7e557494 7e557496 7e557498 6 7 8 9 a b c d e f
+mb ta_48_k1_p2 10
+tv ta_48_k1_p2 7ed0eeb7 7ed0eeb9 7ed0eebb 7ed0eebd 7ed0eebf 7ed0eec1 6 7 8 9 a b c d e f
+mb ta_48_k2_p0 11
+tv ta_48_k2_p0 7f4c689d 7f4c68a0 7f4c68a3 7f4c68a6 7f4c68a9 7f4c68ac 6 7 8 9 a b c d e f
+mb ta_48_k2_p1 11
+tv ta_48_k2_p1 7fc7e28e 7fc7e291 7fc7e294 7fc7e297 7fc7e29a 7fc7e29d 6 7 8 9 a b c d e f
+mb ta_48_k2_p2 11
+tv ta_48_k2_p2 80435cc7 80435cca 80435ccd 80435cd0 80435cd3 80435cd6 6 7 8 9 a b c d e f
+mb ta_48_k3_p0 11
+tv ta_48_k3_p0 80bed6b5 80bed6b9 80bed6bd 80bed6c1 80bed6c5 80bed6c9 6 7 8 9 a b c d e f
+mb ta_48_k3_p1 12
+tv ta_48_k3_p1 813a50ae 813a50b2 813a50b6 813a50ba 813a50be 813a50c2 6 7 8 9 a b c d e f
+mb ta_48_k3_p2 12
+tv ta_48_k3_p2 81b5caaf 81b5cab3 81b5cab7 81b5cabb 81b5cabf 81b5cac3 6 7 8 9 a b c d e f
+mb tr_0 11
+tv tr_0 822956bd 822956c2 822956c8 822956cc 822956cf 822956d1 6 7 8 9 a b c d e f
+mb tr_1 11
+tv tr_1 8294f495 8294f49b 8294f49d 8294f4a0 8294f4a2 8294f4a7 6 7 8 9 a b c d e f
+mb tr_2 12
+tv tr_2 830092bd 830092c0 830092c6 830092cc 830092d1 830092d4 6 7 8 9 a b c d e f
+mb tr_3 12
+tv tr_3 836c30a5 836c30aa 836c30af 836c30b4 836c30b8 836c30be 6 7 8 9 a b c d e f
+mb tr_4 12
+tv tr_4 83d7ce8d 83d7ce92 83d7ce96 83d7ce9c 83d7cea2 83d7cea4 6 7 8 9 a b c d e f
+mb tr_5 11
+tv tr_5 84436cb5 84436cb7 84436cbb 84436cbd 84436cc0 84436cc5 6 7 8 9 a b c d e f
+mb tr_6 11
+tv tr_6 84af0a8d 84af0a91 84af0a93 84af0a96 84af0a9b 84af0aa0 6 7 8 9 a b c d e f
+mb tr_7 12
+tv tr_7 851aa8b5 851aa8ba 851aa8bf 851aa8c5 851aa8c7 851aa8cc 6 7 8 9 a b c d e f
+mb tr_8 11
+tv tr_8 85864695 85864698 8586469c 8586469e 858646a4 858646a6 6 7 8 9 a b c d e f
+mb tr_9 12
+tv tr_9 85f1e4bd 85f1e4c3 85f1e4c7 85f1e4cc 85f1e4cf 85f1e4d5 6 7 8 9 a b c d e f
+mb tr_10 11
+tv tr_10 865ea4cd 865ea4d1 865ea4d5 865ea4d8 865ea4de 865ea4e0 6 7 8 9 a b c d e f
+mb tr_11 11
+tv tr_11 86cc86bd 86cc86c0 86cc86c3 86cc86c8 86cc86ca 86cc86cc 6 7 8 9 a b c d e f
+mb tr_12 11
+tv tr_12 873a68ad 873a68b1 873a68b6 873a68bc 873a68be 873a68c0 6 7 8 9 a b c d e f
+mb tr_13 12
+tv tr_13 87a84aa5 87a84aab 87a84ab0 87a84ab2 87a84ab8 87a84abb 6 7 8 9 a b c d e f
+mb tr_14 11
+tv tr_14 88162c9d 88162ca0 88162ca4 88162ca9 88162cad 88162caf 6 7 8 9 a b c d e f
+mb tr_15 12
+tv tr_15 88840e95 88840e99 88840e9f 88840ea5 88840ea7 88840eab 6 7 8 9 a b c d e f
+mb tr_16 11
+tv tr_16 88f1f08d 88f1f091 88f1f093 88f1f098 88f1f09d 88f1f0a0 6 7 8 9 a b c d e f
+mb tr_17 11
+tv tr_17 895fd2c5 895fd2cb 895fd2cd 895fd2cf 895fd2d2 895fd2d8 6 7 8 9 a b c d e f
+mb tr_18 12
+tv tr_18 89cdb4bd 89cdb4c3 89cdb4c8 89cdb4cd 89cdb4cf 89cdb4d5 6 7 8 9 a b c d e f
+mb tr_19 11
+tv tr_19 8a3b96b5 8a3b96b7 8a3b96b9 8a3b96bb 8a3b96c0 8a3b96c2 6 7 8 9 a b c d e f
+mb tr_20 12
+tv tr_20 8aa978ad 8aa978b3 8aa978b6 8aa978b9 8aa978be 8aa978c2 6 7 8 9 a b c d e f
+mb tr_21 12
+tv tr_21 8b175aad 8b175ab2 8b175ab7 8b175abb 8b175ac1 8b175ac6 6 7 8 9 a b c d e f
+mb tr_22 11
+tv tr_22 8b853ca5 8b853ca7 8b853cac 8b853cb0 8b853cb3 8b853cb9 6 7 8 9 a b c d e f
+mb tr_23 11
+tv tr_23 8bf31e95 8bf31e97 8bf31e9a 8bf31e9e 8bf31ea1 8bf31ea6 6 7 8 9 a b c d e f
+mb tr_24 11
+tv tr_24 8c6100cd 8c6100cf 8c6100d2 8c6100d5 8c6100da 8c6100dc 6 7 8 9 a b c d e f
+mb tr_25 11
+tv tr_25 8ccee2bd 8ccee2c2 8ccee2c6 8ccee2c8 8ccee2cd 8ccee2cf 6 7 8 9 a b c d e f
+mb tr_26 12
+tv tr_26 8d3cc4b5 8d3cc4b7 8d3cc4bd 8d3cc4c2 8d3cc4c7 8d3cc4cc 6 7 8 9 a b c d e f
+mb tr_27 11
+tv tr_27 8daaa6ad 8daaa6af 8daaa6b1 8daaa6b6 8daaa6b9 8daaa6bc 6 7 8 9 a b c d e f
+mb tr_28 11
+tv tr_28 8e18889d 8e1888a3 8e1888a6 8e1888a8 8e1888ad 8e1888af 6 7 8 9 a b c d e f
+mb tr_29 11
+tv tr_29 8e866a8d 8e866a8f 8e866a95 8e866a9a 8e866a9c 8e866aa1 6 7 8 9 a b c d e f
+mb tr_30 11
+tv tr_30 8ef44cc5 8ef44ccb 8ef44ccf 8ef44cd1 8ef44cd6 8ef44cd9 6 7 8 9 a b c d e f
+mb tr_31 11
+tv tr_31 8f622eb5 8f622eb7 8f622ebb 8f622ec0 8f622ec4 8f622ec9 6 7 8 9 a b c d e f
+mb tr_32 12
+tv tr_32 8fd010ad 8fd010b2 8fd010b5 8fd010bb 8fd010bf 8fd010c4 6 7 8 9 a b c d e f
+mb tr_33 12
+tv tr_33 903df2ad 903df2b0 903df2b4 903df2ba 903df2bf 903df2c4 6 7 8 9 a b c d e f
+mb tr_34 12
+tv tr_34 90abd4ad 90abd4b3 90abd4b9 90abd4bc 90abd4c1 90abd4c7 6 7 8 9 a b c d e f
+mb tr_35 12
+tv tr_35 9119b6ad 9119b6b3 9119b6b6 9119b6b9 9119b6bf 9119b6c3 6 7 8 9 a b c d e f
+mb tr_36 12
+tv tr_36 918798ad 918798b0 918798b4 918798b7 918798bc 918798c2 6 7 8 9 a b c d e f
+mb tr_37 11
+tv tr_37 91f57aa5 91f57aa7 91f57aaa 91f57aae 91f57ab1 91f57ab7 6 7 8 9 a b c d e f
+mb tr_38 11
+tv tr_38 92635c95 92635c98 92635c9e 92635ca3 92635ca7 92635ca9 6 7 8 9 a b c d e f
+mb tr_39 12
+tv tr_39 92d13e8d 92d13e8f 92d13e94 92d13e99 92d13e9f 92d13ea4 6 7 8 9 a b c d e f
+
+got 55 ticks 4520c9a

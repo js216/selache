@@ -575,6 +575,8 @@ struct FirstPass {
     late: u64,
     /// The instruction count at the DO.
     at_do: u64,
+    /// Cycles at the DO, less the conflict misses so far.
+    cycles_at_do: u64,
 }
 
 /// The instruction-conflict cache (Programming Reference, Instruction-
@@ -782,6 +784,8 @@ pub struct Machine<'p> {
     /// hardware loop).
     conflict_cache: ConflictCache,
     cache_due: Vec<(u64, Option<u32>, u64)>,
+    /// Cycles the conflict cache's misses have cost.
+    conflict_misses: u64,
     /// Taken branches so far.
     flushes: u64,
     /// A DAG register write is an immediate load, which does not stall.
@@ -1112,6 +1116,7 @@ impl<'p> Machine<'p> {
             fetch_dec: 0,
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
+            conflict_misses: 0,
             flushes: 0,
             dag_immediate: false,
             frame_ready: [0; 2],
@@ -4328,6 +4333,7 @@ impl<'p> Machine<'p> {
         for (key, in_line) in keys {
             if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(key) {
                 self.cycles += 1;
+                self.conflict_misses += 1;
                 missed_in_line += u64::from(in_line);
             }
         }
@@ -4431,10 +4437,65 @@ impl<'p> Machine<'p> {
             if only && !self.conflict_cache.any_in_set(pc) {
                 self.cycles += 2u64.saturating_sub(self.dag_held);
             }
-            let key = if in_loop { None } else { Some(self.fetch_peek(1)) };
+            // In an E2-active counter loop the fetch put off is the body's
+            // own, some five instructions on in loop order (`loop_unit`),
+            // the end wrapping to the top, on the last pass too: fetch
+            // loops back before the exit flushes it.  So the miss is paid once a run, the first
+            // pass it is met, and where the loop ends before it falls due,
+            // at the exit (set 314: one PM load at any place but the last
+            // of loops of 6, 8 and 11 costs a cycle a run, 1 to 3 passes,
+            // nothing after the loop).
+            // One last in a body of more than one puts nothing off on the
+            // final pass (set 314: a run of one pass a cycle less than at any
+            // other place, of two or three the same).
+            // Only where fetch runs through the body in order, a pass at a
+            // time (`body_in_order`; one alone is the rule above, set 257's
+            // bodies with a jump keep the old one); and for
+            // an access to L1: after one from L2 the board pays the miss
+            // past the exit (set 275, ea_two).
+            let l1 = self.data_blocks & (DATA_IN_L2 | DATA_L2_READ) == 0;
+            let wrap = self
+                .loops
+                .last()
+                .filter(|lp| in_loop && l1 && lp.term == 15 && !lp.f1 && self.body_in_order(lp.start, lp.end))
+                .map(|lp| (lp.start, lp.end));
+            // The last place of the last pass puts nothing off (set 314),
+            // but for a first pass that has waited two cycles or more
+            // beyond its conflict misses: then it costs a cycle and leaves
+            // nothing in the cache, so a run of two passes after it misses
+            // again (sets 317, 318 and 331).
+            let waited = |f: &FirstPass| self.cycles - self.conflict_misses - f.cycles_at_do - (self.instret - f.at_do) >= 2;
+            let last = wrap.is_some_and(|(_, end)| pc == end) && self.curlcntr.last() == Some(&1);
+            if last && self.loops.last().and_then(|lp| lp.first.as_ref()).is_some_and(waited) {
+                self.cycles += 1;
+                self.conflict_misses += 1;
+            }
+            let key = match wrap {
+                Some((start, end)) => {
+                    // The unit of the fetch stream that holds the short
+                    // word before the instruction six on: units run from
+                    // the last restart, the top once the loop has gone
+                    // back (set 319).  Six on less one, not five on: a
+                    // copy of the loop f NOPs further on then takes the
+                    // first one's entries where the board's does (set
+                    // 342, all 51 distances; with five on 21 cycles off).
+                    Some(self.loop_unit(start, end, pc, self.fetch_addr))
+                }
+                None if in_loop => None,
+                None => Some(self.fetch_peek(1)),
+            };
             // In a hardware loop the refetch from the top takes the miss
             // (set 106, nb_pm_st_*), as a taken branch's refill does.
-            self.cache_due.push((self.instret + 5, key, if in_loop { u64::MAX } else { self.flushes }));
+            if !last {
+                // A fetch put off that is the loop's top again is paid
+                // before the next pass starts (set 341: eight PM reads
+                // from an empty cache pay all eight in the first pass).
+                let due = match wrap {
+                    Some((start, end)) => (1..=5).find(|&n| self.loop_ahead(start, end, pc, n) == start && self.loop_ahead(start, end, pc, n - 1) == end).unwrap_or(5),
+                    None => 5,
+                };
+                self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }));
+            }
         }
         // Nor does the DM half of a dual move: the PM access puts the fetch
         // off, so the block is free for it (set 185: a load from the
@@ -4650,6 +4711,9 @@ impl<'p> Machine<'p> {
                 };
                 if done {
                     self.loops.pop();
+                    if lp.term == 15 && !lp.f1 && self.body_in_order(lp.start, lp.end) {
+                        self.misses_at_exit((lp.start, lp.end));
+                    }
                     self.cycles += lp.exit.cost(blocked && last_of_loop);
                     self.cycles = self.cycles.wrapping_add_signed(lp.exit.dp);
                     // A loop whose last L2 store was the second of a
@@ -4728,6 +4792,7 @@ impl<'p> Machine<'p> {
                     // with no break: the fetch goes on a body back.
                     self.fetch_seq = lp.start;
                     self.fetch_addr = self.fetch_addr.wrapping_sub(next - lp.start);
+                    self.fetch_addr -= (self.fetch_addr - lp.start) % 3;
                     if let Some(top) = self.loops.last_mut() {
                         top.first = None;
                     }
@@ -5715,6 +5780,7 @@ impl<'p> Machine<'p> {
             frame: self.i[6],
             first: Some(FirstPass {
                 at_do: self.instret,
+                cycles_at_do: self.cycles - self.conflict_misses,
                 ..FirstPass::default()
             }),
             exit: LoopExit::default(),
@@ -5723,6 +5789,47 @@ impl<'p> Machine<'p> {
     }
 
     /// The addresses of the instructions from `start` to `end`.
+    /// The instruction `n` on from `pc` in a loop from `start` to `end`,
+    /// the end wrapping to the start.
+    /// The conflict cache key of a PM access at `pc` in a loop from
+    /// `start` to `end` that the fetch runs through in order: the unit of
+    /// three short words that holds the short word before the instruction
+    /// six on, on the grid of `restart` (the fetch stream's since the last
+    /// restart) while the instruction five on is ahead in the body, on the
+    /// loop top's once it is the end or has gone back.
+    fn loop_unit(&self, start: u32, end: u32, pc: u32, restart: u32) -> u32 {
+        let a = self.loop_ahead(start, end, pc, 5);
+        let phase = if a <= pc || a == end { start } else { restart } % 3;
+        let b = self.loop_ahead(start, end, pc, 6) - 1;
+        b - (b + 3 - phase) % 3
+    }
+
+    fn loop_ahead(&self, start: u32, end: u32, pc: u32, n: u32) -> u32 {
+        let mut a = pc;
+        for _ in 0..n {
+            a = if a >= end { start } else { a + self.prog.code.get(&a).map_or(1, |d| d.len.max(1)) };
+        }
+        a
+    }
+
+    /// At an E2-active counter loop's exit, the misses its PM accesses put
+    /// off and not yet due are paid there.
+    fn misses_at_exit(&mut self, (start, end): (u32, u32)) {
+        let keys: Vec<u32> = self
+            .cache_due
+            .iter()
+            .filter(|d| d.2 == u64::MAX && d.1.is_some_and(|k| (start - 2..=end).contains(&k)))
+            .filter_map(|d| d.1)
+            .collect();
+        self.cache_due.retain(|d| !(d.2 == u64::MAX && d.1.is_some_and(|k| (start - 2..=end).contains(&k))));
+        for key in keys {
+            if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(key) {
+                self.cycles += 1;
+                self.conflict_misses += 1;
+            }
+        }
+    }
+
     fn loop_body(&self, start: u32, end: u32) -> Result<Vec<u32>, String> {
         let mut out = Vec::new();
         let mut a = start;
@@ -5732,6 +5839,34 @@ impl<'p> Machine<'p> {
             a += d.len.max(1);
         }
         Ok(out)
+    }
+
+    /// Whether fetch runs through a loop body from `start` to `end` a pass
+    /// at a time: six instructions or more (as sets 310 to 331 have them;
+    /// shorter bodies, as in cctest_perf_compare_loops's loop of four and
+    /// cctest_perf_dag_reuse's of three, go wrong by more under this
+    /// model than without it), no branch, and any loop inside one the
+    /// fetch runs through in order too.  With an inner loop of fourteen
+    /// and no PM access the outer body is in order (csmith's CRC loops, a
+    /// PM load first in the outer body and the DO four or five on: six
+    /// cases timed with EMUCLK within two cycles, four short without);
+    /// so is dif_g's, its inner loop of eleven (sets 324 and 325).  With
+    /// an inner loop of four the outer body is not
+    /// (cctest_perf_adec_pairs17, 21 cycles over taken so, two short left
+    /// to the old rule, as before).
+    fn body_in_order(&self, start: u32, end: u32) -> bool {
+        self.loop_body(start, end).is_ok_and(|b| {
+            b.len() >= 6
+                && !b.iter().any(|&a| {
+                    let Some(d) = self.prog.code.get(&a) else { return true };
+                    let inner_end = match d.instr {
+                        Ok(Instruction::DoLoop { end_pc, .. }) => Some((a as i64 + i64::from(((end_pc << 9) as i32) >> 9)) as u32),
+                        Ok(Instruction::DoUntil { addr, .. }) => Some((a as i64 + i64::from(sext24(addr))) as u32),
+                        _ => None,
+                    };
+                    self.changes_flow(a) || inner_end.is_some_and(|e| !self.body_in_order(a + d.len, e))
+                })
+        })
     }
 
     /// Whether the instruction at `a` changes the flow or idles.
@@ -6208,6 +6343,127 @@ mod tests {
         assert_eq!((m.r[0], m.r[1], m.r[2]), (0, 0, 0));
     }
 
+    /// A PM load from L1 in a counter loop of six costs a cycle a run, at
+    /// any place and however many passes; last, on a run of one pass,
+    /// nothing (set 314).
+    #[test]
+    fn a_pm_load_in_a_loop_misses_once_a_run() {
+        let run = |k: Option<usize>, n: u32| {
+            let mut v = vec!["I8 = 0x2C0100".to_string(), "M9 = 0".into(), "NOP".into(), "NOP".into(), "NOP".into(), "NOP".into(),
+                             format!("LCNTR = {n} , DO (PC, 6) UNTIL LCE")];
+            v.extend((0..6).map(|j| if Some(j) == k { "R0 = PM(I8, M9)".to_string() } else { "NOP".to_string() }));
+            v.extend(["NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"].map(String::from));
+            cycles(&v.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        for n in 1..=3 {
+            let none = run(None, n);
+            for k in 0..6 {
+                let want = if k == 5 && n == 1 { 0 } else { 1 };
+                assert_eq!(run(Some(k), n), none + want, "place {k}, {n} passes");
+            }
+        }
+    }
+
+    /// A PM store in the last place of a single pass costs nothing, unless
+    /// the pass has waited two cycles first: here two dual loads from one
+    /// block (sets 317 and 318), the loop's top in step with the fetch.
+    #[test]
+    fn a_last_place_pm_store_after_two_waits_misses() {
+        let run = |duals: usize, store: bool| {
+            let mut src: Vec<String> = ["I8 = 0x2C0100", "I1 = 0x2C0200", "M9 = 0", "M0 = 0"].map(String::from).to_vec();
+            let body: Vec<String> = (0..6)
+                .map(|j| match j {
+                    5 if store => "PM (I8, M9) = R0",
+                    5 => "R5 = 0x12345678",
+                    _ if j < duals => "R3 = DM (I1, M0), R4 = PM (I8, M9)",
+                    _ => "R1 = 0x12345678",
+                })
+                .map(String::from)
+                .collect();
+            let do_len = laid_out_len("LCNTR = 1 , DO (PC, 30) UNTIL LCE");
+            let ahead: u32 = src.iter().map(|s| laid_out_len(s)).sum::<u32>() + do_len;
+            src.extend((0..(3 - ahead % 3) % 3).map(|_| "NOP".to_owned()));
+            let rel = do_len + body[..5].iter().map(|s| laid_out_len(s)).sum::<u32>();
+            src.push(format!("LCNTR = 1 , DO (PC, {rel}) UNTIL LCE"));
+            src.extend(body);
+            src.extend((0..8).map(|_| "NOP".to_owned()));
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(run(1, true), run(1, false));
+        assert_eq!(run(2, true), run(2, false) + 1);
+    }
+
+    /// That cycle leaves nothing in the conflict cache: the same loop run
+    /// again for two passes misses on the store once more (set 331).
+    #[test]
+    fn a_waited_last_place_store_is_not_cached() {
+        let run = |store: bool| {
+            let pre: Vec<String> = ["I8 = 0x2C0100", "I1 = 0x2C0200", "M9 = 0", "M0 = 0", "R2 = 1", "R5 = 2"].map(String::from).to_vec();
+            let body: Vec<String> = (0..6)
+                .map(|j| match j {
+                    5 if store => "PM (I8, M9) = R0",
+                    5 => "R6 = 0x12345678",
+                    0 | 1 => "R3 = DM (I1, M0), R4 = PM (I8, M9)",
+                    _ => "R1 = 0x12345678",
+                })
+                .map(String::from)
+                .collect();
+            let do_len = laid_out_len("LCNTR = R2 , DO (PC, 30) UNTIL LCE");
+            let ahead: u32 = pre.iter().map(|s| laid_out_len(s)).sum::<u32>() + do_len;
+            let mut src = pre;
+            src.extend((0..(3 - ahead % 3) % 3).map(|_| "NOP".to_owned()));
+            src.push(format!("LCNTR = R2 , DO (PC, {}) UNTIL LCE", do_len + body[..5].iter().map(|s| laid_out_len(s)).sum::<u32>()));
+            src.extend(body);
+            let tail = ["R2 = R2 + 1", "COMP (R2, R5)"];
+            let back = src.iter().rev().take(7).map(|s| laid_out_len(s)).sum::<u32>() + tail.iter().map(|s| laid_out_len(s)).sum::<u32>();
+            src.extend(tail.map(String::from));
+            src.push(format!("IF LE JUMP (PC, -{back})"));
+            src.extend((0..8).map(|_| "NOP".to_owned()));
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(run(true), run(false) + 2);
+    }
+
+    /// An instruction's length in a probe built by the xtest harness: as
+    /// `laid_out_len`, but a PM load 48 bits, as selas leaves it there.
+    fn probe_len(text: &str) -> u32 {
+        if text.contains("PM (") { 3 } else { laid_out_len(text) }
+    }
+
+    /// The cycles of each pass of the loops a stamped probe runs: the
+    /// EMUCLK values `src` stores through I0, as differences.
+    fn stamp_intervals(src: &[String]) -> Vec<i64> {
+        let mut all: Vec<String> = ["I0 = 0x2C0000", "M6 = 1", "I8 = 0x300000", "M13 = 0"].map(String::from).to_vec();
+        all.extend(src.iter().cloned());
+        all.extend((0..8).map(|_| "NOP".to_owned()));
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let mut prog = program_laid_out(0x12_0000, &all);
+        let mut old: Vec<(u32, Decoded)> = std::mem::take(&mut prog.code).into_iter().collect();
+        old.sort_unstable_by_key(|e| e.0);
+        let mut at = 0x12_0000;
+        for (_, mut d) in old {
+            d.len = probe_len(&d.text);
+            let len = d.len;
+            prog.code.insert(at, d);
+            at += len;
+        }
+        let p = Box::leak(Box::new(prog));
+        let mut m = zeroed(p);
+        assert!(matches!(m.run(10000), Stop::Halted));
+        // I0 is a byte address here: a stamp every four.
+        let n = (m.i[0] - 0x2C0000) / 4;
+        let v: Vec<i64> = (0..n).map(|k| i64::from(m.read32(0x2C0000 + 4 * k).unwrap())).collect();
+        v.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
     /// A loop costs in SIMD what it does out of it: PEy's half of an
     /// instruction does not count its wait into the first pass a second
     /// time (set 349: cctest_perf_oct_sections's filter loop, 56, 91, 126
@@ -6232,6 +6488,70 @@ mod tests {
             m.cycles
         };
         assert_eq!(run(true), run(false));
+    }
+
+    /// A PM read whose fetch put off is the loop's top again pays its miss
+    /// before the next pass starts, not five instructions on in it: from
+    /// an empty cache two reads at places 7 and 9 of eleven cost their two
+    /// cycles in the first pass and none in the second (set 341, pf_*:
+    /// eight reads pay all eight in the first pass, where this had two of
+    /// them in the second).
+    #[test]
+    fn a_put_off_fetch_of_the_top_is_paid_in_its_own_pass() {
+        let mut body: Vec<String> = vec!["DM (I0, M6) = EMUCLK".to_owned()];
+        body.extend((1..11).map(|j| if j == 7 || j == 9 { "R0 = PM (I8, M13)" } else { "NOP" }.to_owned()));
+        let len: u32 = body[..10].iter().map(|s| probe_len(s)).sum();
+        let do_len = laid_out_len("LCNTR = 4 , DO (PC, 30) UNTIL LCE");
+        let mut src: Vec<String> = (0..12).map(|_| "NOP".to_owned()).collect();
+        src.extend(["FLUSH CACHE".to_owned(), "NOP".to_owned(), format!("LCNTR = 4 , DO (PC, {}) UNTIL LCE", do_len + len)]);
+        src.extend(body);
+        src.push("DM (I0, M6) = EMUCLK".to_owned());
+        let iv = stamp_intervals(&src);
+        assert_eq!((iv[0], iv[1]), (iv[2] + 2, iv[2]), "{iv:?}");
+    }
+
+    /// The key of a PM access in a loop is the unit holding the short
+    /// word before the instruction six on (set 342: a copy of the loop 0
+    /// to 50 NOPs on evicts the first one's entries at the distances the
+    /// board's does; with the instruction five on's unit 21 cycles off).
+    #[test]
+    fn a_loop_key_is_the_unit_before_the_instruction_six_on() {
+        // A loop of twelve 16-bit NOPs from 0x120003 to 0x12000e.
+        let src: Vec<&str> = std::iter::once("LCNTR = 4 , DO (PC, 14) UNTIL LCE").chain(std::iter::repeat_n("NOP", 12)).collect();
+        let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+        let m = zeroed(p);
+        let (start, end) = (0x12_0003, 0x12_000e);
+        // From the first place the instruction six on is at 0x120009: the
+        // word before it, 0x120008, is in the unit at 0x120006 on a grid
+        // through 0x120000, at 0x120007 on one through 0x120001.
+        assert_eq!(m.loop_unit(start, end, start, 0x12_0000), 0x12_0006);
+        assert_eq!(m.loop_unit(start, end, start, 0x12_0001), 0x12_0007);
+        // From the eighth place the instruction five on has gone back to
+        // the top: the grid is the top's whatever the restart's, and the
+        // word before the instruction six on (0x120004) is 0x120003.
+        assert_eq!(m.loop_unit(start, end, 0x12_000a, 0x12_0001), 0x12_0003);
+    }
+
+    /// A loop body with a loop inside is one the fetch runs through in
+    /// order only if the inner loop is (cctest_perf_adec_pairs17's inner
+    /// loop of four against the csmith CRC loops' of fourteen).
+    #[test]
+    fn a_body_is_in_order_only_with_its_inner_loops() {
+        let check = |inner: usize| {
+            let mut src: Vec<String> = vec!["LCNTR = 2 , DO (PC, 30) UNTIL LCE".to_owned()];
+            src.extend((0..4).map(|_| "R1 = 0x12345678".to_owned()));
+            src.push(format!("LCNTR = 6 , DO (PC, {}) UNTIL LCE", laid_out_len("LCNTR = 6 , DO (PC, 3) UNTIL LCE") + inner as u32 - 1));
+            src.extend((0..inner).map(|_| "NOP".to_owned()));
+            src.extend((0..4).map(|_| "R1 = 0x12345678".to_owned()));
+            let do_len = laid_out_len(&src[0]);
+            let len: u32 = src[1..src.len() - 1].iter().map(|s| laid_out_len(s)).sum();
+            src[0] = format!("LCNTR = 2 , DO (PC, {}) UNTIL LCE", do_len + len);
+            let srcs: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &srcs)));
+            zeroed(p).body_in_order(0x12_0000 + do_len, 0x12_0000 + do_len + len)
+        };
+        assert!(check(8));
+        assert!(!check(4));
     }
 
     /// Two loads in a row from the void past the boot ROM request four
@@ -7523,24 +7843,30 @@ mod tests {
     }
 
     /// A PM read in a hardware loop misses the conflict cache on its
-    /// first pass only, and on every pass with MODE2.CADIS set (xtest
-    /// simcal_mb.py set 101: 8 passes of a PM read and seven NOPs cost
-    /// what they do with `R0 = 7` in its place, the first miss hidden
-    /// there).
+    /// first pass only when the fetch runs in step with the loop's top,
+    /// once more when it does not (set 319: two placements in three), and
+    /// on every pass with MODE2.CADIS set (set 101: 8 passes of a PM read
+    /// and seven others cost what they do with a DM read in its place,
+    /// the first miss hidden there).
     #[test]
     fn the_conflict_cache_takes_a_pm_access() {
-        let run = |pre: &str, ins: &str| {
-            let mut src = vec![pre.to_owned(), "I8 = 0x2c0000".to_owned(), "M13 = 0".to_owned(), "LCNTR = 8 , DO (PC, 8) UNTIL LCE".to_owned()];
-            src.push(ins.to_owned());
-            src.extend((0..7).map(|_| "NOP".to_owned()));
+        let run = |pre: &str, ins: &str, pad: usize| {
+            let mut src: Vec<String> = [pre, "I8 = 0x2c0000", "I0 = 0x2c0100", "M13 = 0"].map(String::from).to_vec();
+            src.extend((0..pad).map(|_| "NOP".to_owned()));
+            let body: Vec<String> = std::iter::once(ins.to_owned()).chain((0..7).map(|_| "R1 = 0x12345678".to_owned())).collect();
+            let rel = laid_out_len("LCNTR = 8 , DO (PC, 30) UNTIL LCE") + body[..7].iter().map(|s| laid_out_len(s)).sum::<u32>();
+            src.push(format!("LCNTR = 8 , DO (PC, {rel}) UNTIL LCE"));
+            src.extend(body);
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
-            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
             let mut m = zeroed(p);
             assert!(matches!(m.run(1000), Stop::Halted));
             m.cycles
         };
-        assert_eq!(run("NOP", "R0 = PM (I8, M13)"), run("NOP", "R0 = 7") + 1);
-        assert_eq!(run("BIT SET MODE2 0x10", "R0 = PM (I8, M13)"), run("BIT SET MODE2 0x10", "R0 = 7") + 8);
+        let mut extra: Vec<u64> = (0..3).map(|pad| run("NOP", "R0 = PM (I8, M13)", pad) - run("NOP", "R0 = DM (I0, M5)", pad)).collect();
+        extra.sort();
+        assert_eq!(extra, [1, 2, 2]);
+        assert_eq!(run("BIT SET MODE2 0x10", "R0 = PM (I8, M13)", 0), run("BIT SET MODE2 0x10", "R0 = DM (I0, M5)", 0) + 8);
     }
 
     /// FADDR read first at a jump's target is 24 short words past it, as

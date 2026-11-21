@@ -1,0 +1,28 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb jf_m1_a0 27
+tv jf_m1_a0 12024c 12024c 12024c 12024c 4 5 6 7 8 9 a b c d e f
+mb jf_m1_a1 27
+tv jf_m1_a1 1202f9 1202f9 1202f9 1202f9 4 5 6 7 8 9 a b c d e f
+mb jf_m1_a2 28
+tv jf_m1_a2 1203a7 1203a7 1203a7 1203a7 4 5 6 7 8 9 a b c d e f
+mb jf_m1_a3 28
+tv jf_m1_a3 120456 120456 120456 120456 4 5 6 7 8 9 a b c d e f
+mb jf_m1_a4 29
+tv jf_m1_a4 120506 120506 120506 120506 4 5 6 7 8 9 a b c d e f
+mb jf_m1_a5 29
+tv jf_m1_a5 1205b7 1205b7 1205b7 1205b7 4 5 6 7 8 9 a b c d e f
+mb jf_m0_a0 27
+tv jf_m0_a0 120663 120663 120663 120663 4 5 6 7 8 9 a b c d e f
+mb jf_m0_a1 27
+tv jf_m0_a1 120710 120710 120710 120710 4 5 6 7 8 9 a b c d e f
+mb jf_m0_a2 28
+tv jf_m0_a2 1207be 1207be 1207be 1207be 4 5 6 7 8 9 a b c d e f
+mb jf_m0_a3 28
+tv jf_m0_a3 12086d 12086d 12086d 12086d 4 5 6 7 8 9 a b c d e f
+mb jf_m0_a4 29
+tv jf_m0_a4 12091d 12091d 12091d 12091d 4 5 6 7 8 9 a b c d e f
+mb jf_m0_a5 29
+tv jf_m0_a5 1209ce 1209ce 1209ce 1209ce 4 5 6 7 8 9 a b c d e f
+
+got 55 ticks 8d7592

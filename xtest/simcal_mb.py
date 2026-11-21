@@ -343,10 +343,38 @@ from L2 data in code in L2, at each place after stamps, and FADDR a few
 instructions after each stamp; set 307 stamps with 16-bit NOPs before,
 after or around them, at 6 places; set 308 stamps in groups of 12 or 16
 bytes of each instruction length, at 8 places; set 309 stamps between
-48-bit instructions of two kinds, a 16-bit NOP among them or none.
+48-bit instructions of two kinds, a 16-bit NOP among them or none;
+sets 310 to 313 dif_g's jammed inner loop, stamped, an instruction at a
+time made a NOP, and its PM accesses alone; set 314 one PM load at each
+place of DO loops of 6, 8 and 11, 1 to 3 passes; set 315 set 314's
+shape turned into set 313's a step at a time; set 316 compare_loops'
+loops 87 and 63; set 317 matrixTranspose's loop with each of its five
+PM accesses kept or not; set 318 a last-place PM store behind stalls of
+other kinds; set 319 set 314's loop run twice, moved by 0 to 15 NOPs;
+sets 320 to 323 PM misses close together in one pass, the fetch in
+step with the loop's top or not; sets 324 to 326 dif_g's jammed outer
+loop, its strides, and run 1 to 4 times by a jump; sets 327 to 329
+one-pass loops run again from a jump, spaced 40 to 256 short words;
+set 330 FADDR right after a PM load in a loop, round by round; set 331
+matrixTranspose's loop run with counts 1 to 4 in turn; sets 332 and 333
+cctest_perf_oct_sections's setup loop and cctest_tsvc_s1281's loop,
+their data in block 3 or block 1; set 334 s1281's loop with each dual
+load's two addresses 0x100 to 0x2EE0 apart; sets 335 and 336 the
+one-operand 64-bit computes after a compute into R0 or R1; set 337 a
+loop of eight PM reads called, then PM reads in line in L1 or L2 code,
+then called again; set 338 that loop, then two PM reads after 0 to 15
+NOPs; set 339 sets 67 and 68 with EMUCLK for FADDR; set 340 FADDR after
+0 to 23 instructions of one length past a jump; set 341 loops from an
+empty conflict cache, a stamp a pass; set 342 a loop, a copy of it 0 to
+50 NOPs on, and the loop again; sets 343 and 344 three one-pass loops
+with the two spacings set apart, PM loads or FADDR stores; sets 345 and
+346 two one-pass loops 38 to 133 short words apart, the same two ways;
+set 347 set 345 with FLUSH CACHE before the jump back; set 348 a loop
+of 30 with PM loads through its body, from an empty cache; set 349
+cctest_perf_oct_sections's filter loop, in SIMD or not.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226|227|228|229|230|231|232|233|234|235|236|237|238|239|240|241|242|243|244|245|246|247|248|249|250|251|252|253|254|255|256|257|258|259|260|261|262|263|264|265|266|267|268|269|270|271|272|273|274|275|276|277|278|279|280|281|282|283|284|285|286|287|288|289|290|291|292|293|294|295|296|297|298|299|300|301|302|303|304|305|306|307|308|309 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226|227|228|229|230|231|232|233|234|235|236|237|238|239|240|241|242|243|244|245|246|247|248|249|250|251|252|253|254|255|256|257|258|259|260|261|262|263|264|265|266|267|268|269|270|271|272|273|274|275|276|277|278|279|280|281|282|283|284|285|286|287|288|289|290|291|292|293|294|295|296|297|298|299|300|301|302|303|304|305|306|307|308|309|310|311|312|313|314|315|316|317|318|319|320|321|322|323|324|325|326|327|328|329|330|331|332|333|334|335|336|337|338|339|340|341|342|343|344|345|346|347|348|349 <case.c>
 """
 
 import sys
@@ -7132,6 +7160,641 @@ def set309():
             v(f"lw_{pn}_p{pad}", L2, "trace", q("NOP; " * pad + " ".join(group * 38 + [T])))
 
 
+def set310():
+    # cctest_perf_afft_dif_g's jammed inner loop (64 passes, SIMD or not),
+    # run twice from the stamp before its MODE1 write, after FLUSH CACHE
+    # or not, with all four PM accesses or one of them left out: what its
+    # first run costs with the conflict cache cold.  Data in blocks 2 (DM)
+    # and 3 (PM), every modifier 0.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R12; DM(4, I3) = R13; "
+    back = " R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R12 = DM(3, I3); R13 = DM(4, I3);"
+    ptr = ("R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; R0 = I4; R1 = 0x20; R0 = R0 + R1; I2 = R0; "
+           "R4 = 3; R5 = 5; R8 = 0; R9 = 0; R10 = 0; R12 = 0; R13 = 0; R0 = 0; R1 = 0; ")
+    full = {"ld1": ("R12 = DM(I2, M5), R10 = PM(I8, M13);", "R12 = DM(I2, M5);"),
+            "ld2": ("F1 = F8 - F12, R13 = PM(I9, M13);", "F1 = F8 - F12;"),
+            "st1": ("F0 = F8 - F12, PM(I8, M13) = R10;", "F0 = F8 - F12;"),
+            "st2": ("{L}e: PM(I9, M13) = R1;", "{L}e: NOP;")}
+    for simd in (1, 0):
+        on, off = ("BIT SET MODE1 0x200000;", "BIT CLR MODE1 0x200000;") if simd else ("NOP;", "NOP;")
+        for flush in (1, 0):
+            for drop in ("none", "ld1", "ld2", "st1", "st2"):
+                ins = {k: (b if k == drop else a) for k, (a, b) in full.items()}
+                loop = ("S5 = R1; " + on + " S4 = R0; LCNTR = 0x40, DO {L}e UNTIL LCE; R8 = DM(I4, M5); " + ins["ld1"] + " "
+                        + ins["ld2"] + " F0 = F10 - F13; F8 = F1 * F5, F9 = F8 + F12; F12 = F0 * F4; "
+                        "F1 = F1 * F4, F10 = F10 + F13; F13 = F0 * F5, DM(I4, M5) = R9; " + ins["st1"] + " "
+                        "F1 = F1 + F13, DM(I2, M5) = R0; " + ins["st2"] + " " + off + " NOP; ")
+                b = (save + ptr + ("FLUSH CACHE; NOP; NOP; NOP; " if flush else "") + T + " " + loop + T + " "
+                     + loop.replace("{L}e", "{L}f") + T + back)
+                v(f"jl_s{simd}_f{flush}_{drop}", B0, "trace1", q(b))
+
+
+def set311():
+    # Set 310's loop with a stamp before its MODE1 write, one before the
+    # DO, one right after the loop and one after the MODE1 write that
+    # ends it: 1, 2, 3 or 64 passes, SIMD or not, the closing PM store
+    # kept or left out.  Where its runs' cycles fall: entry, body, exit.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R12; DM(4, I3) = R13; "
+    back = " R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R12 = DM(3, I3); R13 = DM(4, I3);"
+    ptr = ("R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; R0 = I4; R1 = 0x20; R0 = R0 + R1; I2 = R0; "
+           "R4 = 3; R5 = 5; R8 = 0; R9 = 0; R10 = 0; R12 = 0; R13 = 0; R0 = 0; R1 = 0; ")
+    for simd in (1, 0):
+        on, off = ("BIT SET MODE1 0x200000;", "BIT CLR MODE1 0x200000;") if simd else ("NOP;", "NOP;")
+        for st in (1, 0):
+            last = "{L}e: PM(I9, M13) = R1;" if st else "{L}e: NOP;"
+            for n in (1, 2, 3, 64):
+                b = (save + ptr + T + " S5 = R1; " + on + " S4 = R0; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; R8 = DM(I4, M5); "
+                     "R12 = DM(I2, M5), R10 = PM(I8, M13); F1 = F8 - F12, R13 = PM(I9, M13); F0 = F10 - F13; "
+                     "F8 = F1 * F5, F9 = F8 + F12; F12 = F0 * F4; F1 = F1 * F4, F10 = F10 + F13; F13 = F0 * F5, DM(I4, M5) = R9; "
+                     "F0 = F8 - F12, PM(I8, M13) = R10; F1 = F1 + F13, DM(I2, M5) = R0; " + last + " " + T + " " + off
+                     + " NOP; " + T + " " + T + back)
+                v(f"je_s{simd}_p{st}_n{n}", B0, "trace1", q(b))
+
+
+def set312():
+    # Set 311's loop, 2 passes, the closing PM store left out, each of its
+    # instructions in turn a NOP, or all of them: which one the board's two
+    # cycles a run more than selsim's belong to.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R12; DM(4, I3) = R13; "
+    back = " R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R12 = DM(3, I3); R13 = DM(4, I3);"
+    ptr = ("R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; R0 = I4; R1 = 0x20; R0 = R0 + R1; I2 = R0; "
+           "R4 = 3; R5 = 5; R8 = 0; R9 = 0; R10 = 0; R12 = 0; R13 = 0; R0 = 0; R1 = 0; ")
+    body = ["R8 = DM(I4, M5);", "R12 = DM(I2, M5), R10 = PM(I8, M13);", "F1 = F8 - F12, R13 = PM(I9, M13);", "F0 = F10 - F13;",
+            "F8 = F1 * F5, F9 = F8 + F12;", "F12 = F0 * F4;", "F1 = F1 * F4, F10 = F10 + F13;", "F13 = F0 * F5, DM(I4, M5) = R9;",
+            "F0 = F8 - F12, PM(I8, M13) = R10;", "F1 = F1 + F13, DM(I2, M5) = R0;", "NOP;"]
+    for k in [None, "all"] + list(range(10)):
+        b2 = ["NOP;" if k == "all" or k == j else x for j, x in enumerate(body)]
+        b2[-1] = "{L}e: " + b2[-1]
+        b = (save + ptr + T + " S5 = R1; NOP; S4 = R0; " + T + " LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(b2) + " " + T
+             + " NOP; NOP; " + T + " " + T + back)
+        v(f"jn_{'base' if k is None else k}", B0, "trace1", q(b))
+
+
+def set313():
+    # Loops of 11 instructions, 1 or 2 passes, NOPs but for set 312's PM
+    # accesses alone or together: a PM load at place 1 or 2 or both, the
+    # dual DM and PM load at 1, it and the compute with a PM load at 2,
+    # with the DM load at 0, the PM store at 8 alone and with them.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R12; DM(4, I3) = R13; "
+    back = " R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R12 = DM(3, I3); R13 = DM(4, I3);"
+    ptr = ("R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; R0 = I4; R1 = 0x20; R0 = R0 + R1; I2 = R0; "
+           "R4 = 3; R5 = 5; R8 = 0; R9 = 0; R10 = 0; R12 = 0; R13 = 0; R0 = 0; R1 = 0; ")
+    P1, P2 = "R10 = PM(I8, M13);", "R13 = PM(I9, M13);"
+    D1, C2 = "R12 = DM(I2, M5), R10 = PM(I8, M13);", "F1 = F8 - F12, R13 = PM(I9, M13);"
+    D0, S8 = "R8 = DM(I4, M5);", "F0 = F8 - F12, PM(I8, M13) = R10;"
+    shapes = {"p1": {1: P1}, "p2": {2: P2}, "p12": {1: P1, 2: P2}, "d1": {1: D1}, "d1c2": {1: D1, 2: C2},
+              "d0d1c2": {0: D0, 1: D1, 2: C2}, "s8": {8: S8}, "d0d1c2s8": {0: D0, 1: D1, 2: C2, 8: S8}}
+    for tag, ins in shapes.items():
+        for n in (1, 2):
+            b2 = [ins.get(j, "NOP;") for j in range(11)]
+            b2[-1] = "{L}e: " + b2[-1]
+            b = (save + ptr + T + " S5 = R1; NOP; S4 = R0; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(b2) + " "
+                 + T + " NOP; NOP; " + T + " " + T + back)
+            v(f"jq_{tag}_n{n}", B0, "trace1", q(b))
+
+
+def set314():
+    # DO loops of L = 6, 8 or 11 instructions, NOPs but for one PM load at
+    # place k, 1, 2 or 3 passes, timed from a stamp before the DO to one
+    # right after the loop and on to one two instructions later: which
+    # fetch a PM access in a hardware loop puts off, pass by pass.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    for ln in (6, 8, 11):
+        for k in range(ln):
+            for n in (1, 2, 3):
+                b2 = ["R0 = PM(I8, M13);" if j == k else "NOP;" for j in range(ln)]
+                b2[-1] = "{L}e: " + b2[-1]
+                b = (ptr + "NOP; NOP; NOP; NOP; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(b2) + " " + T
+                     + " NOP; NOP; " + T + " " + T)
+                v(f"jk_l{ln}_k{k}_n{n}", B0, "trace1", q(b))
+
+
+def set315():
+    # A PM load at place 1 of a loop of 11, 2 passes: set 314's shape
+    # (into R0, 4 NOPs before the stamp) turned into set 313's (into R10,
+    # S5/S4 written before the DO, R8 to R13 kept in the stack array) a
+    # step at a time, each 0 to 3 NOPs further on.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R12; DM(4, I3) = R13; "
+    back = " R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R12 = DM(3, I3); R13 = DM(4, I3);"
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    steps = {"a": ("R0", "", "NOP; NOP; NOP; NOP; ", ""), "b": ("R10", save, "NOP; NOP; NOP; NOP; ", back),
+             "c": ("R0", "", "S5 = R1; NOP; S4 = R0; ", ""), "d": ("R10", save, "S5 = R1; NOP; S4 = R0; ", back)}
+    for tag, (rd, sv, pre, bk) in steps.items():
+        for pad in range(4):
+            b2 = [f"{rd} = PM(I8, M13);" if j == 1 else "NOP;" for j in range(11)]
+            b2[-1] = "{L}e: " + b2[-1]
+            b = ("NOP; " * pad + sv + ptr + pre + T + " LCNTR = 2, DO {L}e UNTIL LCE; " + " ".join(b2) + " " + T
+                 + " NOP; NOP; " + T + " " + T + bk)
+            v(f"jm_{tag}_p{pad}", B0, "trace1", q(b))
+
+
+def set316():
+    # cctest_perf_compare_loops's loops 87 (6 instructions, the PM load at
+    # place 1, conditional computes) and 63 (7, the PM load first) with
+    # their data in block 3, 1, 2 or 8 passes, the count an immediate or
+    # in a register, each also with its conditional computes made NOPs,
+    # timed from a stamp before the DO to one right after the loop and on.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I10 = R1; R4 = 3; R5 = 5; R7 = 7; R0 = 1; F4 = FLOAT R4; F5 = FLOAT R5; F7 = FLOAT R7; "
+    l87 = ["IF LT R6 = PASS R5;", "COMP (F7, F7), R0 = PM(I10, M14);", "IF NE R6 = PASS R5;", "F7 = F0 * F4;", "R5 = PASS R6;",
+           "R6 = PASS R7;"]
+    l63 = ["R0 = PM(I10, M14);", "F7 = F0 * F4;", "R6 = PASS R7;", "COMP (F5, F7);", "IF LT R6 = PASS R5;", "COMP (F7, F7);",
+           "IF NE R6 = PASS R5;"]
+    plain = {"IF LT R6 = PASS R5;": "NOP;", "IF NE R6 = PASS R5;": "NOP;"}
+    for tag, body in (("l87", l87), ("l63", l63)):
+        for cn in (0, 1):
+            b2 = [plain.get(x, x) if cn else x for x in body]
+            b2[-1] = "{L}e: " + b2[-1]
+            for reg in (0, 1):
+                for n in (1, 2, 8):
+                    count = f"R2 = {n}; LCNTR = R2, DO {{L}}e UNTIL LCE;" if reg else f"R2 = {n}; LCNTR = {n}, DO {{L}}e UNTIL LCE;"
+                    b = (ptr + "NOP; NOP; NOP; NOP; " + T + " " + count + " " + " ".join(b2) + " " + T
+                         + " COMP (F5, F7); IF LT R6 = PASS R5; " + T + " " + T)
+                    v(f"jc_{tag}_c{cn}_r{reg}_n{n}", B0, "trace1", q(b))
+
+
+def set317():
+    # cctest_llvm_matrixTranspose's inner loop: two dual loads, two PM
+    # stores, a DM store and a PM store, all in block 3, each of its five
+    # PM accesses kept or made DM-only (a NOP for a PM store), 1, 2 and 4
+    # passes: what a run costs with more than one PM access in its body.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = ("R1 = DM(7, I5); I2 = R1; R0 = 0x40; R0 = R1 + R0; I3 = R0; R0 = 0x80; R0 = R1 + R0; I4 = R0; "
+           "R0 = 0x100; R0 = R1 + R0; I8 = R0; R0 = 0x140; R0 = R1 + R0; I9 = R0; R0 = 0x180; R0 = R1 + R0; I10 = R0; ")
+    pm = [("R3 = DM(I2, M6), R4 = PM(I8, M14);", "R3 = DM(I2, M6);"),
+          ("R0 = DM(I3, M6), R1 = PM(I9, M14);", "R0 = DM(I3, M6);"),
+          ("PM(I9, M14) = R4;", "NOP;"), ("PM(I10, M14) = R3;", "NOP;"), ("PM(I8, M14) = R0;", "NOP;")]
+    for mask in range(32):
+        body = [pm[j][0] if mask >> j & 1 else pm[j][1] for j in range(5)]
+        body.insert(4, "DM(I4, M6) = R1;")
+        body[-1] = "{L}e: " + body[-1]
+        for n in (1, 2, 4):
+            b = (ptr + "NOP; NOP; NOP; NOP; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body) + " " + T
+                 + " NOP; NOP; " + T + " " + T)
+            v(f"jt_m{mask:02d}_n{n}", B0, "trace1", q(b))
+
+
+def set318():
+    # Set 317's PM store in the last place, 1 to 3 passes, behind stalls
+    # of other kinds early in the body: a dual load with its PM half in
+    # the DM half's block (3) or in block 2, at place 0, 1 or both, or
+    # one or two I4 writes each used by the next load.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = ("R1 = DM(7, I5); I2 = R1; R0 = 0x40; R0 = R1 + R0; I3 = R0; R0 = 0x180; R0 = R1 + R0; I10 = R0; "
+           "R0 = 0x100; R0 = R1 + R0; I8 = R0; R0 = 0x140; R0 = R1 + R0; I9 = R0; ")
+    far = "R1 = DM(3, I5); I8 = R1; R0 = 4; R0 = R1 + R0; I9 = R0; "
+    a, b = "R3 = DM(I2, M6), R4 = PM(I8, M14);", "R0 = DM(I3, M6), R1 = PM(I9, M14);"
+    dag = ["I4 = R5;", "R3 = DM(I4, M5);"]
+    kinds = {"none": ("", ["NOP;"] * 4), "as": ("", [a, "NOP;", "NOP;", "NOP;"]), "bs": ("", ["NOP;", b, "NOP;", "NOP;"]),
+             "abs": ("", [a, b, "NOP;", "NOP;"]), "ad": (far, [a, "NOP;", "NOP;", "NOP;"]),
+             "bd": (far, ["NOP;", b, "NOP;", "NOP;"]), "abd": (far, [a, b, "NOP;", "NOP;"]),
+             "g1": ("", dag + ["NOP;", "NOP;"]), "g2": ("", dag + dag)}
+    for tag, (pre, head) in kinds.items():
+        for f in (0, 1):
+            body = head + ["NOP;", "PM(I10, M14) = R0;" if f else "NOP;"]
+            body[-1] = "{L}e: " + body[-1]
+            for n in (1, 2, 3):
+                bb = (ptr + pre + "R5 = I4; NOP; NOP; NOP; NOP; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(body)
+                      + " " + T + " NOP; NOP; " + T + " " + T)
+                v(f"js_{tag}_f{f}_n{n}", B0, "trace1", q(bb))
+
+
+def set319():
+    # Set 314's loop of 11 with the PM load at place 1, run twice in a row,
+    # 1 to 3 passes, moved by 0 to 15 NOPs: the second run shows what the
+    # first left in the conflict cache, the moves what the placement does.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    for pad in range(16):
+        for n in (1, 2, 3):
+            def run(lab):
+                b2 = ["R0 = PM(I8, M13);" if j == 1 else "NOP;" for j in range(11)]
+                b2[-1] = "{L}" + lab + ": " + b2[-1]
+                return f"LCNTR = {n}, DO {{L}}{lab} UNTIL LCE; " + " ".join(b2) + " " + T + " NOP; NOP; " + T + " "
+            b = "NOP; " * pad + ptr + "NOP; NOP; NOP; NOP; " + T + " " + run("e") + run("f") + T
+            v(f"jr_p{pad}_n{n}", B0, "trace1", q(b))
+
+
+def set320():
+    # Loops of 11 NOPs but for PM loads at one place k, at k and k + 1, or
+    # at k and k + 2, 1 or 2 passes: what two PM misses close together
+    # cost a single pass (set 313's p12 and d1c2).
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; "
+    shapes = [(f"s{k}", (k,)) for k in range(11)] + [(f"a{k}", (k, k + 1)) for k in range(10)] + [(f"g{k}", (k, k + 2)) for k in range(9)]
+    for tag, ks in shapes:
+        for n in (1, 2):
+            b2 = [("R0 = PM(I8, M13);" if j == ks[0] else "R4 = PM(I9, M13);") if j in ks else "NOP;" for j in range(11)]
+            b2[-1] = "{L}e: " + b2[-1]
+            b = (ptr + "NOP; NOP; NOP; NOP; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(b2) + " " + T
+                 + " NOP; NOP; " + T + " " + T)
+            v(f"jp_{tag}_n{n}", B0, "trace1", q(b))
+
+
+def set321():
+    # Set 313's loop with PM loads at places 1 and 2, 1 or 2 passes, its
+    # differences from set 320's one at a time: loads into R10 and R13 or
+    # R0 and R4, R8 to R13 kept in the stack array or not, S5 and S4
+    # written before the DO or NOPs, moved by 0 to 2 NOPs.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    save = "DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R12; DM(4, I3) = R13; "
+    back = " R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R12 = DM(3, I3); R13 = DM(4, I3);"
+    ptr = "R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; R0 = 0; R1 = 0; "
+    for regs in ("R10 R13", "R0 R4"):
+        ra, rb = regs.split()
+        for sv in (0, 1):
+            for sp in (0, 1):
+                pre = "S5 = R1; NOP; S4 = R0; " if sp else "NOP; NOP; NOP; "
+                for pad in range(3):
+                    for n in (1, 2):
+                        b2 = ["NOP;"] * 11
+                        b2[1], b2[2] = f"{ra} = PM(I8, M13);", f"{rb} = PM(I9, M13);"
+                        b2[-1] = "{L}e: " + b2[-1]
+                        b = ("NOP; " * pad + (save if sv else "") + ptr + T + " " + pre + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; "
+                             + " ".join(b2) + " " + T + " NOP; NOP; " + T + " " + T + (back if sv else ""))
+                        v(f"ju_{ra.lower()}_v{sv}_s{sp}_p{pad}_n{n}", B0, "trace1", q(b))
+
+
+def set322():
+    # Set 321's loop (R0 and R4, nothing kept, NOPs for S5 and S4), the
+    # fetch out of step with the top (no NOP before) or in step (one), PM
+    # loads at place 1 and at 1 to 4 places on, or at 1 to 3 and 1 to 4,
+    # 1 to 3 passes: what PM misses close together cost when each
+    # instruction spans two fetch units.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; R0 = 0; R1 = 0; "
+    shapes = {"1": (1,), "12": (1, 2), "13": (1, 3), "14": (1, 4), "15": (1, 5), "123": (1, 2, 3), "1234": (1, 2, 3, 4)}
+    for pad in (0, 1):
+        for tag, ks in shapes.items():
+            for n in (1, 2, 3):
+                b2 = [("R0 = PM(I8, M13);" if j % 2 else "R4 = PM(I9, M13);") if j in ks else "NOP;" for j in range(11)]
+                b2[-1] = "{L}e: " + b2[-1]
+                b = ("NOP; " * pad + ptr + T + " NOP; NOP; NOP; " + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(b2) + " " + T
+                     + " NOP; NOP; " + T + " " + T)
+                v(f"jw_p{pad}_{tag}_n{n}", B0, "trace1", q(b))
+
+
+def set323():
+    # Set 322's loop with one PM load at each place of a body of 8, 11 or
+    # 14 instructions, one pass, the fetch out of step with the top or in
+    # step: which places a miss costs more at when each instruction spans
+    # two fetch units.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; R0 = 0x40; R0 = R1 + R0; I9 = R0; R0 = 0; R1 = 0; "
+    for pad in (0, 1):
+        for ln in (8, 11, 14):
+            for k in range(ln):
+                b2 = ["R0 = PM(I8, M13);" if j == k else "NOP;" for j in range(ln)]
+                b2[-1] = "{L}e: " + b2[-1]
+                b = ("NOP; " * pad + ptr + T + " NOP; NOP; NOP; " + T + " LCNTR = 1, DO {L}e UNTIL LCE; " + " ".join(b2) + " " + T
+                     + " NOP; NOP; " + T + " " + T)
+                v(f"jx_p{pad}_l{ln}_k{k}", B0, "trace1", q(b))
+
+
+def set324():
+    # cctest_perf_afft_dif_g's jammed outer loop as perf-jam builds it,
+    # around its 64-pass SIMD butterfly: the DM side in block 2 (buf2),
+    # the PM side in block 3 (buf3), strides 0, I0 renamed I4 (I0 holds
+    # the stamps), 1, 2 or 4 outer passes, a NOP at one place of the outer
+    # body or none; timed from a stamp before the outer DO to one after.
+    # R6 to R15 and I1 kept in the stack array.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    keep = ("DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R11; DM(4, I3) = R12; DM(5, I3) = R13; "
+            "DM(6, I3) = R6; DM(7, I3) = R7; DM(8, I3) = R14; R0 = I1; DM(9, I3) = R0; DM(12, I3) = R15; ")
+    back = (" R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R11 = DM(3, I3); R12 = DM(4, I3); R13 = DM(5, I3); "
+            "R6 = DM(6, I3); R7 = DM(7, I3); R14 = DM(8, I3); R0 = DM(9, I3); I1 = R0; R15 = DM(12, I3);")
+    ptr = ("R2 = DM(3, I5); R15 = DM(7, I5); I2 = R2; R0 = 0x200; R0 = R15 + R0; I10 = R0; DM(10, I3) = R2; DM(11, I3) = R15; "
+           "R0 = 0x20; R7 = R2 + R0; R0 = 0x100; R3 = R15 + R0; R11 = 0; R6 = PASS R11; R14 = 0; ")
+    outer = ["R5 = DM(I2, M6), R4 = PM(I10, M14);", "R0 = 0x4;", "R0 = R14 * R0 (SSI);", "R1 = DM(10, I3);", "R12 = R1 + R0;",
+             "R1 = DM(11, I3);", "R10 = R1 + R0;", "R1 = R7 + R0;", "R9 = R1 + R11;", "R0 = R3 + R0;",
+             "R8 = R0 + R6, R1 = DM(I2, M6), R0 = PM(I10, M14);", "I4 = R12;", "I8 = R10;", "I1 = R9;", "I9 = R8;", "S5 = R1;",
+             "BIT SET MODE1 0x200000;", "S4 = R0;"]
+    inner = ("LCNTR = 0x40, DO {L}i UNTIL LCE; R8 = DM(I4, M5); R12 = DM(I1, M5), R10 = PM(I8, M13); "
+             "F1 = F8 - F12, R13 = PM(I9, M13); F0 = F10 - F13; F8 = F1 * F5, F9 = F8 + F12; F12 = F0 * F4; "
+             "F1 = F1 * F4, F10 = F10 + F13; F13 = F0 * F5, DM(I4, M5) = R9; F0 = F8 - F12, PM(I8, M13) = R10; "
+             "F1 = F1 + F13, DM(I1, M5) = R0; {L}i: PM(I9, M13) = R1; ")
+    tail = "BIT CLR MODE1 0x200000; NOP; R0 = 0x2; R14 = R14 + R0; {L}o: R14 = PASS R14;"
+    for at in [None] + list(range(len(outer) + 1)):
+        body = outer[:at] + ["NOP;"] + outer[at:] if at is not None else outer
+        for n in (1, 2, 4):
+            b = (keep + ptr + f"R0 = {n}; NOP; NOP; NOP; NOP; " + T + " LCNTR = R0, DO {L}o UNTIL LCE; " + " ".join(body) + " "
+                 + inner + tail + " " + T + " NOP; NOP; " + T + " " + T + back)
+            v(f"jj_{'x' if at is None else at}_n{n}", B0, "trace1", q(b))
+
+
+def set325():
+    # Set 324 with the strides dif_g runs with: the inner loop's stores
+    # post-modified by M0, M1, M8 and M9 = 16 (M1, M8 and M9 kept in the
+    # stack array), the DM side in a block 2 array of 512 words (p[8]).
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    keep = ("DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R11; DM(4, I3) = R12; DM(5, I3) = R13; "
+            "DM(6, I3) = R6; DM(7, I3) = R7; DM(8, I3) = R14; R0 = I1; DM(9, I3) = R0; DM(12, I3) = R15; "
+            "R0 = M1; DM(13, I3) = R0; R0 = M8; DM(14, I3) = R0; R0 = M9; DM(15, I3) = R0; ")
+    back = (" R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R11 = DM(3, I3); R12 = DM(4, I3); R13 = DM(5, I3); "
+            "R6 = DM(6, I3); R7 = DM(7, I3); R14 = DM(8, I3); R0 = DM(9, I3); I1 = R0; R15 = DM(12, I3); "
+            "R0 = DM(13, I3); M1 = R0; R0 = DM(14, I3); M8 = R0; R0 = DM(15, I3); M9 = R0;")
+    ptr = ("R2 = DM(8, I5); R15 = DM(7, I5); R0 = 0x600; R0 = R2 + R0; I2 = R0; R0 = 0x800; R0 = R15 + R0; I10 = R0; "
+           "DM(10, I3) = R2; R0 = 0x20; R0 = R15 + R0; DM(11, I3) = R0; R7 = R2 + R0; R7 = R7 - R15; R3 = PASS R15; "
+           "R11 = 0; R6 = PASS R11; R14 = 0; R4 = 0x10; M0 = R4; M8 = R4; M1 = R4; M9 = R4; ")
+    outer = ["R5 = DM(I2, M6), R4 = PM(I10, M14);", "R0 = 0x4;", "R0 = R14 * R0 (SSI);", "R1 = DM(10, I3);", "R12 = R1 + R0;",
+             "R1 = DM(11, I3);", "R10 = R1 + R0;", "R1 = R7 + R0;", "R9 = R1 + R11;", "R0 = R3 + R0;",
+             "R8 = R0 + R6, R1 = DM(I2, M6), R0 = PM(I10, M14);", "I4 = R12;", "I8 = R10;", "I1 = R9;", "I9 = R8;", "S5 = R1;",
+             "BIT SET MODE1 0x200000;", "S4 = R0;"]
+    inner = ("LCNTR = 0x40, DO {L}i UNTIL LCE; R8 = DM(I4, M5); R12 = DM(I1, M5), R10 = PM(I8, M13); "
+             "F1 = F8 - F12, R13 = PM(I9, M13); F0 = F10 - F13; F8 = F1 * F5, F9 = F8 + F12; F12 = F0 * F4; "
+             "F1 = F1 * F4, F10 = F10 + F13; F13 = F0 * F5, DM(I4, M0) = R9; F0 = F8 - F12, PM(I8, M8) = R10; "
+             "F1 = F1 + F13, DM(I1, M1) = R0; {L}i: PM(I9, M9) = R1; ")
+    tail = "BIT CLR MODE1 0x200000; NOP; R0 = 0x2; R14 = R14 + R0; {L}o: R14 = PASS R14;"
+    for at in [None] + list(range(len(outer) + 1)):
+        body = outer[:at] + ["NOP;"] + outer[at:] if at is not None else outer
+        for n in (1, 2, 4):
+            b = (keep + ptr + f"R0 = {n}; NOP; NOP; NOP; NOP; " + T + " LCNTR = R0, DO {L}o UNTIL LCE; " + " ".join(body) + " "
+                 + inner + tail + " " + T + " NOP; NOP; " + T + " " + T + back)
+            v(f"jg_{'x' if at is None else at}_n{n}", B0, "trace1", q(b))
+
+
+def set326():
+    # Set 325's outer loop, 1 or 4 passes, run 1, 2 or 4 times by a JUMP
+    # loop as dif_g's overlap test runs it, I2, I10, R14 and the M
+    # registers set again before each run: what later runs pay with the
+    # conflict cache warm from earlier ones; a NOP at outer places 0, 4,
+    # 9 or 17, or none.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    keep = ("DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R11; DM(4, I3) = R12; DM(5, I3) = R13; "
+            "DM(6, I3) = R6; DM(7, I3) = R7; DM(8, I3) = R14; R0 = I1; DM(9, I3) = R0; DM(12, I3) = R15; "
+            "R0 = M1; DM(13, I3) = R0; R0 = M8; DM(14, I3) = R0; R0 = M9; DM(15, I3) = R0; ")
+    back = (" R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R11 = DM(3, I3); R12 = DM(4, I3); R13 = DM(5, I3); "
+            "R6 = DM(6, I3); R7 = DM(7, I3); R14 = DM(8, I3); R0 = DM(9, I3); I1 = R0; R15 = DM(12, I3); "
+            "R0 = DM(13, I3); M1 = R0; R0 = DM(14, I3); M8 = R0; R0 = DM(15, I3); M9 = R0;")
+    ptr = ("R2 = DM(8, I5); R15 = DM(7, I5); DM(10, I3) = R2; R0 = 0x20; R0 = R15 + R0; DM(11, I3) = R0; R7 = R2 + R0; "
+           "R7 = R7 - R15; R3 = PASS R15; R11 = 0; R6 = PASS R11; ")
+    run = ("R1 = DM(10, I3); R0 = 0x600; R0 = R1 + R0; I2 = R0; R0 = 0x800; R0 = R3 + R0; I10 = R0; R14 = 0; R4 = 0x10; "
+           "M0 = R4; M8 = R4; M1 = R4; M9 = R4; ")
+    outer = ["R5 = DM(I2, M6), R4 = PM(I10, M14);", "R0 = 0x4;", "R0 = R14 * R0 (SSI);", "R1 = DM(10, I3);", "R12 = R1 + R0;",
+             "R1 = DM(11, I3);", "R10 = R1 + R0;", "R1 = R7 + R0;", "R9 = R1 + R11;", "R0 = R3 + R0;",
+             "R8 = R0 + R6, R1 = DM(I2, M6), R0 = PM(I10, M14);", "I4 = R12;", "I8 = R10;", "I1 = R9;", "I9 = R8;", "S5 = R1;",
+             "BIT SET MODE1 0x200000;", "S4 = R0;"]
+    inner = ("LCNTR = 0x40, DO {L}i UNTIL LCE; R8 = DM(I4, M5); R12 = DM(I1, M5), R10 = PM(I8, M13); "
+             "F1 = F8 - F12, R13 = PM(I9, M13); F0 = F10 - F13; F8 = F1 * F5, F9 = F8 + F12; F12 = F0 * F4; "
+             "F1 = F1 * F4, F10 = F10 + F13; F13 = F0 * F5, DM(I4, M0) = R9; F0 = F8 - F12, PM(I8, M8) = R10; "
+             "F1 = F1 + F13, DM(I1, M1) = R0; {L}i: PM(I9, M9) = R1; ")
+    tail = "BIT CLR MODE1 0x200000; NOP; R0 = 0x2; R14 = R14 + R0; {L}o: R14 = PASS R14;"
+    for at in (None, 0, 4, 9, 17):
+        body = outer[:at] + ["NOP;"] + outer[at:] if at is not None else outer
+        for n in (1, 4):
+            for runs in (1, 2, 4):
+                b = (keep + ptr + f"R2 = {runs}; NOP; NOP; NOP; NOP; " + T + " {L}t: " + run + f"R0 = {n}; LCNTR = R0, DO {{L}}o UNTIL LCE; "
+                     + " ".join(body) + " " + inner + tail + " R2 = R2 - 1; IF NE JUMP {L}t; " + T + " NOP; NOP; " + T + " " + T + back)
+                v(f"jh_{'x' if at is None else at}_n{n}_r{runs}", B0, "trace1", q(b))
+
+
+def set327():
+    # Two or three one-pass DO loops of 11, each with a PM load at place 1,
+    # spaced 40 to 256 short words apart by 16-bit NOPs between them, run
+    # 1 or 8 times by a JUMP loop: whether their misses' entries share a
+    # set of the conflict cache (a third one in a set of two ways evicts,
+    # and every round misses again) or not.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    for k in (2, 3):
+        for sp in (40, 48, 56, 64, 96, 128, 136, 256):
+            for runs in (1, 8):
+                def lp(j):
+                    b2 = ["R0 = PM(I8, M13);" if i == 1 else "NOP;" for i in range(11)]
+                    b2[-1] = "{L}" + "abc"[j] + ": " + b2[-1]
+                    return "LCNTR = 1, DO {L}" + "abc"[j] + " UNTIL LCE; " + " ".join(b2) + " "
+                pad = "NOP; " * (sp - 36)
+                body = pad.join(lp(j) for j in range(k))
+                b = (ptr + f"R2 = {runs}; NOP; NOP; NOP; NOP; " + T + " {L}t: " + body + "R2 = R2 - 1; IF NE JUMP {L}t; " + T
+                     + " NOP; NOP; " + T + " " + T)
+                v(f"jy_k{k}_s{sp}_r{runs}", B0, "trace1", q(b))
+
+
+def set328():
+    # Set 327's three loops, 4 rounds, a stamp after each loop: which of
+    # them pays the board's miss a round at spacings of 64 and 128 short
+    # words that selsim does not, against 40 and 48.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    for sp in (40, 48, 64, 128):
+        def lp(j):
+            b2 = ["R0 = PM(I8, M13);" if i == 1 else "NOP;" for i in range(11)]
+            b2[-1] = "{L}" + "abc"[j] + ": " + b2[-1]
+            return "LCNTR = 1, DO {L}" + "abc"[j] + " UNTIL LCE; " + " ".join(b2) + " " + T + " "
+        pad = "NOP; " * (sp - 38)
+        body = pad.join(lp(j) for j in range(3))
+        b = ptr + "R2 = 4; NOP; NOP; NOP; NOP; " + T + " {L}t: " + body + "R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T
+        v(f"jz_s{sp}", B0, "trace1", q(b))
+
+
+def set329():
+    # Set 328's first loop alone in the JUMP loop, 4 rounds, 0 to 5 16-bit
+    # NOPs between the jump's target and its DO and 0 to 5 between it and
+    # the jump: whether a loop entered from a jump keeps its miss's entry
+    # from round to round with nothing else in the cache's way.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    for pa in range(6):
+        for pb in range(6):
+            b2 = ["R0 = PM(I8, M13);" if i == 1 else "NOP;" for i in range(11)]
+            b2[-1] = "{L}a: " + b2[-1]
+            b = (ptr + "R2 = 4; NOP; NOP; NOP; NOP; " + T + " {L}t: " + "NOP; " * pa + "LCNTR = 1, DO {L}a UNTIL LCE; " + " ".join(b2) + " "
+                 + T + " " + "NOP; " * pb + "R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T)
+            v(f"jv_a{pa}_b{pb}", B0, "trace1", q(b))
+
+
+def set330():
+    # Set 329's loop (no NOPs before the jump) with FADDR stored right
+    # after its PM load, or after a NOP in its place, each of 4 rounds;
+    # raw values printed: where the fetch is when the PM access meets it,
+    # round 1 against the rounds entered from the jump.
+    def q(text):
+        return '"' + text + ' "'
+
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    for pm in (1, 0):
+        for pa in range(6):
+            b2 = ["NOP;", "R0 = PM(I8, M13);" if pm else "NOP;", "DM(I0, M6) = FADDR;"] + ["NOP;"] * 8
+            b2[-1] = "{L}a: " + b2[-1]
+            b = (ptr + "R2 = 4; NOP; NOP; NOP; NOP; {L}t: " + "NOP; " * pa + "LCNTR = 1, DO {L}a UNTIL LCE; " + " ".join(b2) + " "
+                 + "R2 = R2 - 1; IF NE JUMP {L}t;")
+            v(f"jf_m{pm}_a{pa}", B0, "vals", q(b))
+
+
+def set331():
+    # cctest_llvm_matrixTranspose's inner loop (set 317's with all five PM
+    # accesses) run again from a jump with counts 1, 2, 3 and 4 in turn,
+    # as the transpose's triangle runs it, a stamp after each run, moved by
+    # 0 to 2 16-bit NOPs: what a run of two passes costs after one of one.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = ("R1 = DM(7, I5); I2 = R1; R0 = 0x40; R0 = R1 + R0; I3 = R0; R0 = 0x80; R0 = R1 + R0; I4 = R0; "
+           "R0 = 0x100; R0 = R1 + R0; I8 = R0; R0 = 0x140; R0 = R1 + R0; I9 = R0; R0 = 0x180; R0 = R1 + R0; I10 = R0; ")
+    body = ["R3 = DM(I2, M6), R4 = PM(I8, M14);", "R0 = DM(I3, M6), R1 = PM(I9, M14);", "PM(I9, M14) = R4;",
+            "PM(I10, M14) = R3;", "DM(I4, M6) = R1;", "{L}e: PM(I8, M14) = R0;"]
+    for pad in range(3):
+        b = (ptr + "R2 = 1; R5 = 4; NOP; NOP; NOP; NOP; " + T + " " + "NOP; " * pad + "{L}t: LCNTR = R2, DO {L}e UNTIL LCE; "
+             + " ".join(body) + " " + T + " R2 = R2 + 1; COMP (R2, R5); IF LE JUMP {L}t; NOP; NOP; " + T + " " + T)
+        v(f"jt3_p{pad}", B0, "trace1", q(b))
+
+
+def set332():
+    # cctest_perf_oct_sections's loop of 16 (five PM accesses), 1 to 4
+    # passes, its I0, I1 and I5 renamed I2 to I4 (I11 kept in R3, M8 in
+    # R2); and cctest_tsvc_s1281's loop of 10 (two dual loads from one
+    # block), 8 or 1000 passes, run 4 times from a jump with its pointers
+    # set again each time, a stamp after each run; data in block 3, moved
+    # by 0 to 2 16-bit NOPs.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    oct_ptr = ("R1 = DM(7, I5); R3 = I11; R2 = M8; R0 = 1; M8 = R0; M0 = R0; R0 = 0x100; R0 = R1 + R0; I8 = R0; "
+               "R0 = 0x140; R0 = R1 + R0; I9 = R0; R0 = 0x180; R0 = R1 + R0; I10 = R0; R0 = 0x40; R0 = R1 + R0; I3 = R0; "
+               "R0 = 0x80; R0 = R1 + R0; I4 = R0; R0 = 0x1C0; R0 = R1 + R0; I2 = R1; I11 = R0; ")
+    oct_body = ["R0 = DM(I2, M5);", "PM(I8, M8) = R0;", "R0 = DM(I2, M6);", "DM(I3, M0) = R0;", "R0 = PM(I9, M13);", "F0 = -F0;",
+                "DM(I4, M0) = R0;", "R0 = PM(I9, M14);", "F0 = -F0;", "PM(I10, M8) = R0;", "R0 = DM(I4, M5);", "F0 = -F0;",
+                "PM(I11, M8) = R0;", "R0 = DM(I4, M6);", "F0 = -F0;", "{L}e: DM(I4, M0) = R0;"]
+    for pad in range(3):
+        for n in (1, 2, 3, 4):
+            b = (oct_ptr + "NOP; NOP; NOP; NOP; " + T + " " + "NOP; " * pad + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(oct_body)
+                 + " " + T + " NOP; NOP; " + T + " " + T + " I11 = R3; M8 = R2;")
+            v(f"jo_p{pad}_n{n}", B0, "trace1", q(b))
+    s_body = ["R4 = DM(I2, M5), R0 = PM(I8, M14);", "F0 = F4 * F0, R3 = DM(I3, M5), R1 = PM(I9, M14);", "F3 = F3 * F1;",
+              "F0 = F0 + F3, R1 = DM(I4, M6);", "R4 = 0x0;", "R5 = 0x3FF00000;", "F0 = F0 + F1;", "F4 = CVT F5:4;", "F1 = F0 - F4;",
+              "{L}e: DM(I3, M6) = R1;"]
+    s_ptr = ("R1 = DM(7, I5); R0 = 0x40; R0 = R1 + R0; R3 = R0; R0 = 0x80; R0 = R1 + R0; R4 = R0; R0 = 0x100; R0 = R1 + R0; "
+             "R5 = R0; R0 = 0x140; R0 = R1 + R0; I2 = R1; I3 = R3; I4 = R4; I8 = R5; I9 = R0; ")
+    for pad in range(3):
+        for n in (8, 1000):
+            b = ("R2 = 4; " + "NOP; NOP; NOP; NOP; " + T + " {L}t: " + "NOP; " * pad + s_ptr
+                 + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(s_body) + " " + T
+                 + " R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T)
+            v(f"js1_p{pad}_n{n}", B0, "trace1", q(b))
+
+
+def set333():
+    # Set 332's tsvc_s1281 loop with its data in a block 1 array of 512
+    # words (p[8]), as the case has it, 8 or 1000 passes, run 4 times
+    # from a jump, moved by 0 to 2 16-bit NOPs.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    s_body = ["R4 = DM(I2, M5), R0 = PM(I8, M14);", "F0 = F4 * F0, R3 = DM(I3, M5), R1 = PM(I9, M14);", "F3 = F3 * F1;",
+              "F0 = F0 + F3, R1 = DM(I4, M6);", "R4 = 0x0;", "R5 = 0x3FF00000;", "F0 = F0 + F1;", "F4 = CVT F5:4;", "F1 = F0 - F4;",
+              "{L}e: DM(I3, M6) = R1;"]
+    s_ptr = ("R1 = DM(8, I5); R0 = 0x200; R0 = R1 + R0; R3 = R0; R0 = 0x400; R0 = R1 + R0; R4 = R0; R0 = 0x600; R0 = R1 + R0; "
+             "R5 = R0; R0 = 0x700; R0 = R1 + R0; I2 = R1; I3 = R3; I4 = R4; I8 = R5; I9 = R0; ")
+    for pad in range(3):
+        for n in (8, 1000):
+            b = ("R2 = 4; " + "NOP; NOP; NOP; NOP; " + T + " {L}t: " + "NOP; " * pad + s_ptr
+                 + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(s_body) + " " + T
+                 + " R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T)
+            v(f"js2_p{pad}_n{n}", B0, "trace1", q(b))
+
+
+def set334():
+    # Set 333's tsvc_s1281 loop, its five pointers in one block 1 array
+    # of 5120 words (p[8]): the case's layout (DM b and PM c 1000 words
+    # apart, DM a and PM d 3000), set 332's (64 words), and either dual
+    # load's DM to PM distance alone swept, the other pair's 64 words;
+    # and the PM halves in block 3 (x3); 8 or 200 passes, run twice from
+    # a jump: whether two loads from one block wait by where in the block
+    # they are.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    s_body = ["R4 = DM(I2, M5), R0 = PM(I8, M14);", "F0 = F4 * F0, R3 = DM(I3, M5), R1 = PM(I9, M14);", "F3 = F3 * F1;",
+              "F0 = F0 + F3, R1 = DM(I4, M6);", "R4 = 0x0;", "R5 = 0x3FF00000;", "F0 = F0 + F1;", "F4 = CVT F5:4;", "F1 = F0 - F4;",
+              "{L}e: DM(I3, M6) = R1;"]
+    D = [0x100, 0x104, 0x108, 0x110, 0x120, 0x140, 0x180, 0x200, 0x400, 0x600, 0x800, 0xFA0, 0x1000, 0x2EE0]
+    # byte offsets of I2, I8 (the first dual load), I3, I9 (the second) and I4
+    lay = {"case": (0xFA0, 0x1F40, 0, 0x2EE0, 0x3E80), "s332": (0, 0x100, 0x40, 0x140, 0x80)}
+    for d in D:
+        lay[f"a{d:x}"] = (0, d, 0x4000, 0x4100, 0x4800)
+        lay[f"b{d:x}"] = (0, 0x100, 0x800, 0x800 + d, 0x4800)
+    lay["x3"] = lay["s332"]
+    for key, offs in lay.items():
+        ptr = "R1 = DM(8, I5); " + "".join(f"R0 = 0x{o:X}; R0 = R1 + R0; {r} = R0; " for r, o in zip(("I2", "I8", "I3", "I9", "I4"), offs))
+        if key == "x3":
+            # the PM halves in block 3 (p[7]): no load waits for another
+            ptr += "R1 = DM(7, I5); I8 = R1; R0 = 0x100; R0 = R1 + R0; I9 = R0; "
+        for n in (8, 200):
+            b = ("R2 = 2; " + "NOP; NOP; NOP; NOP; " + T + " {L}t: " + ptr
+                 + f"LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(s_body) + " " + T
+                 + " R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T)
+            v(f"jd_{key}_n{n}", B0, "trace1", q(b))
+
+
 def set335():
     # A one-operand 64-bit compute whose unused Ry field names R0 (every
     # encoding of these has Ry 0) right after a compute into R0, into R1
@@ -7174,20 +7837,279 @@ def set336():
                 v(f"jc_{ok}_{bk}_n{n}", B0, "trace1", q(b))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237", "238", "239", "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251", "252", "253", "254", "255", "256", "257", "258", "259", "260", "261", "262", "263", "264", "265", "266", "267", "268", "269", "270", "271", "272", "273", "274", "275", "276", "277", "278", "279", "280", "281", "282", "283", "284", "285", "286", "287", "288", "289", "290", "291", "292", "293", "294", "295", "296", "297", "298", "299", "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "335", "336"):
+def set337():
+    # Set 30's ph_pm8 (a hardware loop of 10 with eight PM reads, 8
+    # passes) called, then 16 or 32 PM reads in line in L1 code (block 1)
+    # or in L2 code, or nothing, then called again and stamped: whether
+    # PM reads by code in L2 enter the conflict cache, and how many
+    # entries of the loop's a set holds (on todo-4 its first pass keys
+    # from the call, so three sets hold two of the loop's).
+    def q(text):
+        return '"' + text + ' "'
+
+    T, PM = "DM(I0, M6) = EMUCLK;", "R0 = PM(I8, M13);"
+    body = q("LCNTR = 8, DO {L}e UNTIL LCE; " + T + " " + " ".join([PM] * 7 + ["NOP;"]) + " " + PM + " {L}e: NOP; " + T)
+    for inter in ("none", "b1_16", "b1_32", "l2_16", "l2_32"):
+        v(f"pi_{inter}", B0, "tri:" + inter, body)
+
+
+def set338():
+    # Set 337's loop called, then two PM reads in line in block 1 code
+    # 16 short words apart (keys in one set), after 0 to 15 16-bit NOPs,
+    # then the loop called again and stamped: which of the loop's
+    # entries, first pass and later, live in each set.
+    def q(text):
+        return '"' + text + ' "'
+
+    T, PM = "DM(I0, M6) = EMUCLK;", "R0 = PM(I8, M13);"
+    body = q("LCNTR = 8, DO {L}e UNTIL LCE; " + T + " " + " ".join([PM] * 7 + ["NOP;"]) + " " + PM + " {L}e: NOP; " + T)
+    for k in range(16):
+        v(f"pk_{k}", B0, f"tri:k{k}", body)
+
+
+def set339():
+    # Sets 67 and 68 with every FADDR store an EMUCLK store: the board's
+    # cycle of each of the six readers, for fitting the fetch path to the
+    # FADDR those sets read without selsim's timing.
+    import random
+    def q(text):
+        return '"' + text + ' "'
+
+    P = "DM(I0, M6) = EMUCLK;"
+    fill = {16: "R2 = R2 - 1;", 32: "R2 = 5;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for k in range(4):
+            for pad in range(3):
+                v(f"ta_{bits}_k{k}_p{pad}", B0, "vals",
+                  q("NOP; " * pad + "JUMP {L}s; NOP; NOP; NOP; {L}s: " + " ".join([P] + ([f] * k + [P]) * 5)))
+    fl = list(fill.values())
+    rnd = random.Random(68)
+    for i in range(40):
+        parts = [P]
+        for _ in range(5):
+            parts += [rnd.choice(fl) for _ in range(rnd.randint(1, 5))] + [P]
+        v(f"tr_{i}", B0, "vals", q("JUMP {L}s; NOP; NOP; NOP; {L}s: " + " ".join(parts)))
+
+
+def set340():
+    # F1 along an undisturbed stream: after a jump, m = 0 to 23 fillers of
+    # 16, 32 or 48 bits, then one FADDR store (and one EMUCLK store, for
+    # its cycle), the code moved by 0 or 1 NOP parcels.
+    def q(text):
+        return '"' + text + ' "'
+
+    fill = {16: "R2 = R2 - 1;", 32: "R2 = 5;", 48: "R2 = 0x12345678;"}
+    for bits, f in fill.items():
+        for m in range(24):
+            for pad in range(2):
+                v(f"fs_{bits}_m{m}_p{pad}", B0, "vals",
+                  q("NOP; " * pad + "JUMP {L}s; NOP; NOP; NOP; {L}s: DM(I0, M6) = EMUCLK; " + " ".join([f] * m) + " DM(I0, M6) = FADDR; DM(I0, M6) = EMUCLK;"))
+
+
+def set341():
+    # Set 337's loop (eight PM reads in a hardware loop of 10, 8 passes,
+    # a stamp a pass) right after FLUSH CACHE, the code moved by 0 to 5
+    # 16-bit NOPs, and with 0 or 4 NOPs between the flush and the DO:
+    # what each pass pays from an empty conflict cache, so which passes
+    # use keys of their own.  And set 319's loop of 11 with one PM load
+    # at place 1, 3 passes, the same way.
+    def q(text):
+        return '"' + text + ' "'
+
+    T, PM = "DM(I0, M6) = EMUCLK;", "R0 = PM(I8, M13);"
+    for pad in range(6):
+        for gap in (0, 4):
+            pre = "NOP; " * pad + "FLUSH CACHE; NOP; " + "NOP; " * gap
+            v(f"pf_p{pad}_g{gap}", B0, "trace1",
+              q(pre + "LCNTR = 8, DO {L}e UNTIL LCE; " + T + " " + " ".join([PM] * 7 + ["NOP;"]) + " " + PM + " {L}e: NOP; " + T))
+            b2 = [T] + ["R0 = PM(I8, M13);" if j == 1 else "NOP;" for j in range(1, 11)]
+            b2[-1] = "{L}e: " + b2[-1]
+            v(f"pg_p{pad}_g{gap}", B0, "trace1", q(pre + "LCNTR = 4, DO {L}e UNTIL LCE; " + " ".join(b2) + " " + T))
+
+
+def set342():
+    # Set 337's loop A run from a jump, then f = 0 to 50 16-bit NOPs and a
+    # copy B of it (its stamp a 32-bit load of a constant), then A again
+    # from the same jump, stamped: B's conflict cache keys are A's moved
+    # by the distance between them, so the passes A pays again show which
+    # sets A's entries are in, and how many each holds.
+    def q(text):
+        return '"' + text + ' "'
+
+    T, PM = "DM(I0, M6) = EMUCLK;", "R0 = PM(I8, M13);"
+    def loop(lab, first):
+        return f"LCNTR = 8, DO {{L}}{lab} UNTIL LCE; " + first + " " + " ".join([PM] * 7 + ["NOP;"]) + " " + PM + " {L}" + lab + ": NOP; "
+    for f in range(51):
+        b = ("R2 = 2; JUMP {L}t; NOP; NOP; NOP; {L}t: " + loop("e", T) + T + " R2 = R2 - 1; IF EQ JUMP {L}d; " + "NOP; " * f
+             + loop("g", "R5 = 5;") + "JUMP {L}t; {L}d: " + T)
+        v(f"pw_{f}", B0, "trace1", q(b))
+
+
+def set343():
+    # Set 328's three one-pass loops with the two spacings set apart, each
+    # 40, 48, 64, 96 or 128 short words, 4 rounds, a stamp after each
+    # loop: which pair of the three shares a set when the first loop pays
+    # a miss a round (set 328 at 64 and 128).
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    ptr = "R1 = DM(7, I5); I8 = R1; "
+    def lp(j):
+        b2 = ["R0 = PM(I8, M13);" if i == 1 else "NOP;" for i in range(11)]
+        b2[-1] = "{L}" + "abc"[j] + ": " + b2[-1]
+        return "LCNTR = 1, DO {L}" + "abc"[j] + " UNTIL LCE; " + " ".join(b2) + " " + T + " "
+    for s1 in (40, 48, 64, 96, 128):
+        for s2 in (40, 48, 64, 96, 128):
+            body = lp(0) + "NOP; " * (s1 - 38) + lp(1) + "NOP; " * (s2 - 38) + lp(2)
+            b = ptr + "R2 = 4; NOP; NOP; NOP; NOP; " + T + " {L}t: " + body + "R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T
+            v(f"jx_{s1}_{s2}", B0, "trace1", q(b))
+
+
+def set344():
+    # Set 343 with each loop's PM load a store of FADDR: the fetch address
+    # the board has at that place of each loop in each of the 4 rounds,
+    # for the keys set 343's misses go by; raw values printed (FADDR and
+    # the stamp after each loop in turn).
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    def lp(j):
+        b2 = ["DM(I0, M6) = FADDR;" if i == 1 else "NOP;" for i in range(11)]
+        b2[-1] = "{L}" + "abc"[j] + ": " + b2[-1]
+        return "LCNTR = 1, DO {L}" + "abc"[j] + " UNTIL LCE; " + " ".join(b2) + " " + T + " "
+    for s1 in (40, 48, 64, 96, 128):
+        for s2 in (40, 48, 64, 96, 128):
+            body = lp(0) + "NOP; " * (s1 - 38) + lp(1) + "NOP; " * (s2 - 38) + lp(2)
+            b = "R1 = DM(7, I5); I8 = R1; R2 = 4; NOP; NOP; NOP; NOP; " + T + " {L}t: " + body + "R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T
+            v(f"jf_{s1}_{s2}", B0, "vals40", q(b))
+
+
+def set345():
+    # Set 343's first two one-pass loops d = 38 to 133 short words apart,
+    # 3 rounds, a stamp after each: at which distances the first loop,
+    # whose key after the jump back is one it has not used, hits in round
+    # 2 on what the second left (set 343: at 48, 64, 96 and 128, not 40).
+    # Set 346: the PM loads stores of FADDR, raw values printed.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    def lp(j, ins):
+        b2 = [ins if i == 1 else "NOP;" for i in range(11)]
+        b2[-1] = "{L}" + "ab"[j] + ": " + b2[-1]
+        return "LCNTR = 1, DO {L}" + "ab"[j] + " UNTIL LCE; " + " ".join(b2) + " " + T + " "
+    for d in range(38, 134):
+        for tag, ins, style in ((("jd", "R0 = PM(I8, M13);", "trace1"),) if sys.argv[1] == "345" else (("jdx", "DM(I0, M6) = FADDR;", "vals"),)):
+            body = lp(0, ins) + "NOP; " * (d - 38) + lp(1, ins)
+            b = "R1 = DM(7, I5); I8 = R1; R2 = 3; NOP; NOP; NOP; NOP; " + T + " {L}t: " + body + "R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T
+            v(f"{tag}_{d}", B0, style, q(b))
+
+
+def set347():
+    # Set 345 at four distances with FLUSH CACHE before the jump back, or
+    # a NOP in its place, and with the loops' PM loads or 32-bit loads of
+    # a constant in their place: whether the first loop's round 2 is free
+    # for a hit on what round 1 cached or for want of a conflict.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    def lp(j, ins):
+        b2 = [ins if i == 1 else "NOP;" for i in range(11)]
+        b2[-1] = "{L}" + "ab"[j] + ": " + b2[-1]
+        return "LCNTR = 1, DO {L}" + "ab"[j] + " UNTIL LCE; " + " ".join(b2) + " " + T + " "
+    for d in (41, 44, 60, 80):
+        for it, ins in (("pm", "R0 = PM(I8, M13);"), ("k", "R0 = 5;")):
+            for ft, fl in (("fl", "FLUSH CACHE;"), ("no", "NOP;")):
+                body = lp(0, ins) + "NOP; " * (d - 38) + lp(1, ins)
+                b = ("R1 = DM(7, I5); I8 = R1; R2 = 4; NOP; NOP; NOP; NOP; " + T + " {L}t: " + body + fl + " NOP; NOP; NOP; NOP; NOP; NOP; "
+                     + T + " R2 = R2 - 1; IF NE JUMP {L}t; NOP; NOP; " + T + " " + T)
+                v(f"jq_{d}_{it}_{ft}", B0, "trace1", q(b))
+
+
+def set348():
+    # A long loop from an empty conflict cache: 30 48-bit loads of a
+    # constant with a stamp at place 0 and PM loads at places 3, 10, 17,
+    # 24 and 28 (all, or one of them alone), 4 passes, moved by 0 to 2
+    # 16-bit NOPs: which of the loads far from the loop's end pay again in
+    # the second pass (cctest_perf_power_x's loop of 37, two cycles over
+    # on todo-4 with all of them keyed anew).
+    def q(text):
+        return '"' + text + ' "'
+
+    T, PM, K = "DM(I0, M6) = EMUCLK;", "R0 = PM(I8, M13);", "R1 = 0x12345678;"
+    places = (3, 10, 17, 24, 28)
+    for tag, at in [("all", places)] + [(f"p{k}", (k,)) for k in places] + [("none", ())]:
+        for pad in range(3):
+            b2 = [T] + [PM if j in at else K for j in range(1, 30)]
+            b2[-1] = "{L}e: " + b2[-1]
+            v(f"pl_{tag}_p{pad}", B0, "trace1",
+              q("NOP; " * pad + "FLUSH CACHE; NOP; LCNTR = 4, DO {L}e UNTIL LCE; " + " ".join(b2) + " " + T))
+
+
+def set349():
+    # cctest_perf_oct_sections's filter loop (22 instructions, DM loads
+    # beside float computes, no PM access) as the case runs it, in SIMD
+    # or not, 1, 2, 3 or 8 passes, a stamp before the mode is set and one
+    # after it is cleared, moved by 0 to 2 16-bit NOPs: the cycle a call
+    # selsim has over the board's 2403.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    keep = "DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R11; DM(4, I3) = R12; DM(5, I3) = R13; DM(8, I3) = R14; "
+    back = " R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R11 = DM(3, I3); R12 = DM(4, I3); R13 = DM(5, I3); R14 = DM(8, I3);"
+    ptr = "R2 = DM(8, I5); I2 = R2; R0 = 0x100; R0 = R2 + R0; I4 = R0; R0 = 2; M0 = R0; "
+    body = ["R0 = DM(0, I4);", "R4 = DM(I2, M0);", "F0 = F0 * F4;", "F5 = F0 + F14, R1 = DM(2, I4);", "F14 = F1 * F5;",
+            "F14 = F13 + F14, R1 = DM(4, I4);", "F1 = F1 * F5;", "F13 = F1 - F0, R4 = DM(6, I4);", "F0 = F5 * F4;",
+            "F5 = F0 + F12, R1 = DM(8, I4);", "F12 = F1 * F5;", "F12 = F11 + F12, R1 = DM(0xA, I4);", "F11 = F1 * F5;",
+            "F11 = F11 - F0, R4 = DM(0xC, I4);", "F0 = F5 * F4;", "F4 = F0 + F10, R1 = DM(0xE, I4);", "F1 = F1 * F4;",
+            "F10 = F9 + F1, R1 = DM(0x10, I4);", "F9 = F1 * F4;", "F9 = F9 - F0;", "F0 = F4 * F4;", "{L}e: F8 = F8 + F0;"]
+    for simd in (1, 0):
+        on, off = ("BIT SET MODE1 0x200000;", "BIT CLR MODE1 0x200000;") if simd else ("NOP;", "NOP;")
+        for n in (1, 2, 3, 8):
+            for pad in range(3):
+                b = (keep + ptr + f"R3 = {n}; NOP; NOP; NOP; NOP; " + "NOP; " * pad + T + " " + on + " R1 = R3; I1 = I1; R0 = PASS R3; "
+                     + "LCNTR = R0, DO {L}e UNTIL LCE; " + " ".join(body) + " " + off + " NOP; R0 = R1; " + T + " NOP; NOP; " + T + " " + T + back)
+                v(f"jo_s{simd}_n{n}_p{pad}", B0, "trace1", q(b))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237", "238", "239", "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251", "252", "253", "254", "255", "256", "257", "258", "259", "260", "261", "262", "263", "264", "265", "266", "267", "268", "269", "270", "271", "272", "273", "274", "275", "276", "277", "278", "279", "280", "281", "282", "283", "284", "285", "286", "287", "288", "289", "290", "291", "292", "293", "294", "295", "296", "297", "298", "299", "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "335", "336", "337", "338", "339", "340", "341", "342", "343", "344", "345", "346", "347", "348", "349"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222, "223": set223, "224": set224, "225": set225, "226": set226, "227": set227, "228": set228, "229": set229, "230": set230, "231": set231, "232": set232, "233": set233, "234": set234, "235": set235, "236": set236, "237": set237, "238": set238, "239": set239, "240": set240, "241": set241, "242": set242, "243": set243, "244": set244, "245": set245, "246": set246, "247": set247, "248": set248, "249": set249, "250": set250, "251": set251, "252": set252, "253": set253, "254": set254, "255": set255, "256": set256, "257": set257, "258": set258, "259": set259, "260": set260, "261": set261, "262": set262, "263": set263, "264": set264, "265": set265, "266": set266, "267": set267, "268": set268, "269": set269, "270": set270, "271": set271, "272": set272, "273": set273, "274": set274, "275": set275, "276": set276, "277": set277, "278": set278, "279": set279, "280": set280, "281": set281, "282": set282, "283": set283, "284": set284, "285": set285, "286": set286, "287": set287, "288": set288, "289": set289, "290": set290, "291": set291, "292": set292, "293": set293, "294": set294, "295": set295, "296": set296, "297": set297, "298": set298, "299": set299, "300": set300, "301": set301, "302": set302, "303": set303, "304": set304, "305": set305, "306": set306, "307": set307, "308": set308, "309": set309, "335": set335, "336": set336}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222, "223": set223, "224": set224, "225": set225, "226": set226, "227": set227, "228": set228, "229": set229, "230": set230, "231": set231, "232": set232, "233": set233, "234": set234, "235": set235, "236": set236, "237": set237, "238": set238, "239": set239, "240": set240, "241": set241, "242": set242, "243": set243, "244": set244, "245": set245, "246": set246, "247": set247, "248": set248, "249": set249, "250": set250, "251": set251, "252": set252, "253": set253, "254": set254, "255": set255, "256": set256, "257": set257, "258": set258, "259": set259, "260": set260, "261": set261, "262": set262, "263": set263, "264": set264, "265": set265, "266": set266, "267": set267, "268": set268, "269": set269, "270": set270, "271": set271, "272": set272, "273": set273, "274": set274, "275": set275, "276": set276, "277": set277, "278": set278, "279": set279, "280": set280, "281": set281, "282": set282, "283": set283, "284": set284, "285": set285, "286": set286, "287": set287, "288": set288, "289": set289, "290": set290, "291": set291, "292": set292, "293": set293, "294": set294, "295": set295, "296": set296, "297": set297, "298": set298, "299": set299, "300": set300, "301": set301, "302": set302, "303": set303, "304": set304, "305": set305, "306": set306, "307": set307, "308": set308, "309": set309, "310": set310, "311": set311, "312": set312, "313": set313, "314": set314, "315": set315, "316": set316, "317": set317, "318": set318, "319": set319, "320": set320, "321": set321, "322": set322, "323": set323, "324": set324, "325": set325, "326": set326, "327": set327, "328": set328, "329": set329, "330": set330, "331": set331, "332": set332, "333": set333, "334": set334, "335": set335, "336": set336, "337": set337, "338": set338, "339": set339, "340": set340, "341": set341, "342": set342, "343": set343, "344": set344, "345": set345, "346": set345, "347": set347, "348": set348, "349": set349}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
        '#pragma section("seg_l1_block2_bss")', "static int buf2[16];", "",
-       "static int *ptrs[8];", ""]
-if sys.argv[1] in ("295", "297", "298", "299", "300", "301", "302", "303", "304", "305", "306", "307", "308", "309"):
+       "static int *ptrs[9];" if sys.argv[1] in ("325", "326", "333", "334", "349") else "static int *ptrs[8];", ""]
+if sys.argv[1] in ("295", "297", "298", "299", "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "337", "338", "341", "342", "343", "344", "345", "346", "347", "348"):
     out += ['#pragma section("seg_l1_block3_bss")', "static int buf3[1024];", ""]
+if sys.argv[1] in ("325", "326"):
+    out += ['#pragma section("seg_l1_block2_bss")', "static int buf2b[512];", ""]
+if sys.argv[1] in ("333", "349"):
+    out += ["static int buf1b[512];", ""]
+if sys.argv[1] == "334":
+    out += ["static int buf1c[5120];", ""]
+if sys.argv[1] == "338":
+    # two PM reads of block 3, 16 short words apart, after k 16-bit NOPs
+    for k in range(16):
+        out += ['#pragma section("seg_l1_block1_swco")', f"static void inter_k{k}(int **p)", "{",
+                f'   asm volatile("R8 = I8; R9 = I5; I5 = %0; R0 = DM(7, I5); I8 = R0; I5 = R9; " ' + " ".join(['"NOP;"'] * k)
+                + ' "R0 = PM(I8, M13);" ' + " ".join(['"NOP;"'] * 13) + ' "R0 = PM(I8, M13);" "I8 = R8;" : : "r"(p) : "r0", "r8", "r9", "memory");',
+                "}", ""]
+if sys.argv[1] == "337":
+    # 16 or 32 PM reads of block 3 in line, in block 1 or L2 code
+    for sec, tag in ((B1, "b1"), (L2, "l2")):
+        for n in (16, 32):
+            out += [f'#pragma section("{sec}")', f"static void inter_{tag}_{n}(int **p)", "{",
+                    f'   asm volatile("R8 = I8; R9 = I5; I5 = %0; R0 = DM(7, I5); I8 = R0; I5 = R9; " ' + " ".join(['"R0 = PM(I8, M13);"'] * n) + ' "I8 = R8;" : : "r"(p) : "r0", "r8", "r9", "memory");',
+                    "}", ""]
 for name, sec, style, body in V:
     if style == "none":
         core = '"%0 = DM(M5, I1);" "%1 = DM(M5, I1);"'
@@ -7198,7 +8120,7 @@ for name, sec, style, body in V:
     elif style == "rx":
         core = ('"DM(13, I3) = R6; DM(14, I3) = R7; DM(15, I3) = R14; R0 = DM(M5, I1); DM(12, I3) = R0;" ' + body.replace("{L}", name + "_")
                 + ' "R1 = DM(M5, I1); R6 = DM(13, I3); R7 = DM(14, I3); R14 = DM(15, I3); R0 = DM(12, I3); %0 = R0; %1 = R1;"')
-    elif style in ("raw", "trace", "trace1", "vals", "vals40"):
+    elif style in ("raw", "trace", "trace1", "vals", "vals40") or style.startswith("tri:"):
         core = '"%0 = DM(M5, I1);" ' + body.replace("{L}", name + "_") + ' "%1 = DM(M5, I1);"'
     else:
         core = f'"%0 = DM(M5, I1);" "LCNTR = 16, DO e{name} UNTIL LCE;" X64("{body} ") "e{name}: NOP;" "%1 = DM(M5, I1);"'
@@ -7234,13 +8156,16 @@ for name, sec, style, body in V:
 out += ["int test_main(void)", "{", "   int buf0[16];",
         "   for (int k = 0; k < 16; k++) { buf0[k] = k; buf1[k] = k; buf2[k] = k; }",
         "   for (int k = 0; k < 1024; k++) bufl2[k] = k;",
-        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;" + (" ptrs[7] = buf3;" if sys.argv[1] in ("295", "297", "298", "299", "300", "301") else ""),
+        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;" + (" ptrs[7] = buf3;" if sys.argv[1] in ("295", "297", "298", "299", "300", "301", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "337", "338", "341", "342", "343", "344", "345", "346", "347", "348") else "") + (" ptrs[8] = buf2b;" if sys.argv[1] in ("325", "326") else " ptrs[8] = buf1b;" if sys.argv[1] in ("333", "349") else " ptrs[8] = buf1c;" if sys.argv[1] == "334" else ""),
         '   printf("cmmr sysctl %x l1c %x btb %x\\r\\n", *(volatile unsigned *)0x30024, '
         '*(volatile unsigned *)0x3E000, *(volatile unsigned *)0x31400);']
 for name, sec, style, body in V:
     out.append(f'   printf("mb {name} %u\\r\\n", {name}(ptrs));')
     if style == "trace1":
         out += [f'   printf("tr {name}");',
+                '   for (int k = 1; k < 40; k++) printf(" %d", buf1[k] - buf1[0]);', '   printf("\\r\\n");']
+    if style.startswith("tri:"):
+        out += [f"   {name}(ptrs);"] + ([f"   inter_{style[4:]}(ptrs);"] if style != "tri:none" else []) + [f"   {name}(ptrs);", f'   printf("tr {name}");',
                 '   for (int k = 1; k < 40; k++) printf(" %d", buf1[k] - buf1[0]);', '   printf("\\r\\n");']
     if style == "trace":
         out += [f"   {name}(ptrs);", f'   printf("tr {name}");',
