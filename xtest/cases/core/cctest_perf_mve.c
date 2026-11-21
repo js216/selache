@@ -5,6 +5,7 @@
 /* @expect 0xbfc19cd6 */
 /* @exp_ticks 0x1135 */
 /* @sim_err 353 */
+/* @also_off pair_passes */
 /* @max_ticks 35500 */
 /* @slow_without mve,one_stage */
 

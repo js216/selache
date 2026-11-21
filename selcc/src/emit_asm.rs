@@ -6060,6 +6060,7 @@ fn emit_function_with(
         },
         false => ir,
     };
+    ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { dead(crate::simd::pair_passes(&ir)) } else { ir };
     // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
     // are gated inside.
     ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };

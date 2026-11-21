@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 113] = [
+pub const SWITCHES: [(&str, &str); 114] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -96,6 +96,7 @@ pub const SWITCHES: [(&str, &str); 113] = [
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
     ("outer_walks", "pointers in a loop with a loop inside are not walked in DAG registers"),
     ("pair_lanes", "no SIMD: neighbouring loop halves are not paired onto PEx and PEy"),
+    ("pair_passes", "a hardware loop's passes run one at a time, never two at once on PEx and PEy"),
     ("pass_elision", "register copies after allocation are kept, not renamed away"),
     ("pipeline", "hardware loops are not modulo-scheduled"),
     ("promote_globals", "a loop reads and writes globals in memory, not in a register"),

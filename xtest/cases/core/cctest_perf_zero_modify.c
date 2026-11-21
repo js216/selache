@@ -7,7 +7,7 @@
 /* @sim_err 941 */
 /* @max_ticks 101200 */
 /* @slow_without zero_modify */
-/* @also_off one_stage */
+/* @also_off one_stage,pair_passes */
 
 /* Each of ar[j], ai[j], ar[j + h], ai[j + h] is read where its pointer
    stands and written there later: the read takes a post-modify by zero,
