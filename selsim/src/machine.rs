@@ -9043,7 +9043,8 @@ mod tests {
 
     /// Writing 0 to FIR0_CTL1 clears BURSTEN too, and what the channel has
     /// still to load comes a word at a time; clearing EN alone changes
-    /// nothing (board: 1024 taps, window 8, 68458 cycles against 16646).
+    /// nothing (board, 2026-11-21: 1024 taps, window 8, ACDONE 68478 cycles
+    /// after the enable against 14970, and 14969 left alone).
     #[test]
     fn clearing_bursten_mid_pass_slows_its_loads() {
         let mut m = fir_setup(1, 1024, 8);
@@ -9053,7 +9054,7 @@ mod tests {
         let mut m = fir_setup(1, 1024, 8);
         m.write32(FIR0_CTL1, 0x140).unwrap();
         let en_only = fir_until_done(&mut m);
-        assert!((16_400..16_900).contains(&en_only), "{en_only}");
+        assert!((14_700..15_100).contains(&en_only), "{en_only}");
     }
 
     /// The same refusal when the enable follows the disable at once

@@ -245,11 +245,15 @@ const WRITE_BACK: u64 = 64;
 /// board's times fit a DMA that moves the last one to four words singly and
 /// the rest in bursts of eight, with one of four when the count of fours
 /// is odd; how it really splits them is not established.  From L2 a single
-/// costs 32, a burst of four 32 (48 for data), of eight 46, and every 256
-/// words past the first 216 cost 208 more (coefficient and preload phases
-/// of 1 to 1024 taps, within 16; the same at nine offsets of either
-/// buffer, so it is not where the words lie).  From L1 a single costs 8, a
-/// burst of four 24 and of eight 19.3.
+/// costs 32, a burst of four 32 (48 for data), of eight 46: the
+/// coefficient and preload phases of 1 to 1024 taps within 10 cycles
+/// (board, 2026-11-21: DMASTAT logged at each change by a tight poll, 70
+/// lengths; the same at eight places from 0x20000000 to 0x20080000, after
+/// a delay loop, and with the core reading L2 meanwhile).  The fit of
+/// 2026-10-07 had every 256 words past the first 216 cost 208 more; the
+/// board shows no such step anywhere (cctest_fir0_long, 2048 taps, was
+/// 3328 cycles slow by it), and what that probe measured is not known.
+/// From L1 a single costs 8, a burst of four 24 and of eight 19.3.
 fn load(n: usize, region: Region, data: bool) -> u64 {
     if n == 0 {
         return 0;
@@ -259,11 +263,23 @@ fn load(n: usize, region: Region, data: bool) -> u64 {
     let (b8, b4) = ((fours / 2) as u64, (fours % 2) as u64);
     match region {
         Region::L2 => {
-            let pages = if n > 216 { (n as u64 - 217) / 256 + 1 } else { 0 };
-            32 * r as u64 + if data { 48 } else { 32 } * b4 + 46 * b8 + 208 * pages
+            32 * r as u64 + if data { 48 } else { 32 } * b4 + 46 * b8
         }
         Region::L1 => 8 * r as u64 + 24 * b4 + (193 * b8).div_ceil(10),
     }
+}
+
+/// Preloading `n` words of the input ring from its index: from where the
+/// ring wraps on, the DMA moves the words singly, each group of four from
+/// the start of the load costing a burst's share less than four singles,
+/// 104 more (board, 2026-11-21: 23 taps from a ring of 80, the index 0 to
+/// 79 in, single rate and decimating by 5: 220 cycles while the 23 fit
+/// before the end, then 324, 428, 532, 636 and 740 with 20, 14 to 16, 10,
+/// 8 and 1 to 4 words before it; cctest_fir0_chain's first channel).
+fn preload(p: &Pass, n: usize, region: Region) -> u64 {
+    let before = ((p.in_base + 4 * p.in_count).saturating_sub(p.in_index) / 4) as usize;
+    let wrapped = if before < n { (n.div_ceil(4) - before.div_ceil(4)) as u64 } else { 0 };
+    load(n, region, true) + 104 * wrapped
 }
 
 /// Preloading an interpolating pass goes a sample at a time: 32 cycles
@@ -343,7 +359,7 @@ pub fn phases(p: &Pass) -> Result<Phases, String> {
     let preload = if p.up {
         up_preload((first - 1).div_ceil(p.ratio), in_region)
     } else {
-        load(first, in_region, true)
+        preload(p, first, in_region)
     };
     let ppgs = dld + preload;
     let mut t = ppgs + process(p, first, in_region, out_region);
@@ -794,7 +810,25 @@ mod tests {
         }
     }
 
-    /// The coefficient phase against the board's, 1 to 1024 taps.
+    /// A preload that wraps its ring moves the rest singly (board: 23 taps,
+    /// a ring of 80, 220 cycles from index 0 to 57, 532 from 70, 740 from
+    /// 76, in the model's terms 236, 548 and 756).
+    #[test]
+    fn a_preload_past_the_rings_end_goes_singly() {
+        let at = |k: u32| {
+            let mut p = pass(23, 19, 5, false);
+            p.in_count = 80;
+            p.in_index = p.in_base + 4 * k;
+            let ph = phases(&p).unwrap();
+            ph.ppgs - ph.dld
+        };
+        assert_eq!((at(0), at(57), at(60), at(64), at(70), at(72), at(76), at(79)), (236, 236, 340, 444, 548, 652, 756, 756));
+    }
+
+    /// The coefficient phase against the board's, 1 to 1024 taps: up to
+    /// 208 from the fit of 2026-10-07, past it from 2026-11-21 (DMASTAT
+    /// logged at each change, read in the model's terms; the poll's grain
+    /// is 26 cycles).
     #[test]
     fn loads_take_the_boards_time() {
         let board = [
@@ -814,18 +848,20 @@ mod tests {
             (128, 848),
             (129, 768),
             (208, 1312),
-            (224, 1616),
-            (256, 1808),
-            (512, 3488),
-            (1024, 6848),
+            (224, 1402),
+            (256, 1586),
+            (512, 3084),
+            (729, 4224),
+            (1024, 6002),
         ];
         for (n, t) in board {
             let got = load(n, Region::L2, false);
-            assert!(got.abs_diff(t) <= 16, "{n} taps: {got} against {t}");
+            assert!(got.abs_diff(t) <= 26, "{n} taps: {got} against {t}");
         }
     }
 
-    /// From the enable to the done bits, against the board's, in L2.
+    /// From the enable to the done bits, against the board's, in L2 (1024
+    /// and 2048 taps: 2026-11-21, read in the model's terms).
     #[test]
     fn passes_take_the_boards_time() {
         let board = [
@@ -834,8 +870,8 @@ mod tests {
             (200, 32, 1, false, 4768),
             (16, 16, 4, false, 3280),
             (64, 16, 2, true, 2640),
-            (1024, 0, 1, false, 14480),
-            (2048, 8, 1, false, 32592),
+            (1024, 0, 1, false, 12794),
+            (2048, 8, 1, false, 29235),
         ];
         for (taps, window, ratio, up, t) in board {
             let got = phases(&pass(taps, window, ratio, up)).unwrap().end;
